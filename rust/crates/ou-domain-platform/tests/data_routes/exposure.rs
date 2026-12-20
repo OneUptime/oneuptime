@@ -9,17 +9,26 @@
 use crate::common::TestResult;
 use crate::support::{refused, Platform};
 use async_trait::async_trait;
-use axum::http::StatusCode;
+use axum::extract::{Path as AxumPath, Query};
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::get;
+use axum::Router;
+use chrono::{Duration, Utc};
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_core::cloud_savings::aws::AwsKeys;
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_platform::data_security::exposure::assessment::{Desk, DraftOutcome, DraftSkip};
 use ou_domain_platform::data_security::exposure::run::{run, RunAiSkip, RunOutcome, RunSkip};
 use ou_domain_platform::data_security::exposure::stored::DraftPart;
+use ou_domain_platform::state::PlatformConfig;
 use ou_model_hooks::DashboardUrl;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::Arc;
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 /// OneUptime AI as a test scripts it: every call answered with `answer`, what it was asked kept,
@@ -487,18 +496,16 @@ async fn a_case_about_two_stores_is_assessed_for_the_one_a_person_picks_and_refu
             refused("You do not have permission to do this in Data Security.")
         )
     );
-    // Without OneUptime AI on the server, no write-up is served; nor is a read of the store's logs.
-    for action in ["/draft", "/read-logs"] {
-        let (status, answer) = ask(&platform, &member, &case_text, action, json!({})).await?;
-        assert_eq!(
-            (status, answer),
-            (
-                StatusCode::BAD_REQUEST,
-                refused("Data Security is not served by this OneUptime server yet.")
-            ),
-            "{action}"
-        );
-    }
+    // Without OneUptime AI on the server, no write-up is served.
+    let (status, answer) = ask(&platform, &member, &case_text, "/draft", json!({})).await?;
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::BAD_REQUEST,
+            refused("Data Security is not served by this OneUptime server yet.")
+        ),
+        "/draft"
+    );
     Ok(())
 }
 
@@ -518,6 +525,8 @@ async fn a_critical_exposure_of_sensitive_data_is_assessed_on_its_own_once() -> 
         pool: &platform.pool,
         clickhouse: None,
         dashboard: &dashboard,
+        clouds: None,
+        secrets: ("", None),
         project_id,
         now: chrono::Utc::now(),
     };
@@ -873,6 +882,8 @@ async fn oneuptime_ai_writes_up_a_critical_exposure_on_its_own_as_the_project_s_
         pool: &platform.pool,
         clickhouse: None,
         dashboard: &dashboard,
+        clouds: None,
+        secrets: ("", None),
         project_id: Uuid::parse_str(platform.project)?,
         now: chrono::Utc::now(),
     };
@@ -973,5 +984,510 @@ async fn oneuptime_ai_writes_up_a_critical_exposure_on_its_own_as_the_project_s_
         Some(RunAiSkip::NoMatchingRule)
     );
     assert_eq!(model.calls().len(), 1);
+    Ok(())
+}
+
+/// Formats a UTC timestamp in S3 server access log format (`[06/Feb/2019:00:00:38 +0000]`).
+fn s3_log_time(at: chrono::DateTime<Utc>) -> String {
+    at.format("[%d/%b/%Y:%H:%M:%S +0000]").to_string()
+}
+
+/// Formats a UTC timestamp in S3 server access log object key stamp format.
+fn s3_key_stamp(at: chrono::DateTime<Utc>) -> String {
+    at.format("%Y-%m-%d-%H-%M-%S").to_string()
+}
+
+/// Starts a local mock S3 HTTP server answering `GetBucketLogging`, `ListObjectsV2`, and
+/// `GetObject`, asserting that every request carries AWS SigV4 headers.
+async fn start_mock_s3(
+    source_bucket: String,
+    target_bucket: String,
+    prefix: String,
+    objects: HashMap<String, String>,
+) -> TestResult<(String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>)> {
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let objects = Arc::new(objects);
+    let seen_bucket = Arc::clone(&seen);
+    let objects_list = Arc::clone(&objects);
+    let seen_object = Arc::clone(&seen);
+    let objects_get = Arc::clone(&objects);
+
+    let app = Router::new()
+        .route(
+            "/aws/s3/{region}/{bucket}",
+            get(
+                move |AxumPath((region, bucket)): AxumPath<(String, String)>,
+                      Query(query): Query<HashMap<String, String>>,
+                      headers: HeaderMap| {
+                    let seen = Arc::clone(&seen_bucket);
+                    let objects = Arc::clone(&objects_list);
+                    let source_bucket = source_bucket.clone();
+                    let target_bucket = target_bucket.clone();
+                    let prefix = prefix.clone();
+                    async move {
+                        let has_sigv4 = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|v| v.starts_with("AWS4-HMAC-SHA256 "))
+                            && headers.contains_key("x-amz-date")
+                            && headers.contains_key("x-amz-content-sha256");
+                        if !has_sigv4 {
+                            return (StatusCode::FORBIDDEN, "Missing SigV4 headers".to_string());
+                        }
+                        if query.contains_key("logging") {
+                            seen.lock()
+                                .push(format!("GetBucketLogging:{region}/{bucket}"));
+                            if bucket != source_bucket {
+                                return (StatusCode::NOT_FOUND, String::new());
+                            }
+                            let xml = format!(
+                                r#"<?xml version="1.0" encoding="UTF-8"?>
+<BucketLoggingStatus xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <LoggingEnabled>
+    <TargetBucket>{target_bucket}</TargetBucket>
+    <TargetPrefix>{prefix}</TargetPrefix>
+  </LoggingEnabled>
+</BucketLoggingStatus>"#
+                            );
+                            return (StatusCode::OK, xml);
+                        }
+                        if query.get("list-type").map(String::as_str) == Some("2") {
+                            seen.lock().push(format!("ListObjectsV2:{region}/{bucket}"));
+                            if bucket != target_bucket {
+                                return (StatusCode::NOT_FOUND, String::new());
+                            }
+                            let requested_prefix =
+                                query.get("prefix").map(String::as_str).unwrap_or("");
+                            let start_after =
+                                query.get("start-after").map(String::as_str).unwrap_or("");
+                            let mut keys: Vec<&String> = objects
+                                .keys()
+                                .filter(|k| {
+                                    k.starts_with(requested_prefix)
+                                        && (start_after.is_empty() || k.as_str() > start_after)
+                                })
+                                .collect();
+                            keys.sort();
+                            let entries: String = keys
+                                .into_iter()
+                                .map(|k| format!("<Contents><Key>{k}</Key></Contents>"))
+                                .collect();
+                            let xml = format!(
+                                r#"<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult><IsTruncated>false</IsTruncated>{entries}</ListBucketResult>"#
+                            );
+                            return (StatusCode::OK, xml);
+                        }
+                        (StatusCode::BAD_REQUEST, "Unexpected S3 query".to_string())
+                    }
+                },
+            ),
+        )
+        .route(
+            "/aws/s3/{region}/{bucket}/{*key}",
+            get(
+                move |AxumPath((region, bucket, key)): AxumPath<(String, String, String)>,
+                      headers: HeaderMap| {
+                    let seen = Arc::clone(&seen_object);
+                    let objects = Arc::clone(&objects_get);
+                    async move {
+                        if !headers.contains_key("authorization") {
+                            return (StatusCode::FORBIDDEN, "Missing SigV4".to_string());
+                        }
+                        let trimmed = key.trim_start_matches('/').to_string();
+                        seen.lock()
+                            .push(format!("GetObject:{region}/{bucket}/{trimmed}"));
+                        match objects.get(&trimmed) {
+                            Some(body) => (StatusCode::OK, body.clone()),
+                            None => (StatusCode::NOT_FOUND, String::new()),
+                        }
+                    }
+                },
+            ),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((format!("http://{addr}"), seen, handle))
+}
+
+/// Inserts an AWS `CloudConnection` (`aws-keys`), `CloudAccount`, and a logged S3 `DataStore`.
+async fn seed_logged_s3_store(
+    platform: &Platform,
+    bucket_name: &str,
+    store_key: &str,
+    data_security_level: &str,
+    account_number: &str,
+) -> TestResult<(Uuid, Uuid)> {
+    let connection_id = Uuid::new_v4();
+    let account_id = Uuid::new_v4();
+    let store_id = Uuid::new_v4();
+    let secret = PlatformConfig::default().encryption_secret;
+    let encrypted_secrets = ou_crypto::encrypt(
+        &json!({
+            "accessKeyId": "AKIATESTKEY000000001",
+            "secretAccessKey": "super-secret-aws-test-key-value",
+        })
+        .to_string(),
+        &secret,
+    );
+    let config = json!({
+        "authMethod": "aws-access-key",
+        "dataSecurity": data_security_level,
+        "regions": "eu-west-1",
+    });
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "config", "secrets", "isEnabled")
+           VALUES ($1, 1, $2, 'AWS Prod', 'aws', $3, $4, true)"#,
+    )
+    .bind(connection_id)
+    .bind(Uuid::parse_str(platform.project)?)
+    .bind(config)
+    .bind(encrypted_secrets)
+    .execute(&platform.pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "CloudAccount" ("_id", "version", "projectId", "name", "provider", "accountId", "cloudConnectionId", "environment")
+           VALUES ($1, 1, $2, 'Prod AWS', 'aws', $3, $4, 'Production')"#,
+    )
+    .bind(account_id)
+    .bind(Uuid::parse_str(platform.project)?)
+    .bind(account_number)
+    .bind(connection_id)
+    .execute(&platform.pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "provider",
+               "region", "sensitivity", "exposure", "isArchived", "estimatedRecords", "dataTypeIds",
+               "posture", "cloudConnectionId", "cloudAccountNumber", "firstSeenAt")
+           VALUES ($1, 1, $2, $3, $4, 'AWS S3 Bucket', 'aws',
+               'eu-west-1', 'Restricted', 'Public', false, 500, '["email-address"]'::jsonb,
+               '{"accessLogging": true}'::jsonb, $5, $6, now() - interval '30 days')"#,
+    )
+    .bind(store_id)
+    .bind(Uuid::parse_str(platform.project)?)
+    .bind(bucket_name)
+    .bind(store_key)
+    .bind(connection_id)
+    .bind(account_number)
+    .execute(&platform.pool)
+    .await?;
+
+    Ok((store_id, connection_id))
+}
+
+#[tokio::test]
+async fn a_person_reads_s3_access_logs_for_an_exposure_and_outside_principals_stay_behind_access_permission(
+) -> TestResult {
+    let now = Utc::now();
+    let in_window_1 = now - Duration::hours(12);
+    let in_window_2 = now - Duration::hours(6);
+    let before_window = now - Duration::days(10);
+
+    let key_1 = format!(
+        "logs/{}-AAA",
+        s3_key_stamp(in_window_1 + Duration::minutes(10))
+    );
+    let key_2 = format!(
+        "logs/{}-BBB",
+        s3_key_stamp(in_window_2 + Duration::minutes(10))
+    );
+    let log_1 = [
+        // Anonymous read inside the exposure window.
+        format!(
+            "owner123 customer-exports {} 198.51.100.7 - REQ1 REST.GET.OBJECT customers.csv \"GET /customers.csv HTTP/1.1\" 200 - 4096 4096 10 5 \"-\" \"curl/8\"",
+            s3_log_time(in_window_1)
+        ),
+        // Outside AWS account read + listing inside the window.
+        format!(
+            "owner123 customer-exports {} 203.0.113.5 arn:aws:iam::999988887777:role/ExternalReader REQ2 REST.GET.OBJECT export-2.csv \"GET /export-2.csv HTTP/1.1\" 200 - 8192 8192 12 4 \"-\" \"aws-cli\"",
+            s3_log_time(in_window_1 + Duration::minutes(1))
+        ),
+        format!(
+            "owner123 customer-exports {} 203.0.113.5 arn:aws:iam::999988887777:role/ExternalReader REQ3 REST.GET.BUCKET - \"GET / HTTP/1.1\" 200 - 1024 1024 8 3 \"-\" \"aws-cli\"",
+            s3_log_time(in_window_1 + Duration::minutes(2))
+        ),
+        // Line outside the exposure window: ignored.
+        format!(
+            "owner123 customer-exports {} 198.51.100.9 - REQ4 REST.GET.OBJECT old.csv \"GET /old.csv HTTP/1.1\" 200 - 512 512 4 2 \"-\" \"curl\"",
+            s3_log_time(before_window)
+        ),
+    ]
+    .join("\n");
+    let log_2 = [
+        // Own-account read inside the exposure window.
+        format!(
+            "owner123 customer-exports {} 10.0.0.12 arn:aws:iam::111122223333:role/AppWorker REQ5 REST.GET.OBJECT customers.csv \"GET /customers.csv HTTP/1.1\" 200 - 4096 4096 9 3 \"-\" \"aws-sdk\"",
+            s3_log_time(in_window_2)
+        ),
+    ]
+    .join("\n");
+
+    let mut objects = HashMap::new();
+    objects.insert(key_1.clone(), log_1);
+    objects.insert(key_2.clone(), log_2);
+
+    let (base, seen_calls, server_handle) = start_mock_s3(
+        "customer-exports".to_string(),
+        "access-logs-bucket".to_string(),
+        "logs/".to_string(),
+        objects,
+    )
+    .await?;
+
+    let clouds = Arc::new(Clouds::local(
+        &base,
+        AwsKeys {
+            access_key_id: "SERVERKEY".to_string(),
+            secret_access_key: "SERVERSECRET".to_string(),
+            session_token: None,
+        },
+    )?);
+    let Some(platform) = Platform::start_with_clouds(clouds).await? else {
+        server_handle.abort();
+        return Ok(());
+    };
+
+    let (member, _) = platform.member_with(&[("SecurityMember", &[])]).await?;
+    let reader_without_access = platform
+        .member("ReadSecurityCase,ReadDataStore,ReadDataStoreFinding")
+        .await?;
+    let (bucket_id, connection_id) = seed_logged_s3_store(
+        &platform,
+        "customer-exports",
+        "aws:s3:111122223333:customer-exports",
+        "content",
+        "111122223333",
+    )
+    .await?;
+    let case_id = case(&platform, &["aws:s3:111122223333:customer-exports"]).await?;
+    issue(&platform, bucket_id, case_id, "public-read", "Critical").await?;
+    let case_text = case_id.to_string();
+
+    // Start the assessment first, then read S3 server access logs.
+    let (status, _) = ask(&platform, &member, &case_text, "/assess", json!({})).await?;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, read_resp) = ask(&platform, &member, &case_text, "/read-logs", json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{read_resp}");
+
+    let log_read = &read_resp["view"]["reads"]["fromLogs"];
+    assert_eq!(log_read["status"], json!("Read"), "{read_resp}");
+    assert_eq!(log_read["isComplete"], json!(true));
+    assert_eq!(log_read["logFilesRead"], json!(2));
+    assert_eq!(log_read["anonymous"]["reads"], json!(1));
+    assert_eq!(log_read["anonymous"]["addresses"], json!(1));
+    assert_eq!(log_read["outside"]["reads"], json!(1));
+    assert_eq!(log_read["outside"]["accounts"], json!(1));
+    assert_eq!(log_read["own"]["reads"], json!(1));
+    assert_eq!(log_read["listingsFromOutside"], json!(1));
+    assert_eq!(read_resp["view"]["reads"]["isFromLogsCurrent"], json!(true));
+    assert_eq!(read_resp["view"]["reads"]["isReadFromOutside"], json!(true));
+
+    // SecurityMember has ReadDataStoreAccess, so outsidePrincipals names the outside caller.
+    let principals = log_read["outsidePrincipals"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(principals.len(), 1, "{log_read}");
+    assert_eq!(
+        principals[0]["principal"],
+        json!("arn:aws:iam::999988887777:role/ExternalReader")
+    );
+    assert_eq!(principals[0]["reads"], json!(1));
+
+    // A reader without ReadDataStoreAccess still sees counts, never outsidePrincipals names.
+    let (status, limited) =
+        ask(&platform, &reader_without_access, &case_text, "", json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{limited}");
+    assert_eq!(
+        limited["view"]["reads"]["fromLogs"]["outside"]["reads"],
+        json!(1)
+    );
+    assert!(
+        limited["view"]["reads"]["fromLogs"]["outsidePrincipals"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{limited}"
+    );
+    assert!(
+        limited["assessment"]["logRead"]["outsidePrincipals"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{limited}"
+    );
+
+    // Persisted on SecurityCase.exposureAssessment + SecurityCaseFeed timeline written without raw secrets/ARNs.
+    let (stored, lines) = kept(&platform, case_id).await?;
+    assert_eq!(stored["logRead"]["status"], json!("Read"));
+    assert_eq!(stored["logRead"]["logFilesRead"], json!(2));
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[1].contains("read the store's access logs"),
+        "{lines:?}"
+    );
+    assert!(lines[1].contains("2 reads from outside"), "{lines:?}");
+    assert!(!lines[1].contains("999988887777"), "{lines:?}");
+    assert!(!lines[1].contains("customers.csv"), "{lines:?}");
+
+    // Mock S3 received GetBucketLogging, ListObjectsV2, and both GetObject calls.
+    let calls = seen_calls.lock().clone();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c == "GetBucketLogging:eu-west-1/customer-exports"),
+        "{calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| c == "ListObjectsV2:eu-west-1/access-logs-bucket"),
+        "{calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| c == &format!("GetObject:eu-west-1/access-logs-bucket/{key_1}")),
+        "{calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| c == &format!("GetObject:eu-west-1/access-logs-bucket/{key_2}")),
+        "{calls:?}"
+    );
+
+    // Downgrading CloudConnection.config.dataSecurity to "configuration" yields NotReadable/NoContentAccess.
+    sqlx::query(
+        r#"UPDATE "CloudConnection"
+           SET "config" = jsonb_set("config", '{dataSecurity}', '"configuration"')
+           WHERE "_id" = $1"#,
+    )
+    .bind(connection_id)
+    .execute(&platform.pool)
+    .await?;
+    let (status, no_access) = ask(&platform, &member, &case_text, "/read-logs", json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{no_access}");
+    assert_eq!(
+        no_access["view"]["reads"]["fromLogs"]["status"],
+        json!("NotReadable")
+    );
+    assert_eq!(
+        no_access["view"]["reads"]["fromLogs"]["reason"],
+        json!("NoContentAccess")
+    );
+
+    server_handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn assess_exposure_job_reads_s3_access_logs_before_oneuptime_ai_writes_up_the_exposure(
+) -> TestResult {
+    let now = Utc::now();
+    let in_window = now - Duration::hours(8);
+    let key = format!(
+        "logs/{}-OWN",
+        s3_key_stamp(in_window + Duration::minutes(5))
+    );
+    let own_only_log = format!(
+        "owner123 auto-exports {} 10.0.1.4 arn:aws:iam::111122223333:role/InternalBatch REQ9 REST.GET.OBJECT data.parquet \"GET /data.parquet HTTP/1.1\" 200 - 2048 2048 6 2 \"-\" \"aws-sdk\"",
+        s3_log_time(in_window)
+    );
+    let mut objects = HashMap::new();
+    objects.insert(key, own_only_log);
+
+    let (base, _seen, server_handle) = start_mock_s3(
+        "auto-exports".to_string(),
+        "auto-access-logs".to_string(),
+        "logs/".to_string(),
+        objects,
+    )
+    .await?;
+    let clouds = Clouds::local(
+        &base,
+        AwsKeys {
+            access_key_id: "SERVERKEY".to_string(),
+            secret_access_key: "SERVERSECRET".to_string(),
+            session_token: None,
+        },
+    )?;
+
+    let Some(platform) = Platform::start(None).await? else {
+        server_handle.abort();
+        return Ok(());
+    };
+    platform
+        .run(&[
+            r#"UPDATE "Project" SET "enableAi" = true, "enableAutomaticDataSecurityAi" = true
+               WHERE "_id" = '{project}'"#,
+        ])
+        .await?;
+    let (bucket_id, _) = seed_logged_s3_store(
+        &platform,
+        "auto-exports",
+        "aws:s3:111122223333:auto-exports",
+        "content",
+        "111122223333",
+    )
+    .await?;
+    let opened = case(&platform, &["aws:s3:111122223333:auto-exports"]).await?;
+    let critical = issue(&platform, bucket_id, opened, "public-read", "Critical").await?;
+
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(platform.pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let dashboard = DashboardUrl::new(true, "oneuptime.example.com");
+    let secret = PlatformConfig::default().encryption_secret;
+    let desk = Desk {
+        service: &service,
+        pool: &platform.pool,
+        clickhouse: None,
+        dashboard: &dashboard,
+        clouds: Some(&clouds),
+        secrets: (&secret, None),
+        project_id: Uuid::parse_str(platform.project)?,
+        now,
+    };
+    let model = Model::answering(&write_up());
+    let outcome = run(&desk, model.as_ref(), opened, critical).await;
+    assert!(outcome.started);
+    assert_eq!(outcome.ai_skipped, None);
+
+    // OneUptime AI received the S3 access log read fact in its prompt before drafting.
+    let calls = model.calls();
+    assert_eq!(calls.len(), 1);
+    let prompt_json: Value = serde_json::from_str(&calls[0].messages[1].content)?;
+    let facts_text = prompt_json["facts"].to_string();
+    assert!(
+        facts_text.contains("no read from outside") || facts_text.contains("access logs"),
+        "expected access log fact in AI prompt, got: {facts_text}"
+    );
+
+    // Stored assessment has logRead + timeline has all 3 steps in exact order.
+    let (stored, lines) = kept(&platform, opened).await?;
+    assert_eq!(stored["logRead"]["status"], json!("Read"));
+    assert_eq!(stored["logRead"]["own"]["reads"], json!(1));
+    assert_eq!(stored["logRead"]["outside"]["reads"], json!(0));
+    assert_eq!(stored["logRead"]["anonymous"]["reads"], json!(0));
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(
+        lines[0].contains("Data Security assessed this exposure"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].contains("Data Security read the store's access logs")
+            && lines[1].contains("no read from outside"),
+        "{lines:?}"
+    );
+    assert!(lines[2].contains("OneUptime AI wrote up"), "{lines:?}");
+
+    server_handle.abort();
     Ok(())
 }

@@ -101,7 +101,7 @@ const TRANSIENT_CODES: [&str; 7] = [
 ];
 
 /// `getAwsPartition`.
-fn partition(region: &str) -> &'static str {
+pub(crate) fn partition(region: &str) -> &'static str {
     let region = region.trim().to_lowercase();
     if region.starts_with("cn-") {
         "aws-cn"
@@ -389,6 +389,100 @@ pub(crate) async fn read_rest(
         };
         let status = response.status().as_u16();
         // A REST API names its error in a header as often as in its body.
+        let error_type = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.split(':').next().unwrap_or_default().to_string())
+            .unwrap_or_default();
+        let text = response.text().await.unwrap_or_default();
+        if (200..300).contains(&status) {
+            return Ok(serde_json::from_str::<Value>(&text)
+                .ok()
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({})));
+        }
+        let code = Some(error_code(&text))
+            .filter(|code| !code.is_empty())
+            .unwrap_or(error_type);
+        let throttled = THROTTLING_CODES.contains(&code.as_str()) || status == 429;
+        let transient =
+            TRANSIENT_CODES.contains(&code.as_str()) || matches!(status, 500 | 502 | 503 | 504);
+        if (throttled || transient) && attempt < clouds.attempts {
+            clouds.pause(attempt).await;
+            continue;
+        }
+        let body = if text.trim_start().starts_with('{') || code.is_empty() {
+            text
+        } else {
+            json!({ "__type": code, "message": text }).to_string()
+        };
+        let mut error = classify(provider_title, step, status, &body, &secrets);
+        if status == 403 && error.kind == FailureKind::Other {
+            error.kind = FailureKind::Permission;
+        }
+        return Err(error.into());
+    }
+}
+
+/// A POST of an AWS REST JSON API (`sendAwsRestRequest` with `method: "POST"`, `isSafeToRepeat:
+/// true`): signed for `service` and `region` against `base` + `path`, every try a request of the
+/// read's budget, sent again when AWS asks to slow down or fails for now. Its JSON answer, `{}`
+/// when it has none.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn post_rest_to(
+    clouds: &Clouds,
+    keys: &AwsKeys,
+    base: &str,
+    service: &str,
+    region: &str,
+    path: &str,
+    body: &Value,
+    step: &str,
+    provider_title: &str,
+    budget: &ReadBudget,
+) -> Result<Value, ReadError> {
+    let url = format!("{}{path}", base.trim_end_matches('/'));
+    let payload = body.to_string();
+    let secrets: Vec<&str> = std::iter::once(keys.secret_access_key.as_str())
+        .chain(keys.session_token.as_deref())
+        .collect();
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        budget.spend()?;
+        let headers = ou_notifications::sign_aws_sigv4(
+            "POST",
+            &url,
+            region,
+            service,
+            keys.access_key_id.trim(),
+            &keys.secret_access_key,
+            keys.session_token.as_deref(),
+            payload.as_bytes(),
+            Utc::now(),
+        )
+        .map_err(|e| CloudError::settings(format!("The AWS request could not be signed: {e}")))?;
+        let sent = clouds
+            .http
+            .post(&url)
+            .headers(headers)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::ACCEPT, "application/json")
+            .body(payload.clone())
+            .send()
+            .await;
+        let response = match sent {
+            Ok(response) => response,
+            Err(error) => {
+                if attempt < clouds.attempts {
+                    clouds.pause(attempt).await;
+                    continue;
+                }
+                return Err(CloudError::unreachable(provider_title, step, &error).into());
+            }
+        };
+        let status = response.status().as_u16();
         let error_type = response
             .headers()
             .get("x-amzn-errortype")

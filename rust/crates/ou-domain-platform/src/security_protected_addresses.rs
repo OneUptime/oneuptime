@@ -329,7 +329,7 @@ impl AddressProtection {
 
     /// The same, told to someone who may not read the record that holds it: only that the
     /// address is the project's own.
-    fn withheld(&self) -> Self {
+    pub(crate) fn withheld(&self) -> Self {
         Self {
             source: self.source,
             protected_value: self.protected_value.clone(),
@@ -338,6 +338,16 @@ impl AddressProtection {
             location: None,
             record_id: None,
             block: self.block.clone(),
+        }
+    }
+
+    /// The protection with any record name/kind/location omitted (`withoutRecordNames`): everyone
+    /// who reads a finding or case reads it, and may not have permission to read that record.
+    pub fn without_record_names(&self) -> Self {
+        if self.source.is_record_source() {
+            self.withheld()
+        } else {
+            self.clone()
         }
     }
 
@@ -367,7 +377,7 @@ impl AddressProtection {
     }
 
     /// The sentence that says what protects it (`getSecurityProtectionSentence`).
-    fn sentence(&self) -> &'static str {
+    pub(crate) fn sentence(&self) -> &'static str {
         if self.source.is_record_source() && self.name.is_empty() {
             return if parse(&self.protected_value).is_some() {
                 OWN_ADDRESS
@@ -414,7 +424,7 @@ pub fn describe_protection(value: &str, protection: &AddressProtection) -> Strin
 /// (`getSecurityProtectionLead`): a range that holds a protected address, an address inside a
 /// protected range, a domain that would block a protected one under it, or a domain or a URL
 /// under a protected domain.
-fn protection_lead(value: &str, protected_value: &str) -> Option<&'static str> {
+pub(crate) fn protection_lead(value: &str, protected_value: &str) -> Option<&'static str> {
     if let (Some(value), Some(protected)) = (parse(value), parse(protected_value)) {
         if value.prefix_length == protected.prefix_length && contains_block(&value, &protected) {
             return None;
@@ -712,6 +722,22 @@ impl FeedProtectionCheck {
     pub fn protection_of(&self, entry: &str) -> Option<&AddressProtection> {
         let block = parse(entry)?;
         find_protection_among(&block, &self.protections)
+    }
+
+    /// What protects `block`, ignoring sources in `excluded` (for example `LocalRange` when
+    /// checking whether CrowdSec banned one of the project's own addresses).
+    pub fn protection_of_block_excluding(
+        &self,
+        block: &NetworkAddressBlock,
+        excluded: &[ProtectedAddressSource],
+    ) -> Option<&AddressProtection> {
+        self.protections.iter().find(|protection| {
+            !excluded.contains(&protection.source)
+                && protection
+                    .block
+                    .as_ref()
+                    .is_some_and(|protected| overlaps(block, protected))
+        })
     }
 }
 

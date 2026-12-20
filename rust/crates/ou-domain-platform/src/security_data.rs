@@ -22,12 +22,10 @@ use crate::security_protected_addresses::ProtectedAddressGroup;
 use crate::state::{
     BlocklistFeedEntry, CallerPrincipal, DataSourceQueryRequest, DataSourceRecord,
     PlatformDomainState, PlaybookRunStatus, PlaybookStepTarget, SecurityBlocklistFeedRecord,
-    SecurityPlaybookRunRecord,
 };
 use crate::telemetry_reads::service_filter_of;
 use crate::unserved::{
-    first_refusal, refusing, refusing_actions, refusing_each, Check, Holding, Model, Permissions,
-    Unserved,
+    first_refusal, refusing, refusing_actions, Check, Holding, Model, Permissions, Unserved,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
@@ -582,11 +580,14 @@ pub fn validate_narrowing_series_labels(
 pub fn routes() -> Router<Arc<PlatformDomainState>> {
     Router::new()
         // -- DetectionRuleAPI --
-        .merge(refusing_each(
-            "/detection-rule",
-            MethodFilter::POST,
-            &DETECTION_RULE_ACTIONS,
-        ))
+        .route(
+            "/detection-rule/draft-with-ai",
+            post(crate::detection_rule_draft::post_draft_with_ai),
+        )
+        .route(
+            "/detection-rule/retrohunt",
+            post(crate::detection_rule_retrohunt::post_retrohunt),
+        )
         .route(
             "/detection-rule/retention",
             post(crate::detection_rule_routes::post_retention),
@@ -696,9 +697,10 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             "/security-case/{caseId}/exposure-assessment/edit",
             post(crate::data_security::exposure::routes::edit_exposure),
         )
+        // Reads the store's own access logs for the exposure window (#10951).
         .route(
-            "/security-case/{caseId}/exposure-assessment/{action}",
-            refusing_actions(MethodFilter::POST, &EXPOSURE_ASSESSMENT_ACTIONS),
+            "/security-case/{caseId}/exposure-assessment/read-logs",
+            post(crate::data_security::exposure::routes::read_logs),
         )
         // -- SecurityCaseContextAPI --
         .route(
@@ -733,23 +735,16 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-playbook-run/block-address",
-            post(playbook_run_block_address),
+            post(crate::security_playbook_one_step::post_block_address),
         )
         .route(
             "/security-playbook-run/block-campaign",
-            post(playbook_run_block_campaign),
+            post(crate::security_playbook_one_step::post_block_campaign),
         )
         // -- SecurityWatchlistAPI --
         .merge(crate::security_watchlists::routes::routes())
         // -- SecurityAttackCampaignAPI --
-        .route(
-            "/security-event/attack-campaigns",
-            refusing(MethodFilter::POST, &ATTACK_CAMPAIGNS),
-        )
-        .route(
-            "/security-event/attack-campaigns/{action}",
-            refusing_actions(MethodFilter::POST, &ATTACK_CAMPAIGN_ACTIONS),
-        )
+        .merge(crate::security_attack_campaigns::routes())
         // -- Security Block / Policy / Connections --
         .route(
             "/security-automatic-response-policy/overview",
@@ -773,15 +768,23 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-block-cloud-waf/candidates",
-            refusing(MethodFilter::POST, &CLOUD_WAF),
+            post(crate::security_cloud_waf::routes::post_candidates),
         )
         .route(
             "/security-block-cloud-waf/check-access",
-            refusing(MethodFilter::POST, &CLOUD_WAF),
+            post(crate::security_cloud_waf::routes::post_check_access),
         )
         .route(
-            "/security-block-cloud-waf/{cloudWafId}/{action}",
-            refusing_actions(MethodFilter::POST, &CLOUD_WAF_ACTIONS),
+            "/security-block-cloud-waf/{cloudWafId}/check",
+            post(crate::security_cloud_waf::routes::post_check),
+        )
+        .route(
+            "/security-block-cloud-waf/{cloudWafId}/put-back",
+            post(crate::security_cloud_waf::routes::post_put_back),
+        )
+        .route(
+            "/security-block-cloud-waf/{cloudWafId}/remove",
+            post(crate::security_cloud_waf::routes::post_remove),
         )
         .route(
             "/security-event-connection/test",
@@ -797,11 +800,11 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-event-connection/{connectionId}/crowdsec/lift-ban",
-            refusing(MethodFilter::POST, &CROWDSEC_LIFT_BAN),
+            post(security_connections::post_crowdsec_lift_ban),
         )
         .route(
             "/security-event-connection/{connectionId}/blocking/{action}",
-            refusing(MethodFilter::POST, &CONNECTION_BLOCKING),
+            post(security_connections::post_blocking),
         )
         .route(
             "/security-event-destination/test",
@@ -813,7 +816,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-trusted-proxies/automatic",
-            refusing(MethodFilter::POST, &AUTOMATIC_TRUSTED_PROXIES),
+            post(crate::security_trusted_proxies::post_automatic),
         )
         .route(
             "/security-log-lines/check",
@@ -836,10 +839,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         // -- DataObservabilityAPI --
         .merge(crate::data_observability::store_routes::routes())
-        .route(
-            "/data-observability/alerts/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DO_ALERT_ACTIONS),
-        )
         .route(
             "/data-observability/checks/suggest",
             post(crate::data_observability::check_from_sentence::post_check_suggest),
@@ -869,8 +868,24 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             refusing_actions(MethodFilter::POST, &DATA_STORE_ACTIONS),
         )
         .route(
-            "/data-store-finding/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DATA_STORE_FINDING_ACTIONS),
+            "/data-store-finding/{id}/occurrences",
+            post(crate::data_security::telemetry::routes::finding_occurrences),
+        )
+        .route(
+            "/data-store-finding/{id}/scrub",
+            post(crate::data_security::telemetry::routes::finding_scrub),
+        )
+        .route(
+            "/data-store-finding/{id}/scrub-impact",
+            post(crate::data_security::telemetry::routes::finding_scrub_impact),
+        )
+        .route(
+            "/data-store-finding/{id}/drop-metric",
+            post(crate::data_security::telemetry::routes::finding_drop_metric),
+        )
+        .route(
+            "/data-store-finding/{id}/drop-metric-impact",
+            post(crate::data_security::telemetry::routes::finding_drop_metric_impact),
         )
         .route(
             "/data-security-issue/{id}/{action}",
@@ -887,7 +902,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/data-security-actions/run",
-            refusing(MethodFilter::POST, &DATA_SECURITY_ACTION_RUN),
+            post(crate::data_security::actions::route::post_run_data_security_action),
         )
         .route(
             "/data-security-custom-data-type/draft-with-ai",
@@ -2754,116 +2769,6 @@ async fn playbook_run_undo(
     )))
 }
 
-async fn playbook_run_block_address(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    start_one_step_block(&state, &headers, &body, false).await
-}
-
-async fn playbook_run_block_campaign(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    start_one_step_block(&state, &headers, &body, true).await
-}
-
-async fn start_one_step_block(
-    state: &PlatformDomainState,
-    headers: &RequestHeaders,
-    body: &Value,
-    is_campaign: bool,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, user_id, project_id) = assert_authenticated_project_member(headers)?;
-    state
-        .assert_product_is_on(ProductKey::SecurityEvents)
-        .await?;
-    assert_can_write(&principal)?;
-    // Node's `SecurityPlaybookRunAPI`: a one-step run is a playbook run that writes a block.
-    const ONE_STEP_BLOCK_REFUSED: &str =
-        "Blocking an address from a case takes a role that can run playbooks and block addresses.";
-    assert_table_permission(
-        &principal,
-        "SecurityPlaybookRun",
-        DatabaseRequestType::Create,
-        ONE_STEP_BLOCK_REFUSED,
-    )?;
-    assert_table_permission(
-        &principal,
-        "SecurityBlock",
-        DatabaseRequestType::Create,
-        ONE_STEP_BLOCK_REFUSED,
-    )?;
-
-    let addresses: Vec<String> = if is_campaign {
-        body.get("addresses")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToString::to_string)
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        body.get("address")
-            .and_then(Value::as_str)
-            .map(|a| vec![a.to_string()])
-            .unwrap_or_default()
-    };
-
-    if addresses.is_empty() {
-        return Err(PlatformError::BadData(
-            "At least one IP address is required to block.".to_string(),
-        ));
-    }
-
-    let run_id = Uuid::new_v4().to_string();
-    let targets = addresses
-        .into_iter()
-        .map(|addr| crate::state::PlaybookStepTarget {
-            value: addr,
-            kind: "ip".to_string(),
-            state: "Pending".to_string(),
-        })
-        .collect();
-    let run = SecurityPlaybookRunRecord {
-        id: run_id.clone(),
-        project_id,
-        security_case_id: body
-            .get("securityCaseId")
-            .and_then(Value::as_str)
-            .map(ToString::to_string),
-        playbook_name: if is_campaign {
-            "Block campaign".to_string()
-        } else {
-            "Block address".to_string()
-        },
-        status: PlaybookRunStatus::WaitingForApproval,
-        triggered_by_user_id: user_id,
-        current_step_index: 0,
-        step_results: vec![crate::state::PlaybookStepResult {
-            step_id: "block-step-1".to_string(),
-            step_index: 0,
-            title: "Block IP addresses".to_string(),
-            targets,
-            decision: None,
-            decided_by_user_id: None,
-            decision_comment: None,
-            kept_targets: Vec::new(),
-        }],
-        version: 1,
-    };
-    state.store.upsert_playbook_run(run).await?;
-
-    Ok(Json(json!({
-        "runId": run_id,
-        "needsApproval": true,
-    })))
-}
-
 // ============================================================================
 // SecurityBlocklistFeedAPI (Unauthenticated Firewall Feed + Rotation Grace)
 // ============================================================================
@@ -3616,43 +3521,6 @@ const SECURITY_EVENT_READER: &[Check] = &[
     Check::Permitted(SECURITY_EVENT_READ, READ_EVENTS_REFUSED),
 ];
 
-/// `DetectionRuleAPI`'s routes: a signed-in member who may use the rules,
-/// and, to run them over events, read those events.
-static DETECTION_RULE_ACTIONS: [(&str, Unserved); 2] = [
-    (
-        "draft-with-ai",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::Member,
-                Check::CanCreate(
-                    "DetectionRule",
-                    "Drafting a detection rule takes a role that can create detection rules.",
-                ),
-            ],
-            "Drafting a detection rule with OneUptime AI is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "retrohunt",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::Member,
-                Check::CanRead(
-                    "DetectionRule",
-                    "Running a rule on past events takes a role that can read detection rules.",
-                ),
-                Check::Permitted(
-                    SECURITY_EVENT_READ,
-                    "Running a rule on past events takes a role that can read security events.",
-                ),
-            ],
-            "Running a rule on past events is not served by this OneUptime server yet.",
-        ),
-    ),
-];
-
 /// `SecurityCaseAPI`'s reads of the events around a case or a resource:
 /// `/entity-activity`, `/connections`, `/connections/telemetry`,
 /// `/resource-security` and `/resource-security-scope`.
@@ -3759,96 +3627,6 @@ static SECURITY_CASE_CONTEXT_ACTIONS: [(&str, Unserved); 3] = [
     ),
 ];
 
-/// What attack campaigns are refused with here.
-const ATTACK_CAMPAIGNS_NOT_SERVED: &str =
-    "Attack campaigns are not served by this OneUptime server yet.";
-
-/// `SecurityAttackCampaignAPI`'s list: a reader of security events.
-static ATTACK_CAMPAIGNS: Unserved =
-    Unserved::thrown(SECURITY_EVENT_READER, ATTACK_CAMPAIGNS_NOT_SERVED);
-
-/// A reader of security events who may block: what a campaign's actions
-/// take (`readBlocker`).
-const CAMPAIGN_BLOCKER: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-        Check::Permitted(SECURITY_EVENT_READ, READ_EVENTS_REFUSED),
-        Check::CanCreate(
-            "SecurityBlock",
-            "Blocking or challenging a campaign takes a role that can block addresses: Security Member, Security Admin, Project Admin or Project Owner.",
-        ),
-    ],
-    ATTACK_CAMPAIGNS_NOT_SERVED,
-);
-
-/// A campaign's actions.
-static ATTACK_CAMPAIGN_ACTIONS: [(&str, Unserved); 5] = [
-    ("block-check", CAMPAIGN_BLOCKER),
-    ("block", CAMPAIGN_BLOCKER),
-    ("network-check", CAMPAIGN_BLOCKER),
-    ("network-challenge", CAMPAIGN_BLOCKER),
-    ("of-case-address", CAMPAIGN_BLOCKER),
-];
-
-/// `SecurityBlockCloudWafAPI`'s routes, each of which may change where the
-/// blocklist is enforced.
-static CLOUD_WAF: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanCreate(
-            "SecurityBlockCloudWaf",
-            "Adding, checking and removing a WAF takes a role that can change where the blocklist is enforced: Project Owner, Project Admin or Security Admin.",
-        ),
-    ],
-    "Cloud WAFs are not served by this OneUptime server yet.",
-);
-
-/// A WAF's own actions.
-static CLOUD_WAF_ACTIONS: [(&str, Unserved); 3] = [
-    ("check", CLOUD_WAF),
-    ("put-back", CLOUD_WAF),
-    ("remove", CLOUD_WAF),
-];
-
-/// Who may update a security event connection.
-const CONNECTION_UPDATE: Permissions = Permissions::Of(
-    Model::Table("SecurityEventConnection"),
-    DatabaseRequestType::Update,
-);
-
-/// `/:connectionId/crowdsec/lift-ban`.
-static CROWDSEC_LIFT_BAN: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-        Check::Permitted(
-            CONNECTION_UPDATE,
-            "Project Owners, Project Admins and Security Admins can lift CrowdSec's bans through a connection. Ask one of them, or lift it on the CrowdSec host.",
-        ),
-    ],
-    "Lifting CrowdSec's bans is not served by this OneUptime server yet.",
-);
-
-/// `/:connectionId/blocking/:action`, which reads the action after it has
-/// asked for the role.
-static CONNECTION_BLOCKING: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-        Check::Permitted(
-            CONNECTION_UPDATE,
-            "Project Owners, Project Admins and Security Admins can turn blocking on and off.",
-        ),
-    ],
-    "Turning blocking on and off is not served by this OneUptime server yet.",
-);
-
 /// `SecurityProtectedEntityAPI`'s `/automatic`.
 static AUTOMATIC_PROTECTIONS: Unserved = Unserved::thrown(
     &[
@@ -3911,16 +3689,6 @@ async fn automatic_protections(
         Err(error) => error.into_response(),
     }
 }
-
-/// `SecurityTrustedProxiesAPI`'s `/security-trusted-proxies/automatic`.
-static AUTOMATIC_TRUSTED_PROXIES: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-    ],
-    "Finding your trusted proxies is not served by this OneUptime server yet.",
-);
 
 // ---- Data Observability ----------------------------------------------------
 
@@ -4041,9 +3809,6 @@ pub(crate) const DO_CONNECT: Unserved = Unserved::thrown(
     DATA_OBSERVABILITY_NOT_SERVED,
 );
 
-/// `/data-observability/alerts/:id/:action`.
-static DO_ALERT_ACTIONS: [(&str, Unserved); 1] = [("explanation", DO_READ)];
-
 // ---- Data Security ----------------------------------------------------------
 
 /// What Data Security's routes are refused with here.
@@ -4129,7 +3894,7 @@ const DS_WORK_ISSUES: Unserved = data_security_route!(
 );
 
 /// `DATA_SECURITY_SCRUB_PERMISSIONS`: who may scrub a finding's data.
-const DS_SCRUB: Unserved = data_security_route!(
+pub(crate) const DS_SCRUB: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "CreateProjectLogScrubRule",
@@ -4138,14 +3903,14 @@ const DS_SCRUB: Unserved = data_security_route!(
 );
 
 /// `DROP_METRIC_PERMISSIONS`.
-const DS_DROP_METRIC: Unserved = data_security_route!(
+pub(crate) const DS_DROP_METRIC: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "CreateProjectMetricPipelineRule",
 );
 
 /// `OCCURRENCE_PERMISSIONS`.
-const DS_OCCURRENCES: Unserved = data_security_route!(
+pub(crate) const DS_OCCURRENCES: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4189,15 +3954,6 @@ static DATA_STORE_ACTIONS: [(&str, Unserved); 4] = [
     ("respond", DS_OPERATE),
     ("response-actions", DS_READ),
     ("impact-assessment", DS_READ_ISSUES),
-];
-
-/// `/data-store-finding/:id/:action`.
-static DATA_STORE_FINDING_ACTIONS: [(&str, Unserved); 5] = [
-    ("scrub", DS_SCRUB),
-    ("scrub-impact", DS_SCRUB),
-    ("drop-metric-impact", DS_DROP_METRIC),
-    ("drop-metric", DS_DROP_METRIC),
-    ("occurrences", DS_OCCURRENCES),
 ];
 
 /// `fix-with-ai` on a Data Security issue: starts a task in Code too.
@@ -4312,13 +4068,9 @@ pub(crate) const DS_ASSESS_EXPOSURE: Unserved = data_security_route!(
     "EditSecurityCase",
 );
 
-/// `/security-case/:id/exposure-assessment/:action`: the actions not served yet (`assess`,
-/// `people`, `held-for`, `draft` and `edit` are, on paths of their own).
-static EXPOSURE_ASSESSMENT_ACTIONS: [(&str, Unserved); 1] = [("read-logs", DS_ASSESS_EXPOSURE)];
-
 /// `DataSecurityActionAPI`'s run: a person of the project or its API key,
 /// with no sign-in middleware ahead of it.
-static DATA_SECURITY_ACTION_RUN: Unserved = Unserved::thrown(
+pub(crate) static DATA_SECURITY_ACTION_RUN: Unserved = Unserved::thrown(
     &[Check::DataSecurityActionProducts, Check::Principal],
     DATA_SECURITY_NOT_SERVED,
 );

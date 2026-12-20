@@ -28,12 +28,17 @@ use crate::data_observability::asset_facts::{
     DATA_OBSERVABILITY_METRICS, ROW_COUNT_CHANGE_MIN_ROWS,
 };
 use crate::data_observability::check_ingest::{next_collection_time, IngestStore};
+use crate::data_observability::engines::UnwatchedTable;
+use crate::data_observability::lineage::columns::{
+    mappings_json, merge_column_mappings, read_column_mappings, ColumnMapping,
+};
 use crate::data_observability::metric_rows::{
     build_metric_row, write_metric_rows, MetricRowsWriter, MetricValue, METRIC_ROWS_PER_INSERT,
 };
 use crate::data_observability::personal_data_columns::{
     find_new_personal_data_columns, merge_new_personal_data_columns, NewPersonalDataColumn,
 };
+use crate::data_observability::spend_ingest::record_warehouse_spend;
 use crate::data_observability::table_health::{
     CollectedLineageEdge, CollectedTable, TableHealthSnapshot, TableHealthTarget,
 };
@@ -86,6 +91,8 @@ pub struct TableHealthIngestResult {
     pub dropped: usize,
     /// Tables back.
     pub restored: usize,
+    /// Tables still in the database that are no longer watched and were forgotten (`#12552`).
+    pub forgotten: usize,
     /// Column changes.
     pub schema_changes: usize,
     /// Metric rows written.
@@ -1012,9 +1019,24 @@ pub async fn record_snapshot(
         }
     }
 
+    // Still in the database, and no longer watched: forgotten, never dropped (#12552).
+    let (forgotten_keys, forgotten_count) = forget_unwatched_tables(
+        ctx.pool,
+        store,
+        &existing,
+        &seen_keys,
+        snapshot.unwatched_tables.as_deref(),
+    )
+    .await;
+    result.forgotten = forgotten_count;
+
     if snapshot.is_complete {
         for asset in &existing {
-            if asset.key.is_empty() || asset.previous.is_dropped || seen_keys.contains(&asset.key) {
+            if asset.key.is_empty()
+                || asset.previous.is_dropped
+                || seen_keys.contains(&asset.key)
+                || forgotten_keys.contains(&asset.key)
+            {
                 continue;
             }
             let marked = sqlx::query(
@@ -1072,11 +1094,15 @@ pub async fn record_snapshot(
     .map_err(|e| e.0)?;
     result.metric_rows = metric_rows.len();
 
-    if let Some(lineage) = &snapshot.lineage {
+    // A storage path has no lineage: only a database's own catalog does.
+    if let (Some(lineage), true) = (&snapshot.lineage, snapshot.engine != "storage") {
         // A cut table list leaves tables out that are still there.
         if !snapshot.is_complete {
             for asset in &existing {
-                if !asset.key.is_empty() && !asset.previous.is_dropped {
+                if !asset.key.is_empty()
+                    && !asset.previous.is_dropped
+                    && !forgotten_keys.contains(&asset.key)
+                {
                     asset_id_by_key
                         .entry(asset.key.clone())
                         .or_insert(asset.previous.id);
@@ -1088,6 +1114,7 @@ pub async fn record_snapshot(
             ctx.pool,
             ctx.service,
             store.project_id,
+            &snapshot.engine,
             snapshot
                 .target
                 .as_ref()
@@ -1106,6 +1133,26 @@ pub async fn record_snapshot(
         }
     }
 
+    // Spend is extra too: what cannot be kept never fails the collection.
+    if let Some(spend) = &snapshot.spend {
+        if let Err(error) = record_warehouse_spend(
+            ctx.pool,
+            ctx.service,
+            store.project_id,
+            store.id,
+            spend,
+            &asset_id_by_key,
+            collected_at,
+        )
+        .await
+        {
+            tracing::error!(
+                "Data Observability: could not record the spend of store {}: {error}",
+                store.id
+            );
+        }
+    }
+
     write_new_personal_data_columns(ctx.pool, store, &new_personal_data_columns, collected_at)
         .await;
     link_database_server(ctx.pool, store, snapshot.target.as_ref()).await;
@@ -1113,6 +1160,12 @@ pub async fn record_snapshot(
     let now = Utc::now();
     let message = (!snapshot.warnings.is_empty())
         .then(|| utf16_prefix(&snapshot.warnings.join("\n"), MAX_MESSAGE_LENGTH).to_string());
+    let update_skipped = snapshot.skipped_tables.is_some();
+    let skipped_json = snapshot
+        .skipped_tables
+        .as_ref()
+        .and_then(|opt| opt.as_ref())
+        .map(|s| s.to_json());
     sqlx::query(
         r#"UPDATE "DataStore"
            SET "tableHealthCollectedAt" = $2,
@@ -1121,7 +1174,8 @@ pub async fn record_snapshot(
                "tableHealthMessage" = $5,
                "tableHealthAssetCount" = $6,
                "tableHealthTarget" = COALESCE($7, "tableHealthTarget"),
-               "nextTableHealthCollectionAt" = $8,
+               "tableHealthSkippedTables" = CASE WHEN $8 THEN $9 ELSE "tableHealthSkippedTables" END,
+               "nextTableHealthCollectionAt" = $10,
                "updatedAt" = NOW()
            WHERE "_id" = $1"#,
     )
@@ -1132,6 +1186,8 @@ pub async fn record_snapshot(
     .bind(message)
     .bind(i32::try_from(seen_keys.len()).unwrap_or(i32::MAX))
     .bind(snapshot.target.as_ref().map(TableHealthTarget::to_json))
+    .bind(update_skipped)
+    .bind(skipped_json)
     .bind(next_collection_time(
         now,
         TABLE_HEALTH_COLLECTION_INTERVAL_IN_MINUTES,
@@ -1140,6 +1196,65 @@ pub async fn record_snapshot(
     .await
     .map_err(|e| e.to_string())?;
     Ok(result)
+}
+
+const TABLES_FORGOTTEN_PER_DELETE: usize = 100;
+
+/// Soft-deletes previously watched tables that the engine says still exist but are no longer
+/// watched (`forgetUnwatchedTables`, `#12552`).
+async fn forget_unwatched_tables(
+    pool: &PgPool,
+    store: &IngestStore,
+    existing: &[ExistingAsset],
+    seen_keys: &HashSet<String>,
+    unwatched: Option<&[UnwatchedTable]>,
+) -> (HashSet<String>, usize) {
+    let mut forgotten = HashSet::new();
+    let mut deleted = 0usize;
+    let Some(unwatched) = unwatched else {
+        return (forgotten, deleted);
+    };
+    if unwatched.is_empty() {
+        return (forgotten, deleted);
+    }
+    let unwatched_keys: HashSet<String> = unwatched
+        .iter()
+        .map(|t| data_table_key(&t.schema, &t.name))
+        .collect();
+    let mut ids = Vec::new();
+    for asset in existing {
+        if !asset.key.is_empty()
+            && unwatched_keys.contains(&asset.key)
+            && !seen_keys.contains(&asset.key)
+        {
+            ids.push(asset.previous.id);
+            forgotten.insert(asset.key.clone());
+        }
+    }
+    for batch in ids.chunks(TABLES_FORGOTTEN_PER_DELETE) {
+        let res = sqlx::query(
+            r#"UPDATE "DataAsset"
+               SET "deletedAt" = NOW(), "updatedAt" = NOW()
+               WHERE "projectId" = $1 AND "dataStoreId" = $2
+                 AND "_id" = ANY($3) AND "deletedAt" IS NULL"#,
+        )
+        .bind(store.project_id)
+        .bind(store.id)
+        .bind(batch)
+        .execute(pool)
+        .await;
+        match res {
+            Ok(_) => deleted += batch.len(),
+            Err(error) => {
+                tracing::error!(
+                    "Data Observability: could not forget {} tables of store {} that are no longer watched: {error}",
+                    batch.len(),
+                    store.id
+                );
+            }
+        }
+    }
+    (forgotten, deleted)
 }
 
 /// `TableHealthIngest.recordFailure`: the store says why, and when, and is tried again in
@@ -1306,6 +1421,124 @@ struct ResolvedEdge {
     downstream: Uuid,
     last_seen_at: DateTime<Utc>,
     seen_by: Option<String>,
+    column_mappings: Vec<ColumnMapping>,
+}
+
+struct ProjectCatalogRow {
+    store_kind: String,
+    database_name: Option<String>,
+    asset_id: Uuid,
+    schema_name: String,
+    table_name: String,
+}
+
+fn engine_kind_for_cross_database_lineage(engine: &str) -> Option<&'static str> {
+    match engine {
+        "bigquery" => Some("Google BigQuery Dataset"),
+        "databricks" => Some("Databricks"),
+        "snowflake" => Some("Snowflake"),
+        "clickhouse" => Some("ClickHouse"),
+        "athena" => Some("Amazon Athena"),
+        _ => None,
+    }
+}
+
+async fn load_project_catalog(
+    pool: &PgPool,
+    project_id: Uuid,
+    store_kind: &str,
+) -> Result<Vec<ProjectCatalogRow>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"SELECT da."_id" AS asset_id, da."schemaName", da."name",
+                  ds."kind", ds."tableHealthTarget"
+           FROM "DataAsset" da
+           INNER JOIN "DataStore" ds ON ds."_id" = da."dataStoreId"
+           WHERE da."projectId" = $1
+             AND da."deletedAt" IS NULL
+             AND da."isDropped" = false
+             AND ds."deletedAt" IS NULL
+             AND ds."isArchived" = false
+             AND ds."kind" = $2"#,
+    )
+    .bind(project_id)
+    .bind(store_kind)
+    .fetch_all(pool)
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let target: Option<Value> = row.try_get("tableHealthTarget")?;
+        let database_name = target
+            .as_ref()
+            .and_then(|t| t.get("databaseName"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty());
+        out.push(ProjectCatalogRow {
+            store_kind: row.try_get("kind")?,
+            database_name,
+            asset_id: row.try_get("asset_id")?,
+            schema_name: row
+                .try_get::<Option<String>, _>("schemaName")?
+                .unwrap_or_default()
+                .to_lowercase(),
+            table_name: row
+                .try_get::<Option<String>, _>("name")?
+                .unwrap_or_default()
+                .to_lowercase(),
+        });
+    }
+    Ok(out)
+}
+
+fn match_cross_database_upstream(
+    catalog: &[ProjectCatalogRow],
+    engine: &str,
+    edge: &CollectedLineageEdge,
+) -> Option<Uuid> {
+    let target_kind = engine_kind_for_cross_database_lineage(engine)?;
+    let want_schema = edge.upstream_schema.trim().to_lowercase();
+    let want_table = edge.upstream_table.trim().to_lowercase();
+    if want_schema.is_empty() || want_table.is_empty() {
+        return None;
+    }
+
+    // Mirrors `CollectedLineage.getUpstreamDataset` + `DatasetMatching.matchDataset`:
+    // - BigQuery / Databricks / Snowflake match against `upstream_database` (must equal the
+    //   candidate store's `databaseName`; multiple stores sharing the same database/project name
+    //   disambiguate by `(schema, table)`).
+    // - Athena matches `upstream_schema` as both `databaseName` and `schema`.
+    // - ClickHouse matches `upstream_schema` as `databaseName` (or a server-wide store with
+    //   `databaseName = None`) and `schema`.
+    let (want_db, allow_server_wide) = match engine {
+        "bigquery" | "databricks" | "snowflake" => {
+            let db = edge
+                .upstream_database
+                .as_deref()
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty())?;
+            (db, false)
+        }
+        "athena" => (want_schema.clone(), false),
+        "clickhouse" => (want_schema.clone(), true),
+        _ => return None,
+    };
+
+    let mut matches = catalog.iter().filter(|row| {
+        if row.store_kind != target_kind {
+            return false;
+        }
+        if row.schema_name != want_schema || row.table_name != want_table {
+            return false;
+        }
+        match row.database_name.as_deref() {
+            Some(store_db) => store_db == want_db,
+            None => allow_server_wide,
+        }
+    });
+    let first = matches.next()?;
+    // Ambiguous match across two stores: refuse to guess.
+    matches.next().is_none().then_some(first.asset_id)
 }
 
 /// `CollectedLineage.record`: the lineage a database says, kept as edges - once per pair and
@@ -1316,6 +1549,7 @@ async fn record_collected_lineage(
     pool: &PgPool,
     service: &PgService,
     project_id: Uuid,
+    engine: &str,
     database_name: Option<&str>,
     lineage: &[CollectedLineageEdge],
     is_view_lineage_complete: bool,
@@ -1323,9 +1557,9 @@ async fn record_collected_lineage(
     collected_at: DateTime<Utc>,
 ) -> Result<(), String> {
     let own_database = database_name.unwrap_or_default().to_lowercase();
-    // Each reported edge's tables, as watched tables of the store; another database's table
-    // is a dataset another store may hold, which no engine read here names.
+    let mut catalog: Option<Vec<ProjectCatalogRow>> = None;
     let mut edges: Vec<ResolvedEdge> = Vec::new();
+
     for edge in lineage {
         let Some(downstream) = asset_id_by_key
             .get(&data_table_key(
@@ -1340,13 +1574,29 @@ async fn record_collected_lineage(
             .upstream_database
             .as_deref()
             .is_none_or(|db| db.is_empty() || db.to_lowercase() == own_database);
-        let upstream = is_own
+        let mut upstream = is_own
             .then(|| {
                 asset_id_by_key
                     .get(&data_table_key(&edge.upstream_schema, &edge.upstream_table))
                     .copied()
             })
             .flatten();
+
+        if upstream.is_none() {
+            if let Some(kind) = engine_kind_for_cross_database_lineage(engine) {
+                if catalog.is_none() {
+                    catalog = Some(
+                        load_project_catalog(pool, project_id, kind)
+                            .await
+                            .map_err(|e| e.to_string())?,
+                    );
+                }
+                if let Some(rows) = &catalog {
+                    upstream = match_cross_database_upstream(rows, engine, edge);
+                }
+            }
+        }
+
         let Some(upstream) = upstream.filter(|id| *id != downstream) else {
             continue;
         };
@@ -1359,6 +1609,7 @@ async fn record_collected_lineage(
                 None => collected_at,
             },
             seen_by: edge.seen_by.clone(),
+            column_mappings: edge.column_mappings.clone(),
         });
     }
     let downstream_ids: Vec<Uuid> = if is_view_lineage_complete {
@@ -1369,19 +1620,31 @@ async fn record_collected_lineage(
     if downstream_ids.is_empty() {
         return Ok(());
     }
-    // Two rows of one pair keep the later sighting.
+    // Two rows of one pair keep the later sighting and merged column mappings.
     let mut by_key: BTreeMap<String, ResolvedEdge> = BTreeMap::new();
     for edge in edges {
         let key = collected_edge_key(&edge.source, edge.upstream, edge.downstream);
-        match by_key.get(&key) {
-            Some(known) if known.last_seen_at >= edge.last_seen_at => {}
-            _ => {
+        match by_key.get_mut(&key) {
+            Some(known) => {
+                let merged = if edge.column_mappings.is_empty() {
+                    known.column_mappings.clone()
+                } else {
+                    let edge_json = mappings_json(&edge.column_mappings);
+                    merge_column_mappings(&known.column_mappings, Some(&edge_json))
+                };
+                if edge.last_seen_at > known.last_seen_at {
+                    known.last_seen_at = edge.last_seen_at;
+                    known.seen_by = edge.seen_by.or_else(|| known.seen_by.take());
+                }
+                known.column_mappings = merged;
+            }
+            None => {
                 by_key.insert(key, edge);
             }
         }
     }
     let kept_rows = sqlx::query(
-        r#"SELECT "_id", "edgeKey", "source", "lastSeenAt", "seenBy"
+        r#"SELECT "_id", "edgeKey", "source", "lastSeenAt", "seenBy", "columnMappings"
            FROM "DataAssetLineage"
            WHERE "projectId" = $1 AND "downstreamDataAssetId" = ANY($2)
              AND "source" = ANY($3) AND "deletedAt" IS NULL"#,
@@ -1395,23 +1658,38 @@ async fn record_collected_lineage(
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
-    let mut kept: HashMap<String, (Uuid, String, DateTime<Utc>, Option<String>)> = HashMap::new();
+    struct KeptEdge {
+        id: Uuid,
+        source: String,
+        last_seen_at: DateTime<Utc>,
+        seen_by: Option<String>,
+        column_mappings: Vec<ColumnMapping>,
+    }
+    let mut kept: HashMap<String, KeptEdge> = HashMap::new();
     for row in &kept_rows {
         let key: Option<String> = row.try_get("edgeKey").map_err(|e| e.to_string())?;
         let seen: Option<DateTime<Utc>> = row.try_get("lastSeenAt").map_err(|e| e.to_string())?;
         let (Some(key), Some(seen)) = (key, seen) else {
             continue;
         };
+        let raw_mappings: Option<Value> =
+            row.try_get("columnMappings").map_err(|e| e.to_string())?;
+        let mappings = raw_mappings
+            .as_ref()
+            .map(read_column_mappings)
+            .unwrap_or_default();
         kept.insert(
             key,
-            (
-                row.try_get("_id").map_err(|e| e.to_string())?,
-                row.try_get::<Option<String>, _>("source")
+            KeptEdge {
+                id: row.try_get("_id").map_err(|e| e.to_string())?,
+                source: row
+                    .try_get::<Option<String>, _>("source")
                     .map_err(|e| e.to_string())?
                     .unwrap_or_else(|| "Pipeline".to_string()),
-                seen,
-                row.try_get("seenBy").map_err(|e| e.to_string())?,
-            ),
+                last_seen_at: seen,
+                seen_by: row.try_get("seenBy").map_err(|e| e.to_string())?,
+                column_mappings: mappings,
+            },
         );
     }
     let table = find_table("DataAssetLineage").ok_or("The DataAssetLineage table is unknown.")?;
@@ -1432,6 +1710,12 @@ async fn record_collected_lineage(
                 data.insert("source".to_string(), json!(edge.source));
                 data.insert("firstSeenAt".to_string(), json!(iso(edge.last_seen_at)));
                 data.insert("lastSeenAt".to_string(), json!(iso(edge.last_seen_at)));
+                if !edge.column_mappings.is_empty() {
+                    data.insert(
+                        "columnMappings".to_string(),
+                        mappings_json(&edge.column_mappings),
+                    );
+                }
                 if let Some(seen_by) = &edge.seen_by {
                     data.insert("seenBy".to_string(), json!(seen_by));
                 }
@@ -1445,21 +1729,33 @@ async fn record_collected_lineage(
                     );
                 }
             }
-            Some((id, _, last_seen_at, seen_by)) => {
+            Some(existing) => {
                 let precision = if edge.source == "Query History" {
                     QUERY_EDGE_SEEN_PRECISION_IN_SECONDS
                 } else {
                     VIEW_EDGE_SEEN_PRECISION_IN_SECONDS
                 };
-                if (edge.last_seen_at - *last_seen_at).num_milliseconds() >= precision * 1000 {
+                let edge_json = mappings_json(&edge.column_mappings);
+                let merged_mappings =
+                    merge_column_mappings(&existing.column_mappings, Some(&edge_json));
+                let has_new_columns = merged_mappings != existing.column_mappings;
+                if has_new_columns
+                    || (edge.last_seen_at - existing.last_seen_at).num_milliseconds()
+                        >= precision * 1000
+                {
+                    let updated_mappings = has_new_columns.then(|| mappings_json(&merged_mappings));
                     sqlx::query(
                         r#"UPDATE "DataAssetLineage"
-                           SET "lastSeenAt" = $2, "seenBy" = $3, "updatedAt" = NOW()
+                           SET "lastSeenAt" = $2,
+                               "seenBy" = $3,
+                               "columnMappings" = COALESCE($4, "columnMappings"),
+                               "updatedAt" = NOW()
                            WHERE "_id" = $1"#,
                     )
-                    .bind(id)
-                    .bind(edge.last_seen_at.max(*last_seen_at))
-                    .bind(edge.seen_by.clone().or_else(|| seen_by.clone()))
+                    .bind(existing.id)
+                    .bind(edge.last_seen_at.max(existing.last_seen_at))
+                    .bind(edge.seen_by.clone().or_else(|| existing.seen_by.clone()))
+                    .bind(updated_mappings)
                     .execute(pool)
                     .await
                     .map_err(|e| e.to_string())?;
@@ -1470,10 +1766,10 @@ async fn record_collected_lineage(
     if is_view_lineage_complete {
         let gone: Vec<Uuid> = kept
             .iter()
-            .filter(|(key, (_, source, _, _))| {
-                source == "View Definition" && !by_key.contains_key(*key)
+            .filter(|(key, existing)| {
+                existing.source == "View Definition" && !by_key.contains_key(*key)
             })
-            .map(|(_, (id, _, _, _))| *id)
+            .map(|(_, existing)| existing.id)
             .collect();
         if !gone.is_empty() {
             sqlx::query(

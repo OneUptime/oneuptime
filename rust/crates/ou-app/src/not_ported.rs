@@ -105,39 +105,8 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Attack campaigns are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-event/attack-campaigns",
-            "POST /api/security-event/attack-campaigns/block",
-            "POST /api/security-event/attack-campaigns/block-check",
-            "POST /api/security-event/attack-campaigns/network-challenge",
-            "POST /api/security-event/attack-campaigns/network-check",
-            "POST /api/security-event/attack-campaigns/of-case-address",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Cloud WAFs are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-block-cloud-waf/:cloudWafId/check",
-            "POST /api/security-block-cloud-waf/:cloudWafId/put-back",
-            "POST /api/security-block-cloud-waf/:cloudWafId/remove",
-            "POST /api/security-block-cloud-waf/candidates",
-            "POST /api/security-block-cloud-waf/check-access",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Data Observability is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/data-observability/alerts/:id/explanation",
-        ],
-        issue: 14516,
-    },
-    NotPortedRoute {
         answer: "Data Security is not served by this OneUptime server yet.",
         routes: &[
-            "POST /api/data-security-actions/run",
             "POST /api/data-security-custom-data-type/draft-with-ai",
             "POST /api/data-security-issue-group/:id/fix",
             "POST /api/data-security-issue-group/:id/fix-plan",
@@ -150,18 +119,12 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-security/audit-evidence",
             "POST /api/data-security/audit-evidence/draft",
             "POST /api/data-security/audit-evidence/edit",
-            "POST /api/data-store-finding/:id/drop-metric",
-            "POST /api/data-store-finding/:id/drop-metric-impact",
-            "POST /api/data-store-finding/:id/occurrences",
-            "POST /api/data-store-finding/:id/scrub",
-            "POST /api/data-store-finding/:id/scrub-impact",
             "POST /api/data-store/:id/draft-record",
             "POST /api/data-store/:id/impact-assessment",
             "POST /api/data-store/:id/impact-assessment/draft",
             "POST /api/data-store/:id/impact-assessment/edit",
             "POST /api/data-store/:id/respond",
             "POST /api/data-store/:id/response-actions",
-            "POST /api/security-case/:caseId/exposure-assessment/read-logs",
         ],
         issue: 14516,
     },
@@ -171,34 +134,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case/:caseId/ai-response/actions/:actionId/decline",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Drafting a detection rule with OneUptime AI is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/detection-rule/draft-with-ai",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Finding your trusted proxies is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-trusted-proxies/automatic",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Lifting CrowdSec's bans is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-event-connection/:connectionId/crowdsec/lift-ban",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-insight/deploy-regression-revert",
-        ],
-        issue: 14466,
     },
     NotPortedRoute {
         answer: "Reading how security is set up is not served by this OneUptime server yet.",
@@ -228,13 +163,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Running a rule on past events is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/detection-rule/retrohunt",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Running a security test is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/setup/test",
@@ -245,13 +173,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-triage/start",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Turning blocking on and off is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-event-connection/:connectionId/blocking/:action",
         ],
         issue: 14511,
     },
@@ -273,20 +194,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14524,
         missing: "Started following a linked fix at once: took a telemetry leak's baseline, set a pull request merged already waiting for the deploy that ships it and checked it, and said on the issue's timeline that OneUptime follows it to production.",
-    },
-    NotPortedHook {
-        table: "SecurityAutomaticResponsePolicy",
-        when: &[When::Update],
-        gap: Gap::Partial,
-        issue: 14511,
-        missing: "Ran the Rule Library's rules a ready policy acts on in real time once it was turned into its trial run or on, adding those the project had not got; here the project's rules stay as it left them.",
-    },
-    NotPortedHook {
-        table: "SecurityBlockCloudWaf",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14524,
-        missing: "Added an Azure WAF or Cloud Armor policy once its cloud said the connection may write it; here such a policy is refused, saying OneUptime could not ask its cloud.",
     },
     NotPortedHook {
         table: "SecurityCasePullRequest",

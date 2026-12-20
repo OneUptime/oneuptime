@@ -691,20 +691,25 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
     let router = common::router(state);
     let who = callers();
     let reading_events = "Reading security events is not served by this OneUptime server yet.";
-    let campaigns = "Attack campaigns are not served by this OneUptime server yet.";
+    let no_database = "The project's database is not reachable.";
     let case = Uuid::new_v4();
     let id = Uuid::new_v4();
 
     let mut routes = vec![
-        for_members(
-            "/api/detection-rule/draft-with-ai",
-            Some("Drafting a detection rule takes a role that can create detection rules."),
-            "Drafting a detection rule with OneUptime AI is not served by this OneUptime server yet.",
+        Route::post("/api/detection-rule/draft-with-ai").answers(
+            thrown(
+                StatusCode::BAD_REQUEST,
+                "Describe what the rule should detect, in a sentence or two.",
+            ),
+            sign_in_required(),
+            not_authorized("Drafting a detection rule takes a role that can create detection rules."),
+            not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
         ),
-        for_members(
-            "/api/detection-rule/retrohunt",
-            Some("Running a rule on past events takes a role that can read detection rules."),
-            "Running a rule on past events is not served by this OneUptime server yet.",
+        Route::post("/api/detection-rule/retrohunt").answers(
+            thrown(StatusCode::INTERNAL_SERVER_ERROR, no_database),
+            sign_in_required(),
+            not_authorized("Running a rule on past events takes a role that can read detection rules."),
+            not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
         ),
         for_members(
             "/api/security-case/incident-security",
@@ -742,7 +747,12 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             Some("Reading a list from its address takes a role that can edit watchlists."),
             "Reading a list from its address is not served by this OneUptime server yet.",
         ),
-        for_members("/api/security-event/attack-campaigns", Some(READ_EVENTS_REFUSED), campaigns),
+        Route::post("/api/security-event/attack-campaigns").answers(
+            thrown(StatusCode::INTERNAL_SERVER_ERROR, no_database),
+            sign_in_required(),
+            not_authorized(READ_EVENTS_REFUSED),
+            not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
+        ),
         for_principals(
             "/api/security-automatic-response-policy/overview",
             "Reading automatic response policies takes a role that can read playbooks.",
@@ -753,15 +763,27 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             "Checking an address takes a role that can block addresses.",
             "Checking an address is not served by this OneUptime server yet.",
         ),
-        for_members(
-            &format!("/api/security-event-connection/{id}/crowdsec/lift-ban"),
-            Some("Project Owners, Project Admins and Security Admins can lift CrowdSec's bans through a connection. Ask one of them, or lift it on the CrowdSec host."),
-            "Lifting CrowdSec's bans is not served by this OneUptime server yet.",
+        Route::post(format!("/api/security-event-connection/{id}/crowdsec/lift-ban")).answers(
+            thrown(
+                StatusCode::BAD_REQUEST,
+                "This server has no database to read connections from.",
+            ),
+            sign_in_required(),
+            not_authorized(
+                "Project Owners, Project Admins and Security Admins can lift CrowdSec's bans through a connection. Ask one of them, or lift it on the CrowdSec host.",
+            ),
+            not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
         ),
-        for_members(
-            &format!("/api/security-event-connection/{id}/blocking/turn-on"),
-            Some("Project Owners, Project Admins and Security Admins can turn blocking on and off."),
-            "Turning blocking on and off is not served by this OneUptime server yet.",
+        Route::post(format!("/api/security-event-connection/{id}/blocking/turn-on")).answers(
+            thrown(
+                StatusCode::BAD_REQUEST,
+                "This server has no database to read connections from.",
+            ),
+            sign_in_required(),
+            not_authorized(
+                "Project Owners, Project Admins and Security Admins can turn blocking on and off.",
+            ),
+            not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
         ),
         // Served since #15389: security_destination_test.rs sends the test event on
         // PostgreSQL. Here the store has no database to read a destination from, and who may
@@ -781,11 +803,6 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             "/api/security-protected-entity/automatic",
             "Reading what OneUptime protects takes a role that can read Protected Entities.",
             "Reading what OneUptime protects is not served by this OneUptime server yet.",
-        ),
-        for_members(
-            "/api/security-trusted-proxies/automatic",
-            None,
-            "Finding your trusted proxies is not served by this OneUptime server yet.",
         ),
         for_principals(
             "/api/security-user-erasure-request/progress",
@@ -829,30 +846,20 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         "network-challenge",
         "of-case-address",
     ] {
-        routes.push(for_members(
-            &format!("/api/security-event/attack-campaigns/{action}"),
-            Some(READ_EVENTS_REFUSED),
-            campaigns,
-        ));
+        routes.push(
+            Route::post(format!("/api/security-event/attack-campaigns/{action}")).answers(
+                thrown(StatusCode::INTERNAL_SERVER_ERROR, no_database),
+                sign_in_required(),
+                not_authorized(READ_EVENTS_REFUSED),
+                not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
+            ),
+        );
     }
     for action in ["destinations", "for-values", "repeat-offenders"] {
         routes.push(for_principals(
             &format!("/api/security-block/{action}"),
             "Reading where the blocklist is enforced takes a role that can read the blocklist.",
             "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
-        ));
-    }
-    for uri in [
-        "/api/security-block-cloud-waf/candidates".to_string(),
-        "/api/security-block-cloud-waf/check-access".to_string(),
-        format!("/api/security-block-cloud-waf/{id}/check"),
-        format!("/api/security-block-cloud-waf/{id}/put-back"),
-        format!("/api/security-block-cloud-waf/{id}/remove"),
-    ] {
-        routes.push(for_principals(
-            &uri,
-            "Adding, checking and removing a WAF takes a role that can change where the blocklist is enforced: Project Owner, Project Admin or Security Admin.",
-            "Cloud WAFs are not served by this OneUptime server yet.",
         ));
     }
     for (uri, by_key) in [

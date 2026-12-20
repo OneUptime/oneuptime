@@ -357,8 +357,6 @@ pub struct WaitsOn {
     pub issue: Option<&'static str>,
 }
 
-/// Where the Data Security routes and Ask AI's Data Security actions are tracked.
-const DATA_ROUTES_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14516";
 /// Where Ask AI's setup actions that are not ported yet are tracked.
 const SETUP_ACTIONS_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/15674";
 
@@ -370,16 +368,6 @@ pub fn waits_on(name: &str) -> WaitsOn {
     };
     let renamed = |why: &'static str| WaitsOn { why, issue: None };
     match name {
-        "apply_setup_health_fix"
-        | "set_up_paging"
-        | "add_to_on_call_policy"
-        | "invite_people"
-        | "set_how_to_reach_me"
-        | "add_monitors_to_status_page"
-        | "who_is_told" => waits(
-            "the Ask AI setup action it runs has not been ported to this server yet.",
-            SETUP_ACTIONS_ISSUE,
-        ),
         "sre_trace_waterfall" => renamed("it is this server's earlier name for get_trace: call get_trace instead."),
         "sre_metric_anomaly" => renamed("it is this server's earlier name for baseline_anomaly: call baseline_anomaly instead."),
         "sre_top_exceptions" => renamed("it is this server's earlier name for top_exceptions: call top_exceptions instead."),
@@ -387,10 +375,10 @@ pub fn waits_on(name: &str) -> WaitsOn {
         "sre_profile_hotspots" => renamed("it is this server's earlier name for get_profile_hotspots: call get_profile_hotspots instead."),
         "sre_recent_changes" => renamed("it is this server's earlier name for recent_changes: call recent_changes instead."),
         "list_auto_remediations" => renamed("it is this server's earlier name for list_auto_remediation_suggestions: call list_auto_remediation_suggestions instead."),
-        // The Data Security tools.
+        // The Setup tools whose Ask AI actions are not ported yet.
         _ => waits(
-            "the Ask AI Data Security action it runs, and the route that runs them (POST /api/data-security-actions/run), have not been ported to this server yet.",
-            DATA_ROUTES_ISSUE,
+            "the Ask AI setup action it runs has not been ported to this server yet.",
+            SETUP_ACTIONS_ISSUE,
         ),
     }
 }
@@ -410,18 +398,6 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     "set_how_to_reach_me",
     "add_monitors_to_status_page",
     "who_is_told",
-    // Data Security (DataSecurityTools): Ask AI's Data Security actions and their route are not
-    // ported (#14516).
-    "query_data_security_proposals",
-    "draft_data_security_rule",
-    "scrub_data_security_finding",
-    "judge_data_security_finding",
-    "change_data_security_issue",
-    "set_data_store_owners",
-    "save_data_security_rule",
-    "respond_on_data_store",
-    "fix_data_security_issue_with_ai",
-    "decide_data_security_proposal",
     // Names this server offered in place of Node's before it could run them
     "sre_trace_waterfall",
     "sre_metric_anomaly",
@@ -572,7 +548,11 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                 || table.starts_with("DetectionRule")
                 || table.starts_with("ThreatIntel")
         }
-        "data-security" => table.starts_with("DataSecurity") || table.starts_with("DataStore"),
+        "data-security" => {
+            table.starts_with("DataSecurity")
+                || table.starts_with("DataStore")
+                || crate::data_security_tools::is_data_security_tool(name)
+        }
         "data-observability" => {
             table.starts_with("DataAsset")
                 || table.starts_with("DataPipeline")
@@ -1574,6 +1554,7 @@ fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
     .chain(crate::setup_health_tool::setup_health_tool_descriptors())
     .chain(crate::data_table_tools::data_table_tool_descriptors())
     .chain(crate::setup_tools::setup_tool_descriptors())
+    .chain(crate::data_security_tools::data_security_tool_descriptors())
     .chain(crate::public_status_page_tools::public_status_page_tool_descriptors())
     .chain(crate::closed_loop_tools::closed_loop_tool_descriptors())
     .chain(crate::toolbox::descriptors())

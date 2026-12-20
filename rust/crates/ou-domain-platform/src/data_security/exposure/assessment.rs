@@ -24,14 +24,17 @@
 //! text a person edits and copies.
 
 use super::drafts::{edit_draft, hold_drafts_to_facts, merge_drafts};
+use super::log_reads::{LogRead, LogReadStatus};
 use super::prompt::{
     case_exposure_prompt, read_exposure_assessment_answer, EXPOSURE_ASSESSMENT_MAX_TOKENS,
     EXPOSURE_ASSESSMENT_TEMPERATURE,
 };
 use super::reader::{
-    may_change, may_read_access, read_checklist, read_scope, read_view, CaseScope, CaseStore,
-    ReadExposure, Said, CHANGE_REFUSED_MESSAGE, NOT_ABOUT_A_STORE_MESSAGE,
+    may_change, may_read_access, read_access_logs, read_checklist, read_scope, read_view,
+    CaseScope, CaseStore, ReadExposure, Said, CHANGE_REFUSED_MESSAGE, NOT_ABOUT_A_STORE_MESSAGE,
 };
+use super::reads::ReadsLogged;
+use super::s3_access_logs::{S3LogReadLimitsInTime, JOB_LOG_READ_LIMITS, PERSON_LOG_READ_LIMITS};
 use super::stored::{
     draftable_parts, read_stored, set_data_held_for, set_people_places, stale_parts, start,
     DraftPart, Starter, StoredAssessment,
@@ -46,6 +49,7 @@ use ou_ai::run_queue::{INSUFFICIENT_AI_BALANCE, PROJECT_DAILY_LIMIT_REACHED, PRO
 use ou_ai::ProjectLlm;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{DbError, InteractionProps, PgService};
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{
     create_feed_item, user_markdown, user_text, FeedItem, FeedTable, GRAY_500,
@@ -94,6 +98,10 @@ pub struct Desk<'a> {
     pub clickhouse: Option<&'a ClickHouseClient>,
     /// Where a person's page is, for the timeline to link them.
     pub dashboard: &'a DashboardUrl,
+    /// The clouds this server reaches, for reading S3 access logs.
+    pub clouds: Option<&'a Clouds>,
+    /// The encryption secret, and the one before it, for decrypting cloud connections.
+    pub secrets: (&'a str, Option<&'a str>),
     /// The project.
     pub project_id: Uuid,
     /// Now.
@@ -475,6 +483,148 @@ pub async fn set_data_held_for_person(
     )
     .await;
     read(desk, security_case_id, props).await
+}
+
+/// What the timeline says when a person or Data Security reads the store's access logs for the
+/// exposure's window (#10951).
+fn read_logs_line(log_read: &LogRead, by_whom: Option<&str>) -> String {
+    let outside = log_read.reads_from_outside().reads;
+    let is_read = log_read.status == LogReadStatus::Read;
+    let said = if !is_read {
+        "they could not be read.".to_string()
+    } else if outside > 0 {
+        format!(
+            "they show {outside} reads from outside your accounts{}.",
+            if log_read.is_complete {
+                ""
+            } else {
+                ", in the part read so far"
+            }
+        )
+    } else if log_read.is_complete {
+        "they show no read from outside your accounts.".to_string()
+    } else {
+        "the part read so far shows no read from outside your accounts.".to_string()
+    };
+    match by_whom.filter(|name| !name.is_empty()) {
+        Some(name) => {
+            format!("**{name}** read the store's access logs for the exposure's window: {said}")
+        }
+        None => {
+            format!("Data Security read the store's access logs for the exposure's window: {said}")
+        }
+    }
+}
+
+/// `readLogsForPerson`: a person asks OneUptime to read the store's access logs for the exposure's
+/// window (#10951).
+pub async fn read_logs_for_person(
+    desk: &Desk<'_>,
+    security_case_id: Uuid,
+    props: &InteractionProps,
+) -> Result<Value, DbError> {
+    let (scope, stored) = changeable(desk, security_case_id, props).await?;
+    read_and_keep_logs(
+        desk,
+        security_case_id,
+        &scope,
+        &stored,
+        PERSON_LOG_READ_LIMITS,
+        false,
+        props.user_id.as_deref(),
+    )
+    .await?;
+    read(desk, security_case_id, props).await
+}
+
+/// `readLogsOnItsOwn`: Data Security reads the store's access logs on its own as it assesses a
+/// case (`ExposureAssessmentRun`), longer and further, so the write-up rests on what they say.
+/// Only for a store whose reads are logged. Never fails: what goes wrong is logged.
+pub async fn read_logs_on_its_own(desk: &Desk<'_>, security_case_id: Uuid) -> Option<LogRead> {
+    let root = InteractionProps::root();
+    let scope = match read_scope(
+        desk.service,
+        desk.pool,
+        desk.project_id,
+        security_case_id,
+        &root,
+    )
+    .await
+    {
+        Ok(scope) => scope,
+        Err(error) => {
+            tracing::error!(
+                "DataSecurity: could not read the access logs for security case {security_case_id}'s exposure: {error}"
+            );
+            return None;
+        }
+    };
+    let stored = scope.stored.clone()?;
+    match read_and_keep_logs(
+        desk,
+        security_case_id,
+        &scope,
+        &stored,
+        JOB_LOG_READ_LIMITS,
+        true,
+        None,
+    )
+    .await
+    {
+        Ok(log_read) => log_read,
+        Err(error) => {
+            tracing::error!(
+                "DataSecurity: could not read the access logs for security case {security_case_id}'s exposure: {error}"
+            );
+            None
+        }
+    }
+}
+
+/// `readAndKeepLogs`: the logs read for the window as it is now, kept on the case over what it
+/// holds now.
+async fn read_and_keep_logs(
+    desk: &Desk<'_>,
+    security_case_id: Uuid,
+    scope: &CaseScope,
+    stored: &StoredAssessment,
+    limits: S3LogReadLimitsInTime,
+    only_where_logged: bool,
+    user_id: Option<&str>,
+) -> Result<Option<LogRead>, DbError> {
+    let context = read_context(desk, scope, stored).await?;
+    if only_where_logged && context.read.view.reads.logged != ReadsLogged::Logged {
+        return Ok(None);
+    }
+    let data_store_id = Uuid::parse_str(&stored.data_store_id)
+        .map_err(|_| DbError::NotFound(NOT_ABOUT_A_STORE_MESSAGE.to_string()))?;
+    let log_read = read_access_logs(
+        desk.pool,
+        desk.clouds,
+        desk.secrets,
+        desk.project_id,
+        data_store_id,
+        context.read.view.window.as_ref(),
+        limits,
+        desk.now,
+    )
+    .await;
+    let previous = read_kept(desk, security_case_id)
+        .await?
+        .and_then(|kept| read_stored(kept.as_ref()));
+    let Some(mut previous) = previous else {
+        return Ok(Some(log_read));
+    };
+    if previous.data_store_id != stored.data_store_id {
+        return Ok(Some(log_read));
+    }
+    previous.log_read = Some(log_read.clone());
+    save(desk.pool, security_case_id, &previous).await?;
+    write_timeline(desk, security_case_id, user_id, GRAY_500, |by_whom| {
+        read_logs_line(&log_read, by_whom.map(MarkdownText::as_str))
+    })
+    .await;
+    Ok(Some(log_read))
 }
 
 /// Why OneUptime AI wrote nothing on its own (`ExposureDraftSkip`).

@@ -14,11 +14,13 @@
 //!
 //! A finding the Traces or Exceptions product opens its own pull requests for (its "Open pull
 //! requests automatically" on) is that product's ([`super::telemetry_ai_routing`]), never fixed
-//! twice. Each fix is OneUptime's own - no person asked - and one per finding: a fix of the same
-//! trace or exception on its way, or that did its work, is not opened again. A deploy
-//! regression's revert is not opened by this server (#14466).
+//! twice. Each fix is OneUptime's own - no person asked - and one per finding (and per correlated
+//! episode): a fix of the same trace or exception on its way, or that did its work, is not opened
+//! again.
 
-use chrono::{Duration, Utc};
+use std::collections::HashSet;
+
+use chrono::{DateTime, Duration, Utc};
 use ou_code_host::task_type::CodeFixTaskType;
 use ou_db_pg::{DbError, InteractionProps};
 use serde_json::Value;
@@ -30,6 +32,8 @@ use super::exception_insight_fix::read_exception;
 use super::fix_performance::create_from_findings;
 use super::span_tree::PerformanceFinding;
 use crate::code_task::CodeTaskApiState;
+use crate::insight_scan::correlator::{is_duplicate_fix_suppressed, read_episode_key};
+use crate::insight_scan::priority_ranker::{rank_insights_for_routing, RankableInsight};
 
 /// The kind of a latency regression (`AIInsightType.TraceLatencyRegression`).
 const TRACE_LATENCY_REGRESSION: &str = "TraceLatencyRegression";
@@ -144,6 +148,9 @@ pub async fn route_new_latency_fix(
         return Ok(None);
     };
     let evidence: Option<Value> = insight.try_get("evidence").map_err(failed)?;
+    if is_duplicate_fix_suppressed(evidence.as_ref()) {
+        return Ok(None);
+    }
     let Some((trace_id, findings, locations)) = latency_fix_of(
         insight.try_get("traceId").map_err(failed)?,
         &evidence.unwrap_or(Value::Null),
@@ -196,8 +203,12 @@ pub async fn start_waiting_code_fault_fixes(
     let Some(fixes) = code.exception_fixes() else {
         return Ok(0);
     };
+    let now = Utc::now();
     let waiting = sqlx::query(
-        r#"SELECT "_id", "telemetryExceptionId" FROM "AIInsight"
+        r#"SELECT "_id", "telemetryExceptionId", "fingerprint", "title", "severity",
+                  "occurrenceCount", "lastSeenAt", "firstSeenAt", "serviceName",
+                  "telemetryServiceId", "evidence"
+             FROM "AIInsight"
             WHERE "projectId" = $1 AND "insightType" IN ('NewException', 'ExceptionSpike')
               AND "status" = 'ActionRequired' AND "fixAiRunId" IS NULL
               AND classification = 'code-fault' AND "telemetryExceptionId" IS NOT NULL
@@ -206,14 +217,80 @@ pub async fn start_waiting_code_fault_fixes(
                      "occurrenceCount" DESC, "lastSeenAt" DESC, "_id""#,
     )
     .bind(project_id)
-    .bind(Utc::now() - Duration::hours(CODE_FAULT_LOOK_HOURS))
+    .bind(now - Duration::hours(CODE_FAULT_LOOK_HOURS))
     .fetch_all(code.pool())
     .await?;
+    let rankable: Vec<RankableInsight> = waiting
+        .into_iter()
+        .filter_map(|row| {
+            let id: Uuid = row.try_get("_id").ok()?;
+            let detected_at: DateTime<Utc> = row
+                .try_get::<Option<DateTime<Utc>>, _>("lastSeenAt")
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    row.try_get::<Option<DateTime<Utc>>, _>("firstSeenAt")
+                        .ok()
+                        .flatten()
+                })
+                .unwrap_or(now);
+            Some(RankableInsight {
+                id,
+                fingerprint: row
+                    .try_get::<Option<String>, _>("fingerprint")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                title: row
+                    .try_get::<Option<String>, _>("title")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                severity: row
+                    .try_get::<Option<String>, _>("severity")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| "Medium".to_string()),
+                occurrence_count: row
+                    .try_get::<Option<i32>, _>("occurrenceCount")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(1),
+                detected_at,
+                service_name: row.try_get("serviceName").ok().flatten(),
+                telemetry_service_id: row.try_get("telemetryServiceId").ok().flatten(),
+                telemetry_exception_id: row.try_get("telemetryExceptionId").ok().flatten(),
+                evidence: row.try_get("evidence").ok().flatten(),
+            })
+        })
+        .collect();
+    let ranked = rank_insights_for_routing(
+        code.pool(),
+        code.clickhouse(),
+        project_id,
+        rankable,
+        now,
+        None,
+    )
+    .await;
     let root = InteractionProps::root();
+    let mut dispatched_episodes: HashSet<String> = HashSet::new();
     let mut opened = 0;
-    for insight in waiting {
-        let insight_id: Uuid = insight.try_get("_id")?;
-        let exception_id: Uuid = insight.try_get("telemetryExceptionId")?;
+    for insight in ranked {
+        let insight_id = insight.id;
+        if is_duplicate_fix_suppressed(insight.evidence.as_ref()) {
+            continue;
+        }
+        let episode_key = read_episode_key(insight.evidence.as_ref());
+        if episode_key
+            .as_deref()
+            .is_some_and(|key| dispatched_episodes.contains(key))
+        {
+            continue;
+        }
+        let Some(exception_id) = insight.telemetry_exception_id else {
+            continue;
+        };
         let Some(exception) = read_exception(code, &root, project_id, exception_id).await else {
             continue;
         };
@@ -232,6 +309,9 @@ pub async fn start_waiting_code_fault_fixes(
             .await;
         match started {
             Ok(run_id) => {
+                if let Some(key) = episode_key {
+                    dispatched_episodes.insert(key);
+                }
                 if link_fix(code.pool(), insight_id, run_id).await? {
                     opened += 1;
                 }

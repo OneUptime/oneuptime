@@ -6,10 +6,18 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
+use ou_db_ch::{
+    format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient, QuerySettings,
+    Statement,
+};
+use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_platform::data_observability::metric_rows::ClickHouseMetricRowsWriter;
 use ou_domain_platform::data_observability::table_usage::{
     projects_to_discover, TableUsageDiscovery,
 };
+use ou_domain_platform::data_observability::table_usage_jobs::discover_project_spans;
+use ou_domain_platform::data_observability::trace_job_discovery::TraceJobDiscovery;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -213,5 +221,311 @@ async fn a_services_calls_become_the_uses_of_each_table() -> TestResult {
         .discover_project(id(PROJECT), now + Duration::days(31))
         .await?;
     assert!(usages(&pool).await?.is_empty());
+    Ok(())
+}
+
+/// A job span with explicit start/end, root flag and status message.
+#[allow(clippy::too_many_arguments)]
+fn job_span(
+    kind: &str,
+    trace: &str,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    is_root: bool,
+    status: i32,
+    status_message: Option<&str>,
+    attributes: Value,
+) -> Value {
+    let nanos = |at: DateTime<Utc>| at.timestamp_nanos_opt().unwrap_or_default();
+    let keys: Vec<String> = attributes
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, _)| key.clone())
+        .collect();
+    json!({
+        "_id": Uuid::new_v4().to_string(),
+        "projectId": PROJECT,
+        "primaryEntityId": CHECKOUT,
+        "primaryEntityType": "OpenTelemetry",
+        "startTime": format_clickhouse_datetime64(start),
+        "endTime": format_clickhouse_datetime64(end),
+        "startTimeUnixNano": nanos(start),
+        "endTimeUnixNano": nanos(end),
+        "durationUnixNano": (end - start).num_nanoseconds().unwrap_or_default(),
+        "traceId": trace,
+        "spanId": Uuid::new_v4().simple().to_string(),
+        "sessionId": "",
+        "name": "job",
+        "kind": kind,
+        "statusCode": status,
+        "statusMessage": status_message,
+        "hasException": status == 2,
+        "isRootSpan": is_root,
+        "isLlmSpan": false,
+        "attributes": attributes,
+        "attributeKeys": keys,
+        "retentionDate": format_clickhouse_datetime(Utc::now() + Duration::days(30)),
+        "createdAt": format_clickhouse_datetime(start),
+    })
+}
+
+#[tokio::test]
+async fn kubernetes_cronjobs_and_timer_functions_are_discovered_from_spans_with_lineage_and_metrics(
+) -> TestResult {
+    let Some((_database, pool)) = database().await? else {
+        return Ok(());
+    };
+    let Some((_spans, clickhouse)) = ou_db_ch::testing::fresh_clickhouse().await? else {
+        return Ok(());
+    };
+    catalog(&pool).await?;
+
+    let now = at("2026-12-17T12:00:00Z");
+    let cron_start = now - Duration::minutes(20);
+    let cron_end = now - Duration::minutes(16); // 240s duration, quiet for 16m
+    let faas_start = now - Duration::minutes(15);
+    let faas_end = now - Duration::minutes(14); // 60s duration, quiet for 14m
+
+    // Seed an existing pipeline with a typical duration and an active circuit-breaker stop so
+    // the discovered run clears the stop and writes a duration ratio metric.
+    let existing_pipeline_id = Uuid::new_v4();
+    run(
+        &pool,
+        &format!(
+            r#"INSERT INTO "DataPipeline"
+                 ("_id", "version", "projectId", "jobNamespace", "jobName", "pipelineKey",
+                  "runCount", "typicalRunDurationInSeconds", "circuitBreakerStoppedAt",
+                  "circuitBreakerReasons", "firstSeenAt")
+               VALUES ('{existing_pipeline_id}', 1, '{PROJECT}', 'kubernetes://prod/data',
+                       'nightly-export', 'kubernetes://prod/data/nightly-export', 5, 100,
+                       '2026-12-17T11:00:00Z', '[{{"reason":"late"}}]'::jsonb, '2026-12-10T00:00:00Z')"#
+        ),
+    )
+    .await?;
+
+    insert(
+        &clickhouse,
+        &[
+            // 1. Kubernetes CronJob root span + DB read/write client spans.
+            job_span(
+                "SPAN_KIND_INTERNAL",
+                "trace-cron-1",
+                cron_start,
+                cron_end,
+                true,
+                0,
+                None,
+                json!({
+                    "resource.k8s.cronjob.name": "nightly-export",
+                    "resource.k8s.job.name": "nightly-export-28394110",
+                    "resource.k8s.cluster.name": "prod",
+                    "resource.k8s.namespace.name": "data",
+                }),
+            ),
+            job_span(
+                "SPAN_KIND_CLIENT",
+                "trace-cron-1",
+                cron_start + Duration::seconds(10),
+                cron_start + Duration::seconds(11),
+                false,
+                0,
+                None,
+                json!({
+                    "resource.k8s.cronjob.name": "nightly-export",
+                    "resource.k8s.job.name": "nightly-export-28394110",
+                    "resource.k8s.cluster.name": "prod",
+                    "resource.k8s.namespace.name": "data",
+                    "db.system.name": "postgresql",
+                    "db.namespace": "shop",
+                    "server.address": "db.internal",
+                    "db.collection.name": "public.customers",
+                    "db.operation.name": "SELECT",
+                }),
+            ),
+            job_span(
+                "SPAN_KIND_CLIENT",
+                "trace-cron-1",
+                cron_start + Duration::seconds(20),
+                cron_start + Duration::seconds(21),
+                false,
+                0,
+                None,
+                json!({
+                    "resource.k8s.cronjob.name": "nightly-export",
+                    "resource.k8s.job.name": "nightly-export-28394110",
+                    "resource.k8s.cluster.name": "prod",
+                    "resource.k8s.namespace.name": "data",
+                    "db.system.name": "postgresql",
+                    "db.namespace": "shop",
+                    "server.address": "db.internal",
+                    "db.collection.name": "public.orders",
+                    "db.operation.name": "INSERT",
+                }),
+            ),
+            // 2. Timer FaaS function whose root span failed.
+            job_span(
+                "SPAN_KIND_SERVER",
+                "trace-faas-1",
+                faas_start,
+                faas_end,
+                true,
+                2,
+                Some("out of memory"),
+                json!({
+                    "resource.faas.name": "hourly-sync",
+                    "faas.trigger": "timer",
+                    "faas.invocation_id": "inv-42",
+                    "resource.cloud.provider": "aws",
+                }),
+            ),
+            // 3. HTTP-triggered FaaS function: must be ignored (a service, not a job).
+            job_span(
+                "SPAN_KIND_SERVER",
+                "trace-http-1",
+                faas_start,
+                faas_end,
+                true,
+                0,
+                None,
+                json!({
+                    "resource.faas.name": "checkout-http",
+                    "faas.trigger": "http",
+                    "faas.invocation_id": "inv-http-1",
+                    "resource.cloud.provider": "aws",
+                }),
+            ),
+        ],
+    )
+    .await?;
+
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let writer = ClickHouseMetricRowsWriter::new(clickhouse.clone(), None);
+    let table_usage = TableUsageDiscovery {
+        pool: pool.clone(),
+        clickhouse: clickhouse.clone(),
+        cache: None,
+    };
+    let trace_jobs = TraceJobDiscovery {
+        pool: &pool,
+        service: &service,
+        clickhouse: &clickhouse,
+        writer: &writer,
+        retention: &MonitorMetricRetention::new(),
+    };
+
+    let (_usages, recorded_events) =
+        discover_project_spans(&table_usage, &trace_jobs, id(PROJECT), now).await?;
+    // 2 quiet runs -> 2 events each (START + COMPLETE/FAIL).
+    assert_eq!(recorded_events, 4);
+
+    // Pipelines: nightly-export updated (circuit breaker stop cleared!) and hourly-sync created;
+    // checkout-http was ignored.
+    let pipelines: Vec<Value> = sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+               'key', "pipelineKey",
+               'state', "lastRunState",
+               'runId', "lastRunId",
+               'duration', "lastRunDurationInSeconds",
+               'error', "lastErrorMessage",
+               'runCount', "runCount",
+               'cbStopped', "circuitBreakerStoppedAt" IS NOT NULL
+           )
+           FROM "DataPipeline"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "pipelineKey" ASC"#,
+    )
+    .bind(id(PROJECT))
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        pipelines,
+        vec![
+            json!({
+                "key": "function://aws/hourly-sync",
+                "state": "FAIL",
+                "runId": "inv-42",
+                "duration": 60,
+                "error": "out of memory",
+                "runCount": 1,
+                "cbStopped": false,
+            }),
+            json!({
+                "key": "kubernetes://prod/data/nightly-export",
+                "state": "COMPLETE",
+                "runId": "nightly-export-28394110",
+                "duration": 240,
+                "error": null,
+                "runCount": 6,
+                "cbStopped": false,
+            }),
+        ]
+    );
+
+    // Run row carries traceId and outputDataAssetIds.
+    let cron_run: Value = sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+               'state', "state",
+               'traceId', "traceId",
+               'outputs', "outputDataAssetIds"
+           )
+           FROM "DataPipelineRun"
+           WHERE "dataPipelineId" = $1 AND "runId" = 'nightly-export-28394110'"#,
+    )
+    .bind(existing_pipeline_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        cron_run,
+        json!({
+            "state": "COMPLETE",
+            "traceId": "trace-cron-1",
+            "outputs": [ORDERS],
+        })
+    );
+
+    // Lineage edges: writes:orders and customers->orders.
+    let edge_keys: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "edgeKey" FROM "DataAssetLineage"
+           WHERE "projectId" = $1 AND "dataPipelineId" = $2 AND "deletedAt" IS NULL
+           ORDER BY "edgeKey" ASC"#,
+    )
+    .bind(id(PROJECT))
+    .bind(existing_pipeline_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        edge_keys,
+        vec![
+            format!("{CUSTOMERS}:{ORDERS}:{existing_pipeline_id}"),
+            format!("writes:{ORDERS}:{existing_pipeline_id}"),
+        ]
+    );
+
+    // ClickHouse MetricItemV3 rows written for both ended runs.
+    let metrics = clickhouse
+        .query_statement_json_values(
+            &Statement::from_sql(format!(
+                "SELECT name, value, attributes['oneuptime.data.pipeline.name'] AS pipeline \
+                 FROM MetricItemV3 WHERE projectId = '{PROJECT}' \
+                 ORDER BY pipeline ASC, name ASC"
+            )),
+            &QuerySettings::interactive(),
+        )
+        .await?;
+    assert_eq!(
+        metrics,
+        vec![
+            json!({ "name": "oneuptime.data.pipeline.run_duration", "value": 60, "pipeline": "hourly-sync" }),
+            json!({ "name": "oneuptime.data.pipeline.run_failed", "value": 1, "pipeline": "hourly-sync" }),
+            json!({ "name": "oneuptime.data.pipeline.run_duration", "value": 240, "pipeline": "nightly-export" }),
+            json!({ "name": "oneuptime.data.pipeline.run_duration_ratio", "value": 2.4, "pipeline": "nightly-export" }),
+            json!({ "name": "oneuptime.data.pipeline.run_failed", "value": 0, "pipeline": "nightly-export" }),
+        ]
+    );
+
     Ok(())
 }

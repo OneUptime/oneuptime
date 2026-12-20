@@ -1230,3 +1230,162 @@ async fn a_form_offers_the_accounts_and_zones_the_token_reads() -> Outcome {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn blocking_write_access_checks_lists_rules_and_advisory_asn_permission() -> Outcome {
+    use ou_security_connectors::cloudflare::{
+        check_blocking_write_access, CLOUDFLARE_BLOCKING_ASN_CHECK_KEY,
+    };
+    use ou_security_connectors::BlockingSettings;
+
+    let project_id = "11111111-2222-3333-4444-555555555555";
+    let api = FakeApi::new(move |request, _| {
+        let path = path_of(request);
+        let method = request.method.as_str();
+        if method == "GET" && path == "/client/v4/zones" {
+            return Ok(answer(
+                200,
+                &json!({
+                    "success": true,
+                    "result": [{
+                        "id": SHOP,
+                        "name": "shop.example.com",
+                        "status": "active",
+                        "account": { "id": ACCOUNT, "name": "Acme" },
+                        "plan": { "name": "Pro Website", "legacy_id": "pro" }
+                    }],
+                    "result_info": { "page": 1, "total_pages": 1 }
+                }),
+            ));
+        }
+        if method == "GET" && path == format!("/client/v4/accounts/{ACCOUNT}/rules/lists") {
+            return Ok(answer(200, &json!({ "success": true, "result": [] })));
+        }
+        if method == "GET"
+            && path
+                == format!(
+                "/client/v4/zones/{SHOP}/rulesets/phases/http_request_firewall_custom/entrypoint"
+            )
+        {
+            return Ok(answer(
+                404,
+                &json!({
+                    "success": false,
+                    "errors": [{ "code": 10003, "message": "could not find entrypoint" }]
+                }),
+            ));
+        }
+        if method == "POST" && path == format!("/client/v4/accounts/{ACCOUNT}/rules/lists") {
+            return Ok(answer(
+                400,
+                &json!({
+                    "success": false,
+                    "errors": [{ "code": 10001, "message": "name must not be empty" }]
+                }),
+            ));
+        }
+        if method == "POST" && path == format!("/client/v4/zones/{SHOP}/rulesets") {
+            return Ok(answer(
+                400,
+                &json!({
+                    "success": false,
+                    "errors": [{ "code": 20001, "message": "expression is empty" }]
+                }),
+            ));
+        }
+        if method == "POST"
+            && path == format!("/client/v4/accounts/{ACCOUNT}/firewall/access_rules/rules")
+        {
+            // Lacks optional ASN Access Rules permission -> advisory warn, still ready!
+            return Ok(answer(
+                403,
+                &json!({
+                    "success": false,
+                    "errors": [{ "code": 10000, "message": "Authentication error" }]
+                }),
+            ));
+        }
+        if method == "GET" && path == "/client/v4/user/tokens/verify" {
+            return Ok(answer(
+                200,
+                &json!({ "success": true, "result": { "id": "tok", "status": "active" } }),
+            ));
+        }
+        if method == "POST" && path == "/client/v4/graphql" {
+            return Ok(answer(
+                200,
+                &json!({
+                    "data": {
+                        "viewer": {
+                            "zones": [{
+                                "zoneTag": SHOP,
+                                "settings": {
+                                    "firewallEventsAdaptive": {
+                                        "enabled": true,
+                                        "maxDuration": 2592000,
+                                        "maxPageSize": 10000,
+                                        "notOlderThan": 2678400,
+                                        "maxNumberOfFields": 30
+                                    }
+                                },
+                                "firewallEventsAdaptiveGroups": [{ "sum": { "sampleInterval": 3 } }]
+                            }]
+                        }
+                    }
+                }),
+            ));
+        }
+        Ok(answer(
+            404,
+            &json!({ "error": format!("unexpected {method} {path}") }),
+        ))
+    });
+
+    let mut cfg = settings(of_account(), TOKEN);
+    let checked = check_blocking_write_access(
+        &cfg,
+        project_id,
+        &[],
+        api.clone(),
+        StdDuration::from_secs(5),
+    )
+    .await?;
+    assert!(checked.is_ready, "{:?}", checked.checks);
+    let pairs: Vec<(&str, CheckStatus)> = checked
+        .checks
+        .iter()
+        .map(|c| (c.key.as_str(), c.status))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("blocking-setup", CheckStatus::Pass),
+            ("blocking-lists", CheckStatus::Pass),
+            ("blocking-rules", CheckStatus::Pass),
+            (CLOUDFLARE_BLOCKING_ASN_CHECK_KEY, CheckStatus::Warn),
+        ]
+    );
+
+    // Test Connection also runs the live blocking checks when blocking is enabled.
+    cfg.blocking = Some(BlockingSettings {
+        project_id: project_id.to_owned(),
+        zone_ids: vec![],
+    });
+    let tested = connector(Provider::Cloudflare, api.clone())
+        .test_connection(
+            &cfg,
+            &TestOptions {
+                request_timeout: StdDuration::from_secs(5),
+                skip_availability: true,
+            },
+        )
+        .await;
+    assert_eq!(check(&tested, "blocking-setup")?.status, CheckStatus::Pass);
+    assert_eq!(check(&tested, "blocking-lists")?.status, CheckStatus::Pass);
+    assert_eq!(check(&tested, "blocking-rules")?.status, CheckStatus::Pass);
+    assert_eq!(
+        check(&tested, CLOUDFLARE_BLOCKING_ASN_CHECK_KEY)?.status,
+        CheckStatus::Warn
+    );
+    Ok(())
+}

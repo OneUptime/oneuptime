@@ -2915,6 +2915,41 @@ impl AiPipelineStore for PgAiPipelinesStore {
         Ok(res.rows_affected() > 0)
     }
 
+    async fn reserve_code_agent_tool_call(
+        &self,
+        run_id: &str,
+        agent_id: Option<&str>,
+        max_tool_calls: Option<u64>,
+    ) -> Result<bool, DbError> {
+        let run_uuid = parse_uuid("runId", run_id)?;
+        let agent_uuid = match agent_id {
+            Some(id) => match Uuid::parse_str(id.trim()) {
+                Ok(uuid) => Some(uuid),
+                Err(_) => return Ok(false),
+            },
+            None => None,
+        };
+        let max_calls = max_tool_calls.map(|max| i64::try_from(max).unwrap_or(i64::MAX));
+        let res = sqlx::query(
+            r#"UPDATE "AIRun"
+               SET "toolCallCount" = COALESCE("toolCallCount", 0) + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $1
+                 AND "runType" = 'CodeFix'
+                 AND "status" = 'Running'
+                 AND ($2::uuid IS NULL OR "aiAgentId" = $2)
+                 AND ($3::bigint IS NULL OR COALESCE("toolCallCount", 0) < $3)
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(run_uuid)
+        .bind(agent_uuid)
+        .bind(max_calls)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+        Ok(res.rows_affected() > 0)
+    }
+
     async fn link_run_to_repository(
         &self,
         run_id: &str,

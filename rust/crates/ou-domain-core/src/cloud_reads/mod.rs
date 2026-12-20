@@ -35,6 +35,7 @@
 //!   the last read stopped ([`change_window`]).
 
 pub mod added_metric_readers;
+pub mod ai_change_attribution;
 pub mod aws_added;
 pub mod aws_catalog;
 pub mod aws_changes;
@@ -63,6 +64,7 @@ pub mod gcp_split;
 pub mod health;
 pub mod inventory;
 pub mod lanes;
+pub mod oneuptime_aws_sessions;
 pub mod payload;
 pub mod readings;
 pub mod resource_sync;

@@ -77,10 +77,11 @@ mod writes;
 pub(crate) use present::{is_valid_branch_name, utf16_len, utf16_prefix};
 pub(crate) use source_links::{match_frames, normalize_path, Frame};
 pub(crate) use writes::{
-    read_message, start_task, StartedTask, TurnLinks, MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH,
+    assert_can_start, read_message, start_task, StartedTask, TurnLinks, MAX_MESSAGE_LENGTH,
+    MAX_TITLE_LENGTH,
 };
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -299,7 +300,7 @@ impl CodeTaskApiState {
     }
 
     /// "OneUptime", or the name the installation goes by (`ProductBrandingText.getProductName`).
-    async fn product_name(&self) -> String {
+    pub(crate) async fn product_name(&self) -> String {
         match self.product_name.as_ref() {
             Some(source) => source.product_name().await,
             None => None,
@@ -360,6 +361,33 @@ impl CodeTaskApiState {
     /// The records Code reads and writes, through the model service.
     pub(crate) fn db(&self) -> &PgService {
         &self.db
+    }
+
+    /// Cloned handle to the model service for helpers that take ownership.
+    pub(crate) fn db_arc(&self) -> Arc<PgService> {
+        Arc::clone(&self.db)
+    }
+
+    /// Atomic cache backend (Valkey or in-process) for dedupe fences and counters.
+    pub(crate) fn counters(&self) -> Option<&Arc<dyn AtomicCacheBackend>> {
+        self.counters.as_ref()
+    }
+
+    /// Whether the project has an available LLM provider (and AI credits if metered).
+    pub(crate) async fn has_usable_llm_provider(&self, project_id: Uuid) -> bool {
+        let project = self
+            .projects
+            .project_ai_row(project_id)
+            .await
+            .ok()
+            .flatten();
+        let Some(project) = project else {
+            return false;
+        };
+        self.gate()
+            .llm_provider_blocker(project_id, &project, self.billing.is_billing_enabled())
+            .await
+            .is_none()
     }
 
     /// The statements Node writes by hand run on it.
@@ -442,7 +470,7 @@ impl CodeTaskApiState {
         }
     }
 
-    fn runs(&self, project_id: Uuid) -> reads::Runs<'_> {
+    pub(crate) fn runs(&self, project_id: Uuid) -> reads::Runs<'_> {
         reads::Runs {
             pool: &self.pool,
             project_id,
@@ -541,6 +569,186 @@ impl CodeTaskApiState {
             insight,
         )
         .await
+    }
+
+    /// Why AI cannot work in `repository_id` (or in the project when `None`) for `props` now
+    /// (`CodeTaskGate.getBlocker`), or `None` when it can.
+    pub async fn gate_blocker(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        repository_id: Option<Uuid>,
+        can_ask: bool,
+    ) -> Option<CodeTaskBlocker> {
+        let repository = match repository_id {
+            Some(id) => self
+                .access(props, project_id)
+                .find_readable_repository(id)
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
+        self.gate()
+            .blocker(props, project_id, repository.as_ref(), can_ask)
+            .await
+            .map(|blocker| CodeTaskBlocker {
+                kind: blocker.kind,
+                message: blocker.message,
+                runner_name: blocker.runner_name,
+            })
+    }
+
+    /// Every repository of `project_id` that `props` may read, sorted by name
+    /// (`CodeTaskAccess.listReadableRepositories`).
+    pub async fn list_readable_repositories(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+    ) -> Result<Vec<CodeTaskRepository>, DbError> {
+        let repos = self
+            .access(props, project_id)
+            .list_readable_repositories()
+            .await?;
+        Ok(repos
+            .into_iter()
+            .map(CodeTaskRepository::from_inner)
+            .collect())
+    }
+
+    /// The subset of `ids` that `props` may ask AI to work in (`CodeTaskAccess.listAskableRepositoryIds`).
+    pub async fn askable_repository_ids(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        ids: &[Uuid],
+    ) -> Result<HashSet<Uuid>, DbError> {
+        self.access(props, project_id)
+            .askable_repository_ids(ids)
+            .await
+    }
+
+    /// One repository of `project_id` as `props` may read it (`CodeTaskAccess.findReadableRepository`).
+    pub async fn find_readable_repository(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        repository_id: Uuid,
+    ) -> Result<Option<CodeTaskRepository>, DbError> {
+        let repo = self
+            .access(props, project_id)
+            .find_readable_repository(repository_id)
+            .await?;
+        Ok(repo.map(CodeTaskRepository::from_inner))
+    }
+
+    /// Whether `props` may ask AI to work in `repository_id` (`CodeTaskAccess.canAskInRepository`).
+    pub async fn can_ask_in_repository(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        repository_id: Uuid,
+    ) -> Result<bool, DbError> {
+        self.access(props, project_id).can_ask(repository_id).await
+    }
+
+    /// Starts a Code task for a Data Security issue, recording `triggeredByDataSecurityIssueId`
+    /// (`DataSecurityCodeTask.requestFix` -> `CodeTaskRuns.start`).
+    pub async fn start_data_security_issue_fix(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        repository_id: Uuid,
+        issue_id: Uuid,
+        message: &str,
+    ) -> Result<(Uuid, String), DbError> {
+        writes::start_for_data_security_issue(
+            self,
+            props,
+            project_id,
+            repository_id,
+            issue_id,
+            message,
+        )
+        .await
+    }
+
+    /// Starts a `FixSensitiveDataInTelemetry` Code task for a telemetry leak issue
+    /// (`TelemetryLeakFix.start` -> `SubjectCodeFixRun.enqueueSubjectCodeFixRun`).
+    pub async fn enqueue_telemetry_leak_fix(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        repository_id: Uuid,
+        task_context: Map<String, Value>,
+    ) -> Result<(Uuid, String), DbError> {
+        writes::enqueue_telemetry_leak_fix(self, props, project_id, repository_id, task_context)
+            .await
+    }
+
+    /// Reads the state of a Data Security issue's Code task for `props`
+    /// (`DataSecurityIssueCodeFix.readFixState`).
+    pub async fn read_data_security_fix_state(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        task_id: Uuid,
+    ) -> Option<Value> {
+        group_fix::group_fix_state(&self.db, &self.pool, project_id, task_id, props).await
+    }
+}
+
+/// Public summary of why AI cannot start a Code task (`CodeTaskBlocker`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeTaskBlocker {
+    /// Blocker kind (`NoPermission`, `PlanRequired`, `SubscriptionUnpaid`, `AiDisabled`, ...).
+    pub kind: &'static str,
+    /// Human-readable refusal sentence.
+    pub message: String,
+    /// Project Runner name when the blocker is about a project Runner.
+    pub runner_name: Option<String>,
+}
+
+impl CodeTaskBlocker {
+    /// Converts this blocker into the exact `DbError` (`CodeTaskGate.toException`).
+    pub fn to_error(&self) -> DbError {
+        match self.kind {
+            "NoPermission" => DbError::NotAuthorized(self.message.clone()),
+            "PlanRequired" | "SubscriptionUnpaid" => DbError::PaymentRequired(self.message.clone()),
+            _ => DbError::BadData(self.message.clone()),
+        }
+    }
+}
+
+/// Public summary of a readable Code repository (`CodeTaskAccess`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeTaskRepository {
+    /// Repository ID.
+    pub id: Uuid,
+    /// Display name in OneUptime.
+    pub name: Option<String>,
+    /// Git host organization / owner name.
+    pub organization_name: Option<String>,
+    /// Git host repository slug.
+    pub repository_name: Option<String>,
+    /// Formatted full name (`getRepositoryFullName`).
+    pub full_name: String,
+}
+
+impl CodeTaskRepository {
+    fn from_inner(repo: access::Repository) -> Self {
+        let full_name = ou_code_host::declared_code::repository_full_name(
+            repo.name.as_deref().unwrap_or_default(),
+            repo.organization_name.as_deref().unwrap_or_default(),
+            repo.repository_name.as_deref().unwrap_or_default(),
+        );
+        Self {
+            id: repo.id,
+            name: repo.name,
+            organization_name: repo.organization_name,
+            repository_name: repo.repository_name,
+            full_name,
+        }
     }
 }
 

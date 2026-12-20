@@ -786,6 +786,19 @@ pub async fn find_scrub_rule_readers(
     project_id: &str,
     rule: ScrubRuleReading,
 ) -> Value {
+    find_scrub_rule_readers_with_known_keys(state, pool, props, project_id, rule, &[]).await
+}
+
+/// Like [`find_scrub_rule_readers`], also treating `known_keys` (for instance the finding's own
+/// attribute key) as attributes known to hold the data type (`findScrubRuleReaders({ knownKeys })`).
+pub async fn find_scrub_rule_readers_with_known_keys(
+    state: &PlatformDomainState,
+    pool: &PgPool,
+    props: &InteractionProps,
+    project_id: &str,
+    rule: ScrubRuleReading,
+    known_keys: &[String],
+) -> Value {
     let project = Uuid::try_parse(project_id).ok();
     let mut keys_holding: HashSet<String> = HashSet::new();
     let data_type_id = compile_scrub_rule_reading(rule.clone(), &keys_holding).data_type_id;
@@ -798,6 +811,12 @@ pub async fn find_scrub_rule_readers(
             rule.service_id.as_deref(),
         )
         .await;
+    }
+    for key in known_keys {
+        let trimmed = trim_js(key);
+        if !trimmed.is_empty() {
+            keys_holding.insert(trimmed.to_lowercase());
+        }
     }
     let signal = rule.signal;
     let compiled = compile_scrub_rule_reading(rule, &keys_holding);

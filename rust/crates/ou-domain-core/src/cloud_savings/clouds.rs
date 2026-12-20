@@ -9,6 +9,7 @@ use super::target::{is_aws_region, Target, AWS, AZURE, GCP};
 use super::{azure, gcp};
 use crate::app_platforms::app_service_activity::KeptAppServiceReads;
 use chrono::{DateTime, Utc};
+use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_notifications::aws_sts::AwsStsClient;
 use parking_lot::Mutex;
@@ -114,7 +115,7 @@ fn server_sts_region(env: &EnvSource) -> &'static str {
 }
 
 /// The clouds, reached as one.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Clouds {
     pub(crate) http: reqwest::Client,
     pub(crate) endpoints: Endpoints,
@@ -125,6 +126,10 @@ pub struct Clouds {
     retry_base: Duration,
     pub(crate) aws_role_checks: RoleChecks,
     pub(crate) aws_sessions: Sessions,
+    /// The shared cache where AWS role sign-ins remember their temporary key IDs
+    /// (`OneUptimeAwsSessions`), so calls made in OneUptime's own sessions are recognized in
+    /// CloudTrail.
+    pub(crate) cache: Option<Arc<dyn CacheBackend>>,
     /// The Google token and the Entra token, kept until a minute before they end.
     pub(crate) tokens: Arc<Mutex<HashMap<String, (String, Instant)>>>,
     /// Who this OneUptime is on AWS, as STS last said.
@@ -132,6 +137,18 @@ pub struct Clouds {
     /// The App Service reads kept for a minute, and the live reads counted here while the
     /// shared cache cannot be reached.
     pub(crate) app_service_reads: Arc<Mutex<KeptAppServiceReads>>,
+}
+
+impl std::fmt::Debug for Clouds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Clouds")
+            .field("endpoints", &self.endpoints)
+            .field("aws_identity", &self.aws_identity)
+            .field("attempts", &self.attempts)
+            .field("retry_base", &self.retry_base)
+            .field("has_cache", &self.cache.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Clouds {
@@ -176,10 +193,19 @@ impl Clouds {
             retry_base,
             aws_role_checks: Arc::default(),
             aws_sessions: Arc::default(),
+            cache: None,
             tokens: Arc::default(),
             aws_server_identity: Arc::default(),
             app_service_reads: Arc::default(),
         }
+    }
+
+    /// Attaches the shared cache where AWS role sign-ins remember their temporary key IDs
+    /// (`OneUptimeAwsSessions`).
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.cache = Some(cache);
+        self
     }
 
     /// Who this OneUptime is on AWS - the identity customers' IAM roles trust - or `None`
@@ -332,6 +358,78 @@ impl Clouds {
         self.tokens
             .lock()
             .insert(key, (token.to_string(), Instant::now() + lifetime));
+    }
+
+    /// Where each cloud is reached (real hosts or a test's fake cloud).
+    pub fn endpoints(&self) -> &Endpoints {
+        &self.endpoints
+    }
+
+    /// Whether this `Clouds` points at a local test server (shortens write spacing / polling in tests).
+    pub fn is_local(&self) -> bool {
+        self.retry_base < Duration::from_secs(1)
+    }
+
+    /// Sends one signed AWS JSON 1.1 call (e.g. `wafv2` `AWSWAF_20190729.*`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn aws_json_1_1(
+        &self,
+        settings: &ConnectionSettings,
+        account_id: &str,
+        service: &str,
+        region: &str,
+        target: &str,
+        body: &Value,
+        step: &str,
+        provider_title: &str,
+        safe_to_repeat: bool,
+    ) -> Result<(Value, &'static str), CloudError> {
+        aws::send_json_1_1(
+            self,
+            settings,
+            account_id,
+            service,
+            region,
+            target,
+            body,
+            step,
+            provider_title,
+            safe_to_repeat,
+        )
+        .await
+    }
+
+    /// Sends one signed Azure Resource Manager request with optional `If-Match`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn azure_arm_request(
+        &self,
+        settings: &ConnectionSettings,
+        method: reqwest::Method,
+        path_and_query: &str,
+        body: Option<&Value>,
+        if_match: Option<&str>,
+        step: &str,
+    ) -> Result<Value, CloudError> {
+        azure::arm_request(self, settings, method, path_and_query, body, if_match, step).await
+    }
+
+    /// Sends one authenticated Google Cloud API request with the `cloud-platform` scope.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn gcp_request_json(
+        &self,
+        settings: &ConnectionSettings,
+        method: reqwest::Method,
+        url: &str,
+        body: Option<&Value>,
+        step: &str,
+        provider_title: &str,
+    ) -> Result<Value, CloudError> {
+        gcp::request_json(self, settings, method, url, body, step, provider_title).await
+    }
+
+    /// Reads the `client_email` of a GCP connection's service account key.
+    pub fn gcp_service_account_email(settings: &ConnectionSettings) -> Result<String, CloudError> {
+        gcp::service_account_email(settings)
     }
 
     /// Makes one step of a change.

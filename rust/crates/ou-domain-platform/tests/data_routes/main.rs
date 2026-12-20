@@ -7,6 +7,7 @@ mod common;
 
 mod ai_input;
 mod ai_proposals;
+mod alert_explanation;
 mod alerts;
 mod bi;
 mod check_from_sentence;
@@ -14,6 +15,7 @@ mod checks_and_badges;
 mod circuit_breaker;
 mod compliance;
 mod data_security;
+mod data_security_actions;
 mod exposure;
 mod issue_groups;
 mod lineage;

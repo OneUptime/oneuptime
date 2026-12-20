@@ -2151,6 +2151,13 @@ async fn call_tool_uncounted(
     }
 
     let ctx = cred.to_execution_context();
+    // Removing a store's owners deletes them: refused when MCP_ALLOW_DESTRUCTIVE=false.
+    if !state.write_policy.allow_destructive
+        && ctx.is_oauth
+        && crate::data_security_tools::is_deleting_call(&tool.name, arguments)
+    {
+        return Ok(tool_error_result(name, state.write_policy.refusal(), None));
+    }
     let result = state
         .backend
         .execute_tool_reporting_status(&state.catalog, tool, arguments, &ctx)
@@ -2170,9 +2177,7 @@ async fn call_tool_uncounted(
         Ok(value) => tool_result(&value),
         Err(failure) => {
             // A write OneUptime asks a person about is never retried (getAsksAPersonSuggestion).
-            let asks = failure
-                .message
-                .starts_with(ASKS_IN_EVERY_MODE_REFUSAL_PREFIX);
+            let asks = is_asks_in_every_mode_failure(&failure.message);
             let suggestion = if asks {
                 Some(ASKS_IN_EVERY_MODE_SUGGESTION)
             } else if tool.is_analytics {
@@ -2191,6 +2196,24 @@ async fn call_tool_uncounted(
             api_error_result(name, &failure, suggestion)
         }
     })
+}
+
+/// Matches Node's `getAsksAPersonSuggestion`: strips the `"API request failed: <status> - "`
+/// prefix before checking whether the underlying refusal starts with
+/// [`ASKS_IN_EVERY_MODE_REFUSAL_PREFIX`].
+fn is_asks_in_every_mode_failure(message: &str) -> bool {
+    let body = message
+        .strip_prefix("API request failed: ")
+        .and_then(|rest| {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0 {
+                rest[digits..].strip_prefix(" - ")
+            } else {
+                None
+            }
+        })
+        .unwrap_or(message);
+    body.starts_with(ASKS_IN_EVERY_MODE_REFUSAL_PREFIX)
 }
 
 /// Why `oneuptime_call_read_tool` runs nothing, and what to do next.
@@ -2250,6 +2273,7 @@ fn resolve_read_tool_call<'a>(
         Err(_)
             if crate::workflow_tools::is_workflow_tool(target_name)
                 || crate::setup_tools::is_setup_tool(target_name)
+                || crate::data_security_tools::is_mutating_data_security_tool(target_name)
                 || crate::closed_loop_tools::is_closed_loop_tool(target_name) =>
         {
             return Err(modifies(

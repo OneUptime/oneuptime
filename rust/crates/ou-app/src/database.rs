@@ -43,6 +43,7 @@ use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_code_host::hosts::http::GuardedTransport;
 use ou_code_host::linked_pull_requests::{LinkedPullRequestReader, LinkedPullRequestsRelay};
 use ou_config::EnvSource;
+use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{
     find_table, AccessChangeRelay, CreateBy, DbError, HookContext, HookRegistryError,
@@ -1281,6 +1282,9 @@ struct HookRelays {
     /// What answers a key pressed on another telephony provider's call (the notification
     /// stores ask it; the incidents domain fills it).
     keypad_answers: ou_notifications::on_call_answers::OnCallKeypadAnswersRelay,
+    /// What tells a record's feed when an on-call run starts, leaves waiting, or ends from a
+    /// crate outside `ou-domain-incidents` (`ou-notifications`, `ou-monitor`, `ou-ai`).
+    on_call_run_feed: OnCallRunFeedRelay,
     /// OneUptime Cloud's probe addresses (`IP_WHITELIST`), which no block may touch.
     ip_whitelist: String,
     /// OneUptime's own host (`HOST`) and the host status pages point their DNS at
@@ -1301,7 +1305,7 @@ fn register_model_hooks_inner(
     let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled)
         .with_encryption_secret(encryption_secret)
         .with_workspace_messaging(deps.workspace_messaging.clone())
-        .with_previous_encryption_secret(previous_encryption_secret)
+        .with_previous_encryption_secret(previous_encryption_secret.clone())
         .with_dashboard_url(deps.dashboard_url.clone())
         .with_project_llm(relays.project_llm.clone())
         .with_schedule_change_teller(relays.schedule_change_teller.clone())
@@ -1309,6 +1313,9 @@ fn register_model_hooks_inner(
         .with_call_transcripts(relays.call_transcripts.clone());
     if let Some(pool) = &deps.postgres {
         incidents = incidents.with_postgres(pool.clone());
+    }
+    if let Some(cache) = &deps.cache {
+        incidents = incidents.with_cache(Arc::clone(cache) as Arc<dyn CacheBackend>);
     }
     ou_domain_incidents::hooks::register_model_hooks(registry, &incidents)?;
     ou_ai::hooks::register_model_hooks(registry, &deps.server_products)?;
@@ -1369,7 +1376,8 @@ fn register_model_hooks_inner(
         .with_linked_pull_requests(Arc::new(relays.linked_pull_requests.clone()))
         // One linked merged already is followed to its deploy at once, through the finder the
         // server fills once its database service is built.
-        .with_linked_fix_deploys(Arc::new(relays.linked_fix_deploys.clone()));
+        .with_linked_fix_deploys(Arc::new(relays.linked_fix_deploys.clone()))
+        .with_encryption_secrets(encryption_secret, previous_encryption_secret);
     // A block is held to everything the project protects, OneUptime Cloud's probes among it.
     if let Some(pool) = deps.postgres.clone() {
         security_data_deps = security_data_deps.with_protected_addresses(Arc::new(
@@ -1887,6 +1895,13 @@ impl AppDatabase {
     /// is built, so the key is answered as one pressed on Twilio's call is.
     pub fn keypad_answers(&self) -> ou_notifications::on_call_answers::OnCallKeypadAnswersRelay {
         self.relays.keypad_answers.clone()
+    }
+
+    /// What tells a record's feed about an on-call run from crates outside `ou-domain-incidents`
+    /// (`ou-notifications`, `ou-monitor`, `ou-ai`, and worker follow-ups): filled by the
+    /// incidents domain or worker bootstrap with the shared [`ou_domain_incidents::paging_feed::PagingFeed`].
+    pub fn on_call_run_feed(&self) -> OnCallRunFeedRelay {
+        self.relays.on_call_run_feed.clone()
     }
 
     /// Hands what moves an on-call run on from a level whose every page was reported

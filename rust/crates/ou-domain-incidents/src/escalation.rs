@@ -18,6 +18,7 @@
 //!   paging if the primary page ends unacknowledged.
 //! - Observer `seen` records acknowledgement-free viewing (NEVER acknowledges the record).
 
+use crate::paging_feed::run_text::run_record_handled_message;
 use crate::schedule_math::{
     working_hours_next_start, LayerInput, ScheduleResolution, UserOverrideRecord,
 };
@@ -1947,25 +1948,17 @@ impl EscalationEngine {
             .await?
             .ok_or_else(|| DomainError::NotFound("Execution log not found.".to_string()))?;
 
-        if !log.status.is_terminal()
+        let should_complete_run = !log.status.is_terminal()
             || (log.status == OnCallDutyPolicyStatus::ExecutionCompleted
-                && log.acknowledged_at.is_none())
-        {
-            let uid_lower = user_id.to_lowercase();
-            let display_name = self
-                .oncall_store
-                .resolve_user_display_names(&log.project_id, std::slice::from_ref(&uid_lower))
-                .await
-                .ok()
-                .and_then(|mut map| map.remove(&uid_lower))
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| uid_lower.clone());
-            log.status = OnCallDutyPolicyStatus::ExecutionCompleted;
-            log.acknowledged_by_user_id = Some(uid_lower.clone());
-            log.acknowledged_at = Some(now);
-            log.status_message = format!("Acknowledged by {display_name}.");
-            self.oncall_store.upsert_execution_log(log.clone()).await?;
+                && log.acknowledged_at.is_none());
+        let uid_lower = user_id.to_lowercase();
 
+        // 1. Write the person's acknowledgement line first so the record's feed tells who
+        //    acknowledged the page before saying the policy stopped paging, matching Node — and
+        //    before `UserOnCallLogTimeline` is marked Acknowledged so web acknowledgements do not
+        //    falsely claim a notification channel (while keypad calls already marked their call
+        //    timeline Acknowledged before calling here).
+        if should_complete_run {
             self.oncall_store
                 .add_execution_log_timeline(ExecutionLogTimelineRecord {
                     id: Uuid::new_v4().to_string(),
@@ -1974,7 +1967,7 @@ impl EscalationEngine {
                     on_call_duty_policy_id: log.on_call_duty_policy_id.clone(),
                     escalation_rule_id: log.last_executed_escalation_rule_id.clone(),
                     escalation_rule_order: Some(log.last_executed_escalation_rule_order),
-                    alerted_user_id: Some(uid_lower),
+                    alerted_user_id: Some(uid_lower.clone()),
                     team_id: None,
                     schedule_id: None,
                     overrided_by_user_id: None,
@@ -1986,6 +1979,7 @@ impl EscalationEngine {
                 .await?;
         }
 
+        // 2. Mark the user's open pages and notification timelines as completed/acknowledged.
         let user_logs = self
             .oncall_store
             .list_user_on_call_logs(&log.project_id)
@@ -2020,6 +2014,45 @@ impl EscalationEngine {
                     .upsert_user_on_call_log_timeline(tl)
                     .await?;
             }
+        }
+
+        // 3. Complete the execution log AFTER the acknowledgement entry so the feed shows the
+        //    person acknowledging first, then "stopped paging because the <record> is
+        //    acknowledged or resolved." matching Node (#15932).
+        if should_complete_run {
+            let record_noun = if log.is_test_page {
+                None
+            } else {
+                match log.record_kind {
+                    TriggeredRecordKind::Incident => Some("incident"),
+                    TriggeredRecordKind::Alert => Some("alert"),
+                    TriggeredRecordKind::IncidentEpisode => Some("incident episode"),
+                    TriggeredRecordKind::AlertEpisode => Some("alert episode"),
+                    TriggeredRecordKind::TestPage => None,
+                }
+            };
+            let status_message = match record_noun {
+                Some(noun) => run_record_handled_message(noun),
+                None => {
+                    let display_name = self
+                        .oncall_store
+                        .resolve_user_display_names(
+                            &log.project_id,
+                            std::slice::from_ref(&uid_lower),
+                        )
+                        .await
+                        .ok()
+                        .and_then(|mut map| map.remove(&uid_lower))
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| uid_lower.clone());
+                    format!("Acknowledged by {display_name}.")
+                }
+            };
+            log.status = OnCallDutyPolicyStatus::ExecutionCompleted;
+            log.acknowledged_by_user_id = Some(uid_lower);
+            log.acknowledged_at = Some(now);
+            log.status_message = status_message;
+            self.oncall_store.upsert_execution_log(log.clone()).await?;
         }
 
         // Acknowledge the underlying Incident/Alert/Episode (`#14415` Finding 6) AND arm the
