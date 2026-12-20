@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import DashboardComponentType from "Common/Types/Dashboard/DashboardComponentType";
 import {
   DashboardWidgetSortDirection,
@@ -274,12 +275,11 @@ describe("one registry for the browser and the public route", () => {
     const registry: string = readCode(
       "Common/Utils/Dashboard/DashboardWidgetSorts.ts",
     );
-    const rustDashboard: string = fs.readFileSync(
+    const rustDashboard: string = readRustModuleSource(
       path.resolve(
         __dirname,
-        "../../../../rust/crates/ou-domain-platform/src/dashboards_integrations.rs",
+        "../../../../rust/crates/ou-domain-platform/src/dashboards_integrations",
       ),
-      "utf8",
     );
 
     expect(registry).toContain("export function getDashboardWidgetListSort(");

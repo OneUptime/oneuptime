@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import ts from "typescript";
 
 /*
@@ -38,7 +39,13 @@ const PACKAGES_ROOT: string = path.resolve(__dirname, "../..");
 const REPO_ROOT: string = path.resolve(PACKAGES_ROOT, "..");
 
 function readRepo(relativeToRepo: string): string {
-  return fs.readFileSync(path.join(REPO_ROOT, relativeToRepo), "utf8");
+  const fullPath: string = path.join(REPO_ROOT, relativeToRepo);
+
+  if (relativeToRepo.startsWith("rust/")) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 const SKIPPED_DIRECTORIES: Array<string> = [
@@ -193,7 +200,7 @@ describe("the Rust server's AI credits refusal uses the shared who-can-add wordi
 
   test("the status page Rust handlers never mention project balance or recharge", () => {
     const source: string = readRepo(
-      "rust/crates/ou-domain-platform/src/status_pages_forms.rs",
+      "rust/crates/ou-domain-platform/src/status_pages_forms",
     );
 
     expect(source).not.toMatch(

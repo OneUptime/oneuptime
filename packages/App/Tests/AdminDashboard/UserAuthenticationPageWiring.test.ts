@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import nodePath from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { pageRoutesIn, routeMapPath, routesAt } from "../Helpers/PageRoutes";
 import { CLEAR_LOCAL_SIGN_IN_ACTION } from "Common/Types/SSO/LocalSignInClearing";
 
@@ -92,7 +93,12 @@ function stripComments(source: string): string {
 }
 
 function readSource(absolutePath: string): string {
-  return stripComments(fs.readFileSync(absolutePath, "utf8"));
+  const raw: string =
+    fs.existsSync(absolutePath) && fs.statSync(absolutePath).isDirectory()
+      ? readRustModuleSource(absolutePath)
+      : fs.readFileSync(absolutePath, "utf8");
+
+  return stripComments(raw);
 }
 
 function readAdminDashboardSource(relativePath: string): string {
@@ -107,7 +113,7 @@ const authenticationPageSource: string = readAdminDashboardSource(
   "Pages/Users/View/Authentication.tsx",
 );
 const userApiSource: string = readSource(
-  nodePath.join(REPO_ROOT, "rust/crates/ou-domain-core/src/users.rs"),
+  nodePath.join(REPO_ROOT, "rust/crates/ou-domain-core/src/users"),
 );
 const userModelSource: string = readSource(
   nodePath.join(PACKAGES_ROOT, "Common/Models/DatabaseModels/User.ts"),

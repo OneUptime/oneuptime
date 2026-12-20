@@ -1,6 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
-import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import OneUptimeDate from "../../../Types/Date";
 import RunnerLiveStatus, {
   RUNNER_ALIVE_WINDOW_IN_MINUTES,
@@ -268,7 +268,7 @@ describe("the alive window is shared with the server", () => {
     "crates",
     "ou-runbook",
     "src",
-    "engine.rs",
+    "engine",
   );
 
   test("the UI alive window is five minutes", () => {
@@ -276,7 +276,7 @@ describe("the alive window is shared with the server", () => {
   });
 
   test("the Rust runbook engine defines RUNNER_ALIVE_WINDOW_MS and uses it in Runner:UpdateLiveStatus", () => {
-    const source: string = fs.readFileSync(RUNBOOK_ENGINE, "utf8");
+    const source: string = readRustModuleSource(RUNBOOK_ENGINE);
 
     expect(source).toContain("pub const RUNNER_ALIVE_WINDOW_MS: i64 =");
     expect(source).toContain("pub fn sweep_update_live_status(");
@@ -286,7 +286,7 @@ describe("the alive window is shared with the server", () => {
   });
 
   test("Runner:UpdateLiveStatus only transitions stale Connected runners to Disconnected", () => {
-    const source: string = fs.readFileSync(RUNBOOK_ENGINE, "utf8");
+    const source: string = readRustModuleSource(RUNBOOK_ENGINE);
     const fnStart: number = source.indexOf("pub fn sweep_update_live_status(");
     const fnEnd: number = source.indexOf("\n    }", fnStart);
     const body: string = source.slice(fnStart, fnEnd);

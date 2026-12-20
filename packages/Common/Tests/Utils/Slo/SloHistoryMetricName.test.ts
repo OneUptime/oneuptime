@@ -4,6 +4,7 @@ import { getSloHistoryMetricName } from "../../../Utils/Slo/SloWidgetFormat";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * SloHistory.metricName values are persisted: 400 days of ClickHouse rows
@@ -16,9 +17,8 @@ import path from "path";
 const REPO_ROOT: string = path.join(__dirname, "../../../../..");
 const PACKAGES_ROOT: string = path.join(REPO_ROOT, "packages");
 
-const WORKER_SOURCE: string = fs.readFileSync(
-  path.join(REPO_ROOT, "rust/crates/ou-domain-platform/src/slo_evaluator.rs"),
-  "utf8",
+const WORKER_SOURCE: string = readRustModuleSource(
+  path.join(REPO_ROOT, "rust/crates/ou-domain-platform/src/slo_evaluator"),
 );
 
 // The worker's own constant of each name (slo_evaluator.rs).

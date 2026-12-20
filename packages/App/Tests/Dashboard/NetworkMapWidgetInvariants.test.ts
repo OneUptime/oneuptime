@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * The Network Map widget's renderer is a React component, and the App suite
@@ -156,7 +157,7 @@ describe("Network Map widget data access", () => {
   });
 
   test("the Rust server mounts the public dashboard resource-list endpoint", () => {
-    const rustDashboards: string = fs.readFileSync(
+    const rustDashboards: string = readRustModuleSource(
       path.join(
         APP_ROOT,
         "..",
@@ -165,9 +166,8 @@ describe("Network Map widget data access", () => {
         "crates",
         "ou-domain-platform",
         "src",
-        "dashboards_integrations.rs",
+        "dashboards_integrations",
       ),
-      "utf8",
     );
 
     expect(rustDashboards).toContain(
@@ -231,7 +231,7 @@ describe("Network Map widget data access", () => {
    */
   test("routes through the public-dashboard resource proxy under a registered key", () => {
     const widget: string = readApp(...WIDGET);
-    const rustDashboards: string = fs.readFileSync(
+    const rustDashboards: string = readRustModuleSource(
       path.join(
         APP_ROOT,
         "..",
@@ -240,9 +240,8 @@ describe("Network Map widget data access", () => {
         "crates",
         "ou-domain-platform",
         "src",
-        "dashboards_integrations.rs",
+        "dashboards_integrations",
       ),
-      "utf8",
     );
 
     expect(widget).toContain("DashboardResourceList.getRequestOptions(");

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { DATA_SECURITY_API_ROUTES } from "Common/Types/DataSecurity/DataSecurityApiTypes";
 
 /*
@@ -25,7 +26,13 @@ function readPackagesSquashed(relative: string): string {
 }
 
 function readRepoSquashed(relative: string): string {
-  return fs.readFileSync(repoPath(relative), "utf8").replace(/\s+/g, " ");
+  const fullPath: string = repoPath(relative);
+  const raw: string =
+    fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()
+      ? readRustModuleSource(fullPath)
+      : fs.readFileSync(fullPath, "utf8");
+
+  return raw.replace(/\s+/g, " ");
 }
 
 // Every Postgres model Data Security keeps.
@@ -58,11 +65,9 @@ describe("Data Security registry wiring", () => {
   const schema: string = readRepoSquashed(
     "rust/crates/ou-db-pg/baseline/schema.sql",
   );
-  const platformApi: string = `${readRepoSquashed(
-    "rust/crates/ou-domain-platform/src/security_data/mod.rs",
-  )}\n${readRepoSquashed(
-    "rust/crates/ou-domain-platform/src/security_data/data_sources_and_unserved.rs",
-  )}`;
+  const platformApi: string = readRepoSquashed(
+    "rust/crates/ou-domain-platform/src/security_data",
+  );
   const workersCatalog: string = readRepoSquashed(
     "rust/crates/ou-workers/src/catalog_data.rs",
   );
@@ -107,11 +112,26 @@ describe("Data Security registry wiring", () => {
   });
 
   test("the Rust platform router mounts Data Security's action routes and custom data type drafting", () => {
-    expect(platformApi).toContain('"/data-security/{action}"');
-    expect(platformApi).toContain('"/data-security/audit-evidence/{action}"');
-    expect(platformApi).toContain('"/data-security-issue/{id}/{action}"');
-    expect(platformApi).toContain('"/data-security-ai-proposal/{id}/{action}"');
+    const dataSecurityRoutes: string = readRepoSquashed(
+      "rust/crates/ou-domain-platform/src/data_security/routes.rs",
+    );
+    const dataSecurityIssueAiRoutes: string = readRepoSquashed(
+      "rust/crates/ou-domain-platform/src/data_security/issue_ai_routes.rs",
+    );
+
     expect(platformApi).toContain(
+      ".merge(crate::data_security::routes::routes())",
+    );
+    expect(platformApi).toContain(
+      ".merge(crate::data_security::issue_ai_routes::routes())",
+    );
+    expect(dataSecurityRoutes).toContain('"/data-security/overview"');
+    expect(dataSecurityRoutes).toContain('"/data-security/audit-evidence"');
+    expect(dataSecurityIssueAiRoutes).toContain(
+      '"/data-security-issue/{id}/explain"',
+    );
+    expect(platformApi).toContain('"/data-security-ai-proposal/{id}/{action}"');
+    expect(dataSecurityRoutes).toContain(
       '"/data-security-custom-data-type/draft-with-ai"',
     );
   });

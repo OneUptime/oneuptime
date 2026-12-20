@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, test } from "@jest/globals";
 import * as React from "react";
 import fs from "fs";
 import path from "path";
+import { listRustModuleFiles } from "../../Helpers/RustSource";
 
 /*
  * The self-hosted Microsoft Teams failure this suite guards is a content bug,
@@ -870,7 +871,9 @@ describe("Settings navigation path is stated consistently", () => {
       REPO_ROOT,
       "App/FeatureSet/Dashboard/src/Components/MicrosoftTeams/MicrosoftTeamsChatsCard.tsx",
     ),
-    path.resolve(REPO_ROOT, "../rust/crates/ou-notifications/src/teams.rs"),
+    ...listRustModuleFiles(
+      path.resolve(REPO_ROOT, "../rust/crates/ou-notifications/src/teams"),
+    ),
     path.resolve(
       REPO_ROOT,
       "../rust/crates/ou-notifications/src/router/mod.rs",

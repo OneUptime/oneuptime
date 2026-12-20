@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   RouteAttributes,
   pageRoutesIn,
@@ -701,7 +702,7 @@ describe("the side menus reach the whole product", () => {
   });
 
   test("the Rust server mounts POST /storage-array-resource/inventory-summary/{storageArrayId}", () => {
-    const api: string = fs.readFileSync(
+    const api: string = readRustModuleSource(
       path.join(
         __dirname,
         "..",
@@ -712,9 +713,8 @@ describe("the side menus reach the whole product", () => {
         "crates",
         "ou-domain-core",
         "src",
-        "network_inventory.rs",
+        "network_inventory",
       ),
-      "utf8",
     );
     expect(api).toContain(
       '"/storage-array-resource/inventory-summary/{storageArrayId}"',

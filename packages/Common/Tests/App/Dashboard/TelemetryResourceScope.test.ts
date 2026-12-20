@@ -8,6 +8,7 @@ import {
 } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import CappedListServer, {
   CappedListCall,
   namesSortingFirst,
@@ -153,12 +154,11 @@ describe("the kinds a scope holds", () => {
    * search does.
    */
   test("each kind names a valid model with its identifier field, and Rust analytics queries filter by primaryEntityId", () => {
-    const telemetryApi: string = fs.readFileSync(
+    const telemetryApi: string = readRustModuleSource(
       path.resolve(
         __dirname,
-        "../../../../../rust/crates/ou-analytics-api/src/telemetry_api.rs",
+        "../../../../../rust/crates/ou-analytics-api/src/telemetry_api",
       ),
-      "utf8",
     );
 
     expect(telemetryApi).toContain('resource_col: "primaryEntityId"');

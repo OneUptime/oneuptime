@@ -6,6 +6,7 @@ import {
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * Deploys and Changes, on what a connected cloud account adds to it, held
@@ -25,7 +26,7 @@ const CONTENT: string = path.resolve(
 const REPO_ROOT: string = path.resolve(__dirname, "../../../../..");
 const INGEST_ROUTE: string = path.join(
   REPO_ROOT,
-  "rust/crates/ou-ingest/src/secondary.rs",
+  "rust/crates/ou-ingest/src/secondary",
 );
 const MARKERS: string = path.resolve(
   __dirname,
@@ -61,7 +62,7 @@ function languages(): Array<string> {
 
 const english: string = readPage("en", PAGE);
 const englishLines: Array<string> = english.split("\n");
-const ingestRoute: string = fs.readFileSync(INGEST_ROUTE, "utf8");
+const ingestRoute: string = readRustModuleSource(INGEST_ROUTE);
 const markers: string = fs.readFileSync(MARKERS, "utf8");
 const titles: string = fs.readFileSync(TITLES, "utf8");
 

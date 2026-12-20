@@ -26,6 +26,7 @@ import {
 } from "../../FeatureSet/Dashboard/src/Components/NetworkDevice/DiscoveredHostFilter";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * WHY THIS FILE EXISTS
@@ -188,7 +189,7 @@ const RUST_NETWORK_INVENTORY: string = path.join(
   "crates",
   "ou-domain-core",
   "src",
-  "network_inventory.rs",
+  "network_inventory",
 );
 const RUST_PG_BASELINE_SCHEMA: string = path.join(
   REPO_ROOT,
@@ -213,7 +214,12 @@ const cachedFiles: Map<string, string> = new Map<string, string>();
 
 function readFile(file: string): string {
   if (!cachedFiles.has(file)) {
-    cachedFiles.set(file, fs.readFileSync(file, "utf8"));
+    cachedFiles.set(
+      file,
+      fs.existsSync(file) && fs.statSync(file).isDirectory()
+        ? readRustModuleSource(file)
+        : fs.readFileSync(file, "utf8"),
+    );
   }
 
   return cachedFiles.get(file)!;

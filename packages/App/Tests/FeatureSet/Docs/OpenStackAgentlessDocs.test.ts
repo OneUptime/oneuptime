@@ -30,6 +30,7 @@ import {
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { OPENSTACK_COLLECTION_OVERDUE_AFTER_IN_MS } from "../../../FeatureSet/Dashboard/src/Components/OpenStack/OpenStackProbeCollectionView";
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
 import { drawnDashboardLabel } from "./DocsDashboardLabels";
@@ -57,7 +58,7 @@ const PROBE_AGENTLESS: string = path.join(
 );
 const PROBE_INGEST: string = path.join(
   REPO_ROOT,
-  "rust/crates/ou-ingest/src/probe_ingest.rs",
+  "rust/crates/ou-ingest/src/probe_ingest",
 );
 
 function row(setting: string): string {
@@ -115,7 +116,7 @@ describe("the reference table", () => {
 describe("what it says about load", () => {
   it("documents the probe load limits and matches Rust OpenStack polling routes", () => {
     const agentless: string = fs.readFileSync(PROBE_AGENTLESS, "utf8");
-    const ingest: string = fs.readFileSync(PROBE_INGEST, "utf8");
+    const ingest: string = readRustModuleSource(PROBE_INGEST);
 
     expect(agentless).toContain("pub async fn poll_openstack_work_once(");
     expect(agentless).toContain("pub async fn poll_openstack_checks_once(");

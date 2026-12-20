@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * A MASTER ADMIN IS NOT MADE AN OWNER OF WHAT THEY CREATE.
@@ -85,16 +86,10 @@ describe("the code", () => {
       "if props.is_root || props.is_master_admin {",
     );
 
-    const records: string = fs.readFileSync(
-      path.join(
-        REPO_ROOT,
-        "rust/crates/ou-domain-incidents/src/hooks/records.rs",
-      ),
-      "utf8",
+    const records: string = readRustModuleSource(
+      path.join(REPO_ROOT, "rust/crates/ou-domain-incidents/src/hooks/records"),
     );
-    const addOwnersStart: number = records.indexOf(
-      "pub(super) async fn add_owners(",
-    );
+    const addOwnersStart: number = records.indexOf("async fn add_owners(");
 
     expect(addOwnersStart).toBeGreaterThan(-1);
     // Only explicit ownerTeams/ownerUsers picks are added, never auto-assigning a master admin.

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   NAMING_APPLY_DEVICE_GONE_REASON,
   NAMING_APPLY_NAME_CHANGED_REASON,
@@ -37,7 +38,13 @@ const DASHBOARD_SOURCE: string = path.join(
 );
 
 function read(relativePath: string): string {
-  return fs.readFileSync(path.join(REPOSITORY_ROOT, relativePath), "utf8");
+  const fullPath: string = path.join(REPOSITORY_ROOT, relativePath);
+
+  if (relativePath.startsWith("rust/")) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 function readDashboard(relativePath: string): string {
@@ -67,9 +74,7 @@ function getDashboardRoutes(): Array<string> {
 }
 
 describe("the Dashboard's calls reach the server's routes", () => {
-  const api: string = read(
-    "rust/crates/ou-domain-core/src/network_inventory.rs",
-  );
+  const api: string = read("rust/crates/ou-domain-core/src/network_inventory");
 
   test("the Dashboard calls the preview, plan and apply routes", () => {
     expect(getDashboardRoutes()).toEqual([

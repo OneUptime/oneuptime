@@ -13,6 +13,7 @@ import Permission from "Common/Types/Permission";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
@@ -335,16 +336,15 @@ describe("the menus follow Monitor Groups without a reload", () => {
   test("the selected project's switch columns exist in the Rust PostgreSQL baseline and project routes", () => {
     const helper: string = readDashboard("Utils/SelectedProjectSwitches.ts");
     const repoRoot: string = path.join(__dirname, "..", "..", "..", "..");
-    const rustProjectsApi: string = fs.readFileSync(
+    const rustProjectsApi: string = readRustModuleSource(
       path.join(
         repoRoot,
         "rust",
         "crates",
         "ou-domain-core",
         "src",
-        "projects.rs",
+        "projects",
       ),
-      "utf8",
     );
     const rustAiStore: string = fs.readFileSync(
       path.join(repoRoot, "rust", "crates", "ou-ai", "src", "store", "pg.rs"),

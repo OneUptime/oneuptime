@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import {
   DEFAULT_RUM_CLIENT,
   RUM_BROWSER_PACKAGES,
@@ -123,7 +124,13 @@ const docsPageExists: (url: string) => boolean = (url: string): boolean => {
 const read: (relativePath: string) => string = (
   relativePath: string,
 ): string => {
-  return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
+  const fullPath: string = path.join(REPO_ROOT, relativePath);
+
+  if (relativePath.startsWith("rust/")) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 };
 
 describe("the client picker", () => {
@@ -778,7 +785,7 @@ describe("before a key is picked", () => {
 describe("what the guide says matches the product", () => {
   test("the classification attributes are the ones Rust ingest reads", () => {
     const rustResolution: string = read(
-      "rust/crates/ou-telemetry/src/service_resolution.rs",
+      "rust/crates/ou-telemetry/src/service_resolution",
     );
     const start: number = rustResolution.indexOf(
       "pub fn rum_client_kind_of_resource(",
@@ -834,7 +841,7 @@ describe("what the guide says matches the product", () => {
 
   test("an application is named after service.name, and Rust resolution reads browser/device attributes", () => {
     const rustResolution: string = read(
-      "rust/crates/ou-telemetry/src/service_resolution.rs",
+      "rust/crates/ou-telemetry/src/service_resolution",
     );
     expect(rustResolution).toContain('"service.name"');
     expect(rustResolution).toContain('"browser.platform"');

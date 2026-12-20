@@ -10,6 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import { ExceptionGroupSummary } from "../../../../App/FeatureSet/Dashboard/src/Utils/ExceptionCorrelation";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import SessionReplayMaskingMode from "../../../Types/Rum/SessionReplayMaskingMode";
@@ -864,9 +865,8 @@ describe("ReplayCorrelationPanel Session tab", () => {
 
   it("pins the live/final correlation caps and verifies Rust registers Rum:FinalizeSessions", () => {
     const repoRoot: string = path.resolve(__dirname, "../../../../..");
-    const sessionReplay: string = fs.readFileSync(
-      path.join(repoRoot, "rust/crates/ou-ingest/src/session_replay.rs"),
-      "utf8",
+    const sessionReplay: string = readRustModuleSource(
+      path.join(repoRoot, "rust/crates/ou-ingest/src/session_replay"),
     );
     const workersTelemetry: string = fs.readFileSync(
       path.join(repoRoot, "rust/crates/ou-workers/src/executors/telemetry.rs"),

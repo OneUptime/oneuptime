@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { WorkspaceChannelRecordType } from "Common/Types/Workspace/WorkspaceChannelLink";
 
 /*
@@ -320,12 +321,8 @@ describe("the client asks where the server answers", () => {
   });
 
   test("the Rust server records workspace notification channels in WorkspaceNotificationLog", () => {
-    const rustIncidentsPg: string = fs.readFileSync(
-      path.join(
-        REPO_ROOT,
-        "rust/crates/ou-domain-incidents/src/pg/incidents.rs",
-      ),
-      "utf8",
+    const rustIncidentsPg: string = readRustModuleSource(
+      path.join(REPO_ROOT, "rust/crates/ou-domain-incidents/src/pg/incidents"),
     );
     const rustPrivacy: string = fs.readFileSync(
       path.join(REPO_ROOT, "rust/crates/ou-db-pg/src/record_privacy.rs"),

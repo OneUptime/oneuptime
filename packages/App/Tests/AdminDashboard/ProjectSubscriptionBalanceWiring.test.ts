@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import nodePath from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * The admin dashboard has no React render harness (App's jest environment is
@@ -39,9 +40,8 @@ const subscriptionSource: string = readSource(
 
 const sideMenuSource: string = readSource("Pages/Projects/View/SideMenu.tsx");
 
-const projectsRustSource: string = fs.readFileSync(
-  nodePath.join(REPO_ROOT, "rust/crates/ou-domain-core/src/projects.rs"),
-  "utf8",
+const projectsRustSource: string = readRustModuleSource(
+  nodePath.join(REPO_ROOT, "rust/crates/ou-domain-core/src/projects"),
 );
 
 const billingProjectsRustSource: string = fs.readFileSync(

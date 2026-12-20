@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import nodePath from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * The Security Events setup guide is the page that tells a customer how to
@@ -111,12 +112,8 @@ const eventsEmptyStateSource: string = readDashboardSource(
   "SecurityEvents",
   "SecurityEventsEmptyState.tsx",
 );
-const ingestApiSource: string = fs.readFileSync(
-  nodePath.join(
-    __dirname,
-    "../../../../rust/crates/ou-ingest/src/secondary.rs",
-  ),
-  "utf8",
+const ingestApiSource: string = readRustModuleSource(
+  nodePath.join(__dirname, "../../../../rust/crates/ou-ingest/src/secondary"),
 );
 const ingestMiddlewareSource: string = fs.readFileSync(
   nodePath.join(__dirname, "../../../../rust/crates/ou-telemetry/src/auth.rs"),

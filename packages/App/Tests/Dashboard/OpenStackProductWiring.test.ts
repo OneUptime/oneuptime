@@ -3,6 +3,7 @@ import { isOpenStackCountable } from "Common/Types/OpenStack/OpenStackCounts";
 import { OpenStackResourceKind } from "Common/Types/OpenStack/OpenStackResourceKind";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   InstallScriptEntry,
   InstallScriptName,
@@ -1242,16 +1243,15 @@ describe("the inventory lists read on the server", () => {
   ])(
     "the Overview's read of %s is one the server answers, for a region when it's given one",
     (route: string, reader: string) => {
-      const api: string = fs.readFileSync(
+      const api: string = readRustModuleSource(
         path.join(
           REPO_ROOT,
           "rust",
           "crates",
           "ou-domain-core",
           "src",
-          "network_inventory.rs",
+          "network_inventory",
         ),
-        "utf8",
       );
 
       expect(readSource("Pages", "OpenStack", "Utils", reader)).toContain(

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
-import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import {
   ALERT_EPISODE_TEMPLATE_DYNAMIC_VARIABLES,
   ALERT_EPISODE_TEMPLATE_STATIC_VARIABLES,
@@ -26,7 +26,7 @@ import {
 
 const PG_INCIDENTS_PATH: string = path.resolve(
   __dirname,
-  "../../../../../rust/crates/ou-domain-incidents/src/pg/incidents.rs",
+  "../../../../../rust/crates/ou-domain-incidents/src/pg/incidents",
 );
 
 function namesOf(variables: ReadonlyArray<TemplateVariable>): Array<string> {
@@ -79,7 +79,7 @@ describe.each([
 
     test("the count variable matches the episode count column maintained in Rust Postgres", () => {
       const countColumn: string = `${kind}Count`;
-      const pgIncidents: string = fs.readFileSync(PG_INCIDENTS_PATH, "utf8");
+      const pgIncidents: string = readRustModuleSource(PG_INCIDENTS_PATH);
 
       expect(namesOf(dynamicVariables)).toEqual([countColumn]);
       expect(pgIncidents).toContain(`count: "${countColumn}"`);

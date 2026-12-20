@@ -8,6 +8,7 @@ import { JSONObject } from "../../../Types/JSON";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * The contract of POST /telemetry/traces/health, read on the Dashboard's
@@ -114,12 +115,11 @@ describe("parseTraceHealthReport", () => {
   test("is the contract of the route the Rust server registers", () => {
     expect(TRACE_HEALTH_ROUTE).toBe("/telemetry/traces/health");
 
-    const telemetryApi: string = fs.readFileSync(
+    const telemetryApi: string = readRustModuleSource(
       path.resolve(
         __dirname,
-        "../../../../../rust/crates/ou-analytics-api/src/telemetry_api.rs",
+        "../../../../../rust/crates/ou-analytics-api/src/telemetry_api",
       ),
-      "utf8",
     );
 
     expect(telemetryApi).toContain(

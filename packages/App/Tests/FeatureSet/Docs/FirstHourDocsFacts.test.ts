@@ -16,6 +16,7 @@ import {
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * A NEW PERSON'S FIRST HOUR, AS THE DOCS TELL IT.
@@ -56,7 +57,13 @@ const SWITCH: string = "Page this policy for every new incident and alert";
 const STAYING_INFORMED: string = "Staying informed";
 
 function read(...segments: Array<string>): string {
-  return fs.readFileSync(path.join(...segments), "utf8");
+  const fullPath: string = path.join(...segments);
+
+  if (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 function page(language: string, relative: string): string {
@@ -79,7 +86,7 @@ const RULES: string = read(
 );
 const ONCALL_HOOKS: string = read(
   REPO_ROOT,
-  "rust/crates/ou-domain-incidents/src/hooks/oncall.rs",
+  "rust/crates/ou-domain-incidents/src/hooks/oncall",
 );
 const PG_SCHEMA: string = read(
   REPO_ROOT,

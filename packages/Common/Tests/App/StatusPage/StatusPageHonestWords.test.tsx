@@ -6,6 +6,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import fs from "fs";
 import i18next from "i18next";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import React from "react";
 import { initReactI18next } from "react-i18next";
 import {
@@ -276,12 +277,11 @@ describe("the window a status page's lists cover", () => {
       ),
       "utf8",
     );
-    const content: string = fs.readFileSync(
+    const content: string = readRustModuleSource(
       path.resolve(
         __dirname,
-        "../../../../../rust/crates/ou-domain-platform/src/status_page_content.rs",
+        "../../../../../rust/crates/ou-domain-platform/src/status_page_content",
       ),
-      "utf8",
     );
 
     for (const field of [

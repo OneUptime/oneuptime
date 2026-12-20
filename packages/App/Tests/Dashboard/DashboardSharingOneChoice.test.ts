@@ -12,6 +12,7 @@ import {
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
@@ -234,7 +235,7 @@ describe("one place for the choice", () => {
   });
 
   test("the Rust server routes dashboard access through resolve_dashboard_read_access and exposes the master-password route", () => {
-    const rustDashboard: string = fs.readFileSync(
+    const rustDashboard: string = readRustModuleSource(
       path.join(
         COMMON_ROOT,
         "..",
@@ -243,9 +244,8 @@ describe("one place for the choice", () => {
         "crates",
         "ou-domain-platform",
         "src",
-        "dashboards_integrations.rs",
+        "dashboards_integrations",
       ),
-      "utf8",
     );
 
     /*

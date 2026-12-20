@@ -2,6 +2,7 @@ import { describe, expect, it } from "@jest/globals";
 import ejs from "ejs";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 const FEATURE_SET: string = path.join(__dirname, "..", "..", "FeatureSet");
 const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
@@ -58,11 +59,9 @@ describe("Status Page authentication handoff", () => {
       { filename: indexTemplatePath },
     )
     .replace(/\s+/g, " ");
-  const authRouter: string = fs
-    .readFileSync(
-      path.join(REPO_ROOT, "rust", "crates", "ou-auth", "src", "router.rs"),
-      "utf8",
-    )
+  const authRouter: string = readRustModuleSource(
+    path.join(REPO_ROOT, "rust", "crates", "ou-auth", "src", "router"),
+  )
     .replace(/\/\/.*$/gm, " ")
     .replace(/\s+/g, " ");
   const overview: string = readCode(

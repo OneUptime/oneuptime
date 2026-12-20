@@ -5,6 +5,7 @@ import {
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * THE NAME AN INVITATION SETS UP A NEW ACCOUNT WITH (#9745).
@@ -28,7 +29,13 @@ const REPOSITORY_ROOT: string = path.resolve(
 );
 
 function read(relative: string): string {
-  return fs.readFileSync(path.join(REPOSITORY_ROOT, relative), "utf8");
+  const fullPath: string = path.join(REPOSITORY_ROOT, relative);
+
+  if (relative.startsWith("rust/")) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 describe("shouldAskForInviteeName", () => {
@@ -174,7 +181,7 @@ describe("the invite forms", () => {
       expect(read(file)).not.toContain("is-user-registered");
     }
 
-    expect(read("rust/crates/ou-domain-core/src/projects.rs")).not.toMatch(
+    expect(read("rust/crates/ou-domain-core/src/projects")).not.toMatch(
       /\.route\(\s*"[^"]*\/is-user-registered"/,
     );
   });

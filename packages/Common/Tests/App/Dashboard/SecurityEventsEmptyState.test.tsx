@@ -22,6 +22,7 @@ import userEvent from "@testing-library/user-event";
 import { UserEvent } from "@testing-library/user-event/dist/types/setup/setup";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import React from "react";
 import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
@@ -1144,12 +1145,11 @@ describe("SecurityEventsEmptyState", () => {
      * not, the empty state would send every new customer to a 404.
      */
     test("is the route Rust ingest actually registers, with the same method", () => {
-      const source: string = fs.readFileSync(
+      const source: string = readRustModuleSource(
         path.resolve(
           __dirname,
-          "../../../../../rust/crates/ou-ingest/src/secondary.rs",
+          "../../../../../rust/crates/ou-ingest/src/secondary",
         ),
-        "utf8",
       );
 
       expect(source).toContain(
@@ -1163,12 +1163,11 @@ describe("SecurityEventsEmptyState", () => {
      * mounted under "/telemetry" alone, the chip would name a 404.
      */
     test("is served from the root, where Rust ingest mounts the secondary router", () => {
-      const secondarySource: string = fs.readFileSync(
+      const secondarySource: string = readRustModuleSource(
         path.resolve(
           __dirname,
-          "../../../../../rust/crates/ou-ingest/src/secondary.rs",
+          "../../../../../rust/crates/ou-ingest/src/secondary",
         ),
-        "utf8",
       );
       const featuresSource: string = fs.readFileSync(
         path.resolve(

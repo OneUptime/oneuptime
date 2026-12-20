@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import nodePath from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * The two-factor half of Admin Dashboard > User > Authentication.
@@ -95,7 +96,12 @@ function stripComments(source: string): string {
 }
 
 function readSource(absolutePath: string): string {
-  return stripComments(fs.readFileSync(absolutePath, "utf8"));
+  const raw: string =
+    fs.existsSync(absolutePath) && fs.statSync(absolutePath).isDirectory()
+      ? readRustModuleSource(absolutePath)
+      : fs.readFileSync(absolutePath, "utf8");
+
+  return stripComments(raw);
 }
 
 function readAdminDashboardSource(relativePath: string): string {
@@ -106,7 +112,7 @@ const authenticationPageSource: string = readAdminDashboardSource(
   "Pages/Users/View/Authentication.tsx",
 );
 const userApiSource: string = readSource(
-  nodePath.join(REPO_ROOT, "rust/crates/ou-domain-core/src/users.rs"),
+  nodePath.join(REPO_ROOT, "rust/crates/ou-domain-core/src/users"),
 );
 const userPgStoreSource: string = readSource(
   nodePath.join(REPO_ROOT, "rust/crates/ou-domain-core/src/pg_store/users.rs"),

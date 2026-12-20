@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   CRITICAL_ALERT_HOW_TO_HEAR_IT,
   CRITICAL_ALERT_ONCE_ON,
@@ -35,7 +36,13 @@ const MOBILE_APP: string = path.join(REPOSITORY, "packages", "MobileApp");
 const COMMON: string = path.join(REPOSITORY, "packages", "Common");
 
 function read(...parts: Array<string>): string {
-  return fs.readFileSync(path.join(...parts), "utf8");
+  const fullPath: string = path.join(...parts);
+
+  if (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 const APP_JSON: {
@@ -420,7 +427,7 @@ describe("the steps follow what the app does on each platform", () => {
       "crates",
       "ou-domain-core",
       "src",
-      "users.rs",
+      "users",
     );
 
     expect(rustUsers).toContain('"/user-push/{deviceId}/test-notification"');
@@ -566,7 +573,7 @@ describe("the card shows a status because the server leaves nothing to change he
       "crates",
       "ou-domain-core",
       "src",
-      "users.rs",
+      "users",
     );
     const rustChannels: string = read(
       REPOSITORY,
@@ -593,7 +600,7 @@ describe("the card shows a status because the server leaves nothing to change he
       "crates",
       "ou-domain-core",
       "src",
-      "users.rs",
+      "users",
     );
 
     expect(rustUsers).toContain('"/user-push/{deviceId}/test-notification"');
@@ -671,7 +678,7 @@ describe("the column follows the phone because the app tells the server", () => 
       "crates",
       "ou-domain-core",
       "src",
-      "users.rs",
+      "users",
     );
 
     expect(rustUsers).toContain(

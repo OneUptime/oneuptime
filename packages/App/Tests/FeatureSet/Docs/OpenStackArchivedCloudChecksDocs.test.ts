@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
 
 /*
@@ -143,9 +144,8 @@ describe("an archived OpenStack cloud's checks, in the guide", () => {
 
 describe("what the guide says is what the claim does", () => {
   it("the Rust OpenStack checks work route never filters out archived clouds and schema keeps isSweepPending", () => {
-    const ingest: string = fs.readFileSync(
-      path.join(REPO_ROOT, "rust/crates/ou-ingest/src/probe_ingest.rs"),
-      "utf8",
+    const ingest: string = readRustModuleSource(
+      path.join(REPO_ROOT, "rust/crates/ou-ingest/src/probe_ingest"),
     );
     const schema: string = fs.readFileSync(
       path.join(REPO_ROOT, "rust/crates/ou-db-pg/baseline/schema.sql"),

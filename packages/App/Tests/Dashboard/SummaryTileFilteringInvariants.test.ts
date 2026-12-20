@@ -9,6 +9,7 @@ import {
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/SiteFacets";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * Clicking a summary tile moves a chip on the facet bar under it, and the chips
@@ -113,19 +114,18 @@ const INFO_CARD: string = readSource(
 
 const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
 
-const RUST_NETWORK_INVENTORY: string = fs.readFileSync(
+const RUST_NETWORK_INVENTORY: string = readRustModuleSource(
   path.join(
     REPO_ROOT,
     "rust",
     "crates",
     "ou-domain-core",
     "src",
-    "network_inventory.rs",
+    "network_inventory",
   ),
-  "utf8",
 );
 
-const RUST_NETWORK_STORE: string = fs.readFileSync(
+const RUST_NETWORK_STORE: string = readRustModuleSource(
   path.join(
     REPO_ROOT,
     "rust",
@@ -133,9 +133,8 @@ const RUST_NETWORK_STORE: string = fs.readFileSync(
     "ou-domain-core",
     "src",
     "pg_store",
-    "network.rs",
+    "network",
   ),
-  "utf8",
 );
 
 /**

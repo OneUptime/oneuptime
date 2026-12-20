@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import { describe, expect, test } from "@jest/globals";
 import {
   SLO_CURRENT_BURN_RATE_COMPARABLE_LONG_WINDOW_MINUTES,
@@ -215,12 +216,11 @@ describe("SLO evaluation cadence constants", () => {
    * changed, which is the exact failure the constants were introduced to end.
    */
   describe("everything reads the shared constants rather than its own copy", () => {
-    const WORKER_SOURCE: string = fs.readFileSync(
+    const WORKER_SOURCE: string = readRustModuleSource(
       path.join(
         __dirname,
-        "../../../../../rust/crates/ou-domain-platform/src/slo_evaluator.rs",
+        "../../../../../rust/crates/ou-domain-platform/src/slo_evaluator",
       ),
-      "utf8",
     );
 
     /*

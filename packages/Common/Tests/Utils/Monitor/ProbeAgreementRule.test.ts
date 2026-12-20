@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import {
   getProbeAgreementRequiredCount,
   getProbeAgreementSentence,
@@ -26,7 +27,13 @@ const english: Translator = createTranslator(undefined, "en");
 const REPOSITORY: string = path.resolve(__dirname, "../../../../..");
 
 const source: (file: string) => string = (file: string): string => {
-  return fs.readFileSync(path.join(REPOSITORY, file), "utf8");
+  const fullPath: string = path.join(REPOSITORY, file);
+
+  if (file.startsWith("rust/")) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 };
 
 describe("how many probes must agree", () => {
@@ -74,7 +81,7 @@ describe("how many probes must agree", () => {
   });
 
   test("is what the Rust monitor evaluator decides with", () => {
-    const evaluator: string = source("rust/crates/ou-monitor/src/evaluator.rs");
+    const evaluator: string = source("rust/crates/ou-monitor/src/evaluator");
     const agreement: string = source(
       "rust/crates/ou-monitor/src/probe_agreement.rs",
     );

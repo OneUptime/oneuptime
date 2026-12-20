@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import nodePath from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * The User Flows page is reached through six hand-written wirings - a
@@ -51,12 +52,11 @@ const pageSource: string = read(
 const apiClientSource: string = read(
   "FeatureSet/Dashboard/src/Components/UserFlow/UserFlowApi.ts",
 );
-const telemetryApiSource: string = fs.readFileSync(
+const telemetryApiSource: string = readRustModuleSource(
   nodePath.join(
     __dirname,
-    "../../../../rust/crates/ou-analytics-api/src/telemetry_api.rs",
+    "../../../../rust/crates/ou-analytics-api/src/telemetry_api",
   ),
-  "utf8",
 );
 
 beforeAll(async () => {

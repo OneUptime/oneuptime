@@ -17,6 +17,7 @@ import {
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * A PLAN THE PROJECT DOES NOT HAVE, AND A VALUE ANOTHER RECORD HOLDS, IN
@@ -70,9 +71,8 @@ describe("a feature the plan does not include", () => {
 
   test("Rust RBAC plan checks refuse with the same sentence, never the old words", () => {
     const repoRoot: string = path.resolve(PACKAGES, "..");
-    const rbac: string = fs.readFileSync(
-      path.join(repoRoot, "rust/crates/ou-db-pg/src/rbac.rs"),
-      "utf8",
+    const rbac: string = readRustModuleSource(
+      path.join(repoRoot, "rust/crates/ou-db-pg/src/rbac"),
     );
 
     expect(rbac).toContain(

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * EVERY PICKER AND FILTER OF TEAMS, LABELS, ON-CALL POLICIES AND SCHEDULES
@@ -19,7 +20,13 @@ import path from "path";
 const REPO: string = path.resolve(__dirname, "../../../../..");
 
 const read: (file: string) => string = (file: string): string => {
-  return fs.readFileSync(path.join(REPO, file), "utf8");
+  const fullPath: string = path.join(REPO, file);
+
+  if (file.startsWith("rust/")) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 };
 
 // The builders: each reads the facts and hands them to its options.
@@ -172,7 +179,7 @@ const DRAWERS: Array<string> = [
  */
 const LEFT_OUT: Array<{ file: string; never: Array<string> }> = [
   {
-    file: "rust/crates/ou-domain-platform/src/status_pages_forms.rs",
+    file: "rust/crates/ou-domain-platform/src/status_pages_forms",
     never: ["getSharedNameSelect"],
   },
 ];

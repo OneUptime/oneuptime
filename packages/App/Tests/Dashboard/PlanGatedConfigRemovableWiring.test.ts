@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
@@ -117,9 +118,8 @@ function placeholdersOf(text: string): Array<string> {
 describe("the server's rule, which the dashboard asks", () => {
   test("Rust RBAC BillingPermission enforces plan tier gates and allows disable-only updates below the plan", () => {
     const repoRoot: string = path.join(APP_ROOT, "..", "..");
-    const rbac: string = fs.readFileSync(
-      path.join(repoRoot, "rust", "crates", "ou-db-pg", "src", "rbac.rs"),
-      "utf8",
+    const rbac: string = readRustModuleSource(
+      path.join(repoRoot, "rust", "crates", "ou-db-pg", "src", "rbac"),
     );
 
     expect(rbac).toContain("pub fn check_billing_permissions(");

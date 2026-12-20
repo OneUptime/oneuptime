@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS,
   KubernetesResourceMetric,
@@ -752,7 +753,7 @@ describe("the texts match the computations behind the lists", () => {
       compact("const METRIC_STALE_MS: number = 15 * 60 * 1000;"),
     );
 
-    const rustNetworkInventory: string = fs.readFileSync(
+    const rustNetworkInventory: string = readRustModuleSource(
       path.join(
         COMMON_SRC,
         "..",
@@ -761,9 +762,8 @@ describe("the texts match the computations behind the lists", () => {
         "crates",
         "ou-domain-core",
         "src",
-        "network_inventory.rs",
+        "network_inventory",
       ),
-      "utf8",
     );
 
     expect(rustNetworkInventory).toContain(

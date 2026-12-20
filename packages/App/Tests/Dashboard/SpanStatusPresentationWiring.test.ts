@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   SPAN_STATUS_PRESENTATIONS,
   SpanStatusPresentation,
@@ -480,7 +481,7 @@ describe("Traces explorer chart, legend and Status facet (TracesViewer)", () => 
 });
 
 describe("the Rust server contract the Traces chart depends on (ou-analytics-api)", () => {
-  const RUST_TELEMETRY_API: string = fs.readFileSync(
+  const RUST_TELEMETRY_API: string = readRustModuleSource(
     path.join(
       PACKAGES_DIR,
       "..",
@@ -488,9 +489,8 @@ describe("the Rust server contract the Traces chart depends on (ou-analytics-api
       "crates",
       "ou-analytics-api",
       "src",
-      "telemetry_api.rs",
+      "telemetry_api",
     ),
-    "utf8",
   );
 
   const MAPPER: string =
