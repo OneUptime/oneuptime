@@ -25,7 +25,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::hooks::CreateBy;
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{DbError, InteractionProps, PgService};
+use ou_model_hooks::record_follow_up;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -561,6 +563,18 @@ impl ApplyRun<'_> {
         misc: Map<String, Value>,
         server_set: Map<String, Value>,
     ) -> Result<(String, Vec<String>), DbError> {
+        self.create_record_with_hold(table, data, misc, server_set, false)
+            .await
+    }
+
+    async fn create_record_with_hold(
+        &self,
+        table: &str,
+        data: Map<String, Value>,
+        misc: Map<String, Value>,
+        server_set: Map<String, Value>,
+        caller_holds_follow_up: bool,
+    ) -> Result<(String, Vec<String>), DbError> {
         let Some(descriptor) = find_table(table) else {
             return Err(DbError::BadData(format!(
                 "{table} is not a table OneUptime has."
@@ -569,6 +583,7 @@ impl ApplyRun<'_> {
         let mut create_by = CreateBy::new(data, self.input.props.clone());
         create_by.misc_data_props = misc;
         create_by.server_set_columns = server_set;
+        create_by.caller_holds_follow_up = caller_holds_follow_up;
         let created = self
             .input
             .service
@@ -593,7 +608,7 @@ impl ApplyRun<'_> {
         data: Map<String, Value>,
         notes: &mut Vec<ToolImportNote>,
     ) -> Result<(String, String), DbError> {
-        self.create_named_as(table, name, data, Map::new(), notes)
+        self.create_named_with_hold(table, name, data, Map::new(), false, notes)
             .await
     }
 
@@ -606,13 +621,32 @@ impl ApplyRun<'_> {
         server_set: Map<String, Value>,
         notes: &mut Vec<ToolImportNote>,
     ) -> Result<(String, String), DbError> {
+        self.create_named_with_hold(table, name, data, server_set, false, notes)
+            .await
+    }
+
+    async fn create_named_with_hold(
+        &self,
+        table: &str,
+        name: &str,
+        data: Map<String, Value>,
+        server_set: Map<String, Value>,
+        caller_holds_follow_up: bool,
+        notes: &mut Vec<ToolImportNote>,
+    ) -> Result<(String, String), DbError> {
         let mut number = 1;
         loop {
             let candidate = numbered_name(name, number, TOOL_IMPORT_MAX_NAME_LENGTH);
             let mut attempt = data.clone();
             attempt.insert("name".into(), json!(candidate));
             match self
-                .create_record_as(table, attempt, Map::new(), server_set.clone())
+                .create_record_with_hold(
+                    table,
+                    attempt,
+                    Map::new(),
+                    server_set.clone(),
+                    caller_holds_follow_up,
+                )
                 .await
             {
                 Ok((id, _)) => {
@@ -1789,47 +1823,65 @@ impl ApplyRun<'_> {
         if let Some(description) = &source.description {
             data.insert("description".into(), json!(description));
         }
-        // Node held the policy's "On-Call Policy Created" announcement until the
-        // owner teams added below were in (`CreatedNotificationHold`, as the
-        // `Caller`). No announcement of a new policy is ported yet (#14706), so
-        // there is nothing to hold; the owner rows are written told, as Node's.
+        // Hold the policy's "On-Call Policy Created" announcement until the owner teams
+        // added below are in (`CreatedNotificationHold`, as the `Caller`, #14706), so
+        // workspace notification rules matching on owner teams see them; the owner rows
+        // are written told, as Node's.
         let (policy_id, _) = self
-            .create_named("OnCallDutyPolicy", &source.name, data, &mut notes)
+            .create_named_with_hold(
+                "OnCallDutyPolicy",
+                &source.name,
+                data,
+                Map::new(),
+                true,
+                &mut notes,
+            )
             .await?;
-        let record = self.remember(item, &policy_id, false, None, None).await?;
-        let mut order = 1;
-        for level in &levels {
-            if !pages_someone(level) {
-                notes.push(note_with(
-                    NoteCode::PolicyLevelLeftOut,
-                    [("level", NoteValue::from(level.position))],
-                ));
-                continue;
+        let policy_record = WorkspaceRecord::new(
+            &self.input.project_id,
+            WorkspaceEventType::OnCallDutyPolicy,
+            &policy_id,
+        );
+        let setup: Result<String, ItemError> = async {
+            let record = self.remember(item, &policy_id, false, None, None).await?;
+            let mut order = 1;
+            for level in &levels {
+                if !pages_someone(level) {
+                    notes.push(note_with(
+                        NoteCode::PolicyLevelLeftOut,
+                        [("level", NoteValue::from(level.position))],
+                    ));
+                    continue;
+                }
+                let mut rule = self.base();
+                rule.insert("onCallDutyPolicyId".into(), json!(policy_id));
+                #[allow(clippy::cast_possible_truncation)]
+                let minutes = (level.level.escalate_after_minutes.round() as i64).max(1);
+                rule.insert("escalateAfterInMinutes".into(), json!(minutes));
+                rule.insert("order".into(), json!(order));
+                let mut misc = Map::new();
+                misc.insert("users".into(), json!(level.user_ids));
+                misc.insert("teams".into(), json!(level.team_ids));
+                misc.insert("onCallSchedules".into(), json!(level.schedule_ids));
+                self.create_record("OnCallDutyPolicyEscalationRule", rule, misc)
+                    .await?;
+                order += 1;
             }
-            let mut rule = self.base();
-            rule.insert("onCallDutyPolicyId".into(), json!(policy_id));
-            #[allow(clippy::cast_possible_truncation)]
-            let minutes = (level.level.escalate_after_minutes.round() as i64).max(1);
-            rule.insert("escalateAfterInMinutes".into(), json!(minutes));
-            rule.insert("order".into(), json!(order));
-            let mut misc = Map::new();
-            misc.insert("users".into(), json!(level.user_ids));
-            misc.insert("teams".into(), json!(level.team_ids));
-            misc.insert("onCallSchedules".into(), json!(level.schedule_ids));
-            self.create_record("OnCallDutyPolicyEscalationRule", rule, misc)
-                .await?;
-            order += 1;
+            for (team_id, team_name) in
+                self.resolve_owner_teams(&source.owner_team_source_ids, &mut notes)
+            {
+                let mut owner = self.base();
+                owner.insert("onCallDutyPolicyId".into(), json!(policy_id));
+                owner.insert("teamId".into(), json!(team_id));
+                owner.insert("isOwnerNotified".into(), json!(true));
+                self.add_part(&mut notes, &team_name, "OnCallDutyPolicyOwnerTeam", owner)
+                    .await;
+            }
+            Ok(record)
         }
-        for (team_id, team_name) in
-            self.resolve_owner_teams(&source.owner_team_source_ids, &mut notes)
-        {
-            let mut owner = self.base();
-            owner.insert("onCallDutyPolicyId".into(), json!(policy_id));
-            owner.insert("teamId".into(), json!(team_id));
-            owner.insert("isOwnerNotified".into(), json!(true));
-            self.add_part(&mut notes, &team_name, "OnCallDutyPolicyOwnerTeam", owner)
-                .await;
-        }
+        .await;
+        record_follow_up::let_go(self.input.service.primary_pool(), &policy_record, false).await;
+        let record = setup?;
         self.complete(&record).await?;
         self.resolve(item.kind, &item.source_id, std::slice::from_ref(&policy_id));
         self.report(

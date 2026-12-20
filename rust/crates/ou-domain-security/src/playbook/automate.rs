@@ -20,7 +20,7 @@ use ou_notifications::messaging_push::{
     CheckedWebhookDelivery, WebhookCertificateCheck,
 };
 use ou_notifications::webhook_address::{mask_webhook_address, mask_webhook_address_in};
-use ou_workers::user_notifications::resolve_url_ips;
+use ou_workers::user_notifications::{resolve_url_ips, truncated_for_webhook_log};
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::time::Duration;
@@ -47,15 +47,6 @@ fn date_value(at: Option<DateTime<Utc>>) -> Value {
 /// The first `limit` characters of `text`.
 fn clip(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
-}
-
-/// `text`, its first `limit` characters and a mark that the rest was left out when it is longer
-/// (`truncate`).
-fn truncated(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_string();
-    }
-    format!("{}…[truncated]", clip(text, limit))
 }
 
 /// The most a CA certificate a step holds may take (`HTTP_STEP_CA_CERTIFICATE_MAX_LENGTH`).
@@ -305,17 +296,24 @@ impl StepContext<'_> {
             Some(reason) => ("Error", mask_webhook_address_in(reason, url)),
         };
         let attempts = delivery.map_or(1, |delivery| delivery.attempts.max(1));
+        let response_body = delivery
+            .and_then(|delivery| delivery.response_body.as_deref())
+            .map(|body| truncated_for_webhook_log(body, LOGGED_BODY_LIMIT));
         let logged = sqlx::query(
             r#"INSERT INTO "WebhookLog" ("_id", "createdAt", "updatedAt", "version", "projectId",
-                   "webhookUrl", "requestBody", "responseStatusCode", "status", "statusMessage",
-                   "attempts")
-               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $8)"#,
+                   "webhookUrl", "requestBody", "responseStatusCode", "responseBody", "status",
+                   "statusMessage", "attempts")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
         )
         .bind(Uuid::new_v4())
         .bind(self.case.project_id)
         .bind(clip(&mask_webhook_address(url), 500))
-        .bind(truncated(&payload.to_string(), LOGGED_BODY_LIMIT))
+        .bind(truncated_for_webhook_log(
+            &payload.to_string(),
+            LOGGED_BODY_LIMIT,
+        ))
         .bind(status_code.map(i32::from))
+        .bind(response_body.as_deref())
         .bind(status)
         .bind(clip(&message, LOGGED_STATUS_LIMIT))
         .bind(i32::try_from(attempts).unwrap_or(1))
@@ -499,7 +497,7 @@ mod tests {
 
     #[test]
     fn a_long_body_is_logged_cut_short_and_marked() {
-        assert_eq!(truncated("abc", 3), "abc");
-        assert_eq!(truncated("abcd", 3), "abc…[truncated]");
+        assert_eq!(truncated_for_webhook_log("abc", 3), "abc");
+        assert_eq!(truncated_for_webhook_log("abcd", 3), "abc…[truncated]");
     }
 }

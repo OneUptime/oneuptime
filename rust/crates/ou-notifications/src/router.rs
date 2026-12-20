@@ -238,6 +238,9 @@ pub struct NotificationRouterState {
     /// Dashboard the email links to, at the server's `HOST` by default, and the mail service it
     /// is sent with - [`Self::mail_service`] when it names none.
     pub broken_notice: BrokenNotice,
+    /// Incoming Slack webhook URL told of 👍/👎 feedback on OneUptime AI answers in Microsoft Teams
+    /// (`NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK`, #14691).
+    pub notification_slack_webhook_on_ai_feedback: Option<String>,
     pub teams_client: Option<Arc<MicrosoftTeamsClient>>,
     /// Server-side Microsoft Teams bot token fallback used when no per-project
     /// `WorkspaceProjectAuthToken` is loaded from `data_store` (`#13926`).
@@ -373,6 +376,7 @@ impl Default for NotificationRouterState {
             slack_replay_store: Arc::new(InMemoryRateLimitStore::new()),
             slack_bot_token: None,
             broken_notice: BrokenNotice::from_settings(|name| std::env::var(name).ok()),
+            notification_slack_webhook_on_ai_feedback: None,
             teams_client: None,
             teams_bot_token: None,
             teams_app: TeamsAppCredentials::default(),

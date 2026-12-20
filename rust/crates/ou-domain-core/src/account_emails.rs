@@ -22,12 +22,13 @@ use ou_auth::account_mail::PRODUCT_NAME;
 use ou_config::EnvSource;
 use ou_db_pg::{
     find_table, relation_id, CarryForward, DbError, FindBy, HookContext, InteractionProps,
-    ModelHooks, OnUpdate, PgRow, PgService, UpdateBy,
+    ModelHooks, OnCreate, OnUpdate, PgRow, PgService, UpdateBy,
 };
 use ou_i18n::ServerTranslator;
 use ou_markdown::escape::safe_html_escape;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::operator_slack::{OperatorSlackWebhooks, UserCreatedNotice};
 use ou_notifications::telephony_config::format_time_in_user_preference;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -48,16 +49,26 @@ const PROFILE_FIELDS: [(&str, &str); 4] = [
 /// What stands for the part of an address an email leaves out (`MASKED_ADDRESS_PART`).
 const MASKED: &str = "•••";
 
-/// The emails of the changes to `User`.
+/// The emails of the changes to `User`, and operator Slack notice on creation (#14691).
 #[derive(Debug, Clone, Default)]
 pub struct AccountEmailHooks {
     mail: Option<Arc<MailService>>,
+    operator_slack: OperatorSlackWebhooks,
 }
 
 impl AccountEmailHooks {
     /// The hooks, sending with `mail` instead of with the server's own settings.
     pub fn with_mail_service(mail: Arc<MailService>) -> Self {
-        Self { mail: Some(mail) }
+        Self {
+            mail: Some(mail),
+            operator_slack: OperatorSlackWebhooks::default(),
+        }
+    }
+
+    /// Wires operator Slack webhooks (`NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER`, #14691).
+    pub fn with_operator_slack(mut self, operator_slack: OperatorSlackWebhooks) -> Self {
+        self.operator_slack = operator_slack;
+        self
     }
 }
 
@@ -529,6 +540,40 @@ impl AccountEmailHooks {
 
 #[async_trait]
 impl ModelHooks for AccountEmailHooks {
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if self.operator_slack.on_created_user.is_some() {
+            let text_field = |name: &str| {
+                created
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .filter(|s| !s.is_empty())
+            };
+            let user_id = created.get("_id").and_then(relation_id::read);
+            let click_ids = created.get("clickIds").and_then(Value::as_object).cloned();
+            let notice = UserCreatedNotice {
+                email: text_field("email"),
+                name: text_field("name"),
+                company_phone_number: text_field("companyPhoneNumber"),
+                company_name: text_field("companyName"),
+                utm_source: text_field("utmSource"),
+                utm_medium: text_field("utmMedium"),
+                utm_campaign: text_field("utmCampaign"),
+                gad_source: text_field("gadSource"),
+                gad_campaign_id: text_field("gadCampaignId"),
+                click_ids,
+            };
+            self.operator_slack
+                .notify_user_created(&notice, user_id.as_deref());
+        }
+        Ok(created)
+    }
+
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,

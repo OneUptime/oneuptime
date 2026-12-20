@@ -108,6 +108,8 @@ pub struct CoreDomainConfig {
     /// `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` (#11462), by the
     /// variable's name: the setup checklist says each beside SMS and calls.
     pub call_voice_problems: Vec<String>,
+    /// Operator Slack incoming webhooks (`NOTIFICATION_SLACK_WEBHOOK_ON_*`, #14691).
+    pub operator_slack: ou_notifications::operator_slack::OperatorSlackWebhooks,
 }
 
 /// What `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` hold (Node's
@@ -194,6 +196,7 @@ impl std::fmt::Debug for CoreDomainConfig {
             .field("browser_push_keys", &self.browser_push_keys)
             .field("tls_certificates", &self.tls_certificates)
             .field("call_voice_problems", &self.call_voice_problems)
+            .field("operator_slack", &self.operator_slack)
             .finish()
     }
 }
@@ -225,6 +228,7 @@ impl Default for CoreDomainConfig {
             browser_push_keys: BrowserPushKeys::Neither,
             tls_certificates: ou_admin::tls_certificates::TlsCertificateSettings::default(),
             call_voice_problems: Vec::new(),
+            operator_slack: ou_notifications::operator_slack::OperatorSlackWebhooks::default(),
         }
     }
 }

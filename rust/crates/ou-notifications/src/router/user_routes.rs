@@ -1002,12 +1002,16 @@ pub(crate) async fn handle_server_test_push(
             device_type: Some(device.device_type.as_str()),
             title: SERVER_TEST_PUSH_TITLE,
             body: SERVER_TEST_PUSH_TEXT,
-            url: None,
+            url: Some("/dashboard"),
             level: PushDeliveryLevel::Standard,
             sound_name: Some("default"),
             volume: None,
             category_id: None,
             data: BTreeMap::new(),
+            tag: Some("server-test-push"),
+            icon: None,
+            badge: None,
+            require_interaction: false,
         };
         let mut dispatch = DeliveryDispatch::start(DeliveryChannel::Push);
         let outcome = send_push_to_device(

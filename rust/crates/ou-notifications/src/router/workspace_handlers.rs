@@ -36,6 +36,10 @@ use crate::chat_members::{
     member_in_project, member_in_workspace, read_as_member, ChatMember, ChatRecordKind,
     ChatRefusal, ChatWorkspace, TRY_AGAIN_MESSAGE,
 };
+use crate::operator_slack::{
+    ai_answer_feedback_text, is_teams_ai_feedback, post_operator_slack, read_teams_ai_feedback,
+    AiAnswerFeedbackNotice,
+};
 use crate::playbook_approval::{
     approve_some_card, approve_some_modal, is_approval_action, read_press_value,
     slack_ticked_fields, target_field, teams_ticked_fields, ApprovalAnswer, ApprovalPress,
@@ -1840,6 +1844,11 @@ pub(crate) async fn handle_microsoft_bot_messages(
         }
     };
 
+    if is_teams_ai_feedback(&activity) {
+        handle_teams_ai_feedback(&state, &activity).await;
+        return (StatusCode::OK, Json(json!({}))).into_response();
+    }
+
     let Some((pool, service)) = database_of(&state) else {
         return (
             StatusCode::OK,
@@ -2030,6 +2039,71 @@ pub(crate) async fn handle_microsoft_bot_messages(
         Json(json!({ "ok": true, "service_url": claims.service_url })),
     )
         .into_response()
+}
+
+/// Reports Microsoft Teams 👍/👎 AI answer feedback to `NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK`
+/// (`MicrosoftTeamsAiAnswer.handleFeedback`, #14691). Never fails the invoke.
+async fn handle_teams_ai_feedback(state: &NotificationRouterState, activity: &Value) {
+    let Some(feedback) = read_teams_ai_feedback(activity) else {
+        tracing::debug!("A Microsoft Teams feedback invoke named no reaction; nothing to report.");
+        return;
+    };
+    let Some(webhook_url) = state
+        .notification_slack_webhook_on_ai_feedback
+        .as_deref()
+        .filter(|url| !url.trim().is_empty())
+    else {
+        tracing::debug!(
+            "Feedback on a OneUptime AI answer in Microsoft Teams: NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK is not set, so the operator is not told."
+        );
+        return;
+    };
+
+    let mut project_id: Option<String> = None;
+    let mut project_name: Option<String> = None;
+    if !feedback.tenant_id.is_empty() {
+        if let Some((pool, _)) = database_of(state) {
+            let workspace = ChatWorkspace::MicrosoftTeams(&feedback.tenant_id);
+            if let Some(pid) = connected_projects(pool, workspace)
+                .await
+                .ok()
+                .and_then(|projects| projects.first().copied())
+            {
+                project_id = Some(pid.to_string());
+                project_name = sqlx::query_scalar(
+                    r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(pid)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten();
+            }
+        }
+    }
+
+    let text = ai_answer_feedback_text(&AiAnswerFeedbackNotice {
+        chat: "Microsoft Teams".to_owned(),
+        reaction: feedback.reaction,
+        feedback: feedback.text,
+        project_id: project_id.clone(),
+        project_name,
+        conversation_type: (!feedback.conversation_type.is_empty())
+            .then_some(feedback.conversation_type),
+        user_name: (!feedback.user_name.is_empty()).then_some(feedback.user_name),
+        message_id: (!feedback.message_id.is_empty()).then_some(feedback.message_id),
+    });
+
+    let client = state.slack_client.as_deref().cloned().unwrap_or_default();
+    post_operator_slack(
+        &client,
+        webhook_url,
+        &text,
+        "feedback on an AI answer",
+        project_id.as_deref(),
+        None,
+    )
+    .await;
 }
 
 #[cfg(test)]

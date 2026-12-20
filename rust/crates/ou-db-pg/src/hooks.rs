@@ -88,6 +88,10 @@ pub struct CreateBy {
     /// caller's own columns are checked, so the caller's permissions do not decide them.
     /// Only server code sets them: nothing a request sends reaches this map.
     pub server_set_columns: PgRow,
+    /// Set only by server code (never from request JSON) when the caller will add owner rows
+    /// after `create` returns and release `RecordCreatedFollowUp` itself (Node's
+    /// `CreatedNotificationHold`, as the `Caller`, e.g. `ToolImportApplier::create_policy`).
+    pub caller_holds_follow_up: bool,
 }
 
 impl CreateBy {
@@ -99,6 +103,7 @@ impl CreateBy {
             props,
             fields_left_out: Vec::new(),
             server_set_columns: PgRow::new(),
+            caller_holds_follow_up: false,
         }
     }
 }
@@ -491,6 +496,18 @@ pub trait ModelHooks: Send + Sync {
         created: PgRow,
     ) -> Result<PgRow, DbError> {
         Ok(created)
+    }
+
+    /// Runs right after `on_create_success` and `auto_owner_on_create`, once the creator has been
+    /// added as an owner of the new record. Hooks that hold `RecordCreatedFollowUp` release it
+    /// here (unless `on_create.create_by.caller_holds_follow_up` is true) so workspace
+    /// notification rules that ask who owns the record see its creator.
+    async fn after_create_owners(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        _created: &PgRow,
+    ) {
     }
 
     /// Node's `onCreateError`: the create failed. `on_create` is the create as
@@ -1039,6 +1056,18 @@ impl ModelHooks for Layered {
             Ok(())
         });
         result.map(|()| created.unwrap_or_default())
+    }
+
+    async fn after_create_owners(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: &PgRow,
+    ) {
+        let _: Result<(), DbError> = base_then_own_carrying!(self, on_create, |hooks| async {
+            hooks.after_create_owners(ctx, on_create, created).await;
+            Ok(())
+        });
     }
 
     async fn on_create_error(
