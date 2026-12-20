@@ -19,6 +19,7 @@ use ou_database_agent::js::is_js_uuid;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::trial_features::{assert_may_use, TrialFeatureGate, TrialHeldBackFeature};
 use ou_db_pg::{find_table, DatabaseRequestType, DbError, InteractionProps, PgService};
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_model_hooks::DashboardUrl;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -54,6 +55,8 @@ pub(crate) struct Call {
     pub(crate) watched_tables: crate::data_observability::watched_tables::WatchedTableBilling,
     /// Where the dashboard is, as this server links to it.
     pub(crate) dashboard: DashboardUrl,
+    /// The clouds this server reaches (for reading S3 server access logs, etc.).
+    pub(crate) clouds: Option<Arc<Clouds>>,
 }
 
 impl Call {
@@ -109,6 +112,7 @@ impl Call {
                 state.config.http_protocol.trim_end_matches("://") == "https",
                 state.config.host.trim(),
             ),
+            clouds: state.clouds.clone(),
         })
     }
 

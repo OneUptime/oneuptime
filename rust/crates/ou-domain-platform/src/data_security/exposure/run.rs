@@ -10,21 +10,22 @@
 //! 2. Plain code's assessment is started on the case, once ([`super::assessment::start_on_its_own`]):
 //!    the window, who could read it, whose data, the secrets to rotate and the breach laws that may
 //!    apply are worked out every time it is read, AI on or off.
-//! 3. OneUptime AI writes it up under the project's Data Security AI rules (#10364): Enable AI and
+//! 3. Where the store logs its reads, Data Security reads its own access logs for the exposure
+//!    window ([`super::assessment::read_logs_on_its_own`]) before OneUptime AI writes it up, so
+//!    the write-up rests on what the logs say (#10951).
+//! 4. OneUptime AI writes it up under the project's Data Security AI rules (#10364): Enable AI and
 //!    "Work on new Data Security issues" on, and the issue's Analyze work not Off by the rules that
 //!    match it ([`decide_ai`]) - an assessment changes nothing, as an analysis does not. Its call
 //!    runs on the provider the rule picks and counts toward the daily budget; a missing provider,
 //!    credits used up or the day's limit reached write nothing, and a person can still ask
 //!    ([`super::assessment::draft_on_its_own`]).
 //!
-//! Node also read the store's own access logs for the window where it logs its reads (#10951),
-//! before the write-up. This server does not yet (#14516): the job's register says so
-//! (`ou_workers::not_ported`).
-//!
 //! Read and written as OneUptime, with the project scoped explicitly. Never fails: what goes wrong
 //! is logged.
 
-use super::assessment::{draft_on_its_own, start_on_its_own, Desk, DraftOutcome};
+use super::assessment::{
+    draft_on_its_own, read_logs_on_its_own, start_on_its_own, Desk, DraftOutcome,
+};
 use super::reads::is_exposure_check;
 use crate::data_security::ai::engine::{
     match_rules, read_data_types, read_rule_subject, read_rules, read_switches, RuleSubject,
@@ -237,6 +238,9 @@ async fn try_run(
     if !start_on_its_own(desk, security_case_id, data_store_id).await? {
         return Ok(RunOutcome::skipped(RunSkip::AlreadyAssessed));
     }
+    // Read the store's own access logs for the window where it logs its reads (#10951),
+    // before OneUptime AI writes up the assessment so the write-up rests on what they say.
+    read_logs_on_its_own(desk, security_case_id).await;
     let data_type_ids = texts(data_type_ids.as_ref());
     let label_ids: Vec<String> = label_ids.iter().map(Uuid::to_string).collect();
     let started = RunOutcome {

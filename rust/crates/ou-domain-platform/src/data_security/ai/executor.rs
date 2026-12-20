@@ -7,9 +7,10 @@
 //!   named by OneUptime AI (`DataSecurity:GroupIssues`). It is registered here over
 //!   [`crate::data_security::executor`]'s, which groups but names nothing: a server's registry
 //!   holds this one, with the project's AI.
-//! - The exposure a Critical issue opened a security case for, assessed on its own and written up
+//! - The exposure a Critical issue opened a security case for, assessed on its own (reading the
+//!   store's own access logs for the exposure window where it logs its reads) and written up
 //!   by OneUptime AI as the project's Data Security AI rules allow (`DataSecurity:AssessExposure`,
-//!   [`crate::data_security::exposure::run`]). The store's own access logs are not read yet.
+//!   [`crate::data_security::exposure::run`]).
 //! - Every day, OneUptime AI's owners for the stores that have none, in each project with
 //!   automatic Data Security AI on (`DataSecurity:ProposeStoreOwners` queues
 //!   `DataSecurity:ProposeProjectStoreOwners` per project); a few minutes after a store's owners
@@ -33,6 +34,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ou_ai::ProjectLlm;
 use ou_db_pg::server_products::{ProductKey, ServerProductsSource};
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_model_hooks::DashboardUrl;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -57,6 +59,7 @@ pub struct DataSecurityAiExecutor {
     deps: ExecutorDeps,
     llm: Arc<dyn ProjectLlm>,
     products: ServerProductsSource,
+    clouds: Option<Arc<Clouds>>,
 }
 
 impl DataSecurityAiExecutor {
@@ -64,11 +67,19 @@ impl DataSecurityAiExecutor {
     pub fn new(deps: ExecutorDeps, llm: Arc<dyn ProjectLlm>) -> Self {
         // The server says at its start what it refuses in its environment.
         let products = ServerProductsSource::from_env(&deps.env, &mut Vec::new());
+        let clouds = Clouds::new(Arc::clone(&deps.env)).ok().map(Arc::new);
         Self {
             deps,
             llm,
             products,
+            clouds,
         }
+    }
+
+    /// Reaches AWS / Azure / GCP through `clouds` (a test's local fake cloud).
+    pub fn with_clouds(mut self, clouds: Arc<Clouds>) -> Self {
+        self.clouds = Some(clouds);
+        self
     }
 
     /// Whether Data Security is switched off on the server: its schedule then has nothing to do.
@@ -190,11 +201,14 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                     return Ok(done(0, "The job names no security case".into()));
                 };
                 let dashboard = DashboardUrl::from_env(&self.deps.env);
+                let previous = self.deps.env.previous_encryption_secret();
                 let desk = Desk {
                     service: self.deps.service.as_ref(),
                     pool: &self.deps.pool,
                     clickhouse: self.deps.clickhouse.as_ref(),
                     dashboard: &dashboard,
+                    clouds: self.clouds.as_deref(),
+                    secrets: (self.deps.service.encryption_secret(), previous.as_deref()),
                     project_id,
                     now: Utc::now(),
                 };
