@@ -15,27 +15,45 @@
 
 use crate::data_observability::check_ingest::{record_check_results, IngestStore};
 use crate::data_observability::check_planner::plan_due_checks;
+use crate::data_observability::dataverse_tables::read_watched_dataverse_tables;
+use crate::data_observability::engines::bigquery::{
+    build_bigquery_connection_string, BigQueryConnection,
+};
+use crate::data_observability::engines::dataverse::read_dataverse_connection;
+use crate::data_observability::engines::mongodb::read_mongo_uri;
+use crate::data_observability::engines::oracle::{read_oracle_connection, read_oracle_hosts};
+use crate::data_observability::engines::sql_server::parse_sql_server_connection_string;
 use crate::data_observability::metric_rows::MetricRowsWriter;
+use crate::data_observability::skipped_tables::read_skipped_tables;
+use crate::data_observability::storage_paths::{
+    collect_storage_paths, is_object_store_kind, open_cloud_object_store_reader,
+    read_watched_paths, CloudObjectStoreRequest,
+};
 use crate::data_observability::table_health::{
-    collect_table_health, is_collected_here, query_history_lookback_in_seconds,
-    TableHealthCollectOptions,
+    collect_table_health_with_transport, default_collector_transport,
+    query_history_lookback_in_seconds, TableHealthCollectOptions,
 };
 use crate::data_observability::table_health_ingest::{
     record_failure, record_snapshot, IngestContext, TableHealthIngestResult, WatchedTableRoom,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
+use hickory_resolver::Resolver;
+use ou_config::EnvSource;
 use ou_crypto::decrypt_with_rotation;
 use ou_db_pg::data_store_kinds::{collector_engine_of_kind, DATA_OBSERVABILITY_KINDS};
 use ou_db_pg::PgService;
+use ou_domain_core::cloud_savings::cloud::ConnectionSettings;
 use ou_http_kit::egress::{check_address, ip_literal};
 use ou_http_kit::SsrfPolicy;
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_security_connectors::ConnectorTransport;
 use ou_workers::queues::QueueName;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use std::net::IpAddr;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// The job that collects one store.
@@ -381,6 +399,15 @@ const MYSQL_FILE_PARAMETERS: &[&str] = &[
 
 const MYSQL_FILE_REFUSAL: &str = "ssl-ca, ssl-cert and ssl-key name files on the machine that connects, so OneUptime's servers cannot use them. Use ssl-mode=VERIFY_IDENTITY to check the server against public certificate authorities, or connect it through a probe.";
 
+const MONGO_FILE_PARAMETERS: &[&str] = &[
+    "tlscafile",
+    "tlscertificatekeyfile",
+    "sslca",
+    "sslpemkeyfile",
+];
+
+const MONGO_FILE_REFUSAL: &str = "tlsCAFile and tlsCertificateKeyFile name files on the machine that connects, so OneUptime's servers cannot use them. Connect through a probe to use local certificate files.";
+
 /// Whether a connection string sets any of these parameters, in any case: the driver reads each
 /// as it connects.
 fn names_any(url: &url::Url, names: &[&str]) -> bool {
@@ -460,6 +487,35 @@ pub fn database_connection_hosts(
             hosts.push(url.host_str().unwrap_or_default().to_string());
             Ok(hosts)
         }
+        "sqlserver" => {
+            let parsed = parse_sql_server_connection_string(value).map_err(|e| e.into_message())?;
+            Ok(vec![parsed.host])
+        }
+        "oracle" => {
+            let attrs = read_oracle_connection(value).map_err(|e| e.into_message())?;
+            Ok(read_oracle_hosts(&attrs.connect_string))
+        }
+        "mongodb" => {
+            if let Some((_, query_part)) = value.split_once('?') {
+                let query_only = query_part.split('#').next().unwrap_or(query_part);
+                for pair in query_only.split('&') {
+                    let key = pair.split('=').next().unwrap_or("").trim();
+                    if MONGO_FILE_PARAMETERS
+                        .iter()
+                        .any(|p| key.eq_ignore_ascii_case(p))
+                    {
+                        return Err(MONGO_FILE_REFUSAL.to_string());
+                    }
+                }
+            }
+            Ok(read_mongo_uri(value)
+                .map(|u| u.hosts.into_iter().map(|h| h.host).collect())
+                .unwrap_or_default())
+        }
+        "dataverse" => {
+            let conn = read_dataverse_connection(value).map_err(|e| e.into_message())?;
+            Ok(vec![conn.host])
+        }
         _ => Ok(Vec::new()),
     }
 }
@@ -471,8 +527,33 @@ pub async fn database_connection_approval(
     engine: &str,
     connection_string: &str,
 ) -> Result<ApprovedHosts, String> {
+    let mut hosts = database_connection_hosts(engine, connection_string)?;
+    // An SRV name says where it points only when asked.
+    if engine == "mongodb" && read_mongo_uri(connection_string).is_some_and(|u| u.is_srv) {
+        let resolver = Resolver::builder_tokio()
+            .map_err(|e| format!("Could not initialize DNS resolver for MongoDB SRV lookup: {e}"))?
+            .build()
+            .map_err(|e| format!("Could not build DNS resolver for MongoDB SRV lookup: {e}"))?;
+        let seed_hosts = hosts.clone();
+        for host in seed_hosts {
+            let srv_name = format!("_mongodb._tcp.{host}.");
+            let lookup = resolver
+                .srv_lookup(&srv_name)
+                .await
+                .map_err(|e| format!("Could not resolve MongoDB SRV records for {host}: {e}"))?;
+            for record in lookup.answers() {
+                if let hickory_resolver::proto::rr::RData::SRV(srv) = &record.data {
+                    let target = srv.target.to_utf8();
+                    let target = target.trim_end_matches('.').to_string();
+                    if !target.is_empty() {
+                        hosts.push(target);
+                    }
+                }
+            }
+        }
+    }
     let mut approved = ApprovedHosts::default();
-    for host in database_connection_hosts(engine, connection_string)? {
+    for host in hosts {
         let addresses = guard.approved_addresses(&host).await?;
         approved.approve(&host, addresses);
     }
@@ -491,7 +572,7 @@ pub async fn database_connection_refusal(
 }
 
 /// What a store's collection needs.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone)]
 pub struct CollectionContext<'a> {
     /// The primary database.
     pub pool: &'a PgPool,
@@ -507,14 +588,182 @@ pub struct CollectionContext<'a> {
     pub encryption_secret: &'a str,
     /// The previous encryption key, while a rotation is under way.
     pub previous_encryption_secret: Option<&'a str>,
+    /// Outbound HTTP transport for HTTP engines and cloud bucket readers (`GuardedTransport` in prod,
+    /// `FakeApi` in tests). When `None`, defaults to [`default_collector_transport`].
+    pub transport: Option<Arc<dyn ConnectorTransport>>,
+    /// Environment source for server-side AWS Cloud Connect credentials when assuming IAM roles.
+    pub env: Option<&'a EnvSource>,
 }
 
-/// Why a store of `kind` is not collected by this server: the engines Node read that it does
-/// not read yet.
-pub fn not_collected_here(kind: &str) -> String {
-    format!(
-        "OneUptime does not collect {kind} stores on this server yet: it collects PostgreSQL, MySQL and MariaDB databases."
+impl std::fmt::Debug for CollectionContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CollectionContext")
+            .field("has_transport", &self.transport.is_some())
+            .field("has_env", &self.env.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+async fn load_cloud_connection_settings(
+    ctx: &CollectionContext<'_>,
+    project_id: Uuid,
+    cloud_connection_id: Uuid,
+) -> Result<Option<ConnectionSettings>, String> {
+    let Some(row) = sqlx::query(
+        r#"SELECT "_id", "provider", "isEnabled", "config", "secrets"
+           FROM "CloudConnection"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
+    .bind(cloud_connection_id)
+    .bind(project_id)
+    .fetch_optional(ctx.pool)
+    .await
+    .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    let is_enabled: Option<bool> = row.try_get("isEnabled").map_err(|e| e.to_string())?;
+    if is_enabled == Some(false) {
+        return Ok(None);
+    }
+    let provider: String = row
+        .try_get::<Option<String>, _>("provider")
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let config: Option<Value> = row.try_get("config").map_err(|e| e.to_string())?;
+    let secrets: String = row
+        .try_get::<Option<String>, _>("secrets")
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let settings = ConnectionSettings::from_row(
+        project_id,
+        cloud_connection_id,
+        &provider,
+        config.as_ref(),
+        &secrets,
+        ctx.encryption_secret,
+        ctx.previous_encryption_secret,
+    )
+    .map_err(|e| e.message)?;
+    Ok(Some(settings))
+}
+
+struct WatchedPathStore<'a> {
+    project_id: Uuid,
+    store_id: Uuid,
+    store_name: &'a str,
+    kind: &'a str,
+    cloud_connection_id: Option<Uuid>,
+    cloud_account_number: Option<&'a str>,
+    region: Option<&'a str>,
+    watched_paths_raw: Option<&'a str>,
+}
+
+async fn collect_watched_paths(
+    ctx: &CollectionContext<'_>,
+    store: WatchedPathStore<'_>,
+) -> Result<Option<TableHealthIngestResult>, String> {
+    let paths = read_watched_paths(store.watched_paths_raw);
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let settings = match store.cloud_connection_id {
+        Some(conn_id) => load_cloud_connection_settings(ctx, store.project_id, conn_id).await?,
+        None => None,
+    };
+    let Some(settings) = settings else {
+        record_failure(
+            ctx.pool,
+            store.store_id,
+            "This bucket's cloud connection is off or gone.",
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        return Ok(None);
+    };
+    let transport = ctx
+        .transport
+        .clone()
+        .unwrap_or_else(default_collector_transport);
+    let mut snapshot = collect_storage_paths(
+        Some(store.kind),
+        store.store_name,
+        &paths,
+        |container| {
+            open_cloud_object_store_reader(CloudObjectStoreRequest {
+                kind: store.kind,
+                settings: &settings,
+                store_name: store.store_name,
+                container,
+                region: store.region,
+                account_number: store.cloud_account_number,
+                transport: Arc::clone(&transport),
+                env: ctx.env,
+            })
+        },
+        Utc::now(),
+    )
+    .await;
+    let ingest_store = IngestStore {
+        id: store.store_id,
+        project_id: store.project_id,
+        name: store.store_name.to_string(),
+        kind: store.kind.to_string(),
+    };
+    let ingest = IngestContext {
+        pool: ctx.pool,
+        service: ctx.service,
+        writer: ctx.writer,
+        watched_tables: ctx.watched_tables,
+    };
+    let result = record_snapshot(&ingest, &ingest_store, &mut snapshot).await?;
+    Ok(Some(result))
+}
+
+async fn read_cloud_big_query_connection(
+    ctx: &CollectionContext<'_>,
+    project_id: Uuid,
+    cloud_connection_id: Option<Uuid>,
+    cloud_account_number: Option<&str>,
+    store_name: &str,
+    region: Option<&str>,
+) -> Result<Option<String>, String> {
+    let (Some(conn_id), Some(gcp_project)) = (
+        cloud_connection_id,
+        cloud_account_number
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) else {
+        return Ok(None);
+    };
+    if store_name.trim().is_empty() {
+        return Ok(None);
+    }
+    let Some(settings) = load_cloud_connection_settings(ctx, project_id, conn_id).await? else {
+        return Ok(None);
+    };
+    let sa_json = {
+        let primary = settings.secret_text("serviceAccountJson");
+        if primary.is_empty() {
+            settings.secret_text("serviceAccountKey")
+        } else {
+            primary
+        }
+    };
+    if sa_json.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(build_bigquery_connection_string(
+        &BigQueryConnection {
+            project_id: gcp_project.to_string(),
+            dataset: store_name.to_string(),
+            location: region
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            service_account_json: sa_json,
+        },
+    )))
 }
 
 /// `DataObservabilityRunner.collectStore`: one store collected, its due checks run in the same
@@ -527,7 +776,9 @@ pub async fn collect_store(
     let Some(row) = sqlx::query(
         r#"SELECT "_id", "name", "kind", "connectionString", "scanExclusions", "scanProbeId",
                   "tableHealthDatabaseServerId", "isTableHealthEnabled", "isArchived",
-                  "tableHealthCollectedAt"
+                  "cloudConnectionId", "cloudAccountNumber", "region",
+                  "tableHealthCollectedAt", "tableHealthSkippedTables",
+                  "watchedPaths", "watchedTables"
            FROM "DataStore"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -552,41 +803,69 @@ pub async fn collect_store(
         return Ok(None);
     }
     let kind: String = row.try_get("kind").map_err(read)?;
-    let name: Option<String> = row.try_get("name").map_err(read)?;
-    if OBJECT_STORE_KINDS.contains(&kind.as_str()) {
-        record_failure(ctx.pool, data_store_id, &not_collected_here(&kind))
-            .await
-            .map_err(read)?;
-        return Ok(None);
+    let name: String = row
+        .try_get::<Option<String>, _>("name")
+        .map_err(read)?
+        .unwrap_or_default();
+    let cloud_connection_id: Option<Uuid> = row.try_get("cloudConnectionId").map_err(read)?;
+    let cloud_account_number: Option<String> = row.try_get("cloudAccountNumber").map_err(read)?;
+    let region: Option<String> = row.try_get("region").map_err(read)?;
+
+    if is_object_store_kind(Some(&kind)) {
+        let watched_paths: Option<String> = row.try_get("watchedPaths").map_err(read)?;
+        return collect_watched_paths(
+            ctx,
+            WatchedPathStore {
+                project_id,
+                store_id: data_store_id,
+                store_name: &name,
+                kind: &kind,
+                cloud_connection_id,
+                cloud_account_number: cloud_account_number.as_deref(),
+                region: region.as_deref(),
+                watched_paths_raw: watched_paths.as_deref(),
+            },
+        )
+        .await;
     }
+
     let Some(engine) = collector_engine_of_kind(Some(&kind)) else {
         return Ok(None);
     };
     let stored: Option<String> = row.try_get("connectionString").map_err(read)?;
-    let connection_string = stored
+    let decrypted = stored
         .filter(|s| !s.trim().is_empty())
         .map(|s| {
             decrypt_with_rotation(&s, ctx.encryption_secret, ctx.previous_encryption_secret)
                 .unwrap_or(s)
         })
         .filter(|s| !s.trim().is_empty());
+    let connection_string = match decrypted {
+        Some(conn) => Some(conn),
+        None if engine == "bigquery" => {
+            read_cloud_big_query_connection(
+                ctx,
+                project_id,
+                cloud_connection_id,
+                cloud_account_number.as_deref(),
+                &name,
+                region.as_deref(),
+            )
+            .await?
+        }
+        None => None,
+    };
     let Some(connection_string) = connection_string else {
         let error = if engine == "bigquery" {
-            not_collected_here(&kind)
+            "This dataset's Google Cloud connection is off, gone, or holds no service account key. Turn it on, or save a connection on the store."
         } else {
-            NO_CONNECTION_STRING.to_string()
+            NO_CONNECTION_STRING
         };
-        record_failure(ctx.pool, data_store_id, &error)
+        record_failure(ctx.pool, data_store_id, error)
             .await
             .map_err(read)?;
         return Ok(None);
     };
-    if !is_collected_here(engine) {
-        record_failure(ctx.pool, data_store_id, &not_collected_here(&kind))
-            .await
-            .map_err(read)?;
-        return Ok(None);
-    }
 
     // The store's checks that are due run in the same session.
     let now = Utc::now();
@@ -607,6 +886,8 @@ pub async fn collect_store(
         .unwrap_or_default();
     let last_collected_at: Option<DateTime<Utc>> =
         row.try_get("tableHealthCollectedAt").map_err(read)?;
+    let raw_skipped: Option<Value> = row.try_get("tableHealthSkippedTables").map_err(read)?;
+    let raw_watched: Option<Value> = row.try_get("watchedTables").map_err(read)?;
     let options = TableHealthCollectOptions {
         exclusions,
         checks: plan.planned.clone(),
@@ -616,13 +897,28 @@ pub async fn collect_store(
             last_collected_at,
             now,
         ),
+        skipped_tables: read_skipped_tables(raw_skipped.as_ref(), now),
+        watched_tables: read_watched_dataverse_tables(raw_watched.as_ref()),
         ..TableHealthCollectOptions::new()
     };
+    let transport = ctx
+        .transport
+        .clone()
+        .unwrap_or_else(default_collector_transport);
     // The session dials the addresses the guard approved, never the host names again.
     let collected = match database_connection_approval(ctx.guard, engine, &connection_string).await
     {
         Err(refusal) => Err(refusal),
-        Ok(approved) => collect_table_health(engine, &connection_string, &approved, &options).await,
+        Ok(approved) => {
+            collect_table_health_with_transport(
+                engine,
+                &connection_string,
+                &approved,
+                &options,
+                transport,
+            )
+            .await
+        }
     };
     let mut snapshot = match collected {
         Ok(snapshot) => snapshot,
@@ -636,7 +932,7 @@ pub async fn collect_store(
     let store = IngestStore {
         id: data_store_id,
         project_id,
-        name: name.unwrap_or_default(),
+        name,
         kind,
     };
     let ingest = IngestContext {
