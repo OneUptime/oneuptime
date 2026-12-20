@@ -1,0 +1,1186 @@
+use super::*;
+
+/// Field name in a global probe's `/alive` answer carrying self-monitoring config (`#12833`).
+pub const SELF_MONITORING_PROBE_ANSWER_FIELD: &str = "selfMonitoring";
+/// HTTP header marking OneUptime's own self-telemetry requests (`SELF_TELEMETRY_HEADER`).
+pub const SELF_TELEMETRY_HEADER: &str = "x-oneuptime-self-telemetry";
+/// Resource attribute marking OneUptime's own self-telemetry (`SELF_TELEMETRY_RESOURCE_ATTRIBUTE`).
+pub const SELF_TELEMETRY_RESOURCE_ATTRIBUTE: &str = "oneuptime.self";
+/// Minimum interval between repeated self-monitoring export failure logs per signal (10 minutes).
+pub const SELF_MONITORING_FAILURE_REPORT_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+/// Returns `attrs` cloned with `oneuptime.self = true` appended (or updated if already present),
+/// matching `markAsSelfTelemetry` in `SelfMonitoringExport.ts`.
+pub fn mark_as_self_telemetry(attrs: &[OtlpResourceAttribute]) -> Vec<OtlpResourceAttribute> {
+    let mut marked: Vec<OtlpResourceAttribute> = attrs
+        .iter()
+        .filter(|attr| attr.key != SELF_TELEMETRY_RESOURCE_ATTRIBUTE)
+        .cloned()
+        .collect();
+    marked.push(OtlpResourceAttribute::bool(
+        SELF_TELEMETRY_RESOURCE_ATTRIBUTE,
+        true,
+    ));
+    marked
+}
+
+/// Reads `answer.selfMonitoring.ingestionKey` from a global probe `/alive` response
+/// (`readSelfMonitoringFromAnswer` in `Common/Types/SelfMonitoring/SelfMonitoring.ts`).
+pub fn read_self_monitoring_from_answer(answer: &Value) -> Option<String> {
+    answer
+        .as_object()?
+        .get(SELF_MONITORING_PROBE_ANSWER_FIELD)?
+        .as_object()?
+        .get("ingestionKey")?
+        .as_str()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(ToString::to_string)
+}
+
+/// Computes a probe's OTLP self-monitoring endpoint from its OneUptime base or ingest URL
+/// (`getProbeSelfMonitoringEndpoint` in `ProbeSelfMonitoring.ts`): strips trailing slashes,
+/// strips `/probe-ingest`, strips trailing slashes, and appends `/otlp`.
+pub fn probe_self_monitoring_endpoint(base_url: &str) -> String {
+    let mut url = base_url.trim().trim_end_matches('/');
+    if let Some(stripped) = url.strip_suffix("/probe-ingest") {
+        url = stripped.trim_end_matches('/');
+    }
+    format!("{url}/otlp")
+}
+
+/// Dynamic self-monitoring OTLP destination (`SelfMonitoringTarget` in `SelfMonitoringExport.ts`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct SelfMonitoringTarget {
+    /// OneUptime's OTLP endpoint without `/v1/<signal>` (e.g. `https://oneuptime.example.com/otlp`).
+    pub endpoint: String,
+    /// Server ingestion key of the project watching OneUptime (redacted in `Debug`).
+    pub ingestion_key: String,
+}
+
+impl std::fmt::Debug for SelfMonitoringTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SelfMonitoringTarget")
+            .field("endpoint", &self.endpoint)
+            .field("ingestion_key", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl SelfMonitoringTarget {
+    /// Returns `<endpoint>/v1/<signal>` with trailing slashes trimmed.
+    pub fn signal_url(&self, signal: OtlpSignal) -> String {
+        format!(
+            "{}{}",
+            self.endpoint.trim().trim_end_matches('/'),
+            signal.path_suffix()
+        )
+    }
+
+    /// Returns the headers carried on every self-monitoring OTLP request (`selfMonitoringHeaders`).
+    pub fn headers(&self) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("x-oneuptime-token".to_string(), self.ingestion_key.clone()),
+            (SELF_TELEMETRY_HEADER.to_string(), "true".to_string()),
+        ])
+    }
+}
+
+/// Rate-limits self-monitoring export failure warnings to at most once every 10 minutes per
+/// signal (`SelfMonitoringFailureReporter` in `SelfMonitoringExport.ts`).
+#[derive(Debug, Default)]
+pub struct SelfMonitoringFailureReporter {
+    pub(super) last_reported: Mutex<HashMap<OtlpSignal, Instant>>,
+}
+
+impl SelfMonitoringFailureReporter {
+    /// Records a failure for `signal` at `now`, returning the warning line if at least 10 minutes
+    /// have elapsed since the previous report for that signal.
+    pub fn record_at(&self, signal: OtlpSignal, reason: &str, now: Instant) -> Option<String> {
+        let mut guard = self.last_reported.lock();
+        if guard.get(&signal).is_some_and(|last| {
+            now.saturating_duration_since(*last) < SELF_MONITORING_FAILURE_REPORT_INTERVAL
+        }) {
+            return None;
+        }
+        guard.insert(signal, now);
+        let trimmed = reason.trim();
+        let short = if trimmed.is_empty() {
+            "no reason given".to_string()
+        } else if trimmed.chars().count() > 200 {
+            let cut: String = trimmed.chars().take(200).collect();
+            format!("{cut}...")
+        } else {
+            trimmed.to_string()
+        };
+        Some(format!(
+            "OneUptime could not send its own {} to the project that watches it \
+             (Admin Dashboard > Settings > Monitor This OneUptime): {short}. It keeps trying; \
+             this is said at most once every 10 minutes.",
+            signal.as_str()
+        ))
+    }
+
+    /// Convenience wrapper around [`Self::record_at`] using `Instant::now()`.
+    pub fn record(&self, signal: OtlpSignal, reason: &str) -> Option<String> {
+        self.record_at(signal, reason, Instant::now())
+    }
+}
+
+/// Warning logged when `ENABLE_PROFILING=true` but `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` is
+/// unset (`Profiling.ts`).
+pub const PROFILING_MISSING_ENDPOINT_WARNING: &str = "Profiling enabled but \
+OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT not configured. Skipping profiling initialization.";
+
+/// Continuous profiling configuration derived from `ENABLE_PROFILING`,
+/// `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT`, and OTLP headers (`Profiling.ts`).
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ProfilingConfig {
+    /// Whether `ENABLE_PROFILING` was requested.
+    pub enabled: bool,
+    /// Derived Pyroscope base URL (`<base>/pyroscope`), if OTLP endpoint is set.
+    pub server_address: Option<String>,
+    /// Extracted `x-oneuptime-token` header value, if present (redacted in `Debug`).
+    pub auth_token: Option<String>,
+}
+
+impl std::fmt::Debug for ProfilingConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProfilingConfig")
+            .field("enabled", &self.enabled)
+            .field("server_address", &self.server_address)
+            .field(
+                "auth_token",
+                &self.auth_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
+/// Derives the Pyroscope server address from `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT`
+/// (`Profiling.getServerAddress`): trims trailing `/`, strips `/otlp`, trims trailing `/`,
+/// appends `/pyroscope`.
+pub fn profiling_server_address(otlp_endpoint: Option<&str>) -> Option<String> {
+    let raw = otlp_endpoint.map(str::trim).filter(|v| !v.is_empty())?;
+    let mut base = raw.trim_end_matches('/');
+    if let Some(stripped) = base.strip_suffix("/otlp") {
+        base = stripped.trim_end_matches('/');
+    }
+    Some(format!("{base}/pyroscope"))
+}
+
+/// Extracts `x-oneuptime-token` (case-insensitively) from OneUptime's OTLP headers first, then
+/// `OTEL_EXPORTER_OTLP_HEADERS` (`Profiling.getAuthToken`).
+pub fn profiling_auth_token(
+    own_headers: &BTreeMap<String, String>,
+    standard_headers: &BTreeMap<String, String>,
+) -> Option<String> {
+    let find_token = |headers: &BTreeMap<String, String>| {
+        let mut found: Option<&String> = None;
+        for (name, value) in headers {
+            if name.eq_ignore_ascii_case("x-oneuptime-token") && !value.is_empty() {
+                found = Some(value);
+            }
+        }
+        found.cloned()
+    };
+    find_token(own_headers).or_else(|| find_token(standard_headers))
+}
+
+impl ProfilingConfig {
+    /// Builds `ProfilingConfig` from parsed settings.
+    pub fn build(
+        enabled: bool,
+        otlp_endpoint: Option<&str>,
+        own_headers: &BTreeMap<String, String>,
+        standard_headers: &BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            enabled,
+            server_address: profiling_server_address(otlp_endpoint),
+            auth_token: profiling_auth_token(own_headers, standard_headers),
+        }
+    }
+}
+
+/// Builds an OTLP/JSON metrics export request holding `extra_metrics` plus every recorded
+/// [`app_metrics`] instrument, optionally applying [`DeltaTemporality`].
+pub fn otlp_metrics_request_with_attributes(
+    resource: &[OtlpResourceAttribute],
+    scope: &str,
+    scope_version: Option<&str>,
+    mut extra_metrics: Vec<Value>,
+    delta: Option<&mut DeltaTemporality>,
+    now: SystemTime,
+) -> Value {
+    let attributes: Vec<Value> = resource
+        .iter()
+        .map(OtlpResourceAttribute::to_otlp_json)
+        .collect();
+    let app = app_metrics::otlp_metrics(now);
+    let app_metrics_out = match delta {
+        Some(delta) => {
+            let now_nanos = now
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos())
+                .to_string();
+            delta.deltas(app, &now_nanos)
+        }
+        None => app,
+    };
+    extra_metrics.extend(app_metrics_out);
+    let mut scope_obj = json!({ "name": scope });
+    if let Some(version) = scope_version.filter(|v| !v.is_empty()) {
+        scope_obj["version"] = Value::String(version.to_string());
+    }
+    json!({
+        "resourceMetrics": [{
+            "resource": { "attributes": attributes },
+            "scopeMetrics": [{
+                "scope": scope_obj,
+                "metrics": extra_metrics,
+            }]
+        }]
+    })
+}
+
+/// One structured log record buffered for OTLP `/v1/logs` export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtlpLogRecord {
+    /// Event timestamp in Unix nanoseconds.
+    pub time_unix_nano: String,
+    /// OpenTelemetry severity number (`TRACE=1`, `DEBUG=5`, `INFO=9`, `WARN=13`, `ERROR=17`).
+    pub severity_number: u8,
+    /// Severity text (`"TRACE"`, `"DEBUG"`, `"INFO"`, `"WARN"`, `"ERROR"`).
+    pub severity_text: &'static str,
+    /// Rendered log message body.
+    pub body: String,
+    /// Structured attributes attached to the log event.
+    pub attributes: Vec<(String, String)>,
+    /// Active 32-hex-char trace ID, if emitted inside a traced span.
+    pub trace_id: Option<String>,
+    /// Active 16-hex-char span ID, if emitted inside a traced span.
+    pub span_id: Option<String>,
+}
+
+/// Builds an OTLP/JSON `resourceLogs` request payload for `/v1/logs`.
+pub fn otlp_logs_request(
+    resource: &[OtlpResourceAttribute],
+    scope: &str,
+    scope_version: Option<&str>,
+    records: &[OtlpLogRecord],
+) -> Value {
+    let resource_attrs: Vec<Value> = resource
+        .iter()
+        .map(OtlpResourceAttribute::to_otlp_json)
+        .collect();
+    let log_records: Vec<Value> = records
+        .iter()
+        .map(|rec| {
+            let attrs: Vec<Value> = rec
+                .attributes
+                .iter()
+                .map(|(k, v)| json!({ "key": k, "value": { "stringValue": v } }))
+                .collect();
+            let mut obj = json!({
+                "timeUnixNano": rec.time_unix_nano,
+                "observedTimeUnixNano": rec.time_unix_nano,
+                "severityNumber": rec.severity_number,
+                "severityText": rec.severity_text,
+                "body": { "stringValue": rec.body },
+                "attributes": attrs,
+            });
+            if let Some(ref tid) = rec.trace_id {
+                obj["traceId"] = Value::String(tid.clone());
+            }
+            if let Some(ref sid) = rec.span_id {
+                obj["spanId"] = Value::String(sid.clone());
+            }
+            obj
+        })
+        .collect();
+    let mut scope_obj = json!({ "name": scope });
+    if let Some(version) = scope_version.filter(|v| !v.is_empty()) {
+        scope_obj["version"] = Value::String(version.to_string());
+    }
+    json!({
+        "resourceLogs": [{
+            "resource": { "attributes": resource_attrs },
+            "scopeLogs": [{
+                "scope": scope_obj,
+                "logRecords": log_records,
+            }]
+        }]
+    })
+}
+
+/// Status of an exported OTLP span (`0 = UNSET`, `1 = OK`, `2 = ERROR`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OtlpSpanStatus {
+    /// Unset (`code = 0`).
+    Unset,
+    /// OK (`code = 1`).
+    Ok,
+    /// Error (`code = 2`) with error message.
+    Error(String),
+}
+
+/// One completed span buffered for OTLP `/v1/traces` export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtlpSpanRecord {
+    /// 32-lowercase-hex-char trace ID.
+    pub trace_id: String,
+    /// 16-lowercase-hex-char span ID.
+    pub span_id: String,
+    /// Optional 16-lowercase-hex-char parent span ID.
+    pub parent_span_id: Option<String>,
+    /// Span name.
+    pub name: String,
+    /// OTLP span kind (`1 = INTERNAL`, `2 = SERVER`, `3 = CLIENT`).
+    pub kind: u8,
+    /// Start timestamp in Unix nanoseconds.
+    pub start_time_unix_nano: String,
+    /// End timestamp in Unix nanoseconds.
+    pub end_time_unix_nano: String,
+    /// Span attributes.
+    pub attributes: Vec<(String, String)>,
+    /// Span status.
+    pub status: OtlpSpanStatus,
+}
+
+/// Builds an OTLP/JSON `resourceSpans` request payload for `/v1/traces`.
+pub fn otlp_spans_request(
+    resource: &[OtlpResourceAttribute],
+    scope: &str,
+    scope_version: Option<&str>,
+    spans: &[OtlpSpanRecord],
+) -> Value {
+    let resource_attrs: Vec<Value> = resource
+        .iter()
+        .map(OtlpResourceAttribute::to_otlp_json)
+        .collect();
+    let encoded_spans: Vec<Value> = spans
+        .iter()
+        .map(|span| {
+            let attrs: Vec<Value> = span
+                .attributes
+                .iter()
+                .map(|(k, v)| json!({ "key": k, "value": { "stringValue": v } }))
+                .collect();
+            let status = match &span.status {
+                OtlpSpanStatus::Unset => json!({ "code": 0 }),
+                OtlpSpanStatus::Ok => json!({ "code": 1 }),
+                OtlpSpanStatus::Error(msg) => json!({ "code": 2, "message": msg }),
+            };
+            let mut obj = json!({
+                "traceId": span.trace_id,
+                "spanId": span.span_id,
+                "name": span.name,
+                "kind": span.kind,
+                "startTimeUnixNano": span.start_time_unix_nano,
+                "endTimeUnixNano": span.end_time_unix_nano,
+                "attributes": attrs,
+                "status": status,
+            });
+            if let Some(ref parent) = span.parent_span_id {
+                obj["parentSpanId"] = Value::String(parent.clone());
+            }
+            obj
+        })
+        .collect();
+    let mut scope_obj = json!({ "name": scope });
+    if let Some(version) = scope_version.filter(|v| !v.is_empty()) {
+        scope_obj["version"] = Value::String(version.to_string());
+    }
+    json!({
+        "resourceSpans": [{
+            "resource": { "attributes": resource_attrs },
+            "scopeSpans": [{
+                "scope": scope_obj,
+                "spans": encoded_spans,
+            }]
+        }]
+    })
+}
+
+pub(super) const FLAG_EXPORT_LOGS: u8 = 0b001;
+pub(super) const FLAG_EXPORT_TRACES: u8 = 0b010;
+pub(super) const FLAG_LOGS_INFO_ONLY: u8 = 0b100;
+pub(super) const DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS: usize = 16_384;
+pub(super) const NOTIFY_BATCH_THRESHOLD: usize = 64;
+pub(super) const OWN_SPAN_ID_BIT: u64 = 1 << 63;
+
+pub(super) fn now_unix_nanos_string() -> String {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos())
+        .to_string()
+}
+
+pub(super) fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+pub(super) fn next_nonzero_u64(counter: &AtomicU64) -> u64 {
+    let seq = counter.fetch_add(1, Ordering::Relaxed);
+    let time_part = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let pid_part = u64::from(std::process::id()).rotate_left(32);
+    let mixed = splitmix64(seq ^ time_part ^ pid_part);
+    if mixed == 0 {
+        1
+    } else {
+        mixed
+    }
+}
+
+pub(super) fn next_trace_id_hex(counter: &AtomicU64) -> String {
+    let hi = next_nonzero_u64(counter);
+    let lo = next_nonzero_u64(counter);
+    format!("{hi:016x}{lo:016x}")
+}
+
+pub(super) fn next_span_id_hex(counter: &AtomicU64) -> String {
+    let id = next_nonzero_u64(counter);
+    format!("{id:016x}")
+}
+
+pub(super) fn level_to_otlp_severity(level: Level) -> (u8, &'static str) {
+    match level {
+        Level::TRACE => (1, "TRACE"),
+        Level::DEBUG => (5, "DEBUG"),
+        Level::INFO => (9, "INFO"),
+        Level::WARN => (13, "WARN"),
+        Level::ERROR => (17, "ERROR"),
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct TelemetryQueues {
+    pub(super) logs: VecDeque<OtlpLogRecord>,
+    pub(super) spans: VecDeque<OtlpSpanRecord>,
+    pub(super) dropped_logs: u64,
+    pub(super) dropped_spans: u64,
+}
+
+/// Shared bounded in-memory collector that captures `tracing` logs and spans whenever OTLP
+/// log or trace export (env-configured or dynamic self-monitoring) is active.
+///
+/// When both signals are inactive, event/span capture short-circuits on a single relaxed atomic
+/// load without locking or allocating.
+#[derive(Debug, Clone)]
+pub struct OwnTelemetryCollector {
+    pub(super) flags: Arc<AtomicU8>,
+    pub(super) trace_sample_ratio_bits: Arc<AtomicU64>,
+    pub(super) ingest_trace_sample_ratio_bits: Arc<AtomicU64>,
+    pub(super) max_log_queue_size: Arc<AtomicUsize>,
+    pub(super) id_counter: Arc<AtomicU64>,
+    pub(super) queues: Arc<Mutex<TelemetryQueues>>,
+    pub(super) notify: Arc<Notify>,
+}
+
+impl Default for OwnTelemetryCollector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OwnTelemetryCollector {
+    /// Creates a new inactive collector (exports nothing until [`Self::configure`] enables a signal).
+    pub fn new() -> Self {
+        Self {
+            flags: Arc::new(AtomicU8::new(0)),
+            trace_sample_ratio_bits: Arc::new(AtomicU64::new(1.0_f64.to_bits())),
+            ingest_trace_sample_ratio_bits: Arc::new(AtomicU64::new(
+                DEFAULT_INGEST_TRACES_SAMPLE_RATIO.to_bits(),
+            )),
+            max_log_queue_size: Arc::new(AtomicUsize::new(DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS)),
+            id_counter: Arc::new(AtomicU64::new(1)),
+            queues: Arc::new(Mutex::new(TelemetryQueues::default())),
+            notify: Arc::new(Notify::new()),
+        }
+    }
+
+    /// Sets the maximum number of buffered OTLP log records before drops occur
+    /// (`OTEL_BLRP_MAX_QUEUE_SIZE`).
+    pub fn set_log_queue_capacity(&self, capacity: usize) {
+        self.max_log_queue_size
+            .store(capacity.max(1), Ordering::Release);
+    }
+
+    /// Returns the configured OTLP log export queue capacity.
+    pub fn log_queue_capacity(&self) -> usize {
+        self.max_log_queue_size.load(Ordering::Acquire)
+    }
+
+    /// Updates which signals are actively captured, whether logs are capped to `INFO` and above
+    /// (required for dynamic self-monitoring so `DEBUG` ingest chatter never loops), and the
+    /// head-based trace sampling ratio (`0.0..=1.0`).
+    pub fn configure(
+        &self,
+        export_logs: bool,
+        export_traces: bool,
+        logs_info_only: bool,
+        trace_sample_ratio: f64,
+    ) {
+        self.configure_with_ingest_ratio(
+            export_logs,
+            export_traces,
+            logs_info_only,
+            trace_sample_ratio,
+            DEFAULT_INGEST_TRACES_SAMPLE_RATIO,
+        );
+    }
+
+    /// Same as [`Self::configure`], also setting the separate telemetry-ingest trace sample ratio
+    /// (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`).
+    pub fn configure_with_ingest_ratio(
+        &self,
+        export_logs: bool,
+        export_traces: bool,
+        logs_info_only: bool,
+        trace_sample_ratio: f64,
+        ingest_trace_sample_ratio: f64,
+    ) {
+        let mut bits = 0u8;
+        if export_logs {
+            bits |= FLAG_EXPORT_LOGS;
+        }
+        if export_traces {
+            bits |= FLAG_EXPORT_TRACES;
+        }
+        if logs_info_only {
+            bits |= FLAG_LOGS_INFO_ONLY;
+        }
+        let ratio = if trace_sample_ratio.is_finite() {
+            trace_sample_ratio.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let ingest_ratio = if ingest_trace_sample_ratio.is_finite() {
+            ingest_trace_sample_ratio.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_INGEST_TRACES_SAMPLE_RATIO
+        };
+        self.trace_sample_ratio_bits
+            .store(ratio.to_bits(), Ordering::Relaxed);
+        self.ingest_trace_sample_ratio_bits
+            .store(ingest_ratio.to_bits(), Ordering::Relaxed);
+        let prev_bits = self.flags.swap(bits, Ordering::AcqRel);
+        if !export_logs || !export_traces {
+            let mut queues = self.queues.lock();
+            if !export_logs {
+                queues.logs.clear();
+            }
+            if !export_traces {
+                queues.spans.clear();
+            }
+        }
+        if prev_bits != bits {
+            tracing::callsite::rebuild_interest_cache();
+        }
+    }
+
+    /// Returns `true` when log capture is active.
+    pub fn logs_enabled(&self) -> bool {
+        (self.flags.load(Ordering::Acquire) & FLAG_EXPORT_LOGS) != 0
+    }
+
+    /// Returns `true` when trace capture is active.
+    pub fn traces_enabled(&self) -> bool {
+        (self.flags.load(Ordering::Acquire) & FLAG_EXPORT_TRACES) != 0
+    }
+
+    /// Returns `true` when logs are capped to `INFO`, `WARN`, and `ERROR` (`DEBUG`/`TRACE` dropped).
+    pub fn logs_info_only(&self) -> bool {
+        (self.flags.load(Ordering::Acquire) & FLAG_LOGS_INFO_ONLY) != 0
+    }
+
+    /// Returns `true` if `level` passes the active minimum log severity.
+    pub fn accepts_log_level(&self, level: Level) -> bool {
+        let flags = self.flags.load(Ordering::Acquire);
+        if (flags & FLAG_EXPORT_LOGS) == 0 {
+            return false;
+        }
+        if (flags & FLAG_LOGS_INFO_ONLY) != 0 {
+            level <= Level::INFO
+        } else {
+            true
+        }
+    }
+
+    /// Returns a wakeup handle notified when queued logs or spans reach the batch threshold.
+    pub fn notify_handle(&self) -> Arc<Notify> {
+        Arc::clone(&self.notify)
+    }
+
+    /// Wraps `inner` in an [`OwnTelemetryTeeSubscriber`] forwarding all spans/events while
+    /// capturing logs and spans into this collector whenever active.
+    pub fn tee_subscriber(&self, inner: Dispatch) -> OwnTelemetryTeeSubscriber {
+        OwnTelemetryTeeSubscriber {
+            inner,
+            collector: self.clone(),
+            filter_events_by_inner: false,
+            next_span_id: Arc::new(AtomicU64::new(1)),
+            active_spans: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Same as [`Self::tee_subscriber`], except log events are only forwarded to OTLP when
+    /// `inner` (the process's `LOG_LEVEL` / `RUST_LOG` filter) enables them, and low-level
+    /// wire library spans (`h2`, `hyper`, `rustls`, `mio`, etc.) are omitted from OTLP traces.
+    pub fn tee_subscriber_filtering_events_by_inner(
+        &self,
+        inner: Dispatch,
+    ) -> OwnTelemetryTeeSubscriber {
+        OwnTelemetryTeeSubscriber {
+            inner,
+            collector: self.clone(),
+            filter_events_by_inner: true,
+            next_span_id: Arc::new(AtomicU64::new(1)),
+            active_spans: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Pushes a captured log record into the bounded buffer, recording `queue_full` in
+    /// `otel.sdk.processor.log.processed` whenever the queue is saturated.
+    pub fn push_log(&self, record: OtlpLogRecord) {
+        let capacity = self.max_log_queue_size.load(Ordering::Acquire).max(1);
+        let (should_notify, dropped) = {
+            let mut queues = self.queues.lock();
+            let dropped = if queues.logs.len() >= capacity {
+                queues.logs.pop_front();
+                queues.dropped_logs = queues.dropped_logs.saturating_add(1);
+                true
+            } else {
+                false
+            };
+            queues.logs.push_back(record);
+            (queues.logs.len() >= NOTIFY_BATCH_THRESHOLD, dropped)
+        };
+        if dropped {
+            app_metrics::health::record_log_processed(1, Some("queue_full"));
+        }
+        if should_notify {
+            self.notify.notify_one();
+        }
+    }
+
+    /// Pushes a completed span into the bounded buffer.
+    pub fn push_span(&self, span: OtlpSpanRecord) {
+        let should_notify = {
+            let mut queues = self.queues.lock();
+            if queues.spans.len() >= DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS {
+                queues.spans.pop_front();
+                queues.dropped_spans = queues.dropped_spans.saturating_add(1);
+            }
+            queues.spans.push_back(span);
+            queues.spans.len() >= NOTIFY_BATCH_THRESHOLD
+        };
+        if should_notify {
+            self.notify.notify_one();
+        }
+    }
+
+    /// Drains up to `max` buffered log records in FIFO order.
+    pub fn drain_logs(&self, max: usize) -> Vec<OtlpLogRecord> {
+        let mut queues = self.queues.lock();
+        let take = queues.logs.len().min(max);
+        queues.logs.drain(..take).collect()
+    }
+
+    /// Drains up to `max` buffered spans in FIFO order.
+    pub fn drain_spans(&self, max: usize) -> Vec<OtlpSpanRecord> {
+        let mut queues = self.queues.lock();
+        let take = queues.spans.len().min(max);
+        queues.spans.drain(..take).collect()
+    }
+
+    /// Number of currently buffered log records.
+    pub fn pending_logs(&self) -> usize {
+        self.queues.lock().logs.len()
+    }
+
+    /// Number of currently buffered spans.
+    pub fn pending_spans(&self) -> usize {
+        self.queues.lock().spans.len()
+    }
+
+    /// Counts of dropped `(logs, spans)` due to queue saturation.
+    pub fn dropped_counts(&self) -> (u64, u64) {
+        let queues = self.queues.lock();
+        (queues.dropped_logs, queues.dropped_spans)
+    }
+
+    pub(super) fn trace_sample_ratio(&self, is_ingest: bool) -> f64 {
+        let bits = if is_ingest {
+            self.ingest_trace_sample_ratio_bits.load(Ordering::Relaxed)
+        } else {
+            self.trace_sample_ratio_bits.load(Ordering::Relaxed)
+        };
+        f64::from_bits(bits)
+    }
+}
+
+pub(super) fn is_noisy_library_span_target(target: &str) -> bool {
+    target.starts_with("h2")
+        || target.starts_with("hyper")
+        || target.starts_with("rustls")
+        || target.starts_with("mio")
+        || target.starts_with("want")
+        || target.starts_with("tokio_tungstenite")
+        || target.starts_with("tungstenite")
+        || target.starts_with("fred")
+}
+
+#[derive(Debug)]
+pub(super) struct ActiveSpanEntry {
+    pub(super) inner_id: Id,
+    pub(super) ref_count: usize,
+    pub(super) trace_id: String,
+    pub(super) span_id: String,
+    pub(super) parent_span_id: Option<String>,
+    pub(super) name: String,
+    pub(super) kind: u8,
+    pub(super) start_time_unix_nano: String,
+    pub(super) attributes: Vec<(String, String)>,
+    pub(super) status: OtlpSpanStatus,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct EnteredSpanContext {
+    pub(super) our_id: u64,
+    pub(super) trace_id: String,
+    pub(super) span_id: String,
+}
+
+thread_local! {
+    pub(super) static ACTIVE_SPAN_STACK: RefCell<Vec<EnteredSpanContext>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `tracing::Subscriber` that tees all events and spans to `inner` while recording OTLP logs
+/// and traces into an [`OwnTelemetryCollector`] whenever export is active.
+#[derive(Debug, Clone)]
+pub struct OwnTelemetryTeeSubscriber {
+    pub(super) inner: Dispatch,
+    pub(super) collector: OwnTelemetryCollector,
+    pub(super) filter_events_by_inner: bool,
+    pub(super) next_span_id: Arc<AtomicU64>,
+    pub(super) active_spans: Arc<Mutex<HashMap<u64, ActiveSpanEntry>>>,
+}
+
+impl OwnTelemetryTeeSubscriber {
+    pub(super) fn resolve_inner_id(&self, id: &Id) -> Id {
+        let raw = id.into_u64();
+        if (raw & OWN_SPAN_ID_BIT) == 0 {
+            return id.clone();
+        }
+        self.active_spans
+            .lock()
+            .get(&raw)
+            .map_or_else(|| id.clone(), |entry| entry.inner_id.clone())
+    }
+}
+
+impl Subscriber for OwnTelemetryTeeSubscriber {
+    fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+        // Respect `inner`'s own callsite filtering (including per-layer `with_filter`
+        // layers such as `LogLevelSwitch` and `sqlx_slow_query_layer`). Whenever the
+        // collector's export flags flip, `OwnTelemetryCollector::configure_with_ingest_ratio`
+        // rebuilds tracing's interest cache so previously disabled callsites re-evaluate.
+        let inner_interest = self.inner.register_callsite(metadata);
+        if !inner_interest.is_never() {
+            return inner_interest;
+        }
+        if metadata.is_span() {
+            if self.filter_events_by_inner && is_noisy_library_span_target(metadata.target()) {
+                return Interest::never();
+            }
+            if self.collector.traces_enabled() {
+                return Interest::always();
+            }
+        }
+        if metadata.is_event()
+            && !self.filter_events_by_inner
+            && self.collector.accepts_log_level(*metadata.level())
+        {
+            return Interest::always();
+        }
+        Interest::never()
+    }
+
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        if self.inner.enabled(metadata) {
+            return true;
+        }
+        if metadata.is_span() {
+            if self.filter_events_by_inner && is_noisy_library_span_target(metadata.target()) {
+                return false;
+            }
+            return self.collector.traces_enabled();
+        }
+        if metadata.is_event() {
+            if self.filter_events_by_inner {
+                return false;
+            }
+            return self.collector.accepts_log_level(*metadata.level());
+        }
+        false
+    }
+
+    fn new_span(&self, attrs: &Attributes<'_>) -> Id {
+        let inner_id = self.inner.new_span(attrs);
+        if !self.collector.traces_enabled() {
+            return inner_id;
+        }
+        let target = attrs.metadata().target();
+        if target == OWN_TELEMETRY_INTERNAL_TARGET
+            || (self.filter_events_by_inner && is_noisy_library_span_target(target))
+        {
+            return inner_id;
+        }
+        let mut visitor = FieldCollectorVisitor::default();
+        attrs.record(&mut visitor);
+
+        let mut parent_trace_id: Option<String> = None;
+        let mut parent_span_id_override: Option<String> = None;
+        let mut parent_sampled: Option<bool> = None;
+        let mut is_ingest = false;
+        let mut span_kind: u8 = 1;
+        let mut custom_name: Option<String> = None;
+        let mut attributes = Vec::with_capacity(visitor.attributes.len() + 1);
+        for (k, v) in visitor.attributes {
+            match k.as_str() {
+                "otel.parent_trace_id" if is_valid_nonzero_hex(&v, 32) => {
+                    parent_trace_id = Some(v.to_ascii_lowercase());
+                }
+                "otel.parent_span_id" if is_valid_nonzero_hex(&v, 16) => {
+                    parent_span_id_override = Some(v.to_ascii_lowercase());
+                }
+                "otel.parent_sampled" => {
+                    parent_sampled = Some(v == "true");
+                }
+                "otel.is_ingest" => {
+                    is_ingest = v == "true";
+                }
+                "otel.span_kind" => {
+                    span_kind = match v.as_str() {
+                        "server" => 2,
+                        "client" => 3,
+                        "producer" => 4,
+                        "consumer" => 5,
+                        _ => 1,
+                    };
+                }
+                "otel.name" if !v.is_empty() => {
+                    custom_name = Some(v);
+                }
+                _ => attributes.push((k, v)),
+            }
+        }
+
+        let local_parent = ACTIVE_SPAN_STACK.with(|stack| stack.borrow().last().cloned());
+        let (trace_id, parent_span_id) = if let Some(ctx) = local_parent {
+            (ctx.trace_id, Some(ctx.span_id))
+        } else {
+            let ratio = self.collector.trace_sample_ratio(is_ingest);
+            if let Some(remote_trace_id) = parent_trace_id {
+                // Honor remote sampled decision AND deterministic ratio (TraceSampling.ts).
+                if parent_sampled == Some(false)
+                    || !is_trace_id_under_ratio(&remote_trace_id, ratio)
+                {
+                    return inner_id;
+                }
+                (remote_trace_id, parent_span_id_override)
+            } else {
+                let candidate = next_trace_id_hex(&self.collector.id_counter);
+                if !is_trace_id_under_ratio(&candidate, ratio) {
+                    return inner_id;
+                }
+                (candidate, None)
+            }
+        };
+        let span_id = next_span_id_hex(&self.collector.id_counter);
+        attributes.push(("code.namespace".to_string(), target.to_string()));
+        let raw_seq = self
+            .next_span_id
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        let tagged = (raw_seq & !OWN_SPAN_ID_BIT).max(1) | OWN_SPAN_ID_BIT;
+        let our_id = Id::from_u64(tagged);
+        self.active_spans.lock().insert(
+            tagged,
+            ActiveSpanEntry {
+                inner_id,
+                ref_count: 1,
+                trace_id,
+                span_id,
+                parent_span_id,
+                name: custom_name.unwrap_or_else(|| attrs.metadata().name().to_string()),
+                kind: span_kind,
+                start_time_unix_nano: now_unix_nanos_string(),
+                attributes,
+                status: OtlpSpanStatus::Unset,
+            },
+        );
+        our_id
+    }
+
+    fn record(&self, span: &Id, values: &Record<'_>) {
+        let raw = span.into_u64();
+        let inner_id = if (raw & OWN_SPAN_ID_BIT) != 0 {
+            let mut visitor = FieldCollectorVisitor::default();
+            values.record(&mut visitor);
+            let mut guard = self.active_spans.lock();
+            if let Some(entry) = guard.get_mut(&raw) {
+                for (k, v) in visitor.attributes {
+                    if k == "otel.name" {
+                        if !v.is_empty() {
+                            entry.name = v;
+                        }
+                        continue;
+                    }
+                    if k == "otel.status_error" {
+                        if !v.is_empty() {
+                            entry.status = OtlpSpanStatus::Error(v);
+                        }
+                        continue;
+                    }
+                    if let Some(existing) = entry.attributes.iter_mut().find(|(ek, _)| *ek == k) {
+                        existing.1 = v;
+                    } else {
+                        entry.attributes.push((k, v));
+                    }
+                }
+                entry.inner_id.clone()
+            } else {
+                span.clone()
+            }
+        } else {
+            span.clone()
+        };
+        self.inner.record(&inner_id, values);
+    }
+
+    fn record_follows_from(&self, span: &Id, follows: &Id) {
+        let inner_span = self.resolve_inner_id(span);
+        let inner_follows = self.resolve_inner_id(follows);
+        self.inner.record_follows_from(&inner_span, &inner_follows);
+    }
+
+    fn event(&self, event: &Event<'_>) {
+        let target = event.metadata().target();
+        let level = *event.metadata().level();
+        let inner_enabled = self.inner.enabled(event.metadata());
+        if target != OWN_TELEMETRY_INTERNAL_TARGET
+            && (!self.filter_events_by_inner || inner_enabled)
+        {
+            let current_ctx = ACTIVE_SPAN_STACK.with(|stack| stack.borrow().last().cloned());
+            let record_log = self.collector.accepts_log_level(level);
+            let mark_span_error = level == Level::ERROR && current_ctx.is_some();
+            if record_log || mark_span_error {
+                let mut visitor = FieldCollectorVisitor::default();
+                event.record(&mut visitor);
+                let body = visitor.render_body(target);
+                if mark_span_error {
+                    if let Some(ref ctx) = current_ctx {
+                        if let Some(entry) = self.active_spans.lock().get_mut(&ctx.our_id) {
+                            entry.status = OtlpSpanStatus::Error(body.clone());
+                        }
+                    }
+                }
+                if record_log && !body.is_empty() {
+                    let (severity_number, severity_text) = level_to_otlp_severity(level);
+                    let mut attributes = visitor.attributes;
+                    attributes.push(("log.target".to_string(), target.to_string()));
+                    self.collector.push_log(OtlpLogRecord {
+                        time_unix_nano: now_unix_nanos_string(),
+                        severity_number,
+                        severity_text,
+                        body,
+                        attributes,
+                        trace_id: current_ctx.as_ref().map(|c| c.trace_id.clone()),
+                        span_id: current_ctx.as_ref().map(|c| c.span_id.clone()),
+                    });
+                }
+            }
+        }
+        if inner_enabled {
+            self.inner.event(event);
+        }
+    }
+
+    fn enter(&self, span: &Id) {
+        let raw = span.into_u64();
+        let inner_id = if (raw & OWN_SPAN_ID_BIT) != 0 {
+            let ctx = {
+                let guard = self.active_spans.lock();
+                guard.get(&raw).map(|entry| {
+                    (
+                        entry.inner_id.clone(),
+                        EnteredSpanContext {
+                            our_id: raw,
+                            trace_id: entry.trace_id.clone(),
+                            span_id: entry.span_id.clone(),
+                        },
+                    )
+                })
+            };
+            match ctx {
+                Some((inner_id, entered)) => {
+                    ACTIVE_SPAN_STACK.with(|stack| stack.borrow_mut().push(entered));
+                    inner_id
+                }
+                None => span.clone(),
+            }
+        } else {
+            span.clone()
+        };
+        self.inner.enter(&inner_id);
+    }
+
+    fn exit(&self, span: &Id) {
+        let raw = span.into_u64();
+        let inner_id = if (raw & OWN_SPAN_ID_BIT) != 0 {
+            ACTIVE_SPAN_STACK.with(|stack| {
+                let mut stack = stack.borrow_mut();
+                if let Some(pos) = stack.iter().rposition(|entry| entry.our_id == raw) {
+                    stack.remove(pos);
+                }
+            });
+            self.resolve_inner_id(span)
+        } else {
+            span.clone()
+        };
+        self.inner.exit(&inner_id);
+    }
+
+    fn clone_span(&self, id: &Id) -> Id {
+        let raw = id.into_u64();
+        if (raw & OWN_SPAN_ID_BIT) != 0 {
+            let inner_id = {
+                let mut guard = self.active_spans.lock();
+                guard.get_mut(&raw).map(|entry| {
+                    entry.ref_count = entry.ref_count.saturating_add(1);
+                    entry.inner_id.clone()
+                })
+            };
+            if let Some(inner_id) = inner_id {
+                let _ = self.inner.clone_span(&inner_id);
+                return id.clone();
+            }
+        }
+        self.inner.clone_span(id)
+    }
+
+    fn try_close(&self, id: Id) -> bool {
+        let raw = id.into_u64();
+        if (raw & OWN_SPAN_ID_BIT) != 0 {
+            let maybe_finished = {
+                let mut guard = self.active_spans.lock();
+                if let Some(entry) = guard.get_mut(&raw) {
+                    entry.ref_count = entry.ref_count.saturating_sub(1);
+                    if entry.ref_count == 0 {
+                        guard
+                            .remove(&raw)
+                            .map(|done| (done.inner_id.clone(), Some(done)))
+                    } else {
+                        Some((entry.inner_id.clone(), None))
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some((inner_id, finished)) = maybe_finished {
+                let inner_closed = self.inner.try_close(inner_id);
+                if let Some(done) = finished {
+                    if self.collector.traces_enabled() {
+                        self.collector.push_span(OtlpSpanRecord {
+                            trace_id: done.trace_id,
+                            span_id: done.span_id,
+                            parent_span_id: done.parent_span_id,
+                            name: done.name,
+                            kind: done.kind,
+                            start_time_unix_nano: done.start_time_unix_nano,
+                            end_time_unix_nano: now_unix_nanos_string(),
+                            attributes: done.attributes,
+                            status: done.status,
+                        });
+                    }
+                    return true;
+                }
+                return inner_closed;
+            }
+        }
+        self.inner.try_close(id)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct FieldCollectorVisitor {
+    pub(super) message: Option<String>,
+    pub(super) attributes: Vec<(String, String)>,
+}
+
+impl FieldCollectorVisitor {
+    pub(super) fn render_body(&self, target: &str) -> String {
+        if let Some(ref msg) = self.message {
+            if !msg.trim().is_empty() {
+                return msg.clone();
+            }
+        }
+        if !self.attributes.is_empty() {
+            return self
+                .attributes
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+        target.to_string()
+    }
+}
+
+impl Visit for FieldCollectorVisitor {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "message" {
+            self.message = Some(value.to_string());
+        } else {
+            self.attributes
+                .push((field.name().to_string(), value.to_string()));
+        }
+    }
+
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        self.attributes
+            .push((field.name().to_string(), value.to_string()));
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        self.attributes
+            .push((field.name().to_string(), value.to_string()));
+    }
+
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        self.attributes
+            .push((field.name().to_string(), value.to_string()));
+    }
+
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        self.attributes
+            .push((field.name().to_string(), value.to_string()));
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        let rendered = format!("{value:?}");
+        if field.name() == "message" {
+            self.message = Some(rendered);
+        } else {
+            self.attributes.push((field.name().to_string(), rendered));
+        }
+    }
+}

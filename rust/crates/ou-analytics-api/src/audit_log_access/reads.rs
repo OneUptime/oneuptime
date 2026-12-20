@@ -1,1004 +1,36 @@
-//! Per-record PostgreSQL read authorization, column-level redaction, resource
-//! type spelling rewrites, and related-record name lookups for `AuditLogV2`
-//! (`AuditLogReadAccess.ts`, `AuditLogRelatedNames.ts`, `AuditLogResourceTypes.ts`,
-//! `AuditLogService.ts`, #14249).
-
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
-
-use ou_db_pg::record_privacy::{service_narrowing, should_bypass_record_privacy, ServiceRequest};
-use ou_db_pg::{
-    effective_column_permissions, effective_relation_permissions, operational_wildcard_for,
-    parent_access_rule, DatabaseRequestType, HeldPermissions, InteractionProps, PgService,
-    PgServiceConfig, RbacEngine, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission, UserType,
-};
-use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
-use serde_json::{json, Map, Value};
-use sqlx::PgPool;
-use tracing::debug;
-use uuid::Uuid;
-
-use crate::scope::CallerContext;
-
-/// Placeholder value written in place of hidden field values and hidden record names
-/// (`AUDIT_LOG_HIDDEN_VALUE`).
-pub const AUDIT_LOG_HIDDEN_VALUE: &str = "[HIDDEN]";
-
-/// Marker key placed on a redacted change object (`AUDIT_LOG_VALUE_HIDDEN_KEY`).
-pub const AUDIT_LOG_VALUE_HIDDEN_KEY: &str = "valueHidden";
-
-/// Column holding the audited record's name (`AUDIT_LOG_NAME_COLUMN`).
-pub const AUDIT_LOG_NAME_COLUMN: &str = "resourceName";
-
-/// Column holding the recorded change array (`AUDIT_LOG_CHANGES_COLUMN`).
-pub const AUDIT_LOG_CHANGES_COLUMN: &str = "changes";
-
-/// Columns required to hold an entry to its reader (`COLUMNS_AN_ENTRY_IS_HELD_BY`).
-pub const COLUMNS_AN_ENTRY_IS_HELD_BY: &[&str] = &["resourceType", "resourceId"];
-
-/// Refusal message when a non-root caller attempts to create an audit log entry
-/// (`AUDIT_LOG_CREATE_REFUSED_MESSAGE`).
-pub const AUDIT_LOG_CREATE_REFUSED_MESSAGE: &str =
-    "Audit log entries are recorded by OneUptime and cannot be created directly.";
-
-/// Bookkeeping columns never recorded in audit log entries (`AUDIT_LOG_UNRECORDED_COLUMNS`).
-pub const AUDIT_LOG_UNRECORDED_COLUMNS: &[&str] = &[
-    "_id",
-    "id",
-    "createdAt",
-    "updatedAt",
-    "deletedAt",
-    "version",
-    "slug",
-];
-
-/// Default columns tried in order to name an audited or related record
-/// (`AUDIT_LOG_NAME_COLUMNS`).
-pub const AUDIT_LOG_NAME_COLUMNS: &[&str] = &["name", "title", "displayName"];
-
-/// Query keys that hold an audit log resource type (`AUDIT_LOG_RESOURCE_TYPE_KEYS`).
-pub const AUDIT_LOG_RESOURCE_TYPE_KEYS: &[&str] = &["resourceType", "rootResourceType"];
-
-/// Maximum distinct IDs looked up per related table (`MAX_AUDIT_LOG_RELATED_RECORDS_PER_TABLE`).
-pub const MAX_AUDIT_LOG_RELATED_RECORDS_PER_TABLE: usize = 500;
-
-/// Maximum characters returned for a related record name (`MAX_AUDIT_LOG_RELATED_NAME_LENGTH`).
-pub const MAX_AUDIT_LOG_RELATED_NAME_LENGTH: usize = 300;
-
-/// Audit log's own auth/session resource types readable by any audit log reader
-/// (`OWN_RESOURCE_TYPES` in `AuditLogReadAccess.ts`).
-pub const AUDIT_LOG_OWN_RESOURCE_TYPES: &[&str] = &[
-    "User Session",
-    "Sign-In Attempt",
-    "User",
-    "Status Page Private User Session",
-];
-
-/// Roles that read every record of a table whose read list names them
-/// (`OWNER_AND_ADMIN` in `AuditLogReadAccess.ts`).
-const OWNER_AND_ADMIN: &[&str] = &["ProjectOwner", "ProjectAdmin"];
-
-/// Kept API/audit-log singular names mapped to their current screen names
-/// (`SCREEN_SINGULAR_NAMES` in `Common/Utils/ModelApiName.ts`).
-const SCREEN_SINGULAR_NAMES: &[(&str, &str)] = &[
-    // #6817 part 1: On-Call.
-    ("On-Call Policy Schedule", "On-Call Schedule"),
-    (
-        "User's On-Call Duty Escalation Rule",
-        "Escalation Rule User",
-    ),
-    ("Team On-Call Duty Escalation Rule", "Escalation Rule Team"),
-    (
-        "Schedule's On-Call Duty Escalation Rule",
-        "Escalation Rule Schedule",
-    ),
-    ("On-Call Duty Execution Log", "On-Call Policy Execution Log"),
-    (
-        "On-Call Duty Execution Log Timeline",
-        "On-Call Policy Execution Log Timeline",
-    ),
-    ("On Call Duty Policy Feed", "On-Call Policy Feed"),
-    ("On Call Time Log", "On-Call Time Log"),
-    ("OnCallDutyPolicy User Owner", "On-Call Policy User Owner"),
-    ("OnCallDutyPolicy Team Owner", "On-Call Policy Team Owner"),
-    // #6817 part 2: Ingestion Keys.
-    ("Telemetry Ingestion Key", "Ingestion Key"),
-    ("Telemetry Ingestion Key Refusal", "Ingestion Key Refusal"),
-    // #6817 part 3: Maintenance Events.
-    ("Scheduled Maintenance Event", "Maintenance Event"),
-    (
-        "Scheduled Event Internal Note",
-        "Maintenance Event Internal Note",
-    ),
-    (
-        "Scheduled Event Public Note",
-        "Maintenance Event Public Note",
-    ),
-    // #7474: Docker Swarm.
-    ("DockerSwarm Cluster", "Docker Swarm Cluster"),
-    (
-        "DockerSwarm Cluster User Owner",
-        "Docker Swarm Cluster User Owner",
-    ),
-    (
-        "DockerSwarm Cluster Team Owner",
-        "Docker Swarm Cluster Team Owner",
-    ),
-    (
-        "DockerSwarm Cluster Label Rule",
-        "Docker Swarm Cluster Label Rule",
-    ),
-    (
-        "DockerSwarm Cluster Owner Rule",
-        "Docker Swarm Cluster Owner Rule",
-    ),
-];
-
-/// Per-model `@EnableAuditLog(...)` configuration used by `AuditLogReadAccess`
-/// (`ignoreColumns`, `resourceNameColumns`, `resourceNameRelation`).
-#[derive(Debug, Clone, Copy, Default)]
-struct ModelAuditConfig {
-    ignore_columns: &'static [&'static str],
-    resource_name_columns: &'static [&'static str],
-    resource_name_relation: Option<&'static str>,
-}
-
-fn model_audit_config(table_name: &str) -> ModelAuditConfig {
-    match table_name {
-        "ApiKeyCustomRole" | "TeamCustomRole" => ModelAuditConfig {
-            resource_name_relation: Some("customRole"),
-            ..ModelAuditConfig::default()
-        },
-        "AuditLogExport" => ModelAuditConfig {
-            ignore_columns: &[
-                "cursorCreatedAt",
-                "cursorEntryId",
-                "exportedEntryCount",
-                "lastExportedAt",
-                "lastAttemptAt",
-                "lastError",
-                "failingSince",
-                "consecutiveFailureCount",
-                "nextAttemptAt",
-            ],
-            ..ModelAuditConfig::default()
-        },
-        "DataSecurityComplianceSetting" => ModelAuditConfig {
-            resource_name_columns: &[
-                "framework",
-                "requirement",
-                "namespace",
-                "objectKind",
-                "objectName",
-            ],
-            ..ModelAuditConfig::default()
-        },
-        "HostCredentialProfile" => ModelAuditConfig {
-            ignore_columns: &[
-                "isPasswordSet",
-                "isSshPrivateKeySet",
-                "isSshPassphraseSet",
-                "isSnmpCommunitySet",
-                "isSnmpV3AuthKeySet",
-                "isSnmpV3PrivKeySet",
-                "credentialsUpdatedAt",
-            ],
-            ..ModelAuditConfig::default()
-        },
-        "McpOAuthGrant" => ModelAuditConfig {
-            ignore_columns: &["lastUsedAt", "expiresAt", "activatedAt"],
-            ..ModelAuditConfig::default()
-        },
-        "OpenStackCloud" => ModelAuditConfig {
-            ignore_columns: &[
-                "otelCollectorStatus",
-                "agentVersion",
-                "lastSeenAt",
-                "regionCount",
-                "availabilityZoneCount",
-                "hypervisorCount",
-                "instanceCount",
-                "activeInstanceCount",
-                "volumeCount",
-                "networkCount",
-                "routerCount",
-                "floatingIpCount",
-                "projectCount",
-                "serviceCount",
-                "downServiceCount",
-                "vcpuCapacity",
-                "vcpuAllocated",
-                "memoryCapacityBytes",
-                "memoryAllocatedBytes",
-                "storageCapacityBytes",
-                "storageUsedBytes",
-                "collectionStatus",
-                "collectionErrorCode",
-                "collectionError",
-                "presentedCertificate",
-                "collectionSummary",
-                "nextCollectionAt",
-                "lastCollectionAt",
-                "lastSuccessfulCollectionAt",
-                "collectionSettingsVersion",
-            ],
-            ..ModelAuditConfig::default()
-        },
-        "OpenStackCloudCheck" => ModelAuditConfig {
-            ignore_columns: &[
-                "nextApiCheckAt",
-                "lastApiCheckAt",
-                "apiCheckResult",
-                "nextLifecycleCheckAt",
-                "lastLifecycleCheckAt",
-                "lifecycleRecords",
-                "pinnedLifecycleProjectId",
-                "settingsVersion",
-                "checkError",
-            ],
-            ..ModelAuditConfig::default()
-        },
-        "SecurityAutomaticResponsePolicy" | "SecurityBlockCloudWaf" | "SecurityBlocklistFeed" => {
-            ModelAuditConfig {
-                resource_name_columns: &["name"],
-                ..ModelAuditConfig::default()
-            }
-        }
-        "SecurityBlock" => ModelAuditConfig {
-            resource_name_columns: &["value"],
-            ..ModelAuditConfig::default()
-        },
-        "SecurityHunt" => ModelAuditConfig {
-            ignore_columns: &[
-                "searchedUpToAt",
-                "nextRunAt",
-                "lastRunAt",
-                "lastRunEventCount",
-                "lastRunError",
-                "lastFoundAt",
-                "lastFoundSinceAt",
-                "lastFoundEventCount",
-            ],
-            ..ModelAuditConfig::default()
-        },
-        "SecurityPlaybookRun" => ModelAuditConfig {
-            resource_name_relation: Some("securityPlaybook"),
-            ..ModelAuditConfig::default()
-        },
-        "SecurityUserErasureRequest" => ModelAuditConfig {
-            ignore_columns: &[
-                "userToErase",
-                "namesToErase",
-                "progress",
-                "status",
-                "completedAt",
-                "attempts",
-                "failureReason",
-                "vaultEntriesDeleted",
-                "eventsUnnamed",
-                "casesUnnamed",
-                "proposalsWithdrawn",
-            ],
-            resource_name_columns: &["reference"],
-            ..ModelAuditConfig::default()
-        },
-        "SecurityWatchlist" => ModelAuditConfig {
-            ignore_columns: &[
-                "valueCount",
-                "nextImportAt",
-                "lastImportAt",
-                "lastImportSucceededAt",
-                "lastImportError",
-                "lastImportErrorDetail",
-                "lastImportLinesLeftOut",
-            ],
-            ..ModelAuditConfig::default()
-        },
-        "ServiceAINote" => ModelAuditConfig {
-            resource_name_columns: &["note"],
-            ..ModelAuditConfig::default()
-        },
-        "ServiceLevelObjective" => ModelAuditConfig {
-            ignore_columns: &[
-                "currentSliPercentage",
-                "errorBudgetRemainingPercentage",
-                "errorBudgetRemainingSeconds",
-                "errorBudgetTotalSeconds",
-                "goodEventCount",
-                "totalEventCount",
-                "errorBudgetTotalEvents",
-                "errorBudgetRemainingEvents",
-                "firstAccumulatedBucketStartAt",
-                "eventAccumulationFingerprint",
-                "currentBurnRate",
-                "sloStatus",
-                "statusChangeNotificationSentAt",
-                "currentErrorBudgetPolicyTierId",
-                "currentErrorBudgetPolicyTierEnteredAt",
-                "deploymentsFrozenAt",
-                "lastEvaluatedAt",
-                "nextEvaluationAt",
-                "lastAccumulatedBucketEndAt",
-                "autoAddedMonitors",
-            ],
-            ..ModelAuditConfig::default()
-        },
-        "ServiceLevelObjectiveBurnRateRule" | "ServiceLevelObjectiveErrorBudgetPolicyTier" => {
-            ModelAuditConfig {
-                ignore_columns: &[
-                    "lastAlertCreatedAt",
-                    "lastAlertResolvedAt",
-                    "lastIncidentCreatedAt",
-                    "lastIncidentResolvedAt",
-                ],
-                ..ModelAuditConfig::default()
-            }
-        }
-        "ServiceLevelObjectiveOwnerTeam" => ModelAuditConfig {
-            ignore_columns: &["isOwnerNotified"],
-            resource_name_relation: Some("team"),
-            ..ModelAuditConfig::default()
-        },
-        "ServiceLevelObjectiveOwnerUser" => ModelAuditConfig {
-            ignore_columns: &["isOwnerNotified"],
-            resource_name_relation: Some("user"),
-            ..ModelAuditConfig::default()
-        },
-        "VMwareVCenter" => ModelAuditConfig {
-            ignore_columns: &[
-                "otelCollectorStatus",
-                "agentVersion",
-                "lastSeenAt",
-                "datacenterCount",
-                "clusterCount",
-                "hostCount",
-                "vmCount",
-                "poweredOnVmCount",
-                "datastoreCount",
-                "resourcePoolCount",
-                "datastoreCapacityBytes",
-                "datastoreUsedBytes",
-                "aiAccessLastVerifiedAt",
-                "aiAccessLastError",
-                "collectionStatus",
-                "collectionErrorCode",
-                "collectionError",
-                "presentedCertificate",
-                "collectionSummary",
-                "nextCollectionAt",
-                "lastCollectionAt",
-                "lastSuccessfulCollectionAt",
-                "collectionSettingsVersion",
-            ],
-            ..ModelAuditConfig::default()
-        },
-        "XcpNgConnection" => ModelAuditConfig {
-            ignore_columns: &[
-                "isOpenMetricsSecretSet",
-                "isApiTokenSet",
-                "isPasswordSet",
-                "credentialsUpdatedAt",
-                "apiTokenExpiresAt",
-                "apiTokenExpiryWarnedAt",
-                "xapiAccountKind",
-                "xapiPoolId",
-                "xapiMasterAddress",
-                "xapiPoolHosts",
-                "messageWatermark",
-                "collectionStatus",
-                "collectionErrorCode",
-                "collectionError",
-                "presentedCertificate",
-                "collectionSummary",
-                "nextCollectionAt",
-                "lastCollectionAt",
-                "lastSuccessfulCollectionAt",
-                "collectionSettingsVersion",
-            ],
-            ..ModelAuditConfig::default()
-        },
-        _ => ModelAuditConfig::default(),
-    }
-}
-
-// ============================================================================
-// Resource Type Spellings (`withAuditLogResourceTypeSpellings`, #7580)
-// ============================================================================
-
-/// The singular name the API / audit log keeps for a screen name.
-pub fn get_kept_singular_name(singular_name: &str) -> &str {
-    SCREEN_SINGULAR_NAMES
-        .iter()
-        .find(|&&(_, screen)| screen == singular_name)
-        .map_or(singular_name, |&(kept, _)| kept)
-}
-
-/// The current screen name for a kept API/audit-log singular name.
-pub fn get_screen_singular_name(api_singular_name: &str) -> &str {
-    SCREEN_SINGULAR_NAMES
-        .iter()
-        .find(|&&(kept, _)| kept == api_singular_name)
-        .map_or(api_singular_name, |&(_, screen)| screen)
-}
-
-/// Every spelling a resource type's entries may be stored under, the kept API
-/// name first (`getAuditLogResourceTypeSpellings`).
-pub fn get_audit_log_resource_type_spellings(resource_type: &str) -> Vec<String> {
-    let kept = get_kept_singular_name(resource_type);
-    let screen = get_screen_singular_name(kept);
-    if kept == screen {
-        vec![kept.to_string()]
-    } else {
-        vec![kept.to_string(), screen.to_string()]
-    }
-}
-
-/// Every resource type string under which entries about `table` can be stored,
-/// including kept name, screen name, and `former_singular_name` (#10664).
-pub fn get_audit_log_resource_types_of_model(table: &PgTableDescriptor) -> Vec<String> {
-    let mut types = if !table.singular_name.is_empty() {
-        get_audit_log_resource_type_spellings(table.singular_name)
-    } else if !table.table_name.is_empty() {
-        vec![table.table_name.to_string()]
-    } else {
-        Vec::new()
-    };
-    if let Some(former) = table.former_singular_name.map(str::trim) {
-        if !former.is_empty() && !types.iter().any(|t| t == former) {
-            types.push(former.to_string());
-        }
-    }
-    types
-}
-
-fn expand_spelling_list(items: &[Value]) -> Option<Vec<Value>> {
-    let mut out: Vec<Value> = Vec::with_capacity(items.len());
-    for item in items {
-        if let Some(s) = item.as_str() {
-            for spelling in get_audit_log_resource_type_spellings(s) {
-                let v = Value::String(spelling);
-                if !out.contains(&v) {
-                    out.push(v);
-                }
-            }
-        } else if !out.contains(item) {
-            out.push(item.clone());
-        }
-    }
-    (out.len() > items.len()).then_some(out)
-}
-
-/// Rewrites one filter value on `resourceType` or `rootResourceType` to match
-/// both the kept and screen spellings (`toAuditLogResourceTypeCondition`).
-pub fn to_audit_log_resource_type_condition(value: &Value) -> Value {
-    if let Some(s) = value.as_str() {
-        let spellings = get_audit_log_resource_type_spellings(s);
-        return if spellings.len() > 1 {
-            json!({ "_type": "Includes", "value": spellings })
-        } else {
-            value.clone()
-        };
-    }
-    let Some(obj) = value.as_object() else {
-        return value.clone();
-    };
-    let ty = obj.get("_type").and_then(Value::as_str);
-    match ty {
-        Some("EqualTo") => {
-            if let Some(s) = obj.get("value").and_then(Value::as_str) {
-                let spellings = get_audit_log_resource_type_spellings(s);
-                if spellings.len() > 1 {
-                    return json!({ "_type": "Includes", "value": spellings });
-                }
-            }
-            value.clone()
-        }
-        Some("NotEqual") => {
-            if let Some(s) = obj.get("value").and_then(Value::as_str) {
-                let spellings = get_audit_log_resource_type_spellings(s);
-                if spellings.len() > 1 {
-                    return json!({ "_type": "IncludesNone", "value": spellings });
-                }
-            }
-            value.clone()
-        }
-        Some("Includes") => {
-            if let Some(arr) = obj.get("value").and_then(Value::as_array) {
-                if let Some(expanded) = expand_spelling_list(arr) {
-                    return json!({ "_type": "Includes", "value": expanded });
-                }
-            }
-            value.clone()
-        }
-        Some("IncludesNone") => {
-            if let Some(arr) = obj.get("value").and_then(Value::as_array) {
-                if let Some(expanded) = expand_spelling_list(arr) {
-                    return json!({ "_type": "IncludesNone", "value": expanded });
-                }
-            }
-            value.clone()
-        }
-        _ => value.clone(),
-    }
-}
-
-/// Rewrites `resourceType` and `rootResourceType` filters in `query` so every
-/// renamed model matches both its kept and screen names
-/// (`withAuditLogResourceTypeSpellings`, #7580).
-pub fn with_audit_log_resource_type_spellings(query: &mut Map<String, Value>) {
-    for &key in AUDIT_LOG_RESOURCE_TYPE_KEYS {
-        if let Some(val) = query.get(key) {
-            if !val.is_null() {
-                let rewritten = to_audit_log_resource_type_condition(val);
-                query.insert(key.to_string(), rewritten);
-            }
-        }
-    }
-}
-
-// ============================================================================
-// Hidden Values & Model Registry
-// ============================================================================
-
-/// Whether `resource_type` is one of the audit log's own auth/session entry types.
-pub fn is_own_resource_type(resource_type: Option<&str>) -> bool {
-    resource_type.is_some_and(|rt| AUDIT_LOG_OWN_RESOURCE_TYPES.contains(&rt))
-}
-
-/// OneUptime itself and server admins read every audit log entry as recorded.
-pub fn reads_everything(props: &InteractionProps) -> bool {
-    props.is_root || props.is_master_admin
-}
-
-/// Hides a single recorded change object (`hideAuditLogChange`).
-pub fn hide_audit_log_change(change: &Map<String, Value>) -> Value {
-    let mut hidden = Map::new();
-    hidden.insert(
-        "field".to_string(),
-        change.get("field").cloned().unwrap_or(Value::Null),
-    );
-    hidden.insert(AUDIT_LOG_VALUE_HIDDEN_KEY.to_string(), Value::Bool(true));
-    for key in ["oldValue", "newValue"] {
-        if change.contains_key(key) {
-            hidden.insert(
-                key.to_string(),
-                Value::String(AUDIT_LOG_HIDDEN_VALUE.to_string()),
-            );
-        }
-    }
-    Value::Object(hidden)
-}
-
-/// Whether a change object's values have been hidden (`isAuditLogChangeHidden`).
-pub fn is_audit_log_change_hidden(change: &Value) -> bool {
-    change
-        .as_object()
-        .and_then(|o| o.get(AUDIT_LOG_VALUE_HIDDEN_KEY))
-        .and_then(Value::as_bool)
-        == Some(true)
-}
-
-/// Parses ClickHouse stringified `changes` JSON arrays into `Value::Array`
-/// (`CommonModel.fromJSON` for `TableColumnType.JSONArray`).
-pub fn normalize_audit_log_changes(row: &mut Value) {
-    let Some(obj) = row.as_object_mut() else {
-        return;
-    };
-    let Some(val) = obj.get_mut(AUDIT_LOG_CHANGES_COLUMN) else {
-        return;
-    };
-    if let Value::String(raw) = val {
-        let parsed = serde_json::from_str::<Value>(raw)
-            .ok()
-            .filter(Value::is_array)
-            .unwrap_or_else(|| Value::Array(Vec::new()));
-        *val = parsed;
-    }
-}
-
-struct ResourceTypeIndex {
-    by_type: HashMap<String, Vec<&'static PgTableDescriptor>>,
-    sharing_name: HashSet<&'static str>,
-}
-
-fn resource_type_index() -> &'static ResourceTypeIndex {
-    static INDEX: OnceLock<ResourceTypeIndex> = OnceLock::new();
-    INDEX.get_or_init(|| {
-        let mut by_type: HashMap<String, Vec<&'static PgTableDescriptor>> = HashMap::new();
-        for table in pg_tables() {
-            if table.singular_name.is_empty() {
-                continue;
-            }
-            for spelling in get_audit_log_resource_types_of_model(table) {
-                if AUDIT_LOG_OWN_RESOURCE_TYPES.contains(&spelling.as_str()) {
-                    continue;
-                }
-                let entry = by_type.entry(spelling).or_default();
-                if !entry.iter().any(|t| t.table_name == table.table_name) {
-                    entry.push(table);
-                }
-            }
-        }
-        let mut sharing_name: HashSet<&'static str> = HashSet::new();
-        for tables in by_type.values() {
-            if tables.len() > 1 {
-                for t in tables {
-                    sharing_name.insert(t.table_name);
-                }
-            }
-        }
-        ResourceTypeIndex {
-            by_type,
-            sharing_name,
-        }
-    })
-}
-
-/// PostgreSQL tables whose entries can be stored under `resource_type`
-/// (`AuditLogReadAccess.getModelTypesOf`).
-pub fn model_tables_of_resource_type(
-    resource_type: Option<&str>,
-) -> Vec<&'static PgTableDescriptor> {
-    let Some(rt) = resource_type else {
-        return Vec::new();
-    };
-    if is_own_resource_type(Some(rt)) {
-        return Vec::new();
-    }
-    resource_type_index()
-        .by_type
-        .get(rt)
-        .cloned()
-        .unwrap_or_default()
-}
-
-fn table_shares_a_name(table_name: &str) -> bool {
-    resource_type_index().sharing_name.contains(table_name)
-}
-
-/// Whether `table` has a column or relation named `field`.
-fn is_table_field(table: &PgTableDescriptor, field: &str) -> bool {
-    table.find_column(field).is_some() || table.relations().iter().any(|r| r.property_name == field)
-}
-
-/// Related PostgreSQL table reached by an `Entity`/`EntityArray` relation named `field`
-/// (`getRelatedModelType` in `AuditLogReadAccess.ts`).
-fn related_table_of_relation(
-    table: &PgTableDescriptor,
-    field: &str,
-) -> Option<&'static PgTableDescriptor> {
-    let rel = table
-        .relations()
-        .iter()
-        .find(|r| r.property_name == field)?;
-    find_pg_table(rel.target_table)
-}
-
-/// Related PostgreSQL table referenced by either a relation property (`labels`,
-/// `monitors`) or a many-to-one FK column (`currentMonitorStatusId`)
-/// (`AuditLogRelatedNames.getRelatedModelTypeOf`).
-pub fn related_table_of_field(
-    table: &PgTableDescriptor,
-    field: &str,
-) -> Option<&'static PgTableDescriptor> {
-    if let Some(rel_table) = related_table_of_relation(table, field) {
-        return Some(rel_table);
-    }
-    if let Some(rel) = table
-        .relations()
-        .iter()
-        .find(|r| r.relation_type == "many-to-one" && r.join_column == Some(field))
-    {
-        return find_pg_table(rel.target_table);
-    }
-    None
-}
-
-/// Whether every reader of a relation reads `col` through the relation
-/// (`RelationReadersUtil.isReadByEveryReaderOfTheRelation`).
-fn is_read_by_every_reader_of_relation(col: &PgColumnDescriptor) -> bool {
-    col.can_read_on_relation_query && col.relation_readers != Some("column-readers")
-}
-
-/// Strips `"name"` from a recorded relation reference (`{ _id, name }`) or array
-/// of references (`withoutNames` in `AuditLogReadAccess.ts`).
-fn without_names(value: &Value) -> Value {
-    match value {
-        Value::Array(items) => Value::Array(items.iter().map(without_names).collect()),
-        Value::Object(map) if map.contains_key("name") => {
-            let mut copy = map.clone();
-            copy.remove("name");
-            Value::Object(copy)
-        }
-        other => other.clone(),
-    }
-}
-
-/// Synthesizes PostgreSQL [`InteractionProps`] from a [`CallerContext`],
-/// preserving `caller.interaction_props` whenever resolved by `AuthenticatedCallers`.
-pub fn interaction_props_for_caller(caller: &CallerContext) -> InteractionProps {
-    if let Some(ref props) = caller.interaction_props {
-        return props.clone();
-    }
-    let mut props = InteractionProps {
-        tenant_id: caller.tenant_id.clone(),
-        user_id: caller.user_id.clone(),
-        api_key_id: caller.api_key.clone(),
-        is_root: caller.is_root,
-        is_master_admin: caller.is_master_admin,
-        is_multi_tenant_request: caller.is_multi_tenant_query,
-        is_read_only_credential: !caller.can_write,
-        user_type: if caller.is_master_admin || caller.is_root {
-            UserType::MasterAdmin
-        } else if caller.api_key.is_some() && caller.user_id.is_none() {
-            UserType::Api
-        } else if caller.user_id.is_some() {
-            UserType::User
-        } else {
-            UserType::Public
-        },
-        ..InteractionProps::default()
-    };
-
-    if !caller.permission_rows.is_empty() {
-        for (project_id, rows) in &caller.permission_rows {
-            props.user_tenant_access_permission.insert(
-                project_id.to_lowercase(),
-                UserTenantAccessPermission {
-                    permissions: rows.clone(),
-                    is_sso_sign_in_awaited: false,
-                },
-            );
-        }
-    } else {
-        let mut rows: Vec<UserPermission> =
-            Vec::with_capacity(caller.permissions.len() + caller.blocked_permissions.len());
-        for perm in &caller.permissions {
-            rows.push(UserPermission {
-                permission: perm.clone(),
-                label_ids: Vec::new(),
-                is_block_permission: false,
-                scope: None,
-                team_id: None,
-                team_name: None,
-            });
-        }
-        for perm in &caller.blocked_permissions {
-            rows.push(UserPermission {
-                permission: perm.clone(),
-                label_ids: Vec::new(),
-                is_block_permission: true,
-                scope: None,
-                team_id: None,
-                team_name: None,
-            });
-        }
-        if let Some(ref tid) = caller.tenant_id {
-            props.user_tenant_access_permission.insert(
-                tid.to_lowercase(),
-                UserTenantAccessPermission {
-                    permissions: rows.clone(),
-                    is_sso_sign_in_awaited: false,
-                },
-            );
-        }
-        for pid in &caller.allowed_project_ids {
-            props
-                .user_tenant_access_permission
-                .entry(pid.to_lowercase())
-                .or_insert_with(|| UserTenantAccessPermission {
-                    permissions: rows.clone(),
-                    is_sso_sign_in_awaited: false,
-                });
-        }
-    }
-
-    if caller.is_multi_tenant_query && !caller.allowed_project_ids.is_empty() {
-        props.user_global_access_permission = Some(UserGlobalAccessPermission {
-            project_ids: caller.allowed_project_ids.clone(),
-            global_permissions: Vec::new(),
-        });
-    }
-
-    props
-}
-
-/// Derives single-project [`InteractionProps`] scoped to `project_id` (used when
-/// holding multi-tenant audit log entries to each entry's own project).
-fn props_for_project(props: &InteractionProps, project_id: &str) -> InteractionProps {
-    let mut scoped = props.clone();
-    scoped.tenant_id = Some(project_id.to_string());
-    scoped.is_multi_tenant_request = false;
-    scoped
-}
-
-// ============================================================================
-// PostgreSQL Column & Table Read Helpers
-// ============================================================================
-
-fn pg_column_wildcard(
-    table: &PgTableDescriptor,
-    table_readers: &[&str],
-    col_readers: &[&str],
-) -> Option<&'static str> {
-    if table_readers.is_empty() || !table_readers.iter().all(|p| col_readers.contains(p)) {
-        return None;
-    }
-    operational_wildcard_for(table, DatabaseRequestType::Read)
-}
-
-fn holds_pg_any_of(
-    held: &HeldPermissions,
-    accepted: &[&str],
-    wildcard: Option<&str>,
-    project_wide_only: bool,
-    labelled_blocks_refuse: bool,
-    include_public: bool,
-) -> bool {
-    if accepted.is_empty() {
-        return false;
-    }
-    let is_blocked = |perm: &str| {
-        held.blocked.contains(perm)
-            || (labelled_blocks_refuse && held.blocked_for_some_labels.contains(perm))
-    };
-    if accepted.iter().any(|p| is_blocked(p)) {
-        return false;
-    }
-    let grants = if project_wide_only {
-        &held.allowed_project_wide
-    } else {
-        &held.allowed
-    };
-    if accepted
-        .iter()
-        .any(|p| (include_public && *p == "Public") || grants.contains(*p))
-    {
-        return true;
-    }
-    wildcard.is_some_and(|w| grants.contains(w) && !is_blocked(w))
-}
-
-/// Whether `held` may read a PostgreSQL column/relation with effective `readers`
-/// (`ColumnPermissions.getModelColumnsByPermissions`).
-fn holds_pg_column_read(
-    held: &HeldPermissions,
-    table: &PgTableDescriptor,
-    table_readers: &[&str],
-    readers: &[&str],
-) -> bool {
-    let wildcard = pg_column_wildcard(table, table_readers, readers);
-    holds_pg_any_of(held, readers, wildcard, false, false, true)
-}
-
-/// Columns & relations on `table` whose values a reader may see in audit log
-/// entries (`getShownColumnsOf` in `AuditLogReadAccess.ts`).
-pub fn shown_columns_of(table: &PgTableDescriptor, held: &HeldPermissions) -> HashSet<String> {
-    let table_readers = table.read_permissions();
-    let mut shown = HashSet::new();
-
-    let mut consider = |name: &str, readers: &[&str]| {
-        if !holds_pg_column_read(held, table, table_readers, readers) {
-            return;
-        }
-        let covers_table = table_readers.iter().all(|p| readers.contains(p));
-        if covers_table
-            || holds_pg_any_of(
-                held,
-                readers,
-                pg_column_wildcard(table, table_readers, readers),
-                true,
-                true,
-                true,
-            )
-        {
-            shown.insert(name.to_string());
-        }
-    };
-
-    for col in table.columns() {
-        let readers = effective_column_permissions(table, col, DatabaseRequestType::Read);
-        consider(col.name, &readers);
-    }
-    for rel in table.relations() {
-        let readers = effective_relation_permissions(table, rel, DatabaseRequestType::Read);
-        consider(rel.property_name, &readers);
-    }
-
-    shown
-}
-
-/// Columns and relations a change of `table` can record (`getRecordableColumns`
-/// in `AuditLogReadAccess.ts`).
-fn get_recordable_columns(table: &PgTableDescriptor) -> Vec<&'static str> {
-    let ignored = model_audit_config(table.table_name).ignore_columns;
-    let mut out = Vec::new();
-    for col in table.columns() {
-        if AUDIT_LOG_UNRECORDED_COLUMNS.contains(&col.name) || ignored.contains(&col.name) {
-            continue;
-        }
-        if !effective_column_permissions(table, col, DatabaseRequestType::Read).is_empty() {
-            out.push(col.name);
-        }
-    }
-    for rel in table.relations() {
-        if AUDIT_LOG_UNRECORDED_COLUMNS.contains(&rel.property_name)
-            || ignored.contains(&rel.property_name)
-        {
-            continue;
-        }
-        if !effective_relation_permissions(table, rel, DatabaseRequestType::Read).is_empty()
-            && !out.contains(&rel.property_name)
-        {
-            out.push(rel.property_name);
-        }
-    }
-    out
-}
-
-/// Whether `props` read every record of `table` in their project without any
-/// label, owned, block, parent, or record-privacy narrowing
-/// (`DatabaseService.readsEveryRecordInProject`).
-pub fn reads_every_record_in_project(table: &PgTableDescriptor, props: &InteractionProps) -> bool {
-    let Some(tenant_col) = table.tenant_column else {
-        return false;
-    };
-    if !service_narrowing(table.table_name, props, ServiceRequest::Find).is_empty() {
-        return false;
-    }
-    let rbac = RbacEngine::new();
-    let Ok(plan) = rbac.check_query_permissions(
-        table,
-        &Map::new(),
-        None,
-        None,
-        props,
-        DatabaseRequestType::Read,
-        None,
-    ) else {
-        return false;
-    };
-    if plan.branches.len() != 1 {
-        return false;
-    }
-    let branch = &plan.branches[0];
-    branch.scope_predicates.is_empty()
-        && branch.query.len() == 1
-        && branch.query.contains_key(tenant_col)
-}
+use super::*;
 
 // ============================================================================
 // AuditLogReadAccess (`ReaderReads`)
 // ============================================================================
 
-struct TableRead {
-    table: &'static PgTableDescriptor,
-    reads_table: bool,
-    reads_every_record: bool,
-    shown_columns: HashSet<String>,
-    found_ids: HashSet<String>,
+pub(super) struct TableRead {
+    pub(super) table: &'static PgTableDescriptor,
+    pub(super) reads_table: bool,
+    pub(super) reads_every_record: bool,
+    pub(super) shown_columns: HashSet<String>,
+    pub(super) found_ids: HashSet<String>,
 }
 
-struct EntryRead<'a> {
-    is_record_shown: bool,
-    table: Option<&'a TableRead>,
-    is_every_field_shown: bool,
-    shown_columns: HashSet<String>,
+pub(super) struct EntryRead<'a> {
+    pub(super) is_record_shown: bool,
+    pub(super) table: Option<&'a TableRead>,
+    pub(super) is_every_field_shown: bool,
+    pub(super) shown_columns: HashSet<String>,
 }
 
 /// Cached per-reader PostgreSQL read evaluations across a batch of audit log entries
 /// (`ReaderReads` in `AuditLogReadAccess.ts`).
-struct ReaderReads<'a> {
-    props: InteractionProps,
-    held: HeldPermissions,
-    pg_pool: Option<&'a PgPool>,
-    tables: HashMap<&'static str, TableRead>,
-    related_names: HashMap<&'static str, bool>,
+pub(super) struct ReaderReads<'a> {
+    pub(super) props: InteractionProps,
+    pub(super) held: HeldPermissions,
+    pub(super) pg_pool: Option<&'a PgPool>,
+    pub(super) tables: HashMap<&'static str, TableRead>,
+    pub(super) related_names: HashMap<&'static str, bool>,
 }
 
 impl<'a> ReaderReads<'a> {
-    fn new(props: InteractionProps, pg_pool: Option<&'a PgPool>) -> Self {
+    pub(super) fn new(props: InteractionProps, pg_pool: Option<&'a PgPool>) -> Self {
         let held =
             RbacEngine::held_permissions_for(&props, props.normalized_tenant_id().as_deref());
         Self {
@@ -1010,7 +42,7 @@ impl<'a> ReaderReads<'a> {
         }
     }
 
-    fn reads_table_of(&self, table: &PgTableDescriptor) -> bool {
+    pub(super) fn reads_table_of(&self, table: &PgTableDescriptor) -> bool {
         RbacEngine::new()
             .check_query_permissions(
                 table,
@@ -1024,12 +56,15 @@ impl<'a> ReaderReads<'a> {
             .is_ok()
     }
 
-    fn reads_every_table_as_owner_or_admin(&self) -> bool {
+    pub(super) fn reads_every_table_as_owner_or_admin(&self) -> bool {
         should_bypass_record_privacy(&self.props)
             && holds_pg_any_of(&self.held, OWNER_AND_ADMIN, None, true, true, false)
     }
 
-    fn reads_every_record_as_owner_or_admin(&self, table: &'static PgTableDescriptor) -> bool {
+    pub(super) fn reads_every_record_as_owner_or_admin(
+        &self,
+        table: &'static PgTableDescriptor,
+    ) -> bool {
         if !should_bypass_record_privacy(&self.props) {
             return false;
         }
@@ -1059,7 +94,7 @@ impl<'a> ReaderReads<'a> {
         true
     }
 
-    fn ensure_table_read(&mut self, table: &'static PgTableDescriptor) {
+    pub(super) fn ensure_table_read(&mut self, table: &'static PgTableDescriptor) {
         if self.tables.contains_key(table.table_name) {
             return;
         }
@@ -1085,7 +120,7 @@ impl<'a> ReaderReads<'a> {
         self.tables.insert(table.table_name, read);
     }
 
-    async fn find_records(&mut self, table: &'static PgTableDescriptor, ids: &[String]) {
+    pub(super) async fn find_records(&mut self, table: &'static PgTableDescriptor, ids: &[String]) {
         self.ensure_table_read(table);
         let Some(tr) = self.tables.get(table.table_name) else {
             return;
@@ -1153,7 +188,7 @@ impl<'a> ReaderReads<'a> {
         }
     }
 
-    fn reads_related_names(&mut self, related: &'static PgTableDescriptor) -> bool {
+    pub(super) fn reads_related_names(&mut self, related: &'static PgTableDescriptor) -> bool {
         if let Some(&known) = self.related_names.get(related.table_name) {
             return known;
         }
@@ -1175,7 +210,7 @@ impl<'a> ReaderReads<'a> {
         reads_names
     }
 
-    fn is_name_shown(&mut self, table_name: &'static str) -> bool {
+    pub(super) fn is_name_shown(&mut self, table_name: &'static str) -> bool {
         let Some(tr) = self.tables.get(table_name) else {
             return false;
         };
@@ -1210,7 +245,7 @@ impl<'a> ReaderReads<'a> {
         self.reads_related_names(related)
     }
 
-    fn hold_related_names(
+    pub(super) fn hold_related_names(
         &mut self,
         table: &'static PgTableDescriptor,
         change: &Map<String, Value>,
@@ -1233,7 +268,7 @@ impl<'a> ReaderReads<'a> {
         Value::Object(held)
     }
 
-    fn get_entry_read(&self, entry: &Map<String, Value>) -> EntryRead<'_> {
+    pub(super) fn get_entry_read(&self, entry: &Map<String, Value>) -> EntryRead<'_> {
         let resource_type = entry.get("resourceType").and_then(Value::as_str);
         let model_tables = model_tables_of_resource_type(resource_type);
         if model_tables.is_empty() {
@@ -1332,7 +367,11 @@ impl<'a> ReaderReads<'a> {
         }
     }
 
-    fn reads_every_entry_of_type_in_full(&mut self, resource_type: &str, values: bool) -> bool {
+    pub(super) fn reads_every_entry_of_type_in_full(
+        &mut self,
+        resource_type: &str,
+        values: bool,
+    ) -> bool {
         if is_own_resource_type(Some(resource_type)) {
             return true;
         }
@@ -1371,7 +410,7 @@ impl<'a> ReaderReads<'a> {
     }
 }
 
-fn read_id_of_value(val: &Value) -> Option<String> {
+pub(super) fn read_id_of_value(val: &Value) -> Option<String> {
     let raw = val.as_str().or_else(|| {
         val.as_object()
             .and_then(|o| o.get("value").or_else(|| o.get("_id")))
@@ -1385,7 +424,7 @@ fn read_id_of_value(val: &Value) -> Option<String> {
     }
 }
 
-fn changed_fields_of(entry: &Map<String, Value>) -> Vec<String> {
+pub(super) fn changed_fields_of(entry: &Map<String, Value>) -> Vec<String> {
     let Some(changes) = entry
         .get(AUDIT_LOG_CHANGES_COLUMN)
         .and_then(Value::as_array)
@@ -1447,7 +486,7 @@ pub async fn hold_entries_to_reader(
     hold_single_tenant_entries(entries, props, pg_pool).await;
 }
 
-async fn hold_single_tenant_entries(
+pub(super) async fn hold_single_tenant_entries(
     entries: &mut [Value],
     props: &InteractionProps,
     pg_pool: Option<&PgPool>,
@@ -1653,28 +692,28 @@ pub struct RelatedRecordEntry {
 }
 
 impl RelatedRecordEntry {
-    fn named(name: String) -> Self {
+    pub(super) fn named(name: String) -> Self {
         Self {
             state: RelatedRecordState::Named,
             name: Some(name),
         }
     }
 
-    const fn deleted() -> Self {
+    pub(super) const fn deleted() -> Self {
         Self {
             state: RelatedRecordState::Deleted,
             name: None,
         }
     }
 
-    const fn hidden() -> Self {
+    pub(super) const fn hidden() -> Self {
         Self {
             state: RelatedRecordState::Hidden,
             name: None,
         }
     }
 
-    fn to_json(&self) -> Value {
+    pub(super) fn to_json(&self) -> Value {
         match &self.name {
             Some(name) => json!({ "state": self.state.as_str(), "name": name }),
             None => json!({ "state": self.state.as_str() }),
@@ -1682,7 +721,7 @@ impl RelatedRecordEntry {
     }
 }
 
-fn read_valid_uuid_from_value(val: &Value) -> Option<String> {
+pub(super) fn read_valid_uuid_from_value(val: &Value) -> Option<String> {
     let text = val.as_str().or_else(|| {
         val.as_object()
             .and_then(|o| o.get("_id").or_else(|| o.get("value")))
@@ -1738,7 +777,7 @@ pub fn read_audit_log_recorded_name(value: &Value, id: &str) -> Option<String> {
     None
 }
 
-fn truncate_name(raw: &str) -> String {
+pub(super) fn truncate_name(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed == "[object Object]" {
         return String::new();
@@ -1749,7 +788,7 @@ fn truncate_name(raw: &str) -> String {
         .collect()
 }
 
-fn value_text(val: Option<&Value>) -> String {
+pub(super) fn value_text(val: Option<&Value>) -> String {
     match val {
         Some(Value::String(s)) => truncate_name(s),
         Some(Value::Number(n)) => truncate_name(&n.to_string()),
@@ -1763,14 +802,14 @@ fn value_text(val: Option<&Value>) -> String {
     }
 }
 
-fn name_column_of(table: &PgTableDescriptor) -> Option<&'static str> {
+pub(super) fn name_column_of(table: &PgTableDescriptor) -> Option<&'static str> {
     AUDIT_LOG_NAME_COLUMNS
         .iter()
         .copied()
         .find(|&col| table.find_column(col).is_some())
 }
 
-fn related_table_of_entry(
+pub(super) fn related_table_of_entry(
     model_tables: &[&'static PgTableDescriptor],
     field: &str,
 ) -> Option<&'static PgTableDescriptor> {
@@ -1787,10 +826,10 @@ fn related_table_of_entry(
     found
 }
 
-struct RelatedTableBatch {
-    table: &'static PgTableDescriptor,
-    ids: BTreeSet<String>,
-    fields: BTreeMap<String, Vec<Value>>,
+pub(super) struct RelatedTableBatch {
+    pub(super) table: &'static PgTableDescriptor,
+    pub(super) ids: BTreeSet<String>,
+    pub(super) fields: BTreeMap<String, Vec<Value>>,
 }
 
 /// Resolves current names for every related record referenced by a held audit
@@ -1927,7 +966,7 @@ pub async fn read_related_record_names_for_held_entry(
     json!({ "fields": fields_out })
 }
 
-async fn read_related_table(
+pub(super) async fn read_related_table(
     table: &'static PgTableDescriptor,
     ids: &[String],
     project_id: Option<&str>,
@@ -1955,7 +994,7 @@ async fn read_related_table(
     read_as_reader(table, ids, name_col_name, props, pg_pool).await
 }
 
-async fn read_through_relation(
+pub(super) async fn read_through_relation(
     table: &'static PgTableDescriptor,
     ids: &[String],
     name_col: &str,
@@ -2038,7 +1077,7 @@ async fn read_through_relation(
     records
 }
 
-async fn read_as_reader(
+pub(super) async fn read_as_reader(
     table: &'static PgTableDescriptor,
     ids: &[String],
     name_col: &str,
@@ -2128,7 +1167,7 @@ async fn read_as_reader(
     records
 }
 
-async fn read_people(
+pub(super) async fn read_people(
     user_table: &'static PgTableDescriptor,
     ids: &[String],
     project_id: Option<&str>,
