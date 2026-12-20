@@ -1,0 +1,1691 @@
+//! `IdentityStore` implementation for [`PgIdentityStore`] (accounts, sessions, MFA, invitations, and delegators).
+
+use super::*;
+
+// ============================================================================
+// The store
+// ============================================================================
+
+#[async_trait]
+impl IdentityStore for PgIdentityStore {
+    async fn get_global_settings(&self) -> Result<GlobalAuthSettings, AuthError> {
+        let row = sqlx::query(
+            r#"SELECT "disableSignup", "requireSsoForLogin", "requireTwoFactorAuthForMasterAdmins",
+               "disableMagicLinkLogin", "blockedEmailDomains" FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(Uuid::nil())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let read = |column: &str| -> Result<bool, AuthError> {
+            match &row {
+                Some(row) => flag(row, column).map_err(failed),
+                None => Ok(false),
+            }
+        };
+        Ok(GlobalAuthSettings {
+            disable_signup: read("disableSignup")?,
+            is_sso_required: read("requireSsoForLogin")?,
+            require_two_factor_for_master_admins: read("requireTwoFactorAuthForMasterAdmins")?,
+            simulate_config_outage: false,
+            first_account_setup_token: self.first_account_setup_token.read().clone(),
+            disable_magic_link_login: read("disableMagicLinkLogin")?,
+            blocked_email_domains: match &row {
+                Some(row) => row
+                    .try_get::<Option<String>, _>("blockedEmailDomains")
+                    .map_err(failed)?,
+                None => None,
+            },
+        })
+    }
+
+    async fn instance_saml_signing_key(&self) -> Result<Option<SamlSigningKey>, AuthError> {
+        if let Some(stored) = self.read_instance_saml_signing_key().await? {
+            return Ok(Some(stored));
+        }
+        // Offered with "insert unless one is stored", then read: a server that asked at the
+        // same moment comes away with the same key pair.
+        let made = SamlSigningKey::generate(SAML_SIGNING_CERTIFICATE_COMMON_NAME)?;
+        sqlx::query(
+            r#"INSERT INTO "InstanceSamlSigningKey" ("_id", "privateKey", "certificate", "version")
+               VALUES ($1, $2, $3, 1)
+               ON CONFLICT ("_id") DO NOTHING"#,
+        )
+        .bind(Uuid::nil())
+        .bind(ou_crypto::encrypt(
+            &made.private_key_pem,
+            &self.encryption_secret,
+        ))
+        .bind(&made.certificate_pem)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        match self.read_instance_saml_signing_key().await? {
+            Some(stored) => Ok(Some(stored)),
+            None => Err(unusable_saml_signing_key()),
+        }
+    }
+
+    async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
+        let env = ou_config::EnvSource::new();
+        match self.read_server_email_config().await {
+            Ok(config) => Ok(eval_can_send_email_publicly(config.as_ref(), &env)),
+            Err(error) => {
+                tracing::warn!(%error, "Could not read server email sending status.");
+                Ok(false)
+            }
+        }
+    }
+
+    async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError> {
+        let env = ou_config::EnvSource::new();
+        match self.read_server_email_config().await {
+            Ok(config) => Ok(eval_is_email_known_not_set_up(config.as_ref(), &env)),
+            Err(error) => {
+                tracing::warn!(%error, "Could not read whether server email is set up.");
+                Ok(false)
+            }
+        }
+    }
+
+    async fn is_awaiting_first_account(&self) -> Result<bool, AuthError> {
+        sqlx::query_scalar(IS_AWAITING_FIRST_ACCOUNT_SQL)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed)
+    }
+
+    async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, AuthError> {
+        let email = email.trim().to_ascii_lowercase();
+        self.find_user_where(r#""email" = $1"#, &email).await
+    }
+
+    async fn find_user_by_id(&self, user_id: &str) -> Result<Option<UserRecord>, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(None);
+        };
+        self.find_user_where(r#""_id" = $1::uuid"#, &id.to_string())
+            .await
+    }
+
+    async fn find_user_by_reset_token(&self, token: &str) -> Result<Option<UserRecord>, AuthError> {
+        self.find_user_where(r#""resetPasswordToken" = $1"#, token)
+            .await
+    }
+
+    async fn find_user_by_magic_link_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<UserRecord>, AuthError> {
+        self.find_user_where(r#""magicLinkToken" = $1"#, token)
+            .await
+    }
+
+    async fn consume_magic_link_token(
+        &self,
+        user_id: &str,
+        token_hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(false);
+        };
+        // `UserService.consumeMagicLinkToken`: one conditional update, so of
+        // two sign-ins that found one live link only one spends it.
+        let done = sqlx::query(
+            r#"UPDATE "User" SET "magicLinkToken" = NULL, "magicLinkExpires" = NULL,
+               "updatedAt" = now(), "version" = "version" + 1
+               WHERE "_id" = $1 AND "magicLinkToken" = $2 AND "magicLinkExpires" > $3
+               AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(token_hash)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn upsert_user(&self, mut user: UserRecord) -> Result<UserRecord, AuthError> {
+        user.email = user.email.trim().to_ascii_lowercase();
+        let id = id_of(&user.id)
+            .ok_or_else(|| AuthError::BadData("An account's ID must be a UUID.".to_string()))?;
+        let slug = Slug::get_slug(nonempty(&user.name).unwrap_or("user"), Some(100));
+        let profile_picture = user.profile_pic_id.as_deref().and_then(id_of);
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "email", "name", "slug", "timezone", "profilePictureId",
+               "password", "passwordSalt", "isPasswordGenerated", "isEmailVerified", "isBlocked",
+               "isMasterAdmin", "enableTwoFactorAuth", "resetPasswordToken",
+               "resetPasswordExpires", "magicLinkToken", "magicLinkExpires", "version",
+               "createdByActorType", "clockFormat", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+               $17, 1, $18, $19, now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET "email" = EXCLUDED."email",
+               "name" = EXCLUDED."name", "timezone" = EXCLUDED."timezone",
+               "clockFormat" = EXCLUDED."clockFormat",
+               "profilePictureId" = EXCLUDED."profilePictureId",
+               "password" = EXCLUDED."password", "passwordSalt" = EXCLUDED."passwordSalt",
+               "isPasswordGenerated" = EXCLUDED."isPasswordGenerated",
+               "isEmailVerified" = EXCLUDED."isEmailVerified",
+               "isBlocked" = EXCLUDED."isBlocked", "isMasterAdmin" = EXCLUDED."isMasterAdmin",
+               "enableTwoFactorAuth" = EXCLUDED."enableTwoFactorAuth",
+               "resetPasswordToken" = EXCLUDED."resetPasswordToken",
+               "resetPasswordExpires" = EXCLUDED."resetPasswordExpires",
+               "magicLinkToken" = EXCLUDED."magicLinkToken",
+               "magicLinkExpires" = EXCLUDED."magicLinkExpires",
+               "version" = "User"."version" + 1, "updatedAt" = now()"#,
+        )
+        .bind(id)
+        .bind(&user.email)
+        .bind(nonempty(&user.name))
+        .bind(&slug)
+        .bind(&user.timezone)
+        .bind(profile_picture)
+        .bind(nonempty(&user.password_hash))
+        .bind(&user.password_salt)
+        .bind(user.is_password_generated)
+        .bind(user.is_email_verified)
+        .bind(user.is_blocked)
+        .bind(user.is_master_admin)
+        .bind(user.enable_two_factor_auth)
+        .bind(&user.reset_password_token)
+        .bind(user.reset_password_expires_at)
+        .bind(&user.magic_link_token)
+        .bind(user.magic_link_expires_at)
+        .bind(SYSTEM_ACTOR)
+        .bind(&user.clock_format)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(user)
+    }
+
+    async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError> {
+        let Some(id) = id_of(&read.id) else {
+            return Ok(());
+        };
+        let mut update = QueryBuilder::<Postgres>::new(
+            r#"UPDATE "User" SET "version" = "version" + 1, "updatedAt" = now()"#,
+        );
+        macro_rules! write_changed {
+            ($($column:literal: $field:ident $(as $read_as:expr)?),+ $(,)?) => {$(
+                if read.$field != changed.$field {
+                    let value = changed.$field.clone();
+                    $(let value = $read_as(value);)?
+                    update.push(concat!(", \"", $column, "\" = ")).push_bind(value);
+                }
+            )+};
+        }
+        let nonempty = |text: String| Some(text).filter(|text| !text.is_empty());
+        let file = |id: Option<String>| id.as_deref().and_then(id_of);
+        write_changed!(
+            "email": email,
+            "name": name as nonempty,
+            "timezone": timezone,
+            "clockFormat": clock_format,
+            "profilePictureId": profile_pic_id as file,
+            "password": password_hash as nonempty,
+            "passwordSalt": password_salt,
+            "isPasswordGenerated": is_password_generated,
+            "isEmailVerified": is_email_verified,
+            "isBlocked": is_blocked,
+            "isMasterAdmin": is_master_admin,
+            "enableTwoFactorAuth": enable_two_factor_auth,
+            "resetPasswordToken": reset_password_token,
+            "resetPasswordExpires": reset_password_expires_at,
+            "magicLinkToken": magic_link_token,
+            "magicLinkExpires": magic_link_expires_at,
+        );
+        update
+            .push(r#" WHERE "_id" = "#)
+            .push_bind(id)
+            .push(r#" AND "deletedAt" IS NULL"#);
+        update.build().execute(&self.pool).await.map_err(failed)?;
+        Ok(())
+    }
+
+    async fn create_first_user(
+        &self,
+        user: UserRecord,
+        attribution: Option<&SignUpAttribution>,
+    ) -> Result<Option<UserRecord>, AuthError> {
+        let mut election = self.pool.begin().await.map_err(failed)?;
+        sqlx::query(FIRST_ACCOUNT_LOCK_SQL)
+            .execute(&mut *election)
+            .await
+            .map_err(failed)?;
+        let is_awaiting: bool = sqlx::query_scalar(IS_AWAITING_FIRST_ACCOUNT_SQL)
+            .fetch_one(&mut *election)
+            .await
+            .map_err(failed)?;
+        if !is_awaiting {
+            return Ok(None);
+        }
+        let user = insert_account(&mut *election, user, attribution).await?;
+        election.commit().await.map_err(failed)?;
+        self.notify_account_created(&user, attribution);
+        Ok(Some(user))
+    }
+
+    async fn create_user_with_attribution(
+        &self,
+        user: UserRecord,
+        attribution: Option<&SignUpAttribution>,
+    ) -> Result<UserRecord, AuthError> {
+        let user = insert_account(&self.pool, user, attribution).await?;
+        self.notify_account_created(&user, attribution);
+        Ok(user)
+    }
+
+    async fn get_user_attribution(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<SignUpAttribution>, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT "utmSource", "utmMedium", "utmCampaign", "utmTerm", "utmContent", "utmUrl",
+               "utmId", "utmSourcePlatform", "utmCreativeFormat", "utmMarketingTactic",
+               "gadSource", "gadCampaignId", "clickIds", "firstTouchAttribution"
+               FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let utm = UtmAttribution {
+            utm_source: row.try_get("utmSource").map_err(failed)?,
+            utm_medium: row.try_get("utmMedium").map_err(failed)?,
+            utm_campaign: row.try_get("utmCampaign").map_err(failed)?,
+            utm_term: row.try_get("utmTerm").map_err(failed)?,
+            utm_content: row.try_get("utmContent").map_err(failed)?,
+            utm_url: row.try_get("utmUrl").map_err(failed)?,
+            utm_id: row.try_get("utmId").map_err(failed)?,
+            utm_source_platform: row.try_get("utmSourcePlatform").map_err(failed)?,
+            utm_creative_format: row.try_get("utmCreativeFormat").map_err(failed)?,
+            utm_marketing_tactic: row.try_get("utmMarketingTactic").map_err(failed)?,
+            gad_source: row.try_get("gadSource").map_err(failed)?,
+            gad_campaign_id: row.try_get("gadCampaignId").map_err(failed)?,
+        };
+        let click_ids: Option<Value> = row.try_get("clickIds").map_err(failed)?;
+        let first_touch: Option<Value> = row.try_get("firstTouchAttribution").map_err(failed)?;
+        let attr = SignUpAttribution {
+            utm,
+            click_ids: click_ids.and_then(|v| match v {
+                Value::Object(map) if !map.is_empty() => Some(map),
+                _ => None,
+            }),
+            first_touch: first_touch.and_then(|v| match v {
+                Value::Object(map) if !map.is_empty() => Some(map),
+                _ => None,
+            }),
+        };
+        Ok(attr.has_stored_values().then_some(attr))
+    }
+
+    async fn update_user_signup_profile(
+        &self,
+        user_id: &str,
+        profile: &SignUpProfile,
+    ) -> Result<(), AuthError> {
+        if !profile.has_values() {
+            return Ok(());
+        }
+        let Some(id) = id_of(user_id) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "User"
+               SET "companyName" = COALESCE($2, "companyName"),
+                   "companyPhoneNumber" = COALESCE($3, "companyPhoneNumber"),
+                   "jobRole" = COALESCE($4, "jobRole"),
+                   "companySize" = COALESCE($5, "companySize"),
+                   "referral" = COALESCE($6, "referral"),
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(&profile.company_name)
+        .bind(&profile.company_phone_number)
+        .bind(&profile.job_role)
+        .bind(&profile.company_size)
+        .bind(&profile.referral)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn get_user_signup_profile(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<SignUpProfile>, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(None);
+        };
+        type ProfileRow = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let row: Option<ProfileRow> = sqlx::query_as(
+            r#"SELECT "companyName", "companyPhoneNumber", "jobRole", "companySize", "referral"
+               FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some((company_name, company_phone_number, job_role, company_size, referral)) = row
+        else {
+            return Ok(None);
+        };
+        let profile = SignUpProfile {
+            company_name,
+            company_phone_number,
+            job_role,
+            company_size,
+            referral,
+        };
+        Ok(profile.has_values().then_some(profile))
+    }
+
+    async fn find_user_pending_email_change(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<String>, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(None);
+        };
+        let email: Option<String> = sqlx::query_scalar(
+            r#"SELECT "newUnverifiedTemporaryEmail"
+               FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?
+        .flatten();
+        Ok(email
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty()))
+    }
+
+    async fn set_user_pending_email_change(
+        &self,
+        user_id: &str,
+        pending_email: Option<&str>,
+    ) -> Result<(), AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(());
+        };
+        let normalized = pending_email
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        sqlx::query(
+            r#"UPDATE "User"
+               SET "newUnverifiedTemporaryEmail" = $2, "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(normalized)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn confirm_user_email_change(
+        &self,
+        user_id: &str,
+        new_email: &str,
+    ) -> Result<Option<(String, UserRecord)>, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(None);
+        };
+        let normalized = new_email.trim().to_ascii_lowercase();
+        let row: Option<(String, Option<String>)> = sqlx::query_as(
+            r#"SELECT "email", "newUnverifiedTemporaryEmail"
+               FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some((old_email, Some(pending))) = row else {
+            return Ok(None);
+        };
+        if !pending.trim().eq_ignore_ascii_case(&normalized) {
+            return Ok(None);
+        }
+        sqlx::query(
+            r#"UPDATE "User"
+               SET "email" = $2,
+                   "newUnverifiedTemporaryEmail" = NULL,
+                   "isEmailVerified" = true,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(&normalized)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some(updated) = self.find_user_by_id(user_id).await? else {
+            return Ok(None);
+        };
+        Ok(Some((old_email, updated)))
+    }
+
+    async fn has_pending_team_invitation(&self, user_id: &str) -> Result<bool, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(false);
+        };
+        let exists: Option<i32> = sqlx::query_scalar(
+            r#"SELECT 1 FROM "TeamMember"
+               WHERE "userId" = $1 AND "hasAcceptedInvitation" = false AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(exists.is_some())
+    }
+
+    async fn upgrade_password_hash(
+        &self,
+        user_id: &str,
+        stored_hash: &str,
+        stored_salt: Option<&str>,
+        hash: &str,
+        salt: &str,
+    ) -> Result<(), AuthError> {
+        // The statement `updateColumnsByIdWithoutHooks` builds for it.
+        sqlx::query(
+            r#"UPDATE "User" SET "password" = $1, "passwordSalt" = $2,
+               "isPasswordGenerated" = false
+               WHERE "_id" = $3::uuid AND "password" IS NOT DISTINCT FROM $4
+               AND "passwordSalt" IS NOT DISTINCT FROM $5"#,
+        )
+        .bind(hash)
+        .bind(salt)
+        .bind(user_id)
+        .bind(stored_hash)
+        .bind(stored_salt)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn create_session(
+        &self,
+        user_id: &str,
+        is_global_login: bool,
+        user_agent: Option<String>,
+        ip_address: Option<String>,
+    ) -> Result<UserSessionRecord, AuthError> {
+        self.create_session_with_options(CreateSessionInput {
+            user_id: user_id.to_string(),
+            is_global_login,
+            user_agent,
+            ip_address,
+            device: RequestDeviceInfo::default(),
+            sign_in: None,
+            origin: None,
+        })
+        .await
+    }
+
+    async fn create_session_with_options(
+        &self,
+        input: CreateSessionInput,
+    ) -> Result<UserSessionRecord, AuthError> {
+        let user = id_of(&input.user_id)
+            .ok_or_else(|| AuthError::BadData("An account's ID must be a UUID.".to_string()))?;
+        // `UserSessionService.generateRefreshToken` (`ObjectID.generate`).
+        let refresh_token = Uuid::new_v4().to_string();
+        let expires_at = Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS);
+        let additional_info = build_session_additional_info(
+            input.is_global_login,
+            input.sign_in.as_ref(),
+            input.origin.as_ref(),
+        );
+        let sql = format!(
+            r#"INSERT INTO "UserSession" ("_id", "userId", "refreshToken",
+               "refreshTokenExpiresAt", "lastActiveAt", "userAgent", "ipAddress",
+               "deviceName", "deviceType", "deviceOS", "deviceBrowser", "isRevoked",
+               "additionalInfo", "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, now(), $5, $6, $7, $8, $9, $10, false, $11, 1, $12, now(), now())
+               RETURNING {SESSION_COLUMNS}"#
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(Uuid::new_v4())
+            .bind(user)
+            .bind(self.hash(&refresh_token))
+            .bind(expires_at)
+            .bind(input.user_agent)
+            .bind(truncate_short_text(
+                input.ip_address.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                input.device.device_name.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                input.device.device_type.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                input.device.device_os.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                input.device.device_browser.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(additional_info)
+            .bind(SYSTEM_ACTOR)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed)?;
+        let session = self.session_of(&row, refresh_token).map_err(failed)?;
+        if let Some(id) = id_of(&session.id) {
+            self.record_sign_in(SessionKind::User, id).await;
+        }
+        Ok(session)
+    }
+
+    async fn find_session_by_id(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<UserSessionRecord>, AuthError> {
+        let Some(id) = id_of(session_id) else {
+            return Ok(None);
+        };
+        let sql = format!(
+            r#"SELECT {SESSION_COLUMNS} FROM "UserSession" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        row.map(|row| self.session_of(&row, String::new()))
+            .transpose()
+            .map_err(failed)
+    }
+
+    async fn find_live_session_by_refresh_token(
+        &self,
+        refresh_token: &str,
+    ) -> Result<Option<UserSessionRecord>, AuthError> {
+        let sql = format!(
+            r#"SELECT {SESSION_COLUMNS} FROM "UserSession" WHERE "refreshToken" = $1
+               AND "isRevoked" = false AND "deletedAt" IS NULL LIMIT 1"#
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(self.hash(refresh_token))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        row.map(|row| self.session_of(&row, refresh_token.to_string()))
+            .transpose()
+            .map_err(failed)
+    }
+
+    async fn renew_session(
+        &self,
+        session_id: &str,
+        renewal: &SessionRenewal,
+    ) -> Result<Option<UserSessionRecord>, AuthError> {
+        // `renewSessionWithNewRefreshToken`: a new token, live for the idle
+        // window from now, with the activity the renewal decided, in one
+        // conditional update.
+        let renewed = Uuid::new_v4().to_string();
+        let sql = format!(
+            r#"UPDATE "UserSession" SET "refreshToken" = $1, "refreshTokenExpiresAt" = $2,
+               "lastActiveAt" = $3, "userAgent" = COALESCE($4, "userAgent"),
+               "ipAddress" = COALESCE($5, "ipAddress"),
+               "deviceName" = COALESCE($6, "deviceName"),
+               "deviceType" = COALESCE($7, "deviceType"),
+               "deviceOS" = COALESCE($8, "deviceOS"),
+               "deviceBrowser" = COALESCE($9, "deviceBrowser"),
+               "additionalInfo" = COALESCE("additionalInfo", '{{}}'::jsonb)
+                   || jsonb_build_object('reportsActivityWhileInUse', $10::boolean),
+               "updatedAt" = now(), "version" = "version" + 1
+               WHERE "_id" = $11::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
+               RETURNING {SESSION_COLUMNS}"#
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(self.hash(&renewed))
+            .bind(Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS))
+            .bind(renewal.last_active_at)
+            .bind(&renewal.user_agent)
+            .bind(truncate_short_text(
+                renewal.ip_address.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                renewal.device_name.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                renewal.device_type.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                renewal.device_os.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                renewal.device_browser.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(renewal.reports_activity_while_in_use)
+            .bind(session_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        row.map(|row| self.session_of(&row, renewed))
+            .transpose()
+            .map_err(failed)
+    }
+
+    async fn end_session(
+        &self,
+        session_id: &str,
+        reason: &str,
+        last_active_at: Option<DateTime<Utc>>,
+    ) -> Result<(), AuthError> {
+        // Node's `revokeSessionById` reads no `isRevoked`: a session that had ended already is
+        // written and announced again, and its end goes into the audit log once - Node records
+        // the ends of the sessions it read as live before the write (`recordSessionEnds`).
+        let ended: Vec<(Uuid, bool)> = sqlx::query_as(
+            r#"UPDATE "UserSession" AS "session" SET "isRevoked" = true, "revokedAt" = now(),
+               "revokedReason" = $2,
+               "lastActiveAt" = COALESCE($3, "session"."lastActiveAt"),
+               "updatedAt" = now(), "version" = "session"."version" + 1
+               FROM (SELECT "_id", "isRevoked" FROM "UserSession"
+                     WHERE "_id" = $1::uuid AND "deletedAt" IS NULL FOR UPDATE) AS "before"
+               WHERE "session"."_id" = "before"."_id"
+               RETURNING "session"."_id", "before"."isRevoked""#,
+        )
+        .bind(session_id)
+        .bind(reason)
+        .bind(last_active_at)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let written: Vec<Uuid> = ended.iter().map(|(id, _)| *id).collect();
+        self.announce_ended(&written).await;
+        let newly: Vec<Uuid> = ended
+            .iter()
+            .filter(|(_, had_ended)| !had_ended)
+            .map(|(id, _)| *id)
+            .collect();
+        self.record_ended(&newly).await;
+        Ok(())
+    }
+
+    async fn session_end_reason(&self, refresh_token: &str) -> Result<Option<String>, AuthError> {
+        let reason: Option<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "revokedReason" FROM "UserSession" WHERE "refreshToken" = $1
+               AND "isRevoked" = true AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(self.hash(refresh_token))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(reason.flatten())
+    }
+
+    async fn list_user_sessions(&self, user_id: &str) -> Result<Vec<UserSessionRecord>, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(Vec::new());
+        };
+        let sql = format!(
+            r#"SELECT {SESSION_COLUMNS} FROM "UserSession" WHERE "userId" = $1
+               AND "isRevoked" = false AND "refreshTokenExpiresAt" > now()
+               AND "deletedAt" IS NULL ORDER BY "createdAt""#
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        rows.iter()
+            .map(|row| self.session_of(row, String::new()))
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    async fn revoke_session(
+        &self,
+        session_id: &str,
+        user_id: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        let Some(id) = id_of(session_id) else {
+            return Ok(false);
+        };
+        let revoked = match user_id {
+            Some(user_id) => match id_of(user_id) {
+                Some(user) => {
+                    let condition = r#""_id" = $1 AND "userId" = $2"#;
+                    self.set_revoked(condition, &[id, user], SIGNED_OUT).await?
+                }
+                None => 0,
+            },
+            None => self.set_revoked(r#""_id" = $1"#, &[id], SIGNED_OUT).await?,
+        };
+        Ok(revoked > 0)
+    }
+
+    async fn revoke_other_sessions(
+        &self,
+        user_id: &str,
+        except_session_id: &str,
+    ) -> Result<usize, AuthError> {
+        let (Some(user), Some(except)) = (id_of(user_id), id_of(except_session_id)) else {
+            return Ok(0);
+        };
+        let condition = r#""userId" = $1 AND "_id" <> $2"#;
+        self.set_revoked(condition, &[user, except], SIGNED_OUT)
+            .await
+    }
+
+    async fn revoke_all_sessions(&self, user_id: &str) -> Result<usize, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(0);
+        };
+        // Only a reset password ends them all (`revokeAllSessionsByUserId`).
+        self.set_revoked(r#""userId" = $1"#, &[user], PASSWORD_RESET)
+            .await
+    }
+
+    async fn record_session_saml_sign_in(
+        &self,
+        session_id: &str,
+        sign_in: SamlSessionSignIn,
+    ) -> Result<(), AuthError> {
+        let Some(id) = id_of(session_id) else {
+            return Ok(());
+        };
+        let mut record = json!({
+            "providerType": sign_in.provider_type,
+            "providerId": sign_in.provider_id,
+            "nameId": ou_crypto::encrypt(&sign_in.name_id, &self.encryption_secret),
+        });
+        if let Some(index) = sign_in.session_index {
+            record["sessionIndex"] = json!(ou_crypto::encrypt(&index, &self.encryption_secret));
+        }
+        sqlx::query(
+            r#"UPDATE "UserSession" SET "identityProviderSignOut" = $1, "updatedAt" = now(),
+               "version" = "version" + 1 WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(record)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn record_session_oidc_sign_in(
+        &self,
+        session_id: &str,
+        sign_in: OidcSessionSignIn,
+    ) -> Result<(), AuthError> {
+        let Some(id) = id_of(session_id) else {
+            return Ok(());
+        };
+        let record = json!({
+            "providerType": sign_in.provider_type,
+            "providerId": sign_in.provider_id,
+            "endSessionEndpoint": sign_in.end_session_endpoint,
+            "idToken": ou_crypto::encrypt(&sign_in.id_token, &self.encryption_secret),
+        });
+        sqlx::query(
+            r#"UPDATE "UserSession" SET "identityProviderSignOut" = $1, "updatedAt" = now(),
+               "version" = "version" + 1 WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(record)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn forget_identity_provider_sign_out(&self, session_id: &str) -> Result<(), AuthError> {
+        let Some(id) = id_of(session_id) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "UserSession" SET "identityProviderSignOut" = NULL, "updatedAt" = now(),
+               "version" = "version" + 1
+               WHERE "_id" = $1 AND "identityProviderSignOut" IS NOT NULL"#,
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn list_webauthn_credentials(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<StoredWebAuthnCredential>, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(Vec::new());
+        };
+        let sql = format!(
+            r#"SELECT {WEBAUTHN_COLUMNS} FROM "UserWebAuthn" WHERE "userId" = $1
+               AND "isVerified" = true AND "deletedAt" IS NULL ORDER BY "createdAt" DESC"#
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(user)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        rows.iter()
+            .map(webauthn_of)
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    async fn find_webauthn_credential_by_cred_id(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<StoredWebAuthnCredential>, AuthError> {
+        let sql = format!(
+            r#"SELECT {WEBAUTHN_COLUMNS} FROM "UserWebAuthn" WHERE "credentialId" = $1
+               AND "isVerified" = true AND "deletedAt" IS NULL"#
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(credential_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        row.as_ref().map(webauthn_of).transpose().map_err(failed)
+    }
+
+    async fn save_webauthn_credential(
+        &self,
+        cred: StoredWebAuthnCredential,
+    ) -> Result<(), AuthError> {
+        let (Some(id), Some(user)) = (id_of(&cred.id), id_of(&cred.user_id)) else {
+            return Err(AuthError::BadData(
+                "A security key's IDs must be UUIDs.".to_string(),
+            ));
+        };
+        // As `UserWebAuthnService` writes them: the key in standard base64,
+        // the counter and the transports as text.
+        let public_key = URL_SAFE_NO_PAD
+            .decode(cred.public_key_cose_b64.as_bytes())
+            .map_or(cred.public_key_cose_b64.clone(), |key| STANDARD.encode(key));
+        sqlx::query(
+            r#"INSERT INTO "UserWebAuthn" ("_id", "userId", "name", "credentialId", "publicKey",
+               "counter", "transports", "isVerified", "isPasskey", "version",
+               "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, 1, $9, now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+               "counter" = EXCLUDED."counter", "transports" = EXCLUDED."transports",
+               "isPasskey" = EXCLUDED."isPasskey", "version" = "UserWebAuthn"."version" + 1,
+               "updatedAt" = now()"#,
+        )
+        .bind(id)
+        .bind(user)
+        .bind(&cred.name)
+        .bind(&cred.credential_id)
+        .bind(public_key)
+        .bind(cred.counter.to_string())
+        .bind(serde_json::to_string(&cred.transports).unwrap_or_default())
+        .bind(cred.is_passkey)
+        .bind(SYSTEM_ACTOR)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn list_totp_authenticators(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<TotpAuthenticatorRecord>, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(Vec::new());
+        };
+        let sql = format!(
+            r#"SELECT {TOTP_COLUMNS} FROM "UserTotpAuth" WHERE "userId" = $1
+               AND "deletedAt" IS NULL ORDER BY "createdAt" DESC"#
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(user)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        rows.iter()
+            .map(totp_of)
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    async fn save_totp_authenticator(
+        &self,
+        authenticator: TotpAuthenticatorRecord,
+    ) -> Result<(), AuthError> {
+        let (Some(id), Some(user)) = (id_of(&authenticator.id), id_of(&authenticator.user_id))
+        else {
+            return Err(AuthError::BadData(
+                "An authenticator's IDs must be UUIDs.".to_string(),
+            ));
+        };
+        sqlx::query(
+            r#"INSERT INTO "UserTotpAuth" ("_id", "userId", "name", "twoFactorSecret",
+               "twoFactorOtpUrl", "isVerified", "version", "createdByActorType", "createdAt",
+               "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, 1, $7, now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+               "isVerified" = EXCLUDED."isVerified",
+               "version" = "UserTotpAuth"."version" + 1, "updatedAt" = now()"#,
+        )
+        .bind(id)
+        .bind(user)
+        .bind(&authenticator.name)
+        .bind(&authenticator.secret)
+        .bind(&authenticator.otp_url)
+        .bind(authenticator.is_verified)
+        .bind(SYSTEM_ACTOR)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn delete_unverified_totp_authenticators(&self, user_id: &str) -> Result<(), AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(());
+        };
+        sqlx::query(r#"DELETE FROM "UserTotpAuth" WHERE "userId" = $1 AND "isVerified" = false"#)
+            .bind(user)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn count_unused_backup_codes(&self, user_id: &str) -> Result<usize, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(0);
+        };
+        let count: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM "UserTwoFactorBackupCode" WHERE "userId" = $1
+               AND "usedAt" IS NULL AND "deletedAt" IS NULL"#,
+        )
+        .bind(user)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    async fn add_backup_codes(
+        &self,
+        user_id: &str,
+        code_hashes: &[String],
+    ) -> Result<(), AuthError> {
+        let user = id_of(user_id)
+            .ok_or_else(|| AuthError::BadData("An account's ID must be a UUID.".to_string()))?;
+        for hash in code_hashes {
+            sqlx::query(
+                r#"INSERT INTO "UserTwoFactorBackupCode" ("_id", "userId", "codeHash", "version",
+                   "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, 1, $4, now(), now())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(user)
+            .bind(hash)
+            .bind(SYSTEM_ACTOR)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    async fn consume_backup_code(&self, user_id: &str, code_hash: &str) -> Result<bool, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(false);
+        };
+        // `UserTwoFactorBackupCodeService.consumeCode`'s statement.
+        let done = sqlx::query(
+            r#"UPDATE "UserTwoFactorBackupCode" SET "usedAt" = $1,
+               "updatedAt" = CURRENT_TIMESTAMP WHERE "userId" = $2 AND "codeHash" = $3
+               AND "usedAt" IS NULL AND "deletedAt" IS NULL"#,
+        )
+        .bind(Utc::now())
+        .bind(user)
+        .bind(code_hash)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn find_invitation(&self, token: &str) -> Result<Option<InvitationRecord>, AuthError> {
+        let Some(id) = id_of(token) else {
+            return Ok(None);
+        };
+        let sql = format!(r#"{INVITATION_QUERY} AND m."_id" = $1"#);
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        row.as_ref().map(invitation_of).transpose().map_err(failed)
+    }
+
+    async fn accept_invitation(&self, token: &str, user_id: &str) -> Result<(), AuthError> {
+        let (Some(id), Some(user)) = (id_of(token), id_of(user_id)) else {
+            return Ok(());
+        };
+        let project_id: Option<Uuid> = sqlx::query_scalar(
+            r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = true,
+               "invitationAcceptedAt" = now(), "userId" = $2, "updatedAt" = now(),
+               "version" = "version" + 1 WHERE "_id" = $1 AND "deletedAt" IS NULL
+               RETURNING "projectId""#,
+        )
+        .bind(id)
+        .bind(user)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        if let Some(project) = project_id {
+            self.milestones()
+                .note_second_member_joined_in_background(project.to_string());
+            if let Err(err) =
+                crate::default_notification_settings::seed_default_notification_settings_for_user(
+                    &self.pool, project, user,
+                )
+                .await
+            {
+                tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after accepting invitation");
+            }
+        }
+        Ok(())
+    }
+
+    async fn find_pending_invitations(
+        &self,
+        email: &str,
+    ) -> Result<Vec<InvitationRecord>, AuthError> {
+        let sql = format!(
+            r#"{INVITATION_QUERY} AND m."hasAcceptedInvitation" = false
+               AND lower(COALESCE(u."email", m."inviteeEmail")) = $1 ORDER BY m."createdAt""#
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(email.trim().to_lowercase())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        rows.iter()
+            .map(invitation_of)
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    async fn manages_sign_in_with_sso(&self, project_id: &str) -> Result<bool, AuthError> {
+        let Some(project) = id_of(project_id) else {
+            return Ok(false);
+        };
+        let manages: Option<bool> = sqlx::query_scalar(
+            r#"SELECT COALESCE("manageSignInWithSso", false) AND COALESCE("requireSsoForLogin", false)
+               FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(manages.unwrap_or(false))
+    }
+
+    async fn find_user_sso_projects(
+        &self,
+        user_id: &str,
+        limit: usize,
+    ) -> Result<Vec<UserSsoProject>, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(
+            r#"SELECT DISTINCT p."_id", p."name"
+               FROM "TeamMember" tm
+               INNER JOIN "Project" p ON p."_id" = tm."projectId" AND p."deletedAt" IS NULL
+               WHERE tm."userId" = $1
+                 AND tm."hasAcceptedInvitation" = true
+                 AND tm."deletedAt" IS NULL
+                 AND (
+                   EXISTS (
+                     SELECT 1 FROM "ProjectSSO" s
+                     WHERE s."projectId" = p."_id" AND s."isEnabled" = true AND s."deletedAt" IS NULL
+                   )
+                   OR EXISTS (
+                     SELECT 1 FROM "ProjectOIDC" o
+                     WHERE o."projectId" = p."_id" AND o."isEnabled" = true AND o."deletedAt" IS NULL
+                   )
+                 )
+               ORDER BY p."name" ASC
+               LIMIT $2"#,
+        )
+        .bind(user)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let project_id: Uuid = row.try_get("_id").map_err(failed)?;
+            let project_name = text(&row, "name").map_err(failed)?;
+            out.push(UserSsoProject {
+                project_id: project_id.to_string(),
+                project_name,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn find_sign_up_invitation_details(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<SignUpInvitationDetails>, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT tm."projectId",
+                      p."name" AS "projectName",
+                      tm."hasAcceptedInvitation",
+                      tm."inviteeName",
+                      inv."name" AS "inviterName",
+                      inv."email" AS "inviterEmail"
+               FROM "TeamMember" tm
+               INNER JOIN "Project" p ON p."_id" = tm."projectId" AND p."deletedAt" IS NULL
+               LEFT JOIN "User" inv ON inv."_id" = tm."createdByUserId" AND inv."deletedAt" IS NULL
+               WHERE tm."userId" = $1
+                 AND tm."deletedAt" IS NULL
+                 AND trim(COALESCE(p."name", '')) <> ''
+               ORDER BY tm."hasAcceptedInvitation" ASC, tm."createdAt" DESC
+               LIMIT 1"#,
+        )
+        .bind(user)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+        let project_name = text(&row, "projectName")
+            .map_err(failed)?
+            .trim()
+            .to_string();
+        if project_name.is_empty() {
+            return Ok(None);
+        }
+        let is_accepted = flag(&row, "hasAcceptedInvitation").map_err(failed)?;
+        let invitee_name: Option<String> = row
+            .try_get::<Option<String>, _>("inviteeName")
+            .map_err(failed)?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let inviter_raw_name: Option<String> = row
+            .try_get::<Option<String>, _>("inviterName")
+            .map_err(failed)?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let inviter_raw_email: Option<String> = row
+            .try_get::<Option<String>, _>("inviterEmail")
+            .map_err(failed)?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        Ok(Some(SignUpInvitationDetails {
+            project_id: project_id.to_string(),
+            project_name,
+            inviter_name: inviter_raw_name.or(inviter_raw_email),
+            invitee_name,
+            is_accepted,
+        }))
+    }
+
+    async fn accept_project_invitations_for_user(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, AuthError> {
+        let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
+            return Ok(0);
+        };
+        let done = sqlx::query(
+            r#"UPDATE "TeamMember"
+               SET "hasAcceptedInvitation" = true,
+                   "invitationAcceptedAt" = now(),
+                   "updatedAt" = now(),
+                   "version" = "version" + 1
+               WHERE "userId" = $1 AND "projectId" = $2
+                 AND "hasAcceptedInvitation" = false AND "deletedAt" IS NULL"#,
+        )
+        .bind(user)
+        .bind(project)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        if done.rows_affected() > 0 {
+            self.milestones()
+                .note_second_member_joined_in_background(project.to_string());
+            if let Err(err) =
+                crate::default_notification_settings::seed_default_notification_settings_for_user(
+                    &self.pool, project, user,
+                )
+                .await
+            {
+                tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after accepting project invitations");
+            }
+        }
+        Ok(usize::try_from(done.rows_affected()).unwrap_or(0))
+    }
+
+    async fn save_email_verification_token(
+        &self,
+        record: EmailVerificationTokenRecord,
+    ) -> Result<(), AuthError> {
+        let (Some(token), Some(user)) = (id_of(&record.token), id_of(&record.user_id)) else {
+            return Err(AuthError::BadData(
+                "A verification link's token and account must be UUIDs.".to_string(),
+            ));
+        };
+        sqlx::query(
+            r#"INSERT INTO "EmailVerificationToken" ("_id", "userId", "email", "token",
+               "expires", "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, 1, $6, $7, now())
+               ON CONFLICT ("token") DO UPDATE SET "userId" = EXCLUDED."userId",
+               "email" = EXCLUDED."email", "expires" = EXCLUDED."expires",
+               "version" = "EmailVerificationToken"."version" + 1, "updatedAt" = now()"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(user)
+        .bind(record.email.trim().to_lowercase())
+        .bind(token)
+        .bind(record.expires_at)
+        .bind(SYSTEM_ACTOR)
+        .bind(record.created_at)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn find_email_verification_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<EmailVerificationTokenRecord>, AuthError> {
+        let Some(token) = id_of(token) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT "token", "userId", "email", "expires", "createdAt"
+               FROM "EmailVerificationToken" WHERE "token" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(token)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let read = |row: &PgRow| -> Result<EmailVerificationTokenRecord, sqlx::Error> {
+            Ok(EmailVerificationTokenRecord {
+                token: row.try_get::<Uuid, _>("token")?.to_string(),
+                user_id: row.try_get::<Uuid, _>("userId")?.to_string(),
+                email: row.try_get("email")?,
+                expires_at: row.try_get("expires")?,
+                created_at: row.try_get("createdAt")?,
+            })
+        };
+        row.as_ref().map(read).transpose().map_err(failed)
+    }
+
+    async fn email_verification_send_times(
+        &self,
+        user_id: &str,
+        since: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<DateTime<Utc>>, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(Vec::new());
+        };
+        sqlx::query_scalar(
+            r#"SELECT "createdAt" FROM "EmailVerificationToken" WHERE "userId" = $1
+               AND "createdAt" >= $2 AND "deletedAt" IS NULL ORDER BY "createdAt" DESC LIMIT $3"#,
+        )
+        .bind(user)
+        .bind(since)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
+    async fn delete_email_verification_token(&self, token: &str) -> Result<bool, AuthError> {
+        let Some(token) = id_of(token) else {
+            return Ok(false);
+        };
+        let done = sqlx::query(r#"DELETE FROM "EmailVerificationToken" WHERE "token" = $1"#)
+            .bind(token)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn discover_project_providers(
+        &self,
+        protocol: DiscoveredProtocol,
+        domain: &str,
+    ) -> Result<Vec<DiscoveredProvider>, AuthError> {
+        self.pg_discover_project_providers(protocol, domain).await
+    }
+
+    async fn has_enabled_project_sso_providers(&self) -> Result<bool, AuthError> {
+        self.pg_has_enabled_project_sso_providers().await
+    }
+
+    async fn find_project_name(&self, project_id: &str) -> Result<Option<String>, AuthError> {
+        self.pg_find_project_name(project_id).await
+    }
+
+    async fn find_project_sign_in_rule(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ProjectSignInRule>, AuthError> {
+        self.pg_find_project_sign_in_rule(project_id).await
+    }
+
+    async fn list_global_providers_kept_to_attached_projects(
+        &self,
+    ) -> Result<HashSet<String>, AuthError> {
+        self.pg_list_global_providers_kept_to_attached_projects()
+            .await
+    }
+
+    async fn list_global_saml_providers(&self) -> Result<Vec<SamlProviderConfig>, AuthError> {
+        self.pg_list_global_saml_providers().await
+    }
+
+    async fn list_global_oidc_providers(&self) -> Result<Vec<OidcProviderConfig>, AuthError> {
+        self.pg_list_global_oidc_providers().await
+    }
+
+    async fn list_scoped_saml_providers(
+        &self,
+        owner_id: &str,
+    ) -> Result<Vec<SamlProviderConfig>, AuthError> {
+        self.pg_list_scoped_saml_providers(owner_id).await
+    }
+
+    async fn list_scoped_oidc_providers(
+        &self,
+        owner_id: &str,
+    ) -> Result<Vec<OidcProviderConfig>, AuthError> {
+        self.pg_list_scoped_oidc_providers(owner_id).await
+    }
+
+    async fn find_saml_provider(&self, id: &str) -> Result<Option<SamlProviderConfig>, AuthError> {
+        self.pg_find_saml_provider(id).await
+    }
+
+    async fn find_oidc_provider(&self, id: &str) -> Result<Option<OidcProviderConfig>, AuthError> {
+        self.pg_find_oidc_provider(id).await
+    }
+
+    async fn find_oidc_name_claim(&self, id: &str) -> Result<Option<String>, AuthError> {
+        self.pg_find_oidc_name_claim(id).await
+    }
+
+    async fn get_project_sso_binding(
+        &self,
+        provider_id: &str,
+        user_id: &str,
+    ) -> Result<Option<String>, AuthError> {
+        self.pg_get_project_sso_binding(provider_id, user_id).await
+    }
+
+    async fn bind_project_sso_identity(
+        &self,
+        provider_id: &str,
+        user_id: &str,
+        object_id: &str,
+    ) -> Result<bool, AuthError> {
+        self.pg_bind_project_sso_identity(provider_id, user_id, object_id)
+            .await
+    }
+
+    async fn has_project_sso_consent(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<bool, AuthError> {
+        self.pg_has_project_sso_consent(project_id, user_id).await
+    }
+
+    async fn grant_project_sso_consent(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<(), AuthError> {
+        self.pg_grant_project_sso_consent(project_id, user_id).await
+    }
+
+    async fn valid_project_teams(&self, project_id: &str) -> Result<HashSet<String>, AuthError> {
+        self.pg_valid_project_teams(project_id).await
+    }
+
+    async fn add_user_to_project_teams(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        team_ids: &[String],
+    ) -> Result<SsoTeamMembershipOutcome, AuthError> {
+        self.pg_add_user_to_project_teams(project_id, user_id, team_ids)
+            .await
+    }
+
+    async fn on_email_verified(&self, user_id: &str) -> Result<(), AuthError> {
+        self.pg_on_email_verified(user_id).await
+    }
+
+    async fn user_projects(&self, user_id: &str) -> Result<HashSet<String>, AuthError> {
+        self.pg_user_projects(user_id).await
+    }
+
+    async fn is_user_managed_by_sso(&self, user: &UserRecord) -> Result<bool, AuthError> {
+        self.pg_is_user_managed_by_sso(user).await
+    }
+
+    async fn has_any_membership(&self, user_id: &str) -> Result<bool, AuthError> {
+        self.pg_has_any_membership(user_id).await
+    }
+
+    async fn has_any_project_membership(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<bool, AuthError> {
+        self.pg_has_any_project_membership(project_id, user_id)
+            .await
+    }
+
+    async fn accept_pending_project_invitations(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, AuthError> {
+        self.pg_accept_pending_project_invitations(project_id, user_id)
+            .await
+    }
+
+    async fn find_reseller(&self, reseller_id: &str) -> Result<Option<ResellerRecord>, AuthError> {
+        self.pg_find_reseller(reseller_id).await
+    }
+
+    async fn find_private_resource(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+    ) -> Result<Option<PrivateResourceConfig>, AuthError> {
+        self.pg_find_private_resource(kind, resource_id).await
+    }
+
+    async fn find_private_resource_details(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+    ) -> Result<Option<PrivateResourceDetails>, AuthError> {
+        self.pg_find_private_resource_details(kind, resource_id)
+            .await
+    }
+
+    async fn find_private_user_by_email(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        email: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        self.pg_find_private_user_by_email(kind, resource_id, email)
+            .await
+    }
+
+    async fn find_private_user_by_id(
+        &self,
+        kind: PrivateResourceKind,
+        user_id: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        self.pg_find_private_user_by_id(kind, user_id).await
+    }
+
+    async fn find_private_user_by_reset_token(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        token_hash: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        self.pg_find_private_user_by_reset_token(kind, resource_id, token_hash)
+            .await
+    }
+
+    async fn consume_private_user_magic_link(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        token_hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        self.pg_consume_private_user_magic_link(kind, resource_id, token_hash, now)
+            .await
+    }
+
+    async fn upsert_private_user(
+        &self,
+        user: PrivateUserRecord,
+    ) -> Result<PrivateUserRecord, AuthError> {
+        self.pg_upsert_private_user(user).await
+    }
+
+    async fn upgrade_private_user_password_hash(
+        &self,
+        kind: PrivateResourceKind,
+        user_id: &str,
+        stored_hash: &str,
+        stored_salt: Option<&str>,
+        hash: &str,
+        salt: &str,
+    ) -> Result<(), AuthError> {
+        self.pg_upgrade_private_user_password_hash(
+            kind,
+            user_id,
+            stored_hash,
+            stored_salt,
+            hash,
+            salt,
+        )
+        .await
+    }
+
+    async fn create_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        user_id: &str,
+    ) -> Result<PrivateSessionRecord, AuthError> {
+        self.pg_create_private_session(kind, resource_id, user_id)
+            .await
+    }
+
+    async fn create_private_session_with_sso(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        user_id: &str,
+        sso_binding: Option<PrivateSsoBinding>,
+    ) -> Result<PrivateSessionRecord, AuthError> {
+        self.pg_create_private_session_with_sso(kind, resource_id, user_id, sso_binding)
+            .await
+    }
+
+    async fn find_live_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        refresh_token: &str,
+    ) -> Result<Option<PrivateSessionRecord>, AuthError> {
+        self.pg_find_live_private_session(kind, refresh_token).await
+    }
+
+    async fn renew_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        session_id: &str,
+    ) -> Result<Option<PrivateSessionRecord>, AuthError> {
+        self.pg_renew_private_session(kind, session_id).await
+    }
+
+    async fn end_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        session_id: &str,
+        reason: &str,
+    ) -> Result<(), AuthError> {
+        self.pg_end_private_session(kind, session_id, reason).await
+    }
+
+    async fn revoke_all_private_sessions(
+        &self,
+        kind: PrivateResourceKind,
+        private_user_id: &str,
+        reason: &str,
+    ) -> Result<usize, AuthError> {
+        self.pg_revoke_all_private_sessions(kind, private_user_id, reason)
+            .await
+    }
+
+    async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {
+        self.pg_revoke_private_session(session_id).await
+    }
+}
