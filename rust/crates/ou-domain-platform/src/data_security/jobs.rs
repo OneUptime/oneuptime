@@ -14,9 +14,18 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ou_database_agent::js::js_trim;
 use ou_database_agent::rows::js_date_parse;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use std::collections::BTreeSet;
 use std::time::Duration;
 use uuid::Uuid;
+
+/// Reads one cloud connection's stores' configuration and access (`DATA_SECURITY_READ_CONNECTION_JOB`).
+pub const READ_CONNECTION_JOB: &str = "DataSecurity:ReadConnection";
+/// Payload key carrying optional AWS account IDs for a scoped read (`CONNECTION_READ_ACCOUNT_IDS_KEY`).
+pub const CONNECTION_READ_ACCOUNT_IDS_KEY: &str = "accountIds";
+/// How many accounts a read's deduplication key names one by one (`ACCOUNT_IDS_NAMED_IN_READ_KEY_AT_MOST`).
+const ACCOUNT_IDS_NAMED_IN_READ_KEY_AT_MOST: usize = 3;
 
 /// Finds a project's stores in inventory, the Database product and the service map.
 pub const DISCOVER_PROJECT_JOB: &str = "DataSecurity:DiscoverProject";
@@ -98,6 +107,98 @@ pub async fn queue_store_scan(pool: &PgPool, project_id: Uuid, data_store_id: Uu
 /// `queueDataSecurityEvaluation`.
 pub async fn queue_evaluation(pool: &PgPool, project_id: Uuid) -> bool {
     queue_data_security_evaluation(Some(pool), &project_id.to_string()).await
+}
+
+/// A store, as what it names of where it is decides which accounts read it (`StoreToRead`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreToRead {
+    pub provider: Option<String>,
+    pub cloud_account_number: Option<String>,
+}
+
+/// Whether `text` is a 12-digit AWS account id (`isAccountId`).
+pub fn is_aws_account_id(text: &str) -> bool {
+    text.len() == 12 && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// The accounts a read of these stores' connection needs (`getStoreReadAccountIds`, #12694):
+/// each store's own AWS account, when every one of them is an AWS store that names one; `None`
+/// (read every account) otherwise.
+pub fn store_read_account_ids(stores: &[StoreToRead]) -> Option<Vec<String>> {
+    let mut accounts = BTreeSet::new();
+    for store in stores {
+        let account_id = js_trim(store.cloud_account_number.as_deref().unwrap_or_default());
+        if store.provider.as_deref() != Some(super::kinds::provider::AWS)
+            || !is_aws_account_id(account_id)
+        {
+            return None;
+        }
+        accounts.insert(account_id.to_string());
+    }
+    (!accounts.is_empty()).then(|| accounts.into_iter().collect())
+}
+
+fn accounts_key_of(account_ids: &[String]) -> String {
+    if account_ids.len() <= ACCOUNT_IDS_NAMED_IN_READ_KEY_AT_MOST {
+        return account_ids.join("-");
+    }
+    let digest = Sha256::digest(account_ids.join(",").as_bytes());
+    hex::encode(digest)[..32].to_string()
+}
+
+/// `queueDataSecurityConnectionRead`: reads one cloud connection's stores' configuration and
+/// access now (optionally scoped to `account_ids` on an AWS organization connection).
+pub async fn queue_connection_read(
+    pool: &PgPool,
+    project_id: Uuid,
+    cloud_connection_id: Uuid,
+    account_ids: Option<&[String]>,
+) -> bool {
+    let normalized: Vec<String> = account_ids
+        .unwrap_or(&[])
+        .iter()
+        .map(|id| js_trim(id).to_string())
+        .filter(|id| !id.is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut payload = json!({
+        "projectId": project_id.to_string(),
+        "cloudConnectionId": cloud_connection_id.to_string(),
+    });
+    let (key, description) = if !normalized.is_empty() {
+        let joined = normalized.join(",");
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                CONNECTION_READ_ACCOUNT_IDS_KEY.to_string(),
+                Value::String(joined),
+            );
+        }
+        (
+            format!(
+                "data-security-read-accounts-{cloud_connection_id}-{}",
+                accounts_key_of(&normalized)
+            ),
+            format!(
+                "the read of connection {cloud_connection_id}'s accounts {}",
+                normalized.join(", ")
+            ),
+        )
+    } else {
+        (
+            format!("data-security-read-{cloud_connection_id}"),
+            format!("the read of connection {cloud_connection_id}"),
+        )
+    };
+    queue(
+        pool,
+        READ_CONNECTION_JOB,
+        key,
+        payload,
+        Duration::ZERO,
+        &description,
+    )
+    .await
 }
 
 /// `queueDataSecurityTelemetryScan`: scans one project's telemetry for sensitive data.
@@ -275,5 +376,33 @@ mod tests {
             HeldOwnerNotice::read(&json!({ "projectId": project.to_string() })),
             None
         );
+    }
+
+    #[test]
+    fn store_read_account_ids_scopes_only_when_every_store_is_aws_with_account() {
+        let aws = |acct: &str| StoreToRead {
+            provider: Some("aws".to_string()),
+            cloud_account_number: Some(acct.to_string()),
+        };
+        assert_eq!(
+            store_read_account_ids(&[
+                aws("222222222222"),
+                aws("111111111111"),
+                aws("222222222222")
+            ]),
+            Some(vec!["111111111111".to_string(), "222222222222".to_string()])
+        );
+        assert_eq!(
+            store_read_account_ids(&[
+                aws("111111111111"),
+                StoreToRead {
+                    provider: Some("gcp".to_string()),
+                    cloud_account_number: Some("111111111111".to_string()),
+                },
+            ]),
+            None
+        );
+        assert_eq!(store_read_account_ids(&[aws("not-an-account")]), None);
+        assert_eq!(store_read_account_ids(&[]), None);
     }
 }

@@ -240,8 +240,7 @@ async fn a_link_is_kept_with_what_its_host_said_and_the_check_its_store_calls_fo
     );
 
     // A database's fix, merged already, sent as Node's URL: the commit it merged as and when,
-    // to be watched for the store's configuration. Nothing here waits for its deploy, so it has
-    // no production status.
+    // to be watched for the store's configuration, and immediately marked AwaitingDeploy.
     let backups_fix = project
         .link_as(
             &project.backups,
@@ -263,19 +262,20 @@ async fn a_link_is_kept_with_what_its_host_said_and_the_check_its_store_calls_fo
         .map(|at| at.with_timezone(&Utc));
     assert_eq!(stored_merge, Some(merged_at));
     assert_eq!(row["productionCheck"], json!("StoreConfiguration"));
-    assert_eq!(row["productionStatus"], Value::Null);
+    assert_eq!(row["productionStatus"], json!("AwaitingDeploy"));
     // Each was read from its own repository.
     assert_eq!(
         project.hosts.asked(),
         vec![(project.github, 482), (project.gitlab, 17)]
     );
 
-    // Each issue's timeline says who linked which, by the name OneUptime wrote of it.
+    // Each issue's timeline says who linked which, by the name OneUptime wrote of it, and what
+    // OneUptime does next.
     assert_eq!(
         project.timeline(&project.leak).await?,
         vec![(
             "FixLinked".to_string(),
-            "🔗 Linked the pull request [acme/checkout#482](https://github.com/Acme/Checkout/pull/482) as this issue's fix.".to_string(),
+            "🔗 Linked the pull request [acme/checkout#482](https://github.com/Acme/Checkout/pull/482) as this issue's fix. OneUptime follows it to production: once it ships, the issue counts as fixed in code when the new version no longer writes the data.".to_string(),
             Some(ada),
             INDIGO.to_string(),
         )]
@@ -284,7 +284,7 @@ async fn a_link_is_kept_with_what_its_host_said_and_the_check_its_store_calls_fo
         project.timeline(&project.backups).await?,
         vec![(
             "FixLinked".to_string(),
-            "🔗 Linked the pull request [acme/platform/search#17](https://gitlab.com/acme/platform/search/-/merge_requests/17) as this issue's fix.".to_string(),
+            "🔗 Linked the pull request [acme/platform/search#17](https://gitlab.com/acme/platform/search/-/merge_requests/17) as this issue's fix. OneUptime follows it: once it merges and the change is applied, the issue counts as fixed in infrastructure code when the store passes its check.".to_string(),
             Some(ada),
             INDIGO.to_string(),
         )]
