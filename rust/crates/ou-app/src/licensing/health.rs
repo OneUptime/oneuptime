@@ -4,9 +4,11 @@
 //! release's `enterpriseLicenseFindings` judged nothing with billing on.
 
 use async_trait::async_trait;
-use ou_admin::enterprise_license::{EnterpriseLicenseFacts, LicenseSource};
+use ou_admin::enterprise_license::{
+    EnterpriseLicenseFacts, EnterpriseLicenseFeaturesFacts, LicenseSource,
+};
 
-use super::{license_snapshot, LicensingRelay};
+use super::{license_snapshot, EnterpriseLicenseFeatures, LicensingRelay};
 
 /// The license the Enterprise module holds, for OneUptime Health.
 #[derive(Debug, Clone)]
@@ -33,10 +35,23 @@ impl LicenseSource for HealthLicense {
             return None;
         }
         let snapshot = license_snapshot(self.relay.get()).await?;
+        let features = match snapshot.features {
+            EnterpriseLicenseFeatures::All => EnterpriseLicenseFeaturesFacts::All,
+            EnterpriseLicenseFeatures::Listed(listed) => {
+                EnterpriseLicenseFeaturesFacts::Listed(listed)
+            }
+        };
         Some(EnterpriseLicenseFacts {
             status: snapshot.status.as_str().to_string(),
+            verification: Some(snapshot.verification.as_str().to_string()),
+            grace_reason: snapshot
+                .grace_reason
+                .map(|reason| reason.as_str().to_string()),
             expires_at: snapshot.expires_at,
             grace_ends_at: snapshot.grace_ends_at,
+            is_evaluation: Some(snapshot.is_evaluation),
+            user_limit: snapshot.user_limit,
+            features: Some(features),
         })
     }
 }

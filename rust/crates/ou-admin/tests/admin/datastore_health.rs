@@ -638,6 +638,7 @@ async fn the_enterprise_license_in_its_grace_period_is_to_fix() -> TestResult {
                 status: "grace".to_string(),
                 expires_at: Some(Utc::now() - Duration::days(2)),
                 grace_ends_at: Some(Utc::now() + Duration::hours(80)),
+                ..EnterpriseLicenseFacts::default()
             })
         }
     }

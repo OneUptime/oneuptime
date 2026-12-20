@@ -7,6 +7,7 @@
 //! - `GET /api/admin/configuration` secret redaction & placeholder detection
 //! - `GET`/`POST /api/admin/self-monitoring` with live `"GlobalConfig"` & `"Probe"` heartbeats
 
+use std::io::Read as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
+use flate2::read::GzDecoder;
 use http_body_util::BodyExt as _;
 use ou_admin::admin_configuration::AdminConfigSnapshot;
 use ou_admin::admin_log_level::{
@@ -4936,7 +4938,9 @@ fn support_bundle_page_keys() -> Result<Vec<String>, Box<dyn std::error::Error>>
 /// yet says so and names its issue.
 #[tokio::test]
 async fn the_support_bundle_holds_each_section_its_page_lists_once() -> TestResult {
-    use ou_admin::enterprise_license::{EnterpriseLicenseFacts, LicenseSource};
+    use ou_admin::enterprise_license::{
+        EnterpriseLicenseFacts, EnterpriseLicenseFeaturesFacts, LicenseSource,
+    };
     use ou_admin::support_bundle::{not_collected_yet, NOT_COLLECTED_SECTIONS};
     use ou_db_pg::enterprise_features::EnterpriseFeatures;
 
@@ -4961,13 +4965,23 @@ async fn the_support_bundle_holds_each_section_its_page_lists_once() -> TestResu
         async fn license(&self) -> Option<EnterpriseLicenseFacts> {
             Some(EnterpriseLicenseFacts {
                 status: "valid".to_string(),
+                verification: Some("verified".to_string()),
+                grace_reason: None,
                 expires_at: chrono::DateTime::parse_from_rfc3339("2027-06-30T00:00:00Z")
                     .ok()
                     .map(|at| at.with_timezone(&Utc)),
                 grace_ends_at: None,
+                is_evaluation: Some(false),
+                user_limit: Some(50),
+                features: Some(EnterpriseLicenseFeaturesFacts::All),
             })
         }
     }
+
+    assert!(
+        NOT_COLLECTED_SECTIONS.is_empty(),
+        "every support bundle section must be collected: {NOT_COLLECTED_SECTIONS:?}"
+    );
 
     let listed = support_bundle_page_keys()?;
     let mut sorted = listed.clone();
@@ -5047,20 +5061,14 @@ async fn the_support_bundle_holds_each_section_its_page_lists_once() -> TestResu
             "{edition}: the bundle's sections are not the page's"
         );
 
-        // A section not filled yet says so, with its issue; every other holds its own.
+        // Zero sections remain uncollected.
         for key in &keys {
-            let is_not_collected = bundle[key.as_str()] == not_collected_yet();
-            assert_eq!(
-                is_not_collected,
-                NOT_COLLECTED_SECTIONS.contains(&key.as_str()),
-                "{edition}: {key}: {}",
-                bundle[key.as_str()]
+            assert_ne!(
+                bundle[key.as_str()],
+                not_collected_yet(),
+                "{edition}: section {key} is still not collected!"
             );
         }
-        assert_eq!(
-            bundle["components"]["trackingIssue"],
-            "https://github.com/OneUptime/oneuptime/issues/15899"
-        );
 
         // Nothing the redaction keeps in leaves the server.
         for secret in [
@@ -5080,10 +5088,15 @@ async fn the_support_bundle_holds_each_section_its_page_lists_once() -> TestResu
         assert_eq!(bundle["instance"]["nodeVersion"], Value::Null);
         if edition == "Enterprise" {
             assert_eq!(bundle["instance"]["license"]["status"], "valid");
+            assert_eq!(bundle["instance"]["license"]["verification"], "verified");
+            assert_eq!(bundle["instance"]["license"]["graceReason"], Value::Null);
             assert_eq!(
                 bundle["instance"]["license"]["expiresAt"],
                 "2027-06-30T00:00:00.000Z"
             );
+            assert_eq!(bundle["instance"]["license"]["isEvaluation"], false);
+            assert_eq!(bundle["instance"]["license"]["userLimit"], 50);
+            assert_eq!(bundle["instance"]["license"]["features"], "all");
             assert_eq!(
                 bundle["instance"]["license"]["instanceHealthAvailable"],
                 true
@@ -5197,5 +5210,425 @@ async fn the_support_bundle_holds_each_section_its_page_lists_once() -> TestResu
             .as_str()
             .is_some_and(|message| message.starts_with("Pruned through postgres://oneuptime:")));
     }
+    Ok(())
+}
+
+/// Live PostgreSQL + ClickHouse + Valkey end-to-end verification of all 13
+/// newly collected support bundle sections (#15899), credential scrubbing,
+/// and gzip / `Cache-Control: no-store` / `Vary: Accept-Encoding` responses.
+#[tokio::test]
+async fn the_support_bundle_collects_all_13_sections_redacts_secrets_and_gzips() -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let Some(valkey) = connect_valkey().await? else {
+        return Ok(());
+    };
+    let Some(clickhouse) = connect_clickhouse()? else {
+        return Ok(());
+    };
+
+    let now = Utc::now();
+    let probe_id = Uuid::new_v4();
+    let probe_name = format!("Global Probe {}", probe_id.simple());
+    let late_since = now - ChronoDuration::minutes(5);
+    let last_late_at = now - ChronoDuration::seconds(30);
+    let last_late_due = now - ChronoDuration::minutes(3);
+
+    // 1. Seed a connected global probe that is behind on monitorChecks + Valkey diagnostics.
+    let probe_slug = format!("global-probe-{}", probe_id.simple());
+    sqlx::query(
+        r#"INSERT INTO "Probe"
+             ("_id", "version", "name", "slug", "key", "probeVersion", "isGlobalProbe", "connectionStatus", "lastAlive",
+              "checksLateSince", "checksLastLateAt", "checksLastLateDueAt")
+           VALUES ($1, 1, $2, $3, 'probe-key-internal', '18.8.0', TRUE, 'connected', $4, $5, $6, $7)"#,
+    )
+    .bind(probe_id)
+    .bind(&probe_name)
+    .bind(&probe_slug)
+    .bind(now)
+    .bind(late_since)
+    .bind(last_late_at)
+    .bind(last_late_due)
+    .execute(&pool)
+    .await?;
+
+    let probe_diag_key = format!("probe-replica-diagnostics:{probe_id}");
+    let replica_payload = json!({
+        "instanceId": "probe-copy-1",
+        "hostname": "probe-2-pod",
+        "reportedVersion": "18.8.0",
+        "reportedAt": now.to_rfc3339(),
+        "receivedAt": now.to_rfc3339(),
+        "clockSkewMs": 120,
+        "uptimeSeconds": 900,
+        "monitoringWorkers": 20,
+        "monitorFetchLimit": 5,
+        "invertedBatching": true,
+        "configEnvPrefix": "GLOBAL_PROBE_2",
+        "monitorSlotsUsed": 10,
+        "monitorSlotsTotal": 50,
+        "syntheticSlotsUsed": 1,
+        "syntheticSlotsTotal": 4,
+        "syntheticWaiterCount": 0,
+        "syntheticRejectedCount": 0,
+        "devicePollSlotsUsed": 0,
+        "devicePollSlotsTotal": 10,
+        "devicePollSaturated": false,
+        "monitorBatcherQueueSize": 2,
+        "monitorBatcherDroppedCount": 0,
+        "deviceBatcherQueueSize": 0,
+        "deviceBatcherDroppedCount": 0,
+        "eventLoopMaxDriftMs": 2500,
+        "rssBytes": 123456789,
+        "heapUsedBytes": 65432100,
+        "icmpCapable": true,
+        "icmpError": null,
+        "icmpFallbackActive": false,
+        "playwrightReady": true,
+        "playwrightError": null,
+        "devShmFreeBytes": 536870912,
+    });
+    valkey
+        .hash_set_with_expiry(
+            &probe_diag_key,
+            "probe-copy-1",
+            &replica_payload.to_string(),
+            Duration::from_secs(60),
+        )
+        .await?;
+
+    // 2. Seed a dead-letter job on "Worker" with secrets in payload, error, stack, logs, options.
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    sqlx::query(
+        r#"INSERT INTO "ou_job_dead_letters"
+             ("original_job_id", "queue", "payload", "attempts", "last_error", "failed_at",
+              "created_at", "processed_at", "processed_by", "stack_trace", "logs", "options")
+           VALUES ($1, 'Worker', $2, 3, $3, $4, $5, $6, 'worker-host-1', $7, $8, $9)"#,
+    )
+    .bind(777_i64)
+    .bind(json!({
+        "jobName": "Webhook:Deliver",
+        "data": { "target": "https://hooks.example.test", "apiKey": "dlq-apikey-must-not-leak" }
+    }))
+    .bind("Job timeout of 30000ms exceeded (password=dlq-err-pass-must-not-leak)")
+    .bind(now)
+    .bind(now - ChronoDuration::seconds(35))
+    .bind(now - ChronoDuration::seconds(30))
+    .bind(json!([
+        "Error: connect postgres://u:dlq-stack-pass-must-not-leak@pg:5432/db"
+    ]))
+    .bind(json!([
+        "[+0ms] Started \"Webhook:Deliver\".",
+        "[+100ms] Posting webhook with token=dlq-log-token-must-not-leak"
+    ]))
+    .bind(json!({
+        "timeout": 30000,
+        "secret": "dlq-opt-secret-must-not-leak"
+    }))
+    .execute(&pool)
+    .await?;
+
+    // 3. Seed ACME certificates (healthy primary host, expired custom domain, expiring soon)
+    //    and a Valkey order failure with a secret in the error message.
+    let expired_domain = format!("expired-{}.example.test", Uuid::new_v4().simple());
+    let expiring_domain = format!("expiring-{}.example.test", Uuid::new_v4().simple());
+    for (domain, issued, expires) in [
+        (
+            "admin.example.test",
+            now - ChronoDuration::days(10),
+            now + ChronoDuration::days(80),
+        ),
+        (
+            expired_domain.as_str(),
+            now - ChronoDuration::days(100),
+            now - ChronoDuration::days(5),
+        ),
+        (
+            expiring_domain.as_str(),
+            now - ChronoDuration::days(85),
+            now + ChronoDuration::days(5),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AcmeCertificate"
+                 ("_id", "version", "domain", "certificate", "certificateKey", "issuedAt", "expiresAt")
+               VALUES ($1, 1, $2, 'cert-placeholder', 'key-placeholder', $3, $4)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(domain)
+        .bind(issued)
+        .bind(expires)
+        .execute(&pool)
+        .await?;
+    }
+    let tls_failure_key = format!("CustomDomainCertificateOrderFailure-{expired_domain}");
+    valkey
+        .set(
+            &tls_failure_key,
+            json!({
+                "error": "ACME failed with token=tls-err-secret-must-not-leak",
+                "cause": "caa",
+                "failedAt": now.to_rfc3339(),
+                "failures": 4
+            })
+            .to_string(),
+            Duration::from_secs(60),
+        )
+        .await?;
+
+    let master_api_key = Uuid::new_v4();
+    let auth = Arc::new(InMemoryAuthResolver::new("support-bundle-live-jwt"));
+    auth.set_master_api_key(master_api_key, Some(Uuid::new_v4().to_string()));
+    let env = EnvSource::from_pairs([
+        ("HOST", "admin.example.test"),
+        ("HTTP_PROTOCOL", "https"),
+        ("PROVISION_SSL", "true"),
+        ("CLICKHOUSE_DATABASE", "default"),
+    ]);
+    let state = base_admin_state(pool.clone())
+        .with_auth_resolver(auth)
+        .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
+        .with_clickhouse(Arc::clone(&clickhouse))
+        .with_config_snapshot(AdminConfigSnapshot::from_env(&env))
+        .with_health_settings(ou_admin::HealthSettings::from_env(&env, false))
+        .with_pg_installation_health(HealthThresholds::default());
+    let router = build_admin_router(state);
+
+    // 4. Request gzipped support bundle (GET + Accept-Encoding: gzip).
+    let gzip_req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/admin/health/support-bundle")
+        .header("apikey", master_api_key.to_string())
+        .header(header::ACCEPT_ENCODING, "deflate, gzip")
+        .body(Body::empty())?;
+    let gzip_resp = router.clone().oneshot(gzip_req).await?;
+    assert_eq!(gzip_resp.status(), StatusCode::OK);
+    assert_eq!(
+        gzip_resp.headers().get(header::CONTENT_ENCODING),
+        Some(&axum::http::HeaderValue::from_static("gzip"))
+    );
+    assert_eq!(
+        gzip_resp.headers().get(header::CACHE_CONTROL),
+        Some(&axum::http::HeaderValue::from_static("no-store"))
+    );
+    assert_eq!(
+        gzip_resp.headers().get(header::VARY),
+        Some(&axum::http::HeaderValue::from_static("Accept-Encoding"))
+    );
+    let gz_bytes = gzip_resp.into_body().collect().await?.to_bytes();
+    let mut decoder = GzDecoder::new(gz_bytes.as_ref());
+    let mut raw_json = String::new();
+    decoder.read_to_string(&mut raw_json)?;
+    let bundle: Value = serde_json::from_str(&raw_json)?;
+
+    // Also verify Accept-Encoding: gzip;q=0 serves plain uncompressed JSON with Vary + no-store.
+    let plain_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/admin/health/support-bundle")
+        .header("clusterkey", "test-cluster-key")
+        .header(header::ACCEPT_ENCODING, "gzip;q=0")
+        .body(Body::empty())?;
+    let plain_resp = router.clone().oneshot(plain_req).await?;
+    assert_eq!(plain_resp.status(), StatusCode::OK);
+    assert!(plain_resp.headers().get(header::CONTENT_ENCODING).is_none());
+    assert_eq!(
+        plain_resp.headers().get(header::CACHE_CONTROL),
+        Some(&axum::http::HeaderValue::from_static("no-store"))
+    );
+    assert_eq!(
+        plain_resp.headers().get(header::VARY),
+        Some(&axum::http::HeaderValue::from_static("Accept-Encoding"))
+    );
+    let plain_bytes = plain_resp.into_body().collect().await?.to_bytes();
+    let plain_bundle: Value = serde_json::from_slice(&plain_bytes)?;
+    assert_eq!(plain_bundle["postgres"]["connected"], true);
+
+    // Cleanup Valkey keys before asserting so shared test Valkey stays spotless even on failure.
+    let _ = valkey.delete(&probe_diag_key).await;
+    let _ = valkey.delete(&tls_failure_key).await;
+
+    // 5. Verify zero secret leakage across the entire bundle.
+    for secret in [
+        "dlq-apikey-must-not-leak",
+        "dlq-err-pass-must-not-leak",
+        "dlq-stack-pass-must-not-leak",
+        "dlq-log-token-must-not-leak",
+        "dlq-opt-secret-must-not-leak",
+        "tls-err-secret-must-not-leak",
+    ] {
+        assert!(!raw_json.contains(secret), "secret leaked: {secret}");
+    }
+
+    // 6. Verify every single one of the 13 sections!
+    // (1) postgres schema
+    assert_eq!(bundle["postgres"]["connected"], true);
+    assert!(bundle["postgres"]["serverVersion"].is_string());
+    assert!(
+        bundle["postgres"]["databaseSizeInBytes"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
+    assert!(bundle["postgres"]["tableCount"].as_u64().unwrap_or(0) > 0);
+    assert!(bundle["postgres"]["tables"].is_array());
+
+    // (2) clickhouse schema
+    assert_eq!(bundle["clickhouse"]["connected"], true);
+    assert_eq!(bundle["clickhouse"]["database"], "default");
+    assert!(bundle["clickhouse"]["serverVersion"].is_string());
+    assert!(bundle["clickhouse"]["tables"].is_array());
+
+    // (3) components
+    assert_eq!(bundle["components"]["postgres"]["connected"], true);
+    assert!(
+        bundle["components"]["postgres"]["databaseSizeInBytes"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
+    assert_eq!(bundle["components"]["clickhouse"]["connected"], true);
+    assert!(bundle["components"]["clickhouse"]["diskByNode"].is_array());
+    assert_eq!(bundle["components"]["redis"]["connected"], true);
+    assert!(bundle["components"]["redis"]["usedMemoryInBytes"].is_number());
+    assert!(bundle["components"]["redis"]["maxMemoryPolicy"].is_string());
+    let queues = bundle["components"]["queues"]
+        .as_array()
+        .ok_or("components.queues missing")?;
+    assert_eq!(queues.len(), 13);
+    let worker_q = queues
+        .iter()
+        .find(|q| q["name"] == "Worker")
+        .ok_or("Worker queue missing")?;
+    assert_eq!(worker_q["error"], false);
+    assert_eq!(worker_q["failed"], 1);
+
+    // (4) queueDiagnostics
+    let q_diag = bundle["queueDiagnostics"]
+        .as_array()
+        .ok_or("queueDiagnostics missing")?;
+    assert_eq!(q_diag.len(), 13);
+    let worker_diag = q_diag
+        .iter()
+        .find(|q| q["name"] == "Worker")
+        .ok_or("Worker queueDiagnostics missing")?;
+    assert_eq!(worker_diag["error"], false);
+    assert_eq!(worker_diag["recentFailedJobsReturned"], 1);
+    let failed_job = &worker_diag["recentFailedJobs"][0];
+    assert_eq!(failed_job["id"], "777");
+    assert_eq!(failed_job["name"], "Webhook:Deliver");
+    assert_eq!(failed_job["failureCategory"], "timeout");
+    assert_eq!(failed_job["processedBy"], "worker-host-1");
+
+    // (5) logs
+    assert_eq!(bundle["logs"]["application"]["source"], "fleet");
+    assert_eq!(bundle["logs"]["application"]["keptForHours"], 24);
+    assert_eq!(bundle["logs"]["application"]["query"]["limitPerRole"], 300);
+    assert_eq!(bundle["logs"]["postgres"]["connected"], true);
+    assert_eq!(bundle["logs"]["clickhouse"]["connected"], true);
+    assert_eq!(bundle["logs"]["redis"]["connected"], true);
+    assert!(bundle["logs"]["redis"]["stats"].is_object());
+    assert_eq!(
+        bundle["logs"]["containerLogsNote"],
+        ou_admin::support_bundle_probes::CONTAINER_LOGS_NOTE
+    );
+
+    // (6) postgresDiagnostics
+    assert_eq!(bundle["postgresDiagnostics"]["connected"], true);
+    assert!(!bundle["postgresDiagnostics"]["settings"]
+        .as_array()
+        .unwrap_or(&Vec::new())
+        .is_empty());
+    assert!(bundle["postgresDiagnostics"]["connections"].is_object());
+    assert!(bundle["postgresDiagnostics"]["topTablesBySize"].is_array());
+
+    // (7) postgresClusterHealth
+    assert_eq!(bundle["postgresClusterHealth"]["connected"], true);
+    assert_eq!(bundle["postgresClusterHealth"]["role"], "primary");
+    assert!(bundle["postgresClusterHealth"]["connections"].is_object());
+    assert!(bundle["postgresClusterHealth"]["database"].is_object());
+    assert!(bundle["postgresClusterHealth"]["wraparound"].is_object());
+
+    // (8) postgresSessionDiagnostics
+    assert!(bundle["postgresSessionDiagnostics"]["checkedAt"].is_string());
+    assert!(bundle["postgresSessionDiagnostics"]["lockTimeout"].is_string());
+    assert!(bundle["postgresSessionDiagnostics"]["jit"].is_string());
+    assert!(bundle["postgresSessionDiagnostics"]["statementTimeout"].is_string());
+    assert!(bundle["postgresSessionDiagnostics"]["startupParametersStripped"].is_boolean());
+    assert_eq!(bundle["postgresSessionDiagnostics"]["error"], Value::Null);
+
+    // (9) clickhouseDiagnostics
+    assert_eq!(bundle["clickhouseDiagnostics"]["connected"], true);
+    assert!(bundle["clickhouseDiagnostics"]["sessionSettings"].is_array());
+    assert!(bundle["clickhouseDiagnostics"]["mutations"]["total"].is_number());
+    assert!(bundle["clickhouseDiagnostics"]["activeMerges"].is_number());
+    assert!(bundle["clickhouseDiagnostics"]["clusterHealth"]["tieredStorage"]["disks"].is_array());
+
+    // (10) clickhouseTelemetryIngestion
+    assert_eq!(bundle["clickhouseTelemetryIngestion"]["connected"], true);
+    let signals = bundle["clickhouseTelemetryIngestion"]["tables"]
+        .as_array()
+        .ok_or("clickhouseTelemetryIngestion.tables missing")?;
+    assert_eq!(signals.len(), 3);
+    assert_eq!(signals[0]["telemetryType"], "Logs");
+    assert_eq!(signals[1]["telemetryType"], "Metrics");
+    assert_eq!(signals[2]["telemetryType"], "Traces");
+
+    // (11) probeFleetDiagnostics
+    assert_eq!(bundle["probeFleetDiagnostics"]["totalReplicaCount"], 1);
+    assert_eq!(bundle["probeFleetDiagnostics"]["unhealthyReplicaCount"], 1);
+    assert_eq!(
+        bundle["probeFleetDiagnostics"]["issueCountsByKind"]["inverted_batching"],
+        1
+    );
+    assert_eq!(
+        bundle["probeFleetDiagnostics"]["issueCountsByKind"]["high_event_loop_drift"],
+        1
+    );
+
+    // (12) globalProbesBehind
+    let behind = bundle["globalProbesBehind"]
+        .as_array()
+        .ok_or("globalProbesBehind missing")?;
+    let behind_probe = behind
+        .iter()
+        .find(|p| p["id"] == probe_id.to_string())
+        .ok_or("behind probe missing")?;
+    assert_eq!(behind_probe["name"], probe_name);
+    assert_eq!(behind_probe["work"], "monitorChecks");
+    assert!(behind_probe["behindByMs"].as_i64().unwrap_or(0) > 0);
+    assert_eq!(behind_probe["configEnvPrefix"], "GLOBAL_PROBE_2");
+
+    // (13) tlsCertificates
+    assert_eq!(bundle["tlsCertificates"]["totalCertificates"], 3);
+    assert_eq!(bundle["tlsCertificates"]["healthyCount"], 1);
+    assert_eq!(bundle["tlsCertificates"]["expiredCount"], 1);
+    assert_eq!(bundle["tlsCertificates"]["expiringSoonCount"], 1);
+    assert_eq!(bundle["tlsCertificates"]["repeatedFailureCount"], 1);
+    assert_eq!(
+        bundle["tlsCertificates"]["primaryHostDomain"],
+        "admin.example.test"
+    );
+    assert_eq!(
+        bundle["tlsCertificates"]["primaryHostCertificate"]["status"],
+        "healthy"
+    );
+    assert_eq!(
+        bundle["tlsCertificates"]["expired"][0]["domain"],
+        expired_domain
+    );
+    assert_eq!(
+        bundle["tlsCertificates"]["expired"][0]["recentOrderFailures"],
+        4
+    );
+    assert_eq!(
+        bundle["tlsCertificates"]["expired"][0]["lastOrderCause"],
+        "caa"
+    );
+    assert_eq!(
+        bundle["tlsCertificates"]["expiringSoon"][0]["domain"],
+        expiring_domain
+    );
+
     Ok(())
 }

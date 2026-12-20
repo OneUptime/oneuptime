@@ -37,6 +37,7 @@
 //! - `POST /api/admin/health/actions/{kind}`
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -44,6 +45,8 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
 use chrono::{DateTime, Utc};
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use ou_wire::ExceptionCode;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -1584,10 +1587,105 @@ pub(crate) async fn handle_post_network(
 // 16. Support Bundle (`GET` & `POST /api/admin/health/support-bundle`)
 // ---------------------------------------------------------------------------
 
+/// Parses RFC 9110 `Accept-Encoding` quality values to check whether the
+/// caller accepts `gzip` (matching Express `req.acceptsEncodings("gzip")`).
+pub(crate) fn accepts_gzip(headers: &HeaderMap) -> bool {
+    let mut explicit_gzip: Option<f32> = None;
+    let mut wildcard: Option<f32> = None;
+
+    for raw in headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        for item in raw.split(',') {
+            let mut parts = item.split(';');
+            let Some(coding) = parts.next().map(|s| s.trim().to_ascii_lowercase()) else {
+                continue;
+            };
+            if coding.is_empty() {
+                continue;
+            }
+            let mut q = 1.0_f32;
+            for param in parts {
+                let param = param.trim();
+                if let Some((k, v)) = param.split_once('=') {
+                    if k.trim().eq_ignore_ascii_case("q") {
+                        if let Ok(parsed) = v.trim().parse::<f32>() {
+                            if parsed.is_finite() {
+                                q = parsed.clamp(0.0, 1.0);
+                            }
+                        }
+                    }
+                }
+            }
+            if coding == "gzip" || coding == "x-gzip" {
+                explicit_gzip = Some(explicit_gzip.map_or(q, |prev| prev.max(q)));
+            } else if coding == "*" {
+                wildcard = Some(wildcard.map_or(q, |prev| prev.max(q)));
+            }
+        }
+    }
+
+    match explicit_gzip {
+        Some(q) => q > 0.0,
+        None => wildcard.is_some_and(|q| q > 0.0),
+    }
+}
+
 /// The support bundle ([`crate::support_bundle`]): every section the Support
-/// Bundle page lists, as Node's held them.
-pub(crate) async fn handle_support_bundle(State(state): State<AdminState>) -> Response {
-    json_ok(crate::support_bundle::build(&state).await)
+/// Bundle page lists, as Node's held them, compressed with gzip off the async
+/// runtime when the caller accepts gzip, and always marked `no-store` with
+/// `Vary: Accept-Encoding` (`SupportBundleResponse.ts`).
+pub(crate) async fn handle_support_bundle(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+) -> Response {
+    let bundle = crate::support_bundle::build(&state).await;
+    let raw = serde_json::to_vec(&bundle).unwrap_or_else(|_| b"{}".to_vec());
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp_headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+
+    if accepts_gzip(&headers) {
+        let raw_for_gzip = raw.clone();
+        let compressed = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, std::io::Error> {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(&raw_for_gzip)?;
+            encoder.finish()
+        })
+        .await;
+        match compressed {
+            Ok(Ok(gzipped)) => {
+                resp_headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                if let Ok(len) = HeaderValue::from_str(&gzipped.len().to_string()) {
+                    resp_headers.insert(header::CONTENT_LENGTH, len);
+                }
+                return (StatusCode::OK, resp_headers, gzipped).into_response();
+            }
+            Ok(Err(err)) => {
+                tracing::error!(
+                    error = %err,
+                    "AdminHealth: failed to gzip support bundle; serving uncompressed JSON"
+                );
+            }
+            Err(err) => {
+                tracing::error!(
+                    error = %err,
+                    "AdminHealth: gzip task panicked for support bundle; serving uncompressed JSON"
+                );
+            }
+        }
+    }
+
+    if let Ok(len) = HeaderValue::from_str(&raw.len().to_string()) {
+        resp_headers.insert(header::CONTENT_LENGTH, len);
+    }
+    (StatusCode::OK, resp_headers, raw).into_response()
 }
 
 // ---------------------------------------------------------------------------
@@ -3149,5 +3247,25 @@ mod tests {
         assert!(removed);
         assert!(after_remove.get("host").is_none());
         assert!(after_remove.get("cluster").is_some());
+    }
+
+    #[test]
+    fn accepts_gzip_respects_rfc_quality_values() {
+        let headers_with = |val: &str| {
+            let mut map = HeaderMap::new();
+            if let Ok(hv) = HeaderValue::from_str(val) {
+                map.insert(header::ACCEPT_ENCODING, hv);
+            }
+            map
+        };
+        assert!(!accepts_gzip(&HeaderMap::new()));
+        assert!(accepts_gzip(&headers_with("gzip")));
+        assert!(accepts_gzip(&headers_with("deflate, gzip, br")));
+        assert!(accepts_gzip(&headers_with("x-gzip;q=0.5")));
+        assert!(accepts_gzip(&headers_with("*")));
+        assert!(!accepts_gzip(&headers_with("br, deflate")));
+        assert!(!accepts_gzip(&headers_with("gzip;q=0")));
+        assert!(!accepts_gzip(&headers_with("gzip;q=0, *;q=1")));
+        assert!(!accepts_gzip(&headers_with("*;q=0")));
     }
 }
