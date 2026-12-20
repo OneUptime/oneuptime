@@ -181,6 +181,33 @@ impl Scene {
         Ok((Person { id, bearer }, memberships))
     }
 
+    /// Asks `uri` as `person` using the browser `user-token` session cookie and NO `tenantid`
+    /// header, matching Admin Dashboard's `AdminUserProjectsModelAPI` requests (#14498).
+    async fn ask_as_cookie_without_tenant(
+        &self,
+        person: &Person,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+    ) -> TestResult<(StatusCode, Value)> {
+        let builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("cookie", format!("user-token={}", person.bearer))
+            .extension(ConnectInfo(SocketAddr::from(([203, 0, 113, 7], 443))));
+        let request = match body {
+            Some(body) => builder
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&body)?))?,
+            None => builder.body(Body::empty())?,
+        };
+        let response = self.app.clone().oneshot(request).await?;
+        let status = response.status();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        let parsed = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+        Ok((status, parsed))
+    }
+
     /// Asks `uri` as `person`, in the project: the status and the body.
     async fn ask(
         &self,
@@ -369,5 +396,144 @@ async fn leaving_a_team_lifts_no_block_and_leaves_no_identity_providers_team() -
         )
     );
     assert_eq!(scene.memberships_of(&someone).await?, 1);
+    Ok(())
+}
+
+/// Admin Dashboard > User > Projects > "Remove from Project" (`#14498`):
+/// - Master admin using session cookie only (no `tenantid` header) removes a user from all teams
+///   in a project — including a project requiring SSO — without returning 401 or logging out;
+/// - Removing the last accepted member of a `shouldHaveAtLeastOneMember` team is refused before
+///   deleting any of the user's other team memberships in that project;
+/// - While SCIM Push Groups manages a project's teams (`ProjectSCIM.enablePushGroups = true`),
+///   both `POST /api/user/:userId/remove-from-project` and
+///   `POST /api/team-member/remove-user-from-project` refuse with 400 and delete nothing.
+#[tokio::test]
+async fn admin_remove_from_project_succeeds_with_cookie_and_enforces_owner_and_scim_guards(
+) -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let scene = Scene::start(pool).await?;
+
+    // Require SSO on the project: a master admin acting from Admin Dashboard is not a member of
+    // this project and holds no project SSO token, yet must still be able to remove users (#14498).
+    sqlx::query(r#"UPDATE "Project" SET "requireSsoForLogin" = true WHERE "_id" = $1"#)
+        .bind(scene.project)
+        .execute(&scene.pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "ProjectSSO" ("_id", "version", "projectId", "name", "description", "isEnabled",
+               "signOnURL", "issuerURL", "publicCertificate", "signatureMethod", "digestMethod")
+           VALUES ($1, 1, $2, 'Okta', 'Okta SSO', true, 'https://idp.example.test/sso',
+               'https://idp.example.test', 'CERT', 'sha256', 'sha256')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(scene.project)
+    .execute(&scene.pool)
+    .await?;
+
+    let owners = scene.team("ProjectOwner").await?;
+    sqlx::query(r#"UPDATE "Team" SET "shouldHaveAtLeastOneMember" = true WHERE "_id" = $1"#)
+        .bind(owners)
+        .execute(&scene.pool)
+        .await?;
+    let members = scene.team("ProjectMember").await?;
+    let viewers = scene.team("Viewer").await?;
+
+    let (master_admin, _) = scene.person(true, &[]).await?;
+    let (sole_owner, _) = scene.person(false, &[owners, viewers]).await?;
+    let (multi_team_user, _) = scene.person(false, &[members, viewers]).await?;
+
+    // 1. Admin Dashboard lists grouped projects with cookie auth and no tenantid header.
+    let (status, projects_body) = scene
+        .ask_as_cookie_without_tenant(
+            &master_admin,
+            Method::POST,
+            &format!("/api/user/{}/projects?limit=10&skip=0", multi_team_user.id),
+            Some(json!({})),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{projects_body}");
+    assert_eq!(projects_body["count"], 1);
+    assert_eq!(
+        projects_body["data"][0]["projectId"],
+        scene.project.to_string()
+    );
+    assert_eq!(projects_body["data"][0]["teamCount"], 2);
+
+    // 2. Removing a multi-team user from an SSO-required project with cookie auth (no tenantid)
+    //    succeeds with 200 (never 401/SsoRequired) and deletes all memberships in that project.
+    let (status, removed_body) = scene
+        .ask_as_cookie_without_tenant(
+            &master_admin,
+            Method::POST,
+            &format!("/api/user/{}/remove-from-project", multi_team_user.id),
+            Some(json!({ "projectId": scene.project })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{removed_body}");
+    assert_eq!(removed_body["numberOfMembershipsDeleted"], 2);
+    assert_eq!(scene.memberships_of(&multi_team_user).await?, 0);
+
+    // 3. Removing the sole accepted owner refuses atomically and leaves BOTH teams intact.
+    let (status, owner_err) = scene
+        .ask_as_cookie_without_tenant(
+            &master_admin,
+            Method::POST,
+            &format!("/api/user/{}/remove-from-project", sole_owner.id),
+            Some(json!({ "projectId": scene.project })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{owner_err}");
+    assert_eq!(scene.memberships_of(&sole_owner).await?, 2);
+
+    // 4. Enable SCIM Push Groups on the project: both admin and project-scoped removal refuse
+    //    with SCIM_PUSH_GROUPS_DELETE_MEMBER_MESSAGE and delete nothing.
+    let (scim_target, _) = scene.person(false, &[viewers]).await?;
+    sqlx::query(
+        r#"INSERT INTO "ProjectSCIM" ("_id", "version", "projectId", "name", "bearerToken", "enablePushGroups")
+           VALUES ($1, 1, $2, 'SCIM Provider', 'scim-bearer-token', true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(scene.project)
+    .execute(&scene.pool)
+    .await?;
+
+    let (status, scim_err) = scene
+        .ask_as_cookie_without_tenant(
+            &master_admin,
+            Method::POST,
+            &format!("/api/user/{}/remove-from-project", scim_target.id),
+            Some(json!({ "projectId": scene.project })),
+        )
+        .await?;
+    assert_eq!(
+        (status, scim_err["message"].clone()),
+        (
+            StatusCode::BAD_REQUEST,
+            json!(ou_domain_core::hooks::SCIM_PUSH_GROUPS_DELETE_MEMBER_MESSAGE),
+        )
+    );
+    assert_eq!(scene.memberships_of(&scim_target).await?, 1);
+
+    // Project owner calling Settings > Users > Remove is also refused under SCIM Push Groups.
+    sqlx::query(r#"UPDATE "Project" SET "requireSsoForLogin" = false WHERE "_id" = $1"#)
+        .bind(scene.project)
+        .execute(&scene.pool)
+        .await?;
+    let (status, owner_scim_err) = scene
+        .ask(
+            &sole_owner,
+            Method::POST,
+            "/api/team-member/remove-user-from-project",
+            Some(json!({ "userId": scim_target.id })),
+        )
+        .await?;
+    assert_eq!(
+        (status, owner_scim_err["message"].clone()),
+        (
+            StatusCode::BAD_REQUEST,
+            json!(ou_domain_core::hooks::SCIM_PUSH_GROUPS_DELETE_MEMBER_MESSAGE),
+        )
+    );
+    assert_eq!(scene.memberships_of(&scim_target).await?, 1);
     Ok(())
 }
