@@ -2168,16 +2168,29 @@ fn has_data_observability_read(principal: &CallerPrincipal) -> bool {
 fn unique_caller_project_ids(props: &InteractionProps) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<String> = Vec::new();
+    let is_sso_awaited = |lower: &str| {
+        props
+            .tenant_access(lower)
+            .is_some_and(|access| access.is_sso_sign_in_awaited)
+    };
     if let Some(ref global) = props.user_global_access_permission {
         for pid in &global.project_ids {
             let trimmed = pid.trim();
             let lower = trimmed.to_ascii_lowercase();
-            if !lower.is_empty() && seen.insert(lower) {
+            if !lower.is_empty() && !is_sso_awaited(&lower) && seen.insert(lower) {
                 out.push(trimmed.to_string());
             }
         }
+        // For master admins, global permissions carry exact accepted project memberships (#14496);
+        // never widen from per-tenant entries.
+        if props.is_master_admin {
+            return out;
+        }
     }
-    for pid in props.user_tenant_access_permission.keys() {
+    for (pid, access) in &props.user_tenant_access_permission {
+        if access.is_sso_sign_in_awaited {
+            continue;
+        }
         let trimmed = pid.trim();
         let lower = trimmed.to_ascii_lowercase();
         if !lower.is_empty() && seen.insert(lower) {
@@ -3214,7 +3227,11 @@ async fn hydrate_multi_tenant_permissions(
     headers: &HeaderMap,
     multi_tenant_props: &mut InteractionProps,
 ) -> Result<(), PlatformError> {
-    if multi_tenant_props.is_master_admin || multi_tenant_props.user_type != UserType::User {
+    if !matches!(
+        multi_tenant_props.user_type,
+        UserType::User | UserType::MasterAdmin
+    ) || multi_tenant_props.api_key_name.is_some()
+    {
         return Ok(());
     }
     let Some(user_id) = multi_tenant_props.user_id.clone() else {
@@ -3243,7 +3260,7 @@ async fn hydrate_multi_tenant_permissions(
             .get_user_global_permissions(&user_id)
             .await
             .map_err(map_db_error)?;
-        if !global.project_ids.is_empty() {
+        if !global.project_ids.is_empty() || multi_tenant_props.is_master_admin {
             candidate_project_ids = global.project_ids.clone();
             multi_tenant_props.user_global_access_permission = Some(global);
         }
@@ -3261,7 +3278,7 @@ async fn hydrate_multi_tenant_permissions(
         let Some(project) = resolver.get_project(&pid).await.map_err(map_db_error)? else {
             continue;
         };
-        if project.is_blocked {
+        if project.is_blocked && !multi_tenant_props.is_master_admin {
             continue;
         }
         if project.requires_sso {

@@ -1022,6 +1022,43 @@ impl ProjectsKept {
     }
 }
 
+/// Returns the sorted, deduplicated lowercase member project IDs for a master admin's
+/// multi-tenant read (`#14496`), omitting projects awaiting SSO sign-in on non-`Project` tables.
+fn master_admin_member_project_ids(
+    table: &PgTableDescriptor,
+    props: &InteractionProps,
+) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut projects: Vec<String> = Vec::new();
+    let mut push_project = |raw: &str| {
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return;
+        }
+        if table.table_name != "Project"
+            && props
+                .tenant_access(&lower)
+                .is_some_and(|access| access.is_sso_sign_in_awaited)
+        {
+            return;
+        }
+        if seen.insert(lower.clone()) {
+            projects.push(lower);
+        }
+    };
+    if let Some(ref global) = props.user_global_access_permission {
+        for pid in &global.project_ids {
+            push_project(pid);
+        }
+    } else {
+        for pid in props.user_tenant_access_permission.keys() {
+            push_project(pid);
+        }
+    }
+    projects.sort();
+    projects
+}
+
 /// What a read across projects asks of the tenant column, worked out on each project's id as the
 /// database works it out on the column: such a read is answered with a query per project, each
 /// naming its project in that column, which would replace the filter. It only ever narrows: a
@@ -1541,9 +1578,68 @@ impl RbacEngine {
         // Edition gate applies to master admin too (bypassed only by root).
         self.check_edition_permissions(table, props, op, update_data)?;
 
-        // Root & Master Admin bypass RBAC, but keep to the project the request names, whatever
+        // Root & Master Admin bypass RBAC, keeping to the project the request names, whatever
         // project the query names (Node's PermissionUtil.addTenantScopeToQueryAsRoot).
+        // For a multi-tenant request by a master admin (not internal root), scope strictly to
+        // the caller's own member projects (`user_global_access_permission.project_ids`) — or
+        // their own user column on `@AllowUserQueryWithoutTenant` tables like `TeamMember` for
+        // pending project invitations — so cross-project Dashboard reads (bell, Active Incidents,
+        // project picker) never leak records from projects the master admin does not belong to
+        // (#14496). Admin Dashboard requests omit `is-multi-tenant-query` and remain instance-wide.
         if props.is_root || props.is_master_admin {
+            if props.is_master_admin && !props.is_root && props.is_multi_tenant_request {
+                if table.allow_user_query_without_tenant {
+                    if let (Some(user_col), Some(uid)) = (
+                        current_user_column(table.table_name),
+                        props.user_id.as_deref(),
+                    ) {
+                        let mut q = raw_query.clone();
+                        q.insert(user_col.to_string(), Value::String(uid.to_string()));
+                        return Ok(RbacQueryResult {
+                            branches: vec![ScopedQueryBranch {
+                                query: q,
+                                scope_predicates: Vec::new(),
+                            }],
+                            withholding: ColumnWithholdingPlan::default(),
+                            withholding_by_tenant: Vec::new(),
+                        });
+                    }
+                }
+                if let Some(tc) = table.tenant_column {
+                    let mut q = raw_query.clone();
+                    let kept = match q.remove(tc) {
+                        Some(filter) => Some(projects_the_filter_keeps(table, &filter)?),
+                        None => None,
+                    };
+                    let mut member_projects = master_admin_member_project_ids(table, props);
+                    if let Some(ref kept) = kept {
+                        member_projects.retain(|pid| kept.keeps(pid));
+                    }
+                    let branches = if member_projects.is_empty() {
+                        vec![ScopedQueryBranch {
+                            query: q,
+                            scope_predicates: vec![ScopePredicate::False],
+                        }]
+                    } else {
+                        member_projects
+                            .into_iter()
+                            .map(|pid| {
+                                let mut branch_q = q.clone();
+                                branch_q.insert(tc.to_string(), Value::String(pid));
+                                ScopedQueryBranch {
+                                    query: branch_q,
+                                    scope_predicates: Vec::new(),
+                                }
+                            })
+                            .collect()
+                    };
+                    return Ok(RbacQueryResult {
+                        branches,
+                        withholding: ColumnWithholdingPlan::default(),
+                        withholding_by_tenant: Vec::new(),
+                    });
+                }
+            }
             let mut q = raw_query.clone();
             if !props.is_multi_tenant_request {
                 if let (Some(tc), Some(tid)) = (table.tenant_column, props.normalized_tenant_id()) {
@@ -3855,11 +3951,160 @@ mod tests {
             query(&InteractionProps::root(), json!({"projectId": P2}))?,
             json!([{"projectId": P2}])
         );
-        // A read across projects names no one project.
-        admin.is_multi_tenant_request = true;
+        // A multi-tenant root read names no single project, whereas a multi-tenant master-admin
+        // read is scoped strictly to the master admin's member projects (#14496).
+        let mut root_mt = InteractionProps::root();
+        root_mt.is_multi_tenant_request = true;
         assert_eq!(
-            query(&admin, json!({"projectId": P2}))?,
+            query(&root_mt, json!({"projectId": P2}))?,
             json!([{"projectId": P2}])
+        );
+
+        // Master admin without `is_multi_tenant_request` and without `tenant_id` (Admin Dashboard)
+        // stays instance-wide.
+        let admin_unscoped = InteractionProps::master_admin(Some(U1));
+        assert_eq!(
+            query(&admin_unscoped, json!({"projectId": P2}))?,
+            json!([{"projectId": P2}])
+        );
+
+        // Master admin with `is_multi_tenant_request` belonging only to P1:
+        // - empty query scopes strictly to P1;
+        // - querying P2 (not a member) yields `ScopePredicate::False` (0 rows).
+        admin.is_multi_tenant_request = true;
+        admin.user_global_access_permission = Some(UserGlobalAccessPermission {
+            project_ids: vec![P1.to_string()],
+            global_permissions: Vec::new(),
+        });
+        assert_eq!(query(&admin, json!({}))?, json!([{"projectId": P1}]));
+        let blocked = rbac.check_query_permissions(
+            incident,
+            &object(json!({"projectId": P2})),
+            None,
+            None,
+            &admin,
+            read,
+            None,
+        )?;
+        assert_eq!(blocked.branches.len(), 1);
+        assert_eq!(
+            blocked.branches[0].scope_predicates,
+            vec![ScopePredicate::False]
+        );
+        Ok(())
+    }
+
+    /// Multi-tenant reads by a master admin scope strictly to member projects (#14496):
+    /// - member of P1 only -> P1 only (never P2);
+    /// - member of no projects -> `ScopePredicate::False` (0 rows, never instance-wide);
+    /// - member project awaiting SSO -> omitted on `Incident`, kept on `Project`;
+    /// - `TeamMember` (`@AllowUserQueryWithoutTenant`) -> pinned to caller's `userId` so
+    ///   pending invitations in non-member projects remain visible.
+    #[test]
+    fn master_admin_multi_tenant_reads_scope_to_member_projects_and_own_invitations(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let project = find_table("Project").ok_or("Project")?;
+        let team_member = find_table("TeamMember").ok_or("TeamMember")?;
+        let read = DatabaseRequestType::Read;
+
+        // 1. Master admin belonging to no projects -> ScopePredicate::False (0 rows).
+        let mut no_projects = InteractionProps::master_admin(Some(U1));
+        no_projects.is_multi_tenant_request = true;
+        no_projects.user_global_access_permission = Some(UserGlobalAccessPermission {
+            project_ids: Vec::new(),
+            global_permissions: Vec::new(),
+        });
+        let empty_res = rbac.check_query_permissions(
+            incident,
+            &object(json!({})),
+            None,
+            None,
+            &no_projects,
+            read,
+            None,
+        )?;
+        assert_eq!(empty_res.branches.len(), 1);
+        assert_eq!(
+            empty_res.branches[0].scope_predicates,
+            vec![ScopePredicate::False]
+        );
+
+        // 2. Master admin belonging to P1 & P2, with P2 awaiting SSO.
+        let mut sso_admin = InteractionProps::master_admin(Some(U1));
+        sso_admin.is_multi_tenant_request = true;
+        sso_admin.user_global_access_permission = Some(UserGlobalAccessPermission {
+            project_ids: vec![P1.to_string(), P2.to_string()],
+            global_permissions: Vec::new(),
+        });
+        sso_admin.user_tenant_access_permission.insert(
+            P2.to_string(),
+            UserTenantAccessPermission {
+                permissions: Vec::new(),
+                is_sso_sign_in_awaited: true,
+            },
+        );
+        let inc_res = rbac.check_query_permissions(
+            incident,
+            &object(json!({})),
+            None,
+            None,
+            &sso_admin,
+            read,
+            None,
+        )?;
+        let inc_queries: Vec<_> = inc_res.branches.iter().map(|b| json!(b.query)).collect();
+        assert_eq!(inc_queries, vec![json!({"projectId": P1})]);
+
+        // Project list still includes P2 so the UI can show the SSO sign-in prompt.
+        let proj_res = rbac.check_query_permissions(
+            project,
+            &object(json!({})),
+            None,
+            None,
+            &sso_admin,
+            read,
+            None,
+        )?;
+        let proj_queries: Vec<_> = proj_res.branches.iter().map(|b| json!(b.query)).collect();
+        assert_eq!(proj_queries, vec![json!({"_id": P1}), json!({"_id": P2})]);
+
+        // 3. Filter intersection keeps only member projects that also match the filter.
+        let mut single_member = InteractionProps::master_admin(Some(U1));
+        single_member.is_multi_tenant_request = true;
+        single_member.user_global_access_permission = Some(UserGlobalAccessPermission {
+            project_ids: vec![P1.to_string()],
+            global_permissions: Vec::new(),
+        });
+        let filtered = rbac.check_query_permissions(
+            incident,
+            &object(json!({"projectId": {"_type": "Includes", "value": [P1, P2]}})),
+            None,
+            None,
+            &single_member,
+            read,
+            None,
+        )?;
+        let filtered_queries: Vec<_> = filtered.branches.iter().map(|b| json!(b.query)).collect();
+        assert_eq!(filtered_queries, vec![json!({"projectId": P1})]);
+
+        // 4. TeamMember (`allow_user_query_without_tenant`) pins `userId` so pending invitations
+        //    in non-member projects remain visible even when the master admin belongs to no project.
+        let inv_res = rbac.check_query_permissions(
+            team_member,
+            &object(json!({"hasAcceptedInvitation": false})),
+            None,
+            None,
+            &no_projects,
+            read,
+            None,
+        )?;
+        assert_eq!(inv_res.branches.len(), 1);
+        assert!(inv_res.branches[0].scope_predicates.is_empty());
+        assert_eq!(
+            json!(inv_res.branches[0].query),
+            json!({"hasAcceptedInvitation": false, "userId": U1})
         );
         Ok(())
     }
