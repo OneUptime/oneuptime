@@ -696,9 +696,10 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             "/security-case/{caseId}/exposure-assessment/edit",
             post(crate::data_security::exposure::routes::edit_exposure),
         )
+        // Reads the store's own access logs for the exposure window (#10951).
         .route(
-            "/security-case/{caseId}/exposure-assessment/{action}",
-            refusing_actions(MethodFilter::POST, &EXPOSURE_ASSESSMENT_ACTIONS),
+            "/security-case/{caseId}/exposure-assessment/read-logs",
+            post(crate::data_security::exposure::routes::read_logs),
         )
         // -- SecurityCaseContextAPI --
         .route(
@@ -869,8 +870,24 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             refusing_actions(MethodFilter::POST, &DATA_STORE_ACTIONS),
         )
         .route(
-            "/data-store-finding/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DATA_STORE_FINDING_ACTIONS),
+            "/data-store-finding/{id}/occurrences",
+            post(crate::data_security::telemetry::routes::finding_occurrences),
+        )
+        .route(
+            "/data-store-finding/{id}/scrub",
+            post(crate::data_security::telemetry::routes::finding_scrub),
+        )
+        .route(
+            "/data-store-finding/{id}/scrub-impact",
+            post(crate::data_security::telemetry::routes::finding_scrub_impact),
+        )
+        .route(
+            "/data-store-finding/{id}/drop-metric",
+            post(crate::data_security::telemetry::routes::finding_drop_metric),
+        )
+        .route(
+            "/data-store-finding/{id}/drop-metric-impact",
+            post(crate::data_security::telemetry::routes::finding_drop_metric_impact),
         )
         .route(
             "/data-security-issue/{id}/{action}",
@@ -4129,7 +4146,7 @@ const DS_WORK_ISSUES: Unserved = data_security_route!(
 );
 
 /// `DATA_SECURITY_SCRUB_PERMISSIONS`: who may scrub a finding's data.
-const DS_SCRUB: Unserved = data_security_route!(
+pub(crate) const DS_SCRUB: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "CreateProjectLogScrubRule",
@@ -4138,14 +4155,14 @@ const DS_SCRUB: Unserved = data_security_route!(
 );
 
 /// `DROP_METRIC_PERMISSIONS`.
-const DS_DROP_METRIC: Unserved = data_security_route!(
+pub(crate) const DS_DROP_METRIC: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "CreateProjectMetricPipelineRule",
 );
 
 /// `OCCURRENCE_PERMISSIONS`.
-const DS_OCCURRENCES: Unserved = data_security_route!(
+pub(crate) const DS_OCCURRENCES: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -4189,15 +4206,6 @@ static DATA_STORE_ACTIONS: [(&str, Unserved); 4] = [
     ("respond", DS_OPERATE),
     ("response-actions", DS_READ),
     ("impact-assessment", DS_READ_ISSUES),
-];
-
-/// `/data-store-finding/:id/:action`.
-static DATA_STORE_FINDING_ACTIONS: [(&str, Unserved); 5] = [
-    ("scrub", DS_SCRUB),
-    ("scrub-impact", DS_SCRUB),
-    ("drop-metric-impact", DS_DROP_METRIC),
-    ("drop-metric", DS_DROP_METRIC),
-    ("occurrences", DS_OCCURRENCES),
 ];
 
 /// `fix-with-ai` on a Data Security issue: starts a task in Code too.
@@ -4311,10 +4319,6 @@ pub(crate) const DS_ASSESS_EXPOSURE: Unserved = data_security_route!(
     "SecurityMember",
     "EditSecurityCase",
 );
-
-/// `/security-case/:id/exposure-assessment/:action`: the actions not served yet (`assess`,
-/// `people`, `held-for`, `draft` and `edit` are, on paths of their own).
-static EXPOSURE_ASSESSMENT_ACTIONS: [(&str, Unserved); 1] = [("read-logs", DS_ASSESS_EXPOSURE)];
 
 /// `DataSecurityActionAPI`'s run: a person of the project or its API key,
 /// with no sign-in middleware ahead of it.

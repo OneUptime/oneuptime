@@ -20,6 +20,8 @@
 //! Each is best effort: an issue is already open and on its timeline, so an integration that
 //! fails is logged and skipped, never retried into a second case or a second page.
 
+use super::ai::engine::read_switches;
+use super::checks::is_telemetry_finding_check;
 use super::exposure::reads::is_exposure_check;
 use super::feed::{issue_link, store_link, write_issue_line, IssueLine, BLUE_500, RED_500};
 use super::issue_alerts::issue_fingerprint;
@@ -789,6 +791,50 @@ pub async fn notify_owners(
         }
     }
     sent
+}
+
+/// `onNewTelemetryFindings`: when a telemetry scan creates a new finding on a store whose
+/// telemetry issue is already open, queues OneUptime AI to work on that issue again while
+/// automatic Data Security AI is on (#10366). Best effort: errors are logged.
+pub async fn on_new_telemetry_findings(pool: &PgPool, project_id: Uuid, data_store_id: Uuid) {
+    const MAX_REWORKED_ISSUES: i64 = 100;
+    let switches = match read_switches(pool, project_id).await {
+        Ok(switches) => switches,
+        Err(error) => {
+            tracing::error!(
+                "DataSecurity: could not have OneUptime AI work again on the telemetry issues of store {data_store_id}: {error}"
+            );
+            return;
+        }
+    };
+    if !switches.is_some_and(|s| s.are_on()) {
+        return;
+    }
+    let issues: Vec<(Uuid, Option<String>)> = match sqlx::query_as(
+        r#"SELECT "_id", "checkId" FROM "DataSecurityIssue"
+           WHERE "projectId" = $1 AND "dataStoreId" = $2 AND "status" = 'Open'
+             AND "deletedAt" IS NULL
+           LIMIT $3"#,
+    )
+    .bind(project_id)
+    .bind(data_store_id)
+    .bind(MAX_REWORKED_ISSUES)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::error!(
+                "DataSecurity: could not have OneUptime AI work again on the telemetry issues of store {data_store_id}: {error}"
+            );
+            return;
+        }
+    };
+    for (issue_id, check_id) in issues {
+        if check_id.as_deref().is_some_and(is_telemetry_finding_check) {
+            queue_ai_evaluation(pool, project_id, issue_id).await;
+        }
+    }
 }
 
 #[cfg(test)]

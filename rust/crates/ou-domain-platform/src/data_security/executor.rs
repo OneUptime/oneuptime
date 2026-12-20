@@ -20,10 +20,12 @@ use super::discovery::discover_project;
 use super::evaluator::evaluate_project;
 use super::grouper::Grouper;
 use super::jobs::{
-    queue_discovery, queue_evaluation, HeldOwnerNotice, DISCOVER_PROJECT_JOB, EVALUATE_PROJECT_JOB,
-    GROUP_ISSUES_JOB, NOTIFY_OWNERS_JOB, SCAN_STORE_JOB,
+    queue_discovery, queue_evaluation, queue_telemetry_scan, HeldOwnerNotice, DISCOVER_PROJECT_JOB,
+    EVALUATE_PROJECT_JOB, GROUP_ISSUES_JOB, NOTIFY_OWNERS_JOB, SCAN_PROJECT_TELEMETRY_JOB,
+    SCAN_STORE_JOB,
 };
 use super::schedules::{discovery_projects, evaluation_projects};
+use super::telemetry::scanner::{scan_project_telemetry_job, telemetry_scan_projects};
 use crate::data_observability::store_scanner::server_database_host_guard;
 use async_trait::async_trait;
 use chrono::Utc;
@@ -43,9 +45,11 @@ pub const DISCOVER_JOB: &str = "DataSecurity:Discover";
 pub const EVALUATE_ALL_JOB: &str = "DataSecurity:EvaluateAll";
 /// Claims the stores whose content is due, every five minutes.
 pub const SCAN_DUE_STORES_JOB: &str = "DataSecurity:ScanDueStores";
+/// Queues a telemetry scan for every eligible project with recent telemetry.
+pub const SCAN_TELEMETRY_JOB: &str = "DataSecurity:ScanTelemetry";
 
 /// The jobs [`DataSecurityExecutor`] runs.
-pub const JOBS: [&str; 8] = [
+pub const JOBS: [&str; 10] = [
     DISCOVER_JOB,
     DISCOVER_PROJECT_JOB,
     EVALUATE_ALL_JOB,
@@ -53,7 +57,9 @@ pub const JOBS: [&str; 8] = [
     GROUP_ISSUES_JOB,
     NOTIFY_OWNERS_JOB,
     SCAN_DUE_STORES_JOB,
+    SCAN_PROJECT_TELEMETRY_JOB,
     SCAN_STORE_JOB,
+    SCAN_TELEMETRY_JOB,
 ];
 
 /// Runs [`JOBS`].
@@ -291,6 +297,40 @@ impl DomainJobExecutor for DataSecurityExecutor {
                         }
                     },
                 )
+            }
+            SCAN_TELEMETRY_JOB => {
+                if self.is_data_security_off().await {
+                    return Ok(done(0, "Data Security is off".into()));
+                }
+                let projects = telemetry_scan_projects(pool, Utc::now())
+                    .await
+                    .map_err(|error| failed(error.to_string()))?;
+                let queued = queue_each(pool, &projects, ctx, |pool, id| async move {
+                    queue_telemetry_scan(&pool, id).await
+                })
+                .await;
+                Ok(done(
+                    queued,
+                    format!("Queued telemetry scans for {queued} projects"),
+                ))
+            }
+            SCAN_PROJECT_TELEMETRY_JOB => {
+                if self.is_data_security_off().await {
+                    return Ok(done(0, "Data Security is off".into()));
+                }
+                let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+                    return Ok(done(0, "The job names no project".into()));
+                };
+                let outcome = scan_project_telemetry_job(&self.deps, project_id, Utc::now())
+                    .await
+                    .map_err(failed)?;
+                Ok(done(
+                    outcome.stores_scanned,
+                    format!(
+                        "Project {project_id}: {} telemetry stores scanned, {} findings ({} new)",
+                        outcome.stores_scanned, outcome.findings_written, outcome.findings_created
+                    ),
+                ))
             }
             other => Err(failed(format!("{other} is no job of Data Security's"))),
         }

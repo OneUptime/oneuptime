@@ -138,11 +138,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Analyzes each new or reopened issue, proposes owners for a store with none and records what each kind of work did, but proposes no scrub rules for a telemetry issue, weighs no code owners of the file that declares a store when it proposes its owners, and the analysis names no code that declares the store, all of which Node did.",
     ),
-    partial(
-        "DataSecurity:AssessExposure",
-        14516,
-        "Starts a Critical exposure's assessment on its security case, which plain code works out each time it is read, and has OneUptime AI write it up as the project's Data Security AI rules allow, but reads none of the store's own access logs for the window, which Node did before the write-up.",
-    ),
     not_run(
         "DataSecurity:DecideDataTypes",
         14516,
@@ -197,16 +192,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "DataSecurity:ScanDueStores",
         14516,
         "Samples the PostgreSQL, MySQL, MariaDB and SQL Server databases that are due with Node's classifiers; Node also read buckets and BigQuery datasets through their cloud connection and Elasticsearch and OpenSearch, and ran its names-and-addresses model on free text.",
-    ),
-    not_run(
-        "DataSecurity:ScanProjectTelemetry",
-        14516,
-        "Scanned a project's logs and traces for secrets and personal data; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:ScanTelemetry",
-        14516,
-        "Queued a telemetry scan per project; nothing here scans telemetry.",
     ),
     not_run(
         "DataSecurity:SuggestFieldTypes",
