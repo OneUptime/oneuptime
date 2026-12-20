@@ -559,7 +559,7 @@ async fn security_user_erasure_rewrites_vault_events_stamps_findings_fingerprint
     assert!(req_row.try_get::<i32, _>("eventsUnnamed")? >= 1);
 
     // 8. Verify ClickHouse vault is deleted
-    let vault_stmt = Statement::from_sql(&format!(
+    let vault_stmt = Statement::from_sql(format!(
         "SELECT token FROM {}.SecurityUserVaultV1 WHERE projectId = '{}' AND token = '{}'",
         ch.database(),
         project_str,
@@ -571,7 +571,7 @@ async fn security_user_erasure_rewrites_vault_events_stamps_findings_fingerprint
     assert!(vault_left.is_empty(), "Vault entry must be deleted");
 
     // 9. Verify ClickHouse SecurityEventItemV1 restored Hash token AND rewrote threat-intel stamp
-    let ev_stmt = Statement::from_sql(&format!(
+    let ev_stmt = Statement::from_sql(format!(
         "SELECT principalUser, observables, attributes FROM {}.SecurityEventItemV1 WHERE projectId = '{}' AND eventUid = 'ev-user-stamp-1'",
         ch.database(),
         project_str
@@ -617,7 +617,7 @@ async fn security_user_erasure_rewrites_vault_events_stamps_findings_fingerprint
     );
 
     // 10. Verify ClickHouse Detection Finding row was unnamed & fingerprint updated
-    let finding_stmt = Statement::from_sql(&format!(
+    let finding_stmt = Statement::from_sql(format!(
         "SELECT eventUid, message, observables, attributes FROM {}.SecurityEventItemV1 WHERE projectId = '{}' AND className = '{}'",
         ch.database(),
         project_str,

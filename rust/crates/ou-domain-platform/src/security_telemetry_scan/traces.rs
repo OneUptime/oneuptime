@@ -224,7 +224,7 @@ pub async fn prepare_events(
     }
     if !web_attacks.is_empty() {
         let _ = follow_events(deps, clickhouse, project_id, &mut web_attacks).await;
-        for (idx, updated) in web_attack_indices.into_iter().zip(web_attacks.into_iter()) {
+        for (idx, updated) in web_attack_indices.into_iter().zip(web_attacks) {
             events[idx] = updated;
         }
     }

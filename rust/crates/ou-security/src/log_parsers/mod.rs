@@ -162,86 +162,82 @@ pub fn security_log_prefilter() -> SecurityLogPrefilter {
         any_of.extend(markers.iter().map(|marker| (*marker).to_owned()));
     }
 
-    let mut groups: Vec<SecurityLogPrefilterGroup> = Vec::new();
-
-    // Kubernetes audit: refusals and shells into pods, from anyone.
-    groups.push(SecurityLogPrefilterGroup {
-        requires: "audit.k8s.io/".to_owned(),
-        any_of: words(&[
-            "\"code\":401",
-            "\"code\":403",
-            "\"subresource\":\"exec\"",
-            "\"subresource\":\"attach\"",
-            "\"subresource\":\"portforward\"",
-        ]),
-        ..SecurityLogPrefilterGroup::default()
-    });
-
-    // Kubernetes audit: what changes who may do what, by anyone but the control plane.
-    groups.push(SecurityLogPrefilterGroup {
-        requires: "audit.k8s.io/".to_owned(),
-        any_of: words(&[
-            "\"resource\":\"secrets\"",
-            "\"resource\":\"pods\"",
-            "\"resource\":\"roles\"",
-            "\"resource\":\"rolebindings\"",
-            "\"resource\":\"clusterroles\"",
-            "\"resource\":\"clusterrolebindings\"",
-            "\"resource\":\"serviceaccounts\"",
-            "\"resource\":\"mutatingwebhookconfigurations\"",
-            "\"resource\":\"validatingwebhookconfigurations\"",
-            "\"resource\":\"customresourcedefinitions\"",
-            "\"resource\":\"networkpolicies\"",
-            "\"resource\":\"namespaces\"",
-            "\"resource\":\"nodes\"",
-        ]),
-        none_of: words(&[
-            "\"username\":\"system:node:",
-            "\"username\":\"system:kube-",
-            "\"username\":\"system:apiserver\"",
-            "\"username\":\"system:serviceaccount:kube-system:",
-        ]),
-        unless_any_of: words(&[
-            "\"privileged\":true",
-            "\"hostpid\":true",
-            "\"hostnetwork\":true",
-            "\"hostipc\":true",
-        ]),
-        ..SecurityLogPrefilterGroup::default()
-    });
-
-    // CloudTrail: errors, console sign-ins, the root user and changes.
-    groups.push(SecurityLogPrefilterGroup {
-        requires: "\"eventsource\"".to_owned(),
-        any_of: words(&[
-            "\"errorcode\"",
-            "\"consolelogin\"",
-            "\"type\":\"root\"",
-            "\"type\": \"root\"",
-            "\"readonly\":false",
-            "\"readonly\": false",
-            "\"readonly\":\"false\"",
-            "\"readonly\": \"false\"",
-        ]),
-        ..SecurityLogPrefilterGroup::default()
-    });
-
-    // Google Cloud audit logs: Admin Activity & Policy Denied whole; Data Access & System Event
-    // only for refusals, Workspace sign-ins, and log sink changes.
-    groups.push(SecurityLogPrefilterGroup {
-        requires: google_cloud_audit::AUDIT_LOG_TYPE_MARKER.to_owned(),
-        any_of: vec![google_cloud_audit::AUDIT_LOG_TYPE_MARKER.to_owned()],
-        none_of: words(google_cloud_audit::GOOGLE_AUDIT_FILTERED_LOG_MARKERS),
-        unless_any_of: words(google_cloud_audit::GOOGLE_AUDIT_REFUSAL_MARKERS),
-        ..SecurityLogPrefilterGroup::default()
-    });
-
-    // Azure Activity Log & Entra ID diagnostic exports.
-    groups.push(SecurityLogPrefilterGroup {
-        requires: "\"category\"".to_owned(),
-        any_of: azure_activity::azure_prefilter_words(),
-        ..SecurityLogPrefilterGroup::default()
-    });
+    let mut groups: Vec<SecurityLogPrefilterGroup> = vec![
+        // Kubernetes audit: refusals and shells into pods, from anyone.
+        SecurityLogPrefilterGroup {
+            requires: "audit.k8s.io/".to_owned(),
+            any_of: words(&[
+                "\"code\":401",
+                "\"code\":403",
+                "\"subresource\":\"exec\"",
+                "\"subresource\":\"attach\"",
+                "\"subresource\":\"portforward\"",
+            ]),
+            ..SecurityLogPrefilterGroup::default()
+        },
+        // Kubernetes audit: what changes who may do what, by anyone but the control plane.
+        SecurityLogPrefilterGroup {
+            requires: "audit.k8s.io/".to_owned(),
+            any_of: words(&[
+                "\"resource\":\"secrets\"",
+                "\"resource\":\"pods\"",
+                "\"resource\":\"roles\"",
+                "\"resource\":\"rolebindings\"",
+                "\"resource\":\"clusterroles\"",
+                "\"resource\":\"clusterrolebindings\"",
+                "\"resource\":\"serviceaccounts\"",
+                "\"resource\":\"mutatingwebhookconfigurations\"",
+                "\"resource\":\"validatingwebhookconfigurations\"",
+                "\"resource\":\"customresourcedefinitions\"",
+                "\"resource\":\"networkpolicies\"",
+                "\"resource\":\"namespaces\"",
+                "\"resource\":\"nodes\"",
+            ]),
+            none_of: words(&[
+                "\"username\":\"system:node:",
+                "\"username\":\"system:kube-",
+                "\"username\":\"system:apiserver\"",
+                "\"username\":\"system:serviceaccount:kube-system:",
+            ]),
+            unless_any_of: words(&[
+                "\"privileged\":true",
+                "\"hostpid\":true",
+                "\"hostnetwork\":true",
+                "\"hostipc\":true",
+            ]),
+            ..SecurityLogPrefilterGroup::default()
+        },
+        // CloudTrail: errors, console sign-ins, the root user and changes.
+        SecurityLogPrefilterGroup {
+            requires: "\"eventsource\"".to_owned(),
+            any_of: words(&[
+                "\"errorcode\"",
+                "\"consolelogin\"",
+                "\"type\":\"root\"",
+                "\"type\": \"root\"",
+                "\"readonly\":false",
+                "\"readonly\": false",
+                "\"readonly\":\"false\"",
+                "\"readonly\": \"false\"",
+            ]),
+            ..SecurityLogPrefilterGroup::default()
+        },
+        // Google Cloud audit logs: Admin Activity & Policy Denied whole; Data Access & System Event
+        // only for refusals, Workspace sign-ins, and log sink changes.
+        SecurityLogPrefilterGroup {
+            requires: google_cloud_audit::AUDIT_LOG_TYPE_MARKER.to_owned(),
+            any_of: vec![google_cloud_audit::AUDIT_LOG_TYPE_MARKER.to_owned()],
+            none_of: words(google_cloud_audit::GOOGLE_AUDIT_FILTERED_LOG_MARKERS),
+            unless_any_of: words(google_cloud_audit::GOOGLE_AUDIT_REFUSAL_MARKERS),
+            ..SecurityLogPrefilterGroup::default()
+        },
+        // Azure Activity Log & Entra ID diagnostic exports.
+        SecurityLogPrefilterGroup {
+            requires: "\"category\"".to_owned(),
+            any_of: azure_activity::azure_prefilter_words(),
+            ..SecurityLogPrefilterGroup::default()
+        },
+    ];
 
     // Azure Key Vault, Storage, and Azure SQL resource audit logs.
     groups.extend(azure_resource::azure_resource_log_prefilter_groups());

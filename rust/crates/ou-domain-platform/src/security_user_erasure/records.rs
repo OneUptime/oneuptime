@@ -1260,7 +1260,8 @@ async fn rewrite_detection_fingerprints(
         let mut s = HashSet::new();
         changes
             .iter()
-            .filter_map(|c| s.insert(c.previous.clone()).then(|| c.previous.clone()))
+            .filter(|c| s.insert(c.previous.clone()))
+            .map(|c| c.previous.clone())
             .collect()
     };
     let entity_risk_previous: Vec<String> = entity_risk_changes.keys().cloned().collect();
@@ -1590,7 +1591,8 @@ async fn rewrite_entity_risk_firing_keys(
         let mut s = HashSet::new();
         rule_changes
             .iter()
-            .filter_map(|c| s.insert(c.previous.clone()).then(|| c.previous.clone()))
+            .filter(|c| s.insert(c.previous.clone()))
+            .map(|c| c.previous.clone())
             .collect()
     };
     if previous.is_empty() {

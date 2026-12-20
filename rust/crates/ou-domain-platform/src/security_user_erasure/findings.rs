@@ -1037,10 +1037,10 @@ mod tests {
         };
         let planned = plan_finding_rewrite(
             &row,
-            &[name.clone()],
+            std::slice::from_ref(&name),
             secret,
             project_id,
-            &[name.hashed.clone()],
+            std::slice::from_ref(&name.hashed),
         );
         assert!(planned.is_some());
         if let Some(planned) = planned {

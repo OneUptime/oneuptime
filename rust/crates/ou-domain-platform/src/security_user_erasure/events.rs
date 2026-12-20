@@ -440,7 +440,7 @@ pub fn to_events_by_hour_statement(
     from_ms: Option<i64>,
     limit: usize,
 ) -> Statement {
-    let mut stmt = Statement::from_sql(&format!(
+    let mut stmt = Statement::from_sql(format!(
         "SELECT intDiv(toUnixTimestamp64Milli(time), {HOUR_MS}) AS eventsHour, count() AS hourEvents FROM "
     ));
     stmt.push_identifier(database);

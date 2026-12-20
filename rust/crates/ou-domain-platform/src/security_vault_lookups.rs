@@ -54,9 +54,10 @@ const MAX_CACHED_RULE_KEYS: usize = 10_000;
 /// Pattern type for IP address scrub rules (`LogScrubPatternType.IPAddress`).
 const IP_ADDRESS_PATTERN_TYPE: &str = "ipAddress";
 
-static SCRUB_RULE_CACHE: LazyLock<
-    Mutex<HashMap<(Uuid, ScrubbedAddressSignal), (Instant, Vec<AddressScrubRule>)>>,
-> = LazyLock::new(|| Mutex::new(HashMap::new()));
+type ScrubRuleCacheMap = HashMap<(Uuid, ScrubbedAddressSignal), (Instant, Vec<AddressScrubRule>)>;
+
+static SCRUB_RULE_CACHE: LazyLock<Mutex<ScrubRuleCacheMap>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Clears the in-process cache of IP-address scrub rules (for tests).
 pub fn clear_scrub_rule_cache() {

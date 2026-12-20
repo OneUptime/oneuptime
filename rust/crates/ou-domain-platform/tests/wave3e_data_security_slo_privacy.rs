@@ -985,7 +985,7 @@ async fn wave3e_gdpr_erasure_deletes_security_user_data_across_all_stores() -> T
     assert_eq!(req_row.try_get::<i32, _>("eventsUnnamed")?, 1);
 
     // Verify ClickHouse restored the vault token and marked the event erased.
-    let ev_stmt = Statement::from_sql(&format!(
+    let ev_stmt = Statement::from_sql(format!(
         "SELECT principalUser, observables, attributes FROM {}.SecurityEventItemV1 WHERE projectId = '{}' AND eventUid = 'ev-gdpr-1'",
         ch.database(),
         project_id
@@ -1007,7 +1007,7 @@ async fn wave3e_gdpr_erasure_deletes_security_user_data_across_all_stores() -> T
     );
 
     // Verify SecurityUserVaultV1 has zero remaining rows for this token.
-    let vault_stmt = Statement::from_sql(&format!(
+    let vault_stmt = Statement::from_sql(format!(
         "SELECT token FROM {}.SecurityUserVaultV1 WHERE projectId = '{}' AND token = '{}'",
         ch.database(),
         project_id,

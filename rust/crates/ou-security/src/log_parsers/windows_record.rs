@@ -258,7 +258,7 @@ pub fn get_string_insert_names(
             ],
             1,
         ),
-        ("microsoft-windows-security-auditing", 4698 | 4699 | 4700 | 4701) => (SCHEDULED_TASK, 1),
+        ("microsoft-windows-security-auditing", 4698..=4701) => (SCHEDULED_TASK, 1),
         ("microsoft-windows-security-auditing", 4702) => (
             &[
                 "SubjectUserSid",
@@ -385,9 +385,7 @@ pub fn get_string_insert_names(
             ],
             1,
         ),
-        ("microsoft-windows-windows defender", 1116 | 1117 | 1118 | 1119) => {
-            (DEFENDER_DETECTION, 1)
-        }
+        ("microsoft-windows-windows defender", 1116..=1119) => (DEFENDER_DETECTION, 1),
         ("microsoft-windows-windows defender", 5007) => (
             &["Product Name", "Product Version", "Old Value", "New Value"],
             1,

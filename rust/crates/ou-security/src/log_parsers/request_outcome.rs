@@ -283,7 +283,7 @@ pub fn read_requested_delay_seconds(request: &str) -> f64 {
 
 /// Whether `duration_ms` waited as long as `requested_delay_seconds` asked (`didRequestWaitAsAsked`).
 pub fn did_request_wait_as_asked(requested_delay_seconds: f64, duration_ms: f64) -> bool {
-    if requested_delay_seconds <= 0.0 || !(duration_ms > 0.0) {
+    if requested_delay_seconds <= 0.0 || !duration_ms.is_finite() || duration_ms <= 0.0 {
         return false;
     }
     let requested_ms = requested_delay_seconds * 1000.0;
