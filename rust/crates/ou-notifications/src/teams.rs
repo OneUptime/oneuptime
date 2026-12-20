@@ -286,6 +286,36 @@ impl MicrosoftTeamsCloud {
             "graph.microsoft.com" | "graph.microsoft.us" | "dod-graph.microsoft.us"
         )
     }
+
+    /// Returns `true` when `host` is Microsoft Teams on the web in any supported cloud
+    /// (`MicrosoftTeamsCloudUtil.isTeamsWebHost`).
+    pub fn is_teams_web_host(host: &str) -> bool {
+        let bare = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        MICROSOFT_TEAMS_CLOUD_TABLE.iter().any(|hosts| {
+            hosts
+                .teams_web_origin
+                .trim_start_matches("https://")
+                .eq_ignore_ascii_case(&bare)
+        })
+    }
+
+    /// Returns `true` when `host` serves Microsoft Teams meeting join links in any cloud
+    /// (`MicrosoftTeamsCloudUtil.isTeamsMeetingHost`): Teams on the web in any cloud,
+    /// `teams.microsoft.com`, `teams.microsoft.us` (and any host under them), `teams.live.com`,
+    /// and `teams.cloud.microsoft`.
+    pub fn is_teams_meeting_host(host: &str) -> bool {
+        let bare = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        Self::is_teams_web_host(&bare)
+            || matches!(
+                bare.as_str(),
+                "teams.microsoft.com"
+                    | "teams.microsoft.us"
+                    | "teams.live.com"
+                    | "teams.cloud.microsoft"
+            )
+            || bare.ends_with(".teams.microsoft.com")
+            || bare.ends_with(".teams.microsoft.us")
+    }
 }
 
 // ============================================================================

@@ -408,8 +408,9 @@ impl RecordCreatedFollowUpConsumer {
         is_created_posted: bool,
     ) -> Result<(), HandlerError> {
         let messaging = &self.messaging;
+        let is_resolved = self.is_resolved(record, row).await;
         let mut members_not_added = Vec::new();
-        if !is_quiet && !self.is_resolved(record, row).await {
+        if !is_quiet && !is_resolved {
             let is_private = row.get("isPrivate") == Some(&json!(true));
             let name = name_source(record.event_type, row);
             members_not_added = messaging
@@ -442,7 +443,20 @@ impl RecordCreatedFollowUpConsumer {
         messaging
             .note_members_not_added(record, &members_not_added)
             .await;
-        messaging.post_held_messages(record).await.map_err(failed)
+        messaging.post_held_messages(record).await.map_err(failed)?;
+        // Video calls requested by matching workspace notification rules, after the record's
+        // channels, Created card, and held messages (Node's `IncidentService.followUpCreated` /
+        // `AlertService.followUpCreated`, #15694). No call for resolved or quiet records.
+        if !is_quiet
+            && !is_resolved
+            && matches!(
+                record.event_type,
+                WorkspaceEventType::Incident | WorkspaceEventType::Alert
+            )
+        {
+            messaging.start_video_calls_for_record(record).await;
+        }
+        Ok(())
     }
 
     /// Whether a record with states is in a resolved one; `false` when that cannot be read.

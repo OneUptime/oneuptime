@@ -37,6 +37,7 @@ pub(crate) mod rule_test;
 pub(crate) mod teams_on_call;
 pub(crate) mod topic;
 pub(crate) mod topic_text;
+pub(crate) mod video_calls;
 
 use std::collections::HashSet;
 use std::fmt;

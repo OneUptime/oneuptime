@@ -1000,7 +1000,8 @@ impl ModelHooks for RecordHooks {
         }
 
         // A state the update wrote is a change of the record's state, recorded on its timeline.
-        self.record
+        let moved_state_ids = self
+            .record
             .state_written_by_update()
             .record_move(ctx, &on_update.update_by, updated_ids)
             .await?;
@@ -1075,6 +1076,23 @@ impl ModelHooks for RecordHooks {
                                         error = %err,
                                         "Failed to recalculate incident SLA on record update"
                                     );
+                                }
+                                // Raised in severity or re-labelled/re-titled/linked to a monitor:
+                                // start any video call whose workspace notification rule now
+                                // matches while the incident is still open (`startVideoCallsIfOngoing`,
+                                // #15694). An update whose state was just recorded on the timeline
+                                // leaves this to `IncidentStateTimeline` so they never race.
+                                if !moved_state_ids.contains(&rec_id)
+                                    && !lifecycle::is_incident_resolved(pool, proj_uuid, rec_id)
+                                        .await
+                                {
+                                    let ws_record = self
+                                        .record
+                                        .workspace(&proj_uuid.to_string(), &rec_id.to_string());
+                                    self.feeds
+                                        .workspace_messaging
+                                        .start_video_calls_for_record(&ws_record)
+                                        .await;
                                 }
                             }
                         }
@@ -3467,6 +3485,7 @@ impl ModelHooks for TimelineHooks {
                 .filter(|_| is_root_cause_written),
         };
 
+        let mut incident_is_resolved = false;
         if is_current {
             if let (Some(ref pool), Ok(proj_uuid), Ok(rec_uuid), Ok(state_uuid)) = (
                 &self.postgres,
@@ -3501,18 +3520,21 @@ impl ModelHooks for TimelineHooks {
 
                 match self.record {
                     Record::Incident => {
-                        moved_alerts = lifecycle::run_incident_state_change_follow_ups(
-                            ctx,
-                            pool,
-                            proj_uuid,
-                            rec_uuid,
-                            state_uuid,
-                            starts_at,
-                            had_before,
-                            on_create.create_by.props.user_id.as_deref(),
-                            &grading,
-                        )
-                        .await;
+                        let (alerts, is_resolved) =
+                            lifecycle::run_incident_state_change_follow_ups(
+                                ctx,
+                                pool,
+                                proj_uuid,
+                                rec_uuid,
+                                state_uuid,
+                                starts_at,
+                                had_before,
+                                on_create.create_by.props.user_id.as_deref(),
+                                &grading,
+                            )
+                            .await;
+                        moved_alerts = alerts;
+                        incident_is_resolved = is_resolved;
                     }
                     Record::Alert => {
                         lifecycle::run_alert_state_change_follow_ups(
@@ -3543,12 +3565,22 @@ impl ModelHooks for TimelineHooks {
             &change,
         )
         .await;
+        let ws_record_for_calls = change.record.clone();
         let by = TakenAlongBy {
             record: change.record,
             posted_as,
         };
         moved_together::write_linked_alerts_moved(ctx, &self.feeds, &by, &moved_alerts).await;
         moved_together::tell(ctx, &self.feeds, by, moved_alerts).await;
+        // A workspace rule conditioned on a later state (for example, Acknowledged) may now match:
+        // start its video call while the incident is still open (`startVideoCallsOnStateTransition`,
+        // #15694). Runs after `tell_state_changed` so any newly matching rule's channel exists.
+        if self.record == Record::Incident && is_current && had_before && !incident_is_resolved {
+            self.feeds
+                .workspace_messaging
+                .start_video_calls_for_record(&ws_record_for_calls)
+                .await;
+        }
         Ok(created)
     }
 
@@ -4029,7 +4061,8 @@ impl ModelHooks for EpisodeHooks {
     ) -> Result<(), DbError> {
         // A state the update wrote is a change of the episode's state, recorded on its
         // timeline, which moves its members as every change of its state does.
-        self.episode
+        let _ = self
+            .episode
             .state_written_by_update()
             .record_move(ctx, &on_update.update_by, updated_ids)
             .await?;

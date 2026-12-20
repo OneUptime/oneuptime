@@ -895,6 +895,11 @@ pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
     /// (`WorkspaceSecurityPlaybookApprovalMessages.refreshRun`, `refreshInBackground`).
     async fn refresh_playbook_approvals(&self, project_id: &str, run_id: &str);
 
+    /// Starts the video calls that matching Slack and Microsoft Teams notification rules ask for
+    /// (`VideoCallRuleExecutor.startCallsForIncident` / `startCallsForAlert`). Never fails the
+    /// write that asks: failures are written to Notification Logs and the record's feed.
+    async fn start_video_calls_for_record(&self, _record: &WorkspaceRecord) {}
+
     /// Edits every kept post stored under `message_key` (`WorkspaceLiveMessage`) in place,
     /// keeping each post's `leadBlocks` and replacing what follows them with the matching
     /// workspace's blocks from `blocks` (`RemediationChatMessage.refreshKeptMessages`).
@@ -998,6 +1003,10 @@ impl WorkspaceMessaging for NotPortedWorkspaceMessaging {
 
     async fn refresh_playbook_approvals(&self, _project_id: &str, _run_id: &str) {
         not_ported("refresh_playbook_approvals");
+    }
+
+    async fn start_video_calls_for_record(&self, _record: &WorkspaceRecord) {
+        not_ported("start_video_calls_for_record");
     }
 }
 
@@ -1142,6 +1151,10 @@ impl WorkspaceMessaging for WorkspaceMessagingRelay {
         self.target()
             .refresh_playbook_approvals(project_id, run_id)
             .await;
+    }
+
+    async fn start_video_calls_for_record(&self, record: &WorkspaceRecord) {
+        self.target().start_video_calls_for_record(record).await;
     }
 
     async fn refresh_kept_message_blocks(

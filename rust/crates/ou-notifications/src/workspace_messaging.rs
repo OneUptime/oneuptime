@@ -1256,6 +1256,10 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         }
     }
 
+    async fn start_video_calls_for_record(&self, record: &WorkspaceRecord) {
+        self.records.start_video_calls_for_record(record).await;
+    }
+
     async fn refresh_kept_message_blocks(
         &self,
         project_id: &str,
