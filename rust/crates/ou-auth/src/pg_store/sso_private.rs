@@ -1,0 +1,1249 @@
+//! PostgreSQL `IdentityStore` SSO provider, project SSO, reseller, and private-user/session operations.
+
+use super::*;
+
+impl PgIdentityStore {
+    pub(super) async fn pg_discover_project_providers(
+        &self,
+        protocol: DiscoveredProtocol,
+        domain: &str,
+    ) -> Result<Vec<DiscoveredProvider>, AuthError> {
+        let verified = sqlx::query(
+            r#"SELECT "_id", "projectId" FROM "Domain"
+               WHERE LOWER("domain") = $1 AND "isVerified" = true AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC, "_id" ASC LIMIT $2"#,
+        )
+        .bind(domain)
+        .bind(i64::from(LIMIT_PER_PROJECT))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        // Each project once, where its oldest verified row of the domain is.
+        let mut projects: Vec<(Uuid, Vec<Uuid>)> = Vec::new();
+        for row in &verified {
+            let id: Uuid = row.try_get("_id").map_err(failed)?;
+            let project: Uuid = row.try_get("projectId").map_err(failed)?;
+            match projects.iter_mut().find(|(seen, _)| *seen == project) {
+                Some((_, domains)) => domains.push(id),
+                None => projects.push((project, vec![id])),
+            }
+        }
+        let (table, join, column) = match protocol {
+            DiscoveredProtocol::Saml => ("ProjectSSO", "ProjectSsoDomain", "projectSsoId"),
+            DiscoveredProtocol::Oidc => ("ProjectOIDC", "ProjectOidcDomain", "projectOidcId"),
+        };
+        let sql = format!(
+            r#"SELECT p."_id", p."projectId", p."name", p."description",
+               o."name" AS "projectName"
+               FROM "{table}" p
+               LEFT JOIN "Project" o ON o."_id" = p."projectId" AND o."deletedAt" IS NULL
+               WHERE p."projectId" = $1 AND p."isEnabled" = true AND p."deletedAt" IS NULL
+               AND p."_id" IN (SELECT j."{column}" FROM "{join}" j WHERE j."domainId" = ANY($2))
+               ORDER BY p."createdAt" ASC, p."_id" ASC LIMIT $3"#
+        );
+        let mut found = Vec::new();
+        for (project, domains) in projects {
+            let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(project)
+                .bind(&domains)
+                .bind(i64::from(LIMIT_PER_PROJECT))
+                .fetch_all(&self.pool)
+                .await
+                .map_err(failed)?;
+            for row in rows {
+                let id: Uuid = row.try_get("_id").map_err(failed)?;
+                let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+                found.push(DiscoveredProvider {
+                    id: id.to_string(),
+                    project_id: project_id.to_string(),
+                    project_name: row.try_get("projectName").map_err(failed)?,
+                    name: row.try_get("name").map_err(failed)?,
+                    description: row.try_get("description").map_err(failed)?,
+                });
+            }
+        }
+        Ok(found)
+    }
+
+    pub(super) async fn pg_has_enabled_project_sso_providers(&self) -> Result<bool, AuthError> {
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM "ProjectSSO"
+                 WHERE "isEnabled" = true AND "deletedAt" IS NULL)
+               OR EXISTS (SELECT 1 FROM "ProjectOIDC"
+                 WHERE "isEnabled" = true AND "deletedAt" IS NULL)"#,
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
+    pub(super) async fn pg_find_project_name(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<String>, AuthError> {
+        // A malformed id is bound as NULL, which names no project.
+        sqlx::query_scalar(
+            r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id_of(project_id))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
+    pub(super) async fn pg_find_project_sign_in_rule(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ProjectSignInRule>, AuthError> {
+        let Some(project) = id_of(project_id) else {
+            return Ok(None);
+        };
+        let required: Option<Option<Uuid>> = sqlx::query_scalar(
+            r#"SELECT "requireSsoWithSsoProviderId" FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(required.map(|required| ProjectSignInRule {
+            required_provider_id: required.map(|id| id.to_string()),
+        }))
+    }
+
+    pub(super) async fn pg_list_global_providers_kept_to_attached_projects(
+        &self,
+    ) -> Result<HashSet<String>, AuthError> {
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "GlobalSSO" WHERE "isEnabled" = true
+                 AND "restrictToAttachedProjects" = true AND "deletedAt" IS NULL
+               UNION SELECT "_id" FROM "GlobalOIDC" WHERE "isEnabled" = true
+                 AND "restrictToAttachedProjects" = true AND "deletedAt" IS NULL"#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(ids.into_iter().map(|id| id.to_string()).collect())
+    }
+
+    pub(super) async fn pg_list_global_saml_providers(
+        &self,
+    ) -> Result<Vec<SamlProviderConfig>, AuthError> {
+        self.saml_providers(&[&SAML_TABLES[1]], r#""isEnabled" = true"#, None)
+            .await
+    }
+
+    pub(super) async fn pg_list_global_oidc_providers(
+        &self,
+    ) -> Result<Vec<OidcProviderConfig>, AuthError> {
+        self.oidc_providers(&[&OIDC_TABLES[1]], r#""isEnabled" = true"#, None)
+            .await
+    }
+
+    pub(super) async fn pg_list_scoped_saml_providers(
+        &self,
+        owner_id: &str,
+    ) -> Result<Vec<SamlProviderConfig>, AuthError> {
+        let Some(owner) = owned_by(owner_id) else {
+            return Ok(Vec::new());
+        };
+        let mut found = Vec::new();
+        for table in scoped(&SAML_TABLES) {
+            let condition = format!(
+                r#""isEnabled" = true AND "{}" = $1"#,
+                table.owner.unwrap_or("_id")
+            );
+            found.extend(
+                self.saml_providers(&[table], &condition, Some(owner))
+                    .await?,
+            );
+        }
+        Ok(found)
+    }
+
+    pub(super) async fn pg_list_scoped_oidc_providers(
+        &self,
+        owner_id: &str,
+    ) -> Result<Vec<OidcProviderConfig>, AuthError> {
+        let Some(owner) = owned_by(owner_id) else {
+            return Ok(Vec::new());
+        };
+        let mut found = Vec::new();
+        for table in scoped(&OIDC_TABLES) {
+            let condition = format!(
+                r#""isEnabled" = true AND "{}" = $1"#,
+                table.owner.unwrap_or("_id")
+            );
+            found.extend(
+                self.oidc_providers(&[table], &condition, Some(owner))
+                    .await?,
+            );
+        }
+        Ok(found)
+    }
+
+    pub(super) async fn pg_find_saml_provider(
+        &self,
+        id: &str,
+    ) -> Result<Option<SamlProviderConfig>, AuthError> {
+        let Some(id) = id_of(id) else {
+            return Ok(None);
+        };
+        let tables: Vec<&ProviderTable> = SAML_TABLES.iter().collect();
+        Ok(self
+            .saml_providers(&tables, r#""_id" = $1"#, Some(id))
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    pub(super) async fn pg_find_oidc_provider(
+        &self,
+        id: &str,
+    ) -> Result<Option<OidcProviderConfig>, AuthError> {
+        let Some(id) = id_of(id) else {
+            return Ok(None);
+        };
+        let tables: Vec<&ProviderTable> = OIDC_TABLES.iter().collect();
+        Ok(self
+            .oidc_providers(&tables, r#""_id" = $1"#, Some(id))
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    pub(super) async fn pg_find_oidc_name_claim(
+        &self,
+        id: &str,
+    ) -> Result<Option<String>, AuthError> {
+        let Some(provider_id) = id_of(id) else {
+            return Ok(None);
+        };
+        for table in &OIDC_TABLES {
+            let sql = format!(
+                r#"SELECT "nameClaimName" FROM "{}" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+                table.table
+            );
+            if let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(provider_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(failed)?
+            {
+                let claim: Option<String> = row.try_get("nameClaimName").map_err(failed)?;
+                return Ok(claim
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) async fn pg_get_project_sso_binding(
+        &self,
+        provider_id: &str,
+        user_id: &str,
+    ) -> Result<Option<String>, AuthError> {
+        let (Some(provider), Some(user)) = (id_of(provider_id), id_of(user_id)) else {
+            return Ok(None);
+        };
+        sqlx::query_scalar(
+            r#"SELECT "objectId" FROM "UserProjectSsoIdentity" WHERE "projectSsoId" = $1
+               AND "userId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(provider)
+        .bind(user)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
+    pub(super) async fn pg_bind_project_sso_identity(
+        &self,
+        provider_id: &str,
+        user_id: &str,
+        object_id: &str,
+    ) -> Result<bool, AuthError> {
+        let (Some(provider), Some(user)) = (id_of(provider_id), id_of(user_id)) else {
+            return Ok(false);
+        };
+        // The first object ID a provider names for an account is the one it
+        // stays bound to (`ProjectSsoIdentityBinding`): kept unless a binding
+        // is there, then compared with it.
+        sqlx::query(
+            r#"INSERT INTO "UserProjectSsoIdentity" ("_id", "userId", "projectId",
+               "projectSsoId", "objectId", "version", "createdByActorType", "createdAt",
+               "updatedAt")
+               SELECT $1, $2, p."projectId", p."_id", $4, 1, $5, now(), now()
+               FROM "ProjectSSO" p WHERE p."_id" = $3
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(user)
+        .bind(provider)
+        .bind(object_id)
+        .bind(SYSTEM_ACTOR)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(self
+            .get_project_sso_binding(provider_id, user_id)
+            .await?
+            .is_none_or(|bound| bound == object_id))
+    }
+
+    pub(super) async fn pg_has_project_sso_consent(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<bool, AuthError> {
+        let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
+            return Ok(false);
+        };
+        let count: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM "UserProjectSsoConsent" WHERE "projectId" = $1
+               AND "userId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project)
+        .bind(user)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(count > 0)
+    }
+
+    pub(super) async fn pg_grant_project_sso_consent(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<(), AuthError> {
+        let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"INSERT INTO "UserProjectSsoConsent" ("_id", "userId", "projectId", "version",
+               "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, 1, $4, now(), now()) ON CONFLICT DO NOTHING"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(user)
+        .bind(project)
+        .bind(SYSTEM_ACTOR)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    pub(super) async fn pg_valid_project_teams(
+        &self,
+        project_id: &str,
+    ) -> Result<HashSet<String>, AuthError> {
+        let Some(project) = id_of(project_id) else {
+            return Ok(HashSet::new());
+        };
+        let teams: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "Team" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(teams.into_iter().map(|team| team.to_string()).collect())
+    }
+
+    pub(super) async fn pg_add_user_to_project_teams(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        team_ids: &[String],
+    ) -> Result<SsoTeamMembershipOutcome, AuthError> {
+        let valid = self.valid_project_teams(project_id).await?;
+        let teams = filter_project_teams(team_ids, &valid);
+        let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
+            return Ok(SsoTeamMembershipOutcome::NoTeams);
+        };
+        if teams.is_empty() {
+            return Ok(SsoTeamMembershipOutcome::NoTeams);
+        }
+        if !self
+            .user_projects(user_id)
+            .await?
+            .contains(&project.to_string())
+        {
+            // The project's seats (`seatLimit`), counted by its people.
+            let room = sqlx::query(
+                r#"SELECT p."seatLimit", (SELECT count(DISTINCT m."userId") FROM "TeamMember" m
+                   WHERE m."projectId" = p."_id" AND m."deletedAt" IS NULL) AS "people"
+                   FROM "Project" p WHERE p."_id" = $1"#,
+            )
+            .bind(project)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+            if let Some(row) = room {
+                let limit: Option<i32> = row.try_get("seatLimit").map_err(failed)?;
+                let people: i64 = row.try_get("people").map_err(failed)?;
+                if limit
+                    .filter(|&l| l > 0)
+                    .is_some_and(|limit| people >= i64::from(limit))
+                {
+                    return Ok(SsoTeamMembershipOutcome::NoRoom);
+                }
+            }
+        }
+        for team in teams.iter().filter_map(|team| id_of(team)) {
+            sqlx::query(
+                r#"INSERT INTO "TeamMember" ("_id", "teamId", "projectId", "userId",
+                   "hasAcceptedInvitation", "invitationAcceptedAt", "version",
+                   "createdByActorType", "createdAt", "updatedAt")
+                   SELECT $1, $2, $3, $4, true, now(), 1, $5, now(), now()
+                   WHERE NOT EXISTS (SELECT 1 FROM "TeamMember" WHERE "teamId" = $2
+                   AND "userId" = $4 AND "deletedAt" IS NULL)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(team)
+            .bind(project)
+            .bind(user)
+            .bind(SYSTEM_ACTOR)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        }
+        self.milestones()
+            .note_second_member_joined_in_background(project.to_string());
+        if let Err(err) =
+            crate::default_notification_settings::seed_default_notification_settings_for_user(
+                &self.pool, project, user,
+            )
+            .await
+        {
+            tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after SSO team join");
+        }
+        Ok(SsoTeamMembershipOutcome::Added)
+    }
+
+    pub(super) async fn pg_on_email_verified(&self, user_id: &str) -> Result<(), AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(());
+        };
+        if let Err(err) = crate::default_notification_settings::seed_default_notification_settings_for_user_all_projects(
+            &self.pool,
+            user,
+        )
+        .await
+        {
+            tracing::warn!(%err, %user, "Failed to seed default notification settings after email verification");
+        }
+        Ok(())
+    }
+
+    pub(super) async fn pg_user_projects(
+        &self,
+        user_id: &str,
+    ) -> Result<HashSet<String>, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(HashSet::new());
+        };
+        let projects: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT DISTINCT "projectId" FROM "TeamMember" WHERE "userId" = $1
+               AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL"#,
+        )
+        .bind(user)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(projects
+            .into_iter()
+            .map(|project| project.to_string())
+            .collect())
+    }
+
+    /// The projects' rule in one read (`SsoManagedSignIn.readProjects`): every
+    /// membership counts, an invitation not accepted yet included, and a
+    /// project that no longer exists counts for nothing.
+    pub(super) async fn pg_is_user_managed_by_sso(
+        &self,
+        user: &UserRecord,
+    ) -> Result<bool, AuthError> {
+        if user.is_master_admin {
+            return Ok(false);
+        }
+        if self.get_global_settings().await?.is_sso_required {
+            return Ok(true);
+        }
+        let Some(user) = id_of(&user.id) else {
+            return Ok(false);
+        };
+        sqlx::query_scalar(
+            r#"SELECT COALESCE(bool_and(COALESCE(p."requireSsoForLogin", false)
+                   AND COALESCE(p."manageSignInWithSso", false)), false)
+               FROM "TeamMember" m INNER JOIN "Project" p ON p."_id" = m."projectId"
+               WHERE m."userId" = $1 AND m."deletedAt" IS NULL AND p."deletedAt" IS NULL"#,
+        )
+        .bind(user)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
+    pub(super) async fn pg_has_any_membership(&self, user_id: &str) -> Result<bool, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(false);
+        };
+        sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "TeamMember" WHERE "userId" = $1 AND "deletedAt" IS NULL
+               )"#,
+        )
+        .bind(user)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
+    pub(super) async fn pg_has_any_project_membership(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<bool, AuthError> {
+        let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
+            return Ok(false);
+        };
+        sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "TeamMember"
+                   WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+               )"#,
+        )
+        .bind(project)
+        .bind(user)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
+    pub(super) async fn pg_accept_pending_project_invitations(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, AuthError> {
+        let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
+            return Ok(0);
+        };
+        let res = sqlx::query(
+            r#"UPDATE "TeamMember"
+               SET "hasAcceptedInvitation" = true,
+                   "invitationAcceptedAt" = NOW(),
+                   "updatedAt" = NOW()
+               WHERE "projectId" = $1
+                 AND "userId" = $2
+                 AND COALESCE("hasAcceptedInvitation", false) = false
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project)
+        .bind(user)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        let accepted = usize::try_from(res.rows_affected()).unwrap_or(0);
+        if accepted > 0 {
+            self.milestones()
+                .note_second_member_joined_in_background(project.to_string());
+            if let Err(err) =
+                crate::default_notification_settings::seed_default_notification_settings_for_user(
+                    &self.pool, project, user,
+                )
+                .await
+            {
+                tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after SSO invitation accept");
+            }
+        }
+        Ok(accepted)
+    }
+
+    pub(super) async fn pg_find_reseller(
+        &self,
+        reseller_id: &str,
+    ) -> Result<Option<ResellerRecord>, AuthError> {
+        let row = sqlx::query(
+            r#"SELECT "resellerId", "username", "password" FROM "Reseller"
+               WHERE "resellerId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(reseller_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let read = |row: &PgRow| -> Result<ResellerRecord, sqlx::Error> {
+            Ok(ResellerRecord {
+                id: row.try_get("resellerId")?,
+                username: row.try_get("username")?,
+                password: row.try_get("password")?,
+            })
+        };
+        row.as_ref().map(read).transpose().map_err(failed)
+    }
+
+    pub(super) async fn pg_find_private_resource(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+    ) -> Result<Option<PrivateResourceConfig>, AuthError> {
+        Ok(self
+            .find_private_resource_details(kind, resource_id)
+            .await?
+            .filter(|details| !details.is_archived)
+            .map(|details| details.config))
+    }
+
+    pub(super) async fn pg_find_private_resource_details(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+    ) -> Result<Option<PrivateResourceDetails>, AuthError> {
+        let Some(id) = id_of(resource_id) else {
+            return Ok(None);
+        };
+        let sql = match kind {
+            PrivateResourceKind::StatusPage => {
+                r#"SELECT sp."projectId",
+                          NOT sp."isPublicStatusPage" AS "requireSignIn",
+                          sp."requireSsoForLogin",
+                          sp."enableMagicLinkLogin",
+                          COALESCE(NULLIF(sp."pageTitle", ''), sp."name") AS "name",
+                          sp."isArchived",
+                          (sp."enableMasterPassword" AND NULLIF(sp."masterPassword", '') IS NOT NULL) AS "hasMasterPassword",
+                          (NOT sp."isArchived" AND f."_id" IS NOT NULL) AS "isLogoServed",
+                          sp."smtpConfigId",
+                          NULL::uuid AS "shareKey",
+                          NULL::text AS "ipWhitelist"
+                   FROM "StatusPage" sp
+                   LEFT JOIN "File" f
+                     ON f."_id" = sp."logoFileId"
+                    AND f."projectId" = sp."projectId"
+                    AND f."deletedAt" IS NULL
+                   WHERE sp."_id" = $1 AND sp."deletedAt" IS NULL"#
+            }
+            PrivateResourceKind::Dashboard => {
+                r#"SELECT "projectId",
+                          "requireSignIn",
+                          "requireSsoForLogin",
+                          false AS "enableMagicLinkLogin",
+                          COALESCE(NULLIF("pageTitle", ''), "name") AS "name",
+                          -- Its public link answers nobody then.
+                          ("isArchived" OR NOT "isPublicDashboard" OR EXISTS (
+                              SELECT 1 FROM "Project" p
+                              WHERE p."_id" = d."projectId" AND p."isBlocked"
+                          )) AS "isArchived",
+                          -- One that asks for a sign-in never takes the password instead.
+                          false AS "hasMasterPassword",
+                          false AS "isLogoServed",
+                          NULL::uuid AS "smtpConfigId",
+                          NULL::uuid AS "shareKey",
+                          "ipWhitelist"
+                   FROM "Dashboard" d
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            }
+            PrivateResourceKind::Form => {
+                r#"SELECT "projectId",
+                          "requireSignIn",
+                          "requireSsoForLogin",
+                          false AS "enableMagicLinkLogin",
+                          "name",
+                          NOT "isEnabled" AS "isArchived",
+                          false AS "hasMasterPassword",
+                          false AS "isLogoServed",
+                          NULL::uuid AS "smtpConfigId",
+                          "shareKey",
+                          "ipWhitelist"
+                   FROM "Form"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            }
+        };
+        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        let project: Uuid = row.try_get("projectId").map_err(failed)?;
+        let require_sign_in = flag(&row, "requireSignIn").map_err(failed)?;
+        let sso_only = flag(&row, "requireSsoForLogin").map_err(failed)?;
+        let magic_links = flag(&row, "enableMagicLinkLogin").map_err(failed)?;
+        let name = text(&row, "name").map_err(failed)?;
+        let is_archived = flag(&row, "isArchived").map_err(failed)?;
+        let has_master_password = flag(&row, "hasMasterPassword").map_err(failed)?;
+        let is_logo_served = flag(&row, "isLogoServed").map_err(failed)?;
+        let smtp_config_id = uuid_text(&row, "smtpConfigId").map_err(failed)?;
+        let share_key: Option<Uuid> = row.try_get("shareKey").map_err(failed)?;
+        let public_url = match kind {
+            PrivateResourceKind::StatusPage => {
+                self.public_address(
+                    "StatusPageDomain",
+                    "statusPageId",
+                    id,
+                    &format!("/status-page/{id}"),
+                )
+                .await?
+            }
+            PrivateResourceKind::Dashboard => {
+                self.public_address(
+                    "DashboardDomain",
+                    "dashboardId",
+                    id,
+                    &format!("/public-dashboard/{id}"),
+                )
+                .await?
+            }
+            PrivateResourceKind::Form => {
+                let share_key = share_key.map(|key| key.to_string()).unwrap_or_default();
+                self.public_address(
+                    "FormDomain",
+                    "formId",
+                    id,
+                    &format!("/accounts/form/{share_key}"),
+                )
+                .await?
+            }
+        };
+        let logo_url = is_logo_served.then(|| {
+            format!(
+                "{}{}/status-page-api/logo/{id}",
+                self.protocol.as_prefix(),
+                self.host
+            )
+        });
+        Ok(Some(PrivateResourceDetails {
+            config: PrivateResourceConfig {
+                kind,
+                resource_id: id.to_string(),
+                project_id: project.to_string(),
+                require_sign_in,
+                allow_password_sign_in: !sso_only,
+                allow_magic_link_sign_in: magic_links,
+                public_url,
+                name,
+            },
+            is_archived,
+            has_master_password,
+            ip_allowlist: row
+                .try_get::<Option<String>, _>("ipWhitelist")
+                .map_err(failed)?
+                .unwrap_or_default()
+                .lines()
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(ToString::to_string)
+                .collect(),
+            logo_url,
+            smtp_config_id,
+        }))
+    }
+
+    pub(super) async fn pg_find_private_user_by_email(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        email: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        let Some(resource) = id_of(resource_id) else {
+            return Ok(None);
+        };
+        let tables = private_tables(kind);
+        let sql = format!(
+            r#"SELECT {} FROM "{}" WHERE "{}" = $1 AND "email" = $2 AND "deletedAt" IS NULL"#,
+            tables.user_columns(),
+            tables.users,
+            tables.owner
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(resource)
+            .bind(email.trim().to_ascii_lowercase())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        row.map(|row| private_user_of(kind, &row))
+            .transpose()
+            .map_err(failed)
+    }
+
+    pub(super) async fn pg_find_private_user_by_id(
+        &self,
+        kind: PrivateResourceKind,
+        user_id: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(None);
+        };
+        let tables = private_tables(kind);
+        let sql = format!(
+            r#"SELECT {} FROM "{}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            tables.user_columns(),
+            tables.users
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        row.map(|row| private_user_of(kind, &row))
+            .transpose()
+            .map_err(failed)
+    }
+
+    pub(super) async fn pg_find_private_user_by_reset_token(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        token_hash: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        let Some(resource) = id_of(resource_id) else {
+            return Ok(None);
+        };
+        let tables = private_tables(kind);
+        let sql = format!(
+            r#"SELECT {} FROM "{}" WHERE "{}" = $1 AND "resetPasswordToken" = $2
+               AND "deletedAt" IS NULL"#,
+            tables.user_columns(),
+            tables.users,
+            tables.owner
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(resource)
+            .bind(token_hash)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        row.map(|row| private_user_of(kind, &row))
+            .transpose()
+            .map_err(failed)
+    }
+
+    pub(super) async fn pg_consume_private_user_magic_link(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        token_hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        let tables = private_tables(kind);
+        let Some(resource) = id_of(resource_id).filter(|_| tables.has_magic_links) else {
+            return Ok(None);
+        };
+        let sql = format!(
+            r#"UPDATE "{}" SET "magicLinkToken" = NULL, "magicLinkExpires" = NULL,
+               "updatedAt" = now(), "version" = "version" + 1
+               WHERE "{}" = $1 AND "magicLinkToken" = $2 AND "magicLinkExpires" > $3
+               AND "deletedAt" IS NULL RETURNING {}"#,
+            tables.users,
+            tables.owner,
+            tables.user_columns()
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(resource)
+            .bind(token_hash)
+            .bind(now)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        row.map(|row| private_user_of(kind, &row))
+            .transpose()
+            .map_err(failed)
+    }
+
+    pub(super) async fn pg_upsert_private_user(
+        &self,
+        mut user: PrivateUserRecord,
+    ) -> Result<PrivateUserRecord, AuthError> {
+        user.email = user.email.trim().to_ascii_lowercase();
+        let (Some(id), Some(resource)) = (id_of(&user.id), id_of(&user.resource_id)) else {
+            return Err(AuthError::BadData(
+                "A private user's IDs must be UUIDs.".to_string(),
+            ));
+        };
+        let tables = private_tables(user.kind);
+        // A dashboard's or a form's user says whether it has a password
+        // (`hasPassword`); a status page's keeps its sign-in links.
+        let (extra_columns, extra_values, extra_updates) = if tables.has_magic_links {
+            (
+                r#", "magicLinkToken", "magicLinkExpires""#,
+                ", $8, $9",
+                r#", "magicLinkToken" = EXCLUDED."magicLinkToken",
+                   "magicLinkExpires" = EXCLUDED."magicLinkExpires""#,
+            )
+        } else {
+            (
+                r#", "hasPassword""#,
+                ", $10",
+                r#", "hasPassword" = EXCLUDED."hasPassword""#,
+            )
+        };
+        let sql = format!(
+            r#"INSERT INTO "{users}" ("_id", "projectId", "{owner}", "email", "password",
+               "passwordSalt", "resetPasswordToken", "resetPasswordExpires"{extra_columns},
+               "version", "createdByActorType", "createdAt", "updatedAt")
+               SELECT $1, r."projectId", r."_id", $3, $4, $5, $6, $7{extra_values}, 1, $11,
+               now(), now() FROM "{resource}" r WHERE r."_id" = $2
+               ON CONFLICT ("_id") DO UPDATE SET "email" = EXCLUDED."email",
+               "password" = EXCLUDED."password", "passwordSalt" = EXCLUDED."passwordSalt",
+               "resetPasswordToken" = EXCLUDED."resetPasswordToken",
+               "resetPasswordExpires" = EXCLUDED."resetPasswordExpires"{extra_updates},
+               "version" = "{users}"."version" + 1, "updatedAt" = now()
+               RETURNING "projectId""#,
+            users = tables.users,
+            owner = tables.owner,
+            resource = tables.resource,
+        );
+        let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(id)
+            .bind(resource)
+            .bind(&user.email)
+            .bind(nonempty(&user.password_hash))
+            .bind(&user.password_salt)
+            .bind(&user.reset_password_token)
+            .bind(user.reset_password_expires_at)
+            .bind(&user.magic_link_token)
+            .bind(user.magic_link_expires_at)
+            .bind(!user.password_hash.is_empty())
+            .bind(SYSTEM_ACTOR)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        let Some(project) = done else {
+            return Err(AuthError::NotFound("Resource not found.".to_string()));
+        };
+        let project: Uuid = project.try_get("projectId").map_err(failed)?;
+        Ok(PrivateUserRecord {
+            project_id: project.to_string(),
+            ..user
+        })
+    }
+
+    pub(super) async fn pg_upgrade_private_user_password_hash(
+        &self,
+        kind: PrivateResourceKind,
+        user_id: &str,
+        stored_hash: &str,
+        stored_salt: Option<&str>,
+        hash: &str,
+        salt: &str,
+    ) -> Result<(), AuthError> {
+        // The statement `updateColumnsByIdWithoutHooks` builds for it.
+        let sql = format!(
+            r#"UPDATE "{users}" SET "password" = $1, "passwordSalt" = $2
+               WHERE "_id" = $3::uuid AND "password" IS NOT DISTINCT FROM $4
+               AND "passwordSalt" IS NOT DISTINCT FROM $5"#,
+            users = private_tables(kind).users,
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(hash)
+            .bind(salt)
+            .bind(user_id)
+            .bind(stored_hash)
+            .bind(stored_salt)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    pub(super) async fn pg_create_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        user_id: &str,
+    ) -> Result<PrivateSessionRecord, AuthError> {
+        self.create_private_session_with_sso(kind, resource_id, user_id, None)
+            .await
+    }
+
+    pub(super) async fn pg_create_private_session_with_sso(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        user_id: &str,
+        sso_binding: Option<PrivateSsoBinding>,
+    ) -> Result<PrivateSessionRecord, AuthError> {
+        let (Some(resource), Some(user)) = (id_of(resource_id), id_of(user_id)) else {
+            return Err(AuthError::BadData(
+                "A private session's IDs must be UUIDs.".to_string(),
+            ));
+        };
+        let (sso_uuid, oidc_uuid) = match sso_binding.as_ref() {
+            Some(PrivateSsoBinding {
+                method: PrivateSsoMethod::Saml,
+                provider_id,
+            }) => (id_of(provider_id), None),
+            Some(PrivateSsoBinding {
+                method: PrivateSsoMethod::Oidc,
+                provider_id,
+            }) => (None, id_of(provider_id)),
+            None => (None, None),
+        };
+        let tables = private_tables(kind);
+        let refresh_token = Uuid::new_v4().to_string();
+        // A new session lives its 30 days, or until its page's "Sign readers out after" if
+        // that comes first (Node's `getRefreshTokenExpiryForPage`).
+        let now = Utc::now();
+        let mut expires_at = now + ChronoDuration::days(SESSION_IDLE_DAYS);
+        if let Some(ends_at) = self.private_session_ends_at(kind, resource_id, now).await? {
+            expires_at = expires_at.min(ends_at);
+        }
+        let sql = format!(
+            r#"INSERT INTO "{sessions}" ("_id", "projectId", "{owner}", "{session_user}",
+               "refreshToken", "refreshTokenExpiresAt", "lastActiveAt", "isRevoked",
+               "{sso_col}", "{oidc_col}", "version",
+               "createdByActorType", "createdAt", "updatedAt")
+               SELECT $1, r."projectId", r."_id", $3, $4, LEAST($5, now() + {length}), now(), false,
+                      $7, $8, 1, $6, now(), now()
+               FROM "{resource}" r WHERE r."_id" = $2
+               RETURNING "_id", "{owner}" AS "resourceId", "{session_user}" AS "userId",
+               "createdAt", "refreshTokenExpiresAt", "isRevoked",
+               "{sso_col}" AS "ssoId", "{oidc_col}" AS "oidcId""#,
+            sessions = tables.sessions,
+            owner = tables.owner,
+            session_user = tables.session_user,
+            sso_col = tables.sso_col,
+            oidc_col = tables.oidc_col,
+            resource = tables.resource,
+            length = tables.session_length_sql("r"),
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(Uuid::new_v4())
+            .bind(resource)
+            .bind(user)
+            .bind(self.hash(&refresh_token))
+            .bind(expires_at)
+            .bind(SYSTEM_ACTOR)
+            .bind(sso_uuid)
+            .bind(oidc_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| AuthError::NotFound("Resource not found.".to_string()))?;
+        let session = private_session_of(kind, &row, refresh_token).map_err(failed)?;
+        if let (PrivateResourceKind::StatusPage, Some(id)) = (kind, id_of(&session.id)) {
+            self.record_sign_in(SessionKind::StatusPageReader, id).await;
+        }
+        Ok(session)
+    }
+
+    pub(super) async fn pg_find_live_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        refresh_token: &str,
+    ) -> Result<Option<PrivateSessionRecord>, AuthError> {
+        // A login code Node's sign-in left is not a session to renew
+        // (`isLoginCodeSession`).
+        let tables = private_tables(kind);
+        let sql = format!(
+            r#"SELECT "_id", "{owner}" AS "resourceId", "{session_user}" AS "userId",
+               "createdAt", "refreshTokenExpiresAt", "isRevoked",
+               "{sso_col}" AS "ssoId", "{oidc_col}" AS "oidcId"
+               FROM "{sessions}"
+               WHERE "refreshToken" = $1 AND "isRevoked" = false AND "deletedAt" IS NULL
+               AND ("additionalInfo" ->> '{login_code_key}') IS DISTINCT FROM 'login-code'
+               LIMIT 1"#,
+            sessions = tables.sessions,
+            owner = tables.owner,
+            session_user = tables.session_user,
+            sso_col = tables.sso_col,
+            oidc_col = tables.oidc_col,
+            login_code_key = tables.login_code_key,
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(self.hash(refresh_token))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        let Some(session) = row
+            .map(|row| private_session_of(kind, &row, refresh_token.to_string()))
+            .transpose()
+            .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        if !self.is_pg_private_session_sso_valid(kind, &session).await? {
+            self.end_private_session(
+                kind,
+                &session.id,
+                "SSO provider disabled, ended, or SSO required",
+            )
+            .await?;
+            return Ok(None);
+        }
+        Ok(Some(session))
+    }
+
+    pub(super) async fn pg_renew_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        session_id: &str,
+    ) -> Result<Option<PrivateSessionRecord>, AuthError> {
+        let tables = private_tables(kind);
+        let check_sql = format!(
+            r#"SELECT "_id", "{owner}" AS "resourceId", "{session_user}" AS "userId",
+               "createdAt", "refreshTokenExpiresAt", "isRevoked",
+               "{sso_col}" AS "ssoId", "{oidc_col}" AS "oidcId"
+               FROM "{sessions}"
+               WHERE "_id" = $1::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
+               LIMIT 1"#,
+            sessions = tables.sessions,
+            owner = tables.owner,
+            session_user = tables.session_user,
+            sso_col = tables.sso_col,
+            oidc_col = tables.oidc_col,
+        );
+        let existing_row = sqlx::query(sqlx::AssertSqlSafe(check_sql.as_str()))
+            .bind(session_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        let Some(existing) = existing_row
+            .map(|r| private_session_of(kind, &r, String::new()))
+            .transpose()
+            .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        if !self
+            .is_pg_private_session_sso_valid(kind, &existing)
+            .await?
+        {
+            self.end_private_session(
+                kind,
+                &existing.id,
+                "SSO provider disabled, ended, or SSO required",
+            )
+            .await?;
+            return Ok(None);
+        }
+        // A status page's "Sign readers out after" counts from the sign-in: a session past it
+        // ends here rather than renew, and one within it is renewed no further than its end
+        // (Node's `doesSignInStillCount` and `capRefreshTokenExpiry`).
+        let mut expires_at = Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS);
+        let ends_at = self
+            .private_session_ends_at(kind, &existing.resource_id, existing.created_at)
+            .await?;
+        if let Some(ends_at) = ends_at {
+            if ends_at <= Utc::now() {
+                self.end_private_session(kind, &existing.id, SIGN_IN_NO_LONGER_ACCEPTED_REASON)
+                    .await?;
+                return Ok(None);
+            }
+            expires_at = expires_at.min(ends_at);
+        }
+
+        let renewed = Uuid::new_v4().to_string();
+        let sql = format!(
+            r#"UPDATE "{sessions}" s SET "refreshToken" = $1,
+               "refreshTokenExpiresAt" = LEAST($2, s."createdAt" + (
+                   SELECT {length} FROM "{resource}" r WHERE r."_id" = s."{owner}"
+               )),
+               "lastActiveAt" = now(), "updatedAt" = now(), "version" = "version" + 1
+               WHERE "_id" = $3::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
+               RETURNING "_id", "{owner}" AS "resourceId", "{session_user}" AS "userId",
+               "createdAt", "refreshTokenExpiresAt", "isRevoked",
+               "{sso_col}" AS "ssoId", "{oidc_col}" AS "oidcId""#,
+            sessions = tables.sessions,
+            owner = tables.owner,
+            session_user = tables.session_user,
+            sso_col = tables.sso_col,
+            oidc_col = tables.oidc_col,
+            resource = tables.resource,
+            length = tables.session_length_sql("r"),
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(self.hash(&renewed))
+            .bind(expires_at)
+            .bind(session_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        row.map(|row| private_session_of(kind, &row, renewed))
+            .transpose()
+            .map_err(failed)
+    }
+
+    pub(super) async fn pg_end_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        session_id: &str,
+        reason: &str,
+    ) -> Result<(), AuthError> {
+        let sql = format!(
+            r#"UPDATE "{}" SET "isRevoked" = true, "revokedAt" = now(), "revokedReason" = $2,
+               "updatedAt" = now(), "version" = "version" + 1
+               WHERE "_id" = $1::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
+               RETURNING "_id""#,
+            private_tables(kind).sessions
+        );
+        let ended: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(session_id)
+            .bind(reason)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        self.record_readers_ended(kind, &ended).await;
+        Ok(())
+    }
+
+    pub(super) async fn pg_revoke_all_private_sessions(
+        &self,
+        kind: PrivateResourceKind,
+        private_user_id: &str,
+        reason: &str,
+    ) -> Result<usize, AuthError> {
+        let Some(user) = id_of(private_user_id) else {
+            return Ok(0);
+        };
+        let tables = private_tables(kind);
+        let sql = format!(
+            r#"UPDATE "{sessions}"
+               SET "isRevoked" = true, "revokedAt" = now(), "revokedReason" = $2,
+                   "updatedAt" = now(), "version" = "version" + 1
+               WHERE "{session_user}" = $1 AND "isRevoked" = false AND "deletedAt" IS NULL
+               RETURNING "_id""#,
+            sessions = tables.sessions,
+            session_user = tables.session_user,
+        );
+        let ended: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(user)
+            .bind(reason)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        self.record_readers_ended(kind, &ended).await;
+        Ok(ended.len())
+    }
+
+    pub(super) async fn pg_revoke_private_session(
+        &self,
+        session_id: &str,
+    ) -> Result<bool, AuthError> {
+        let Some(id) = id_of(session_id) else {
+            return Ok(false);
+        };
+        let mut revoked = false;
+        for kind in PRIVATE_KINDS {
+            let sql = format!(
+                r#"UPDATE "{}" SET "isRevoked" = true, "revokedAt" = now(),
+                   "revokedReason" = $2, "updatedAt" = now(), "version" = "version" + 1
+                   WHERE "_id" = $1 AND "isRevoked" = false AND "deletedAt" IS NULL
+                   RETURNING "_id""#,
+                private_tables(kind).sessions
+            );
+            let ended: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(id)
+                .bind(READER_SIGNED_OUT)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(failed)?;
+            self.record_readers_ended(kind, &ended).await;
+            revoked |= !ended.is_empty();
+        }
+        Ok(revoked)
+    }
+}
