@@ -32,9 +32,9 @@ const PERMISSIONS_TTL_MS: i64 = 60_000;
 /// generation read from Valkey when `CACHE_GENERATIONS_SHARED_READ_TTL_MS` does not say.
 const SHARED_READ_TTL_MS: i64 = 1_000;
 /// `GENERATION_TTL_SECONDS`, in ms: how long the last generation seen is remembered.
-const GENERATION_TTL_MS: i64 = 24 * 60 * 60_000;
+pub(crate) const GENERATION_TTL_MS: i64 = 24 * 60 * 60_000;
 /// `API_KEY_PERMISSIONS_GENERATION_NAMESPACE`.
-const GENERATION_NAMESPACE: &str = "api-key-permissions-generation";
+pub(crate) const GENERATION_NAMESPACE: &str = "api-key-permissions-generation";
 /// `MARKED_FOR_MS`: how long a credential presented is not taken off the rehash list again.
 const MARKED_FOR_MS: i64 = 10 * 60_000;
 /// `MASTER_API_KEY_CACHE_TTL_MS`.
@@ -418,7 +418,7 @@ impl PgAuthResolver {
                     GENERATION_TTL_MS,
                     now_ms,
                 );
-                (shared, self.shared_read_ttl_ms)
+                (shared, self.effective_generation_read_ttl_ms())
             }
             Err(error) => {
                 tracing::debug!(%error, "Generations of API key permissions: Valkey did not answer.");
@@ -553,8 +553,10 @@ mod tests {
     use super::super::test_support::{unreachable, ScriptedCache, TestClock};
     use super::super::PgAuthSettings;
     use super::*;
-    use ou_cache::CacheBackend as _;
+    use ou_cache::generations::CACHE_GENERATIONS_CHANNEL;
+    use ou_cache::{CacheBackend as _, LocalCacheBackend, PubSubBackend};
     use std::sync::atomic::Ordering;
+    use std::sync::Arc;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -632,6 +634,64 @@ mod tests {
         valkey.fails_reads.store(false, Ordering::SeqCst);
         clock.set(NOW_MS + 10_002 + SHARED_READ_TTL_MS + 1);
         assert_eq!(resolver.permissions_generation("p").await, "4");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn generations_kept_30s_while_subscribed_and_updated_on_bump() -> TestResult {
+        let clock = TestClock::at(NOW_MS);
+        let key = format!("{GENERATION_NAMESPACE}-p");
+        let valkey = ScriptedCache::holding(&key, "3");
+        let pubsub = Arc::new(LocalCacheBackend::new(64));
+
+        let resolver = Arc::new(
+            unreachable(PgAuthSettings::default())
+                .await?
+                .with_clock(clock.clone())
+                .with_shared_cache(valkey.clone()),
+        );
+        // Without subscription: 1 s TTL.
+        assert!(!resolver.is_generations_pubsub_subscribed());
+        assert_eq!(resolver.permissions_generation("p").await, "3");
+        valkey
+            .set(&key, "4".to_string(), std::time::Duration::from_secs(60))
+            .await?;
+        clock.set(NOW_MS + 1_500);
+        assert_eq!(resolver.permissions_generation("p").await, "4");
+
+        // Subscribe to bumps: TTL stretches to 30 s, and pre-subscription cache is cleared once.
+        let handle = resolver.listen_for_generation_bumps(pubsub.as_ref()).await?;
+        assert!(resolver.is_generations_pubsub_subscribed());
+        assert_eq!(resolver.permissions_generation("p").await, "4");
+
+        // Mutate Valkey silently without publishing a bump: 15 s later, still kept at "4" (no Valkey read)!
+        valkey
+            .set(&key, "5".to_string(), std::time::Duration::from_secs(60))
+            .await?;
+        clock.set(NOW_MS + 16_500);
+        assert_eq!(resolver.permissions_generation("p").await, "4");
+
+        // Publish a cross-pod bump: immediately updates to "6" without waiting for 30 s!
+        pubsub
+            .publish(
+                CACHE_GENERATIONS_CHANNEL,
+                serde_json::json!([GENERATION_NAMESPACE, "p", "6"]).to_string(),
+            )
+            .await?;
+        for _ in 0..50 {
+            if resolver.permissions_generation("p").await == "6" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(resolver.permissions_generation("p").await, "6");
+
+        // Untracked key bump is ignored (no cache pollution).
+        assert!(!resolver.apply_generation_bump(
+            &serde_json::json!([GENERATION_NAMESPACE, "untracked", "9"]).to_string()
+        ));
+
+        handle.abort();
         Ok(())
     }
 }
