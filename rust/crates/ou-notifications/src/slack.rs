@@ -1344,6 +1344,48 @@ impl SlackClient {
         }
     }
 
+    /// Posts a plain mrkdwn reply to a Slack thread (`SlackUtil.sendMessageToThread`),
+    /// returning the posted message's `ts`. Falls back to the main channel when the thread
+    /// root has been deleted (`thread_not_found` / `message_not_found`).
+    pub async fn chat_post_thread_text(
+        &self,
+        auth_token: &str,
+        channel: &str,
+        thread_ts: &str,
+        text: &str,
+    ) -> Result<String, SlackError> {
+        let mut include_thread = !thread_ts.is_empty();
+        loop {
+            let mut payload = Map::new();
+            payload.insert("channel".to_owned(), json!(channel));
+            payload.insert("text".to_owned(), json!(text));
+            payload.insert("unfurl_links".to_owned(), Value::Bool(false));
+            payload.insert("unfurl_media".to_owned(), Value::Bool(false));
+            if include_thread {
+                payload.insert("thread_ts".to_owned(), json!(thread_ts));
+            }
+            match self
+                .post_json_api("chat.postMessage", auth_token, &Value::Object(payload))
+                .await
+            {
+                Ok(body) => {
+                    return Ok(body
+                        .get("ts")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned());
+                }
+                Err(SlackError::Api { ref code, .. })
+                    if include_thread
+                        && matches!(code.as_str(), "thread_not_found" | "message_not_found") =>
+                {
+                    include_thread = false;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
     /// Updates an existing Slack message via `chat.update` (the top-level `text`
     /// escaped and left out when empty, as Node's `SlackUtil.updateMessage` sends it).
     pub async fn chat_update(
@@ -1799,6 +1841,70 @@ impl SlackClient {
             }
         }
         // Slack answers the newest first.
+        messages.reverse();
+        Ok(messages)
+    }
+
+    /// Fetches raw messages in a Slack thread via `conversations.replies` (oldest-first).
+    pub async fn conversations_replies(
+        &self,
+        auth_token: &str,
+        channel: &str,
+        thread_ts: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>, SlackError> {
+        let url = format!(
+            "{}/conversations.replies",
+            self.api_base_url.trim_end_matches('/')
+        );
+        let form = vec![
+            ("channel", channel.to_owned()),
+            ("ts", thread_ts.to_owned()),
+            ("limit", limit.clamp(1, 200).to_string()),
+        ];
+        let body = self
+            .post_form_api(&url, auth_token, &form)
+            .await
+            .map_err(|code| SlackError::Api {
+                code: code.clone(),
+                message: code,
+            })?;
+        Ok(body
+            .get("messages")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Fetches raw recent messages in a Slack channel or DM via `conversations.history`,
+    /// ordered oldest-first (matching `SlackAPI.getConversationHistory`).
+    pub async fn conversations_history_raw(
+        &self,
+        auth_token: &str,
+        channel: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>, SlackError> {
+        let url = format!(
+            "{}/conversations.history",
+            self.api_base_url.trim_end_matches('/')
+        );
+        let form = vec![
+            ("channel", channel.to_owned()),
+            ("limit", limit.clamp(1, 200).to_string()),
+        ];
+        let body = self
+            .post_form_api(&url, auth_token, &form)
+            .await
+            .map_err(|code| SlackError::Api {
+                code: code.clone(),
+                message: code,
+            })?;
+        let mut messages = body
+            .get("messages")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        // Slack returns newest-first; reverse into oldest-first conversation order.
         messages.reverse();
         Ok(messages)
     }

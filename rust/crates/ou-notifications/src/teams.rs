@@ -2162,6 +2162,78 @@ impl MicrosoftTeamsClient {
         })
     }
 
+    /// Sends an arbitrary Bot Framework activity (`MicrosoftTeamsAiAnswer.toActivity`, typing
+    /// indicator, or text reply) to `conversation_id`, returning its activity ID.
+    pub async fn send_activity(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        bot_token: &str,
+        activity: &Value,
+    ) -> Result<String, TeamsError> {
+        self.post_activity(service_url, conversation_id, bot_token, activity)
+            .await
+    }
+
+    /// Sends a Bot Framework `{ "type": "typing" }` activity in a personal or group chat while
+    /// OneUptime AI writes an answer (`MicrosoftTeams.sendAnswerPlaceholder`).
+    pub async fn send_typing(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        bot_token: &str,
+    ) -> Result<(), TeamsError> {
+        let activity = json!({ "type": "typing" });
+        let _ = self
+            .post_activity(service_url, conversation_id, bot_token, &activity)
+            .await?;
+        Ok(())
+    }
+
+    /// Replaces an existing Bot Framework activity in place (`PUT .../activities/{activity_id}`)
+    /// with an arbitrary activity payload (such as an AI-labeled answer replacing `"Looking into it…"`).
+    pub async fn update_activity(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        activity_id: &str,
+        bot_token: &str,
+        activity: &Value,
+    ) -> Result<(), TeamsError> {
+        let mut payload = activity.clone();
+        if let Some(map) = payload.as_object_mut() {
+            map.insert("id".to_owned(), json!(activity_id));
+        }
+        let response = self
+            .client
+            .put(format!(
+                "{}/v3/conversations/{}/activities/{}",
+                service_url.trim_end_matches('/'),
+                conversation_id.trim(),
+                activity_id.trim()
+            ))
+            .bearer_auth(bot_token)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|err| TeamsError::Transport(err.to_string()))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let message = response.text().await.unwrap_or_default();
+        let answer: Value = serde_json::from_str(&message).unwrap_or(Value::Null);
+        Err(TeamsError::Api {
+            status_code: status.as_u16(),
+            code: answer
+                .pointer("/error/code")
+                .or_else(|| answer.get("code"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            message,
+        })
+    }
+
     /// Says something in a channel's thread or a chat as the bot, in Markdown
     /// (`sendTextReplyToChannelThread`): its activity. A thread's `conversation_id` is
     /// `<channel>;messageid=<its first message>`.
@@ -2704,6 +2776,61 @@ impl MicrosoftTeamsClient {
                 .map(str::to_owned),
             message: text,
         })
+    }
+
+    /// Fetches recent raw chat messages for a 1:1 / personal Teams chat via Microsoft Graph
+    /// (`GET /v1.0/chats/{chatId}/messages?$top={limit}`).
+    pub async fn chat_messages_raw(
+        &self,
+        graph_token: &str,
+        chat_id: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>, TeamsError> {
+        let encoded_chat = utf8_percent_encode(chat_id.trim(), URI_COMPONENT).to_string();
+        let url = format!(
+            "{}/v1.0/chats/{encoded_chat}/messages?$top={}",
+            self.graph_origin(),
+            limit.clamp(1, 50)
+        );
+        let page = self.graph_get(graph_token, &url).await?;
+        Ok(page
+            .get("value")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Fetches a Teams channel thread's replies plus its root message via Microsoft Graph
+    /// (`MicrosoftTeams.getConversationHistoryTurns`).
+    pub async fn channel_thread_messages_raw(
+        &self,
+        graph_token: &str,
+        team_id: &str,
+        channel_id: &str,
+        root_message_id: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>, TeamsError> {
+        let origin = self.graph_origin();
+        let team = team_id.trim();
+        let channel = channel_id.trim();
+        let root = root_message_id.trim();
+        let replies_url = format!(
+            "{origin}/v1.0/teams/{team}/channels/{channel}/messages/{root}/replies?$top={}",
+            limit.clamp(1, 50)
+        );
+        let mut raw_messages = match self.graph_get(graph_token, &replies_url).await {
+            Ok(page) => page
+                .get("value")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        let root_url = format!("{origin}/v1.0/teams/{team}/channels/{channel}/messages/{root}");
+        if let Ok(root_msg) = self.graph_get(graph_token, &root_url).await {
+            raw_messages.push(root_msg);
+        }
+        Ok(raw_messages)
     }
 
     /// Archives a Microsoft Teams channel via Microsoft Graph.
