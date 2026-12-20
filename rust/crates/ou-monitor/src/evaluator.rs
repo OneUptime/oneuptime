@@ -20,7 +20,9 @@ use crate::criteria::{
 use crate::criteria_types::{
     is_infrastructure_monitor_type, is_telemetry_monitor_type, monitor_type,
 };
-use crate::evaluation_summary::{MonitorEvaluationEvent, MonitorEvaluationSummary};
+use crate::evaluation_summary::{
+    MonitorEvaluationEvent, MonitorEvaluationSummary, SkippedIncomingRequestsNote,
+};
 use crate::evidence_redaction::{
     redact_json, redact_text, redact_url, strip_agent_credentials, to_stored_check,
 };
@@ -29,7 +31,8 @@ use crate::grouping::{
     WHOLE_MONITOR_FINGERPRINT,
 };
 use crate::heartbeat_state::{
-    HeartbeatWrite, MonitorHeartbeatState, SERVER_REPORT_WRITE_EVERY_SECONDS,
+    HeartbeatEvaluation, HeartbeatKind, HeartbeatWrite, MonitorHeartbeatState,
+    SERVER_REPORT_WRITE_EVERY_SECONDS,
 };
 use crate::history::{ClickHouseMonitorSeriesReader, CriteriaInEffect, MonitorSeriesReader};
 use crate::incoming_request::{
@@ -815,6 +818,11 @@ impl PgMonitorEvaluator {
         self.series_reader.is_some()
     }
 
+    /// Background lease renewer attached to this evaluator, if any.
+    pub fn lock_renewer(&self) -> Option<Arc<dyn LockLeaseRenewer>> {
+        self.lock_renewer.clone()
+    }
+
     /// Returns the configured [`MonitorHeartbeatState`], if any.
     pub fn heartbeat_state(&self) -> Option<&MonitorHeartbeatState> {
         self.heartbeat_state.as_ref()
@@ -1124,11 +1132,25 @@ impl PgMonitorEvaluator {
         presented_key: Option<PresentedKey<'_>>,
         now: DateTime<Utc>,
     ) -> Result<Evaluation, EvaluationError> {
+        self.evaluate_incoming_request_with_options(request, presented_key, None, now)
+            .await
+    }
+
+    /// Like [`Self::evaluate_incoming_request`], carrying an optional
+    /// [`SkippedIncomingRequestsNote`] recorded at the top of the evaluation's
+    /// summary events (Node's `MonitorResourceOptions.skippedIncomingRequests`).
+    pub async fn evaluate_incoming_request_with_options(
+        &self,
+        request: &Value,
+        presented_key: Option<PresentedKey<'_>>,
+        skipped: Option<&SkippedIncomingRequestsNote>,
+        now: DateTime<Utc>,
+    ) -> Result<Evaluation, EvaluationError> {
         let monitor_id = id_in(request, "monitorId")
             .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
         let guard = self.hold_lock(monitor_id).await?;
         let evaluated = self
-            .evaluate_incoming_held(monitor_id, request, presented_key, now, &guard)
+            .evaluate_incoming_held(monitor_id, request, presented_key, skipped, now, &guard)
             .await;
         guard.release().await;
         evaluated
@@ -1414,6 +1436,7 @@ impl PgMonitorEvaluator {
                     summary,
                     configured_dest,
                     started,
+                    true,
                 )
                 .await;
         }
@@ -1433,6 +1456,7 @@ impl PgMonitorEvaluator {
             summary,
             configured_dest,
             started,
+            true,
         )
         .await
     }
@@ -1442,6 +1466,7 @@ impl PgMonitorEvaluator {
         monitor_id: Uuid,
         request: &Value,
         presented_key: Option<PresentedKey<'_>>,
+        skipped: Option<&SkippedIncomingRequestsNote>,
         now: DateTime<Utc>,
         guard: &EvaluationLockGuard,
     ) -> Result<Evaluation, EvaluationError> {
@@ -1483,19 +1508,69 @@ impl PgMonitorEvaluator {
             self.stamp_first_measured(&monitor, monitor_id, now).await;
         }
         let is_incoming = monitor.identity.monitor_type == INCOMING_REQUEST;
+        let mut wrote_latest_request = false;
         if is_incoming && !only_check && truthy(request.get("incomingRequestReceivedAt")) {
+            let received_at =
+                parse_payload_timestamp(request.get("incomingRequestReceivedAt")).unwrap_or(now);
             if let Some(hb) = &self.heartbeat_state {
-                let received_at = parse_payload_timestamp(request.get("incomingRequestReceivedAt"))
-                    .unwrap_or(now);
                 hb.record_incoming_request(monitor_id, received_at).await;
+                let fp = MonitorHeartbeatState::get_incoming_request_fingerprint(
+                    request,
+                    &monitor.steps,
+                );
+                let write_due = skipped.is_some()
+                    || hb
+                        .is_write_due(monitor_id, HeartbeatWrite::IncomingRequest, Some(&fp))
+                        .await;
+                if write_due {
+                    self.keep_latest_request(
+                        monitor_id,
+                        request,
+                        monitor.keep_response_content,
+                        now,
+                    )
+                    .await?;
+                    hb.mark_written(
+                        monitor_id,
+                        HeartbeatWrite::IncomingRequest,
+                        Some(&fp),
+                        MonitorHeartbeatState::get_incoming_request_write_every_seconds(
+                            &monitor.steps,
+                        ),
+                    )
+                    .await;
+                    wrote_latest_request = true;
+                } else {
+                    tracing::debug!(
+                        "{monitor_id} - Incoming request not written: the same request was written moments ago."
+                    );
+                }
+            } else {
+                // Before the request is judged, so a monitor whose criteria are
+                // not judged here still has its latest request.
+                self.keep_latest_request(monitor_id, request, monitor.keep_response_content, now)
+                    .await?;
+                wrote_latest_request = true;
             }
-            // Before the request is judged, so a monitor whose criteria are
-            // not judged here still has its latest request.
-            self.keep_latest_request(monitor_id, request, monitor.keep_response_content, now)
-                .await?;
         }
-        self.judge_check(&monitor, monitor_id, request, None, now, evaluation, guard)
-            .await
+        let result = self
+            .judge_check_with_options(
+                &monitor,
+                monitor_id,
+                request,
+                None,
+                now,
+                evaluation,
+                guard,
+                skipped,
+                only_check || wrote_latest_request,
+            )
+            .await?;
+        if is_incoming {
+            self.mark_heartbeat_evaluated(&monitor, monitor_id, request, &result)
+                .await;
+        }
+        Ok(result)
     }
 
     async fn evaluate_server_held(
@@ -1653,8 +1728,12 @@ impl PgMonitorEvaluator {
             )
             .await?;
         }
-        self.judge_check(&monitor, monitor_id, request, None, now, evaluation, guard)
-            .await
+        let result = self
+            .judge_check(&monitor, monitor_id, request, None, now, evaluation, guard)
+            .await?;
+        self.mark_heartbeat_evaluated(&monitor, monitor_id, request, &result)
+            .await;
+        Ok(result)
     }
 
     async fn evaluate_network_device_held(
@@ -1930,6 +2009,25 @@ impl PgMonitorEvaluator {
         evaluation: Evaluation,
         guard: &EvaluationLockGuard,
     ) -> Result<Evaluation, EvaluationError> {
+        self.judge_check_with_options(
+            monitor, monitor_id, response, step_id, now, evaluation, guard, None, true,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn judge_check_with_options(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+        response: &Value,
+        step_id: Option<&str>,
+        now: DateTime<Utc>,
+        evaluation: Evaluation,
+        guard: &EvaluationLockGuard,
+        skipped: Option<&SkippedIncomingRequestsNote>,
+        attach_incoming_summary: bool,
+    ) -> Result<Evaluation, EvaluationError> {
         let Some(step) = find_step_to_judge(&monitor.steps, step_id) else {
             return Ok(evaluation);
         };
@@ -1954,7 +2052,13 @@ impl PgMonitorEvaluator {
             criteria_in_effect: criteria_in_effect.as_ref(),
             receiving_coverage: self.receiving_coverage.as_ref(),
         };
-        let (verdict, summary) = judge_step_async(&async_ctx, step, response).await?;
+        let (verdict, mut summary) = judge_step_async(&async_ctx, step, response).await?;
+        if let Some(note) = skipped {
+            let mut skipped_events =
+                MonitorEvaluationSummary::describe_skipped_incoming_requests(note, now);
+            skipped_events.append(&mut summary.events);
+            summary.events = skipped_events;
+        }
         let probe_name = match probe_id {
             Some(pid) => self.lookup_probe_name(pid).await,
             None => None,
@@ -1974,8 +2078,48 @@ impl PgMonitorEvaluator {
             summary,
             configured_dest,
             started,
+            attach_incoming_summary,
         )
         .await
+    }
+
+    /// Records what a heartbeat monitor evaluation judged in [`MonitorHeartbeatState`] so
+    /// subsequent sweeps skip it while unchanged and within its shortest heartbeat window.
+    async fn mark_heartbeat_evaluated(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+        request: &Value,
+        evaluation: &Evaluation,
+    ) {
+        let Some(hb) = &self.heartbeat_state else {
+            return;
+        };
+        let (kind, received_at) = if monitor.identity.monitor_type == INCOMING_REQUEST {
+            (
+                HeartbeatKind::IncomingRequest,
+                parse_payload_timestamp(request.get("incomingRequestReceivedAt")),
+            )
+        } else if monitor.identity.monitor_type == monitor_type::INCOMING_EMAIL {
+            (
+                HeartbeatKind::IncomingEmail,
+                parse_payload_timestamp(request.get("emailReceivedAt")),
+            )
+        } else {
+            return;
+        };
+        let status_owned = evaluation
+            .status_changed_to
+            .clone()
+            .or_else(|| monitor.current_status.map(|s| s.to_string()));
+        hb.mark_evaluated(&HeartbeatEvaluation {
+            kind,
+            monitor_id,
+            received_at,
+            monitor_steps: &monitor.steps,
+            monitor_status_id: status_owned.as_deref(),
+        })
+        .await;
     }
 
     async fn lookup_probe_name(&self, probe_id: Uuid) -> Option<String> {
@@ -2042,6 +2186,7 @@ impl PgMonitorEvaluator {
         mut summary: MonitorEvaluationSummary,
         configured_destination: Option<String>,
         started: Instant,
+        attach_incoming_summary: bool,
     ) -> Result<Evaluation, EvaluationError> {
         ensure_lock_held(guard)?;
         let current = self.read_current_status(monitor, monitor_id).await?;
@@ -2179,7 +2324,7 @@ impl PgMonitorEvaluator {
             now,
             started,
         );
-        if monitor.identity.monitor_type == INCOMING_REQUEST {
+        if monitor.identity.monitor_type == INCOMING_REQUEST && attach_incoming_summary {
             self.attach_incoming_evaluation_summary(monitor_id, &summary)
                 .await;
         }

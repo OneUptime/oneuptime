@@ -6,11 +6,13 @@
 
 mod approval;
 mod autonomy;
+mod chat_approvals;
 mod command_rounds;
 mod commands;
 mod fix_card;
 mod lasting_fix;
 mod mcp_round;
+mod openstack_workflow_fix;
 mod plan;
 mod queue;
 mod service;

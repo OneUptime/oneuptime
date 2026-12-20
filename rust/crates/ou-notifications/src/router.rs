@@ -258,6 +258,10 @@ pub struct NotificationRouterState {
     /// product's own decision, as the member who pressed. Without it a press is answered that it
     /// could not be checked.
     pub playbook_approvals: Option<Arc<dyn crate::playbook_approval::PlaybookApprovalPresses>>,
+    /// What decides a press of a proposed AI fix's Review and approve, Approve and run, or
+    /// Dismiss in Slack and Microsoft Teams (`WorkspaceRemediationActions`, `#15545`).
+    pub remediation_approvals:
+        Option<Arc<dyn crate::remediation_approval::RemediationApprovalPresses>>,
     pub email_event_secrets: EmailEventSecrets,
     pub webhook_ssrf_policy: SsrfPolicy,
     pub webhook_retry_delays: [Duration; 2],
@@ -301,6 +305,10 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("teams_app", &self.teams_app)
             .field("has_token_signing_key", &self.token_signing_key.is_some())
             .field("has_playbook_approvals", &self.playbook_approvals.is_some())
+            .field(
+                "has_remediation_approvals",
+                &self.remediation_approvals.is_some(),
+            )
             .field("has_project_sends", &self.project_sends.is_some())
             .finish()
     }
@@ -383,6 +391,7 @@ impl Default for NotificationRouterState {
             bot_verifier: None,
             token_signing_key: None,
             playbook_approvals: None,
+            remediation_approvals: None,
             email_event_secrets: EmailEventSecrets::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
             webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],

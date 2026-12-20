@@ -22,6 +22,8 @@ use ou_workers::queues::QueueName;
 use ou_workers::WorkerRuntime;
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
 
 /// The names of the monitor reports' jobs (Node's `TelemetryType`s).
 pub mod jobs {
@@ -30,6 +32,12 @@ pub mod jobs {
     /// A request for an Incoming Request monitor
     /// (`IncomingRequestIngestJobData`, [`crate::incoming_request`]).
     pub const INCOMING_REQUEST_INGEST: &str = "incoming-request-ingest";
+    /// A monitor's coalesced waiting incoming requests
+    /// (`IncomingRequestPendingJobData`, Node's `TelemetryType.IncomingRequestPending`).
+    pub const INCOMING_REQUEST_PENDING: &str = "incoming-request-pending";
+    /// A sweep-dispatched monitor evaluation job
+    /// (`MonitorSweepEvaluationJobData`, Node's `monitor-sweep-evaluation`).
+    pub const MONITOR_SWEEP_EVALUATION: &str = "monitor-sweep-evaluation";
 }
 
 /// The queue monitor reports wait in (Node's `QueueName.MonitorIngest`).
@@ -49,6 +57,53 @@ pub fn ingest_job(job_name: &str, data: Value) -> EnqueueJob {
         }),
     );
     job.max_attempts = QUEUE.policy().retry.max_attempts;
+    job
+}
+
+/// Deduplication key for a monitor's waiting `incoming-request-pending` job
+/// (`TelemetryQueueService.getIncomingRequestPendingDeduplicationId`).
+pub fn incoming_request_pending_dedup_key(secret_key_hash: &str) -> String {
+    format!("incoming-request-pending-{secret_key_hash}")
+}
+
+/// Builds a `keepLastIfActive`-deduplicated `incoming-request-pending` job on
+/// [`QUEUE`] (`TelemetryQueueService.addIncomingRequestPendingJob`).
+pub fn incoming_request_pending_job(secret_key_hash: &str, delay: Duration) -> EnqueueJob {
+    let mut job = ingest_job(
+        jobs::INCOMING_REQUEST_PENDING,
+        json!({
+            "secretKeyHash": secret_key_hash,
+        }),
+    );
+    job.delay = delay;
+    job.waiting_dedup_key = Some(incoming_request_pending_dedup_key(secret_key_hash));
+    job
+}
+
+/// Deduplication key for a sweep-dispatched monitor evaluation job
+/// (`TelemetryQueueService.addMonitorSweepEvaluationJobsBulk`).
+pub fn monitor_sweep_evaluation_dedup_key(kind: &str, monitor_id: Uuid) -> String {
+    format!("monitor-sweep-{kind}-{monitor_id}")
+}
+
+/// Builds a `keepLastIfActive`-deduplicated `monitor-sweep-evaluation` job on
+/// [`QUEUE`] (`TelemetryQueueService.addMonitorSweepEvaluationJobsBulk`).
+pub fn monitor_sweep_evaluation_job(
+    kind: &str,
+    monitor_id: Uuid,
+    project_id: Uuid,
+    payload: Value,
+) -> EnqueueJob {
+    let mut job = ingest_job(
+        jobs::MONITOR_SWEEP_EVALUATION,
+        json!({
+            "kind": kind,
+            "monitorId": monitor_id.to_string(),
+            "projectId": project_id.to_string(),
+            "payload": payload,
+        }),
+    );
+    job.waiting_dedup_key = Some(monitor_sweep_evaluation_dedup_key(kind, monitor_id));
     job
 }
 
@@ -96,6 +151,16 @@ pub trait IngestJob: Send + Sync + std::fmt::Debug {
     /// Applies one report, as it was queued; a check says what it did to
     /// its monitor.
     async fn apply(&self, data: &Value) -> Result<Option<Evaluation>, IngestError>;
+    /// Applies one report with queue attempt context (`is_final_attempt` is `true` on the
+    /// job's last attempt before dead-lettering). Defaults to [`Self::apply`].
+    async fn apply_with_context(
+        &self,
+        data: &Value,
+        is_final_attempt: bool,
+    ) -> Result<Option<Evaluation>, IngestError> {
+        let _ = is_final_attempt;
+        self.apply(data).await
+    }
 }
 
 /// Runs a monitor report's job: a report applied or dropped completes it, one
@@ -109,7 +174,8 @@ struct IngestJobHandler {
 impl WorkerJobHandler for IngestJobHandler {
     async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
         let data = ctx.payload.get("data").cloned().unwrap_or(Value::Null);
-        match self.job.apply(&data).await {
+        let is_final_attempt = ctx.max_attempts > 0 && ctx.attempt >= ctx.max_attempts;
+        match self.job.apply_with_context(&data, is_final_attempt).await {
             Ok(_) => Ok(()),
             Err(IngestError::Dropped(reason)) => {
                 tracing::debug!(job = ctx.job_name, "{reason} The report was dropped.");

@@ -92,6 +92,15 @@ pub(crate) async fn attach_request_id(request: Request, next: Next) -> Response 
     CURRENT_REQUEST_ID.scope(req_id, next.run(request)).await
 }
 
+/// Publishes realtime create events for analytics (ClickHouse) models that declare
+/// `enableRealtimeEventsOn: { create: true }` (such as `ExceptionItemV3`), without
+/// coupling `ou-analytics-api` directly to `ou-realtime`.
+pub trait AnalyticsRealtimeEmitter: Send + Sync + std::fmt::Debug {
+    /// Emits a create event for `record_id` in `table` under `tenant_id`, carrying the
+    /// record's optional owner resource ID (e.g. `serviceId` for `ExceptionItemV3`).
+    fn emit_create(&self, table: &str, tenant_id: &str, record_id: &str, owner_id: Option<&str>);
+}
+
 /// Shared state passed to all `ou-analytics-api` Axum routers.
 #[derive(Clone)]
 pub struct AnalyticsApiState {
@@ -119,6 +128,9 @@ pub struct AnalyticsApiState {
     /// Where the writes these routes make for a person round the database's hooks are recorded
     /// (Node's `AuditLogService`): the Enterprise audit log; none on the Community Edition.
     audit_log: Option<Arc<dyn ou_db_pg::AuditEmitter>>,
+    /// Where newly created analytics rows that enable realtime events (e.g. `ExceptionItemV3`)
+    /// are announced to live dashboard subscribers (`AnalyticsDatabaseService.onTriggerRealtime`).
+    realtime_emitter: Option<Arc<dyn AnalyticsRealtimeEmitter>>,
 }
 
 /// The caller resolver holds the secrets sessions are signed with: it is not printed.
@@ -148,7 +160,22 @@ impl AnalyticsApiState {
             callers,
             compatible_query_limit: None,
             audit_log: None,
+            realtime_emitter: None,
         }
+    }
+
+    /// Announces newly created rows of realtime-enabled analytics tables on `emitter`.
+    pub fn with_realtime_emitter(
+        mut self,
+        emitter: Option<Arc<dyn AnalyticsRealtimeEmitter>>,
+    ) -> Self {
+        self.realtime_emitter = emitter;
+        self
+    }
+
+    /// Where newly created rows of realtime-enabled analytics tables are announced.
+    pub fn realtime_emitter(&self) -> Option<&dyn AnalyticsRealtimeEmitter> {
+        self.realtime_emitter.as_deref()
     }
 
     /// Records the writes these routes make for a person round the database's hooks - a merge

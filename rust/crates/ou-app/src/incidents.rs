@@ -29,6 +29,7 @@ use ou_base_api::AuthResolver;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::InteractionProps;
+use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
 use ou_domain_incidents::incidents_api::{
     read_ai_outcome_records, read_ai_outcomes, AiOutcomeRecordsRequest,
@@ -44,7 +45,7 @@ use ou_domain_incidents::policy_runs::undelivered_level::UndeliveredLevels;
 use ou_domain_incidents::setup_health::SetupHealthSettings;
 use ou_domain_incidents::state::{
     DomainError, IncidentsDomainState, IncidentsSharedParts, NotificationDispatcher, OnCallStore,
-    SystemClock,
+    OnCallTestPageEventsObserver, SystemClock,
 };
 use ou_domain_incidents::{LiveAiDraftProvider, LiveNotificationDispatcher, PgTranscriptProvider};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
@@ -53,6 +54,8 @@ use ou_model_hooks::DashboardUrl;
 use ou_notifications::messaging_push::ExpoPushClient;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
 use serde_json::Value;
+use sqlx::PgPool;
+use uuid::Uuid;
 
 use crate::features::{Context, WiredParts};
 use crate::keys;
@@ -232,6 +235,10 @@ pub fn router(
     state.set_twilio_accounts(twilio_accounts);
     state.set_public_base_url(&context.config.base_url());
     state.set_schedule_change_teller(schedule_change_teller);
+    state.set_test_page_events(Arc::new(SaasTestPageEventsObserver {
+        pool: context.datastores.postgres.clone(),
+        analytics: context.database.saas_analytics(),
+    }));
     let mut warnings = Vec::new();
     let server_products =
         ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
@@ -280,6 +287,60 @@ pub fn router(
 /// the tool's caller - an API key too, as Node's tool read them.
 #[derive(Debug, Clone)]
 pub struct DomainAiOutcomes(pub Arc<IncidentsDomainState>);
+
+/// Forwards test-page send and acknowledgement events to [`SaasAnalytics`] (`#15568`).
+struct SaasTestPageEventsObserver {
+    pool: PgPool,
+    analytics: Arc<SaasAnalytics>,
+}
+
+impl OnCallTestPageEventsObserver for SaasTestPageEventsObserver {
+    fn on_test_page_sent(
+        &self,
+        project_id: &str,
+        execution_log_id: &str,
+        sent_by_user_id: &str,
+        kind: &str,
+        record_kind: &str,
+    ) {
+        let (Ok(pid), Ok(uid)) = (
+            Uuid::parse_str(project_id),
+            Uuid::parse_str(sent_by_user_id),
+        ) else {
+            return;
+        };
+        self.analytics.on_test_page_sent(
+            self.pool.clone(),
+            pid,
+            execution_log_id.to_string(),
+            uid,
+            kind.to_string(),
+            record_kind.to_string(),
+        );
+    }
+
+    fn on_test_page_acknowledged(
+        &self,
+        project_id: &str,
+        execution_log_id: &str,
+        acknowledged_by_user_id: &str,
+        channel: &str,
+    ) {
+        let (Ok(pid), Ok(uid)) = (
+            Uuid::parse_str(project_id),
+            Uuid::parse_str(acknowledged_by_user_id),
+        ) else {
+            return;
+        };
+        self.analytics.on_test_page_acknowledged(
+            self.pool.clone(),
+            pid,
+            execution_log_id.to_string(),
+            uid,
+            channel.to_string(),
+        );
+    }
+}
 
 /// What a refused or failed read of AI Results tells the tool: the route's status and words.
 fn ai_outcomes_read_error(error: DomainError) -> AiOutcomesReadError {

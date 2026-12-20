@@ -125,6 +125,11 @@ impl Settings {
         self.values.contains_key(key)
     }
 
+    /// Whether no setting is set.
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
     /// The keys, in the order they first appear.
     pub fn keys(&self) -> &[String] {
         &self.order
@@ -275,6 +280,36 @@ pub fn set_config_value(contents: &str, key: &str, value: &str) -> String {
     } else {
         format!("{contents}\n{key}={value}\n")
     }
+}
+
+/// The installer's `set_config_literal` / `config_env_with_literal`
+/// (packages/Home/Scripts/Install.sh): writes `KEY=VALUE` verbatim with no
+/// shell or `sed` interpretation on every line starting with `KEY=`, or appends
+/// `KEY=VALUE\n` when none does.
+pub fn set_config_literal(contents: &str, key: &str, value: &str) -> String {
+    let start = format!("{key}=");
+    let mut found = false;
+    let mut out = String::with_capacity(contents.len() + key.len() + value.len() + 2);
+    for line in contents.split('\n') {
+        if line.is_empty() && contents.ends_with('\n') && out.len() == contents.len() {
+            continue;
+        }
+        if line.starts_with(&start) {
+            out.push_str(&start);
+            out.push_str(value);
+            out.push('\n');
+            found = true;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if !found {
+        out.push_str(&start);
+        out.push_str(value);
+        out.push('\n');
+    }
+    out
 }
 
 /// How `value` is written after `KEY=` so that WithConfig.sh, which npm

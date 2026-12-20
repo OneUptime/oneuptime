@@ -175,6 +175,10 @@ const INTEGRATION_CREDENTIALS = [
     "ACME_DNS_ROUTE53_SECRET_ACCESS_KEY",
   ),
   inIntegrations("captcha.secretKey", "CAPTCHA_SECRET_KEY"),
+  inIntegrations(
+    "analytics.googleAnalytics.measurementProtocolApiSecret",
+    "GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET",
+  ),
   inIntegrations("marketing.webhook.secret", "MARKETING_WEBHOOK_SECRET"),
   inIntegrations("inboundEmail.webhookSecret", "INBOUND_EMAIL_WEBHOOK_SECRET"),
   inIntegrations("expo.accessToken", "EXPO_ACCESS_TOKEN"),

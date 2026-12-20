@@ -45,6 +45,8 @@ ou-markdown.workspace = true
 # The entry an incident's feed gets when a merged AI pull request did one of its postmortem's
 # action items.
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+# Slack and Microsoft Teams action handlers & modal/card types for AI remediation approvals (#15545).
+ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 # What a resource AI agent will make of a command, judged before it is queued (Node's
 # chokepoint): the same pure policy the agent enforces.
 ou-resource-policy.workspace = true

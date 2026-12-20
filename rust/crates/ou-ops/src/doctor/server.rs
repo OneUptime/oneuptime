@@ -56,7 +56,8 @@ fn server_link_of(entry: &Value, public_url: Option<&str>) -> Option<String> {
     answered_path_of(text_of(entry, "guidePath")).map(|guide| format!("{GUIDES_ORIGIN}{guide}"))
 }
 
-fn server_fix_of(entry: &Value, public_url: Option<&str>) -> Option<String> {
+/// ServerFindings.js's `serverFixOf`.
+pub fn server_fix_of(entry: &Value, public_url: Option<&str>) -> Option<String> {
     let place = server_link_of(entry, public_url);
     let sentence = text_of(entry, "fixSentence").filter(|text| !text.is_empty());
     match (
@@ -78,7 +79,8 @@ fn server_fix_of(entry: &Value, public_url: Option<&str>) -> Option<String> {
     }
 }
 
-fn server_guide_of(entry: &Value, fix: Option<&str>) -> Option<String> {
+/// ServerFindings.js's `serverGuideOf`.
+pub fn server_guide_of(entry: &Value, fix: Option<&str>) -> Option<String> {
     let guide = answered_path_of(text_of(entry, "guidePath"))
         .map(|path| format!("{GUIDES_ORIGIN}{path}"))?;
     (!fix.unwrap_or_default().contains(&guide)).then_some(guide)

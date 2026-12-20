@@ -46,6 +46,8 @@ pub struct Finding {
     pub server_checked_count: usize,
     /// The server's findings this one says in their place.
     pub covers: Vec<String>,
+    /// Whether this note is a reminder shown even under `--after-start`.
+    pub is_reminder: bool,
 }
 
 impl Finding {
@@ -64,6 +66,7 @@ impl Finding {
             unchecked_count: 0,
             server_checked_count: 0,
             covers: Vec::new(),
+            is_reminder: false,
         }
     }
 

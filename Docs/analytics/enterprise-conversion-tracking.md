@@ -356,12 +356,11 @@ Sign-up and the dashboard load Google Analytics alone, so
   `marketing-event-webhooks.md`), `value` the monthly recurring revenue after
   the change, and the plan is the one item.
 - **`purchase` when a trial converts.** That moment has no browser: Stripe
-  charges the card when the trial ends. So the Node.js server sent it, and the
-  Rust server does not yet (#14695): through the Measurement Protocol, with
-  `transaction_id` `first_payment:{projectId}` and the amount Stripe took as
-  `value` — only once a maintainer had created the Measurement Protocol API
-  secret and set `GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET`, which the
-  Rust server does not read, and only for a project
+  charges the card when the trial ends. So the server sends it, through the
+  Measurement Protocol, with `transaction_id` `first_payment:{projectId}` and
+  the amount Stripe took as `value` — only once a maintainer has created the
+  Measurement Protocol API secret and set
+  `GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET`, and only for a project
   whose row carries a campaign, which the signup form hands over only while
   measurement is allowed. The campaign goes with it as `campaign_details`,
   since no session is left for it to join (`first_payment` in
