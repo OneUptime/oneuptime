@@ -14,12 +14,14 @@
 
 use crate::json::is_uuid;
 use chrono::{DateTime, Utc};
+use hmac::{Hmac, Mac};
 use ou_crypto::{
     decrypt_with_rotation, legacy_hash_bare, timing_safe_equal, ENCRYPTED_VALUE_PREFIX,
 };
 use ou_db_pg::encrypted_json::{encrypted_fields, map_encrypted_texts};
 use parking_lot::Mutex;
 use serde_json::Value;
+use sha2::Sha256;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::fmt;
@@ -119,6 +121,25 @@ impl KeySecrets {
             .unwrap_or_default();
         let is_equal = timing_safe_equal(&presented, &stored);
         !presented.is_empty() && !stored.is_empty() && is_equal
+    }
+
+    /// Derives a project's Data Security MinHash fingerprint key from `ENCRYPTION_SECRET`
+    /// (`DataSecurityRunner.getFingerprintKey` -> `deriveFingerprintKey`).
+    ///
+    /// Matches `ou_data_classifier::fingerprint::derive_fingerprint_key` byte-for-byte
+    /// without exposing the raw encryption secret.
+    pub fn derive_data_security_fingerprint_key(&self, project_id: Uuid) -> String {
+        let message = format!("oneuptime-data-security-fingerprint:{project_id}");
+        Hmac::<Sha256>::new_from_slice(self.encryption_secret.as_bytes())
+            .map(|mut mac| {
+                mac.update(message.as_bytes());
+                mac.finalize()
+                    .into_bytes()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
