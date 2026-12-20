@@ -512,3 +512,89 @@ async fn a_certificate_lapi_does_not_trust_is_named_with_what_to_paste() -> Outc
     assert_eq!(tested.checks[0].remediation, None);
     Ok(())
 }
+
+#[tokio::test]
+async fn lapi_client_finds_and_deletes_non_oneuptime_decisions_and_tolerates_already_gone(
+) -> Outcome {
+    use ou_security_connectors::crowdsec::{CrowdSecLapiClient, CrowdSecScope};
+    use ou_security_connectors::testing::{answer, path_of, query_of, FakeApi};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let deleted_ids = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let deleted_for_handler = Arc::clone(&deleted_ids);
+    let alert_calls = Arc::new(AtomicUsize::new(0));
+    let alert_calls_for_handler = Arc::clone(&alert_calls);
+    let api = FakeApi::new(move |request, _| {
+        let path = path_of(request);
+        if path == "/v1/watchers/login" {
+            return Ok(answer(200, &json!({ "token": "jwt-tok-1" })));
+        }
+        if path == "/v1/alerts" {
+            let call = alert_calls_for_handler.fetch_add(1, Ordering::Relaxed);
+            if call == 0 {
+                // First authenticated call returns 401 -> client signs in again and retries.
+                return Ok(answer(401, &json!({ "message": "expired" })));
+            }
+            assert_eq!(query_of(request, "ip").as_deref(), Some("203.0.113.10"));
+            assert_eq!(
+                query_of(request, "has_active_decision").as_deref(),
+                Some("true")
+            );
+            assert_eq!(query_of(request, "limit").as_deref(), Some("0"));
+            return Ok(answer(
+                200,
+                &json!([
+                    {
+                        "id": 10,
+                        "decisions": [
+                            // Matches: CrowdSec ban on 203.0.113.10
+                            { "id": 101, "type": "ban", "scope": "Ip", "value": "203.0.113.10", "origin": "crowdsec", "scenario": "crowdsecurity/http-probing", "duration": "3h59m" },
+                            // Duplicate id across alert -> deduped
+                            { "id": 101, "type": "ban", "scope": "Ip", "value": "203.0.113.10", "origin": "crowdsec", "scenario": "crowdsecurity/http-probing", "duration": "3h59m" },
+                            // Manual ban -> also lifted
+                            { "id": 102, "type": "captcha", "scope": "Ip", "value": "::ffff:203.0.113.10", "origin": "cscli", "scenario": "manual", "duration": "1h" },
+                            // OneUptime's own decision -> never lifted here
+                            { "id": 103, "type": "ban", "scope": "Ip", "value": "203.0.113.10", "origin": "cscli", "scenario": "oneuptime/blocklist", "duration": "2h" },
+                            // Expired decision -> skipped
+                            { "id": 104, "type": "ban", "scope": "Ip", "value": "203.0.113.10", "origin": "crowdsec", "scenario": "crowdsecurity/ssh-bf", "duration": "-5m" },
+                            // Different scope -> skipped
+                            { "id": 105, "type": "ban", "scope": "Range", "value": "203.0.113.0/24", "origin": "crowdsec", "scenario": "crowdsecurity/ssh-bf", "duration": "2h" }
+                        ]
+                    }
+                ]),
+            ));
+        }
+        if let Some(id) = path.strip_prefix("/v1/decisions/") {
+            deleted_for_handler.lock().push(id.to_owned());
+            if id == "102" {
+                return Ok(answer(
+                    500,
+                    &json!({ "message": "decision with id '102' doesn't exist" }),
+                ));
+            }
+            return Ok(answer(200, &json!({ "nbDeleted": "1" })));
+        }
+        Ok(answer(404, &json!({ "message": "unexpected" })))
+    });
+
+    let client = CrowdSecLapiClient::from_settings(&machine(true), api.clone())?
+        .ok_or("expected LAPI client")?;
+    let found = client
+        .find_decisions_on(CrowdSecScope::Ip, "203.0.113.10")
+        .await?;
+    let ids: Vec<&str> = found.iter().map(|d| d.id.as_str()).collect();
+    assert_eq!(ids, vec!["101", "102"]);
+
+    for decision in &found {
+        client.delete_decision(&decision.id).await?;
+    }
+    assert_eq!(
+        *deleted_ids.lock(),
+        vec!["101".to_owned(), "102".to_owned()]
+    );
+
+    // Non-numeric ID is rejected before calling LAPI.
+    let bad = client.delete_decision("abc").await;
+    assert!(bad.is_err());
+    Ok(())
+}

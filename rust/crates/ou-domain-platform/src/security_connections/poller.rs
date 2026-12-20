@@ -8,6 +8,7 @@
 
 use super::cases::record_alerts;
 use super::connection::Connection;
+use super::crowdsec_own_address::{find_own_address_bans, mark_findings, CrowdSecOwnAddressBan};
 use super::run::{
     LateSweepResult, RunOptions, RunResult, RunStatus, RunType, CONNECTION_ID_ATTRIBUTE,
     CONNECTION_PROVIDER_ATTRIBUTE,
@@ -678,6 +679,8 @@ pub(super) struct Stored {
     pub(super) fresh: Vec<NormalizedEvent>,
     /// Their rows.
     pub(super) rows: Vec<Value>,
+    /// Decisions CrowdSec took on the project's own addresses, already stamped onto `fresh`.
+    pub(super) own_address_bans: Vec<CrowdSecOwnAddressBan>,
 }
 
 /// Looks `events` up and stores those that are not there, as the connection's, as one step: the
@@ -708,12 +711,22 @@ pub(super) async fn store_new_events(
         return Ok(Stored {
             fresh,
             rows: Vec::new(),
+            own_address_bans: Vec::new(),
         });
     }
     let service =
         telemetry_service_from_name(&runs.deps.pool, project_id, definition.product_name).await?;
     crate::threat_intel::enricher::enrich_normalized_events(clickhouse, project_id, &mut fresh)
         .await;
+    let mut own_address_bans =
+        if connection.provider == Some(ou_security_connectors::Provider::CrowdSec) {
+            find_own_address_bans(runs, project_id, &fresh).await
+        } else {
+            Vec::new()
+        };
+    if !own_address_bans.is_empty() {
+        mark_findings(&mut fresh, &mut own_address_bans);
+    }
     let stored_at = now();
     let rows: Vec<Value> = fresh
         .iter_mut()
@@ -735,7 +748,11 @@ pub(super) async fn store_new_events(
         })
         .collect();
     insert_at_once(clickhouse, &rows).await?;
-    Ok(Stored { fresh, rows })
+    Ok(Stored {
+        fresh,
+        rows,
+        own_address_bans,
+    })
 }
 
 /// When an event is stored as having happened: its own time, or when it was stored for one a row

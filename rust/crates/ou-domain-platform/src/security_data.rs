@@ -796,11 +796,11 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-event-connection/{connectionId}/crowdsec/lift-ban",
-            refusing(MethodFilter::POST, &CROWDSEC_LIFT_BAN),
+            post(security_connections::post_crowdsec_lift_ban),
         )
         .route(
             "/security-event-connection/{connectionId}/blocking/{action}",
-            refusing(MethodFilter::POST, &CONNECTION_BLOCKING),
+            post(security_connections::post_blocking),
         )
         .route(
             "/security-event-destination/test",
@@ -3702,41 +3702,6 @@ static CLOUD_WAF_ACTIONS: [(&str, Unserved); 3] = [
     ("put-back", CLOUD_WAF),
     ("remove", CLOUD_WAF),
 ];
-
-/// Who may update a security event connection.
-const CONNECTION_UPDATE: Permissions = Permissions::Of(
-    Model::Table("SecurityEventConnection"),
-    DatabaseRequestType::Update,
-);
-
-/// `/:connectionId/crowdsec/lift-ban`.
-static CROWDSEC_LIFT_BAN: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-        Check::Permitted(
-            CONNECTION_UPDATE,
-            "Project Owners, Project Admins and Security Admins can lift CrowdSec's bans through a connection. Ask one of them, or lift it on the CrowdSec host.",
-        ),
-    ],
-    "Lifting CrowdSec's bans is not served by this OneUptime server yet.",
-);
-
-/// `/:connectionId/blocking/:action`, which reads the action after it has
-/// asked for the role.
-static CONNECTION_BLOCKING: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-        Check::Permitted(
-            CONNECTION_UPDATE,
-            "Project Owners, Project Admins and Security Admins can turn blocking on and off.",
-        ),
-    ],
-    "Turning blocking on and off is not served by this OneUptime server yet.",
-);
 
 /// `SecurityProtectedEntityAPI`'s `/automatic`.
 static AUTOMATIC_PROTECTIONS: Unserved = Unserved::thrown(

@@ -6,6 +6,7 @@
 //! and names the one that is missing, and the zones it is missing on.
 
 mod analytics;
+pub mod blocking;
 mod client;
 mod read;
 
@@ -18,6 +19,8 @@ use crate::{
 };
 use analytics::Allowed;
 use async_trait::async_trait;
+use blocking::{check_write_access, BlockingScope};
+pub use blocking::{is_blocking_ready, BlockingCheckResult, CLOUDFLARE_BLOCKING_ASN_CHECK_KEY};
 use chrono::{Duration, Utc};
 use client::{CloudflareClient, Failure, FailureKind, Zone};
 use ou_security::log_parsers::js::{js_date_parse, js_len, js_trim};
@@ -35,7 +38,6 @@ const AVAILABLE: (&str, &str) = (
     "Firewall events available to import",
 );
 const STEPS: [(&str, &str); 5] = [AUTHENTICATION, ZONES, READ, PLANS, AVAILABLE];
-const BLOCKING: (&str, &str) = ("blocking-setup", "Blocking at Cloudflare");
 
 const ZONE_READ: &str = "Zone > Zone > Read";
 const ANALYTICS_READ: &str = "Zone > Analytics > Read";
@@ -169,8 +171,20 @@ fn remedy(kind: FailureKind, step: &str) -> String {
         FailureKind::RateLimited => "Cloudflare is rate limiting this token: its REST API allows 1,200 requests and its GraphQL Analytics API 300 queries in five minutes, for everything the token's user runs. Wait a few minutes and test again; scheduled polls retry on their own.".to_owned(),
         FailureKind::Unavailable => "Cloudflare failed for now. Test again in a few minutes; if it persists, check cloudflarestatus.com.".to_owned(),
         FailureKind::Unreachable => "OneUptime could not get an answer from api.cloudflare.com. Check that the OneUptime API and worker processes can reach it over HTTPS, through any proxy in between.".to_owned(),
-        FailureKind::Other if step == AVAILABLE.0 => "Counting firewall events failed after they could be read. Test again; scheduled polls do not depend on this count.".to_owned(),
-        FailureKind::Other => "Cloudflare refused the request. Copy the message for support: the request is built by OneUptime, not from your settings.".to_owned(),
+        FailureKind::BadRequest
+        | FailureKind::NotFound
+        | FailureKind::Busy
+        | FailureKind::LimitReached
+        | FailureKind::Other
+            if step == AVAILABLE.0 =>
+        {
+            "Counting firewall events failed after they could be read. Test again; scheduled polls do not depend on this count.".to_owned()
+        }
+        FailureKind::BadRequest
+        | FailureKind::NotFound
+        | FailureKind::Busy
+        | FailureKind::LimitReached
+        | FailureKind::Other => "Cloudflare refused the request. Copy the message for support: the request is built by OneUptime, not from your settings.".to_owned(),
     }
 }
 
@@ -613,8 +627,16 @@ impl SecurityEventConnector for CloudflareConnector {
             .collect();
         report.details(json!({ "zones": details }));
 
-        if settings.blocking.is_some() {
-            report.0.push(ConnectorCheck::skipped(BLOCKING.0, BLOCKING.1, "Whether the token may block at Cloudflare is not checked by this OneUptime server yet."));
+        if let Some(blocking) = &settings.blocking {
+            let scope = BlockingScope {
+                project_id: &blocking.project_id,
+                account_id: &parsed.account,
+                read_zone_ids: &parsed.zones,
+                block_zone_ids: &blocking.zone_ids,
+            };
+            report
+                .0
+                .extend(check_write_access(&client, &scope).await.checks);
         }
         if !options.skip_availability {
             available(&client, &plans, &mut report).await;
@@ -695,4 +717,29 @@ impl SecurityEventConnector for CloudflareConnector {
             ("zoneIds".to_owned(), by_label(zones)),
         ])))
     }
+}
+
+/// Checks how Cloudflare blocking would be set up and whether the connection's API token (or a
+/// newly pasted one merged into `settings`) holds the write permissions it needs
+/// (`CloudflareBlockingControl.check`).
+///
+/// # Errors
+///
+/// When `settings` fails Cloudflare credential/account validation.
+pub async fn check_blocking_write_access(
+    settings: &ConnectorSettings,
+    project_id: &str,
+    block_zone_ids: &[String],
+    transport: Arc<dyn ConnectorTransport>,
+    request_timeout: StdDuration,
+) -> Result<BlockingCheckResult, ConnectorError> {
+    let parsed = Settings::read(settings, true)?;
+    let client = CloudflareClient::new(parsed.token, transport, request_timeout);
+    let scope = BlockingScope {
+        project_id,
+        account_id: &parsed.account,
+        read_zone_ids: &parsed.zones,
+        block_zone_ids,
+    };
+    Ok(check_write_access(&client, &scope).await)
 }

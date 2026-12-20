@@ -279,11 +279,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Blanks a user in the security events only; Node also rewrote the vault token and the user's alerts, incidents, fingerprints and threat-intel stamps.",
     ),
     partial(
-        "SecurityEvents:PollSecurityEventConnections",
-        14511,
-        "Of the alerts CrowdSec and NeuVector send through their connection (never polled, as in Node), a ban CrowdSec took on one of the project's own addresses is not told.",
-    ),
-    partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
         14511,
         "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, trust the project's own load balancers, or store once what another way reads.",
@@ -297,11 +292,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityPlaybooks:RunPlaybook",
         14511,
         "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, page on-call and declare an incident (the alert or incident not yet linked to the hosts, clusters and services the case names), post a status page announcement, email people, post to Slack or Microsoft Teams, block or lift an address on the blocklist, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but not OneUptime AI's hold of a page, and fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, data store owners, runbooks, evidence and Fix with AI.",
-    ),
-    partial(
-        "ThreatIntel:PollThreatIntelFeeds",
-        14511,
-        "Polls TAXII collections, lists at an address and Google SecOps feeds as Node did; CrowdSec feeds are not read: each says so on its page, and holds no indicators.",
     ),
 ];
 
