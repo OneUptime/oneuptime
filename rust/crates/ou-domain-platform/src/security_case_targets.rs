@@ -385,6 +385,284 @@ pub fn with_alert_stamps(
     stamped
 }
 
+/// What a change writes to a case's target columns (`SecurityCaseTargetWrite`):
+/// `None` leaves the column alone; `Some(None)` clears it to NULL; `Some(Some(at))` sets it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TargetWrite {
+    /// `acknowledgeDueAt`.
+    pub acknowledge_due_at: Option<Option<DateTime<Utc>>>,
+    /// `containDueAt`.
+    pub contain_due_at: Option<Option<DateTime<Utc>>>,
+    /// `acknowledgeWarnedAt`.
+    pub acknowledge_warned_at: Option<Option<DateTime<Utc>>>,
+    /// `containWarnedAt`.
+    pub contain_warned_at: Option<Option<DateTime<Utc>>>,
+    /// `containMissedAt`.
+    pub contain_missed_at: Option<Option<DateTime<Utc>>>,
+    /// `nextDueAt`.
+    pub next_due_at: Option<Option<DateTime<Utc>>>,
+    /// `nextTargetCheckAt`.
+    pub next_target_check_at: Option<Option<DateTime<Utc>>>,
+}
+
+impl TargetWrite {
+    /// Whether no column is written.
+    pub fn is_empty(&self) -> bool {
+        self.acknowledge_due_at.is_none()
+            && self.contain_due_at.is_none()
+            && self.acknowledge_warned_at.is_none()
+            && self.contain_warned_at.is_none()
+            && self.contain_missed_at.is_none()
+            && self.next_due_at.is_none()
+            && self.next_target_check_at.is_none()
+    }
+}
+
+/// Whether two optional timestamps represent the same millisecond (`sameMoment`).
+pub fn same_moment(a: Option<DateTime<Utc>>, b: Option<DateTime<Utc>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.timestamp_millis() == b.timestamp_millis(),
+        _ => false,
+    }
+}
+
+/// Due times for a newly opened case (`getDueTimesForNewCase`): null for any target already met or
+/// absent from the priority.
+pub fn due_times_for_new_case(
+    priority: &PriorityTargets,
+    opened_at: DateTime<Utc>,
+    acknowledged_at: Option<DateTime<Utc>>,
+    contained_at: Option<DateTime<Utc>>,
+    closed_at: Option<DateTime<Utc>>,
+) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
+    let moments = TargetMoments {
+        created_at: Some(opened_at),
+        acknowledged_at,
+        contained_at,
+        closed_at,
+        ..TargetMoments::default()
+    };
+    let due_for = |target: CaseTarget| {
+        let minutes = priority.minutes(target)?;
+        if moments.met_at(target).is_some() {
+            return None;
+        }
+        Some(opened_at + Duration::minutes(minutes))
+    };
+    (
+        due_for(CaseTarget::Acknowledge),
+        due_for(CaseTarget::Contain),
+    )
+}
+
+/// One target's due time after a priority change (`getDueTimeAfterPriorityChange`):
+/// `None` leaves it unchanged, `Some(None)` clears it, `Some(Some(at))` moves it.
+pub fn due_time_after_priority_change(
+    due_at: Option<DateTime<Utc>>,
+    is_settled: bool,
+    is_rising: bool,
+    new_target_in_minutes: Option<i64>,
+    opened_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Option<Option<DateTime<Utc>>> {
+    if is_settled {
+        return None;
+    }
+    let Some(due_at) = due_at else {
+        return new_target_in_minutes.map(|minutes| Some(now + Duration::minutes(minutes)));
+    };
+    let Some(new_minutes) = new_target_in_minutes else {
+        return if is_rising { None } else { Some(None) };
+    };
+    if is_rising {
+        let from_now = now + Duration::minutes(new_minutes);
+        if from_now < due_at {
+            Some(Some(from_now))
+        } else {
+            None
+        }
+    } else {
+        let from_opening = opened_at + Duration::minutes(new_minutes);
+        if from_opening > due_at {
+            Some(Some(from_opening))
+        } else {
+            None
+        }
+    }
+}
+
+/// Both targets' due times after a priority change (`getDueTimesAfterPriorityChange`); any moved
+/// due time clears its `*WarnedAt`.
+pub fn due_times_after_priority_change(
+    moments: &TargetMoments,
+    new_priority: &PriorityTargets,
+    is_rising: bool,
+    now: DateTime<Utc>,
+) -> TargetWrite {
+    let mut write = TargetWrite::default();
+    let opened_at = moments.created_at.unwrap_or(now);
+    for target in CaseTarget::ALL {
+        let is_settled = moments.met_at(target).is_some() || moments.missed_at(target).is_some();
+        let next = due_time_after_priority_change(
+            moments.due_at(target),
+            is_settled,
+            is_rising,
+            new_priority.minutes(target),
+            opened_at,
+            now,
+        );
+        let Some(next) = next else {
+            continue;
+        };
+        match target {
+            CaseTarget::Acknowledge => {
+                write.acknowledge_due_at = Some(next);
+                write.acknowledge_warned_at = Some(None);
+            }
+            CaseTarget::Contain => {
+                write.contain_due_at = Some(next);
+                write.contain_warned_at = Some(None);
+            }
+        }
+    }
+    write
+}
+
+/// A reopened case's contain target, started again from `now` (`getContainTargetAfterReopen`).
+pub fn contain_target_after_reopen(priority: &PriorityTargets, now: DateTime<Utc>) -> TargetWrite {
+    let contain_due_at = priority
+        .minutes(CaseTarget::Contain)
+        .map(|minutes| now + Duration::minutes(minutes));
+    TargetWrite {
+        contain_due_at: Some(contain_due_at),
+        contain_warned_at: Some(None),
+        contain_missed_at: Some(None),
+        ..TargetWrite::default()
+    }
+}
+
+/// The case's two bookkeeping columns (`getTargetBookkeeping`): `(nextDueAt, nextTargetCheckAt)`.
+pub fn target_bookkeeping(
+    moments: &TargetMoments,
+    priority: &PriorityTargets,
+) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
+    (
+        next_due_at(moments),
+        next_target_check_at(moments, priority),
+    )
+}
+
+/// What a change to a case writes to its response-target columns (`SecurityCaseService.getTargetChanges`),
+/// returning only columns whose value actually changes.
+#[allow(clippy::too_many_arguments)]
+pub fn target_changes_after_update(
+    held: &TargetMoments,
+    old_next_due_at: Option<DateTime<Utc>>,
+    old_next_target_check_at: Option<DateTime<Utc>>,
+    stamped_acknowledged_at: Option<Option<DateTime<Utc>>>,
+    stamped_contained_at: Option<Option<DateTime<Utc>>>,
+    stamped_closed_at: Option<Option<DateTime<Utc>>>,
+    priority_changed: Option<bool>, // Some(is_rising) when priority changed
+    effective_priority: &PriorityTargets,
+    is_setup_test: bool,
+    now: DateTime<Utc>,
+) -> TargetWrite {
+    if is_setup_test {
+        return TargetWrite::default();
+    }
+    let mut after = *held;
+    if let Some(ack) = stamped_acknowledged_at {
+        after.acknowledged_at = ack;
+    }
+    if let Some(contain) = stamped_contained_at {
+        after.contained_at = contain;
+    }
+    if let Some(close) = stamped_closed_at {
+        after.closed_at = close;
+    }
+    let mut write = TargetWrite::default();
+    if let Some(is_rising) = priority_changed {
+        let moved = due_times_after_priority_change(&after, effective_priority, is_rising, now);
+        if moved.acknowledge_due_at.is_some() {
+            write.acknowledge_due_at = moved.acknowledge_due_at;
+        }
+        if moved.acknowledge_warned_at.is_some() {
+            write.acknowledge_warned_at = moved.acknowledge_warned_at;
+        }
+        if moved.contain_due_at.is_some() {
+            write.contain_due_at = moved.contain_due_at;
+        }
+        if moved.contain_warned_at.is_some() {
+            write.contain_warned_at = moved.contain_warned_at;
+        }
+    }
+    // Reopened, and never contained: the contain target starts again.
+    if matches!(stamped_closed_at, Some(None))
+        && held.closed_at.is_some()
+        && held.contained_at.is_none()
+    {
+        let reopened = contain_target_after_reopen(effective_priority, now);
+        write.contain_due_at = reopened.contain_due_at;
+        write.contain_warned_at = reopened.contain_warned_at;
+        write.contain_missed_at = reopened.contain_missed_at;
+    }
+    if let Some(v) = write.acknowledge_due_at {
+        after.acknowledge_due_at = v;
+    }
+    if let Some(v) = write.acknowledge_warned_at {
+        after.acknowledge_warned_at = v;
+    }
+    if let Some(v) = write.contain_due_at {
+        after.contain_due_at = v;
+    }
+    if let Some(v) = write.contain_warned_at {
+        after.contain_warned_at = v;
+    }
+    if let Some(v) = write.contain_missed_at {
+        after.contain_missed_at = v;
+    }
+    let (book_due, book_check) = target_bookkeeping(&after, effective_priority);
+    if !same_moment(book_due, old_next_due_at) {
+        write.next_due_at = Some(book_due);
+    }
+    if !same_moment(book_check, old_next_target_check_at) {
+        write.next_target_check_at = Some(book_check);
+    }
+    // Leave out target columns whose value did not change.
+    if write
+        .acknowledge_due_at
+        .is_some_and(|v| same_moment(v, held.acknowledge_due_at))
+    {
+        write.acknowledge_due_at = None;
+    }
+    if write
+        .acknowledge_warned_at
+        .is_some_and(|v| same_moment(v, held.acknowledge_warned_at))
+    {
+        write.acknowledge_warned_at = None;
+    }
+    if write
+        .contain_due_at
+        .is_some_and(|v| same_moment(v, held.contain_due_at))
+    {
+        write.contain_due_at = None;
+    }
+    if write
+        .contain_warned_at
+        .is_some_and(|v| same_moment(v, held.contain_warned_at))
+    {
+        write.contain_warned_at = None;
+    }
+    if write
+        .contain_missed_at
+        .is_some_and(|v| same_moment(v, held.contain_missed_at))
+    {
+        write.contain_missed_at = None;
+    }
+    write
+}
+
 /// The earliest due time of a target the case has not met, a missed one among them
 /// (`getNextDueAt`).
 pub fn next_due_at(moments: &TargetMoments) -> Option<DateTime<Utc>> {

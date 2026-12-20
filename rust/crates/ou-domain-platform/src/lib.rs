@@ -66,6 +66,7 @@ pub mod security_block_destinations;
 mod security_block_reads;
 pub mod security_blocklist_feed_health;
 pub mod security_campaign_containment;
+pub mod security_case_ai_hold;
 mod security_case_entity_activity;
 mod security_case_event_evidence;
 pub mod security_case_ingest;
