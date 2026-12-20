@@ -3,6 +3,9 @@
 
 use crate::calendar_feed_cache::CalendarFeedCache;
 use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExecutor};
+use crate::maintenance_calendar::{
+    TeamMaintenanceCalendarData, TeamMaintenanceCalendarEvent, MAINTENANCE_CALENDAR_MAX_EVENTS,
+};
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
 use crate::oncall_calendar_feed::ScheduleSegments;
@@ -2757,6 +2760,17 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         window_end: DateTime<Utc>,
         now: DateTime<Utc>,
     ) -> StoreResult<Vec<ScheduleSegments>>;
+    /// The project's display name, for maintenance calendar headers (`TeamMaintenanceCalendar.getProjectName`).
+    async fn read_project_name(&self, project_id: &str) -> StoreResult<Option<String>>;
+    /// The project's scheduled maintenance events overlapping `[window_start, window_end]`
+    /// with their state, called-off verdict, monitors, status pages, and labels
+    /// (`TeamMaintenanceCalendar.render`).
+    async fn read_team_maintenance_calendar(
+        &self,
+        project_id: &str,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<TeamMaintenanceCalendarData>;
 
     // -- ShortLinks ---------------------------------------------------------
     /// Looks up a short link by its 8-char `short_id`.
@@ -2945,6 +2959,8 @@ pub struct InMemoryPlatformStore {
     status_page_private_sessions: RwLock<HashMap<(String, String, String), String>>,
     status_page_notice_recipients: RwLock<HashMap<String, Vec<NoticeRecipient>>>,
     maintenances: RwLock<HashMap<(String, String), ScheduledMaintenanceRecord>>,
+    project_names: RwLock<HashMap<String, String>>,
+    team_maintenance_calendars: RwLock<HashMap<String, TeamMaintenanceCalendarData>>,
     attachment_holders: RwLock<HashMap<(AttachmentOwner, String), AttachmentHolder>>,
     files: RwLock<HashMap<String, StoredFile>>,
     forms: RwLock<HashMap<String, FormRecord>>,
@@ -3124,6 +3140,25 @@ impl InMemoryPlatformStore {
         self.maintenances
             .write()
             .insert((record.project_id.clone(), record.id.clone()), record);
+    }
+
+    /// Seeds a project's display name (used by maintenance calendar rendering in tests).
+    pub fn seed_project_name(&self, project_id: impl Into<String>, name: impl Into<String>) {
+        self.project_names
+            .write()
+            .insert(project_id.into(), name.into());
+    }
+
+    /// Seeds rich team maintenance calendar data for a project (monitors, status pages, labels,
+    /// versions, called-off flags).
+    pub fn seed_team_maintenance_calendar(
+        &self,
+        project_id: impl Into<String>,
+        data: TeamMaintenanceCalendarData,
+    ) {
+        self.team_maintenance_calendars
+            .write()
+            .insert(project_id.into(), data);
     }
 
     /// Keeps an announcement or a note with its attached files.
@@ -4203,6 +4238,95 @@ impl PlatformStore for InMemoryPlatformStore {
                     })
             })
             .collect())
+    }
+
+    async fn read_project_name(&self, project_id: &str) -> StoreResult<Option<String>> {
+        if let Some(name) = self.project_names.read().get(project_id).cloned() {
+            return Ok((!name.is_empty()).then_some(name));
+        }
+        if let Some(cal) = self.team_maintenance_calendars.read().get(project_id) {
+            if !cal.project_name.is_empty() {
+                return Ok(Some(cal.project_name.clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn read_team_maintenance_calendar(
+        &self,
+        project_id: &str,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<TeamMaintenanceCalendarData> {
+        let project_name = self
+            .read_project_name(project_id)
+            .await?
+            .unwrap_or_default();
+        if let Some(seeded) = self
+            .team_maintenance_calendars
+            .read()
+            .get(project_id)
+            .cloned()
+        {
+            let mut events: Vec<TeamMaintenanceCalendarEvent> = seeded
+                .events
+                .into_iter()
+                .filter(|ev| {
+                    let effective_end = ev.ends_at.unwrap_or(ev.starts_at);
+                    ev.starts_at <= window_end && effective_end >= window_start
+                })
+                .collect();
+            events.sort_by(|a, b| a.starts_at.cmp(&b.starts_at).then_with(|| a.id.cmp(&b.id)));
+            let is_truncated =
+                seeded.is_truncated || events.len() > MAINTENANCE_CALENDAR_MAX_EVENTS;
+            events.truncate(MAINTENANCE_CALENDAR_MAX_EVENTS);
+            return Ok(TeamMaintenanceCalendarData {
+                project_name: if seeded.project_name.is_empty() {
+                    project_name
+                } else {
+                    seeded.project_name
+                },
+                events,
+                is_truncated,
+            });
+        }
+        let status_pages = self.status_pages.read();
+        let mut events: Vec<TeamMaintenanceCalendarEvent> = self
+            .maintenances
+            .read()
+            .values()
+            .filter(|m| {
+                m.project_id == project_id && m.starts_at <= window_end && m.ends_at >= window_start
+            })
+            .map(|m| TeamMaintenanceCalendarEvent {
+                id: m.id.clone(),
+                title: m.title.clone(),
+                description: (!m.description.is_empty()).then(|| m.description.clone()),
+                starts_at: m.starts_at,
+                ends_at: Some(m.ends_at),
+                state_name: (!m.current_state_name.is_empty())
+                    .then(|| m.current_state_name.clone()),
+                is_called_off: false,
+                created_at: Some(m.updated_at),
+                updated_at: Some(m.updated_at),
+                version: Some(1),
+                monitors: Vec::new(),
+                status_pages: m
+                    .status_page_ids
+                    .iter()
+                    .filter_map(|id| status_pages.get(id).map(|sp| sp.name.clone()))
+                    .collect(),
+                labels: Vec::new(),
+            })
+            .collect();
+        events.sort_by(|a, b| a.starts_at.cmp(&b.starts_at).then_with(|| a.id.cmp(&b.id)));
+        let is_truncated = events.len() > MAINTENANCE_CALENDAR_MAX_EVENTS;
+        events.truncate(MAINTENANCE_CALENDAR_MAX_EVENTS);
+        Ok(TeamMaintenanceCalendarData {
+            project_name,
+            events,
+            is_truncated,
+        })
     }
 
     async fn find_short_link(&self, short_id: &str) -> StoreResult<Option<ShortLinkRecord>> {
