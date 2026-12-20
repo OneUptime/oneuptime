@@ -5549,10 +5549,7 @@ async fn pg_billing_webhook(
                 {
                     Ok(res) => res,
                     Err(err) => {
-                        let event_id = &event.id;
-                        tracing::error!(
-                            "SubscriptionStatusSync database error for {event_id}: {err}"
-                        );
+                        tracing::error!("SubscriptionStatusSync DB error for {}: {err}", event.id);
                         count_billing_webhook(&event.event_type, BillingWebhookOutcome::Error);
                         return unexplained(&headers);
                     }
