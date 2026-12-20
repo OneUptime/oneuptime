@@ -26,9 +26,7 @@ use crate::state::{
     PlatformDomainState, PlaybookRunStatus, PlaybookStepTarget, SecurityBlocklistFeedRecord,
 };
 use crate::telemetry_reads::service_filter_of;
-use crate::unserved::{
-    first_refusal, refusing, refusing_actions, Check, Holding, Model, Permissions, Unserved,
-};
+use crate::unserved::{first_refusal, Check, Holding, Model, Permissions, Unserved};
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
     assert_table_permission, caller_reads_in_project, PlatformError, RequestHeaders,
@@ -37,7 +35,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post, MethodFilter};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;

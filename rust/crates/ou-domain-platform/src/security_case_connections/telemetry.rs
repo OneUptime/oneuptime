@@ -176,6 +176,7 @@ pub async fn telemetry_mentions_for_case(
 
 /// Searches logs and traces for explicit entities around `time` (or `now`)
 /// (`SecurityTelemetryMentions.forEntities`).
+#[allow(clippy::too_many_arguments)]
 pub async fn telemetry_mentions_for_entities(
     pool: &PgPool,
     service: &PgService,

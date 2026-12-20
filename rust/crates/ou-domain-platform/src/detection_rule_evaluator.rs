@@ -609,6 +609,7 @@ pub async fn evaluate_rule_for_setup_test(
     let context = RunContext {
         deps,
         clickhouse,
+        project_llm: None,
         encryption_secret: deps.service.encryption_secret().to_string(),
         deadline: Instant::now() + StdDuration::from_secs(60),
         now,

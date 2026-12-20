@@ -31,8 +31,10 @@ fn build_state(
     ch: Option<ClickHouseClient>,
     is_enterprise_edition: bool,
 ) -> TestResult<Arc<PlatformDomainState>> {
-    let mut config = PlatformConfig::default();
-    config.is_enterprise_edition = is_enterprise_edition;
+    let config = PlatformConfig {
+        is_enterprise_edition,
+        ..PlatformConfig::default()
+    };
     let mut store = PgPlatformStore::new(pool.clone(), &config);
     if let Some(ch) = ch {
         store = store.with_clickhouse(ch);

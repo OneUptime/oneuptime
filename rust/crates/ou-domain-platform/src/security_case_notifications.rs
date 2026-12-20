@@ -356,6 +356,25 @@ pub fn target_alert_job(
     )
 }
 
+/// A step of the case's Response Plan that OneUptime saw done stopped holding (`stepRegressed`).
+pub fn step_regressed_job(
+    project_id: Uuid,
+    case_id: Uuid,
+    step_key: &str,
+    step_title: &str,
+) -> EnqueueJob {
+    notification_job(
+        json!({
+            "kind": NotificationKind::StepRegressed.as_str(),
+            "projectId": project_id.to_string(),
+            "securityCaseId": case_id.to_string(),
+            "stepKey": step_key,
+            "stepTitle": step_title,
+        }),
+        Duration::ZERO,
+    )
+}
+
 // ---------- The job ----------
 
 /// What a run of the job did.

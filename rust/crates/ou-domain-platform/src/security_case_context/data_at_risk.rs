@@ -394,7 +394,7 @@ pub async fn read_data_at_risk(
 
     let mut at_risk: Vec<SecurityCaseDataStoreAtRiskJson> = named
         .into_iter()
-        .chain(reached.into_iter())
+        .chain(reached)
         .filter_map(|store| {
             let id = id_of(&store, "_id")?;
             let data_type_ids = store
@@ -590,7 +590,7 @@ async fn read_identities(
 
     let mut unique = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    for row in by_principal.into_iter().chain(by_name.into_iter()) {
+    for row in by_principal.into_iter().chain(by_name) {
         if unique.len() >= SECURITY_CASE_IMPACT_MAX_IDENTITIES {
             break;
         }

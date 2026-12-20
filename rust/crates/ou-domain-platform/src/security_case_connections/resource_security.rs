@@ -260,6 +260,7 @@ pub fn get_resource_security_event_scope(
 ///
 /// Propagates `DbError` / analytics errors when the record read or ClickHouse read fails or is
 /// refused.
+#[allow(clippy::too_many_arguments)]
 pub async fn read_resource_security(
     pool: &PgPool,
     service: &PgService,

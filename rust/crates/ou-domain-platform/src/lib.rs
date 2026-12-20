@@ -83,6 +83,7 @@ pub mod security_case_ingest;
 pub mod security_case_matches;
 pub mod security_case_notifications;
 pub mod security_case_pull_request_follower;
+pub mod security_case_step_checks;
 pub mod security_case_targets;
 pub mod security_case_triage;
 pub mod security_case_values;
@@ -696,6 +697,15 @@ pub fn register_executors_with_ai(
         "SecurityBlocklist:PurgeFeedFetches",
     ] {
         registry.register_job(job_name, Arc::clone(&detection_ops));
+    }
+
+    let step_checks: Arc<dyn DomainJobExecutor> =
+        Arc::new(security_case_step_checks::SecurityCaseStepCheckExecutor::new(deps.clone()));
+    for job_name in [
+        security_case_step_checks::CHECK_RESPONSE_STEPS_JOB,
+        security_case_step_checks::CHECK_RESPONSE_STEPS_NOW_JOB,
+    ] {
+        registry.register_job(job_name, Arc::clone(&step_checks));
     }
 
     let playbooks_blocks: Arc<dyn DomainJobExecutor> =

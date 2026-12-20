@@ -307,6 +307,7 @@ fn add_name_matches(
 
 /// Runs a caller-scoped `PgService::find_by` for candidate `ids` (preserving RBAC refusal even
 /// when `ids` is empty!).
+#[allow(clippy::too_many_arguments)]
 async fn find_ids_as_caller(
     service: &PgService,
     table_name: &str,

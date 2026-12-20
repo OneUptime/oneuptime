@@ -1341,7 +1341,7 @@ async fn read_detections(
 
     let mut picked = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    for row in opening.into_iter().chain(latest.into_iter()) {
+    for row in opening.into_iter().chain(latest) {
         if picked.len() >= SECURITY_CASE_MATCHES_MAX_DETECTIONS {
             break;
         }
