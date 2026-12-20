@@ -16,6 +16,7 @@ use ou_base_api::{
 };
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::policy_runs::shift_materializer::MaterializedShift;
+use ou_domain_platform::maintenance_calendar::TeamMaintenanceCalendarData;
 use ou_domain_platform::oncall_calendar_feed::ScheduleSegments;
 use ou_domain_platform::state::*;
 use ou_domain_platform::testing::TwinStore;
@@ -913,6 +914,23 @@ impl PlatformStore for ScriptedStore {
         self.gate("materialize_calendar_schedules")?;
         self.inner
             .materialize_calendar_schedules(project_id, schedules, window_start, window_end, now)
+            .await
+    }
+
+    async fn read_project_name(&self, project_id: &str) -> StoreResult<Option<String>> {
+        self.gate("read_project_name")?;
+        self.inner.read_project_name(project_id).await
+    }
+
+    async fn read_team_maintenance_calendar(
+        &self,
+        project_id: &str,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<TeamMaintenanceCalendarData> {
+        self.gate("read_team_maintenance_calendar")?;
+        self.inner
+            .read_team_maintenance_calendar(project_id, window_start, window_end)
             .await
     }
 

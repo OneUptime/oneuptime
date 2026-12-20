@@ -6,6 +6,7 @@
 //! A test seeds its records through [`TwinStore`]: in memory as records, on
 //! PostgreSQL as the rows Node's services write for them.
 
+use crate::maintenance_calendar::TeamMaintenanceCalendarData;
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::oncall_calendar_feed::ScheduleSegments;
 use crate::pg_store::{id_of, PgPlatformStore, SYSTEM_ACTOR};
@@ -2341,6 +2342,33 @@ impl PlatformStore for TwinStore {
                         window_end,
                         now,
                     )
+                    .await
+            }
+        }
+    }
+
+    async fn read_project_name(&self, project_id: &str) -> StoreResult<Option<String>> {
+        match &self.postgres {
+            Some(store) => store.read_project_name(project_id).await,
+            None => self.memory.read_project_name(project_id).await,
+        }
+    }
+
+    async fn read_team_maintenance_calendar(
+        &self,
+        project_id: &str,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<TeamMaintenanceCalendarData> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .read_team_maintenance_calendar(project_id, window_start, window_end)
+                    .await
+            }
+            None => {
+                self.memory
+                    .read_team_maintenance_calendar(project_id, window_start, window_end)
                     .await
             }
         }
