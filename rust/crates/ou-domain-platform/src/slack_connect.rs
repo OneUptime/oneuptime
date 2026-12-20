@@ -18,6 +18,7 @@
 //! and refuses a path that does not agree with it.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -27,6 +28,8 @@ use base64::Engine;
 use ou_config::EnvSource;
 use ou_crypto::encrypt as encrypt_secret;
 use ou_http_kit::ssrf::SsrfPolicy;
+use ou_notifications::slack::SlackClient;
+use ou_notifications::slack_home::{refresh_after_connect, SlackHomeRefreshContext};
 use ou_notifications::workspace_app_health::{is_slack_client_error, SlackExchangeOutcome};
 use ou_notifications::workspace_app_outcomes;
 use ou_notifications::workspace_user_groups::organization;
@@ -38,7 +41,9 @@ use crate::connect_callback::{
     answer_refusal, authorization_answer, caller_ids, could_not_finish, refused, save_person_link,
     started_by_is_member, started_by_may_manage, Refusal,
 };
-use crate::dashboards_integrations::{json_error_response, pinned_json_call, platform_origin};
+use crate::dashboards_integrations::{
+    dashboard_pg_service, json_error_response, pinned_json_call, platform_origin,
+};
 use crate::oauth_state::{
     self, ConnectCallbackError, ConnectProvider, ConnectStartPage, WorkspaceOAuthFlow,
     WorkspaceOAuthStateRecord,
@@ -801,6 +806,8 @@ async fn finish_install(
         )
         .await
         .map_err(|err| could_not_finish(err.to_string()))?;
+        // The app's Home tab, drawn for whoever installed it (`SlackHome`), detached from the redirect.
+        refresh_home_after_connect(state, pool, project, slack_user_id);
     }
     Ok(back_to_page(state, record))
 }
@@ -899,7 +906,39 @@ async fn finish_sign_in(
     )
     .await
     .map_err(|err| could_not_finish(err.to_string()))?;
+    // The app's Home tab, which asked them to connect, fills in (`SlackHome`) while the browser
+    // is already on its way back.
+    refresh_home_after_connect(state, pool, project, slack_user_id);
     Ok(back_to_page(state, record))
+}
+
+/// Draws the Slack Home tab of somebody who has just connected their Slack account
+/// (`SlackAPI.refreshHomeAfterConnect`), detached from the redirect so the browser never waits
+/// on Slack and a Slack failure never fails the connection.
+fn refresh_home_after_connect(
+    state: &PlatformDomainState,
+    pool: &PgPool,
+    project: Uuid,
+    slack_user_id: String,
+) {
+    if slack_user_id.trim().is_empty() {
+        return;
+    }
+    let service = state
+        .hooked_service
+        .clone()
+        .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, state)));
+    let origin = state.slack_connect.api_origin.as_str();
+    let slack = SlackClient::new(origin, origin.starts_with("https://slack.com/"));
+    let ctx = SlackHomeRefreshContext {
+        pool: pool.clone(),
+        service,
+        auth_resolver: state.auth_resolver.clone(),
+        slack,
+    };
+    tokio::spawn(async move {
+        refresh_after_connect(&ctx, project, &slack_user_id).await;
+    });
 }
 
 /// The page the connection started from, the connection made.
