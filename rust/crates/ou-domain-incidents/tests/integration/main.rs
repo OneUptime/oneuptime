@@ -30,6 +30,7 @@ mod severity_rule_backfill_pg;
 mod shift_reminders_pg;
 mod sla_breach_notice_pg;
 mod user_overrides_pg;
+mod video_calls_rules_pg;
 mod wave3_dashboard_feeds_notes_deletes_pg;
 mod wave3_incidents_alerts_episodes;
 mod wave3a_live;

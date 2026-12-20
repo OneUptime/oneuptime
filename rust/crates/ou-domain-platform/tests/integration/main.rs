@@ -39,6 +39,7 @@ mod security_blocklist_feed_health_pg;
 mod security_blocklist_feed_hooks;
 mod security_blocklist_reconciler_pg;
 mod security_case_add_events;
+mod security_case_ai_and_notify_pg;
 mod security_case_hooks_14834;
 mod security_case_notifications_pg;
 mod security_case_pull_request_follower;

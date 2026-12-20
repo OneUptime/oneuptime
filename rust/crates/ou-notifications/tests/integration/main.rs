@@ -101,6 +101,7 @@ mod twilio_goldens;
 mod twiml_builder;
 mod twiml_ssml_and_smpp_snpp;
 mod user_notification_rule_engine;
+mod video_calls_pg;
 mod voice_sms_e2e;
 mod wave3_notifications_parity;
 mod wave4_parity;

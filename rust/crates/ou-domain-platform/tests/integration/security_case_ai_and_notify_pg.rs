@@ -15,9 +15,7 @@
 //!      kept in `WorkspaceLiveMessage`
 //!    - Browser Web Push persistence (`requireInteraction`) & per-case replacement (`tag`),
 //!      decrypted end-to-end with RFC 8291 (`aes128gcm`)!
-
-mod common;
-
+use crate::common;
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State as AxumState;

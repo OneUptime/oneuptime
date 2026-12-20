@@ -34,6 +34,7 @@ mod insight_scan_14466_live;
 mod investigation_card;
 mod investigation_engine;
 mod investigation_fix;
+mod investigation_recording;
 mod investigation_thread;
 mod issue_14463_parity;
 mod llm_adaptation;
