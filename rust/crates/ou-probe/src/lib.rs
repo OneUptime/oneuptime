@@ -12,6 +12,7 @@ pub mod client;
 pub mod config;
 pub mod cron_runs;
 pub mod daemon;
+pub mod data_observability;
 pub mod discovery;
 pub mod ingress;
 pub mod interface_addresses;
