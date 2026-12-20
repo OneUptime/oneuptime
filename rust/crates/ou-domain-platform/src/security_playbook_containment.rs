@@ -26,9 +26,7 @@ pub use ou_domain_core::cloud_savings::clouds::Clouds;
 pub use ou_security_connectors::containment::{
     ContainmentAction, ContainmentOutcomeState, ContainmentTargetOutcome, DefenderIsolationType,
 };
-pub use ou_security_connectors::transport::{
-    HttpBody, HttpRequest, HttpResponse, TransportError,
-};
+pub use ou_security_connectors::transport::{HttpBody, HttpRequest, HttpResponse, TransportError};
 pub use ou_security_connectors::ConnectorTransport;
 
 /// Default egress-guarded HTTP transport for security product response actions,
@@ -75,8 +73,8 @@ pub async fn run_containment_step(
         .filter(|conn| conn.project_id == project_id)
         .ok_or_else(|| "The connection this step acts through no longer exists.".to_owned())?;
     let settings = connection.settings()?;
-    let transport = transport_override
-        .unwrap_or_else(|| default_connector_transport(env, billing_enabled));
+    let transport =
+        transport_override.unwrap_or_else(|| default_connector_transport(env, billing_enabled));
     act_on_targets(
         action,
         &connection.name,
@@ -144,8 +142,8 @@ pub async fn undo_containment_target(
             undo.title()
         )
     })?;
-    let transport = transport_override
-        .unwrap_or_else(|| default_connector_transport(env, billing_enabled));
+    let transport =
+        transport_override.unwrap_or_else(|| default_connector_transport(env, billing_enabled));
     let outcome = undo_target(
         action,
         &connection.name,

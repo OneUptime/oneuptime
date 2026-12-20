@@ -129,10 +129,7 @@ impl GoogleWorkspaceResponseClient {
                 }
                 _ => String::new(),
             };
-            let said = bounded(
-                &safe_body(&resp, &[&assertion, &account.private_key]),
-                1000,
-            );
+            let said = bounded(&safe_body(&resp, &[&assertion, &account.private_key]), 1000);
             let mut error = ConnectorError::new(format!(
                 "Google Workspace token request failed (HTTP {}): {said}{hint}",
                 resp.status
@@ -145,7 +142,11 @@ impl GoogleWorkspaceResponseClient {
         }
         let token = serde_json::from_str::<Value>(&resp.body_text)
             .ok()
-            .and_then(|v| v.get("access_token").and_then(Value::as_str).map(str::to_owned))
+            .and_then(|v| {
+                v.get("access_token")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
             .filter(|t| !t.is_empty())
             .ok_or_else(|| {
                 ConnectorError::new("Google Workspace token request returned no access_token.")
@@ -221,7 +222,13 @@ impl GoogleWorkspaceResponseClient {
             encode_uri_component(user_key)
         );
         let resp = self
-            .ask(step, GOOGLE_WORKSPACE_DIRECTORY_USER_SCOPE, Method::GET, url, None)
+            .ask(
+                step,
+                GOOGLE_WORKSPACE_DIRECTORY_USER_SCOPE,
+                Method::GET,
+                url,
+                None,
+            )
             .await?;
         if resp.status == 404 || resp.status == 400 {
             return Ok(None);
@@ -230,9 +237,10 @@ impl GoogleWorkspaceResponseClient {
             return Err(self.dir_failure(step, &resp));
         }
         let parsed = serde_json::from_str::<Value>(&resp.body_text).ok();
-        let user = parsed.as_ref().and_then(Self::read_user).ok_or_else(|| {
-            ConnectorError::new(format!("{step} returned a user without an id."))
-        })?;
+        let user = parsed
+            .as_ref()
+            .and_then(Self::read_user)
+            .ok_or_else(|| ConnectorError::new(format!("{step} returned a user without an id.")))?;
         Ok(Some(user))
     }
 

@@ -57,9 +57,8 @@ pub fn build_base_url(org_url: &str) -> Result<String, ConnectorError> {
     if trimmed.is_empty() {
         return Err(ConnectorError::new("Okta organization URL is required."));
     }
-    let parsed = Url::parse(trimmed).map_err(|_| {
-        ConnectorError::new("Okta organization URL must be a valid https:// URL.")
-    })?;
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| ConnectorError::new("Okta organization URL must be a valid https:// URL."))?;
     if !matches!(parsed.scheme(), "https" | "http") {
         return Err(ConnectorError::new(
             "Okta organization URL must start with https://.",
@@ -184,10 +183,14 @@ impl OktaResponseClient {
         method: Method,
         path: &str,
     ) -> Result<HttpResponse, ConnectorError> {
-        let mut req = HttpRequest::new(method.clone(), format!("{}{path}", self.base_url), REQUEST_TIMEOUT)
-            .header("Authorization", format!("SSWS {}", self.api_token))
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/json");
+        let mut req = HttpRequest::new(
+            method.clone(),
+            format!("{}{path}", self.base_url),
+            REQUEST_TIMEOUT,
+        )
+        .header("Authorization", format!("SSWS {}", self.api_token))
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json");
         if method == Method::POST {
             req = req.json("{}".to_owned());
         }
@@ -218,10 +221,11 @@ impl OktaResponseClient {
             };
             return Err(failure(step, &resp, &[&self.api_token], hint));
         }
-        let body: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&resp.body_text)
-            .ok()
-            .and_then(|v: serde_json::Value| v.as_object().cloned())
-            .unwrap_or_default();
+        let body: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&resp.body_text)
+                .ok()
+                .and_then(|v: serde_json::Value| v.as_object().cloned())
+                .unwrap_or_default();
         let id = read_text(&body, "id");
         if id.is_empty() {
             return Err(ConnectorError::new(format!(
@@ -300,9 +304,8 @@ impl OktaResponseClient {
         let since_str = since.to_rfc3339_opts(SecondsFormat::Millis, true);
         let until_str = until.to_rfc3339_opts(SecondsFormat::Millis, true);
         let safe_id = user.id.replace('"', "");
-        let filter = format!(
-            r#"eventType eq "{OKTA_SESSIONS_CLEARED_EVENT}" and target.id eq "{safe_id}""#
-        );
+        let filter =
+            format!(r#"eventType eq "{OKTA_SESSIONS_CLEARED_EVENT}" and target.id eq "{safe_id}""#);
         let page = client
             .list(LogQuery {
                 since: &since_str,
@@ -336,7 +339,10 @@ impl OktaResponseClient {
     }
 
     /// Lists factors on the user record.
-    pub async fn list_factors(&self, user: &OktaUser) -> Result<Vec<OktaUserObject>, ConnectorError> {
+    pub async fn list_factors(
+        &self,
+        user: &OktaUser,
+    ) -> Result<Vec<OktaUserObject>, ConnectorError> {
         self.read_list(
             "Okta factors lookup",
             &format!("/api/v1/users/{}/factors", encode_uri_component(&user.id)),
@@ -346,7 +352,10 @@ impl OktaResponseClient {
     }
 
     /// Lists groups on the user record.
-    pub async fn list_groups(&self, user: &OktaUser) -> Result<Vec<OktaUserObject>, ConnectorError> {
+    pub async fn list_groups(
+        &self,
+        user: &OktaUser,
+    ) -> Result<Vec<OktaUserObject>, ConnectorError> {
         self.read_list(
             "Okta groups lookup",
             &format!(
@@ -463,7 +472,9 @@ impl OktaResponseClient {
                 } else {
                     &user.status
                 };
-                Some(format!("Okta suspends only ACTIVE users; this one is {state}."))
+                Some(format!(
+                    "Okta suspends only ACTIVE users; this one is {state}."
+                ))
             } else {
                 None
             };

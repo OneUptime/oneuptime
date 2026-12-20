@@ -351,16 +351,28 @@ pub async fn act_on_targets(
     }
     match action.provider() {
         Provider::OktaSystemLog => act_in_okta(action, settings, values, transport).await,
-        Provider::CrowdStrikeFalcon => act_in_crowdstrike(action, settings, values, transport).await,
+        Provider::CrowdStrikeFalcon => {
+            act_in_crowdstrike(action, settings, values, transport).await
+        }
         Provider::MicrosoftDefenderXdr => {
-            act_in_defender(action, settings, values, isolation_type, case_number, transport).await
+            act_in_defender(
+                action,
+                settings,
+                values,
+                isolation_type,
+                case_number,
+                transport,
+            )
+            .await
         }
         Provider::MicrosoftEntraId => act_in_entra_id(action, settings, values, transport).await,
         Provider::GoogleWorkspace => {
             act_in_google_workspace(action, settings, values, transport).await
         }
         Provider::NeuVector => act_in_neuvector(action, settings, values, transport).await,
-        _ => Err(ConnectorError::new("This product cannot contain anything yet.")),
+        _ => Err(ConnectorError::new(
+            "This product cannot contain anything yet.",
+        )),
     }
 }
 
@@ -395,9 +407,10 @@ pub async fn undo_target(
         transport,
     )
     .await?;
-    Ok(outcomes.get(value).cloned().unwrap_or_else(|| {
-        ContainmentTargetOutcome::failed("the product said nothing about it")
-    }))
+    Ok(outcomes
+        .get(value)
+        .cloned()
+        .unwrap_or_else(|| ContainmentTargetOutcome::failed("the product said nothing about it")))
 }
 
 async fn act_in_okta(
@@ -416,12 +429,16 @@ async fn act_in_okta(
             Ok(None) => ContainmentTargetOutcome::not_found("not found in Okta"),
             Ok(Some(user)) => {
                 let (res, done, already) = match action {
-                    ContainmentAction::SuspendOktaUser => {
-                        (client.suspend_user(&user).await, "suspended", "already suspended")
-                    }
-                    ContainmentAction::UnsuspendOktaUser => {
-                        (client.unsuspend_user(&user).await, "unsuspended", "not suspended")
-                    }
+                    ContainmentAction::SuspendOktaUser => (
+                        client.suspend_user(&user).await,
+                        "suspended",
+                        "already suspended",
+                    ),
+                    ContainmentAction::UnsuspendOktaUser => (
+                        client.unsuspend_user(&user).await,
+                        "unsuspended",
+                        "not suspended",
+                    ),
                     _ => (
                         client.end_sessions(&user).await,
                         "signed out everywhere",
@@ -450,7 +467,11 @@ async fn act_in_entra_id(
 ) -> Result<HashMap<String, ContainmentTargetOutcome>, ConnectorError> {
     let cloud = {
         let c = setting_text(&settings.config, "cloud");
-        if c.is_empty() { "public".to_owned() } else { c }
+        if c.is_empty() {
+            "public".to_owned()
+        } else {
+            c
+        }
     };
     let client = EntraIdResponseClient::new(
         setting_text(&settings.config, "tenantId"),
@@ -466,9 +487,11 @@ async fn act_in_entra_id(
             Ok(None) => ContainmentTargetOutcome::not_found("not found in Microsoft Entra ID"),
             Ok(Some(user)) => {
                 let (res, done, already) = match action {
-                    ContainmentAction::DisableEntraIdUser => {
-                        (client.disable_user(&user).await, "disabled", "already disabled")
-                    }
+                    ContainmentAction::DisableEntraIdUser => (
+                        client.disable_user(&user).await,
+                        "disabled",
+                        "already disabled",
+                    ),
                     ContainmentAction::EnableEntraIdUser => {
                         (client.enable_user(&user).await, "enabled", "not disabled")
                     }
@@ -510,12 +533,16 @@ async fn act_in_google_workspace(
             Ok(None) => ContainmentTargetOutcome::not_found("not found in Google Workspace"),
             Ok(Some(user)) => {
                 let (res, done, already) = match action {
-                    ContainmentAction::SuspendGoogleWorkspaceUser => {
-                        (client.suspend_user(&user).await, "suspended", "already suspended")
-                    }
-                    ContainmentAction::UnsuspendGoogleWorkspaceUser => {
-                        (client.unsuspend_user(&user).await, "unsuspended", "not suspended")
-                    }
+                    ContainmentAction::SuspendGoogleWorkspaceUser => (
+                        client.suspend_user(&user).await,
+                        "suspended",
+                        "already suspended",
+                    ),
+                    ContainmentAction::UnsuspendGoogleWorkspaceUser => (
+                        client.unsuspend_user(&user).await,
+                        "unsuspended",
+                        "not suspended",
+                    ),
                     _ => (
                         client.sign_out(&user).await,
                         "signed out everywhere",
@@ -546,7 +573,11 @@ async fn act_in_crowdstrike(
 ) -> Result<HashMap<String, ContainmentTargetOutcome>, ConnectorError> {
     let cloud = {
         let c = setting_text(&settings.config, "cloud");
-        if c.is_empty() { "us-1".to_owned() } else { c }
+        if c.is_empty() {
+            "us-1".to_owned()
+        } else {
+            c
+        }
     };
     let client = CrowdStrikeResponseClient::new(
         &cloud,
@@ -601,7 +632,11 @@ async fn act_in_defender(
 ) -> Result<HashMap<String, ContainmentTargetOutcome>, ConnectorError> {
     let cloud = {
         let c = setting_text(&settings.config, "cloud");
-        if c.is_empty() { "public".to_owned() } else { c }
+        if c.is_empty() {
+            "public".to_owned()
+        } else {
+            c
+        }
     };
     let client = DefenderResponseClient::new(
         setting_text(&settings.config, "tenantId"),
@@ -776,7 +811,11 @@ pub async fn read_state(
         Provider::MicrosoftEntraId => {
             let cloud = {
                 let c = setting_text(&settings.config, "cloud");
-                if c.is_empty() { "public".to_owned() } else { c }
+                if c.is_empty() {
+                    "public".to_owned()
+                } else {
+                    c
+                }
             };
             let client = EntraIdResponseClient::new(
                 setting_text(&settings.config, "tenantId"),
@@ -837,7 +876,11 @@ pub async fn read_state(
         Provider::CrowdStrikeFalcon => {
             let cloud = {
                 let c = setting_text(&settings.config, "cloud");
-                if c.is_empty() { "us-1".to_owned() } else { c }
+                if c.is_empty() {
+                    "us-1".to_owned()
+                } else {
+                    c
+                }
             };
             let client = CrowdStrikeResponseClient::new(
                 &cloud,
@@ -851,7 +894,10 @@ pub async fn read_state(
             }
             let statuses = client.get_containment_statuses(&ids).await?;
             let url = falcon_console_url(&cloud).map(|console| {
-                format!("{console}/hosts/hosts/host/{}", encode_uri_component(&ids[0]))
+                format!(
+                    "{console}/hosts/hosts/host/{}",
+                    encode_uri_component(&ids[0])
+                )
             });
             if !statuses.is_empty() && statuses.iter().all(|d| d.status == "contained") {
                 return Ok(ProductContainmentReading {
@@ -880,7 +926,11 @@ pub async fn read_state(
         Provider::MicrosoftDefenderXdr => {
             let cloud = {
                 let c = setting_text(&settings.config, "cloud");
-                if c.is_empty() { "public".to_owned() } else { c }
+                if c.is_empty() {
+                    "public".to_owned()
+                } else {
+                    c
+                }
             };
             let client = DefenderResponseClient::new(
                 setting_text(&settings.config, "tenantId"),
@@ -988,7 +1038,9 @@ mod tests {
     }
 
     impl ScriptedTransport {
-        fn new(handler: impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static) -> Arc<Self> {
+        fn new(
+            handler: impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static,
+        ) -> Arc<Self> {
             Arc::new(Self {
                 calls: Mutex::new(Vec::new()),
                 handler: Box::new(handler),
@@ -1050,9 +1102,7 @@ mod tests {
             return String::new();
         };
         let b64 = STANDARD.encode(der.as_ref());
-        let pem = format!(
-            "-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n"
-        );
+        let pem = format!("-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n");
         json!({
             "type": "service_account",
             "client_email": "oneuptime@acme.iam.gserviceaccount.com",
@@ -1066,9 +1116,13 @@ mod tests {
     async fn okta_suspend_unsuspend_end_sessions_and_already_done() {
         let transport = ScriptedTransport::new(|req| {
             if req.method == Method::GET && req.url.ends_with("/users/alice%40acme.com") {
-                ok_json(json!({ "id": "00u1", "status": "ACTIVE", "profile": { "login": "alice@acme.com" } }))
+                ok_json(
+                    json!({ "id": "00u1", "status": "ACTIVE", "profile": { "login": "alice@acme.com" } }),
+                )
             } else if req.method == Method::GET && req.url.ends_with("/users/already%40acme.com") {
-                ok_json(json!({ "id": "00u2", "status": "SUSPENDED", "profile": { "login": "already@acme.com" } }))
+                ok_json(
+                    json!({ "id": "00u2", "status": "SUSPENDED", "profile": { "login": "already@acme.com" } }),
+                )
             } else if req.method == Method::GET && req.url.ends_with("/users/ghost%40acme.com") {
                 status_json(404, json!({ "errorSummary": "Not found" }))
             } else {
@@ -1104,7 +1158,10 @@ mod tests {
             ContainmentOutcomeState::AlreadyDone
         );
         assert_eq!(map["already@acme.com"].detail, "already suspended");
-        assert_eq!(map["ghost@acme.com"].state, ContainmentOutcomeState::NotFound);
+        assert_eq!(
+            map["ghost@acme.com"].state,
+            ContainmentOutcomeState::NotFound
+        );
 
         // Undo (unsuspend) on already-suspended user sends POST .../lifecycle/unsuspend.
         let undone = undo_target(
@@ -1236,14 +1293,19 @@ mod tests {
         )
         .await;
         assert!(entra_res.is_ok());
-        assert_eq!(entra_res.unwrap_or_default()["bob@acme.com"].detail, "disabled");
+        assert_eq!(
+            entra_res.unwrap_or_default()["bob@acme.com"].detail,
+            "disabled"
+        );
 
         // Google Workspace mints JWT assertion, looks up user, and suspends.
         let gw_transport = ScriptedTransport::new(|req| {
             if req.url.contains("oauth2.googleapis.com/token") {
                 ok_json(json!({ "access_token": "gw-tok" }))
             } else if req.method == Method::GET {
-                ok_json(json!({ "id": "g-1", "primaryEmail": "carol@acme.com", "suspended": false }))
+                ok_json(
+                    json!({ "id": "g-1", "primaryEmail": "carol@acme.com", "suspended": false }),
+                )
             } else {
                 ok_json(json!({ "id": "g-1", "suspended": true }))
             }
@@ -1264,7 +1326,10 @@ mod tests {
         )
         .await;
         assert!(gw_res.is_ok());
-        assert_eq!(gw_res.unwrap_or_default()["carol@acme.com"].detail, "suspended");
+        assert_eq!(
+            gw_res.unwrap_or_default()["carol@acme.com"].detail,
+            "suspended"
+        );
 
         // NeuVector signs in with username/password, resolves child container -> parent pod, quarantines, and logs out!
         let nv_transport = ScriptedTransport::new(|req| {
@@ -1316,9 +1381,9 @@ mod tests {
             "quarantined"
         );
         let calls = nv_transport.recorded();
-        assert!(calls
-            .iter()
-            .any(|(m, u, b)| *m == Method::PATCH && u.ends_with("/v1/workload/pod-parent-001") && b.contains("\"quarantine\":true")));
+        assert!(calls.iter().any(|(m, u, b)| *m == Method::PATCH
+            && u.ends_with("/v1/workload/pod-parent-001")
+            && b.contains("\"quarantine\":true")));
         assert!(calls
             .iter()
             .any(|(m, u, _)| *m == Method::DELETE && u.ends_with("/v1/auth")));

@@ -241,7 +241,11 @@ impl EntraIdResponseClient {
         }
         let token = serde_json::from_str::<Value>(&resp.body_text)
             .ok()
-            .and_then(|v| v.get("access_token").and_then(Value::as_str).map(str::to_owned))
+            .and_then(|v| {
+                v.get("access_token")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
             .filter(|t| !t.is_empty())
             .ok_or_else(|| ConnectorError::new(format!("{step} returned no access_token.")))?;
         *self.access_token.lock() = Some(token.clone());
@@ -365,7 +369,8 @@ impl EntraIdResponseClient {
         }
         let val = serde_json::from_str::<Value>(&resp.body_text).ok();
         Ok(read_time(
-            val.as_ref().and_then(|v| v.get("signInSessionsValidFromDateTime")),
+            val.as_ref()
+                .and_then(|v| v.get("signInSessionsValidFromDateTime")),
         ))
     }
 
@@ -387,10 +392,12 @@ impl EntraIdResponseClient {
         let val = serde_json::from_str::<Value>(&resp.body_text).ok();
         Ok(EntraIdCredentialState {
             password_changed_at: read_time(
-                val.as_ref().and_then(|v| v.get("lastPasswordChangeDateTime")),
+                val.as_ref()
+                    .and_then(|v| v.get("lastPasswordChangeDateTime")),
             ),
             sessions_valid_from: read_time(
-                val.as_ref().and_then(|v| v.get("signInSessionsValidFromDateTime")),
+                val.as_ref()
+                    .and_then(|v| v.get("signInSessionsValidFromDateTime")),
             ),
         })
     }

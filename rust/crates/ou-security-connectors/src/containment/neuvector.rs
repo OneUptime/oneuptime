@@ -266,7 +266,8 @@ impl NeuVectorResponseClient {
             return Ok(("X-Auth-Token", token));
         }
         let step = "NeuVector authentication";
-        let body = json!({ "password": { "username": username, "password": password } }).to_string();
+        let body =
+            json!({ "password": { "username": username, "password": password } }).to_string();
         let resp = self
             .send_raw(step, Method::POST, "/v1/auth", None, Some(body))
             .await?;

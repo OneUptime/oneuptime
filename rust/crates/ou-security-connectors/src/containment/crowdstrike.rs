@@ -122,7 +122,11 @@ impl CrowdStrikeResponseClient {
         }
         let token = serde_json::from_str::<Value>(&resp.body_text)
             .ok()
-            .and_then(|v| v.get("access_token").and_then(Value::as_str).map(str::to_owned))
+            .and_then(|v| {
+                v.get("access_token")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
             .filter(|t| !t.is_empty())
             .ok_or_else(|| ConnectorError::new(format!("{step} returned no access_token.")))?;
         *self.access_token.lock() = Some(token.clone());
@@ -153,12 +157,17 @@ impl CrowdStrikeResponseClient {
         let step = "CrowdStrike Falcon device lookup";
         let query = {
             let mut qs = form_urlencoded::Serializer::new(String::new());
-            qs.append_pair("filter", &format!("hostname:{}", falcon_quoted_value(hostname)));
+            qs.append_pair(
+                "filter",
+                &format!("hostname:{}", falcon_quoted_value(hostname)),
+            );
             qs.append_pair("limit", &DEVICE_QUERY_LIMIT.to_string());
             qs.finish()
         };
         let url = format!("{}/devices/queries/devices/v1?{query}", self.base_url);
-        let resp = self.send_authenticated(step, Method::GET, url, None).await?;
+        let resp = self
+            .send_authenticated(step, Method::GET, url, None)
+            .await?;
         if !resp.is_success() {
             let secrets = self.secrets();
             let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
@@ -193,7 +202,9 @@ impl CrowdStrikeResponseClient {
             qs.finish()
         };
         let url = format!("{}/devices/entities/devices/v2?{query}", self.base_url);
-        let resp = self.send_authenticated(step, Method::GET, url, None).await?;
+        let resp = self
+            .send_authenticated(step, Method::GET, url, None)
+            .await?;
         if !resp.is_success() {
             let secrets = self.secrets();
             let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
@@ -210,7 +221,11 @@ impl CrowdStrikeResponseClient {
             let Some(obj) = item.as_object() else {
                 continue;
             };
-            let Some(id) = obj.get("device_id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            let Some(id) = obj
+                .get("device_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
                 continue;
             };
             let status = obj

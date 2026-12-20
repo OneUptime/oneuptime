@@ -66,7 +66,9 @@ fn check_ca(ca: &str, is_https: bool, title: &str) -> Result<(), ConnectorError>
 }
 
 /// The controller's settings; `None` for a connection that only receives events.
-pub(crate) fn read_controller(settings: &ConnectorSettings) -> Result<Option<Controller>, ConnectorError> {
+pub(crate) fn read_controller(
+    settings: &ConnectorSettings,
+) -> Result<Option<Controller>, ConnectorError> {
     let title = |key: &str| Provider::NeuVector.definition().field_title(key);
     let refuse = |said: String| Err(ConnectorError::new(said));
     let url = setting_text(&settings.config, "controllerUrl");

@@ -143,7 +143,11 @@ impl DefenderResponseClient {
         }
         let token = serde_json::from_str::<Value>(&resp.body_text)
             .ok()
-            .and_then(|v| v.get("access_token").and_then(Value::as_str).map(str::to_owned))
+            .and_then(|v| {
+                v.get("access_token")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
             .filter(|t| !t.is_empty())
             .ok_or_else(|| ConnectorError::new(format!("{step} returned no access_token.")))?;
         *self.access_token.lock() = Some(token.clone());
@@ -186,7 +190,9 @@ impl DefenderResponseClient {
             qs.finish()
         };
         let url = format!("{}/api/machines?{query}", self.endpoints.api_host);
-        let resp = self.send_authenticated(step, Method::GET, url, None).await?;
+        let resp = self
+            .send_authenticated(step, Method::GET, url, None)
+            .await?;
         if resp.status == 404 {
             return Ok(Vec::new());
         }
@@ -245,7 +251,9 @@ impl DefenderResponseClient {
             qs.finish()
         };
         let url = format!("{}/api/machineactions?{query}", self.endpoints.api_host);
-        let resp = self.send_authenticated(step, Method::GET, url, None).await?;
+        let resp = self
+            .send_authenticated(step, Method::GET, url, None)
+            .await?;
         if !resp.is_success() {
             let secrets = self.secrets();
             let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
@@ -264,7 +272,10 @@ impl DefenderResponseClient {
                 continue;
             };
             let action_type = obj.get("type").and_then(Value::as_str).unwrap_or_default();
-            let status = obj.get("status").and_then(Value::as_str).unwrap_or_default();
+            let status = obj
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             if !matches!(action_type, "Isolate" | "Unisolate") || status != "Succeeded" {
                 continue;
             }

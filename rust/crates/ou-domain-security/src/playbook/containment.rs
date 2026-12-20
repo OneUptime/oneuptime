@@ -223,10 +223,8 @@ fn summarize(
             )
         })
         .collect();
-    let details_args: Vec<MarkdownArg<'_>> = details_items
-        .iter()
-        .map(MarkdownArg::Markdown)
-        .collect();
+    let details_args: Vec<MarkdownArg<'_>> =
+        details_items.iter().map(MarkdownArg::Markdown).collect();
     let details = FeedMarkdown::bullet_list(&details_args, None);
 
     let summary = if !acted_on.is_empty() {

@@ -237,7 +237,10 @@ pub async fn run_data_store_response_step(
     let merged = merge_security_entities(&[&context.case.entities]);
     let keys = get_case_data_store_keys(&merged);
     if keys.is_empty() {
-        return Ok(Outcome::skipped(said(&["The case names no data store."], &[])));
+        return Ok(Outcome::skipped(said(
+            &["The case names no data store."],
+            &[],
+        )));
     }
 
     let stores: Vec<StoreRow> =
@@ -305,7 +308,12 @@ pub async fn run_data_store_response_step(
 fn summarize(action: ResponseAction, outcomes: &[StoreOutcome]) -> Outcome {
     let closed: Vec<&StoreOutcome> = outcomes
         .iter()
-        .filter(|o| matches!(o.state, StoreOutcomeState::Changed | StoreOutcomeState::Unchanged))
+        .filter(|o| {
+            matches!(
+                o.state,
+                StoreOutcomeState::Changed | StoreOutcomeState::Unchanged
+            )
+        })
         .collect();
     let failures: Vec<&StoreOutcome> = outcomes
         .iter()
