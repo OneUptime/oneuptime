@@ -139,6 +139,12 @@ Handig voor: een pagina die meerdere producten dekt. Een klant die alleen uw API
 
 **Tijdzones abonnee** staat onder **Meer instellingen** op hetzelfde scherm (zie [hieronder](#e-mailvoettekst-eigen-smtp-en-twilio)).
 
+**Incident categories** let you publish advisories without changing monitor availability. Under **Subscriber Settings**, map an internal incident label to a public name and description. The category name replaces that internal label on the public page. Its filter URL is `/incidents?category=<category-id>`; `/incidents?category=uncategorized` lists incidents with no mapped category.
+
+Turn on **Allow Subscribers to Choose Incident Categories** to add category choices beside the existing resource and event choices. Existing subscribers receive every category, including categories added later. A subscriber who chooses specific categories receives matching incidents; uncategorized incidents bypass the category choice and still follow their resource and event choices.
+
+To publish a standalone advisory, create a visible incident with no monitors, enable its status page scope and explicitly select its status pages. Its notes and resolution stay with the incident without marking a monitor down. A monitorless incident with no selected pages is not published.
+
 ## Dubbele opt-in bij e-mail
 
 E-mailabonnees bevestigen altijd. Wanneer een abonnee met een e-mailadres wordt aangemaakt en niet al bevestigd werd aangemaakt, wordt **Abonnement bevestigd** (`isSubscriptionConfirmed`) op `false` gezet en wordt er een **Subscription Confirmation Token** van 32 willekeurige tekens gegenereerd. OneUptime mailt dan een bevestigingslink in de vorm `{statusPageUrl}/confirm-subscription/{statusPageSubscriberId}?verification-token={token}`. De bezoeker komt op een pagina **Abonnement bevestigen** en ziet, zodra die is afgerond, *Abonnement succesvol bevestigd*.
@@ -260,7 +266,7 @@ De status van de melding staat op de pagina **Postmortem** van het incident; een
 
 - kies een statuspagina om haar e-mail te zien, met het onderwerp en de aantallen "tot" per kanaal;
 - een regel zegt welk sjabloon wordt gebruikt en waarom, bijvoorbeeld dat het aangepaste sjabloon van de pagina niet wordt gebruikt omdat de pagina geen **Aangepaste SMTP-configuratie** heeft;
-- wanneer er niets wordt verzonden (geen monitoren, een privé- of verborgen incident, **Statuspagina-abonnees op de hoogte stellen** uit, of geen statuspagina die het incident toont), zegt het dat in plaats van een e-mail te tonen.
+- when nothing will be sent (a monitorless incident with no selected status pages, a private or hidden incident, **Notify Status Page Subscribers** switched off, or no status page that shows the incident) it says so instead of showing an email.
 
 Alleen de statuspagina's die u kunt zien, krijgen een voorbeeld; de andere worden geteld. De e-mail wordt getoond in een afgeschermd kader dat geen scripts uitvoert. De afmeldlink erin is een voorbeeld, omdat de e-mail van elke abonnee een eigen link bevat.
 

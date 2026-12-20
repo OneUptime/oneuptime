@@ -179,6 +179,33 @@ fn push_filter(query: &mut QueryBuilder<Postgres>, filter: &Filter) {
             query.push_bind(*to);
             query.push(")");
         }
+        Filter::IncidentReach {
+            status_page_id,
+            monitor_ids,
+        } => {
+            query.push(" AND (EXISTS (SELECT 1 FROM \"IncidentMonitor\" im WHERE im.\"incidentId\" = t0.\"_id\" AND im.\"monitorId\" = ANY(");
+            query.push_bind(monitor_ids.clone());
+            query.push(")) OR (t0.\"isScopedToStatusPages\" = TRUE AND NOT EXISTS (SELECT 1 FROM \"IncidentMonitor\" im WHERE im.\"incidentId\" = t0.\"_id\") AND EXISTS (SELECT 1 FROM \"IncidentStatusPage\" sp WHERE sp.\"incidentId\" = t0.\"_id\" AND sp.\"statusPageId\" = ");
+            query.push_bind(*status_page_id);
+            query.push(")))");
+        }
+        Filter::IncidentCategory {
+            status_page_id,
+            category_id,
+        } => {
+            query.push(if category_id.is_some() {
+                " AND EXISTS ("
+            } else {
+                " AND NOT EXISTS ("
+            });
+            query.push("SELECT 1 FROM \"StatusPageIncidentCategory\" c JOIN \"IncidentLabel\" il ON il.\"labelId\" = c.\"labelId\" WHERE c.\"deletedAt\" IS NULL AND c.\"projectId\" = t0.\"projectId\" AND il.\"incidentId\" = t0.\"_id\" AND c.\"statusPageId\" = ");
+            query.push_bind(*status_page_id);
+            if let Some(category_id) = category_id {
+                query.push(" AND c.\"_id\" = ");
+                query.push_bind(*category_id);
+            }
+            query.push(")");
+        }
         Filter::IncidentScope {
             status_page_id,
             only_show_scoped,
@@ -196,6 +223,50 @@ fn push_filter(query: &mut QueryBuilder<Postgres>, filter: &Filter) {
                 query.push_bind(*status_page_id);
                 query.push("))");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod category_tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn monitorless_reach_requires_explicit_scope_and_no_monitors() {
+        let mut query = QueryBuilder::<Postgres>::new("SELECT 1 WHERE TRUE");
+        push_filter(
+            &mut query,
+            &Filter::IncidentReach {
+                status_page_id: Uuid::nil(),
+                monitor_ids: Vec::new(),
+            },
+        );
+        let sql = query.sql();
+        let sql = sql.as_str();
+        assert!(sql.contains("ANY($1)"));
+        assert!(sql.contains("t0.\"isScopedToStatusPages\" = TRUE AND NOT EXISTS"));
+        assert!(sql.contains("sp.\"statusPageId\" = $2"));
+    }
+
+    #[test]
+    fn category_and_uncategorized_queries_are_page_and_project_scoped() {
+        for selected in [None, Some(Uuid::from_u128(1))] {
+            let mut query = QueryBuilder::<Postgres>::new("SELECT 1 WHERE TRUE");
+            push_filter(
+                &mut query,
+                &Filter::IncidentCategory {
+                    status_page_id: Uuid::nil(),
+                    category_id: selected,
+                },
+            );
+            let sql = query.sql();
+            let sql = sql.as_str();
+            assert!(sql.contains("c.\"deletedAt\" IS NULL"));
+            assert!(sql.contains("c.\"projectId\" = t0.\"projectId\""));
+            assert!(sql.contains("c.\"statusPageId\" = $1"));
+            assert_eq!(sql.contains("AND NOT EXISTS"), selected.is_none());
+            assert_eq!(sql.contains("c.\"_id\" = $2"), selected.is_some());
         }
     }
 }

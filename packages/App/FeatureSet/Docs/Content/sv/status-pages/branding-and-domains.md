@@ -69,6 +69,12 @@ Din anpassade CSS och HTML gäller i båda temana; [Anpassad HTML, CSS och JavaS
 
 Tabellen **Sidhuvudslänkar** innehåller länkarna i statussidans sidhuvud, som din webbplats, din dokumentation eller en supportportal. Varje länk har en **Titel** och en **Länk** (en URL, platshållare `https://link.com`), och du ändrar ordningen genom att dra. Utan länkar säger tabellen vad de är till för, med **Lägg till Sidhuvudslänk** nedanför.
 
+To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published.
+
+The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab.
+
+You can add up to three custom tabs and external links in total. Drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
+
 ### Introduktionstext
 
 **Introduktionstext** är det första besökarna läser på statussidans översikt, ovanför meddelandena, den övergripande statusen och dina resurser. **Redigera introduktionstext** öppnar ett markdown-fält. Den hette tidigare **Beskrivning av översiktssida**. Använd den för en mening med sammanhang: vad sidan täcker och vart man vänder sig för support. En bild som du lägger i den visas för alla besökare på sidan.

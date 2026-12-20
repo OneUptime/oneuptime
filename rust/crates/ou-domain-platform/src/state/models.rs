@@ -376,8 +376,14 @@ pub struct StatusPageMasterPageLink {
     pub id: String,
     /// Link display title.
     pub title: String,
-    /// Link target URL string.
-    pub link: String,
+    /// External target URL; absent for an internal navigation tab.
+    pub link: Option<String>,
+    /// Internal destination for a custom status page tab; absent for external links.
+    #[serde(default)]
+    pub navigation_path: Option<String>,
+    /// Hidden links are kept for editing but never sent to visitors.
+    #[serde(default)]
+    pub is_hidden: bool,
     /// Sort order (`order ASC`).
     pub order: Option<i32>,
 }
@@ -479,6 +485,9 @@ pub struct StatusPageMasterPageRecord {
     pub allow_subscribers_to_choose_resources: bool,
     /// Whether subscribers may choose specific event types.
     pub allow_subscribers_to_choose_event_types: bool,
+    /// Whether visitors can select public incident categories.
+    #[serde(default)]
+    pub allow_subscribers_to_choose_incident_categories: bool,
     /// Whether subscribers are limited to private users.
     pub limit_subscribers_to_private_users: bool,
     /// Whether SSO is required for login.
@@ -555,6 +564,7 @@ impl Default for StatusPageMasterPageRecord {
             has_master_password: false,
             allow_subscribers_to_choose_resources: false,
             allow_subscribers_to_choose_event_types: false,
+            allow_subscribers_to_choose_incident_categories: false,
             limit_subscribers_to_private_users: false,
             require_sso_for_login: false,
             enable_magic_link_login: true,
@@ -763,6 +773,10 @@ pub struct StatusPageSubscriberFull {
     pub is_subscribed_to_all_event_types: bool,
     /// Specific event types when `is_subscribed_to_all_event_types == false`.
     pub status_page_event_types: Vec<String>,
+    /// All categories by default, including categories added later.
+    pub is_subscribed_to_all_incident_categories: bool,
+    /// Public category IDs selected on this page.
+    pub status_page_incident_category_ids: Vec<String>,
 }
 
 impl StatusPageSubscriberFull {
@@ -787,6 +801,8 @@ impl StatusPageSubscriberFull {
             is_subscribed_to_all_resources: all_resources,
             is_subscribed_to_all_event_types: true,
             status_page_event_types: Vec::new(),
+            is_subscribed_to_all_incident_categories: true,
+            status_page_incident_category_ids: Vec::new(),
         }
     }
 }

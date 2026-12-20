@@ -227,6 +227,8 @@ async function renderPage(
         {...channels}
         allowSubscribersToChooseResources={false}
         allowSubscribersToChooseEventTypes={false}
+        allowSubscribersToChooseIncidentCategories={false}
+        incidentCategories={[]}
       />,
     );
   });

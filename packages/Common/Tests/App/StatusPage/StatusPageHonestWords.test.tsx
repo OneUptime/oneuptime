@@ -1,6 +1,7 @@
 /**
  * @timezone UTC
  */
+import { MemoryRouter } from "react-router-dom";
 import "@testing-library/jest-dom";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import fs from "fs";
@@ -153,7 +154,11 @@ type PageComponent = React.FunctionComponent<{
 
 async function renderPage(Component: PageComponent): Promise<void> {
   await act(async () => {
-    render(<Component pageRoute={new Route("/")} onLoadComplete={() => {}} />);
+    render(
+      <MemoryRouter>
+        <Component pageRoute={new Route("/")} onLoadComplete={() => {}} />
+      </MemoryRouter>,
+    );
   });
 
   await act(async () => {

@@ -326,34 +326,33 @@ async fn load_overview_active_incidents_and_episodes(
     } else {
         &SHOWN_INCIDENT
     };
-    let active_incidents =
-        if show_incidents && !page_monitors.is_empty() && !unresolved_ids.is_empty() {
-            state
-                .store
-                .read_content(&ContentRead::of(
-                    inc_selection,
-                    vec![
-                        Filter::Is("projectId", project_id),
-                        Filter::IsNotTrue("isPrivate"),
-                        Filter::Flag("isVisibleOnStatusPage", true),
-                        Filter::IncidentScope {
-                            status_page_id: page_id,
-                            only_show_scoped,
-                        },
-                        Filter::Pairs {
-                            join_table: "IncidentMonitor",
-                            owner: "incidentId",
-                            other: "monitorId",
-                            ids: page_monitors.to_vec(),
-                        },
-                        Filter::IsAnyOf("currentIncidentStateId", unresolved_ids.clone()),
-                    ],
-                    DECLARED_DESC,
-                ))
-                .await?
-        } else {
-            Vec::new()
-        };
+    let mut active_incidents = if show_incidents && !unresolved_ids.is_empty() {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                inc_selection,
+                vec![
+                    Filter::Is("projectId", project_id),
+                    Filter::IsNotTrue("isPrivate"),
+                    Filter::Flag("isVisibleOnStatusPage", true),
+                    Filter::IncidentScope {
+                        status_page_id: page_id,
+                        only_show_scoped,
+                    },
+                    Filter::IncidentReach {
+                        status_page_id: page_id,
+                        monitor_ids: page_monitors.to_vec(),
+                    },
+                    Filter::IsAnyOf("currentIncidentStateId", unresolved_ids.clone()),
+                ],
+                DECLARED_DESC,
+            ))
+            .await?
+    } else {
+        Vec::new()
+    };
+    let category_mappings = crate::incident_categories::mappings(state, page_id).await?;
+    crate::incident_categories::map_labels(&mut active_incidents, &category_mappings);
     let active_inc_ids: Vec<Uuid> = active_incidents
         .iter()
         .filter_map(|row| id(row, "_id"))
@@ -665,34 +664,31 @@ async fn load_overview_timeline_events(
     // A page that shows episodes but no incidents names no incident: its uptime history lists
     // the episodes of the window's incidents.
     let shows_episodes_only = mode == "EpisodesOnly";
-    let mut timeline_incidents =
-        if (show_incidents || shows_episodes_only) && !page_monitors.is_empty() {
-            state
-                .store
-                .read_content(&ContentRead::of(
-                    &TIMELINE_INCIDENT,
-                    vec![
-                        Filter::Is("projectId", project_id),
-                        Filter::IsNotTrue("isPrivate"),
-                        Filter::Flag("isVisibleOnStatusPage", true),
-                        Filter::IncidentScope {
-                            status_page_id: page_id,
-                            only_show_scoped,
-                        },
-                        Filter::Pairs {
-                            join_table: "IncidentMonitor",
-                            owner: "incidentId",
-                            other: "monitorId",
-                            ids: page_monitors.to_vec(),
-                        },
-                        Filter::Within("declaredAt", start_date, now),
-                    ],
-                    DECLARED_DESC,
-                ))
-                .await?
-        } else {
-            Vec::new()
-        };
+    let mut timeline_incidents = if show_incidents || shows_episodes_only {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &TIMELINE_INCIDENT,
+                vec![
+                    Filter::Is("projectId", project_id),
+                    Filter::IsNotTrue("isPrivate"),
+                    Filter::Flag("isVisibleOnStatusPage", true),
+                    Filter::IncidentScope {
+                        status_page_id: page_id,
+                        only_show_scoped,
+                    },
+                    Filter::IncidentReach {
+                        status_page_id: page_id,
+                        monitor_ids: page_monitors.to_vec(),
+                    },
+                    Filter::Within("declaredAt", start_date, now),
+                ],
+                DECLARED_DESC,
+            ))
+            .await?
+    } else {
+        Vec::new()
+    };
 
     // Nor does one that groups incidents by episode and hides them there: an incident of an
     // episode it shows is replaced by the episode, and one of none stays.

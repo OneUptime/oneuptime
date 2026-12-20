@@ -336,6 +336,20 @@ pub(super) fn serialize_incidents(
         .map(|row| {
             let mut val = row_json(selection, row);
             if let Some(obj) = val.as_object_mut() {
+                if let Some(labels) = obj.get_mut("labels").and_then(Value::as_array_mut) {
+                    for label in labels {
+                        if let Some(description) = row
+                            .get("labels")
+                            .and_then(Value::as_array)
+                            .and_then(|raw| {
+                                raw.iter().find(|raw| raw.get("_id") == label.get("_id"))
+                            })
+                            .and_then(|raw| raw.get("description"))
+                        {
+                            label["description"] = description.clone();
+                        }
+                    }
+                }
                 if !flag(row, "showPostmortemOnStatusPage") {
                     obj.remove("postmortemNote");
                     obj.remove("postmortemPostedAt");
@@ -612,7 +626,7 @@ pub(super) async fn shown_incidents_by_episode(
     if inc_ids.is_empty() {
         return Ok(map);
     }
-    let shown_incidents = state
+    let mut shown_incidents = state
         .store
         .read_content(&ContentRead::of(
             incident_selection,
@@ -635,6 +649,10 @@ pub(super) async fn shown_incidents_by_episode(
             DECLARED_DESC,
         ))
         .await?;
+    if shown_incidents.iter().any(|row| row.contains_key("labels")) {
+        let categories = crate::incident_categories::mappings(state, page_id).await?;
+        crate::incident_categories::map_labels(&mut shown_incidents, &categories);
+    }
     let by_id: HashMap<Uuid, NodeRow> = shown_incidents
         .into_iter()
         .filter_map(|row| id(&row, "_id").map(|rid| (rid, row)))

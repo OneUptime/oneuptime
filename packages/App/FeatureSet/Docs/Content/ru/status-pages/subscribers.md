@@ -139,6 +139,12 @@ flowchart TB
 
 **Часовые пояса подписчиков** находится в **Дополнительные настройки** на том же экране (см. [ниже](#подвал-письма-собственный-smtp-и-twilio)).
 
+**Incident categories** let you publish advisories without changing monitor availability. Under **Subscriber Settings**, map an internal incident label to a public name and description. The category name replaces that internal label on the public page. Its filter URL is `/incidents?category=<category-id>`; `/incidents?category=uncategorized` lists incidents with no mapped category.
+
+Turn on **Allow Subscribers to Choose Incident Categories** to add category choices beside the existing resource and event choices. Existing subscribers receive every category, including categories added later. A subscriber who chooses specific categories receives matching incidents; uncategorized incidents bypass the category choice and still follow their resource and event choices.
+
+To publish a standalone advisory, create a visible incident with no monitors, enable its status page scope and explicitly select its status pages. Its notes and resolution stay with the incident without marking a monitor down. A monitorless incident with no selected pages is not published.
+
 ## Двойное подтверждение подписки по email
 
 Подписчики по email всегда подтверждают подписку. Когда подписчик создаётся с адресом email и не был создан уже подтверждённым, **Подписка подтверждена** (`isSubscriptionConfirmed`) принудительно ставится в `false` и генерируется случайный **Subscription Confirmation Token** из 32 символов. Затем OneUptime отправляет по email ссылку для подтверждения вида `{statusPageUrl}/confirm-subscription/{statusPageSubscriberId}?verification-token={token}`. Посетитель попадает на страницу **Подтвердить подписку** и, когда подтверждение проходит, видит *Подписка успешно подтверждена*.
@@ -260,7 +266,7 @@ SMS содержит ту же ссылку — с публичной стран
 
 - выберите страницу статуса, чтобы увидеть её письмо, с темой и количествами «до» по каналам;
 - строка сообщает, какой шаблон используется и почему, например что пользовательский шаблон страницы не используется, потому что у страницы нет **Пользовательская конфигурация SMTP**;
-- когда ничего не будет отправлено (нет мониторов, приватный или скрытый инцидент, выключен **Уведомить подписчиков страницы статуса** или нет страницы статуса, которая показывает инцидент), он сообщает об этом вместо показа письма.
+- when nothing will be sent (a monitorless incident with no selected status pages, a private or hidden incident, **Notify Status Page Subscribers** switched off, or no status page that shows the incident) it says so instead of showing an email.
 
 Предпросмотр показывается только для страниц статуса, которые вы можете видеть; остальные подсчитываются. Письмо показывается в изолированной рамке, которая не выполняет скрипты. Ссылка для отписки в нём — пример, потому что письмо каждого подписчика содержит его собственную.
 

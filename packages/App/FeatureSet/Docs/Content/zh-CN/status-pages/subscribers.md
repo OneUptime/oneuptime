@@ -139,6 +139,12 @@ flowchart TB
 
 **订阅者时区** 在同一屏幕的 **更多设置** 下（参见[下文](#邮件页脚自定义-smtp-和-twilio)）。
 
+**Incident categories** let you publish advisories without changing monitor availability. Under **Subscriber Settings**, map an internal incident label to a public name and description. The category name replaces that internal label on the public page. Its filter URL is `/incidents?category=<category-id>`; `/incidents?category=uncategorized` lists incidents with no mapped category.
+
+Turn on **Allow Subscribers to Choose Incident Categories** to add category choices beside the existing resource and event choices. Existing subscribers receive every category, including categories added later. A subscriber who chooses specific categories receives matching incidents; uncategorized incidents bypass the category choice and still follow their resource and event choices.
+
+To publish a standalone advisory, create a visible incident with no monitors, enable its status page scope and explicitly select its status pages. Its notes and resolution stay with the incident without marking a monitor down. A monitorless incident with no selected pages is not published.
+
 ## 电子邮件的双重确认
 
 电子邮件订阅者总是需要确认。当使用电子邮件地址创建订阅者、并且创建时不是已确认状态时，**订阅已确认**（`isSubscriptionConfirmed`）会被强制设为 `false`，并生成一个 32 个字符的随机 **Subscription Confirmation Token**。然后 OneUptime 会发送一个确认链接，形如 `{statusPageUrl}/confirm-subscription/{statusPageSubscriberId}?verification-token={token}`。访客会进入 **确认订阅** 页面，确认完成后会看到 *订阅确认成功*。
@@ -260,7 +266,7 @@ Slack、Microsoft Teams 和 Webhook 订阅者会跳过这一步，你的团队�
 
 - 选择一个状态页即可查看它的邮件，以及它的主题和每个渠道的“最多”数量；
 - 有一行说明使用哪个模板以及原因，例如由于页面没有 **自定义 SMTP 配置**，页面的自定义模板不会被使用；
-- 当不会发送任何内容时（没有监视器、私密或隐藏的事件、**通知状态页订阅者** 已关闭，或者没有显示该事件的状态页），它会说明这一点，而不是显示邮件。
+- when nothing will be sent (a monitorless incident with no selected status pages, a private or hidden incident, **Notify Status Page Subscribers** switched off, or no status page that shows the incident) it says so instead of showing an email.
 
 只会预览你能看到的状态页；其他的只计数。邮件显示在一个不运行脚本的沙盒框架中。其中的取消订阅链接只是示例，因为每个订阅者的邮件都带有他们自己的链接。
 

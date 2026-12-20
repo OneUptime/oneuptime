@@ -16,7 +16,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { Location } from "react-router-dom";
+import { Location, MemoryRouter } from "react-router-dom";
 import Route from "../../../Types/API/Route";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
@@ -308,6 +308,8 @@ describe("Status Page Subscribe channel routing", () => {
           enableWebhookSubscribers={false}
           allowSubscribersToChooseResources={false}
           allowSubscribersToChooseEventTypes={false}
+          allowSubscribersToChooseIncidentCategories={false}
+          incidentCategories={[]}
         />,
       );
     });
@@ -533,6 +535,8 @@ describe("UpdateSubscription Teams/Webhook identity and token resources route", 
           enableWebhookSubscribers={true}
           allowSubscribersToChooseResources={true}
           allowSubscribersToChooseEventTypes={false}
+          allowSubscribersToChooseIncidentCategories={false}
+          incidentCategories={[]}
         />,
       );
     });
@@ -713,10 +717,12 @@ describe("Status Page Incidents List search, resource filter, and pagination", (
 
     await act(async () => {
       render(
-        <IncidentsList
-          pageRoute={new Route("/incidents")}
-          onLoadComplete={() => {}}
-        />,
+        <MemoryRouter>
+          <IncidentsList
+            pageRoute={new Route("/incidents")}
+            onLoadComplete={() => {}}
+          />
+        </MemoryRouter>,
       );
     });
 

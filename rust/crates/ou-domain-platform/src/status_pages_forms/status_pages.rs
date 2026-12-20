@@ -973,15 +973,28 @@ pub(super) async fn status_page_summary(
     ))
 }
 
+#[derive(Deserialize, Default)]
+pub(super) struct IncidentCategoryQuery {
+    category: Option<String>,
+}
+
 pub(super) async fn status_page_incidents(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
     headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
+    Query(query): Query<IncidentCategoryQuery>,
 ) -> Result<Response, PlatformError> {
     if state.store.pg_pool().is_some() {
-        return status_page_content::incidents(&state, &method, &headers, &id_or_domain, None)
-            .await;
+        return status_page_content::incidents(
+            &state,
+            &method,
+            &headers,
+            &id_or_domain,
+            None,
+            query.category.as_deref(),
+        )
+        .await;
     }
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     let content = state.store.status_page_content(&page.id).await?;
@@ -1006,6 +1019,7 @@ pub(super) async fn status_page_incident_item(
             &headers,
             &id_or_domain,
             Some(&incident_id),
+            None,
         )
         .await;
     }

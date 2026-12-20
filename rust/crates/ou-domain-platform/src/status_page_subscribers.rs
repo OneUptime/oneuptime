@@ -2174,6 +2174,7 @@ async fn create_from_sign_up(
     }
 
     // Resource ownership check (`StatusPageSubscriberResources.assertOnPage`).
+    let categories = crate::incident_categories::read_preferences(state, &page.id, body).await?;
     let resource_ids = read_resource_ids(body, "statusPageResources");
     if !resource_ids.is_empty()
         && !state
@@ -2317,6 +2318,8 @@ async fn create_from_sign_up(
         is_subscribed_to_all_resources,
         is_subscribed_to_all_event_types,
         status_page_event_types: event_types,
+        is_subscribed_to_all_incident_categories: categories.as_ref().is_none_or(|(all, _)| *all),
+        status_page_incident_category_ids: categories.map_or_else(Vec::new, |(_, ids)| ids),
     };
 
     if let Err(err) = state.store.upsert_subscriber_full(full.clone()).await {
@@ -3171,6 +3174,8 @@ pub(crate) async fn get_subscription(
             "isSubscribedToAllResources": sub.is_subscribed_to_all_resources,
             "isSubscribedToAllEventTypes": sub.is_subscribed_to_all_event_types,
             "statusPageEventTypes": sub.status_page_event_types,
+            "isSubscribedToAllIncidentCategories": sub.is_subscribed_to_all_incident_categories,
+            "statusPageIncidentCategories": sub.status_page_incident_category_ids.iter().map(|id| json!({"_id": id})).collect::<Vec<_>>(),
             "language": sub.language,
         }),
     ))
@@ -3190,8 +3195,20 @@ pub(crate) async fn update_subscription(
             PlatformError::BadData("Invalid or expired subscription token.".to_string())
         })?;
 
+    let categories =
+        crate::incident_categories::read_preferences(&state, &sub.record.status_page_id, body)
+            .await?;
     let mut updated_fields = Map::new();
-    let mut recognized_field = false;
+    let mut recognized_field = categories.is_some();
+    if let Some((all, ids)) = categories {
+        sub.is_subscribed_to_all_incident_categories = all;
+        sub.status_page_incident_category_ids = ids.clone();
+        updated_fields.insert(
+            "isSubscribedToAllIncidentCategories".to_string(),
+            json!(all),
+        );
+        updated_fields.insert("statusPageIncidentCategories".to_string(), json!(ids));
+    }
     let new_res_ids = if body.get("subscribedResourceIds").is_some() {
         recognized_field = true;
         Some(read_resource_ids(body, "subscribedResourceIds"))

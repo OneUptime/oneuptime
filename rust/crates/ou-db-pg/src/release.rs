@@ -40,6 +40,20 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             .to_string(),
             non_transactional: false,
         },
+        SqlMigration {
+            timestamp: 1_809_354_500_101,
+            name: "AddStatusPageNavigationViews".to_string(),
+            sql: include_str!("../migrations/1809354500101-AddStatusPageNavigationViews.sql")
+                .to_string(),
+            non_transactional: true,
+        },
+        SqlMigration {
+            timestamp: 1_809_354_500_201,
+            name: "AddStatusPageIncidentCategories".to_string(),
+            sql: include_str!("../migrations/1809354500201-AddStatusPageIncidentCategories.sql")
+                .to_string(),
+            non_transactional: true,
+        },
     ]
 }
 

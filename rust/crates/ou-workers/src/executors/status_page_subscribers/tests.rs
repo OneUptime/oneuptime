@@ -6,6 +6,7 @@ use super::*;
 use crate::execution::JobDeadline;
 use crate::executors::incident_custom_fields::IncidentCustomField;
 use crate::executors::support::ExecutorDeps;
+use crate::user_notifications::ChannelDispatcher;
 use chrono::{Datelike, Duration as ChronoDuration, TimeZone, Timelike};
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_i18n::ServerTranslator;
@@ -218,6 +219,149 @@ fn recording_mail_service(
         "https://oneuptime.test/admin".to_string(),
     ));
     (pg_service, mail, sent)
+}
+
+#[tokio::test]
+async fn live_pg_category_delivery_keeps_uncategorized_resource_and_event_preferences(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (service, mail, sent) = recording_mail_service(&pool);
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        service,
+        Arc::new(ou_cache::LocalCacheBackend::new(128)),
+    )
+    .with_mail_service(mail);
+    let project = Uuid::new_v4();
+    let page = Uuid::new_v4();
+    let label = Uuid::new_v4();
+    let category = Uuid::new_v4();
+    let incident = Uuid::new_v4();
+    let state = Uuid::new_v4();
+    let severity = Uuid::new_v4();
+    let matching = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Project', $2, 1)"#,
+    )
+    .bind(project)
+    .bind(project.to_string())
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "slug", "version", "isPublicStatusPage", "allowSubscribersToChooseIncidentCategories", "allowSubscribersToChooseResources", "allowSubscribersToChooseEventTypes") VALUES ($1, $2, 'Advisories', $3, 1, TRUE, TRUE, TRUE, TRUE)"#)
+            .bind(page).bind(project).bind(page.to_string()).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version") VALUES ($1, $2, 'Internal security', $3, '#123456', 1)"#)
+            .bind(label).bind(project).bind(label.to_string()).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "StatusPageIncidentCategory" ("_id", "projectId", "statusPageId", "labelId", "publicName", "version") VALUES ($1, $2, $3, $4, 'Security advisories', 1)"#)
+            .bind(category).bind(project).bind(page).bind(label).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "version", "isCreatedState") VALUES ($1, $2, 'Investigating', $3, '#123456', 1, 1, TRUE)"#)
+            .bind(state).bind(project).bind(state.to_string()).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version") VALUES ($1, $2, 'Major', $3, '#123456', 1, 1)"#)
+            .bind(severity).bind(project).bind(severity.to_string()).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug", "version", "currentIncidentStateId", "incidentSeverityId", "isVisibleOnStatusPage", "isScopedToStatusPages") VALUES ($1, $2, 'Security notice', $3, 1, $4, $5, TRUE, TRUE)"#)
+            .bind(incident).bind(project).bind(incident.to_string()).bind(state).bind(severity).execute(&pool).await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentStatusPage" ("incidentId", "statusPageId") VALUES ($1, $2)"#,
+    )
+    .bind(incident)
+    .bind(page)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ($1, $2)"#)
+        .bind(incident)
+        .bind(label)
+        .execute(&pool)
+        .await?;
+    for (id, email) in [
+        (matching, "matching@example.com"),
+        (other, "other@example.com"),
+    ] {
+        sqlx::query(r#"INSERT INTO "StatusPageSubscriber" ("_id", "projectId", "statusPageId", "version", "subscriberEmail", "unsubscribeToken", "isSubscriptionConfirmed", "isSubscribedToAllIncidentCategories", "isSubscribedToAllResources", "isSubscribedToAllEventTypes") VALUES ($1, $2, $3, 1, $4, $5, TRUE, FALSE, TRUE, TRUE)"#)
+                .bind(id).bind(project).bind(page).bind(email).bind("a".repeat(64)).execute(&pool).await?;
+    }
+    sqlx::query(r#"INSERT INTO "StatusPageSubscriberStatusPageIncidentCategory" ("statusPageSubscriberId", "statusPageIncidentCategoryId") VALUES ($1, $2)"#)
+            .bind(matching).bind(category).execute(&pool).await?;
+    let kind = SubscriberNotificationJobKind::IncidentCreated;
+    let payload = load_event_payload(&pool, kind, incident, project, Utc::now())
+        .await?
+        .ok_or("standalone advisory payload")?;
+    assert!(payload.monitor_ids.is_empty());
+    assert!(resolve_pages_for_reaches(
+        &pool,
+        project,
+        payload
+            .incident_reaches
+            .as_deref()
+            .ok_or("incident reach")?,
+        false,
+    )
+    .await?
+    .resources_by_page
+    .is_empty());
+    let dispatcher = ChannelDispatcher::from_executor_deps(&deps);
+    deliver_event_to_subscribers(
+        &deps,
+        &dispatcher,
+        kind,
+        &payload,
+        &JobDeadline::none(),
+        false,
+    )
+    .await
+    .map_err(std::io::Error::other)?;
+    assert_eq!(
+        sent.lock()
+            .await
+            .iter()
+            .map(|message| message.0.as_str())
+            .collect::<Vec<_>>(),
+        vec!["matching@example.com"]
+    );
+    sent.lock().await.clear();
+    sqlx::query(r#"DELETE FROM "IncidentLabel" WHERE "incidentId" = $1"#)
+        .bind(incident)
+        .execute(&pool)
+        .await?;
+    deliver_event_to_subscribers(
+        &deps,
+        &dispatcher,
+        kind,
+        &payload,
+        &JobDeadline::none(),
+        false,
+    )
+    .await
+    .map_err(std::io::Error::other)?;
+    assert_eq!(sent.lock().await.len(), 2);
+    sent.lock().await.clear();
+    sqlx::query(r#"UPDATE "StatusPageSubscriber" SET "isSubscribedToAllEventTypes" = FALSE, "statusPageEventTypes" = '[]'::jsonb WHERE "_id" = $1"#).bind(other).execute(&pool).await?;
+    deliver_event_to_subscribers(
+        &deps,
+        &dispatcher,
+        kind,
+        &payload,
+        &JobDeadline::none(),
+        false,
+    )
+    .await
+    .map_err(std::io::Error::other)?;
+    assert_eq!(sent.lock().await.len(), 1);
+    sent.lock().await.clear();
+    sqlx::query(r#"UPDATE "StatusPageSubscriber" SET "isSubscribedToAllResources" = FALSE WHERE "_id" = $1"#).bind(matching).execute(&pool).await?;
+    deliver_event_to_subscribers(
+        &deps,
+        &dispatcher,
+        kind,
+        &payload,
+        &JobDeadline::none(),
+        false,
+    )
+    .await
+    .map_err(std::io::Error::other)?;
+    assert!(sent.lock().await.is_empty());
+    Ok(())
 }
 
 #[tokio::test]
@@ -658,6 +802,7 @@ fn status_page_subscriber_report_template_renders_full_sections(
         send_subscriber_notifications: true,
         allow_choose_resources: true,
         allow_choose_event_types: true,
+        allow_choose_categories: false,
         limit_to_private_users: false,
         allowed_email_domains: Vec::new(),
         subscriber_timezones: vec!["UTC".to_string()],
@@ -811,6 +956,7 @@ fn all_15_subscriber_hbs_templates_render_with_complete_content_and_colors(
         send_subscriber_notifications: true,
         allow_choose_resources: false,
         allow_choose_event_types: false,
+        allow_choose_categories: false,
         limit_to_private_users: false,
         allowed_email_domains: Vec::new(),
         subscriber_timezones: vec!["America/New_York".to_string(), "UTC".to_string()],
@@ -1386,6 +1532,7 @@ fn page_dated_in(zones: &Value) -> LoadedStatusPage {
         send_subscriber_notifications: true,
         allow_choose_resources: false,
         allow_choose_event_types: false,
+        allow_choose_categories: false,
         limit_to_private_users: false,
         allowed_email_domains: Vec::new(),
         subscriber_timezones: parse_subscriber_timezones(Some(zones)),
@@ -1571,6 +1718,7 @@ fn webhook_payloads_match_node_documented_contract_golden() -> Result<(), Box<dy
         send_subscriber_notifications: true,
         allow_choose_resources: false,
         allow_choose_event_types: false,
+        allow_choose_categories: false,
         limit_to_private_users: false,
         allowed_email_domains: Vec::new(),
         subscriber_timezones: vec!["UTC".to_string()],

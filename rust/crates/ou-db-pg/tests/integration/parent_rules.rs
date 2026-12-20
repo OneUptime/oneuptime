@@ -65,7 +65,7 @@ fn node_rules() -> Result<BTreeMap<String, (String, bool)>, Box<dyn std::error::
 #[test]
 fn every_model_node_reads_through_another_has_its_parent_rule() -> TestResult {
     let node = node_rules()?;
-    assert_eq!(node.len(), 220);
+    assert_eq!(node.len(), 221);
     let tables: Vec<&str> = pg_tables().iter().map(|table| table.table_name).collect();
     for name in node.keys() {
         assert!(tables.contains(&name.as_str()), "{name}");

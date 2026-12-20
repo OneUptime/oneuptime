@@ -139,6 +139,12 @@ Utile per: una pagina che copre diversi prodotti. Un cliente che usa solo la vos
 
 **Fusi orari abbonati** si trova in **Altre impostazioni** nella stessa schermata (vedete [più sotto](#piè-di-pagina-delle-email-smtp-personalizzato-e-twilio)).
 
+**Incident categories** let you publish advisories without changing monitor availability. Under **Subscriber Settings**, map an internal incident label to a public name and description. The category name replaces that internal label on the public page. Its filter URL is `/incidents?category=<category-id>`; `/incidents?category=uncategorized` lists incidents with no mapped category.
+
+Turn on **Allow Subscribers to Choose Incident Categories** to add category choices beside the existing resource and event choices. Existing subscribers receive every category, including categories added later. A subscriber who chooses specific categories receives matching incidents; uncategorized incidents bypass the category choice and still follow their resource and event choices.
+
+To publish a standalone advisory, create a visible incident with no monitors, enable its status page scope and explicitly select its status pages. Its notes and resolution stay with the incident without marking a monitor down. A monitorless incident with no selected pages is not published.
+
 ## Doppia conferma per le email
 
 Gli iscritti via email confermano sempre. Quando un iscritto viene creato con un indirizzo email e non è stato creato già confermato, **Iscrizione confermata** (`isSubscriptionConfirmed`) viene forzato a `false` e viene generato un **Subscription Confirmation Token** casuale di 32 caratteri. OneUptime invia poi un link di conferma della forma `{statusPageUrl}/confirm-subscription/{statusPageSubscriberId}?verification-token={token}`. Il visitatore arriva su una pagina **Conferma iscrizione** e, una volta completata, vede *Iscrizione confermata con successo*.
@@ -260,7 +266,7 @@ Lo stato della notifica si trova nella pagina **Post-mortem** dell'incidente; un
 
 - scegliete una pagina di stato per vederne l'email, con l'oggetto e i conteggi «fino a» per canale;
 - una riga dice quale modello viene usato e perché, per esempio che il modello personalizzato della pagina non viene usato perché la pagina non ha una **Configurazione SMTP personalizzata**;
-- quando non verrà inviato nulla (nessun monitor, un incidente privato o nascosto, **Notifica gli iscritti alla pagina di stato** disattivato, o nessuna pagina di stato che mostri l'incidente) lo dice invece di mostrare un'email.
+- when nothing will be sent (a monitorless incident with no selected status pages, a private or hidden incident, **Notify Status Page Subscribers** switched off, or no status page that shows the incident) it says so instead of showing an email.
 
 Vengono mostrate in anteprima solo le pagine di stato che potete vedere; le altre vengono contate. L'email è mostrata in un riquadro isolato che non esegue script. Il suo link di disiscrizione è un esempio, perché l'email di ogni iscritto porta il proprio.
 

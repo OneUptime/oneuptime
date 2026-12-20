@@ -3625,8 +3625,7 @@ async fn subscriber_audience_counts_who_the_pages_tell() -> TestResult {
         })
     );
 
-    // Draft with NO monitors and picked status pages: every picked page is named in
-    // `selectedStatusPagesNotListingMonitors`.
+    // A standalone notice reaches picked pages, exposing only readable names and counts.
     let (status, body) = w
         .post(
             uri,
@@ -3641,13 +3640,19 @@ async fn subscriber_audience_counts_who_the_pages_tell() -> TestResult {
             "hasMonitors": false,
             "isScoped": true,
             "isHiddenFromStatusPages": false,
-            "statusPages": [],
+            "statusPages": [
+                {
+                    "statusPageId": SP_1, "name": "Alpha Status",
+                    "subscriberCounts": { "email": 3, "sms": 2, "slack": 0, "microsoftTeams": 0, "webhook": 1 }
+                },
+                {
+                    "statusPageId": SP_2, "name": "Beta Unlinked",
+                    "subscriberCounts": { "email": 1, "sms": 0, "slack": 0, "microsoftTeams": 0, "webhook": 0 }
+                }
+            ],
             "hiddenStatusPageCount": 0,
             "excludedStatusPages": [],
-            "selectedStatusPagesNotListingMonitors": [
-                { "statusPageId": SP_1, "name": "Alpha Status" },
-                { "statusPageId": SP_2, "name": "Beta Unlinked" }
-            ]
+            "selectedStatusPagesNotListingMonitors": []
         })
     );
     Ok(())

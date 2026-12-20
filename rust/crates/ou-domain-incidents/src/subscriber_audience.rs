@@ -12,7 +12,7 @@
 //!   `reason` (`OutsideIncidentScope`, `OnlyShowsScopedIncidents`, `HidesIncidents`,
 //!   `NotificationsOff`, `AlreadyNotified`)
 //! - `selectedStatusPagesNotListingMonitors`: pages the incident is limited to that list none of
-//!   its monitors (all of them when the incident has no monitors)
+//!   its monitors. Standalone notices reach selected pages directly.
 
 use crate::incidents_api::{id_text, parse_uuid_list};
 use crate::state::{holds_any_permission, parse_uuid, DomainError, IncidentsDomainState};
@@ -585,14 +585,19 @@ async fn load_draft_inputs_pg(
 async fn load_candidate_status_pages_pg(
     pool: &PgPool,
     project_uuid: Uuid,
-    monitor_ids: &[Uuid],
+    inputs: &AudienceInputs,
 ) -> Result<Vec<LoadedStatusPage>, DomainError> {
-    if monitor_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    // `StatusPageResourceService.findByMonitors`: direct monitor links and monitor-group links.
-    let candidate_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT DISTINCT r."statusPageId"
+    let candidate_ids: Vec<Uuid> = if inputs.monitor_ids.is_empty() {
+        // Standalone notices reach only explicitly selected pages.
+        inputs
+            .scoped_status_page_ids
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect()
+    } else {
+        // `StatusPageResourceService.findByMonitors`: direct monitor links and monitor-group links.
+        sqlx::query_scalar(
+            r#"SELECT DISTINCT r."statusPageId"
            FROM "StatusPageResource" r
            WHERE r."deletedAt" IS NULL
              AND (
@@ -604,12 +609,12 @@ async fn load_candidate_status_pages_pg(
                    AND g."deletedAt" IS NULL
                )
              )"#,
-    )
-    .bind(monitor_ids)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| pg_err("find_resources_by_monitors", e))?;
-
+        )
+        .bind(&inputs.monitor_ids)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| pg_err("find_resources_by_monitors", e))?
+    };
     if candidate_ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -878,13 +883,10 @@ async fn build_subscriber_audience_pg(
         } => load_draft_inputs_pg(pool, project_uuid, monitor_ids, status_page_ids).await?,
     };
 
-    // Scoped to nothing or on no monitor: no candidate status pages are reached via monitors.
-    let candidate_pages = if inputs.monitor_ids.is_empty()
-        || (inputs.is_scoped && inputs.scoped_status_page_ids.is_empty())
-    {
+    let candidate_pages = if inputs.is_scoped && inputs.scoped_status_page_ids.is_empty() {
         Vec::new()
     } else {
-        load_candidate_status_pages_pg(pool, project_uuid, &inputs.monitor_ids).await?
+        load_candidate_status_pages_pg(pool, project_uuid, &inputs).await?
     };
 
     let (notified_pages, excluded_pages) = classify_candidate_pages(&inputs, candidate_pages);
@@ -895,8 +897,6 @@ async fn build_subscriber_audience_pg(
         .chain(excluded_pages.iter().map(|(p, _)| p.id.clone()))
         .collect();
 
-    // Pages the incident is limited to that its monitors do not reach. With no monitors at all,
-    // that is every picked page: a status page shows an incident only through its monitors.
     let selected_not_listing_monitor_ids: Vec<String> = inputs
         .scoped_status_page_ids
         .iter()
@@ -1152,7 +1152,9 @@ async fn build_subscriber_audience_in_memory(
     };
 
     let mut candidate_ids = HashSet::new();
-    if !(inputs.is_scoped && inputs.scoped_status_page_ids.is_empty()) {
+    if monitor_id_strings.is_empty() {
+        candidate_ids.extend(inputs.scoped_status_page_ids.iter().cloned());
+    } else if !(inputs.is_scoped && inputs.scoped_status_page_ids.is_empty()) {
         for mon_id in &monitor_id_strings {
             if let Some(mon) = state.incidents_store.get_monitor(mon_id).await? {
                 for sp_id in mon.status_page_ids {

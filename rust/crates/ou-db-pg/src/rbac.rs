@@ -6079,6 +6079,31 @@ mod tests {
         let mut tenant_no_plan = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
         tenant_no_plan.current_plan = None;
 
+        let category_choice =
+            find_column(status_page, "allowSubscribersToChooseIncidentCategories")
+                .ok_or("category choice")?;
+        assert!(
+            !find_table("StatusPageIncidentCategory")
+                .ok_or("incident category")?
+                .requires_enterprise
+        );
+        self_hosted.check_column_billing_permission(
+            status_page,
+            category_choice,
+            &json!(true),
+            &tenant_no_plan,
+            DatabaseRequestType::Update,
+        )?;
+        assert!(hosted
+            .check_column_billing_permission(
+                status_page,
+                category_choice,
+                &json!(true),
+                &tenant_no_plan,
+                DatabaseRequestType::Update
+            )
+            .is_err());
+
         // Hosted (billing enabled): missing plan on a non-Free plan gate refuses with PLAN_UNKNOWN_MESSAGE (#14072).
         for (table, op) in [
             (sso, DatabaseRequestType::Create),

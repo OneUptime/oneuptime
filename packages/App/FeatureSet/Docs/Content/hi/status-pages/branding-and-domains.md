@@ -69,6 +69,12 @@ OneUptime पर पृष्ठ के पते, `/status-page/:id`, पर �
 
 **हेडर लिंक** तालिका में स्थिति पृष्ठ के हेडर के लिंक होते हैं, जैसे आपकी वेबसाइट, आपके दस्तावेज़ या कोई सहायता पोर्टल। हर लिंक में एक **शीर्षक** और एक **लिंक** (एक URL, प्लेसहोल्डर `https://link.com`) होता है, और आप उन्हें खींचकर क्रम बदलते हैं। कोई लिंक न होने पर तालिका बताती है कि वे किसलिए हैं, और उसके नीचे **हेडर लिंक जोड़ें** होता है।
 
+To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published.
+
+The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab.
+
+You can add up to three custom tabs and external links in total. Drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
+
 ### परिचय टेक्स्ट
 
 **परिचय टेक्स्ट** वह पहली चीज़ है जो आगंतुक स्थिति पृष्ठ के अवलोकन पर पढ़ते हैं, घोषणाओं, कुल स्थिति और आपके संसाधनों के ऊपर। **परिचय टेक्स्ट संपादित करें** एक markdown फ़ील्ड खोलता है। पहले इसका नाम **अवलोकन पृष्ठ विवरण** था। इसका उपयोग संदर्भ के एक वाक्य के लिए करें: यह पृष्ठ क्या कवर करता है, और सहायता के लिए कहां जाएं। इसमें रखी इमेज पृष्ठ के हर विज़िटर को दिखती है।

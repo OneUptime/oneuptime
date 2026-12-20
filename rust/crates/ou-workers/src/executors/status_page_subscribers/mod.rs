@@ -450,6 +450,7 @@ struct LoadedStatusPage {
     send_subscriber_notifications: bool,
     allow_choose_resources: bool,
     allow_choose_event_types: bool,
+    allow_choose_categories: bool,
     limit_to_private_users: bool,
     allowed_email_domains: Vec<String>,
     subscriber_timezones: Vec<String>,
@@ -466,6 +467,8 @@ struct LoadedSubscriber {
     teams_webhook: Option<String>,
     is_subscribed_to_all_resources: bool,
     is_subscribed_to_all_event_types: bool,
+    all_categories: bool,
+    category_ids: HashSet<Uuid>,
     event_types: Vec<String>,
     unsubscribe_token: String,
     is_added_by_team: bool,
@@ -875,5 +878,30 @@ pub async fn release_project_slot(
             error = %err,
             "{job_name}: could not release the slot of project {project_id}."
         );
+    }
+}
+
+fn category_matches(
+    enabled: bool,
+    all: bool,
+    incident: &HashSet<Uuid>,
+    selected: &HashSet<Uuid>,
+) -> bool {
+    !enabled || all || incident.is_empty() || !incident.is_disjoint(selected)
+}
+
+#[cfg(test)]
+mod category_tests {
+    use super::*;
+    #[test]
+    fn category_delivery_includes_uncategorized_and_preserves_explicit_empty_selection() {
+        let id = Uuid::from_u128(1);
+        let selected = HashSet::from([id]);
+        let empty = HashSet::new();
+        assert!(category_matches(true, false, &empty, &empty));
+        assert!(category_matches(true, false, &selected, &selected));
+        assert!(!category_matches(true, false, &selected, &empty));
+        assert!(category_matches(true, true, &selected, &empty));
+        assert!(category_matches(false, false, &selected, &empty));
     }
 }

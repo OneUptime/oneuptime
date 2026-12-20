@@ -91,6 +91,16 @@ pub fn numbered_name(name: &str, number: u32, max_length: Option<usize>) -> Stri
 /// All `@UniqueColumnBy` rules from Node's database models.
 pub const UNIQUE_COLUMN_BY_SPECS: &[UniqueColumnBySpec] = &[
     UniqueColumnBySpec {
+        table_name: "StatusPageIncidentCategory",
+        column: "labelId",
+        scope_columns: &["statusPageId"],
+    },
+    UniqueColumnBySpec {
+        table_name: "StatusPageIncidentCategory",
+        column: "publicName",
+        scope_columns: &["statusPageId"],
+    },
+    UniqueColumnBySpec {
         table_name: "AlertCustomField",
         column: "name",
         scope_columns: &["projectId"],

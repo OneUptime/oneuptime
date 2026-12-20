@@ -1,3 +1,4 @@
+import StatusPageIncidentCategory from "../../../Models/DatabaseModels/StatusPageIncidentCategory";
 import "@testing-library/jest-dom";
 import {
   act,
@@ -195,11 +196,15 @@ const COPY: {
 interface PageOptions {
   allowSubscribersToChooseResources: boolean;
   allowSubscribersToChooseEventTypes: boolean;
+  allowSubscribersToChooseIncidentCategories: boolean;
+  incidentCategories: Array<StatusPageIncidentCategory>;
 }
 
 const BOTH: PageOptions = {
   allowSubscribersToChooseResources: true,
   allowSubscribersToChooseEventTypes: true,
+  allowSubscribersToChooseIncidentCategories: false,
+  incidentCategories: [],
 };
 
 type SubscribePage = typeof EmailSubscribe;
@@ -224,6 +229,8 @@ async function renderPage(
         allowSubscribersToChooseEventTypes={
           options.allowSubscribersToChooseEventTypes
         }
+        allowSubscribersToChooseIncidentCategories={false}
+        incidentCategories={[]}
       />,
     );
   });
@@ -593,6 +600,8 @@ describe("Subscribing on a status page", () => {
     await renderPage(SmsSubscribe, {
       allowSubscribersToChooseResources: false,
       allowSubscribersToChooseEventTypes: true,
+      allowSubscribersToChooseIncidentCategories: false,
+      incidentCategories: [],
     });
 
     await act(async () => {
@@ -678,6 +687,8 @@ describe("Subscribing on a status page", () => {
     await renderPage(EmailSubscribe, {
       allowSubscribersToChooseResources: true,
       allowSubscribersToChooseEventTypes: false,
+      allowSubscribersToChooseIncidentCategories: false,
+      incidentCategories: [],
     });
 
     await screen.findByRole("textbox", { name: /^Your Email/ });
@@ -696,6 +707,8 @@ describe("Subscribing on a status page", () => {
     await renderPage(EmailSubscribe, {
       allowSubscribersToChooseResources: false,
       allowSubscribersToChooseEventTypes: false,
+      allowSubscribersToChooseIncidentCategories: false,
+      incidentCategories: [],
     });
 
     await screen.findByRole("textbox", { name: /^Your Email/ });

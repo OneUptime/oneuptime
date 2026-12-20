@@ -2700,7 +2700,7 @@ async fn subscriber_audience_matches_node_shape_scope_restrictions_and_label_rea
         }])
     );
 
-    // 4. Draft with NO monitors and picked status pages: names only readable picked pages!
+    // A standalone notice reaches picked pages, exposing only readable names and counts.
     let (status, _, no_monitors) = w
         .send(
             Method::POST,
@@ -2719,13 +2719,19 @@ async fn subscriber_audience_matches_node_shape_scope_restrictions_and_label_rea
             "hasMonitors": false,
             "isScoped": true,
             "isHiddenFromStatusPages": false,
-            "statusPages": [],
-            "hiddenStatusPageCount": 0,
+            "statusPages": [
+                {
+                    "statusPageId": sp_unlinked_a.to_string(), "name": "Site 1 Unlinked",
+                    "subscriberCounts": { "email": 0, "sms": 0, "slack": 0, "microsoftTeams": 0, "webhook": 0 }
+                },
+                {
+                    "statusPageId": sp_payments.to_string(), "name": "Site 2 Payments",
+                    "subscriberCounts": { "email": 2, "sms": 1, "slack": 1, "microsoftTeams": 1, "webhook": 1 }
+                }
+            ],
+            "hiddenStatusPageCount": 1,
             "excludedStatusPages": [],
-            "selectedStatusPagesNotListingMonitors": [
-                { "statusPageId": sp_unlinked_a.to_string(), "name": "Site 1 Unlinked" },
-                { "statusPageId": sp_payments.to_string(), "name": "Site 2 Payments" }
-            ]
+            "selectedStatusPagesNotListingMonitors": []
         })
     );
 

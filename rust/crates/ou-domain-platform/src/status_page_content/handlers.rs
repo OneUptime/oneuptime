@@ -913,9 +913,10 @@ pub(crate) async fn incidents(
     headers: &RequestHeaders,
     id_or_domain: &str,
     incident_id: Option<&str>,
+    category: Option<&str>,
 ) -> Result<Response, PlatformError> {
     let page = readable_page(state, headers, id_or_domain).await?;
-    let payload = shown_incidents(state, page.id, incident_id).await?;
+    let payload = shown_incidents(state, page.id, incident_id, category).await?;
     Ok(status_page_json(
         method,
         headers,
@@ -1038,9 +1039,6 @@ pub(crate) async fn incident_public_note_attachment(
         return Err(attachment_not_found());
     }
     let page_monitors = page_monitor_ids_for_attachment(&state, page_uuid).await?;
-    if page_monitors.is_empty() {
-        return Err(attachment_not_found());
-    }
     let only_show_scoped = flag(&page_row, "onlyShowScopedIncidents");
     // Incident must be visible on status page, not private, on page monitors, and in scope.
     let mut inc_read = ContentRead::of(
@@ -1054,11 +1052,9 @@ pub(crate) async fn incident_public_note_attachment(
                 status_page_id: page_uuid,
                 only_show_scoped,
             },
-            Filter::Pairs {
-                join_table: "IncidentMonitor",
-                owner: "incidentId",
-                other: "monitorId",
-                ids: page_monitors,
+            Filter::IncidentReach {
+                status_page_id: page_uuid,
+                monitor_ids: page_monitors,
             },
         ],
         NEWEST_FIRST,
@@ -1263,9 +1259,6 @@ pub(crate) async fn incident_postmortem_attachment(
         return Err(attachment_not_found());
     }
     let page_monitors = page_monitor_ids_for_attachment(&state, page_uuid).await?;
-    if page_monitors.is_empty() {
-        return Err(attachment_not_found());
-    }
     let only_show_scoped = flag(&page_row, "onlyShowScopedIncidents");
 
     // Incident must be visible, not private, on page monitors, in scope, AND showPostmortemOnStatusPage = true.
@@ -1281,11 +1274,9 @@ pub(crate) async fn incident_postmortem_attachment(
                 status_page_id: page_uuid,
                 only_show_scoped,
             },
-            Filter::Pairs {
-                join_table: "IncidentMonitor",
-                owner: "incidentId",
-                other: "monitorId",
-                ids: page_monitors,
+            Filter::IncidentReach {
+                status_page_id: page_uuid,
+                monitor_ids: page_monitors,
             },
         ],
         NEWEST_FIRST,

@@ -34,6 +34,7 @@ pub mod drop_filter_impact;
 pub mod external_calendar_read_now;
 pub mod file_response;
 pub mod ical_shortlink_import_ops;
+mod incident_categories;
 pub mod live_data_source;
 pub mod maintenance_calendar;
 pub mod message_queue_topology;

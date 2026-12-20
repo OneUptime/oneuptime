@@ -97,6 +97,8 @@ pub(super) async fn query_subscribers_batch(
                   "slackIncomingWebhookUrl", "microsoftTeamsIncomingWebhookUrl",
                   COALESCE("isSubscribedToAllResources", TRUE) AS "allRes",
                   COALESCE("isSubscribedToAllEventTypes", TRUE) AS "allEv",
+                  COALESCE("isSubscribedToAllIncidentCategories", TRUE) AS "allCategories",
+                  ARRAY(SELECT c."statusPageIncidentCategoryId" FROM "StatusPageSubscriberStatusPageIncidentCategory" c WHERE c."statusPageSubscriberId" = "StatusPageSubscriber"."_id") AS "categoryIds",
                   "statusPageEventTypes", "unsubscribeToken",
                   COALESCE("isAddedByTeam", FALSE) AS "addedByTeam",
                   "language"
@@ -215,6 +217,11 @@ pub(super) async fn query_subscribers_batch(
             teams_webhook,
             is_subscribed_to_all_resources: row.try_get("allRes").unwrap_or(true),
             is_subscribed_to_all_event_types: row.try_get("allEv").unwrap_or(true),
+            all_categories: row.try_get("allCategories")?,
+            category_ids: row
+                .try_get::<Vec<Uuid>, _>("categoryIds")?
+                .into_iter()
+                .collect(),
             event_types,
             unsubscribe_token: token,
             is_added_by_team: row.try_get("addedByTeam").unwrap_or(false),
@@ -1060,9 +1067,14 @@ pub(super) async fn deliver_event_to_subscribers(
     // address across pages when one of the incidents is scoped.
     let (resources_by_page, candidate_page_ids, use_dedupe) =
         if let Some(ref reaches) = payload.incident_reaches {
-            let reached = resolve_pages_for_reaches(&deps.pool, payload.project_id, reaches)
-                .await
-                .map_err(|e| format!("failed to resolve status page resources: {e}"))?;
+            let reached = resolve_pages_for_reaches(
+                &deps.pool,
+                payload.project_id,
+                reaches,
+                payload.incident_id.is_some(),
+            )
+            .await
+            .map_err(|e| format!("failed to resolve status page resources: {e}"))?;
             let page_ids: Vec<Uuid> = reached.resources_by_page.keys().copied().collect();
             (reached.resources_by_page, page_ids, reached.is_scoped)
         } else {
@@ -1239,6 +1251,15 @@ async fn deliver_event_to_page(
             | SubscriberNotificationJobKind::AnnouncementUpdated
     ) && affected_res_ids.is_empty();
 
+    let category_ids: HashSet<Uuid> = if let Some(incident_id) = shared.payload.incident_id {
+        sqlx::query_scalar::<_, Uuid>(r#"SELECT c."_id" FROM "StatusPageIncidentCategory" c
+                JOIN "IncidentLabel" il ON il."labelId" = c."labelId"
+                WHERE il."incidentId" = $1 AND c."statusPageId" = $2 AND c."projectId" = $3 AND c."deletedAt" IS NULL"#)
+                .bind(incident_id).bind(page.id).bind(shared.payload.project_id).fetch_all(&shared.deps.pool).await
+                .map_err(|error| format!("failed to resolve incident categories: {error}"))?.into_iter().collect()
+    } else {
+        HashSet::new()
+    };
     let mut page_sent = 0u64;
     let mut page_failed = 0u64;
     let mut page_unreached = 0u64;
@@ -1267,6 +1288,15 @@ async fn deliver_event_to_page(
             .subscribers
             .into_iter()
             .filter(|sub| {
+                // Uncategorized incidents bypass categories, retaining resource and event rules.
+                if !category_matches(
+                    page.allow_choose_categories,
+                    sub.all_categories,
+                    &category_ids,
+                    &sub.category_ids,
+                ) {
+                    return false;
+                }
                 if page.allow_choose_resources
                     && !sub.is_subscribed_to_all_resources
                     && !is_announcement_without_resources

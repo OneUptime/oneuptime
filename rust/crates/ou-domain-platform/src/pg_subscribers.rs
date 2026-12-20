@@ -76,6 +76,9 @@ impl PgPlatformStore {
             is_subscribed_to_all_resources: row.try_get("isSubscribedToAllResources")?,
             is_subscribed_to_all_event_types: row.try_get("isSubscribedToAllEventTypes")?,
             status_page_event_types,
+            is_subscribed_to_all_incident_categories: row
+                .try_get("isSubscribedToAllIncidentCategories")?,
+            status_page_incident_category_ids: row.try_get("categoryIds")?,
         })
     }
 
@@ -98,6 +101,8 @@ impl PgPlatformStore {
                       s."language", s."createdAt", s."unsubscribedAt",
                       s."createdByUserId", s."isSubscribedToAllResources",
                       s."isSubscribedToAllEventTypes", s."statusPageEventTypes",
+                      s."isSubscribedToAllIncidentCategories",
+                      ARRAY(SELECT c."statusPageIncidentCategoryId"::text FROM "StatusPageSubscriberStatusPageIncidentCategory" c WHERE c."statusPageSubscriberId" = s."_id") AS "categoryIds",
                       COALESCE(ARRAY(
                           SELECT r."statusPageResourceId"::text
                           FROM "StatusPageSubscriberStatusPageResource" r
@@ -137,6 +142,8 @@ impl PgPlatformStore {
                       s."language", s."createdAt", s."unsubscribedAt",
                       s."createdByUserId", s."isSubscribedToAllResources",
                       s."isSubscribedToAllEventTypes", s."statusPageEventTypes",
+                      s."isSubscribedToAllIncidentCategories",
+                      ARRAY(SELECT c."statusPageIncidentCategoryId"::text FROM "StatusPageSubscriberStatusPageIncidentCategory" c WHERE c."statusPageSubscriberId" = s."_id") AS "categoryIds",
                       COALESCE(ARRAY(
                           SELECT r."statusPageResourceId"::text
                           FROM "StatusPageSubscriberStatusPageResource" r
@@ -260,6 +267,17 @@ impl PgPlatformStore {
         .await
         .map_err(failed)?;
 
+        sqlx::query(r#"UPDATE "StatusPageSubscriber" SET "isSubscribedToAllIncidentCategories" = $2 WHERE "_id" = $1"#)
+            .bind(sub_uuid).bind(sub.is_subscribed_to_all_incident_categories).execute(&mut *tx).await.map_err(failed)?;
+        sqlx::query(r#"DELETE FROM "StatusPageSubscriberStatusPageIncidentCategory" WHERE "statusPageSubscriberId" = $1"#)
+            .bind(sub_uuid).execute(&mut *tx).await.map_err(failed)?;
+        for category_id in &sub.status_page_incident_category_ids {
+            let category_uuid = id_of(category_id).ok_or_else(|| {
+                crate::PlatformError::BadData("Choose a valid incident category.".to_string())
+            })?;
+            sqlx::query(r#"INSERT INTO "StatusPageSubscriberStatusPageIncidentCategory" ("statusPageSubscriberId", "statusPageIncidentCategoryId") VALUES ($1, $2) ON CONFLICT DO NOTHING"#)
+                .bind(sub_uuid).bind(category_uuid).execute(&mut *tx).await.map_err(failed)?;
+        }
         // Sync resource memberships.
         sqlx::query(
             r#"DELETE FROM "StatusPageSubscriberStatusPageResource"

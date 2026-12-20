@@ -139,6 +139,12 @@ Docker Compose에서는 `config.env`에 설정하고 `npm start`를 다시 실�
 
 **구독자 시간대**는 같은 화면의 **추가 설정**에 있습니다([아래](#이메일-바닥글-사용자-지정-smtp-twilio) 참고).
 
+**Incident categories** let you publish advisories without changing monitor availability. Under **Subscriber Settings**, map an internal incident label to a public name and description. The category name replaces that internal label on the public page. Its filter URL is `/incidents?category=<category-id>`; `/incidents?category=uncategorized` lists incidents with no mapped category.
+
+Turn on **Allow Subscribers to Choose Incident Categories** to add category choices beside the existing resource and event choices. Existing subscribers receive every category, including categories added later. A subscriber who chooses specific categories receives matching incidents; uncategorized incidents bypass the category choice and still follow their resource and event choices.
+
+To publish a standalone advisory, create a visible incident with no monitors, enable its status page scope and explicitly select its status pages. Its notes and resolution stay with the incident without marking a monitor down. A monitorless incident with no selected pages is not published.
+
 ## 이메일 이중 옵트인
 
 이메일 구독자는 항상 확인을 거칩니다. 이메일 주소로 구독자가 생성되고 이미 확인된 상태로 생성되지 않았다면, **구독 확인됨**(`isSubscriptionConfirmed`)가 `false`로 강제되고 무작위 32자 **Subscription Confirmation Token**이 생성됩니다. 그런 다음 OneUptime이 `{statusPageUrl}/confirm-subscription/{statusPageSubscriberId}?verification-token={token}` 형태의 확인 링크를 이메일로 보냅니다. 방문자는 **구독 확인** 페이지에 도착하고, 확인이 완료되면 *구독이 확인되었습니다*가 표시됩니다.
@@ -260,7 +266,7 @@ SMS 로그(상태 페이지와 프로젝트 설정의 **알림 로그**에 있�
 
 - 상태 페이지를 고르면 제목과 채널별 "최대" 개수와 함께 그 이메일이 표시됩니다.
 - 어떤 템플릿이 왜 쓰이는지 알려 주는 줄이 있습니다. 예를 들어 페이지에 **사용자 지정 SMTP 구성**이 없어서 페이지의 사용자 지정 템플릿이 쓰이지 않는다는 것입니다.
-- 아무것도 보내지지 않을 때(모니터 없음, 비공개 또는 숨겨진 인시던트, **상태 페이지 구독자에게 알림** 꺼짐, 또는 인시던트를 보여 주는 상태 페이지 없음)는 이메일 대신 그렇게 알려 줍니다.
+- when nothing will be sent (a monitorless incident with no selected status pages, a private or hidden incident, **Notify Status Page Subscribers** switched off, or no status page that shows the incident) it says so instead of showing an email.
 
 볼 수 있는 상태 페이지만 미리 보며, 나머지는 개수로 셉니다. 이메일은 스크립트를 실행하지 않는 샌드박스 프레임에 표시됩니다. 구독 취소 링크는 견본입니다. 각 구독자의 이메일에는 각자의 링크가 들어가기 때문입니다.
 

@@ -11152,6 +11152,28 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
         json_columns: &[],
     },
     ProjectReferenceTable {
+        table: "StatusPageIncidentCategory",
+        checks_server_writes: true,
+        columns: &[
+            ReferenceColumn {
+                column: "statusPage",
+                id_column: Some("statusPageId"),
+                is_list: false,
+                model_name: "Status Page",
+                target: "StatusPage",
+            },
+            ReferenceColumn {
+                column: "label",
+                id_column: Some("labelId"),
+                is_list: false,
+                model_name: "Label",
+                target: "Label",
+            },
+        ],
+        checked_by_service: &[],
+        json_columns: &[],
+    },
+    ProjectReferenceTable {
         table: "StatusPageLabelRule",
         checks_server_writes: true,
         columns: &[
@@ -11423,6 +11445,13 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
                 is_list: true,
                 model_name: "Subscribed to Resources",
                 target: "StatusPageResource",
+            },
+            ReferenceColumn {
+                column: "statusPageIncidentCategories",
+                id_column: None,
+                is_list: true,
+                model_name: "Subscribed to Incident Categories",
+                target: "StatusPageIncidentCategory",
             },
         ],
         checked_by_service: &[],

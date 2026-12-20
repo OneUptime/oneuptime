@@ -589,9 +589,6 @@ async fn load_incident_event_payload(
             .bind(id)
             .fetch_all(pool)
             .await?;
-    if monitors.is_empty() {
-        return Ok(None);
-    }
     let is_scoped: bool = r.try_get("isScopedToStatusPages").unwrap_or(false);
     let scoped_pages = if is_scoped {
         let ids: Vec<Uuid> = sqlx::query_scalar(
@@ -604,6 +601,9 @@ async fn load_incident_event_payload(
     } else {
         None
     };
+    if monitors.is_empty() && scoped_pages.as_ref().is_none_or(Vec::is_empty) {
+        return Ok(None);
+    }
     let incident_labels: Vec<String> = sqlx::query_scalar(
         r#"SELECT l."name"
            FROM "IncidentLabel" il
@@ -1326,10 +1326,12 @@ async fn load_episode_member_reaches(
 ///
 /// A page whose flag cannot be read counts as showing only scoped incidents,
 /// as Node's `showsOnlyScopedIncidents` fails closed.
+/// Standalone advisories may reach explicit pages without monitors; episode members may not.
 pub(super) async fn resolve_pages_for_reaches(
     pool: &PgPool,
     project_id: Uuid,
     reaches: &[IncidentReach],
+    allow_standalone_advisories: bool,
 ) -> Result<ReachedStatusPages, sqlx::Error> {
     let is_scoped = reaches.iter().any(|reach| reach.scoped_page_ids.is_some());
 
@@ -1353,13 +1355,18 @@ pub(super) async fn resolve_pages_for_reaches(
             continue;
         };
         let monitors = distinct_ids(reach.monitor_ids.iter().copied());
-        if scope.is_empty() || monitors.is_empty() {
+        if scope.is_empty() {
             continue;
         }
-        batches.push((
-            resolve_resources_by_page(pool, project_id, &monitors).await?,
-            Some(scope),
-        ));
+        let resources = if monitors.is_empty() {
+            if !allow_standalone_advisories {
+                continue;
+            }
+            scope.iter().map(|page| (*page, Vec::new())).collect()
+        } else {
+            resolve_resources_by_page(pool, project_id, &monitors).await?
+        };
+        batches.push((resources, Some(scope)));
     }
 
     let candidate_page_ids = distinct_ids(
@@ -1457,6 +1464,7 @@ pub(super) async fn load_status_pages(
                   COALESCE("sendSubscriberNotifications", TRUE) AS "sendSubscriberNotifications",
                   COALESCE("allowSubscribersToChooseResources", FALSE) AS "allowChooseResources",
                   COALESCE("allowSubscribersToChooseEventTypes", FALSE) AS "allowChooseEvents",
+                  COALESCE("allowSubscribersToChooseIncidentCategories", FALSE) AS "allowChooseCategories",
                   COALESCE("limitSubscribersToPrivateUsers", FALSE) AS "limitPrivate",
                   "allowedSubscriberEmailDomains",
                   "subscriberTimezones",
@@ -1541,6 +1549,7 @@ pub(super) async fn load_status_pages(
                 .unwrap_or(true),
             allow_choose_resources: row.try_get("allowChooseResources").unwrap_or(false),
             allow_choose_event_types: row.try_get("allowChooseEvents").unwrap_or(false),
+            allow_choose_categories: row.try_get("allowChooseCategories").unwrap_or(false),
             limit_to_private_users: row.try_get("limitPrivate").unwrap_or(false),
             allowed_email_domains: parse_allowed_domains(allowed_raw.as_deref()),
             subscriber_timezones: parse_subscriber_timezones(tz_raw.as_ref()),

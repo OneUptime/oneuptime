@@ -139,6 +139,12 @@ flowchart TB
 
 **مناطق زمانی مشترکان** زیر **تنظیمات بیشتر** در همان صفحه است ([پایین‌تر](#پاورقی-ایمیل-smtp-سفارشی-و-twilio) را ببینید).
 
+**Incident categories** let you publish advisories without changing monitor availability. Under **Subscriber Settings**, map an internal incident label to a public name and description. The category name replaces that internal label on the public page. Its filter URL is `/incidents?category=<category-id>`; `/incidents?category=uncategorized` lists incidents with no mapped category.
+
+Turn on **Allow Subscribers to Choose Incident Categories** to add category choices beside the existing resource and event choices. Existing subscribers receive every category, including categories added later. A subscriber who chooses specific categories receives matching incidents; uncategorized incidents bypass the category choice and still follow their resource and event choices.
+
+To publish a standalone advisory, create a visible incident with no monitors, enable its status page scope and explicitly select its status pages. Its notes and resolution stay with the incident without marking a monitor down. A monitorless incident with no selected pages is not published.
+
 ## تأیید دوگام ایمیل
 
 مشترکان ایمیلی همیشه تأیید می‌کنند. وقتی مشترکی با نشانی ایمیل ساخته می‌شود و از پیش تأییدشده ساخته نشده باشد، **اشتراک تأیید شده** (`isSubscriptionConfirmed`) به `false` وادار می‌شود و **توکن تأیید اشتراک** تصادفیِ ۳۲ نویسه‌ای تولید می‌شود. آنگاه OneUptime پیوند تأییدی به شکل `{statusPageUrl}/confirm-subscription/{statusPageSubscriberId}?verification-token={token}` ایمیل می‌کند. بازدیدکننده روی صفحه **تأیید عضویت** می‌نشیند و پس از انجام شدنش پیام *عضویت با موفقیت تأیید شد* را می‌بیند.
@@ -260,7 +266,7 @@ flowchart TB
 
 - صفحه وضعیتی را برگزینید تا ایمیلش را همراه با موضوع و شمار «حداکثر» گیرندگان هر کانال ببینید؛
 - یک خط می‌گوید کدام قالب به کار می‌رود و چرا، مثلاً اینکه قالب سفارشی صفحه به کار نمی‌رود چون صفحه **پیکربندی SMTP سفارشی** ندارد؛
-- وقتی چیزی فرستاده نمی‌شود (مانیتوری نیست، حادثه خصوصی یا پنهان است، **اطلاع به مشترکان صفحه وضعیت** خاموش است، یا هیچ صفحه وضعیتی حادثه را نشان نمی‌دهد)، به‌جای نشان دادن ایمیل همین را می‌گوید.
+- when nothing will be sent (a monitorless incident with no selected status pages, a private or hidden incident, **Notify Status Page Subscribers** switched off, or no status page that shows the incident) it says so instead of showing an email.
 
 فقط صفحه‌های وضعیتی که شما می‌بینید پیش‌نمایش می‌شوند؛ بقیه فقط شمرده می‌شوند. ایمیل در قابی ایزوله (sandbox) نشان داده می‌شود که هیچ اسکریپتی را اجرا نمی‌کند. پیوند لغو اشتراک آن نمونه است، چون ایمیل هر مشترک پیوند خودش را دارد.
 

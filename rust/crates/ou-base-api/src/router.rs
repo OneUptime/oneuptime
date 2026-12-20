@@ -1,5 +1,5 @@
-//! Generic `BaseApiRouter` factory mounting CRUD HTTP routes for all 659 CRUD-enabled
-//! models (out of 707 Postgres tables in `ou-schema-ir::pg_tables()`).
+//! Generic `BaseApiRouter` factory mounting CRUD HTTP routes for all 660 CRUD-enabled
+//! models (out of 708 Postgres tables in `ou-schema-ir::pg_tables()`).
 
 use crate::archivable_usage::{
     count_bulk_usage, count_single_usage, is_archivable_value_table, ArchivableValuesUsage,
@@ -2098,7 +2098,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mounts_all_654_crud_models_and_exercises_every_http_route(
+    async fn mounts_all_655_crud_models_and_exercises_every_http_route(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let TestApp {
             app,
@@ -2112,8 +2112,8 @@ mod tests {
             let row = json!({"_id": label, "projectId": P1, "name": label});
             exec.seed_row("Label", row.as_object().cloned().ok_or("obj")?);
         }
-        assert_eq!(summary.total_pg_models, 707);
-        assert_eq!(summary.mounted_crud_models, 654);
+        assert_eq!(summary.total_pg_models, 708);
+        assert_eq!(summary.mounted_crud_models, 655);
         assert_eq!(summary.markdown_files_models, 73);
         assert!(summary.record_ownership_models >= 42);
         assert_eq!(summary.move_in_list_models, 45);

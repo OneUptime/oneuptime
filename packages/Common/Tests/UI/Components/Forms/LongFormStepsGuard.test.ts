@@ -1729,6 +1729,8 @@ describe("the project's forms", () => {
         "statusPageResources",
         "isSubscribedToAllEventTypes",
         "statusPageEventTypes",
+        "isSubscribedToAllIncidentCategories",
+        "statusPageIncidentCategories",
       ]);
       // One section between them, and no field naming a step.
       expect(

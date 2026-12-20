@@ -69,6 +69,12 @@ CSS و HTML سفارشی شما در هر دو پوسته اعمال می‌شو
 
 جدول **پیوندهای سربرگ** پیوندهای سربرگ صفحه وضعیت را در خود دارد، مثل وب‌سایت، مستندات یا پورتال پشتیبانی شما. هر پیوند یک **عنوان** و یک **پیوند** (یک URL، با متن راهنمای `https://link.com`) دارد، و ترتیبشان را با کشیدن عوض می‌کنید. وقتی هیچ پیوندی نیست، جدول می‌گوید این پیوندها برای چیستند، و زیر آن **افزودن پیوند سربرگ** قرار دارد.
 
+To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published.
+
+The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab.
+
+You can add up to three custom tabs and external links in total. Drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
+
 ### متن معرفی
 
 **متن معرفی** نخستین چیزی است که بازدیدکنندگان در نمای کلی صفحه وضعیت می‌خوانند، بالای اعلامیه‌ها، وضعیت کلی و منابع شما. **ویرایش متن معرفی** یک فیلد markdown باز می‌کند. نام پیشین آن **توضیحات صفحه نمای کلی** بود. از آن برای یک جملهٔ زمینه‌ساز استفاده کنید: این صفحه چه چیزی را پوشش می‌دهد و برای پشتیبانی کجا باید رفت. تصویری که در آن بگذارید به همهٔ بازدیدکنندگان صفحه نشان داده می‌شود.

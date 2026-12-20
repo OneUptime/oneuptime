@@ -120,6 +120,7 @@ pub(crate) async fn shown_incidents(
     state: &PlatformDomainState,
     page_id: Uuid,
     incident_id: Option<&str>,
+    category: Option<&str>,
 ) -> Result<Value, PlatformError> {
     let page = page_row(state, page_id, &PAGE_INCIDENT_SETTINGS).await?;
     if !flag(&page, "showIncidentsOnStatusPage") {
@@ -127,6 +128,29 @@ pub(crate) async fn shown_incidents(
     }
     let project_id = id(&page, "projectId").unwrap_or_default();
     let mode = incident_list_mode(&page);
+    let category_mappings = crate::incident_categories::mappings(state, page_id).await?;
+    let category_filter = match category.filter(|value| !value.is_empty()) {
+        None => None,
+        Some("uncategorized") => Some(Filter::IncidentCategory {
+            status_page_id: page_id,
+            category_id: None,
+        }),
+        Some(raw) => {
+            let category_id = item_id("category", raw)?;
+            if !category_mappings
+                .iter()
+                .any(|row| id(row, "_id") == Some(category_id))
+            {
+                return Err(PlatformError::BadData(
+                    "Choose an incident category from this status page.".to_string(),
+                ));
+            }
+            Some(Filter::IncidentCategory {
+                status_page_id: page_id,
+                category_id: Some(category_id),
+            })
+        }
+    };
     let only_show_scoped = flag(&page, "onlyShowScopedIncidents");
     let show_labels = flag(&page, "showIncidentLabelsOnStatusPage");
     let incident_selection = if show_labels {
@@ -164,8 +188,8 @@ pub(crate) async fn shown_incidents(
         None => None,
     };
 
-    let mut incidents: Vec<NodeRow> = Vec::new();
-    if !page_monitors.is_empty() {
+    let mut incidents: Vec<NodeRow>;
+    {
         let mut base_filters = vec![
             Filter::Is("projectId", project_id),
             Filter::IsNotTrue("isPrivate"),
@@ -174,13 +198,14 @@ pub(crate) async fn shown_incidents(
                 status_page_id: page_id,
                 only_show_scoped,
             },
-            Filter::Pairs {
-                join_table: "IncidentMonitor",
-                owner: "incidentId",
-                other: "monitorId",
-                ids: page_monitors.clone(),
+            Filter::IncidentReach {
+                status_page_id: page_id,
+                monitor_ids: page_monitors.clone(),
             },
         ];
+        if let Some(filter) = category_filter {
+            base_filters.push(filter);
+        }
         if let Some(inc_uuid) = target_incident_uuid {
             base_filters.push(Filter::Is("_id", inc_uuid));
             incidents = state
@@ -224,6 +249,7 @@ pub(crate) async fn shown_incidents(
         }
     }
 
+    crate::incident_categories::map_labels(&mut incidents, &category_mappings);
     let shown_incident_ids: Vec<Uuid> = incidents.iter().filter_map(|row| id(row, "_id")).collect();
 
     let public_notes = if shown_incident_ids.is_empty() {
@@ -261,6 +287,7 @@ pub(crate) async fn shown_incidents(
 
     let mut response = json!({
         "historyInDays": hist_days,
+        "incidentCategories": crate::incident_categories::public_categories(state, &page_id.to_string()).await?,
         "incidentListMode": mode,
         "incidentPublicNotes": rows_json(&INCIDENT_PUBLIC_NOTE, &public_notes),
         "incidentStates": rows_json(&INCIDENT_STATE_FULL, &incident_states),
