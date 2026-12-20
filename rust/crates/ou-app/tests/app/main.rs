@@ -2,6 +2,7 @@
 //! test datastores (`OU_TEST_PG_URL`, `OU_TEST_VALKEY_URL`,
 //! `OU_TEST_CLICKHOUSE_URL`), each test skipping when they are not set.
 
+mod activation_milestones_pg_ch;
 mod admin;
 mod ai_tool_creates;
 mod approval_inbox;

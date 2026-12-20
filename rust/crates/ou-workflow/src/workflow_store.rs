@@ -35,7 +35,10 @@ use uuid::Uuid;
 
 use crate::engine::{RunByHand, WorkflowStore, HUNTRESS_ERROR_RECORD_INTERVAL_MS};
 use crate::principal::RunAsGrant;
-use crate::run_queue::{run_again_values, runs_allowed, SUBSCRIPTION_UNPAID_REFUSAL};
+use crate::run_queue::{
+    count_30d_workflow_runs, run_again_values, runs_allowed, WorkflowQuotaCache,
+    SUBSCRIPTION_UNPAID_REFUSAL,
+};
 use crate::run_records::RunRecordRead;
 use crate::step_trace::{deserialize_step_trace, serialize_step_trace};
 use crate::types::{
@@ -148,6 +151,8 @@ pub struct PgWorkflowStore {
     protection: Arc<Mutex<Option<(bool, Instant)>>>,
     /// Optional auth/plan resolver used by `check_plan_refusal` (`QueueWorkflow.checkPlan`).
     auth_resolver: Option<Arc<dyn AuthResolver>>,
+    /// Optional 30-day workflow quota cache (`WORKFLOW_QUOTA_CACHE_TTL_SECONDS`, `#14693`).
+    quota_cache: Option<WorkflowQuotaCache>,
 }
 
 impl std::fmt::Debug for PgWorkflowStore {
@@ -174,12 +179,19 @@ impl PgWorkflowStore {
             secrets,
             protection: Arc::new(Mutex::new(None)),
             auth_resolver: None,
+            quota_cache: None,
         }
     }
 
     /// Attaches an [`AuthResolver`] so `check_plan_refusal` enforces project plan run limits.
     pub fn with_auth_resolver(mut self, resolver: Arc<dyn AuthResolver>) -> Self {
         self.auth_resolver = Some(resolver);
+        self
+    }
+
+    /// Attaches a [`WorkflowQuotaCache`] honoring `WORKFLOW_QUOTA_CACHE_TTL_SECONDS` (`#14693`).
+    pub fn with_quota_cache(mut self, quota_cache: WorkflowQuotaCache) -> Self {
+        self.quota_cache = Some(quota_cache);
         self
     }
 
@@ -778,21 +790,26 @@ impl WorkflowStore for PgWorkflowStore {
                 PlanType::Growth.as_str()
             )));
         }
-        let ran: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM \"WorkflowLog\" WHERE \"projectId\" = $1::uuid \
-             AND \"createdAt\" BETWEEN now() - interval '30 days' AND now() \
-             AND \"workflowStatus\" NOT IN ('Workflow Count Exceeded', 'Not Scheduled') \
-             AND \"deletedAt\" IS NULL",
-        )
-        .bind(project_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(stored)?;
+        let ran: i64 = match &self.quota_cache {
+            Some(cache) => cache
+                .get_or_count_30d_runs(&self.pool, project_id)
+                .await
+                .map_err(stored)?,
+            None => count_30d_workflow_runs(&self.pool, project_id)
+                .await
+                .map_err(stored)?,
+        };
         Ok((ran >= allowed).then(|| {
             format!(
                 "Workflow cannot run because it already ran {ran} in the last 30 days. Your current plan limit is {allowed}"
             )
         }))
+    }
+
+    async fn increment_monthly_workflow_run_count(&self, project_id: &str) {
+        if let Some(cache) = &self.quota_cache {
+            cache.increment(project_id).await;
+        }
     }
 
     async fn assert_may_run_by_hand(

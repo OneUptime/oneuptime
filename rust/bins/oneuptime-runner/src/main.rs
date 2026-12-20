@@ -6,7 +6,8 @@ use clap::Parser;
 use ou_config::EnvSource;
 use ou_runbook::{RunnerConfig, RunnerRuntime, RunnerSandboxDriver, SandboxRuntimeMode};
 use ou_runtime::log_level::level_name;
-use ou_runtime::{init_tracing_with, LogStream};
+use ou_runtime::own_telemetry::OwnTelemetryCollector;
+use ou_runtime::{init_tracing_with_collector, LogStream};
 use serde_json::json;
 use std::ffi::OsString;
 use std::future::Future;
@@ -81,6 +82,13 @@ pub fn format_config_summary(cli: &RunnerCli, cfg: &RunnerConfig) -> String {
         "isKubernetesAgentMode": cfg.is_kubernetes_agent_mode,
         "takesCodeFixes": cfg.takes_code_fixes(),
         "otlpTelemetryEnabled": cfg.otlp_telemetry_enabled(),
+        "otlpExportSignals": {
+            "traces": cfg.otlp_export_traces,
+            "metrics": cfg.otlp_export_metrics,
+            "logs": cfg.otlp_export_logs,
+        },
+        "prometheusPort": cfg.prometheus_port,
+        "profilingEnabled": cfg.profiling.enabled,
         "mcpStdioAllowlistCount": cfg.mcp_stdio_allowlist.len(),
     })
     .to_string()
@@ -118,7 +126,19 @@ async fn run_runner_cli(
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> Result<String, String> {
     let cfg = build_config_from_cli(&cli, env)?;
-    init_logging(&cfg);
+    let telemetry_collector = if cfg.otlp_export_logs || cfg.otlp_export_traces {
+        let collector = OwnTelemetryCollector::new();
+        collector.configure(
+            cfg.otlp_export_logs,
+            cfg.otlp_export_traces,
+            false,
+            cfg.otlp_traces_sample_ratio,
+        );
+        Some(collector)
+    } else {
+        None
+    };
+    init_logging(&cfg, telemetry_collector.as_ref());
     // What Node's Runner warns of in its settings as it starts.
     for warning in &cfg.warnings {
         tracing::warn!("{warning}");
@@ -163,7 +183,10 @@ async fn run_runner_cli(
     // is forced out, as Node's GracefulShutdown forces it: a sign-off OneUptime does not answer
     // would otherwise hold it until the platform kills it.
     let deadline = Duration::from_millis(cfg.shutdown_overall_timeout_ms);
-    let runtime = RunnerRuntime::from_config(cfg).map_err(|e| e.to_string())?;
+    let mut runtime = RunnerRuntime::from_config(cfg).map_err(|e| e.to_string())?;
+    if let Some(collector) = telemetry_collector {
+        runtime = runtime.with_telemetry_collector(collector);
+    }
     let mut stopping = shutdown_rx.clone();
     let overdue = async move {
         let _ = stopping.wait_for(|stop| *stop).await;
@@ -189,9 +212,9 @@ async fn run_runner_cli(
 /// output, as Node's Runner logs. Once per process: a later call changes nothing.
 /// Sets up the Runner's logs at `LOG_LEVEL`, on standard output, through the switch a
 /// raise for the global Runner changes while it lasts (#12835).
-fn init_logging(cfg: &RunnerConfig) {
+fn init_logging(cfg: &RunnerConfig, collector: Option<&OwnTelemetryCollector>) {
     let directives = level_name(cfg.log_level_filter()).to_ascii_lowercase();
-    init_tracing_with(cfg.json_logs, LogStream::Stdout, &directives);
+    init_tracing_with_collector(cfg.json_logs, LogStream::Stdout, &directives, collector);
 }
 
 /// Runs `work` to completion unless a signal asks the runner to stop first. A signal that

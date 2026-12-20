@@ -97,18 +97,7 @@ pub const fn partial(job: &'static str, issue: u32, missing: &'static str) -> No
 }
 
 /// The jobs this server does less of than Node did, sorted by name.
-pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
-    not_run(
-        "SecurityCases:CheckResponseSteps",
-        14511,
-        "Checked whether each response step took hold and wrote step-check lines; nothing here checks a step.",
-    ),
-    not_run(
-        "SecurityCases:CheckResponseStepsNow",
-        14511,
-        "Checked one case's response steps right away; nothing here checks a step.",
-    ),
-];
+pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[];
 
 /// `job`'s entry in [`NOT_PORTED_JOBS`], if it has one.
 pub fn not_ported_job(job: &str) -> Option<&'static NotPortedJob> {

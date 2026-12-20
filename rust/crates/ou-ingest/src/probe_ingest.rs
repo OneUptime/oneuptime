@@ -37,6 +37,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use http_body_util::BodyExt as _;
 use ou_cache::CacheBackend;
+use ou_config::{ConfigWarning, EnvSource};
 use ou_db_ch::{ClickHouseClient, IngestBuffer};
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::EnqueueJob;
@@ -93,6 +94,30 @@ pub const MAX_NETWORK_FLOW_RECORDS: usize = 10_000;
 pub const PROBE_QUEUE_RETRY_AFTER_SECS: u64 = 5;
 /// Throttle window for fire-and-forget `lastAlive` probe heartbeat updates.
 pub const PROBE_LAST_ALIVE_THROTTLE: Duration = Duration::from_secs(30);
+/// Environment variable controlling when slow probe HTTP requests are logged
+/// (`PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS`, Node's `ProbeAuthorization.ts`).
+pub const PROBE_INGEST_SLOW_REQUEST_THRESHOLD_ENV: &str =
+    "PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS";
+/// Default threshold (10 seconds) above which a probe HTTP request logs a warning.
+pub const DEFAULT_SLOW_PROBE_REQUEST_THRESHOLD_MS: u64 = 10_000;
+/// Minimum accepted value for `PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS` (100 ms).
+pub const MIN_SLOW_PROBE_REQUEST_THRESHOLD_MS: i64 = 100;
+
+/// Reads `PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS` (default 10_000 ms, min 100 ms)
+/// matching Node's `ProbeAuthorization.ts` (`#14693`).
+pub fn slow_probe_request_threshold(
+    env: &EnvSource,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Duration {
+    let ms = env.parse_int(
+        PROBE_INGEST_SLOW_REQUEST_THRESHOLD_ENV,
+        DEFAULT_SLOW_PROBE_REQUEST_THRESHOLD_MS as i64,
+        Some(MIN_SLOW_PROBE_REQUEST_THRESHOLD_MS),
+        None,
+        warnings,
+    );
+    Duration::from_millis(u64::try_from(ms).unwrap_or(DEFAULT_SLOW_PROBE_REQUEST_THRESHOLD_MS))
+}
 
 /// Identical anti-enumeration error message for unknown probe ID or wrong key.
 pub const WRONG_PROBE_ID_OR_KEY_MESSAGE: &str = "No probe has this ID and key. Open the probe under Monitors > Settings > Probes, copy its Probe ID and Probe Key, and set them as PROBE_ID and PROBE_KEY where the probe runs, then restart it.";
@@ -406,6 +431,9 @@ pub struct ProbeIngestState {
     /// a probe forwards is filed under and read by, as every other log is. Without it this
     /// server cannot file a probe's syslog, and refuses it as not stored.
     pub otlp_service: Option<Arc<OtlpIngestService>>,
+    /// Duration threshold above which probe requests emit Node's `"Slow probe request: ..."`
+    /// warning (`PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS`, default 10 s, `#14693`).
+    pub slow_request_threshold: Duration,
 }
 
 /// How long a probe waits for its pending count when its last one is kept
@@ -514,6 +542,7 @@ impl ProbeIngestState {
             pending_counts: PendingCounts::default(),
             ingestion_switch: Arc::new(TelemetryIngestionSwitch::new(false)),
             otlp_service: None,
+            slow_request_threshold: Duration::from_millis(DEFAULT_SLOW_PROBE_REQUEST_THRESHOLD_MS),
         }
         .observing_scheduling_lanes()
     }
@@ -615,6 +644,13 @@ impl ProbeIngestState {
     /// to a probe that asks for none (`NETWORK_DEVICE_POLL_FETCH_LIMIT`).
     pub fn with_network_device_poll_fetch_limit(mut self, limit: i64) -> Self {
         self.network_device_poll_fetch_limit = limit.max(1);
+        self
+    }
+
+    /// Sets the threshold above which probe requests log Node's slow-request warning
+    /// (`PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS`).
+    pub fn with_slow_request_threshold(mut self, threshold: Duration) -> Self {
+        self.slow_request_threshold = threshold;
         self
     }
 
@@ -737,6 +773,7 @@ impl ProbeIngestState {
         }
 
         let probe_id_norm = id_raw.to_ascii_lowercase();
+        record_probe_id_for_timing(&probe_id_norm);
         // A client that sent too many different wrong keys for this probe is refused
         // before its key is looked up (`WrongComponentKeyLimit.checkBeforeLookup`).
         let client = client_address(headers, peer, &self.client_ip);
@@ -1213,6 +1250,10 @@ pub fn router(state: ProbeIngestState) -> Router {
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             answer_scheduled_request,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            observe_probe_request_duration,
         ));
 
     // 19. IncomingEmail: mounted under ["/probe-ingest", "/"] ONLY (not "/ingestor")
@@ -1403,6 +1444,111 @@ async fn scheduling_slot(
             Err((StatusCode::OK, Json(busy_answer)).into_response())
         }
     }
+}
+
+tokio::task_local! {
+    static PROBE_ID_FOR_TIMING: Arc<Mutex<Option<String>>>;
+}
+
+fn record_probe_id_for_timing(probe_id: &str) {
+    let _ = PROBE_ID_FOR_TIMING.try_with(|cell| {
+        let mut slot = cell.lock();
+        if slot.is_none() {
+            *slot = Some(probe_id.to_string());
+        }
+    });
+}
+
+struct ProbeRequestTimingGuard {
+    route: String,
+    probe_id: Arc<Mutex<Option<String>>>,
+    started_at: Instant,
+    threshold: Duration,
+    settled: bool,
+}
+
+impl ProbeRequestTimingGuard {
+    fn format_slow_warning(route: &str, probe_id: &str, duration_ms: u128) -> String {
+        format!(
+            "Slow probe request: {route} for probe {probe_id} took {duration_ms}ms to answer. Probes give up on their own deadline (45s by default) and are flagged Disconnected shortly after."
+        )
+    }
+
+    fn format_aborted_warning(route: &str, probe_id: &str, duration_ms: u128) -> String {
+        format!(
+            "Probe {probe_id} gave up on {route} after {duration_ms}ms — this server never sent a response. The probe's timeout is server-side, not a network fault on the probe's end."
+        )
+    }
+
+    fn finish(mut self) {
+        self.settled = true;
+        let elapsed = self.started_at.elapsed();
+        if elapsed < self.threshold {
+            return;
+        }
+        let Some(probe_id) = self.probe_id.lock().clone() else {
+            return;
+        };
+        let duration_ms = elapsed.as_millis();
+        tracing::warn!(
+            route = %self.route,
+            probe_id = %probe_id,
+            duration_ms = duration_ms,
+            "{}",
+            Self::format_slow_warning(&self.route, &probe_id, duration_ms)
+        );
+    }
+}
+
+impl Drop for ProbeRequestTimingGuard {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        let Some(probe_id) = self.probe_id.lock().clone() else {
+            return;
+        };
+        let duration_ms = self.started_at.elapsed().as_millis();
+        tracing::warn!(
+            route = %self.route,
+            probe_id = %probe_id,
+            duration_ms = duration_ms,
+            "{}",
+            Self::format_aborted_warning(&self.route, &probe_id, duration_ms)
+        );
+    }
+}
+
+/// Times every probe request and logs the two outcomes that prove a Disconnected probe's
+/// timeout is server-side: a response slower than `PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS`,
+/// and a probe that hung up before this server answered (Node's `ProbeAuthorization.ts`, `#14693`).
+async fn observe_probe_request_duration(
+    State(state): State<ProbeIngestState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let route = request
+        .uri()
+        .path_and_query()
+        .map(|pq| pq.as_str().to_string())
+        .unwrap_or_else(|| "unknown route".to_string());
+    let initial_probe_id = read_probe_key_headers(request.headers())
+        .and_then(|(id, _)| id)
+        .map(|id| id.trim().to_ascii_lowercase())
+        .filter(|id| !id.is_empty());
+    let probe_id_cell = Arc::new(Mutex::new(initial_probe_id));
+    let guard = ProbeRequestTimingGuard {
+        route,
+        probe_id: Arc::clone(&probe_id_cell),
+        started_at: Instant::now(),
+        threshold: state.slow_request_threshold,
+        settled: false,
+    };
+    let response = PROBE_ID_FOR_TIMING
+        .scope(probe_id_cell, next.run(request))
+        .await;
+    guard.finish();
+    response
 }
 
 /// Serves a probe request, and once its answer is decided gives back the scheduling slot
@@ -4094,5 +4240,105 @@ mod tests {
         assert_eq!(state.network_device_poll_fetch_limit, 250);
         let state = state.with_network_device_poll_fetch_limit(0);
         assert_eq!(state.network_device_poll_fetch_limit, 1);
+    }
+
+    #[test]
+    fn slow_probe_request_threshold_reads_env_and_validates_minimum() {
+        let read = |value: Option<&str>| {
+            let env =
+                EnvSource::from_pairs(value.map(|v| (PROBE_INGEST_SLOW_REQUEST_THRESHOLD_ENV, v)));
+            let mut warnings = Vec::new();
+            let threshold = slow_probe_request_threshold(&env, &mut warnings);
+            (threshold, warnings.len())
+        };
+        assert_eq!(read(None), (Duration::from_millis(10_000), 0));
+        assert_eq!(read(Some("")), (Duration::from_millis(10_000), 0));
+        assert_eq!(read(Some("100")), (Duration::from_millis(100), 0));
+        assert_eq!(read(Some("2500")), (Duration::from_millis(2_500), 0));
+        assert_eq!(read(Some("99")), (Duration::from_millis(10_000), 1));
+        assert_eq!(read(Some("fast")), (Duration::from_millis(10_000), 1));
+
+        let (state, _, _) = ProbeIngestState::in_memory();
+        assert_eq!(state.slow_request_threshold, Duration::from_millis(10_000));
+        let state = state.with_slow_request_threshold(Duration::from_millis(250));
+        assert_eq!(state.slow_request_threshold, Duration::from_millis(250));
+    }
+
+    #[test]
+    fn slow_and_aborted_probe_request_timing_guard_emits_node_warnings() {
+        use std::io;
+        use tracing_subscriber::fmt::MakeWriter;
+
+        #[derive(Clone, Default)]
+        struct BufWriter(Arc<Mutex<Vec<u8>>>);
+        struct GuardWriter(Arc<Mutex<Vec<u8>>>);
+        impl io::Write for GuardWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.lock().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> MakeWriter<'a> for BufWriter {
+            type Writer = GuardWriter;
+            fn make_writer(&'a self) -> Self::Writer {
+                GuardWriter(Arc::clone(&self.0))
+            }
+        }
+
+        let buf = BufWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(buf.clone())
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            // Fast settled request -> silent
+            let fast = ProbeRequestTimingGuard {
+                route: "/alive".to_string(),
+                probe_id: Arc::new(Mutex::new(Some("probe-fast".to_string()))),
+                started_at: Instant::now(),
+                threshold: Duration::from_secs(60),
+                settled: false,
+            };
+            fast.finish();
+
+            // Slow settled request -> logs Node's exact slow warning
+            let slow = ProbeRequestTimingGuard {
+                route: "/monitor/list".to_string(),
+                probe_id: Arc::new(Mutex::new(Some("probe-slow".to_string()))),
+                started_at: Instant::now() - Duration::from_millis(250),
+                threshold: Duration::from_millis(100),
+                settled: false,
+            };
+            slow.finish();
+
+            // Dropped before finish -> logs Node's exact client-gave-up warning
+            let aborted = ProbeRequestTimingGuard {
+                route: "/probe/response/ingest".to_string(),
+                probe_id: Arc::new(Mutex::new(Some("probe-drop".to_string()))),
+                started_at: Instant::now() - Duration::from_millis(120),
+                threshold: Duration::from_secs(60),
+                settled: false,
+            };
+            drop(aborted);
+        });
+
+        let logged = String::from_utf8_lossy(&buf.0.lock()).into_owned();
+        assert!(
+            !logged.contains("probe-fast"),
+            "fast request must not warn: {logged}"
+        );
+        assert!(
+            logged.contains("Slow probe request: /monitor/list for probe probe-slow took"),
+            "missing slow warning: {logged}"
+        );
+        assert!(
+            logged.contains("Probe probe-drop gave up on /probe/response/ingest after"),
+            "missing gave-up warning: {logged}"
+        );
     }
 }

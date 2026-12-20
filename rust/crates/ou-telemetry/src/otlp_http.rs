@@ -25,9 +25,13 @@ use crate::correlation::{
     DatabaseCallEntityKeys, EntityType, MessagingEntityKeys, OpenStackTraceEntityKeys,
 };
 use crate::database_engine_readings::EngineReadingsBatch;
+use crate::decode_budget::{
+    self, estimate_actual_decode_bytes, estimate_initial_decode_bytes,
+    DEFAULT_DECODE_BUDGET_TIMEOUT,
+};
 use crate::decompress::{
     check_content_length_header, decompress_payload_with_limit, parse_content_encoding,
-    DecompressError, MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES,
+    ContentEncoding, DecompressError, MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES,
     MAX_ZSTD_WINDOW_BYTES, SUPPORTED_CONTENT_ENCODINGS,
 };
 use crate::discovery::cloud_apps::CloudAppChange;
@@ -1859,7 +1863,36 @@ async fn handle_otlp_post(
         }
     };
 
-    // Step 11d: Decompress under 64 MiB output cap + zstd windowLog 24 cap
+    let is_pb = is_protobuf_request(&headers);
+
+    // Step 11d: Reserve per-pod decode byte budget before decompressing, then shrink/adjust
+    // once the actual decompressed payload length is known (#14693).
+    let initial_estimate = estimate_initial_decode_bytes(
+        wire_bytes.len(),
+        encoding != ContentEncoding::Identity,
+        is_pb,
+        svc.max_decompressed_bytes,
+    );
+    let mut decode_lease = match decode_budget::global()
+        .acquire(initial_estimate, Some(DEFAULT_DECODE_BUDGET_TIMEOUT))
+        .await
+    {
+        Ok(lease) => lease,
+        Err(err) => {
+            return build_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "application/json",
+                vec![(
+                    header::RETRY_AFTER,
+                    HeaderValue::from(SERVICE_UNAVAILABLE_RETRY_AFTER_SECS),
+                )],
+                serde_json::to_vec(&serde_json::json!({ "error": err.to_string() }))
+                    .unwrap_or_default(),
+            );
+        }
+    };
+
+    // Step 11e: Decompress under 64 MiB output cap + zstd windowLog 24 cap
     let decompressed = match decompress_payload_with_limit(
         &wire_bytes,
         encoding,
@@ -1869,6 +1902,11 @@ async fn handle_otlp_post(
         Ok(b) => b,
         Err(err) => return decompress_error_response(&err),
     };
+    decode_lease.adjust(estimate_actual_decode_bytes(
+        decompressed.len(),
+        is_pb,
+        svc.max_decompressed_bytes,
+    ));
 
     // Step 12: Ingestion budget hierarchy (project total -> project per-signal -> key per-signal)
     let authorized = match authorize_budget_after_body(
@@ -1892,9 +1930,8 @@ async fn handle_otlp_post(
         }
     };
 
-    let is_pb = is_protobuf_request(&headers);
     let service_name_header = service_name_header(&headers);
-    match svc
+    let outcome = svc
         .ingest_decoded_signal(
             &authorized,
             signal,
@@ -1902,8 +1939,9 @@ async fn handle_otlp_post(
             &decompressed,
             service_name_header.as_deref(),
         )
-        .await
-    {
+        .await;
+    drop(decode_lease);
+    match outcome {
         Ok(_) => {
             stamp_key_used(&svc, &authorized.policy.ingestion_key_id);
             if is_pb {

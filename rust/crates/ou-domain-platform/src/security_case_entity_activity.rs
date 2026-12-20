@@ -6,11 +6,11 @@
 //! reads security events of (`TelemetryReadAccess.getServiceFilter`).
 
 use crate::caller::RequestHeaders;
-use crate::security_data::READING_SECURITY_EVENTS;
+use crate::security_data::SECURITY_EVENT_READER;
 use crate::security_data_hooks::common::date_text;
 use crate::state::PlatformDomainState;
 use crate::telemetry_reads::service_filter_of;
-use crate::unserved::first_refusal;
+use crate::unserved::{first_refusal, Envelope};
 use crate::PlatformError;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -49,8 +49,8 @@ pub(crate) async fn post_entity_activity(
     let body: Value = serde_json::from_slice(&body).unwrap_or_default();
     let no_params = HashMap::new();
     if let Some(refused) = first_refusal(
-        READING_SECURITY_EVENTS.checks,
-        READING_SECURITY_EVENTS.envelope,
+        SECURITY_EVENT_READER,
+        Envelope::Thrown,
         &state,
         &headers,
         &no_params,
@@ -64,12 +64,12 @@ pub(crate) async fn post_entity_activity(
         Ok(props) => props.clone(),
         Err(refused) => return refused.into_response(),
     };
-    // A server without the database to read whose events the caller reads says it does not
-    // serve the lookup.
     let Some(pool) = state.store.pg_pool() else {
-        return READING_SECURITY_EVENTS
-            .answer_with_state(&state, &headers, &no_params, &body)
-            .await;
+        return PlatformError::Thrown {
+            code: ExceptionCode::ServerException,
+            message: "The project's database is not reachable.".to_string(),
+        }
+        .into_response();
     };
     let project_id = props.normalized_tenant_id().unwrap_or_default();
     let values = read_values(body.get("values"));

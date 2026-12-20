@@ -59,6 +59,7 @@ pub mod auto_remediation;
 pub mod billing;
 pub mod change_code;
 pub mod change_impact;
+pub mod chat_ops;
 pub mod closed_loop;
 pub mod cloud_live_read;
 pub mod code_connect;

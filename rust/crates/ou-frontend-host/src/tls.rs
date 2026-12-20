@@ -10,7 +10,9 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Timelike, Utc};
 use moka::sync::Cache as SyncCache;
+use ou_cache::record_moka_eviction;
 use ou_http_kit::{encode_cluster_key_header_value, trusting_process_roots, CLUSTER_KEY_HEADER};
+use ou_runtime::app_metrics::cache::{count_cache_lookups, CacheOutcome, CacheTier};
 use parking_lot::RwLock;
 use rustls::crypto::aws_lc_rs::{self as rustls_aws_lc, kx_group as aws_kx};
 use rustls::crypto::{
@@ -1958,6 +1960,9 @@ impl SniCertResolver {
             .max_capacity(SNI_CERT_CACHE_MAX_ENTRIES)
             .time_to_live(SNI_CERT_CACHE_TTL)
             .time_to_idle(SNI_CERT_CACHE_TTI)
+            .eviction_listener(|_k, _v, cause| {
+                record_moka_eviction(CacheTier::MemoryTtl, cause);
+            })
             .build();
         Ok(Self {
             primary_host: placeholder_host,
@@ -2113,8 +2118,10 @@ impl SniCertResolver {
             .unwrap_or_else(|| self.primary_host.clone());
 
         if let Some(cached) = self.cache.get(&lookup) {
+            count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Hit, 1);
             return cached;
         }
+        count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
 
         let resolved =
             if lookup == self.primary_host || lookup == "localhost" || lookup == "ingress" {

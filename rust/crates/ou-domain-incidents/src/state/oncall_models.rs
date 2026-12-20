@@ -1,0 +1,456 @@
+//! Wave 4 data models (on-call duty policies, schedules, escalations, readiness, paging ladders).
+
+use crate::schedule_math::{HolidayDates, LayerConfig, RestrictionTimes, UserOverrideRecord};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+// ============================================================================
+// Wave 4 Data Models
+// ============================================================================
+
+/// On-call duty policy record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnCallPolicyRecord {
+    /// Policy UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Policy display name.
+    pub name: String,
+    /// Whether to repeat policy if no one acknowledges.
+    pub repeat_policy_if_no_one_acknowledges: bool,
+    /// Number of additional passes when repeating.
+    pub repeat_policy_if_no_one_acknowledges_no_of_times: u32,
+    /// Owner team IDs.
+    pub owner_team_ids: Vec<String>,
+}
+
+/// Which on-call rule table holds the rule (`IncidentOnCallRule`, `AlertOnCallRule`,
+/// `IncidentEpisodeOnCallRule`, `AlertEpisodeOnCallRule`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OnCallRuleKind {
+    /// `IncidentOnCallRule`
+    Incident,
+    /// `AlertOnCallRule`
+    Alert,
+    /// `IncidentEpisodeOnCallRule`
+    IncidentEpisode,
+    /// `AlertEpisodeOnCallRule`
+    AlertEpisode,
+}
+
+impl OnCallRuleKind {
+    /// Maps a triggered record kind to its on-call rule kind (`None` for test pages).
+    pub const fn from_record_kind(kind: crate::escalation::TriggeredRecordKind) -> Option<Self> {
+        match kind {
+            crate::escalation::TriggeredRecordKind::Incident => Some(Self::Incident),
+            crate::escalation::TriggeredRecordKind::Alert => Some(Self::Alert),
+            crate::escalation::TriggeredRecordKind::IncidentEpisode => Some(Self::IncidentEpisode),
+            crate::escalation::TriggeredRecordKind::AlertEpisode => Some(Self::AlertEpisode),
+            crate::escalation::TriggeredRecordKind::TestPage => None,
+        }
+    }
+}
+
+/// When an on-call rule pages (`OnCallRuleWhenToPage` on `OnCallRuleBaseModel`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OnCallRuleWhenToPage {
+    /// Page as soon as a record matches the rule.
+    #[serde(rename = "Right Away")]
+    RightAway,
+    /// Hold until the rule's working hours (skipping holidays in its holiday calendar).
+    #[serde(rename = "Working Hours")]
+    WorkingHours,
+    /// Hold while OneUptime AI investigates.
+    #[serde(rename = "After OneUptime AI")]
+    AfterOneUptimeAi,
+}
+
+/// One on-call rule (`IncidentOnCallRule`, `AlertOnCallRule`, `IncidentEpisodeOnCallRule`,
+/// `AlertEpisodeOnCallRule`), where Node keeps working hours, working-hours timezone, and
+/// working-hours holiday calendar (#14086).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnCallRuleRecord {
+    /// Rule UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Which rule table this row belongs to.
+    pub kind: OnCallRuleKind,
+    /// Rule display name.
+    pub name: String,
+    /// Whether the rule is enabled.
+    pub is_enabled: bool,
+    /// When the rule pages (`Right Away`, `Working Hours`, `After OneUptime AI`).
+    pub when_to_page: OnCallRuleWhenToPage,
+    /// Working hours restriction (when `when_to_page == WorkingHours`).
+    pub working_hours: Option<RestrictionTimes>,
+    /// Working hours IANA timezone (when `when_to_page == WorkingHours`).
+    pub working_hours_timezone: Option<String>,
+    /// Optional holiday calendar ID whose holidays are excluded from working hours.
+    pub working_hours_holiday_calendar_id: Option<String>,
+    /// Optional AI hold duration in minutes (when `when_to_page == AfterOneUptimeAi`).
+    pub ai_hold_time_in_minutes: Option<u32>,
+    /// On-call duty policy IDs executed by this rule.
+    pub on_call_duty_policy_ids: Vec<String>,
+}
+
+/// One escalation rule (level) belonging to an on-call duty policy.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EscalationRuleRecord {
+    /// Rule UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Parent policy UUID.
+    pub on_call_duty_policy_id: String,
+    /// Display name.
+    pub name: String,
+    /// Ordering (ascending, 1-based; gaps & duplicates tolerated via `(order, id)` sort).
+    pub order: i32,
+    /// Minutes to wait before escalating to next level.
+    pub escalate_after_in_minutes: i64,
+    /// Direct user UUIDs paged on this level.
+    pub user_ids: Vec<String>,
+    /// Team UUIDs paged on this level.
+    pub team_ids: Vec<String>,
+    /// Schedule UUIDs paged on this level (on-call person).
+    pub schedule_ids: Vec<String>,
+    /// Schedule UUIDs whose "next in rotation" backup is paged on this level.
+    pub next_in_rotation_schedule_ids: Vec<String>,
+}
+
+/// On-call schedule record with layers, owners, labels, and cached roster fields.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnCallScheduleRecord {
+    /// Schedule UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Schedule name.
+    pub name: String,
+    /// Optional IANA timezone.
+    pub timezone: Option<String>,
+    /// Layers (in priority order; `order` ascending, lower wins).
+    pub layers: Vec<StoredScheduleLayer>,
+    /// Owner team UUIDs (`OnCallDutyPolicyScheduleOwnerTeam`).
+    pub owner_team_ids: Vec<String>,
+    /// Owner user UUIDs (`OnCallDutyPolicyScheduleOwnerUser`).
+    #[serde(default)]
+    pub owner_user_ids: Vec<String>,
+    /// Attached label UUIDs (`OnCallDutyPolicyScheduleLabel`).
+    #[serde(default)]
+    pub label_ids: Vec<String>,
+    /// Whether schedule covers only its layers' active hours (off-hours wait).
+    pub covers_only_active_hours: bool,
+    /// Cached off-hours end timestamp if currently in off hours.
+    pub roster_off_hours_until: Option<DateTime<Utc>>,
+    /// Cached user currently on call (`OnCallDutyPolicySchedule.currentUserIdOnRoster`).
+    #[serde(default)]
+    pub current_user_id_on_roster: Option<String>,
+    /// Cached next user on call (`OnCallDutyPolicySchedule.nextUserIdOnRoster`).
+    #[serde(default)]
+    pub next_user_id_on_roster: Option<String>,
+    /// Monotonically incremented on shift config changes (`shiftConfigVersion`).
+    #[serde(default)]
+    pub shift_config_version: i64,
+}
+
+/// One stored schedule layer plus its `layerUser` rows.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredScheduleLayer {
+    /// Layer UUID.
+    pub id: String,
+    /// Layer display name.
+    pub name: String,
+    /// Layer priority order (1 = highest).
+    pub order: i32,
+    /// Rotation & restriction configuration.
+    pub config: LayerConfig,
+    /// Assigned users as `(layer_user_id, user_id, order)`.
+    pub layer_users: Vec<StoredScheduleLayerUser>,
+    /// Optional linked holiday calendar UUID.
+    pub holiday_calendar_id: Option<String>,
+}
+
+/// One `OnCallDutyPolicyScheduleLayerUser` row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredScheduleLayerUser {
+    /// Row UUID (`layerUserId`).
+    pub id: String,
+    /// User UUID.
+    pub user_id: String,
+    /// Turn order (1-based).
+    pub order: i32,
+}
+
+/// Stored user override entity.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredUserOverride {
+    /// Override UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Underlying override scheduling record.
+    pub record: UserOverrideRecord,
+}
+
+/// Stored on-call time log stint (`OnCallDutyPolicyTimeLog`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnCallTimeLogRecord {
+    /// Row UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// User UUID.
+    pub user_id: String,
+    /// Optional policy UUID.
+    pub on_call_duty_policy_id: Option<String>,
+    /// Stint start.
+    pub starts_at: DateTime<Utc>,
+    /// Stint end (`None` if currently ongoing).
+    pub ends_at: Option<DateTime<Utc>>,
+}
+
+/// Masked notification method shown in On-Call Readiness.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadinessMethodRecord {
+    /// Method row UUID.
+    pub method_id: String,
+    /// Method type (`"Email"`, `"SMS"`, `"Call"`, `"Push"`, `"WhatsApp"`, `"Slack"`, `"Webhook"`).
+    pub method_type: String,
+    /// Pre-masked identifier (never raw phone/email/webhook).
+    pub masked_identifier: String,
+    /// Whether verified.
+    pub is_verified: bool,
+    /// Whether added by admin.
+    pub is_added_by_admin: bool,
+    /// Whether usable unverified.
+    pub is_usable_unverified: bool,
+    /// Whether recent pages failed delivery.
+    pub is_undelivered: bool,
+}
+
+/// Coverage cell in On-Call Readiness.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadinessCoverageCellRecord {
+    /// Rule type (e.g. `"WhenUserIsAssignedToIncident"`).
+    pub rule_type: String,
+    /// Optional severity UUID.
+    pub severity_id: Option<String>,
+    /// Optional severity display name.
+    pub severity_name: Option<String>,
+    /// Whether user has a rule for this cell.
+    pub has_rule: bool,
+    /// Whether user explicitly opted out.
+    pub is_opt_out: bool,
+}
+
+/// Stored user profile & readiness metadata.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserReadinessProfile {
+    /// User UUID.
+    pub user_id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// User full name.
+    pub user_name: String,
+    /// User login email.
+    pub user_email: String,
+    /// User profile picture file UUID (`User.profilePictureId`).
+    #[serde(default)]
+    pub user_profile_picture_id: Option<String>,
+    /// User preferred IANA timezone.
+    pub timezone: Option<String>,
+    /// Notification methods (already masked).
+    pub methods: Vec<ReadinessMethodRecord>,
+    /// Coverage grid cells.
+    pub coverage: Vec<ReadinessCoverageCellRecord>,
+    /// Teams the user belongs to in this project.
+    pub team_ids: Vec<String>,
+    /// Last time a setup reminder was sent to this user (for throttling).
+    pub last_setup_reminder_sent_at: Option<DateTime<Utc>>,
+}
+
+/// What of a project, and of the server, On-Call Readiness answers turn on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectReadinessSettings {
+    /// Whether pages with no matching rule fall back to verified methods
+    /// (`NOT Project.disableOnCallNotificationFallback`).
+    pub is_fallback_enabled: bool,
+    /// Whether the project asks on-call responders for a verified phone method
+    /// (`Project.requirePhoneMethodForOnCall`).
+    pub require_phone_method_for_on_call: bool,
+    /// Whether the project sends SMS (`Project.enableSmsNotifications`), calls, WhatsApp and
+    /// Telegram messages: a method on a channel that is off reaches nobody.
+    pub enable_sms_notifications: bool,
+    pub enable_call_notifications: bool,
+    pub enable_whatsapp_notifications: bool,
+    pub enable_telegram_notifications: bool,
+    /// Whether push notifications are off for the whole server
+    /// (`GlobalConfig.disablePushNotifications`).
+    pub is_push_turned_off_on_server: bool,
+}
+
+impl Default for ProjectReadinessSettings {
+    fn default() -> Self {
+        Self {
+            is_fallback_enabled: true,
+            require_phone_method_for_on_call: false,
+            enable_sms_notifications: true,
+            enable_call_notifications: true,
+            enable_whatsapp_notifications: true,
+            enable_telegram_notifications: true,
+            is_push_turned_off_on_server: false,
+        }
+    }
+}
+
+/// Stored team metadata.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamRecord {
+    /// Team UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Team name.
+    pub name: String,
+    /// Accepted member user UUIDs.
+    pub member_user_ids: Vec<String>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Paging ladder step definition (`POST /paging-ladder/apply`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagingLadderStep {
+    /// Delay in minutes from page start.
+    pub start_after_minutes: u32,
+    /// Notification method type (`"Push"`, `"SMS"`, `"Call"`, `"Email"`, etc.).
+    pub method_type: String,
+    /// Optional specific method row UUID.
+    pub method_id: Option<String>,
+}
+
+/// Rich paging ladder step saved via `POST /paging-ladder/apply` or `apply-default`,
+/// preserving push alert level and repeat cadence (`PagingLadder.ts`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagingLadderSaveStep {
+    /// Delay in minutes from page start (`notifyAfterMinutes`).
+    pub start_after_minutes: u32,
+    /// Notification channel (`"Push"`, `"SMS"`, `"Call"`, `"Email"`, etc.).
+    pub method_type: String,
+    /// Optional specific method row UUID (`None` means every usable method of `method_type`).
+    pub method_id: Option<String>,
+    /// Push notification level (`"Critical"` | `"Standard"`) for Push steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_notification_level: Option<String>,
+    /// Repeat cadence in minutes for Push steps (`0` / `None` = no repeat).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_every_minutes: Option<u32>,
+}
+
+impl PagingLadderSaveStep {
+    /// Converts to the plain [`PagingLadderStep`] representation.
+    pub fn to_plain(&self) -> PagingLadderStep {
+        PagingLadderStep {
+            start_after_minutes: self.start_after_minutes,
+            method_type: self.method_type.clone(),
+            method_id: self.method_id.clone(),
+        }
+    }
+}
+
+/// One customized grid card preserved by `POST /paging-ladder/apply` (`keepCards`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagingLadderKeepCard {
+    /// Notification rule type (`"When incident on-call policy is executed"`, etc.).
+    pub rule_type: String,
+    /// Incident or alert severity UUID.
+    pub severity_id: String,
+}
+
+/// Row counts answered by `POST /paging-ladder/apply` (`PagingLadderSaveResult`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagingLadderSaveResult {
+    /// Number of new rule rows inserted.
+    pub created_count: usize,
+    /// Number of existing rule rows modified.
+    pub updated_count: usize,
+    /// Number of old rule rows removed.
+    pub deleted_count: usize,
+    /// Number of existing rule rows kept unchanged.
+    pub unchanged_count: usize,
+}
+
+impl PagingLadderSaveResult {
+    /// Total rules changed (created + updated + deleted).
+    pub fn changed_rule_count(self) -> usize {
+        self.created_count + self.updated_count + self.deleted_count
+    }
+}
+
+/// Holiday calendar record (`HolidayCalendarAPI`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HolidayCalendarRecord {
+    /// Calendar UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Display name.
+    pub name: String,
+    /// Optional external iCalendar URL.
+    pub calendar_url: Option<String>,
+    /// Host portion of URL (safe to expose).
+    pub calendar_host: Option<String>,
+    /// Stored holiday date ranges.
+    pub holidays: Vec<HolidayDates>,
+    /// Last successful read timestamp.
+    pub last_read_at: Option<DateTime<Utc>>,
+    /// Last read attempt timestamp (used for 30s cooldown).
+    pub last_read_attempt_at: Option<DateTime<Utc>>,
+    /// Last read error message.
+    pub last_read_error: Option<String>,
+    /// Last HTTP status from remote calendar link.
+    pub last_read_http_status: Option<u16>,
+    /// Scheduled next read timestamp.
+    pub next_read_at: Option<DateTime<Utc>>,
+}
+
+/// Fire drill history record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FireDrillRecord {
+    /// Drill UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Monitor UUID.
+    pub monitor_id: String,
+    /// Failure event key rehearsed.
+    pub event_key: String,
+    /// User who started the drill.
+    pub started_by_user_id: String,
+    /// Start timestamp.
+    pub started_at: DateTime<Utc>,
+    /// Execution log IDs per policy.
+    pub execution_log_ids: Vec<String>,
+}

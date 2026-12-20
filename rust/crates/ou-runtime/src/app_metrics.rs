@@ -621,6 +621,13 @@ pub const GEN_AI_DURATION_BUCKETS_IN_MS: &[f64] = &[
     120000.0, 300000.0,
 ];
 
+/// Bucket bounds of a datastore operation against PostgreSQL, ClickHouse or Valkey, in ms
+/// (`DB_DURATION_BUCKETS_IN_MS`).
+pub const DB_DURATION_BUCKETS_IN_MS: &[f64] = &[
+    0.5, 1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0,
+    30000.0, 60000.0,
+];
+
 const fn counter(
     name: &'static str,
     unit: &'static str,
@@ -775,8 +782,8 @@ pub mod http {
         &CLIENT_REQUEST_DURATION,
     ];
 
-    /// Those this release does not record: the requests a server makes to other servers.
-    pub static NOT_RECORDED: [&Metric; 2] = [&CLIENT_REQUEST_COUNT, &CLIENT_REQUEST_DURATION];
+    /// Those this release does not record yet: none.
+    pub static NOT_RECORDED: [&Metric; 0] = [];
 
     /// A status code's class, as the metrics say it: `2xx` to `5xx`, or `unknown` for none.
     pub fn status_class(status_code: u16) -> String {
@@ -785,6 +792,80 @@ pub mod http {
         } else {
             "unknown".to_string()
         }
+    }
+
+    /// Whether an outbound HTTP request went to one of OneUptime's own services or outside
+    /// (`http.client.target`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ClientTarget {
+        /// One of OneUptime's own hosts (`internal`).
+        Internal,
+        /// Any other server (`external`).
+        External,
+    }
+
+    impl ClientTarget {
+        /// The target label as Node records it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Internal => "internal",
+                Self::External => "external",
+            }
+        }
+    }
+
+    /// A client status code's class, as Node's `TraceContextPropagation.recordHttpClientMetrics`
+    /// records it: `2xx` to `5xx`, or `error` for transport failures and anything outside 200..600.
+    pub const fn client_status_class(status_code: u16) -> &'static str {
+        match status_code {
+            200..=299 => "2xx",
+            300..=399 => "3xx",
+            400..=499 => "4xx",
+            500..=599 => "5xx",
+            _ => "error",
+        }
+    }
+
+    /// Records one outbound HTTP request (`TraceContextPropagation.recordHttpClientMetrics`).
+    pub fn record_client_request(
+        method: &str,
+        status_code: u16,
+        target: ClientTarget,
+        library: &str,
+        duration: std::time::Duration,
+    ) {
+        let method = if method.trim().is_empty() {
+            "GET".to_string()
+        } else {
+            method.trim().to_ascii_uppercase()
+        };
+        let status_code_str = status_code.to_string();
+        let status_class = client_status_class(status_code);
+        let library = if library.trim().is_empty() {
+            "reqwest"
+        } else {
+            library.trim()
+        };
+        let target_str = target.as_str();
+        CLIENT_REQUEST_COUNT.add(
+            1.0,
+            &[
+                ("http.request.method", method.as_str()),
+                ("http.response.status_code", status_code_str.as_str()),
+                ("http.response.status_class", status_class),
+                ("http.client.target", target_str),
+                ("http.client.library", library),
+            ],
+        );
+        CLIENT_REQUEST_DURATION.record(
+            (duration.as_secs_f64() * 1000.0).max(0.0),
+            &[
+                ("http.request.method", method.as_str()),
+                ("http.response.status_class", status_class),
+                ("http.client.target", target_str),
+                ("http.client.library", library),
+            ],
+        );
     }
 }
 
@@ -1155,6 +1236,10 @@ pub mod cron {
         if outcome != Outcome::Skipped {
             RUN_DURATION.record(took.as_secs_f64() * 1000.0, &attributes);
         }
+        // Scheduled jobs taken from the BullMQ queue are already counted once by `CountedJob`.
+        if runner == Runner::Timer && outcome == Outcome::Error {
+            super::health::record_fault(super::health::FaultClass::CodeFault, "CronJobError");
+        }
     }
 
     /// Records a run of `job` the workers skipped because the previous run still held the
@@ -1250,14 +1335,9 @@ pub mod health {
         &LOG_QUEUE_CAPACITY,
     ];
 
-    /// Those this release does not record: the errors it meets, by Node's fault domains, and
-    /// the log lines it sends over OTLP, which it does not send.
-    pub static NOT_RECORDED: [&Metric; 4] = [
-        &FAULT_COUNT,
-        &LOG_PROCESSED,
-        &LOG_QUEUE_SIZE,
-        &LOG_QUEUE_CAPACITY,
-    ];
+    /// Those this release does not record yet: the log lines it sends over OTLP, which it does
+    /// not send yet.
+    pub static NOT_RECORDED: [&Metric; 3] = [&LOG_PROCESSED, &LOG_QUEUE_SIZE, &LOG_QUEUE_CAPACITY];
 
     /// A datastore `/status/...` checks (`dependency`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1301,6 +1381,634 @@ pub mod health {
             _ => "trace",
         };
         LOG_COUNT.add(1.0, &[("severity", severity)]);
+    }
+
+    /// Fault domain of an error, matching Node's `Types/Telemetry/ErrorClass.ts`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum FaultClass {
+        /// Defect in OneUptime's own code (`code-fault`).
+        CodeFault,
+        /// Invalid caller input or missing user resource (`user-error`).
+        UserError,
+        /// Expected refusal: auth, permissions, rate limit, billing, conflict (`expected-denial`).
+        ExpectedDenial,
+        /// Environmental or transient dependency failure (`infrastructure`).
+        Infrastructure,
+        /// Unclassified failure (`unknown`).
+        Unknown,
+    }
+
+    impl FaultClass {
+        /// The fault class as Node records it on `oneuptime.fault.count`.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::CodeFault => "code-fault",
+                Self::UserError => "user-error",
+                Self::ExpectedDenial => "expected-denial",
+                Self::Infrastructure => "infrastructure",
+                Self::Unknown => "unknown",
+            }
+        }
+    }
+
+    /// Marker extension attached to an Axum `Response` once its fault has already been counted
+    /// in `oneuptime.fault.count`, so outer middleware never double-counts the same error.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct RecordedFault;
+
+    /// Counts one fault in `oneuptime.fault.count`, by fault domain (`error.class`) and
+    /// bounded error type (`error.type`) (`Telemetry.incrementFaultCounter`).
+    pub fn record_fault(class: FaultClass, error_type: &str) {
+        let trimmed = error_type.trim();
+        let bounded = if trimmed.is_empty() {
+            "Error"
+        } else {
+            let mut end = trimmed.len().min(64);
+            while !trimmed.is_char_boundary(end) {
+                end = end.saturating_sub(1);
+            }
+            &trimmed[..end]
+        };
+        FAULT_COUNT.add(
+            1.0,
+            &[("error.class", class.as_str()), ("error.type", bounded)],
+        );
+    }
+
+    /// Maps an HTTP error status code (`>= 400`) to Node's `(ErrorClass, exceptionType)` pair
+    /// for routes that did not attach a more specific fault via `ou-base-api`.
+    pub const fn fault_for_http_status(status: u16) -> Option<(FaultClass, &'static str)> {
+        match status {
+            400 => Some((FaultClass::UserError, "BadDataException")),
+            401 => Some((FaultClass::ExpectedDenial, "NotAuthenticatedException")),
+            402 => Some((FaultClass::ExpectedDenial, "PaymentRequiredException")),
+            403 => Some((FaultClass::ExpectedDenial, "ForbiddenException")),
+            404 => Some((FaultClass::UserError, "NotFoundException")),
+            405 => Some((FaultClass::UserError, "TenantNotFoundException")),
+            406 => Some((FaultClass::ExpectedDenial, "SsoAuthorizationException")),
+            408 => Some((FaultClass::Infrastructure, "TimeoutException")),
+            409 => Some((FaultClass::ExpectedDenial, "ConflictException")),
+            413 => Some((FaultClass::UserError, "PayloadTooLargeException")),
+            415 => Some((FaultClass::Infrastructure, "UnableToReachServerException")),
+            422 => Some((FaultClass::ExpectedDenial, "NotAuthorizedException")),
+            429 => Some((FaultClass::ExpectedDenial, "TooManyRequestsException")),
+            500 => Some((FaultClass::CodeFault, "ServerException")),
+            502 | 503 => Some((FaultClass::Infrastructure, "ServiceUnavailableException")),
+            504 => Some((FaultClass::Infrastructure, "QueryTimeoutException")),
+            _ if matches!(status, 400..=499) => {
+                Some((FaultClass::UserError, "BadRequestException"))
+            }
+            _ if matches!(status, 500..=599) => Some((FaultClass::CodeFault, "ServerException")),
+            _ => None,
+        }
+    }
+}
+
+/// OneUptime's own PostgreSQL, ClickHouse and Valkey datastores, as AppMetrics.ts defines them.
+pub mod database {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::{counter, gauge, histogram, Metric, DB_DURATION_BUCKETS_IN_MS};
+
+    const OPERATION_ATTRS: &[&str] = &[
+        "db.system.name",
+        "db.operation.name",
+        "db.pool.role",
+        "outcome",
+    ];
+
+    pub static OPERATION_COUNT: Metric = counter(
+        "db.client.operation.count",
+        "1",
+        OPERATION_ATTRS,
+        "Number of datastore operations executed against OneUptime's own Postgres, ClickHouse, and Redis instances, partitioned by system, operation, pool role, and outcome.",
+    );
+    pub static OPERATION_DURATION: Metric = histogram(
+        "db.client.operation.duration",
+        "ms",
+        OPERATION_ATTRS,
+        DB_DURATION_BUCKETS_IN_MS,
+        "Duration of datastore operations executed against OneUptime's own Postgres, ClickHouse, and Redis instances.",
+    );
+    pub static ERROR_COUNT: Metric = counter(
+        "db.client.error.count",
+        "1",
+        &[
+            "db.system.name",
+            "db.operation.name",
+            "db.pool.role",
+            "error.type",
+        ],
+        "Number of failed datastore operations or pool errors, partitioned by system, operation, pool role, and error type.",
+    );
+    pub static SLOW_QUERY_COUNT: Metric = counter(
+        "db.client.slow_query.count",
+        "1",
+        &["db.system.name", "cause"],
+        "Number of slow database queries exceeding the configured threshold, partitioned by system and cause (database or event_loop).",
+    );
+    pub static LOCK_CONTENTION_COUNT: Metric = counter(
+        "db.client.lock_contention.count",
+        "1",
+        &["db.system.name", "db.response.status_code"],
+        "Number of Postgres lock_not_available (55P03) or deadlock_detected (40P01) errors encountered.",
+    );
+    pub static TIMEOUT_COUNT: Metric = counter(
+        "db.client.timeout.count",
+        "1",
+        &["db.system.name", "reason"],
+        "Number of datastore query or connection-acquire timeouts, partitioned by system and reason.",
+    );
+    pub static CONNECTION_COUNT: Metric = gauge(
+        "db.client.connection.count",
+        "1",
+        &["db.system.name", "db.pool.role", "state"],
+        "Number of Postgres pool connections by role (primary or replica) and state (used, idle, pending).",
+    );
+    pub static READ_REPLICA_READ_COUNT: Metric = counter(
+        "oneuptime.db.read_replica.read.count",
+        "1",
+        &["db.system.name", "outcome"],
+        "Number of API reads the Postgres read replica could serve, partitioned by outcome: served by the replica, or kept on the primary by a recent write, a lagging replica or unavailable marks.",
+    );
+    pub static QUEUE_JOB_CONNECTIONS_RUNNING: Metric = gauge(
+        "oneuptime.db.queue_job_connections.running",
+        "1",
+        &[],
+        "Number of Postgres connections currently held by background queue jobs under the QueueJobConnections share limit.",
+    );
+    pub static QUEUE_JOB_CONNECTIONS_WAITING: Metric = gauge(
+        "oneuptime.db.queue_job_connections.waiting",
+        "1",
+        &[],
+        "Number of background queue jobs currently waiting for a Postgres connection slot under QueueJobConnections.",
+    );
+
+    /// Every metric of the page's Databases table, in its order.
+    pub static ALL: [&Metric; 10] = [
+        &OPERATION_COUNT,
+        &OPERATION_DURATION,
+        &ERROR_COUNT,
+        &SLOW_QUERY_COUNT,
+        &LOCK_CONTENTION_COUNT,
+        &TIMEOUT_COUNT,
+        &CONNECTION_COUNT,
+        &READ_REPLICA_READ_COUNT,
+        &QUEUE_JOB_CONNECTIONS_RUNNING,
+        &QUEUE_JOB_CONNECTIONS_WAITING,
+    ];
+
+    /// Those this release does not record yet: none.
+    pub static NOT_RECORDED: [&Metric; 0] = [];
+
+    /// Which of OneUptime's own datastores answered (`db.system.name`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum DbSystem {
+        /// PostgreSQL (`postgresql`).
+        Postgres,
+        /// ClickHouse (`clickhouse`).
+        ClickHouse,
+        /// Valkey / Redis (`redis`).
+        Redis,
+    }
+
+    impl DbSystem {
+        /// Exact `db.system.name` attribute value matching Node's `DatabaseSystemName`.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Postgres => "postgresql",
+                Self::ClickHouse => "clickhouse",
+                Self::Redis => "redis",
+            }
+        }
+    }
+
+    /// Which PostgreSQL pool served the operation (`db.pool.role`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum DbPoolRole {
+        /// Primary PostgreSQL pool (`primary`).
+        Primary,
+        /// Read-replica PostgreSQL pool (`replica`).
+        Replica,
+        /// Single/default pool role for ClickHouse and Valkey (`default`).
+        Default,
+    }
+
+    impl DbPoolRole {
+        /// Exact `db.pool.role` attribute value matching Node's `DatabaseClientSpan`.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Primary => "primary",
+                Self::Replica => "replica",
+                Self::Default => "default",
+            }
+        }
+    }
+
+    /// Why a statement crossed the slow-query threshold (`cause`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SlowQueryCause {
+        /// The database itself took at least the slow threshold (`database`).
+        Database,
+        /// The process's event loop delayed reading the response (`event_loop`).
+        EventLoop,
+    }
+
+    impl SlowQueryCause {
+        /// Exact `cause` label matching Node's `PostgresQueryLogger`.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Database => "database",
+                Self::EventLoop => "event_loop",
+            }
+        }
+    }
+
+    /// Where an eligible read went when a PostgreSQL read replica is configured
+    /// (`oneuptime.db.read_replica.read.count`, Node's `ReadReplicaRoutingOutcome`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ReadReplicaOutcome {
+        /// Served by the read replica (`replica`).
+        Replica,
+        /// Kept on primary due to a write within the read-your-writes window (`primary_recent_write`).
+        PrimaryRecentWrite,
+        /// Kept on primary because the replica lagged or could not answer (`primary_replica_behind`).
+        PrimaryReplicaBehind,
+        /// Kept on primary because write marks in Valkey were unavailable (`primary_marks_unavailable`).
+        PrimaryMarksUnavailable,
+    }
+
+    impl ReadReplicaOutcome {
+        /// Exact `outcome` label matching Node's `ReadReplicaRouting`.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Replica => "replica",
+                Self::PrimaryRecentWrite => "primary_recent_write",
+                Self::PrimaryReplicaBehind => "primary_replica_behind",
+                Self::PrimaryMarksUnavailable => "primary_marks_unavailable",
+            }
+        }
+    }
+
+    /// Current connection counts for one PostgreSQL pool role (`db.client.connection.count`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct PostgresPoolSnapshot {
+        /// `Primary` or `Replica`.
+        pub role: DbPoolRole,
+        /// Connections checked out and in use (`state="used"`).
+        pub used: u64,
+        /// Connections idle in the pool (`state="idle"`).
+        pub idle: u64,
+        /// Queries currently waiting for a connection (`state="pending"`).
+        pub pending: u64,
+    }
+
+    /// Current queue-job connection share counts (`oneuptime.db.queue_job_connections.*`).
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct QueueJobConnectionsSnapshot {
+        /// Background queue jobs currently holding a share slot.
+        pub running: u64,
+        /// Background queue jobs currently waiting for a share slot.
+        pub waiting: u64,
+    }
+
+    /// Records one datastore operation's count and duration (`recordDatabaseCallMetrics`).
+    pub fn record_operation(
+        system: DbSystem,
+        operation: &str,
+        role: DbPoolRole,
+        success: bool,
+        duration: Duration,
+    ) {
+        let operation = if operation.trim().is_empty() {
+            "UNKNOWN"
+        } else {
+            operation.trim()
+        };
+        let outcome = if success { "success" } else { "error" };
+        let attrs = [
+            ("db.system.name", system.as_str()),
+            ("db.operation.name", operation),
+            ("db.pool.role", role.as_str()),
+            ("outcome", outcome),
+        ];
+        OPERATION_COUNT.add(1.0, &attrs);
+        OPERATION_DURATION.record((duration.as_secs_f64() * 1000.0).max(0.0), &attrs);
+    }
+
+    /// Records one failed datastore operation or pool error (`db.client.error.count`).
+    pub fn record_error(system: DbSystem, operation: &str, role: DbPoolRole, error_type: &str) {
+        let operation = if operation.trim().is_empty() {
+            "UNKNOWN"
+        } else {
+            operation.trim()
+        };
+        let trimmed = error_type.trim();
+        let error_type = if trimmed.is_empty() {
+            "Error"
+        } else {
+            let mut end = trimmed.len().min(64);
+            while !trimmed.is_char_boundary(end) {
+                end = end.saturating_sub(1);
+            }
+            &trimmed[..end]
+        };
+        ERROR_COUNT.add(
+            1.0,
+            &[
+                ("db.system.name", system.as_str()),
+                ("db.operation.name", operation),
+                ("db.pool.role", role.as_str()),
+                ("error.type", error_type),
+            ],
+        );
+    }
+
+    /// Records one slow query exceeding the threshold (`db.client.slow_query.count`).
+    pub fn record_slow_query(system: DbSystem, cause: SlowQueryCause) {
+        SLOW_QUERY_COUNT.add(
+            1.0,
+            &[
+                ("db.system.name", system.as_str()),
+                ("cause", cause.as_str()),
+            ],
+        );
+    }
+
+    /// Records a PostgreSQL lock timeout (`55P03`) or deadlock (`40P01`)
+    /// (`db.client.lock_contention.count`).
+    pub fn record_lock_contention(sqlstate: &str) {
+        if sqlstate == "55P03" || sqlstate == "40P01" {
+            LOCK_CONTENTION_COUNT.add(
+                1.0,
+                &[
+                    ("db.system.name", DbSystem::Postgres.as_str()),
+                    ("db.response.status_code", sqlstate),
+                ],
+            );
+        }
+    }
+
+    /// Records a datastore query or connection-acquire timeout (`db.client.timeout.count`).
+    pub fn record_timeout(system: DbSystem, reason: &str) {
+        let reason = if reason.trim().is_empty() {
+            "timeout"
+        } else {
+            reason.trim()
+        };
+        TIMEOUT_COUNT.add(
+            1.0,
+            &[("db.system.name", system.as_str()), ("reason", reason)],
+        );
+    }
+
+    /// Records where an API read eligible for the PostgreSQL read replica went
+    /// (`oneuptime.db.read_replica.read.count`).
+    pub fn record_read_replica_read(outcome: ReadReplicaOutcome) {
+        READ_REPLICA_READ_COUNT.add(
+            1.0,
+            &[
+                ("db.system.name", DbSystem::Postgres.as_str()),
+                ("outcome", outcome.as_str()),
+            ],
+        );
+    }
+
+    /// Registers a live reader for `db.client.connection.count` (`registerPostgresPoolGauges`).
+    /// A later call replaces an earlier reader.
+    pub fn observe_postgres_pools(
+        read: impl Fn() -> Vec<PostgresPoolSnapshot> + Send + Sync + 'static,
+    ) {
+        CONNECTION_COUNT.observe(move || {
+            let pools = read();
+            let mut out = Vec::with_capacity(pools.len() * 3);
+            for pool in pools {
+                for (state, count) in [
+                    ("used", pool.used),
+                    ("idle", pool.idle),
+                    ("pending", pool.pending),
+                ] {
+                    out.push((
+                        count as f64,
+                        vec![
+                            ("db.pool.role".to_string(), pool.role.as_str().to_string()),
+                            (
+                                "db.system.name".to_string(),
+                                DbSystem::Postgres.as_str().to_string(),
+                            ),
+                            ("state".to_string(), state.to_string()),
+                        ],
+                    ));
+                }
+            }
+            out
+        });
+    }
+
+    /// Registers a live reader for `oneuptime.db.queue_job_connections.{running,waiting}`
+    /// (`registerQueueJobConnectionGauges`). A later call replaces an earlier reader.
+    pub fn observe_queue_job_connections(
+        read: impl Fn() -> Option<QueueJobConnectionsSnapshot> + Send + Sync + 'static,
+    ) {
+        let read = Arc::new(read);
+        let running_read = Arc::clone(&read);
+        QUEUE_JOB_CONNECTIONS_RUNNING.observe(move || {
+            running_read()
+                .map(|snap| vec![(snap.running as f64, Vec::new())])
+                .unwrap_or_default()
+        });
+        QUEUE_JOB_CONNECTIONS_WAITING.observe(move || {
+            read()
+                .map(|snap| vec![(snap.waiting as f64, Vec::new())])
+                .unwrap_or_default()
+        });
+    }
+
+    /// Extracts the bounded SQL operation keyword (`SELECT`, `INSERT`, `UPDATE`, `DELETE`,
+    /// `MERGE`, `START TRANSACTION`, `CREATE`, `ALTER`, `DROP`, `BEGIN`, `COMMIT`, `ROLLBACK`,
+    /// `SHOW`, `SET`, `TRUNCATE`, `COPY`, `EXPLAIN`, or `UNKNOWN`) from `sql`, skipping leading
+    /// comments and parenthesized CTE bodies (`DatabaseClientSpan.summarizeStatement`).
+    pub fn summarize_sql_operation(sql: &str) -> &'static str {
+        const MAX_SCAN: usize = 64 * 1024;
+        let mut end = sql.len().min(MAX_SCAN);
+        while !sql.is_char_boundary(end) {
+            end = end.saturating_sub(1);
+        }
+        let bytes = &sql.as_bytes()[..end];
+        let mut pos = 0;
+
+        skip_insignificant(bytes, &mut pos, true);
+        let Some(first) = read_word(bytes, &mut pos) else {
+            return "UNKNOWN";
+        };
+        if first.eq_ignore_ascii_case("START") {
+            skip_insignificant(bytes, &mut pos, false);
+            if let Some(second) = read_word(bytes, &mut pos) {
+                if second.eq_ignore_ascii_case("TRANSACTION") {
+                    return "START TRANSACTION";
+                }
+            }
+            return "START";
+        }
+        if first.eq_ignore_ascii_case("WITH") {
+            if let Some(main_op) = find_first_top_level_dml(bytes, &mut pos) {
+                return main_op;
+            }
+            return "WITH";
+        }
+        canonical_sql_verb(first)
+    }
+
+    fn canonical_sql_verb(word: &str) -> &'static str {
+        if word.eq_ignore_ascii_case("SELECT") {
+            "SELECT"
+        } else if word.eq_ignore_ascii_case("INSERT") {
+            "INSERT"
+        } else if word.eq_ignore_ascii_case("UPDATE") {
+            "UPDATE"
+        } else if word.eq_ignore_ascii_case("DELETE") {
+            "DELETE"
+        } else if word.eq_ignore_ascii_case("MERGE") {
+            "MERGE"
+        } else if word.eq_ignore_ascii_case("CREATE") {
+            "CREATE"
+        } else if word.eq_ignore_ascii_case("ALTER") {
+            "ALTER"
+        } else if word.eq_ignore_ascii_case("DROP") {
+            "DROP"
+        } else if word.eq_ignore_ascii_case("BEGIN") {
+            "BEGIN"
+        } else if word.eq_ignore_ascii_case("COMMIT") {
+            "COMMIT"
+        } else if word.eq_ignore_ascii_case("ROLLBACK") {
+            "ROLLBACK"
+        } else if word.eq_ignore_ascii_case("SHOW") {
+            "SHOW"
+        } else if word.eq_ignore_ascii_case("SET") {
+            "SET"
+        } else if word.eq_ignore_ascii_case("TRUNCATE") {
+            "TRUNCATE"
+        } else if word.eq_ignore_ascii_case("COPY") {
+            "COPY"
+        } else if word.eq_ignore_ascii_case("EXPLAIN") {
+            "EXPLAIN"
+        } else if word.eq_ignore_ascii_case("OPTIMIZE") {
+            "OPTIMIZE"
+        } else if word.eq_ignore_ascii_case("DESCRIBE") || word.eq_ignore_ascii_case("DESC") {
+            "DESCRIBE"
+        } else if word.eq_ignore_ascii_case("EXISTS") {
+            "EXISTS"
+        } else if word.eq_ignore_ascii_case("SYSTEM") {
+            "SYSTEM"
+        } else {
+            "UNKNOWN"
+        }
+    }
+
+    fn is_word_byte(b: u8) -> bool {
+        b.is_ascii_alphabetic() || b == b'_'
+    }
+
+    fn skip_insignificant(bytes: &[u8], pos: &mut usize, skip_open_parens: bool) {
+        while *pos < bytes.len() {
+            let b = bytes[*pos];
+            if b.is_ascii_whitespace() || (skip_open_parens && b == b'(') {
+                *pos += 1;
+                continue;
+            }
+            if b == b'-' && bytes.get(*pos + 1) == Some(&b'-') {
+                *pos += 2;
+                while *pos < bytes.len() && bytes[*pos] != b'\n' {
+                    *pos += 1;
+                }
+                continue;
+            }
+            if b == b'/' && bytes.get(*pos + 1) == Some(&b'*') {
+                *pos += 2;
+                while *pos + 1 < bytes.len() {
+                    if bytes[*pos] == b'*' && bytes[*pos + 1] == b'/' {
+                        *pos += 2;
+                        break;
+                    }
+                    *pos += 1;
+                }
+                continue;
+            }
+            break;
+        }
+    }
+
+    fn skip_quoted(bytes: &[u8], pos: &mut usize, quote: u8) {
+        *pos += 1;
+        while *pos < bytes.len() {
+            if bytes[*pos] == quote {
+                *pos += 1;
+                if bytes.get(*pos) == Some(&quote) {
+                    *pos += 1;
+                    continue;
+                }
+                return;
+            }
+            if quote == b'\'' && bytes[*pos] == b'\\' && *pos + 1 < bytes.len() {
+                *pos += 2;
+                continue;
+            }
+            *pos += 1;
+        }
+    }
+
+    fn read_word<'a>(bytes: &'a [u8], pos: &mut usize) -> Option<&'a str> {
+        let start = *pos;
+        while *pos < bytes.len() && is_word_byte(bytes[*pos]) {
+            *pos += 1;
+        }
+        if *pos == start {
+            None
+        } else {
+            std::str::from_utf8(&bytes[start..*pos]).ok()
+        }
+    }
+
+    fn find_first_top_level_dml(bytes: &[u8], pos: &mut usize) -> Option<&'static str> {
+        let mut depth: usize = 0;
+        while *pos < bytes.len() {
+            skip_insignificant(bytes, pos, false);
+            if *pos >= bytes.len() {
+                break;
+            }
+            let b = bytes[*pos];
+            match b {
+                b'\'' | b'"' | b'`' => skip_quoted(bytes, pos, b),
+                b'(' => {
+                    depth = depth.saturating_add(1);
+                    *pos += 1;
+                }
+                b')' => {
+                    depth = depth.saturating_sub(1);
+                    *pos += 1;
+                }
+                _ if is_word_byte(b) => {
+                    if let Some(word) = read_word(bytes, pos) {
+                        if depth == 0 {
+                            if word.eq_ignore_ascii_case("SELECT") {
+                                return Some("SELECT");
+                            } else if word.eq_ignore_ascii_case("INSERT") {
+                                return Some("INSERT");
+                            } else if word.eq_ignore_ascii_case("UPDATE") {
+                                return Some("UPDATE");
+                            } else if word.eq_ignore_ascii_case("DELETE") {
+                                return Some("DELETE");
+                            } else if word.eq_ignore_ascii_case("MERGE") {
+                                return Some("MERGE");
+                            }
+                        }
+                    }
+                }
+                _ => *pos += 1,
+            }
+        }
+        None
     }
 }
 
@@ -2160,9 +2868,8 @@ pub mod cache {
         &SEMAPHORE_LOCK_LOST_COUNT,
     ];
 
-    /// Those this release does not record yet: the in-memory caches' evictions. (Nor does it
-    /// count their lookups, the `memory_ttl` and `memory_lru` tiers of `CACHE_REQUEST_COUNT`.)
-    pub static NOT_RECORDED: [&Metric; 1] = [&CACHE_EVICTION_COUNT];
+    /// Those this release does not record yet: none.
+    pub static NOT_RECORDED: [&Metric; 0] = [];
 
     /// Those a Rust server has nothing to record of: it keeps no project's rules between the
     /// incidents and alerts it creates, reading them each time, so no generation of them starts.
@@ -2211,15 +2918,77 @@ pub mod cache {
         }
     }
 
-    /// Counts `count` lookups of the cache every server shares, Valkey (`cache.tier`: `redis`),
-    /// that found `outcome` (`GlobalCache.recordCacheMetric`).
-    pub fn count_shared_cache_lookups(outcome: CacheOutcome, count: u64) {
+    /// Which cache tier answered a lookup or evicted an entry (`cache.tier`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum CacheTier {
+        /// Shared Valkey / Redis cache (`redis`).
+        Redis,
+        /// In-memory TTL cache (`memory_ttl`).
+        MemoryTtl,
+        /// In-memory LRU / byte-bounded cache (`memory_lru`).
+        MemoryLru,
+    }
+
+    impl CacheTier {
+        /// Exact `cache.tier` label matching Node's `GlobalCache`, `InMemoryTTLCache`, and
+        /// `InMemoryLruCache`.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Redis => "redis",
+                Self::MemoryTtl => "memory_ttl",
+                Self::MemoryLru => "memory_lru",
+            }
+        }
+    }
+
+    /// Why an in-memory cache dropped or refused an entry (`reason`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum EvictionReason {
+        /// Evicted to stay within max entries or max bytes (`capacity`).
+        Capacity,
+        /// Expired past its time-to-live (`ttl`).
+        Ttl,
+        /// Refused on write because the entry exceeded the cache's size limit (`oversized`).
+        Oversized,
+    }
+
+    impl EvictionReason {
+        /// Exact `reason` label matching Node's `InMemoryTTLCache` and `InMemoryLruCache`.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Capacity => "capacity",
+                Self::Ttl => "ttl",
+                Self::Oversized => "oversized",
+            }
+        }
+    }
+
+    /// Counts `count` lookups of `tier` that ended with `outcome` (`oneuptime.cache.request.count`).
+    pub fn count_cache_lookups(tier: CacheTier, outcome: CacheOutcome, count: u64) {
         if count == 0 {
             return;
         }
         CACHE_REQUEST_COUNT.add(
             count as f64,
-            &[("cache.tier", "redis"), ("outcome", outcome.as_str())],
+            &[("cache.tier", tier.as_str()), ("outcome", outcome.as_str())],
+        );
+    }
+
+    /// Counts `count` lookups of the cache every server shares, Valkey (`cache.tier`: `redis`),
+    /// that found `outcome` (`GlobalCache.recordCacheMetric`).
+    pub fn count_shared_cache_lookups(outcome: CacheOutcome, count: u64) {
+        count_cache_lookups(CacheTier::Redis, outcome, count);
+    }
+
+    /// Counts `count` entries dropped or refused by an in-memory cache of `tier` for `reason`
+    /// (`oneuptime.cache.eviction.count`).
+    pub fn count_cache_eviction(tier: CacheTier, reason: EvictionReason, count: u64) {
+        if count == 0 {
+            return;
+        }
+        CACHE_EVICTION_COUNT.add(
+            count as f64,
+            &[("cache.tier", tier.as_str()), ("reason", reason.as_str())],
         );
     }
 
@@ -3544,12 +4313,15 @@ mod tests {
     #[test]
     fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_the_http_metrics() {
         for (language, note) in notes_before_each_table("| `http.server.request.count`") {
-            for metric in http::NOT_RECORDED {
-                assert!(
-                    note.contains(&format!("`{}`", metric.name)),
-                    "{language}: {}\n{note}",
-                    metric.name
-                );
+            for metric in http::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = http::NOT_RECORDED
+                    .iter()
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+            if http::NOT_RECORDED.is_empty() {
+                assert!(!note.contains("not yet"), "{language}: {note}");
             }
         }
     }
@@ -3594,6 +4366,7 @@ mod tests {
             .iter()
             .chain(worker::ALL.iter())
             .chain(cron::ALL.iter())
+            .chain(database::ALL.iter())
             .chain(health::ALL.iter())
             .chain(telemetry_ingest::ALL.iter())
             .chain(automation::ALL.iter())
@@ -3609,9 +4382,10 @@ mod tests {
             .find(|line| line.starts_with("This release records the tables of"))
             .unwrap_or_default()
             .to_lowercase();
-        let (recorded, not_recorded) = note
-            .split_once("it does not record the other tables yet")
-            .unwrap_or_default();
+        let split_at = note
+            .find("the node.js processes table is")
+            .unwrap_or(note.len());
+        let (recorded, not_recorded) = note.split_at(split_at);
         let metrics = text
             .split("\n## The metrics\n")
             .nth(1)
@@ -4511,5 +5285,214 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn each_database_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        assert_eq!(rows_under("### Databases"), defined_rows(&database::ALL));
+        for metric in database::ALL {
+            assert_eq!(
+                metric.kind == MetricKind::Histogram,
+                !metric.bounds.is_empty(),
+                "{}",
+                metric.name
+            );
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_databases() {
+        for (language, note) in notes_before_each_table("| `db.client.operation.count`") {
+            for metric in database::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = database::NOT_RECORDED
+                    .iter()
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+            if database::NOT_RECORDED.is_empty() {
+                assert!(!note.contains("not yet"), "{language}: {note}");
+            }
+        }
+    }
+
+    #[test]
+    fn database_http_client_fault_and_in_memory_cache_helpers_record_exact_attributes() {
+        assert_eq!(
+            database::summarize_sql_operation("SELECT * FROM \"Project\""),
+            "SELECT"
+        );
+        assert_eq!(
+            database::summarize_sql_operation("/* comment */ -- line\n  insert into t values (1)"),
+            "INSERT"
+        );
+        assert_eq!(
+            database::summarize_sql_operation(
+                "WITH cte AS (SELECT 1 FROM \"A\") DELETE FROM \"B\" WHERE id = 1"
+            ),
+            "DELETE"
+        );
+        assert_eq!(
+            database::summarize_sql_operation("START TRANSACTION ISOLATION LEVEL SERIALIZABLE"),
+            "START TRANSACTION"
+        );
+        assert_eq!(database::summarize_sql_operation("   "), "UNKNOWN");
+
+        database::record_operation(
+            database::DbSystem::Postgres,
+            "SELECT",
+            database::DbPoolRole::Primary,
+            true,
+            std::time::Duration::from_millis(12),
+        );
+        let op_attrs = [
+            ("db.system.name", "postgresql"),
+            ("db.operation.name", "SELECT"),
+            ("db.pool.role", "primary"),
+            ("outcome", "success"),
+        ];
+        assert!(database::OPERATION_COUNT.sum_of(&op_attrs) >= 1.0);
+        assert!(database::OPERATION_DURATION.count_of(&op_attrs) >= 1);
+
+        database::record_error(
+            database::DbSystem::Postgres,
+            "UPDATE",
+            database::DbPoolRole::Primary,
+            "40P01",
+        );
+        database::record_lock_contention("40P01");
+        database::record_lock_contention("23505");
+        assert!(
+            database::ERROR_COUNT.sum_of(&[
+                ("db.system.name", "postgresql"),
+                ("db.operation.name", "UPDATE"),
+                ("db.pool.role", "primary"),
+                ("error.type", "40P01"),
+            ]) >= 1.0
+        );
+        assert!(
+            database::LOCK_CONTENTION_COUNT.sum_of(&[
+                ("db.system.name", "postgresql"),
+                ("db.response.status_code", "40P01"),
+            ]) >= 1.0
+        );
+        assert_eq!(
+            database::LOCK_CONTENTION_COUNT.sum_of(&[
+                ("db.system.name", "postgresql"),
+                ("db.response.status_code", "23505"),
+            ]),
+            0.0
+        );
+
+        database::record_timeout(database::DbSystem::ClickHouse, "max_execution_time");
+        assert!(
+            database::TIMEOUT_COUNT.sum_of(&[
+                ("db.system.name", "clickhouse"),
+                ("reason", "max_execution_time"),
+            ]) >= 1.0
+        );
+
+        database::record_read_replica_read(database::ReadReplicaOutcome::Replica);
+        assert!(
+            database::READ_REPLICA_READ_COUNT
+                .sum_of(&[("db.system.name", "postgresql"), ("outcome", "replica"),])
+                >= 1.0
+        );
+
+        database::observe_postgres_pools(|| {
+            vec![database::PostgresPoolSnapshot {
+                role: database::DbPoolRole::Primary,
+                used: 3,
+                idle: 7,
+                pending: 2,
+            }]
+        });
+        let pool_readings = database::CONNECTION_COUNT.read_now();
+        assert!(pool_readings.iter().any(|(v, attrs)| {
+            *v == 2.0
+                && attrs
+                    .iter()
+                    .any(|(k, val)| k == "state" && val == "pending")
+        }));
+
+        database::observe_queue_job_connections(|| {
+            Some(database::QueueJobConnectionsSnapshot {
+                running: 4,
+                waiting: 1,
+            })
+        });
+        assert_eq!(
+            database::QUEUE_JOB_CONNECTIONS_RUNNING.read_now(),
+            vec![(4.0, Vec::new())]
+        );
+        assert_eq!(
+            database::QUEUE_JOB_CONNECTIONS_WAITING.read_now(),
+            vec![(1.0, Vec::new())]
+        );
+
+        http::record_client_request(
+            "post",
+            502,
+            http::ClientTarget::External,
+            "reqwest",
+            std::time::Duration::from_millis(85),
+        );
+        http::record_client_request(
+            "get",
+            0,
+            http::ClientTarget::Internal,
+            "reqwest",
+            std::time::Duration::from_millis(5),
+        );
+        assert!(
+            http::CLIENT_REQUEST_COUNT.sum_of(&[
+                ("http.request.method", "POST"),
+                ("http.response.status_code", "502"),
+                ("http.response.status_class", "5xx"),
+                ("http.client.target", "external"),
+                ("http.client.library", "reqwest"),
+            ]) >= 1.0
+        );
+        assert!(
+            http::CLIENT_REQUEST_COUNT.sum_of(&[
+                ("http.request.method", "GET"),
+                ("http.response.status_code", "0"),
+                ("http.response.status_class", "error"),
+                ("http.client.target", "internal"),
+                ("http.client.library", "reqwest"),
+            ]) >= 1.0
+        );
+        assert!(
+            http::CLIENT_REQUEST_DURATION.count_of(&[
+                ("http.request.method", "POST"),
+                ("http.response.status_class", "5xx"),
+                ("http.client.target", "external"),
+                ("http.client.library", "reqwest"),
+            ]) >= 1
+        );
+
+        cache::count_cache_lookups(cache::CacheTier::MemoryTtl, cache::CacheOutcome::Hit, 2);
+        cache::count_cache_eviction(
+            cache::CacheTier::MemoryLru,
+            cache::EvictionReason::Oversized,
+            1,
+        );
+        assert!(
+            cache::CACHE_REQUEST_COUNT.sum_of(&[("cache.tier", "memory_ttl"), ("outcome", "hit")])
+                >= 2.0
+        );
+        assert!(
+            cache::CACHE_EVICTION_COUNT
+                .sum_of(&[("cache.tier", "memory_lru"), ("reason", "oversized")])
+                >= 1.0
+        );
+
+        health::record_fault(health::FaultClass::ExpectedDenial, "NotAuthorizedException");
+        assert!(
+            health::FAULT_COUNT.sum_of(&[
+                ("error.class", "expected-denial"),
+                ("error.type", "NotAuthorizedException"),
+            ]) >= 1.0
+        );
     }
 }

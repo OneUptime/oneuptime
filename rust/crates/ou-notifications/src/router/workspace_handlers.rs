@@ -18,6 +18,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -31,6 +32,14 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::chat_ai::{
+    build_slack_history, build_teams_history, clean_slack_message_text, format_slack_answer,
+    format_teams_answer, parse_teams_thread_root_message_id, remove_teams_mentions,
+    slack_with_help_pointer, teams_ai_answer_activity, teams_answer_project_cache_key,
+    teams_with_help_pointer, ChatAiAnswerer, ChatAiOutcome, ChatAiRequest, ChatAiSurface,
+    DEFAULT_PRODUCT_NAME, SLACK_AI_FAILED_TEXT, SLACK_AI_PLACEHOLDER_TEXT, SLACK_AI_SLASH_ACK_TEXT,
+    TEAMS_AI_ACK_TEXT, TEAMS_AI_FAILED_TEXT, TEAMS_ANSWER_PROJECT_TTL_SECS,
+};
 use crate::chat_members::{
     assert_may_create, connected_projects, create_as_member, find_readable, member_for_record,
     member_in_project, member_in_workspace, read_as_member, ChatMember, ChatRecordKind,
@@ -51,7 +60,7 @@ use crate::remediation_approval::{
     RemediationPress, RemediationPressOutcome, SUBMIT_APPROVE_REMEDIATION,
 };
 use crate::router::{answers, header_str, json_error, parse_form_params, NotificationRouterState};
-use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
+use crate::slack::{build_slack_blocks, markdown_to_slack_mrkdwn, SlackBlockInput, SlackClient};
 use crate::slack_home::{
     home_view, remember_chosen_project, resolve_home_member, summarize_for_member,
 };
@@ -1037,39 +1046,78 @@ pub(crate) async fn handle_slack_events(
                 || event.get("user").and_then(Value::as_str).is_none();
             let is_im = event.get("channel_type").and_then(Value::as_str) == Some("im");
             if !is_bot && (event_type == "app_mention" || is_im) {
-                let person = event.get("user").and_then(Value::as_str).unwrap_or("");
-                if let (Some(ch), Some(ts)) = (
+                let person = event
+                    .get("user")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                if let (Some(ch), Some(reply_ts)) = (
                     event.get("channel").and_then(Value::as_str),
                     event
                         .get("thread_ts")
                         .or_else(|| event.get("ts"))
                         .and_then(Value::as_str),
                 ) {
-                    let (bot_token, reply) = match member_in_workspace(
-                        pool, auth, workspace, person,
-                    )
-                    .await
-                    {
-                        Ok(member) => (
-                            bot_token_of(&state, member.project_id, "Slack").await,
-                            format!(
-                                "{CHAT_AI_NOT_AVAILABLE}\nUse `/oneuptime help` for commands (`incident`, `maintenance`, `oncall`, `page`)."
-                            ),
-                        ),
-                        Err(refusal) => (
-                            slack_bot_token_for_workspace(pool, &state, workspace).await,
-                            refusal.text(workspace),
-                        ),
-                    };
-                    if let Some(bot_token) = bot_token {
-                        let built = build_slack_blocks(
-                            &[SlackBlockInput::Markdown(reply.clone())],
-                            &HashMap::new(),
-                            false,
-                        );
-                        let _ = slack
-                            .chat_post_message(&bot_token, ch, &reply, &built, Some(ts))
-                            .await;
+                    if let Some(chat_ai) = state.chat_ai.clone() {
+                        let raw_text = event.get("text").and_then(Value::as_str).unwrap_or("");
+                        let question = clean_slack_message_text(raw_text);
+                        if !question.is_empty() {
+                            let state_cloned = Arc::clone(&state);
+                            let pool_cloned = pool.clone();
+                            let req_workspace_owned = req_workspace.clone();
+                            let ch_owned = ch.to_owned();
+                            let reply_ts_owned = reply_ts.to_owned();
+                            let parent_thread_ts = event
+                                .get("thread_ts")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                            let message_ts =
+                                event.get("ts").and_then(Value::as_str).map(str::to_owned);
+                            let slack_cloned = slack.clone();
+                            tokio::spawn(async move {
+                                answer_slack_event_question(
+                                    state_cloned,
+                                    pool_cloned,
+                                    slack_cloned,
+                                    chat_ai,
+                                    SlackEventQuestion {
+                                        req_workspace: req_workspace_owned,
+                                        slack_user_id: person,
+                                        channel_id: ch_owned,
+                                        reply_thread_ts: reply_ts_owned,
+                                        parent_thread_ts,
+                                        message_ts,
+                                        question,
+                                        is_im,
+                                    },
+                                )
+                                .await;
+                            });
+                        }
+                    } else {
+                        let (bot_token, reply) =
+                            match member_in_workspace(pool, auth, workspace, &person).await {
+                                Ok(member) => (
+                                    bot_token_of(&state, member.project_id, "Slack").await,
+                                    format!(
+                                        "{CHAT_AI_NOT_AVAILABLE}\nUse `/oneuptime help` for commands (`incident`, `maintenance`, `oncall`, `page`)."
+                                    ),
+                                ),
+                                Err(refusal) => (
+                                    slack_bot_token_for_workspace(pool, &state, workspace).await,
+                                    refusal.text(workspace),
+                                ),
+                            };
+                        if let Some(bot_token) = bot_token {
+                            let built = build_slack_blocks(
+                                &[SlackBlockInput::Markdown(reply.clone())],
+                                &HashMap::new(),
+                                false,
+                            );
+                            let _ = slack
+                                .chat_post_message(&bot_token, ch, &reply, &built, Some(reply_ts))
+                                .await;
+                        }
                     }
                 }
             }
@@ -1640,6 +1688,18 @@ pub(crate) async fn handle_slack_command(
         .and_then(|v| v.first())
         .map(String::as_str)
         .unwrap_or("");
+    let channel_id = form
+        .get("channel_id")
+        .and_then(|v| v.first())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let response_url = form
+        .get("response_url")
+        .and_then(|v| v.first())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
 
     let mut parts = raw_text.split_whitespace();
     let sub = parts.next().unwrap_or("help").to_ascii_lowercase();
@@ -1706,12 +1766,43 @@ pub(crate) async fn handle_slack_command(
                 }
             }
         }
-        "ask" => CHAT_AI_NOT_AVAILABLE.to_owned(),
+        "ask" => {
+            if rest.trim().is_empty() {
+                return ephemeral(help_text);
+            }
+            let Some(chat_ai) = state.chat_ai.clone() else {
+                return ephemeral(CHAT_AI_NOT_AVAILABLE.to_owned());
+            };
+            return respond_to_slack_slash_question(
+                &state,
+                chat_ai,
+                member,
+                command,
+                rest,
+                channel_id,
+                response_url,
+            )
+            .await;
+        }
         other => match suggest_subcommand(other) {
             Some(suggestion) => format!(
                 "Unknown command `{other}`. Did you mean `{command} {suggestion}`?\n\n{help_text}"
             ),
-            None => format!("Unknown command `{other}`.\n\n{help_text}"),
+            None => {
+                if let Some(chat_ai) = state.chat_ai.clone() {
+                    return respond_to_slack_slash_question(
+                        &state,
+                        chat_ai,
+                        member,
+                        command,
+                        raw_text.to_owned(),
+                        channel_id,
+                        response_url,
+                    )
+                    .await;
+                }
+                format!("Unknown command `{other}`.\n\n{help_text}")
+            }
         },
     };
 
@@ -2741,35 +2832,18 @@ pub(crate) async fn handle_microsoft_bot_messages(
                 )
                 .await;
             }
-            if let (Some(_), Some(teams), Some(bot_token)) = (
+            answer_teams_message(
+                &state,
+                pool,
+                workspace,
+                &activity,
+                service_url,
+                conversation_id,
+                conv_type,
+                teams_user_id,
                 project_id,
-                state.teams_client.as_deref(),
-                state.teams_bot_token.as_deref(),
-            ) {
-                if !conversation_id.is_empty() {
-                    let reply = match member_in_workspace(
-                        pool,
-                        state.auth_resolver.as_deref(),
-                        workspace,
-                        teams_user_id,
-                    )
-                    .await
-                    {
-                        Ok(_) => CHAT_AI_NOT_AVAILABLE.to_owned(),
-                        Err(refusal) => refusal.text(workspace),
-                    };
-                    let _ = teams
-                        .send_proactive_card(
-                            service_url,
-                            conversation_id,
-                            bot_token,
-                            "OneUptime",
-                            &reply,
-                            &[],
-                        )
-                        .await;
-                }
-            }
+            )
+            .await;
         }
         "messageReaction" => {
             let added = activity
@@ -2843,12 +2917,33 @@ async fn handle_teams_ai_feedback(state: &NotificationRouterState, activity: &Va
     let mut project_name: Option<String> = None;
     if !feedback.tenant_id.is_empty() {
         if let Some((pool, _)) = database_of(state) {
-            let workspace = ChatWorkspace::MicrosoftTeams(&feedback.tenant_id);
-            if let Some(pid) = connected_projects(pool, workspace)
-                .await
-                .ok()
-                .and_then(|projects| projects.first().copied())
-            {
+            let conv_id = activity
+                .pointer("/conversation/id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let remembered_pid = match (
+                state.cache.as_deref(),
+                teams_answer_project_cache_key(&feedback.tenant_id, conv_id, &feedback.message_id),
+            ) {
+                (Some(cache), Some(key)) => cache
+                    .get(&key)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|raw| Uuid::parse_str(raw.trim()).ok()),
+                _ => None,
+            };
+            let resolved_pid = match remembered_pid {
+                Some(pid) => Some(pid),
+                None => {
+                    let workspace = ChatWorkspace::MicrosoftTeams(&feedback.tenant_id);
+                    connected_projects(pool, workspace)
+                        .await
+                        .ok()
+                        .and_then(|projects| projects.first().copied())
+                }
+            };
+            if let Some(pid) = resolved_pid {
                 project_id = Some(pid.to_string());
                 project_name = sqlx::query_scalar(
                     r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -2884,6 +2979,619 @@ async fn handle_teams_ai_feedback(state: &NotificationRouterState, activity: &Va
         None,
     )
     .await;
+}
+
+/// Parameters for answering a Slack `@mention` or DM question asynchronously.
+struct SlackEventQuestion {
+    req_workspace: workspace_app_outcomes::SlackRequestWorkspace,
+    slack_user_id: String,
+    channel_id: String,
+    reply_thread_ts: String,
+    parent_thread_ts: Option<String>,
+    message_ts: Option<String>,
+    question: String,
+    is_im: bool,
+}
+
+/// Reads the Slack bot's own user ID (`miscData->>'botUserId'`) stored on the project's
+/// Slack connection, used to classify prior bot messages as assistant turns.
+async fn slack_bot_user_id_for_project(pool: &PgPool, project_id: Uuid) -> Option<String> {
+    sqlx::query_scalar::<_, Option<String>>(
+        r#"
+        SELECT "miscData"->>'botUserId'
+        FROM "WorkspaceProjectAuthToken"
+        WHERE "projectId" = $1
+          AND "workspaceType" = 'Slack'
+          AND "deletedAt" IS NULL
+        ORDER BY "createdAt" DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten()
+    .filter(|id| !id.trim().is_empty())
+}
+
+/// Acquires a Microsoft Graph access token for reading Teams chat/channel history: first via
+/// the app's client credentials for `tenant_id`, else the project's stored auth token.
+async fn teams_graph_token_for_project(
+    state: &NotificationRouterState,
+    teams: &MicrosoftTeamsClient,
+    project_id: Uuid,
+    tenant_id: &str,
+) -> Option<String> {
+    if let (Some((client_id, client_secret)), false) =
+        (state.teams_app.client(), tenant_id.trim().is_empty())
+    {
+        if let Ok(token) = teams
+            .get_graph_access_token(tenant_id.trim(), client_id, client_secret)
+            .await
+        {
+            return Some(token);
+        }
+    }
+    bot_token_of(state, project_id, "MicrosoftTeams").await
+}
+
+/// Runs `/oneuptime ask <question>` (or free-form `/oneuptime <question>`): acknowledges
+/// immediately and posts to `response_url` when present (exact Node `SlackAPI.answerQuestion`
+/// parity), or runs inline when no `response_url` was provided.
+async fn respond_to_slack_slash_question(
+    state: &Arc<NotificationRouterState>,
+    chat_ai: Arc<dyn ChatAiAnswerer>,
+    member: ChatMember,
+    command: &str,
+    question: String,
+    channel_id: Option<String>,
+    response_url: Option<String>,
+) -> Response {
+    let command_owned = command.to_owned();
+    let help_command = format!("{command} help");
+
+    if let Some(url) = response_url {
+        let slack = slack_client_for_state(state);
+        tokio::spawn(async move {
+            let payload = run_slack_slash_question(
+                chat_ai.as_ref(),
+                member,
+                &command_owned,
+                &help_command,
+                question,
+                channel_id,
+            )
+            .await;
+            if let Err(err) = slack.post_response_url(&url, &payload).await {
+                tracing::warn!(
+                    error = %err,
+                    "Could not post Slack slash-command AI answer to response_url."
+                );
+            }
+        });
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "response_type": "ephemeral",
+                "text": SLACK_AI_SLASH_ACK_TEXT,
+            })),
+        )
+            .into_response();
+    }
+
+    let payload = run_slack_slash_question(
+        chat_ai.as_ref(),
+        member,
+        &command_owned,
+        &help_command,
+        question,
+        channel_id,
+    )
+    .await;
+    (StatusCode::OK, Json(payload)).into_response()
+}
+
+/// Executes pre-checks and the observability assistant for a Slack slash-command question,
+/// returning the Slack JSON response payload (`in_channel` on answer, `ephemeral` on refusal/error).
+async fn run_slack_slash_question(
+    chat_ai: &dyn ChatAiAnswerer,
+    member: ChatMember,
+    command: &str,
+    help_command: &str,
+    question: String,
+    channel_id: Option<String>,
+) -> Value {
+    if let Some(refusal) = chat_ai.check_before_answering(member.project_id).await {
+        return json!({
+            "response_type": "ephemeral",
+            "text": slack_with_help_pointer(&refusal, help_command),
+        });
+    }
+
+    match chat_ai
+        .answer_question(ChatAiRequest {
+            project_id: member.project_id,
+            user_id: member.user_id,
+            props: member.props,
+            question,
+            history: Vec::new(),
+            surface: ChatAiSurface::Slack {
+                command: Some(command.to_owned()),
+            },
+            channel_id,
+        })
+        .await
+    {
+        ChatAiOutcome::Answered(answer) => {
+            let markdown = format_slack_answer(&answer);
+            json!({
+                "response_type": "in_channel",
+                "text": markdown_to_slack_mrkdwn(&markdown),
+            })
+        }
+        ChatAiOutcome::Refused(refusal) => json!({
+            "response_type": "ephemeral",
+            "text": slack_with_help_pointer(&refusal, help_command),
+        }),
+        ChatAiOutcome::Failed => json!({
+            "response_type": "ephemeral",
+            "text": SLACK_AI_FAILED_TEXT,
+        }),
+    }
+}
+
+/// Answers a Slack `app_mention` or DM `message` asynchronously (`SlackAPI.answerMessage`):
+/// checks member link & AI gates before acknowledging, reads prior thread/DM turns, posts
+/// placeholder, delivers sanitized answer with `*Sources*`, and deletes placeholder best-effort.
+async fn answer_slack_event_question(
+    state: Arc<NotificationRouterState>,
+    pool: PgPool,
+    slack: SlackClient,
+    chat_ai: Arc<dyn ChatAiAnswerer>,
+    event: SlackEventQuestion,
+) {
+    let workspace = ChatWorkspace::SlackRequest(&event.req_workspace);
+    let member = match member_in_workspace(
+        &pool,
+        state.auth_resolver.as_deref(),
+        workspace,
+        &event.slack_user_id,
+    )
+    .await
+    {
+        Ok(member) => member,
+        Err(refusal) => {
+            if let Some(bot_token) = slack_bot_token_for_workspace(&pool, &state, workspace).await {
+                let _ = slack
+                    .chat_post_thread_text(
+                        &bot_token,
+                        &event.channel_id,
+                        &event.reply_thread_ts,
+                        &refusal.text(workspace),
+                    )
+                    .await;
+            }
+            return;
+        }
+    };
+
+    let Some(bot_token) = bot_token_of(&state, member.project_id, "Slack").await else {
+        return;
+    };
+
+    if let Some(refusal) = chat_ai.check_before_answering(member.project_id).await {
+        let text = markdown_to_slack_mrkdwn(&refusal);
+        let _ = slack
+            .chat_post_thread_text(&bot_token, &event.channel_id, &event.reply_thread_ts, &text)
+            .await;
+        return;
+    }
+
+    // Gather prior conversation history best-effort; failures degrade to stateless.
+    let bot_user_id = slack_bot_user_id_for_project(&pool, member.project_id).await;
+    let history = if event.is_im {
+        match slack
+            .conversations_history_raw(&bot_token, &event.channel_id, 30)
+            .await
+        {
+            Ok(msgs) => {
+                build_slack_history(&msgs, bot_user_id.as_deref(), event.message_ts.as_deref())
+            }
+            Err(err) => {
+                tracing::debug!(error = %err, "Could not read Slack DM history; answering statelessly.");
+                Vec::new()
+            }
+        }
+    } else if let Some(parent_ts) = event.parent_thread_ts.as_deref() {
+        match slack
+            .conversations_replies(&bot_token, &event.channel_id, parent_ts, 30)
+            .await
+        {
+            Ok(msgs) => {
+                build_slack_history(&msgs, bot_user_id.as_deref(), event.message_ts.as_deref())
+            }
+            Err(err) => {
+                tracing::debug!(error = %err, "Could not read Slack thread history; answering statelessly.");
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+
+    let placeholder_ts = slack
+        .chat_post_thread_text(
+            &bot_token,
+            &event.channel_id,
+            &event.reply_thread_ts,
+            SLACK_AI_PLACEHOLDER_TEXT,
+        )
+        .await
+        .ok()
+        .filter(|ts| !ts.is_empty());
+
+    let reply_text = match chat_ai
+        .answer_question(ChatAiRequest {
+            project_id: member.project_id,
+            user_id: member.user_id,
+            props: member.props,
+            question: event.question,
+            history,
+            surface: ChatAiSurface::Slack { command: None },
+            // Direct messages are never an incident's or alert's channel.
+            channel_id: (!event.is_im).then(|| event.channel_id.clone()),
+        })
+        .await
+    {
+        ChatAiOutcome::Answered(answer) => {
+            let markdown = format_slack_answer(&answer);
+            markdown_to_slack_mrkdwn(&markdown)
+        }
+        ChatAiOutcome::Refused(refusal) => markdown_to_slack_mrkdwn(&refusal),
+        ChatAiOutcome::Failed => SLACK_AI_FAILED_TEXT.to_owned(),
+    };
+
+    if let Err(err) = slack
+        .chat_post_thread_text(
+            &bot_token,
+            &event.channel_id,
+            &event.reply_thread_ts,
+            &reply_text,
+        )
+        .await
+    {
+        tracing::warn!(error = %err, "Could not post Slack AI answer to thread.");
+    }
+
+    if let Some(ts) = placeholder_ts {
+        let _ = slack.chat_delete(&bot_token, &event.channel_id, &ts).await;
+    }
+}
+
+/// Answers a typed Microsoft Teams message (`personal` chat, `groupChat`, or `channel` mention)
+/// with OneUptime AI (`MicrosoftTeams.answerObservabilityQuestion`, `#15091`).
+#[allow(clippy::too_many_arguments)]
+async fn answer_teams_message(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    workspace: ChatWorkspace<'_>,
+    activity: &Value,
+    service_url: Option<&str>,
+    conversation_id: &str,
+    conv_type: &str,
+    teams_user_id: &str,
+    project_id: Option<Uuid>,
+) {
+    let Some(_) = project_id else {
+        return;
+    };
+    let Some(teams) = state.teams_client.as_deref() else {
+        return;
+    };
+    if conversation_id.is_empty() {
+        return;
+    }
+    let Some(bot_token) = teams_reply_token(state, teams).await else {
+        return;
+    };
+    let Ok(resolved_service_url) = teams.service_url_of(service_url) else {
+        return;
+    };
+
+    let raw_text = activity.get("text").and_then(Value::as_str).unwrap_or("");
+    let cleaned = remove_teams_mentions(raw_text).trim().to_owned();
+    if cleaned.is_empty() {
+        return;
+    }
+
+    let lower = cleaned.to_ascii_lowercase();
+    if lower == "help" || lower == "?" || lower == "ask" {
+        let product = state
+            .product_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(DEFAULT_PRODUCT_NAME);
+        let help = format!(
+            "Ask {product} AI any question about your incidents, alerts, monitors, logs, traces, or metrics — for example: \"which monitors are down right now?\""
+        );
+        let _ = teams
+            .send_text(&resolved_service_url, conversation_id, &bot_token, &help)
+            .await;
+        return;
+    }
+
+    let question = if lower.starts_with("ask ") {
+        cleaned[4..].trim().to_owned()
+    } else {
+        cleaned
+    };
+    if question.is_empty() {
+        return;
+    }
+
+    let member = match member_in_workspace(
+        pool,
+        state.auth_resolver.as_deref(),
+        workspace,
+        teams_user_id,
+    )
+    .await
+    {
+        Ok(member) => member,
+        Err(refusal) => {
+            let _ = teams
+                .send_proactive_card(
+                    service_url,
+                    conversation_id,
+                    &bot_token,
+                    DEFAULT_PRODUCT_NAME,
+                    &refusal.text(workspace),
+                    &[],
+                )
+                .await;
+            return;
+        }
+    };
+
+    let Some(chat_ai) = state.chat_ai.as_deref() else {
+        let _ = teams
+            .send_proactive_card(
+                service_url,
+                conversation_id,
+                &bot_token,
+                DEFAULT_PRODUCT_NAME,
+                CHAT_AI_NOT_AVAILABLE,
+                &[],
+            )
+            .await;
+        return;
+    };
+
+    // Pre-checks before typing/placeholder so intentional refusals never leave a stale indicator.
+    if let Some(refusal) = chat_ai.check_before_answering(member.project_id).await {
+        let _ = teams
+            .send_text(
+                &resolved_service_url,
+                conversation_id,
+                &bot_token,
+                &teams_with_help_pointer(&refusal),
+            )
+            .await;
+        return;
+    }
+
+    let is_channel = conv_type == "channel";
+    let is_personal = conv_type == "personal";
+
+    // Personal/groupChat: typing indicator (vanishes on answer). Channel: "Looking into it…"
+    // placeholder replaced in place when the answer arrives.
+    let placeholder_id = if is_channel {
+        teams
+            .send_text(
+                &resolved_service_url,
+                conversation_id,
+                &bot_token,
+                TEAMS_AI_ACK_TEXT,
+            )
+            .await
+            .ok()
+            .filter(|id| !id.is_empty())
+    } else {
+        let _ = teams
+            .send_typing(&resolved_service_url, conversation_id, &bot_token)
+            .await;
+        None
+    };
+
+    // Gather prior conversation turns best-effort via Microsoft Graph.
+    let history = gather_teams_history(
+        state,
+        teams,
+        activity,
+        member.project_id,
+        workspace.id(),
+        conversation_id,
+        conv_type,
+    )
+    .await;
+
+    let teams_channel_id = activity
+        .pointer("/channelData/channel/id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    let bot_name = activity
+        .pointer("/recipient/name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    let product_name = state
+        .product_name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(DEFAULT_PRODUCT_NAME);
+
+    let (reply_activity, is_ai_answer) = match chat_ai
+        .answer_question(ChatAiRequest {
+            project_id: member.project_id,
+            user_id: member.user_id,
+            props: member.props,
+            question,
+            history,
+            surface: ChatAiSurface::MicrosoftTeams { bot_name },
+            channel_id: teams_channel_id,
+        })
+        .await
+    {
+        ChatAiOutcome::Answered(answer) => {
+            let text = format_teams_answer(&answer, product_name, None, is_personal);
+            (teams_ai_answer_activity(&text), true)
+        }
+        ChatAiOutcome::Refused(refusal) => (
+            json!({
+                "type": "message",
+                "text": teams_with_help_pointer(&refusal),
+                "textFormat": "markdown",
+            }),
+            false,
+        ),
+        ChatAiOutcome::Failed => (
+            json!({
+                "type": "message",
+                "text": TEAMS_AI_FAILED_TEXT,
+                "textFormat": "markdown",
+            }),
+            false,
+        ),
+    };
+
+    // Replace channel placeholder in place when present; fall back to sending a new activity.
+    let answer_id = if let Some(pid) = placeholder_id {
+        match teams
+            .update_activity(
+                &resolved_service_url,
+                conversation_id,
+                &pid,
+                &bot_token,
+                &reply_activity,
+            )
+            .await
+        {
+            Ok(()) => Some(pid),
+            Err(err) => {
+                tracing::debug!(
+                    error = %err,
+                    "Microsoft Teams did not replace the placeholder; sending a new reply instead."
+                );
+                teams
+                    .send_activity(
+                        &resolved_service_url,
+                        conversation_id,
+                        &bot_token,
+                        &reply_activity,
+                    )
+                    .await
+                    .ok()
+            }
+        }
+    } else {
+        teams
+            .send_activity(
+                &resolved_service_url,
+                conversation_id,
+                &bot_token,
+                &reply_activity,
+            )
+            .await
+            .ok()
+    };
+
+    if is_ai_answer {
+        if let (Some(cache), Some(msg_id)) = (
+            state.cache.as_deref(),
+            answer_id.as_deref().filter(|id| !id.is_empty()),
+        ) {
+            if let Some(key) =
+                teams_answer_project_cache_key(workspace.id(), conversation_id, msg_id)
+            {
+                let _ = cache
+                    .set(
+                        &key,
+                        member.project_id.to_string(),
+                        Duration::from_secs(TEAMS_ANSWER_PROJECT_TTL_SECS),
+                    )
+                    .await;
+            }
+        }
+    }
+}
+
+/// Fetches prior Microsoft Teams conversation turns via Microsoft Graph, degrading cleanly to
+/// an empty list on any missing ID or Graph failure.
+async fn gather_teams_history(
+    state: &NotificationRouterState,
+    teams: &MicrosoftTeamsClient,
+    activity: &Value,
+    project_id: Uuid,
+    tenant_id: &str,
+    conversation_id: &str,
+    conv_type: &str,
+) -> Vec<crate::chat_ai::ChatAiTurn> {
+    let Some(graph_token) =
+        teams_graph_token_for_project(state, teams, project_id, tenant_id).await
+    else {
+        return Vec::new();
+    };
+    let current_message_id = activity.get("id").and_then(Value::as_str).unwrap_or("");
+    let bot_id = activity
+        .pointer("/recipient/id")
+        .and_then(Value::as_str)
+        .or_else(|| state.teams_app.client().map(|(id, _)| id))
+        .unwrap_or("");
+
+    let raw_messages = if conv_type == "personal" {
+        match teams
+            .chat_messages_raw(&graph_token, conversation_id, 20)
+            .await
+        {
+            Ok(msgs) => msgs,
+            Err(err) => {
+                tracing::debug!(error = %err, "Failed to fetch Teams 1:1 chat history; proceeding statelessly.");
+                return Vec::new();
+            }
+        }
+    } else {
+        let team_id = activity
+            .pointer("/channelData/team/id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let channel_id = activity
+            .pointer("/channelData/channel/id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let Some(root_id) = parse_teams_thread_root_message_id(conversation_id) else {
+            return Vec::new();
+        };
+        if team_id.is_empty() || channel_id.is_empty() {
+            return Vec::new();
+        }
+        match teams
+            .channel_thread_messages_raw(&graph_token, team_id, channel_id, root_id, 20)
+            .await
+        {
+            Ok(msgs) => msgs,
+            Err(err) => {
+                tracing::debug!(error = %err, "Failed to fetch Teams channel thread history; proceeding statelessly.");
+                return Vec::new();
+            }
+        }
+    };
+
+    build_teams_history(&raw_messages, bot_id, current_message_id)
 }
 
 #[cfg(test)]

@@ -32,6 +32,10 @@ use crate::state::{
 };
 use crate::DomainError;
 use async_trait::async_trait;
+use ou_notifications::user_notification_rule_defaults::{
+    add_default_notification_rules_for_verified_method_with_options, DefaultLadderSource,
+    VerifiedNotificationMethod,
+};
 use rand::RngCore;
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
@@ -329,55 +333,18 @@ fn phone_digits(phone: &str) -> String {
     phone.chars().filter(char::is_ascii_digit).collect()
 }
 
-/// Extracts default paging ladder steps `(notifyAfterMinutes, repeatEveryMinutes)`
-/// for `kind` from `Project.defaultPagingLadder`. Returns `None` when no default
-/// ladder is configured (meaning: create immediate 0-minute rules).
-fn ladder_steps_for_kind(
+/// Maps a verifiable channel kind to the shared notification-rule method, or
+/// `None` for incoming-call numbers (which have no on-call notification rules).
+const fn verified_method_for_kind(
     kind: VerificationChannelKind,
-    default_paging_ladder: Option<&Value>,
-) -> Option<Vec<(i32, i32)>> {
-    let entries = default_paging_ladder.and_then(Value::as_array)?;
-    if entries.is_empty() {
-        return None;
-    }
-    let channel_name = match kind {
-        VerificationChannelKind::Email => "Email",
-        VerificationChannelKind::Sms => "SMS",
-        VerificationChannelKind::Call => "Call",
-        VerificationChannelKind::WhatsApp => "WhatsApp",
-        VerificationChannelKind::IncomingCallNumber => return Some(Vec::new()),
-    };
-    let mut steps = Vec::new();
-    let mut any_valid = false;
-    for entry in entries {
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        let Some(channel) = obj.get("channel").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(wait) = obj.get("notifyAfterMinutes").and_then(Value::as_i64) else {
-            continue;
-        };
-        if !(0..=1440).contains(&wait) {
-            continue;
-        }
-        any_valid = true;
-        if channel.eq_ignore_ascii_case(channel_name) {
-            let repeat = obj
-                .get("repeatEveryMinutes")
-                .and_then(Value::as_i64)
-                .filter(|r| (0..=1440).contains(r))
-                .and_then(|r| i32::try_from(r).ok())
-                .unwrap_or(0);
-            let wait_i32 = i32::try_from(wait).unwrap_or(0);
-            steps.push((wait_i32, repeat));
-        }
-    }
-    if any_valid {
-        Some(steps)
-    } else {
-        None
+    channel_id: Uuid,
+) -> Option<VerifiedNotificationMethod> {
+    match kind {
+        VerificationChannelKind::Email => Some(VerifiedNotificationMethod::Email(channel_id)),
+        VerificationChannelKind::Sms => Some(VerifiedNotificationMethod::Sms(channel_id)),
+        VerificationChannelKind::Call => Some(VerifiedNotificationMethod::Call(channel_id)),
+        VerificationChannelKind::WhatsApp => Some(VerifiedNotificationMethod::WhatsApp(channel_id)),
+        VerificationChannelKind::IncomingCallNumber => None,
     }
 }
 
@@ -707,151 +674,24 @@ impl ChannelStore for PgCoreStore {
         channel_id: &str,
         default_paging_ladder: Option<&Value>,
     ) -> Result<u32, DomainError> {
-        let Some(channel_col) = verifiable(kind).rule_column else {
-            return Ok(0);
-        };
         let (Some(project), Some(user), Some(channel)) =
             (id_of(project_id), id_of(user_id), id_of(channel_id))
         else {
             return Ok(0);
         };
-
-        let steps =
-            ladder_steps_for_kind(kind, default_paging_ladder).unwrap_or_else(|| vec![(0, 0)]);
-
-        let mut inserted = 0u32;
-
-        if !steps.is_empty() {
-            let incident_severities: Vec<Uuid> = sqlx::query_scalar(
-                r#"SELECT "_id" FROM "IncidentSeverity"
-                   WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(project)
-            .fetch_all(self.pool())
-            .await
-            .map_err(failed)?;
-
-            let alert_severities: Vec<Uuid> = sqlx::query_scalar(
-                r#"SELECT "_id" FROM "AlertSeverity"
-                   WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(project)
-            .fetch_all(self.pool())
-            .await
-            .map_err(failed)?;
-
-            let scoped_groups: [(&str, &str, &[Uuid]); 4] = [
-                (
-                    "When incident on-call policy is executed",
-                    "incidentSeverityId",
-                    &incident_severities,
-                ),
-                (
-                    "When alert on-call policy is executed",
-                    "alertSeverityId",
-                    &alert_severities,
-                ),
-                (
-                    "When alert episode on-call policy is executed",
-                    "alertSeverityId",
-                    &alert_severities,
-                ),
-                (
-                    "When incident episode on-call policy is executed",
-                    "incidentSeverityId",
-                    &incident_severities,
-                ),
-            ];
-
-            for (rule_type, sev_col, sev_ids) in scoped_groups {
-                for &sev_id in sev_ids {
-                    let check_sql = format!(
-                        r#"SELECT EXISTS (
-                             SELECT 1 FROM "UserNotificationRule"
-                             WHERE "projectId" = $1 AND "userId" = $2 AND "ruleType" = $3
-                               AND "{sev_col}" = $4 AND "{channel_col}" = $5
-                               AND "deletedAt" IS NULL
-                           )"#
-                    );
-                    let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(check_sql.as_str()))
-                        .bind(project)
-                        .bind(user)
-                        .bind(rule_type)
-                        .bind(sev_id)
-                        .bind(channel)
-                        .fetch_one(self.pool())
-                        .await
-                        .map_err(failed)?;
-                    if exists {
-                        continue;
-                    }
-                    let insert_sql = format!(
-                        r#"INSERT INTO "UserNotificationRule"
-                           ("_id", "projectId", "userId", "ruleType", "{sev_col}",
-                            "{channel_col}", "notifyAfterMinutes", "repeatEveryMinutes",
-                            "createdByActorType", "version", "createdAt", "updatedAt")
-                           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, now(), now())"#
-                    );
-                    for &(wait_mins, repeat_mins) in &steps {
-                        sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
-                            .bind(Uuid::new_v4())
-                            .bind(project)
-                            .bind(user)
-                            .bind(rule_type)
-                            .bind(sev_id)
-                            .bind(channel)
-                            .bind(wait_mins)
-                            .bind(repeat_mins)
-                            .bind(SYSTEM_ACTOR)
-                            .execute(self.pool())
-                            .await
-                            .map_err(failed)?;
-                        inserted = inserted.saturating_add(1);
-                    }
-                }
-            }
-        }
-
-        for shift_rule in ["When user goes on call", "When user goes off call"] {
-            let check_sql = format!(
-                r#"SELECT EXISTS (
-                     SELECT 1 FROM "UserNotificationRule"
-                     WHERE "projectId" = $1 AND "userId" = $2 AND "ruleType" = $3
-                       AND "{channel_col}" = $4 AND "deletedAt" IS NULL
-                   )"#
-            );
-            let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(check_sql.as_str()))
-                .bind(project)
-                .bind(user)
-                .bind(shift_rule)
-                .bind(channel)
-                .fetch_one(self.pool())
-                .await
-                .map_err(failed)?;
-            if exists {
-                continue;
-            }
-            let insert_sql = format!(
-                r#"INSERT INTO "UserNotificationRule"
-                   ("_id", "projectId", "userId", "ruleType", "{channel_col}",
-                    "notifyAfterMinutes", "repeatEveryMinutes",
-                    "createdByActorType", "version", "createdAt", "updatedAt")
-                   VALUES ($1, $2, $3, $4, $5, 0, 0, $6, 1, now(), now())"#
-            );
-            sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
-                .bind(Uuid::new_v4())
-                .bind(project)
-                .bind(user)
-                .bind(shift_rule)
-                .bind(channel)
-                .bind(SYSTEM_ACTOR)
-                .execute(self.pool())
-                .await
-                .map_err(failed)?;
-            inserted = inserted.saturating_add(1);
-        }
-
-        Ok(inserted)
+        let Some(method) = verified_method_for_kind(kind, channel) else {
+            return Ok(0);
+        };
+        add_default_notification_rules_for_verified_method_with_options(
+            self.pool(),
+            None,
+            project,
+            user,
+            method,
+            DefaultLadderSource::Provided(default_paging_ladder),
+        )
+        .await
+        .map_err(|err| DomainError::Internal(err.to_string()))
     }
 
     async fn verify_matching_call_numbers_for_sms(

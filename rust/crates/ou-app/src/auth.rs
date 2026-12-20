@@ -69,6 +69,14 @@ where
         .listen_for_access_changes(&*valkey)
         .await
         .map_err(unheard)?;
+    if ou_cache::generations::pubsub_enabled() {
+        if let Err(error) = resolver.listen_for_generation_bumps(&*valkey).await {
+            tracing::debug!(
+                %error,
+                "CacheGenerations: API key permissions Pub/Sub subscribe failed, falling back to 1 s polling"
+            );
+        }
+    }
     Ok(resolver)
 }
 
