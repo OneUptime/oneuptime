@@ -166,7 +166,7 @@ describe("the sweep reads the code it claims to", () => {
       expect.arrayContaining([
         "packages/App/FeatureSet/Dashboard/src/Pages/Runbook/Runners/Runners.tsx",
         "rust/crates/ou-runbook/src/runner_runtime/mod.rs",
-        "rust/crates/ou-runbook/src/engine.rs",
+        "rust/crates/ou-runbook/src/engine/mod.rs",
         "packages/E2E/ExceptionDetail/Fixture/Fixture.js",
         "packages/E2E/Tests/Dashboard/RunnersUnderRunbooks.spec.ts",
       ]),

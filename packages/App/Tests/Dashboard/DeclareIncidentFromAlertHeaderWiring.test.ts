@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * Source wiring of "Declare Incident" in an alert's header, and of
@@ -44,7 +45,7 @@ const DASHBOARD_SRC: string = path.join(APP_ROOT, "FeatureSet/Dashboard/src");
 const COMMON_ROOT: string = path.join(PACKAGES_ROOT, "Common");
 const RUST_INCIDENT_RECORDS_HOOKS: string = path.join(
   REPO_ROOT,
-  "rust/crates/ou-domain-incidents/src/hooks/records.rs",
+  "rust/crates/ou-domain-incidents/src/hooks/records",
 );
 
 const ALERT_CHANGE_STATE: string = "Components/Alert/ChangeState.tsx";
@@ -796,10 +797,7 @@ describe("the server acknowledging the alerts an incident is declared from", () 
   });
 
   test("Rust incident and alert hooks register Incident, Alert, IncidentStateTimeline and AlertStateTimeline", () => {
-    const rustHooks: string = fs.readFileSync(
-      RUST_INCIDENT_RECORDS_HOOKS,
-      "utf8",
-    );
+    const rustHooks: string = readRustModuleSource(RUST_INCIDENT_RECORDS_HOOKS);
 
     expect(rustHooks).toContain(
       "for record in [Record::Incident, Record::Alert]",

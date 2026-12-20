@@ -999,7 +999,7 @@
       "method": "POST",
       "path": "/api/cloud-cost/breakdown",
       "callers": [
-        "rust/crates/ou-cli/src/commands.rs"
+        "rust/crates/ou-cli/src/commands/integrations.rs"
       ]
     },
     {
@@ -1007,7 +1007,7 @@
       "path": "/api/cloud-cost/export",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Cloud/Reports/CloudCostReportApi.ts",
-        "rust/crates/ou-cli/src/commands.rs"
+        "rust/crates/ou-cli/src/commands/integrations.rs"
       ]
     },
     {
@@ -1329,7 +1329,7 @@
       "method": "POST",
       "path": "/api/data-observability/checks/apply",
       "callers": [
-        "rust/crates/ou-cli/src/commands.rs"
+        "rust/crates/ou-cli/src/commands/integrations.rs"
       ]
     },
     {

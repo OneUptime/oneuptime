@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * "USED BY" ON EACH RECORD'S OWN PAGE (#6813), and where it is removed.
@@ -284,12 +285,11 @@ describe("the client request and Rust incidents API", () => {
   });
 
   test("the Rust incidents API mounts Who is told", () => {
-    const source: string = fs.readFileSync(
+    const source: string = readRustModuleSource(
       path.join(
         __dirname,
-        "../../../../rust/crates/ou-domain-incidents/src/incidents_api.rs",
+        "../../../../rust/crates/ou-domain-incidents/src/incidents_api",
       ),
-      "utf8",
     );
 
     expect(source).toContain('"/who-is-told/draft"');

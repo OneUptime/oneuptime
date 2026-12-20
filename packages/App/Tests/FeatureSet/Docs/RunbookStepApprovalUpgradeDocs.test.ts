@@ -16,6 +16,7 @@ import { slugifyMarkdownHeading } from "Common/Utils/MarkdownSlugify";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * The upgrade note that says a runbook step asks for approval before it
@@ -75,7 +76,16 @@ const TRANSLATIONS: Array<string> = SUPPORTED_DOCS_LANGUAGE_CODES.filter(
 );
 
 function repoSource(relativePath: string): string {
-  return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
+  const fullPath: string = path.join(REPO_ROOT, relativePath);
+
+  if (
+    relativePath.endsWith(".rs") ||
+    (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory())
+  ) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 // The anchor of the authoring page's section on approvals, per language.
@@ -204,7 +214,7 @@ describe("the note is true to the upgrade", () => {
     const migrations: string = repoSource(
       "rust/crates/ou-db-pg/baseline/data_migrations.txt",
     );
-    const engine: string = repoSource("rust/crates/ou-runbook/src/engine.rs");
+    const engine: string = repoSource("rust/crates/ou-runbook/src/engine");
 
     expect(migrations).toContain("MoveRunbookApprovalsBeforeTheirSteps");
     expect(engine).toContain("RunbookStepType::Manual");

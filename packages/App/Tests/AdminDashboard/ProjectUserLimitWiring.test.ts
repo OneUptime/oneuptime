@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import nodePath from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * Project > Subscription > Users, in the Admin Dashboard (issue #6767: "I
@@ -62,9 +63,8 @@ const projectModelSource: string = fs.readFileSync(
 );
 
 const authPgStoreSource: string = stripComments(
-  fs.readFileSync(
-    nodePath.join(REPO_ROOT, "rust/crates/ou-auth/src/pg_store.rs"),
-    "utf8",
+  readRustModuleSource(
+    nodePath.join(REPO_ROOT, "rust/crates/ou-auth/src/pg_store"),
   ),
 );
 const EE_LICENSE_PATH: string = nodePath.join(

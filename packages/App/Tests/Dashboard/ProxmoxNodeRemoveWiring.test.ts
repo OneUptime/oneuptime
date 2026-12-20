@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * "Remove Node" on the Proxmox node detail page.
@@ -79,7 +80,7 @@ const STORAGE_DETAIL: string = readCode(
   path.join(DASHBOARD_SRC, "Pages", "Proxmox", "View", "StorageDetail.tsx"),
 );
 
-const RUST_NETWORK_INVENTORY: string = fs.readFileSync(
+const RUST_NETWORK_INVENTORY: string = readRustModuleSource(
   path.join(
     COMMON_ROOT,
     "..",
@@ -88,9 +89,8 @@ const RUST_NETWORK_INVENTORY: string = fs.readFileSync(
     "crates",
     "ou-domain-core",
     "src",
-    "network_inventory.rs",
+    "network_inventory",
   ),
-  "utf8",
 );
 
 const RUST_INFRA_INVENTORY: string = fs.readFileSync(

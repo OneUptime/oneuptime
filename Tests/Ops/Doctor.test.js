@@ -8427,12 +8427,12 @@ describe("day2ConfigFindings", () => {
   });
 
   test("leaves a setting nothing reads to the finding that says so (#14400)", () => {
-    // FLUENT_LOGS_CONCURRENCY is no longer read: ConfigSettings.js names it, and its value is nothing to check.
+    // Unread settings: ConfigSettings.js names them, and their values are nothing to check.
     const {
       notReadSettingOf,
     } = require("../../Scripts/Install/ConfigSettings");
     const notRead = [
-      "DATABASE_QUERY_TIMEOUT_MS",
+      "DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS",
       "FLUENT_LOGS_CONCURRENCY",
     ].filter((name) => {
       return notReadSettingOf(name);

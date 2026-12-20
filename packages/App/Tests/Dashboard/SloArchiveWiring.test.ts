@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   getSloListBaseQuery,
   getSloStatusSummaryQuery,
@@ -52,7 +53,7 @@ const HOME_OVERVIEW_SERVER: string = path.join(
   "crates",
   "ou-domain-platform",
   "src",
-  "dashboards_integrations.rs",
+  "dashboards_integrations",
 );
 
 function squash(text: string): string {
@@ -64,6 +65,10 @@ function stripComments(text: string): string {
 }
 
 function readRawAt(absolutePath: string): string {
+  if (fs.existsSync(absolutePath) && fs.statSync(absolutePath).isDirectory()) {
+    return readRustModuleSource(absolutePath);
+  }
+
   return fs.readFileSync(absolutePath, "utf8");
 }
 

@@ -9,6 +9,7 @@ import BadDataException from "../../../Types/Exception/BadDataException";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * NumberPrefixUtil is the one definition of a number prefix: what a prefix
@@ -423,9 +424,8 @@ describe("the Rust server numbers new records with NumberPrefixUtil::format_numb
   );
 
   test("NumberKind covers all six record kinds and take_next_number formats through NumberPrefixUtil::format_number", () => {
-    const stateSource: string = fs.readFileSync(
-      path.join(INCIDENTS_SRC_DIR, "state.rs"),
-      "utf8",
+    const stateSource: string = readRustModuleSource(
+      path.join(INCIDENTS_SRC_DIR, "state"),
     );
     const timelineSource: string = fs.readFileSync(
       path.join(INCIDENTS_SRC_DIR, "state_timeline.rs"),
@@ -449,9 +449,8 @@ describe("the Rust server numbers new records with NumberPrefixUtil::format_numb
   });
 
   test("RecordHooks writes incidentNumberWithPrefix and alertNumberWithPrefix through NumberPrefixUtil::format_number", () => {
-    const recordsSource: string = fs.readFileSync(
-      path.join(INCIDENTS_SRC_DIR, "hooks", "records.rs"),
-      "utf8",
+    const recordsSource: string = readRustModuleSource(
+      path.join(INCIDENTS_SRC_DIR, "hooks", "records"),
     );
 
     expect(recordsSource).toContain(

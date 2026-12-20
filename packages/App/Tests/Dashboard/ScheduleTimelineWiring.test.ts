@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
@@ -266,16 +267,15 @@ describe("Side menus", () => {
 describe("API", () => {
   test("the Rust on-call router mounts GET /on-call-schedule-timeline", () => {
     const repoRoot: string = path.join(APP_ROOT, "..", "..");
-    const rustOnCallApi: string = fs.readFileSync(
+    const rustOnCallApi: string = readRustModuleSource(
       path.join(
         repoRoot,
         "rust",
         "crates",
         "ou-domain-incidents",
         "src",
-        "oncall_api.rs",
+        "oncall_api",
       ),
-      "utf8",
     );
 
     expect(rustOnCallApi).toContain(

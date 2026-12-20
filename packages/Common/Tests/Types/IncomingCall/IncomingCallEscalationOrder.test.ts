@@ -6,6 +6,7 @@ import {
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * Which escalation rule of an incoming call policy is dialled next. A
@@ -242,9 +243,8 @@ describe("the call and escalation handlers", () => {
       return fs.readFileSync(path.join(repoRoot, rel), "utf8");
     })
     .join("\n");
-  const escalationEngine: string = fs.readFileSync(
-    path.join(repoRoot, "rust/crates/ou-domain-incidents/src/escalation.rs"),
-    "utf8",
+  const escalationEngine: string = readRustModuleSource(
+    path.join(repoRoot, "rust/crates/ou-domain-incidents/src/escalation"),
   );
 
   test("the notification router serves the incoming call webhook with Twilio signature verification", () => {

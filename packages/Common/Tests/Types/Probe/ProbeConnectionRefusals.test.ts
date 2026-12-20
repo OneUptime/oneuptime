@@ -12,6 +12,7 @@ import {
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * A PROBE THAT CANNOT CONNECT IS TOLD WHAT TO FIX (#7273).
@@ -153,12 +154,18 @@ describe("a report the server cannot read, and a job that is not the probe's (#1
 describe("where they are said", () => {
   const REPO_ROOT: string = path.resolve(PACKAGES, "..");
   const readRepo: (relative: string) => string = (relative: string): string => {
-    return fs.readFileSync(path.join(REPO_ROOT, relative), "utf8");
+    const fullPath: string = path.join(REPO_ROOT, relative);
+
+    if (relative.startsWith("rust/")) {
+      return readRustModuleSource(fullPath);
+    }
+
+    return fs.readFileSync(fullPath, "utf8");
   };
 
   test("the Rust probe ingest key check refuses with the exact shared messages", () => {
     const probeIngest: string = readRepo(
-      "rust/crates/ou-ingest/src/probe_ingest.rs",
+      "rust/crates/ou-ingest/src/probe_ingest",
     );
 
     expect(probeIngest).toContain(

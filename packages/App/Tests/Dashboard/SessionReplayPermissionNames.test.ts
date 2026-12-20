@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import ts from "typescript";
 import Permission from "Common/Types/Permission";
 import { PermissionHelper } from "Common/Types/PermissionHelper";
@@ -212,7 +213,7 @@ const SESSION_REPLAY_DIR: string = path.join(
 
 const RUST_TELEMETRY_API: string = path.join(
   REPOSITORY_ROOT,
-  "rust/crates/ou-analytics-api/src/telemetry_api.rs",
+  "rust/crates/ou-analytics-api/src/telemetry_api",
 );
 
 // The three lines, as en.json keys them.
@@ -347,7 +348,7 @@ describe("the grant that shows who a session's end user is", () => {
   });
 
   test("is a real Permission in Common and Rust serves the session-replay telemetry routes", () => {
-    const source: string = fs.readFileSync(RUST_TELEMETRY_API, "utf8");
+    const source: string = readRustModuleSource(RUST_TELEMETRY_API);
 
     expect(source).toContain('"/telemetry/rum/session-replay/ingest-status"');
     expect(Object.values(Permission)).toContain(

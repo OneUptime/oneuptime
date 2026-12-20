@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY } from "Common/Types/OnCallDutyPolicy/EveryNewEventRules";
 
 /*
@@ -37,7 +38,13 @@ const DASHBOARD_SRC: string = path.join(
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
 function read(...segments: Array<string>): string {
-  return fs.readFileSync(path.join(...segments), "utf8");
+  const fullPath: string = path.join(...segments);
+
+  if (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 /*
@@ -328,7 +335,7 @@ describe("what makes the words true", () => {
       "ou-domain-incidents",
       "src",
       "hooks",
-      "oncall.rs",
+      "oncall",
     );
     const schema: string = read(
       REPO_ROOT,

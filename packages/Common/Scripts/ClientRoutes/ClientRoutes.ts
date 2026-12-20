@@ -101,6 +101,16 @@ const METHOD_NAMES: Array<string> = ["get", "post", "put", "delete", "patch"];
 // A test's, a story's or a declaration's file: no client's code.
 const TEST_FILE: RegExp = /\.(test|spec|stories)\.(ts|tsx)$/;
 
+// A Rust unit-test module file (e.g. `tests.rs` or `foo_tests.rs`): no client's code.
+const RUST_TEST_FILE: RegExp = /(?:^|\/)(?:tests?|[a-z0-9_]+_tests?)\.rs$/;
+
+/*
+ * An inline Rust `#[cfg(test)] mod <name> {` block (distinct from a top-of-file
+ * `#[cfg(test)] mod tests;` external module declaration).
+ */
+const INLINE_RUST_TEST_MOD: RegExp =
+  /^#\[cfg\(test\)\]\s*(?:pub\s+)?mod\s+\w+\s*\{/m;
+
 // A TypeScript source.
 const TYPESCRIPT_FILE: RegExp = /\.(ts|tsx)$/;
 
@@ -181,6 +191,7 @@ const isTestFile: (relativePath: string) => boolean = (
 ): boolean => {
   return (
     TEST_FILE.test(relativePath) ||
+    RUST_TEST_FILE.test(relativePath) ||
     relativePath.endsWith(".d.ts") ||
     relativePath.split("/").some((part: string) => {
       return ["__tests__", "__mocks__", "Tests", "node_modules"].includes(part);
@@ -2893,7 +2904,7 @@ export const readRustSource: (
   relativePath: string,
   text: string,
 ) => Array<Found> = (relativePath: string, text: string): Array<Found> => {
-  const testsAt: number = text.search(/^#\[cfg\(test\)\]/m);
+  const testsAt: number = text.search(INLINE_RUST_TEST_MOD);
   const code: string = testsAt >= 0 ? text.slice(0, testsAt) : text;
   const found: Array<Found> = [];
   const literal: RegExp = /"(\/api\/[^"\s]*)"/g;
@@ -2998,6 +3009,10 @@ export const readClientRoutes: (root: string) => ClientRoutes = (
 
   for (const sourceRoot of CLI_SOURCE_ROOTS) {
     for (const relative of listFiles(root, sourceRoot, [".rs"])) {
+      if (isTestFile(relative)) {
+        continue;
+      }
+
       found.push(
         ...readRustSource(
           relative,

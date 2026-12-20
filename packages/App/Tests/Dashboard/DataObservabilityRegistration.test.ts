@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { DATA_OBSERVABILITY_API_ROUTES } from "Common/Types/DataObservability/DataObservabilityApiTypes";
 
 /*
@@ -26,7 +27,13 @@ function readPackagesSquashed(relative: string): string {
 }
 
 function readRepoSquashed(relative: string): string {
-  return fs.readFileSync(repoPath(relative), "utf8").replace(/\s+/g, " ");
+  const fullPath: string = repoPath(relative);
+  const raw: string =
+    fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()
+      ? readRustModuleSource(fullPath)
+      : fs.readFileSync(fullPath, "utf8");
+
+  return raw.replace(/\s+/g, " ");
 }
 
 // A Rust routes file with each `.route(` followed by its path, however rustfmt broke the line.
@@ -43,26 +50,26 @@ const SCHEMA_SQL: string = "rust/crates/ou-db-pg/baseline/schema.sql";
 const MIGRATIONS_TSV: string =
   "rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv";
 const SECURITY_DATA_RS: string =
-  "rust/crates/ou-domain-platform/src/security_data/mod.rs";
-const SECURITY_DATA_UNSERVED_RS: string =
-  "rust/crates/ou-domain-platform/src/security_data/data_sources_and_unserved.rs";
+  "rust/crates/ou-domain-platform/src/security_data";
 // Data Observability's own routes, which security_data/mod.rs merges.
 const DATA_OBSERVABILITY_ROUTES_RS: string =
   "rust/crates/ou-domain-platform/src/data_observability/store_routes.rs";
-// The BI tools' routes, which security_data.rs merges too.
+const DATA_OBSERVABILITY_LINEAGE_ROUTES_RS: string =
+  "rust/crates/ou-domain-platform/src/data_observability/lineage/routes.rs";
+// The BI tools' routes, which security_data merges too.
 const DATA_OBSERVABILITY_BI_ROUTES_RS: string =
   "rust/crates/ou-domain-platform/src/data_observability/bi/routes.rs";
 const WORKERS_CATALOG_RS: string = "rust/crates/ou-workers/src/catalog_data.rs";
-const SECONDARY_INGEST_RS: string = "rust/crates/ou-ingest/src/secondary.rs";
-const PROBE_INGEST_RS: string = "rust/crates/ou-ingest/src/probe_ingest.rs";
+const SECONDARY_INGEST_RS: string = "rust/crates/ou-ingest/src/secondary";
+const PROBE_INGEST_RS: string = "rust/crates/ou-ingest/src/probe_ingest";
 const PROBE_AGENTLESS_RS: string = "rust/crates/ou-probe/src/agentless.rs";
 const PROBE_DAEMON_RS: string = "rust/crates/ou-probe/src/daemon.rs";
-const CLI_COMMANDS_RS: string = "rust/crates/ou-cli/src/commands.rs";
+const CLI_COMMANDS_RS: string = "rust/crates/ou-cli/src/commands";
 
 describe("Data Observability registry wiring", () => {
   const migrations: string = readRepoSquashed(MIGRATIONS_TSV);
   const schema: string = readRepoSquashed(SCHEMA_SQL);
-  const platformApi: string = `${readRepoSquashed(SECURITY_DATA_RS)}\n${readRepoSquashed(SECURITY_DATA_UNSERVED_RS)}`;
+  const platformApi: string = readRepoSquashed(SECURITY_DATA_RS);
   const dataObservabilityRoutes: string = readRoutesSquashed(
     DATA_OBSERVABILITY_ROUTES_RS,
   );
@@ -238,7 +245,18 @@ describe("Data Observability registry wiring", () => {
       migrations.indexOf("AddDbtArtifacts1808991700000"),
     );
     expect(schema).toContain('CREATE TABLE public."DataAlert"');
-    expect(platformApi).toContain('"/data-observability/alerts/{id}/{action}"');
+    expect(platformApi).toContain(
+      ".merge(crate::data_observability::lineage::routes::routes())",
+    );
+    expect(dataObservabilityRoutes).toContain(
+      '"/data-observability/alerts/{id}/explanation"',
+    );
+    expect(dataObservabilityRoutes).toContain(
+      '"/data-observability/alerts/{id}/feedback"',
+    );
+    expect(readRoutesSquashed(DATA_OBSERVABILITY_LINEAGE_ROUTES_RS)).toContain(
+      '"/data-observability/alerts/{id}/lineage"',
+    );
     expect(
       readPackagesSquashed(
         "App/FeatureSet/Dashboard/src/Pages/Alerts/View/Index.tsx",

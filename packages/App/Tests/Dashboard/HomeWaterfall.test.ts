@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * Home must never become a request waterfall.
@@ -216,7 +217,7 @@ const BATCH_BODY: string = arrowFunctionBody(
  * What answers Home's one request (#12710): the Rust platform router serves
  * POST /dashboard/home-overview.
  */
-const RUST_HOME_OVERVIEW_SOURCE: string = fs.readFileSync(
+const RUST_HOME_OVERVIEW_SOURCE: string = readRustModuleSource(
   path.join(
     APP_ROOT,
     "..",
@@ -225,9 +226,8 @@ const RUST_HOME_OVERVIEW_SOURCE: string = fs.readFileSync(
     "crates",
     "ou-domain-platform",
     "src",
-    "dashboards_integrations.rs",
+    "dashboards_integrations",
   ),
-  "utf8",
 );
 
 describe("Home's one batch", () => {

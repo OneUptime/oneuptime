@@ -392,7 +392,7 @@ test("the OpAMP location takes every message the App does", () => {
    * App would have read.
    */
   const appLimit = readByteConstant(
-    "rust/crates/ou-ingest/src/secondary.rs",
+    "rust/crates/ou-ingest/src/secondary/mod.rs",
     "OPAMP_MAX_BYTES",
   );
 

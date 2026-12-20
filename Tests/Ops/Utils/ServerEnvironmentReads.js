@@ -14,6 +14,7 @@ const path = require("path");
 // Compose `app` container.
 const EXCLUDED_RUST_CRATES = new Set([
   "ou-agent",
+  "ou-ai-eval",
   "ou-cli",
   "ou-ops",
   "ou-probe",

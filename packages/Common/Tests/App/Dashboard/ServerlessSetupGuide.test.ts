@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import {
   DEFAULT_SERVERLESS_PLATFORM,
   LAMBDA_EXEC_WRAPPER,
@@ -969,7 +970,13 @@ describe("what the guide says matches the product", () => {
   const read: (relativePath: string) => string = (
     relativePath: string,
   ): string => {
-    return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
+    const fullPath: string = path.join(REPO_ROOT, relativePath);
+
+    if (relativePath.startsWith("rust/")) {
+      return readRustModuleSource(fullPath);
+    }
+
+    return fs.readFileSync(fullPath, "utf8");
   };
 
   /*
@@ -1047,7 +1054,7 @@ describe("what the guide says matches the product", () => {
 
   test("ingest writes a service.name identity onto the telemetry as faas.name, as the guide says", () => {
     const resolution: string = read(
-      "rust/crates/ou-telemetry/src/service_resolution.rs",
+      "rust/crates/ou-telemetry/src/service_resolution",
     );
     const stamp: string = between(
       resolution,

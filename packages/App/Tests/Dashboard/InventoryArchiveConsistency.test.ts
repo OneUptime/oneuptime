@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { INVENTORY_SUMMARY_TILES } from "../../FeatureSet/Dashboard/src/Components/Inventory/InventorySummaryTiles";
 
 /*
@@ -37,7 +38,7 @@ const RUST_NETWORK_INVENTORY: string = path.join(
   "crates",
   "ou-domain-core",
   "src",
-  "network_inventory.rs",
+  "network_inventory",
 );
 
 const RUST_PG_BASELINE_SCHEMA: string = path.join(
@@ -67,7 +68,7 @@ const readCode: ReadCodeFunction = (...segments: Array<string>): string => {
 
 describe("the Overview and the list count the same rows", () => {
   const overview: string = readCode("Pages", "Inventory", "Overview.tsx");
-  const rustInventory: string = fs.readFileSync(RUST_NETWORK_INVENTORY, "utf8");
+  const rustInventory: string = readRustModuleSource(RUST_NETWORK_INVENTORY);
   const rustSchema: string = fs.readFileSync(RUST_PG_BASELINE_SCHEMA, "utf8");
   const table: string = readCode(
     "Components",

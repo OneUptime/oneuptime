@@ -21,10 +21,14 @@ const WORKFLOW = yaml.load(
   ),
 );
 const JOB = WORKFLOW.jobs["status-pages-live"];
-const API = fs.readFileSync(
-  path.join(ROOT, "rust/crates/ou-domain-core/src/network_inventory.rs"),
-  "utf8",
-);
+const API = [
+  "rust/crates/ou-domain-core/src/network_inventory/mod.rs",
+  "rust/crates/ou-domain-core/src/network_inventory/openstack_notices.rs",
+]
+  .map((file) => {
+    return fs.readFileSync(path.join(ROOT, file), "utf8");
+  })
+  .join("\n");
 
 describe("the status pages job", () => {
   test("runs only when asked for by name", () => {

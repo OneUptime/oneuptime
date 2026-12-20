@@ -34,6 +34,7 @@ import { getDashboardViewerPickKey } from "Common/UI/Utils/DashboardViewerPicks"
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * The widgets guide's Sorting lists and tables (issue #5082), and the
@@ -471,20 +472,21 @@ describe("Your own sort and the order everyone sees, against the product", () =>
 
 describe("the sharing guide's line on a public dashboard's sorts", () => {
   it("says visitors sort too, each in their own browser, by the widget's own columns", () => {
-    const route: string = fs.readFileSync(
+    const route: string = readRustModuleSource(
       path.join(
         REPO_ROOT,
-        "../rust/crates/ou-domain-platform/src/dashboards_integrations.rs",
+        "../rust/crates/ou-domain-platform/src/dashboards_integrations",
       ),
-      "utf8",
     );
-    const ingress: string = fs.readFileSync(
-      path.join(REPO_ROOT, "../rust/crates/ou-frontend-host/src/ingress.rs"),
+    const nginxTemplate: string = fs.readFileSync(
+      path.join(REPO_ROOT, "Nginx/default.conf.template"),
       "utf8",
     );
 
     // Public dashboard requests route to the dashboard resource-list handler.
-    expect(ingress).toContain('("/public-dashboard-api/", "/api/dashboard/")');
+    expect(nginxTemplate).toContain(
+      "rewrite ^/public-dashboard-api/(.*)$ /api/dashboard/$1 break;",
+    );
     expect(route).toContain(
       '"/dashboard/resource-list/{dashboardId}/{resourceType}"',
     );

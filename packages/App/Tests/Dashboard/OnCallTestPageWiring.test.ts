@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   OnCallTestPageFix,
   OnCallTestPageDeliveryStatus,
@@ -47,16 +48,15 @@ function read(...parts: Array<string>): string {
  */
 const REPO_ROOT: string = path.join(APP_ROOT, "..", "..");
 
-const RUST_ONCALL_API: string = fs.readFileSync(
+const RUST_ONCALL_API: string = readRustModuleSource(
   path.join(
     REPO_ROOT,
     "rust",
     "crates",
     "ou-domain-incidents",
     "src",
-    "oncall_api.rs",
+    "oncall_api",
   ),
-  "utf8",
 );
 
 const ON_CALL_TEST_PAGE_API_PATH: string = "/on-call-test-page";

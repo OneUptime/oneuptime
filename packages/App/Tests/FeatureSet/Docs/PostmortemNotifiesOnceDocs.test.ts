@@ -9,6 +9,7 @@ import { INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS } from "../../../FeatureSet/
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * The docs against when subscribers hear about a postmortem.
@@ -39,7 +40,13 @@ function readSource(relativePath: string): string {
 }
 
 function readRepoSource(relativePath: string): string {
-  return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
+  const fullPath: string = path.join(REPO_ROOT, relativePath);
+
+  if (relativePath.startsWith("rust/")) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 // The text under a heading, up to the next heading of the same or a higher level.
@@ -193,9 +200,7 @@ describe("the subscriber docs on the postmortem", () => {
       "is not written into a postmortem already switched on with **Publish on Status Page**",
     );
 
-    const pipelines: string = readRepoSource(
-      "rust/crates/ou-ai/src/pipelines.rs",
-    );
+    const pipelines: string = readRepoSource("rust/crates/ou-ai/src/pipelines");
 
     expect(pipelines).toContain(
       '"/incident/generate-postmortem-from-ai/{incidentId}"',

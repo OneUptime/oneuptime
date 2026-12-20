@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
@@ -216,9 +217,8 @@ describe("the dashboard asks the server's rule, per value", () => {
     );
 
     const repoRoot: string = path.join(APP_ROOT, "..", "..");
-    const rustRbac: string = fs.readFileSync(
-      path.join(repoRoot, "rust", "crates", "ou-db-pg", "src", "rbac.rs"),
-      "utf8",
+    const rustRbac: string = readRustModuleSource(
+      path.join(repoRoot, "rust", "crates", "ou-db-pg", "src", "rbac"),
     );
 
     expect(rustRbac).toContain("is_disable_only_update(update_data)");

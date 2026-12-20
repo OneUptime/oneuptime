@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * Issue #3320 — the parts of the hierarchy-first topology explorer that
@@ -830,16 +831,15 @@ describe("the explorer's search reaches every level of the hierarchy", () => {
    * matched. Both halves now apply the same rule.
    */
   describe("POST /network-site/search", () => {
-    const RUST_NETWORK_INVENTORY: string = fs.readFileSync(
+    const RUST_NETWORK_INVENTORY: string = readRustModuleSource(
       path.join(
         REPO_ROOT,
         "rust",
         "crates",
         "ou-domain-core",
         "src",
-        "network_inventory.rs",
+        "network_inventory",
       ),
-      "utf8",
     );
     const routeStart: number = RUST_NETWORK_INVENTORY.indexOf(
       "async fn network_site_search(",

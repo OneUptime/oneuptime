@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import AllModelTypes from "../../../Models/DatabaseModels/Index";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
@@ -104,10 +105,13 @@ const readSource: (relativePath: string) => string = (
 const readRepoSource: (relativePath: string) => string = (
   relativePath: string,
 ): string => {
-  return fs.readFileSync(
-    path.resolve(COMMON_ROOT, "..", "..", relativePath),
-    "utf8",
-  );
+  const fullPath: string = path.resolve(COMMON_ROOT, "..", "..", relativePath);
+
+  if (relativePath.startsWith("rust/")) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 };
 
 describe("BulkSwitchConsequences: the catalog", () => {
@@ -301,10 +305,10 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
 
   test("a disabled workflow does not run on its trigger, and a person can still run it from the Builder (a test run)", () => {
     const workflowApi: string = readRepoSource(
-      "rust/crates/ou-workflow/src/api.rs",
+      "rust/crates/ou-workflow/src/api",
     );
     const workflowEngine: string = readRepoSource(
-      "rust/crates/ou-workflow/src/engine.rs",
+      "rust/crates/ou-workflow/src/engine",
     );
 
     expect(workflowApi).toContain("is_test_run: !wf.is_enabled,");
@@ -315,16 +319,14 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
   });
 
   test("a disabled runbook is turned away by the Rust runbook engine", () => {
-    const engine: string = readRepoSource(
-      "rust/crates/ou-runbook/src/engine.rs",
-    );
+    const engine: string = readRepoSource("rust/crates/ou-runbook/src/engine");
 
     expect(engine).toContain("if !runbook.is_enabled {");
   });
 
   test("a disabled or archived SLO is not evaluated", () => {
     const evaluator: string = readRepoSource(
-      "rust/crates/ou-domain-platform/src/slo_evaluator.rs",
+      "rust/crates/ou-domain-platform/src/slo_evaluator",
     );
     const dueSlos: string =
       evaluator

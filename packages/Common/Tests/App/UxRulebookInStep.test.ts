@@ -126,7 +126,7 @@ export const MARKER_PATTERN: RegExp =
 const MARKER_LIKE_PATTERN: RegExp = /UX rule\s*:/i;
 
 const TEST_FILE_PATTERN: RegExp =
-  /(?:\.(test|spec)\.(ts|tsx|js)|\/tests\/[^/]+\.rs)$/;
+  /(?:\.(test|spec)\.(ts|tsx|js)|\/tests\/.+\.rs)$/;
 
 // A Markdown link: [words](target). The words may run over a line break.
 const LINK_PATTERN: RegExp = /\[[^\]]*\]\(([^)\s]+)\)/g;

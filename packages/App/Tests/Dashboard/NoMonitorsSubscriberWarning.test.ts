@@ -2,6 +2,7 @@ import IncidentStatusPageScopeCopy from "../../FeatureSet/Dashboard/src/Componen
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * "Can we please remove this warning banner as well?"
@@ -519,7 +520,7 @@ describe("picking status pages without a monitor is still caught, under the pick
 
   test("the server names every picked page when the incident is on no monitor", () => {
     // The route useSubscriberAudience posts the picked pages to.
-    const incidentsApi: string = fs.readFileSync(
+    const incidentsApi: string = readRustModuleSource(
       path.join(
         PACKAGES,
         "..",
@@ -527,9 +528,8 @@ describe("picking status pages without a monitor is still caught, under the pick
         "crates",
         "ou-domain-incidents",
         "src",
-        "incidents_api.rs",
+        "incidents_api",
       ),
-      "utf8",
     );
 
     expect(incidentsApi).toContain('"/incident/subscriber-audience",');

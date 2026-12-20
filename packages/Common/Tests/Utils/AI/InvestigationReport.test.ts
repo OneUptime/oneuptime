@@ -1,5 +1,5 @@
-import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import { describe, expect, test } from "@jest/globals";
 import {
   AI_ROOT_CAUSE_HEADING_TEXT,
@@ -2851,7 +2851,7 @@ describe("the server's escaped labels and model name read back as typed", () => 
  * then make sure the parser still understands it.
  */
 describe("Rust ou-ai investigation pipeline stores the structured fields", () => {
-  const pipelinesSource: string = fs.readFileSync(
+  const pipelinesSource: string = readRustModuleSource(
     path.resolve(
       __dirname,
       "..",
@@ -2863,9 +2863,8 @@ describe("Rust ou-ai investigation pipeline stores the structured fields", () =>
       "crates",
       "ou-ai",
       "src",
-      "pipelines.rs",
+      "pipelines",
     ),
-    "utf8",
   );
 
   test("InvestigationRecord keeps analysis markdown, confidence, TL;DR, and evidence", () => {

@@ -15,8 +15,8 @@ import {
   screen,
 } from "@testing-library/react";
 import * as React from "react";
-import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import KubernetesAiAgentStatusSummaryCard, {
   KUBERNETES_AI_ACCESS_STATUS_ROUTE,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/Utils/KubernetesAiAgentStatusSummaryCard";
@@ -159,12 +159,11 @@ describe("the cluster Overview's AI agent card", () => {
       "/kubernetes-cluster/ai-access/status",
     );
     expect(
-      fs.readFileSync(
+      readRustModuleSource(
         path.resolve(
           __dirname,
-          "../../../../../rust/crates/ou-domain-core/src/network_inventory.rs",
+          "../../../../../rust/crates/ou-domain-core/src/network_inventory",
         ),
-        "utf8",
       ),
     ).toContain(`"${KUBERNETES_AI_ACCESS_STATUS_ROUTE}"`);
   });

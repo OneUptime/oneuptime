@@ -1,6 +1,7 @@
 import { describe, expect, jest, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * ONE DEFINITION OF A QUEUE'S PUBLISHES AND CONSUMES.
@@ -29,7 +30,13 @@ function source(...segments: Array<string>): string {
 }
 
 function repoSource(...segments: Array<string>): string {
-  return fs.readFileSync(path.join(REPO_ROOT, ...segments), "utf8");
+  const fullPath: string = path.join(REPO_ROOT, ...segments);
+
+  if (segments[0] === "rust") {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 describe("the Overview and the topology read one definition", () => {
@@ -95,7 +102,7 @@ describe("the Overview and the topology read one definition", () => {
       "crates",
       "ou-domain-platform",
       "src",
-      "dashboards_integrations.rs",
+      "dashboards_integrations",
     );
     const topology: string = repoSource(
       "rust",

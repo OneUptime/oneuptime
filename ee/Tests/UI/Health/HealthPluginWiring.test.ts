@@ -27,10 +27,6 @@ const CORE_PLUGIN_CONTRACT: string = path.join(
   REPOSITORY_ROOT,
   "packages/App/FeatureSet/AdminDashboard/src/Enterprise/EnterprisePlugins.ts",
 );
-const EE_RUST_GOVERNANCE_API: string = path.join(
-  EE_DIR,
-  "Rust/ou-ee/src/governance.rs",
-);
 const EE_RUST_PG_GOVERNANCE_API: string = path.join(
   EE_DIR,
   "Rust/ou-ee/src/pg_governance.rs",
@@ -183,9 +179,6 @@ describe("the Health screens render content only", () => {
 });
 
 describe("every health API path a screen calls is served", () => {
-  const governanceApi: string = stripComments(
-    fs.readFileSync(EE_RUST_GOVERNANCE_API, "utf8"),
-  );
   const pgGovernanceApi: string = stripComments(
     fs.readFileSync(EE_RUST_PG_GOVERNANCE_API, "utf8"),
   );
@@ -207,7 +200,6 @@ describe("every health API path a screen calls is served", () => {
     (called: { file: string; apiPath: string }) => {
       if (called.apiPath === "/query/") {
         // `/admin/health/query/${engine}`: served by the enterprise Rust governance router.
-        expect(governanceApi).toContain('"/query/{engine}"');
         expect(pgGovernanceApi).toContain('"/query/{engine}"');
         return;
       }
@@ -218,8 +210,7 @@ describe("every health API path a screen calls is served", () => {
           ? "/queues/{queue_name}/failed-jobs"
           : called.apiPath;
 
-      // Served by both the in-memory and PostgreSQL Rust enterprise governance routers.
-      expect(governanceApi).toContain(`"${routePath}"`);
+      // Served by the PostgreSQL Rust enterprise governance router.
       expect(pgGovernanceApi).toContain(`"${routePath}"`);
     },
   );

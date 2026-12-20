@@ -12,6 +12,7 @@ import {
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   RouteAttributes,
   pageRoutesIn,
@@ -76,7 +77,13 @@ function source(relativePath: string): string {
 }
 
 function repoSource(relativePath: string): string {
-  return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
+  const fullPath: string = path.join(REPO_ROOT, relativePath);
+
+  if (relativePath.startsWith("rust/")) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 // The anchor of the Global SSO page's Enforcing SSO section, per language.
@@ -187,7 +194,7 @@ describe("the note is true to the change", () => {
 
   it("refuses the other ways in, on the server, with the message the docs quote", () => {
     const oidc: string = repoSource("rust/crates/ou-auth/src/oidc.rs");
-    const router: string = repoSource("rust/crates/ou-auth/src/router.rs");
+    const router: string = repoSource("rust/crates/ou-auth/src/router");
 
     expect(oidc).toContain("SSO_REQUIRED_SIGN_IN_MESSAGE");
     expect(oidc).toContain("SSO_REQUIRED_SIGN_UP_MESSAGE");
@@ -220,7 +227,7 @@ describe("the note is true to the change", () => {
     expect(
       source("App/FeatureSet/Dashboard/src/Pages/Onboarding/SSO.tsx"),
     ).toContain("/project-sign-in-methods/");
-    expect(repoSource("rust/crates/ou-auth/src/router.rs")).toContain(
+    expect(repoSource("rust/crates/ou-auth/src/router")).toContain(
       '"/project-sign-in-methods/{projectId}"',
     );
   });

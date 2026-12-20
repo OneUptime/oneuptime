@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import ThreatIntelIndicator from "Common/Models/AnalyticsModels/ThreatIntelIndicator";
 import AnalyticsTableColumn from "Common/Types/AnalyticsDatabase/TableColumn";
 import AnalyticsTableEngine from "Common/Types/AnalyticsDatabase/AnalyticsTableEngine";
@@ -30,7 +31,16 @@ function readSquashed(relative: string): string {
 }
 
 function readRepoRoot(relative: string): string {
-  return fs.readFileSync(repoRootPath(relative), "utf8");
+  const fullPath: string = repoRootPath(relative);
+
+  if (
+    relative.endsWith(".rs") ||
+    (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory())
+  ) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 describe("ThreatIntelIndicator model shape", () => {
@@ -125,7 +135,7 @@ describe("registry wiring", () => {
       "rust/crates/ou-workers/src/catalog_data.rs",
     );
     const sweeps: string = readRepoRoot(
-      "rust/crates/ou-workers/src/executors/domain_sweeps.rs",
+      "rust/crates/ou-domain-platform/src/security_detection.rs",
     );
     expect(catalog).toContain('"ThreatIntel:PollThreatIntelFeeds"');
     expect(catalog).toContain('"ThreatIntel:MatchThreatIntelIndicators"');
@@ -174,9 +184,7 @@ describe("registry wiring", () => {
   });
 
   test("Rust HTTP security-events ingest route is mounted", () => {
-    const ingest: string = readRepoRoot(
-      "rust/crates/ou-ingest/src/secondary.rs",
-    );
+    const ingest: string = readRepoRoot("rust/crates/ou-ingest/src/secondary");
     expect(ingest).toContain(
       '.route("/security-events/v1/ingest", post(security_events_ingest))',
     );

@@ -24,6 +24,7 @@ import {
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * The Session Replay docs against the code they describe.
@@ -79,7 +80,13 @@ function readContent(relative: string): string {
 }
 
 function readRepo(relative: string): string {
-  return fs.readFileSync(path.join(REPO_ROOT, relative), "utf8");
+  const fullPath: string = path.join(REPO_ROOT, relative);
+
+  if (relative.startsWith("../rust/")) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 function readPage(): string {
@@ -905,7 +912,7 @@ describe("Session Replay docs page", (): void => {
     expect(rememberBlock).toContain("!this.config.captureUserIdentity");
 
     const ingest: string = readRepo(
-      "../rust/crates/ou-ingest/src/session_replay.rs",
+      "../rust/crates/ou-ingest/src/session_replay",
     );
 
     /*
@@ -1111,7 +1118,7 @@ describe("Session Replay docs page", (): void => {
    */
   it("only promises recorder capabilities on the Health page while the API carries them", (): void => {
     expect(
-      readRepo("../rust/crates/ou-analytics-api/src/telemetry_api.rs"),
+      readRepo("../rust/crates/ou-analytics-api/src/telemetry_api"),
     ).toContain('"/telemetry/rum/session-replay/ingest-status"');
 
     const healthPage: string = fs.readFileSync(

@@ -5,6 +5,7 @@ import IncidentCustomFieldCreateSettingsCopy, {
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
@@ -339,7 +340,7 @@ describe("the card, the wizard and the pages render the shared strings and wirin
     // The owners picker, keeping its picks in ownerUsers and ownerTeams.
     expect(create).toContain("getOwnersFormField<Incident>({");
 
-    const rustIncidentHooks: string = fs.readFileSync(
+    const rustIncidentHooks: string = readRustModuleSource(
       path.join(
         REPO_ROOT,
         "rust",
@@ -347,9 +348,8 @@ describe("the card, the wizard and the pages render the shared strings and wirin
         "ou-domain-incidents",
         "src",
         "hooks",
-        "records.rs",
+        "records",
       ),
-      "utf8",
     );
 
     expect(rustIncidentHooks).toContain('misc.get("ownerUsers")');

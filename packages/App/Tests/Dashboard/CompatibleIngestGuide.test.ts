@@ -1,6 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
-import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { isCompatibleIngestPath } from "Common/Types/Telemetry/CompatibleIngest";
 import {
   COMPATIBLE_INGEST_GUIDES,
@@ -167,12 +167,11 @@ describe("the URL each tool is pointed at", () => {
   });
 
   test("the Rust ingest router serves those paths", () => {
-    const compatible: string = fs.readFileSync(
+    const compatible: string = readRustModuleSource(
       path.resolve(
         __dirname,
-        "../../../../rust/crates/ou-ingest/src/compatible.rs",
+        "../../../../rust/crates/ou-ingest/src/compatible",
       ),
-      "utf8",
     );
 
     expect(compatible).toContain('"/prometheus/api/v1/write"');

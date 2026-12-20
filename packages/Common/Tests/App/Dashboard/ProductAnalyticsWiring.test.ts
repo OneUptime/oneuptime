@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap, {
   RumRoutePath,
@@ -306,12 +307,12 @@ describe("the trails", () => {
 describe("the reads the pages call", () => {
   const RUST_TELEMETRY_API_PATH: string = path.resolve(
     __dirname,
-    "../../../../../rust/crates/ou-analytics-api/src/telemetry_api.rs",
+    "../../../../../rust/crates/ou-analytics-api/src/telemetry_api",
   );
 
   test("five POST routes under one prefix, as the Rust telemetry API registers them", () => {
     const telemetryApi: string = stripComments(
-      fs.readFileSync(RUST_TELEMETRY_API_PATH, "utf8"),
+      readRustModuleSource(RUST_TELEMETRY_API_PATH),
     );
 
     for (const route of [
@@ -328,7 +329,7 @@ describe("the reads the pages call", () => {
 
   test("the six event reads are POST routes under the same prefix in the Rust telemetry API", () => {
     const telemetryApi: string = stripComments(
-      fs.readFileSync(RUST_TELEMETRY_API_PATH, "utf8"),
+      readRustModuleSource(RUST_TELEMETRY_API_PATH),
     );
 
     for (const route of [

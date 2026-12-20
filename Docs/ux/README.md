@@ -1743,12 +1743,12 @@ person writes in Give Feedback also reaches whoever can answer it.
   admins, and nothing is sent anywhere else (#7209). On Cloud, docs answers, searches that find
   nothing (with any word that could name someone dropped) and docs links opened from the product
   go to product analytics only with consent (#7207). Enforced by
-  [docs_suite](../../rust/crates/ou-frontend-host/tests/docs_suite.rs).
+  [docs_suite](../../rust/crates/ou-frontend-host/tests/integration/docs_suite.rs).
 - **How Ask AI's answers were rated is counts, never words, and only for whom may read it.** A
   project's owners and admins see its answers' ratings and what the answers rated down read (a
   product, the docs, nothing), never a question or an answer: a conversation stays its person's
   (#7365). Enforced by
-  [pipelines_pg](../../rust/crates/ou-ai/tests/pipelines_pg.rs).
+  [pipelines_pg](../../rust/crates/ou-ai/tests/integration/pipelines_pg.rs).
 - **Before each release, someone who has not seen the changes walks the core jobs as a newcomer**,
   and posts what made them hesitate, guess or go back on the epic #6802:
   [the newcomer walkthrough](newcomer-walkthrough.md). Not enforced: use judgement.

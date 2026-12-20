@@ -10,6 +10,7 @@ import {
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { STATUS_PAGE_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
@@ -254,27 +255,25 @@ describe("one place for the choice", () => {
   });
 
   test("the Rust server checks master password access and serves the master-password route", () => {
-    const rustStatusPages: string = fs.readFileSync(
+    const rustStatusPages: string = readRustModuleSource(
       path.join(
         REPO_ROOT,
         "rust",
         "crates",
         "ou-domain-platform",
         "src",
-        "status_pages_forms.rs",
+        "status_pages_forms",
       ),
-      "utf8",
     );
-    const rustPlatformState: string = fs.readFileSync(
+    const rustPlatformState: string = readRustModuleSource(
       path.join(
         REPO_ROOT,
         "rust",
         "crates",
         "ou-domain-platform",
         "src",
-        "state.rs",
+        "state",
       ),
-      "utf8",
     );
     const rustPgStore: string = fs.readFileSync(
       path.join(

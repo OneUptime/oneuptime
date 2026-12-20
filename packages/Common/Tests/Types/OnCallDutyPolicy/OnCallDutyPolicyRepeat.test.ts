@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import { getOnCallPolicyRepeatsAllowed } from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRepeat";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * How many times an on-call policy starts again after its last escalation
@@ -107,7 +108,13 @@ describe("the readers of a run's repeats", () => {
   const readRepoFile: (relativePath: string) => string = (
     relativePath: string,
   ): string => {
-    return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
+    const fullPath: string = path.join(REPO_ROOT, relativePath);
+
+    if (relativePath.startsWith("rust/")) {
+      return readRustModuleSource(fullPath);
+    }
+
+    return fs.readFileSync(fullPath, "utf8");
   };
 
   /*
@@ -123,10 +130,10 @@ describe("the readers of a run's repeats", () => {
 
   test("the Rust escalation engine checks the repeat switch together with the repeat limit", () => {
     const escalation: string = readRepoFile(
-      "rust/crates/ou-domain-incidents/src/escalation.rs",
+      "rust/crates/ou-domain-incidents/src/escalation",
     );
     const pgOnCall: string = readRepoFile(
-      "rust/crates/ou-domain-incidents/src/pg/oncall.rs",
+      "rust/crates/ou-domain-incidents/src/pg/oncall",
     );
 
     expect(escalation).toContain("policy.repeat_policy_if_no_one_acknowledges");

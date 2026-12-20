@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import nodePath from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { pageRoutesIn, routeMapPath, routesAt } from "../Helpers/PageRoutes";
 
 /*
@@ -79,9 +80,13 @@ function readAdminSource(relativePath: string): string {
 const REPO_ROOT: string = nodePath.join(__dirname, "../../../..");
 
 function readRepoSource(relativePath: string): string {
-  return stripComments(
-    fs.readFileSync(nodePath.join(REPO_ROOT, relativePath), "utf8"),
-  );
+  const fullPath: string = nodePath.join(REPO_ROOT, relativePath);
+  const raw: string =
+    fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()
+      ? readRustModuleSource(fullPath)
+      : fs.readFileSync(fullPath, "utf8");
+
+  return stripComments(raw);
 }
 
 function routePath(pageKey: string): string {
@@ -112,7 +117,7 @@ const ouAppEnterpriseSource: string = readRepoSource(
   "rust/crates/ou-app/src/enterprise.rs",
 );
 const ouAppFeaturesSource: string = readRepoSource(
-  "rust/crates/ou-app/src/features/core_and_notifications.rs",
+  "rust/crates/ou-app/src/features",
 );
 
 /*
@@ -449,10 +454,7 @@ describe("API wiring", () => {
       return;
     }
 
-    for (const relativePath of [
-      "ee/Rust/ou-ee/src/governance.rs",
-      "ee/Rust/ou-ee/src/pg_governance.rs",
-    ]) {
+    for (const relativePath of ["ee/Rust/ou-ee/src/pg_governance.rs"]) {
       expect(fs.existsSync(nodePath.join(REPO_ROOT, relativePath))).toBe(true);
       const source: string = readRepoSource(relativePath);
 

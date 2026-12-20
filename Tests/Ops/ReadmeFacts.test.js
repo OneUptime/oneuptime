@@ -794,7 +794,7 @@ describe("installing with Docker Compose", () => {
    * the link that holds it once OneUptime is up (Tests/Scripts/status-check.sh).
    */
   test("only the sign-up link npm start prints creates the first account, the instance's admin", () => {
-    const authRouter = read("rust/crates/ou-auth/src/router.rs");
+    const authRouter = read("rust/crates/ou-auth/src/router/account.rs");
     const statusCheck = read("Tests/Scripts/status-check.sh");
 
     expect(authRouter).toContain("first_admin::setup_token_matches(");

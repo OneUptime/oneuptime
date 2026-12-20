@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
-import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import {
   countProjectsReached,
   getProjectsReachedPath,
@@ -64,7 +64,7 @@ describe("the route", () => {
       "/global-config/resolved-record-retention/projects-reached",
     );
 
-    const server: string = fs.readFileSync(
+    const server: string = readRustModuleSource(
       path.join(
         __dirname,
         "..",
@@ -76,9 +76,8 @@ describe("the route", () => {
         "crates",
         "ou-domain-core",
         "src",
-        "files_settings.rs",
+        "files_settings",
       ),
-      "utf8",
     );
 
     expect(server).toContain(

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { FastestRun, fastestRun } from "Common/Tests/Helpers/FastestRun";
 import { SeededRandom, seededRandom } from "Common/Tests/Helpers/SeededRandom";
 import SnmpDataType from "Common/Types/Monitor/SnmpMonitor/SnmpDataType";
@@ -1699,7 +1700,7 @@ describe("the server's and probe's words, in the reader's language", () => {
       ),
       "utf8",
     );
-    const snmp: string = fs.readFileSync(
+    const snmp: string = readRustModuleSource(
       path.join(
         repoRoot,
         "rust",
@@ -1707,9 +1708,8 @@ describe("the server's and probe's words, in the reader's language", () => {
         "ou-probe",
         "src",
         "monitors",
-        "snmp.rs",
+        "snmp",
       ),
-      "utf8",
     );
 
     expect(pendingWork).toContain('"networkDeviceDiagnostics"');

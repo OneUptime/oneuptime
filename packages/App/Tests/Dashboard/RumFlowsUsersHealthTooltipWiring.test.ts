@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import nodePath from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   RUM_RECORDING_HEALTH_METRIC_DESCRIPTIONS,
   RUM_REPLAY_USERS_METRIC_DESCRIPTIONS,
@@ -122,12 +123,18 @@ const HEALTH_MODEL: string = read(
 const REPO_ROOT: string = nodePath.join(PACKAGES, "..");
 
 function readRepo(relativeToRepo: string): string {
-  return fs.readFileSync(nodePath.join(REPO_ROOT, relativeToRepo), "utf8");
+  const fullPath: string = nodePath.join(REPO_ROOT, relativeToRepo);
+
+  if (relativeToRepo.startsWith("rust/")) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 const USER_FLOW_ENGINE: string = read("Common/Utils/Rum/UserFlow.ts");
 const RUST_TELEMETRY_API: string = readRepo(
-  "rust/crates/ou-analytics-api/src/telemetry_api.rs",
+  "rust/crates/ou-analytics-api/src/telemetry_api",
 );
 const RUST_REPLAY_LIVENESS: string = readRepo(
   "rust/crates/ou-ingest/src/replay_liveness.rs",
@@ -139,7 +146,7 @@ const RUST_REPLAY_POLICY: string = readRepo(
   "rust/crates/ou-ingest/src/replay_policy.rs",
 );
 const RUST_SESSION_REPLAY: string = readRepo(
-  "rust/crates/ou-ingest/src/session_replay.rs",
+  "rust/crates/ou-ingest/src/session_replay",
 );
 const RUST_WORKERS_CATALOG: string = readRepo(
   "rust/crates/ou-workers/src/catalog_data.rs",
