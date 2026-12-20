@@ -30,6 +30,11 @@ use crate::server_busy::{
     ServerBusyTracker, WORK_DATA_OBSERVABILITY, WORK_DATA_SECURITY, WORK_DISCOVERY_SCANS,
     WORK_HOST, WORK_OPENSTACK, WORK_OPENSTACK_CHECKS, WORK_STORAGE_ARRAY, WORK_VMWARE, WORK_XCP_NG,
 };
+use crate::vmware::{
+    parse_collection_job as parse_vmware_collection_job,
+    parse_connection_test_job as parse_vmware_connection_test_job, soap::VSphereSessionCache,
+    VMwareCollector, VMwareCollectorDeps, VMWARE_PROBE_COLLECTION_CONCURRENCY,
+};
 use chrono::{SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
 use parking_lot::Mutex;
@@ -38,6 +43,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::task::JoinHandle;
 
 struct AtomicFlagGuard(Arc<AtomicBool>);
 
@@ -69,6 +75,10 @@ pub struct AgentlessCoordinator {
     data_security_in_progress: Arc<AtomicBool>,
     running_host_ids: Arc<Mutex<BTreeSet<String>>>,
     running_vmware_ids: Arc<Mutex<BTreeSet<String>>>,
+    running_vmware_test_ids: Arc<Mutex<BTreeSet<String>>>,
+    vmware_fetch_in_progress: Arc<AtomicBool>,
+    vmware_sessions: VSphereSessionCache,
+    vmware_tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
     running_xcp_ng_ids: Arc<Mutex<BTreeSet<String>>>,
     running_storage_array_ids: Arc<Mutex<BTreeSet<String>>>,
     running_openstack_ids: Arc<Mutex<BTreeSet<String>>>,
@@ -104,6 +114,10 @@ impl AgentlessCoordinator {
             data_security_in_progress: Arc::new(AtomicBool::new(false)),
             running_host_ids: Arc::default(),
             running_vmware_ids: Arc::default(),
+            running_vmware_test_ids: Arc::default(),
+            vmware_fetch_in_progress: Arc::new(AtomicBool::new(false)),
+            vmware_sessions: VSphereSessionCache::new(),
+            vmware_tasks: Arc::default(),
             running_xcp_ng_ids: Arc::default(),
             running_storage_array_ids: Arc::default(),
             running_openstack_ids: Arc::default(),
@@ -438,15 +452,53 @@ impl AgentlessCoordinator {
         Ok(scanned)
     }
 
-    /// Polls `POST /probe/vmware/work` and reports collections and connection tests.
+    /// Returns the IDs of VMware vCenters currently being collected in background tasks.
+    pub fn running_vmware_vcenter_ids(&self) -> Vec<String> {
+        self.running_vmware_ids.lock().iter().cloned().collect()
+    }
+
+    /// Awaits every spawned VMware collection and connection-test task (used in tests and shutdown).
+    pub async fn wait_for_vmware_tasks(&self) {
+        loop {
+            let handles: Vec<JoinHandle<()>> = {
+                let mut guard = self.vmware_tasks.lock();
+                std::mem::take(&mut *guard)
+            };
+            if handles.is_empty() {
+                break;
+            }
+            for handle in handles {
+                let _ = handle.await;
+            }
+        }
+    }
+
+    /// Polls `POST /probe/vmware/work`, spawns claimed vCenter collections (capped at
+    /// [`VMWARE_PROBE_COLLECTION_CONCURRENCY`]) and connection tests concurrently, and reports
+    /// gzip-compressed metrics to `/probe/vmware/collection` and test results to `/probe/vmware/test`
+    /// (`packages/Probe/Jobs/VMware/FetchVMwareWork.ts`).
     pub async fn poll_vmware_work_once(&self, now_ms: u64) -> Result<usize, ProbeClientError> {
+        let deps = Arc::new(VMwareCollectorDeps::production(
+            self.config.trusted_cas.clone(),
+            self.config.probe_version.clone(),
+        ));
+        self.poll_vmware_work_once_with_deps(now_ms, deps).await
+    }
+
+    /// Same as [`Self::poll_vmware_work_once`] with injectable [`VMwareCollectorDeps`] for tests.
+    pub async fn poll_vmware_work_once_with_deps(
+        &self,
+        now_ms: u64,
+        deps: Arc<VMwareCollectorDeps>,
+    ) -> Result<usize, ProbeClientError> {
         if !self.is_agentless_allowed() {
             return Ok(0);
         }
         let running: Vec<String> = self.running_vmware_ids.lock().iter().cloned().collect();
+        let has_running_tests = !self.running_vmware_test_ids.lock().is_empty();
         if !self.pending_work.should_poll(
             ProbePendingWorkFeature::VMware,
-            !running.is_empty(),
+            !running.is_empty() || has_running_tests,
             None,
             now_ms,
         ) {
@@ -455,6 +507,11 @@ impl AgentlessCoordinator {
         if self.server_busy.is_backing_off(WORK_VMWARE) {
             return Ok(0);
         }
+        let Some(_fetch_guard) = AtomicFlagGuard::try_acquire(&self.vmware_fetch_in_progress)
+        else {
+            tracing::debug!("Previous VMware work request is still in flight.");
+            return Ok(0);
+        };
         self.pending_work
             .mark_polled(ProbePendingWorkFeature::VMware, now_ms);
 
@@ -466,44 +523,133 @@ impl AgentlessCoordinator {
             }
             Err(err) => return Err(err),
         };
+        drop(_fetch_guard);
+
+        // Prune finished background task handles so the vector stays tiny.
+        self.vmware_tasks.lock().retain(|h| !h.is_finished());
+
         let collections = extract_array(&body, "collections");
         let tests = extract_array(&body, "tests");
-        let total = collections.len() + tests.len();
+        let mut started = 0usize;
 
-        for job in collections {
-            let Some(id) = extract_string_id(&job, &["vmwareVCenterId", "id"]) else {
+        for raw in collections {
+            let Some(job) = parse_vmware_collection_job(&raw) else {
                 continue;
             };
-            if !self.running_vmware_ids.lock().insert(id.clone()) {
-                continue;
+            {
+                let mut guard = self.running_vmware_ids.lock();
+                if guard.contains(&job.vmware_vcenter_id) {
+                    continue;
+                }
+                if guard.len() >= VMWARE_PROBE_COLLECTION_CONCURRENCY {
+                    tracing::warn!(
+                        vmware_vcenter_id = %job.vmware_vcenter_id,
+                        concurrency = VMWARE_PROBE_COLLECTION_CONCURRENCY,
+                        "VMware collection skipped: maximum concurrent collections already running"
+                    );
+                    continue;
+                }
+                guard.insert(job.vmware_vcenter_id.clone());
             }
-            let report = unsupported_platform_collection(
-                &job,
-                "vmwareVCenterId",
-                &id,
-                "Internal",
-                "VMware vCenter collection is not yet supported by the Rust probe.",
-            );
-            self.running_vmware_ids.lock().remove(&id);
-            if let Err(err) = self.client.ingest_vmware_collection(report).await {
-                tracing::warn!(vmware_vcenter_id = %id, error = %err, "failed to report VMware collection");
-            }
+            started += 1;
+            let client = self.client.clone();
+            let sessions = self.vmware_sessions.clone();
+            let running_set = Arc::clone(&self.running_vmware_ids);
+            let deps = Arc::clone(&deps);
+            let handle = tokio::spawn(async move {
+                let vcenter_id = job.vmware_vcenter_id.clone();
+                let vcenter_label = if job.vcenter_name.is_empty() {
+                    vcenter_id.clone()
+                } else {
+                    job.vcenter_name.clone()
+                };
+                let report = VMwareCollector::collect_with_deps(&job, &sessions, &deps).await;
+                tracing::debug!(
+                    vcenter = %vcenter_label,
+                    status = %report.status,
+                    error_code = ?report.error_code,
+                    duration_ms = report.duration_in_ms,
+                    "VMware collection finished"
+                );
+                match serde_json::to_value(&report) {
+                    Ok(payload) => match client.ingest_vmware_collection(payload).await {
+                        Ok(answer) => {
+                            if answer.get("accepted").and_then(Value::as_bool) == Some(false) {
+                                let reason = answer
+                                    .get("reason")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("no reason given");
+                                tracing::warn!(
+                                    vmware_vcenter_id = %vcenter_id,
+                                    reason,
+                                    "The collection report of vCenter was not accepted"
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                vmware_vcenter_id = %vcenter_id,
+                                error = %err,
+                                "failed to report VMware collection"
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!(
+                            vmware_vcenter_id = %vcenter_id,
+                            error = %err,
+                            "failed to serialize VMware collection report"
+                        );
+                    }
+                }
+                running_set.lock().remove(&vcenter_id);
+            });
+            self.vmware_tasks.lock().push(handle);
         }
-        for job in tests {
-            let Some(id) = extract_string_id(&job, &["vmwareConnectionTestId", "id"]) else {
+
+        // Connection tests run immediately alongside collections so dashboard users do not wait.
+        for raw in tests {
+            let Some(job) = parse_vmware_connection_test_job(&raw) else {
                 continue;
             };
-            let report = unsupported_platform_test(
-                "vmwareConnectionTestId",
-                &id,
-                "Internal",
-                "VMware vCenter connection testing is not yet supported by the Rust probe.",
-            );
-            if let Err(err) = self.client.ingest_vmware_test(report).await {
-                tracing::warn!(vmware_test_id = %id, error = %err, "failed to report VMware test");
+            if !self
+                .running_vmware_test_ids
+                .lock()
+                .insert(job.vmware_vcenter_connection_test_id.clone())
+            {
+                continue;
             }
+            started += 1;
+            let client = self.client.clone();
+            let running_tests = Arc::clone(&self.running_vmware_test_ids);
+            let deps = Arc::clone(&deps);
+            let handle = tokio::spawn(async move {
+                let test_id = job.vmware_vcenter_connection_test_id.clone();
+                let report = VMwareCollector::test_with_deps(&job, &deps).await;
+                match serde_json::to_value(&report) {
+                    Ok(payload) => {
+                        if let Err(err) = client.ingest_vmware_test(payload).await {
+                            tracing::warn!(
+                                vmware_test_id = %test_id,
+                                error = %err,
+                                "failed to report VMware test"
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            vmware_test_id = %test_id,
+                            error = %err,
+                            "failed to serialize VMware test report"
+                        );
+                    }
+                }
+                running_tests.lock().remove(&test_id);
+            });
+            self.vmware_tasks.lock().push(handle);
         }
-        Ok(total)
+
+        Ok(started)
     }
 
     /// Polls `POST /probe/xcp-ng/work` and reports collections and connection tests.
@@ -974,10 +1120,15 @@ fn extract_string_id(obj: &Value, keys: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::serve;
+    use crate::test_support::{decode_json_body, serve};
+    use crate::vmware::tls::{
+        VSphereHttpRequest, VSphereHttpResponse, VSphereTransport, VSphereTransportError,
+    };
+    use async_trait::async_trait;
     use axum::{
+        body::Bytes,
         extract::State,
-        http::{HeaderValue, StatusCode},
+        http::{HeaderMap, HeaderValue, StatusCode},
         response::IntoResponse,
         routing::{get, post},
         Json, Router,
@@ -986,6 +1137,7 @@ mod tests {
     use parking_lot::Mutex;
     use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection};
     use std::collections::BTreeMap;
+    use std::net::{IpAddr, Ipv4Addr};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::Notify;
     use uuid::Uuid;
@@ -1142,13 +1294,16 @@ mod tests {
             )
             .route(
                 "/probe-ingest/probe/vmware/collection",
-                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
-                    s.reported_routes.lock().push("vmware-collection".to_string());
-                    s.reported_payloads
-                        .lock()
-                        .insert("vmware-collection".to_string(), body);
-                    Json(json!({ "accepted": true }))
-                }),
+                post(
+                    |State(s): State<MockCp>, headers: HeaderMap, body: Bytes| async move {
+                        let parsed = decode_json_body(&headers, &body);
+                        s.reported_routes.lock().push("vmware-collection".to_string());
+                        s.reported_payloads
+                            .lock()
+                            .insert("vmware-collection".to_string(), parsed);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
             )
             .route(
                 "/probe-ingest/probe/vmware/test",
@@ -1273,6 +1428,7 @@ mod tests {
             1
         );
         assert_eq!(coord.poll_vmware_work_once(1_000).await?, 2);
+        coord.wait_for_vmware_tasks().await;
         assert_eq!(coord.poll_xcp_ng_work_once(1_000).await?, 1);
         assert_eq!(coord.poll_storage_array_work_once(1_000).await?, 1);
         assert_eq!(coord.poll_openstack_work_once(1_000).await?, 1);
@@ -1306,8 +1462,6 @@ mod tests {
         for route in [
             "host-collection",
             "host-test",
-            "vmware-collection",
-            "vmware-test",
             "xcp-collection",
             "storage-collection",
             "openstack-collection",
@@ -1331,6 +1485,19 @@ mod tests {
                 "{route} must report an honest unsupported message, got: {body}"
             );
         }
+        // VMware (#14257) runs the real vCenter collector & connection tester (refusing http://).
+        let vmware_col = payloads
+            .get("vmware-collection")
+            .ok_or("missing payload for vmware-collection")?;
+        assert_eq!(vmware_col["vmwareVCenterId"], json!("vc-1"));
+        assert_eq!(vmware_col["status"], json!("Failed"));
+        assert_eq!(vmware_col["errorCode"], json!("InvalidAddress"));
+        let vmware_test = payloads
+            .get("vmware-test")
+            .ok_or("missing payload for vmware-test")?;
+        assert_eq!(vmware_test["vmwareVCenterConnectionTestId"], json!("vct-1"));
+        assert_eq!(vmware_test["status"], json!("Failed"));
+        assert_eq!(vmware_test["errorCode"], json!("InvalidAddress"));
         // Data Security (#14262) now runs a real scan and posts Node's DataSecurityProbeResultReport.
         let ds_body = payloads
             .get("data-security")
@@ -1971,6 +2138,261 @@ mod tests {
         );
         let serialized = serde_json::to_string(report)?;
         assert!(!serialized.contains(&pg_url));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn vmware_poll_enforces_concurrency_cap_sends_gzip_and_reports_running_ids() -> TestResult
+    {
+        #[derive(Debug)]
+        struct GatedSoapTransport {
+            entered: Arc<AtomicUsize>,
+            four_entered: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl VSphereTransport for GatedSoapTransport {
+            async fn send(
+                &self,
+                request: VSphereHttpRequest,
+            ) -> Result<VSphereHttpResponse, VSphereTransportError> {
+                if request.path == "/sdk/vimServiceVersions.xml" {
+                    let n = self.entered.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == VMWARE_PROBE_COLLECTION_CONCURRENCY {
+                        self.four_entered.notify_waiters();
+                    }
+                    // Gate collections until the second tick has observed all 4 running IDs.
+                    if request
+                        .headers
+                        .get("user-agent")
+                        .is_some_and(|ua| ua.contains("VMware collection"))
+                    {
+                        self.release.notified().await;
+                    }
+                    return Ok(VSphereHttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: r#"<namespaces version="1.0"><namespace><name>urn:vim25</name><version>8.0.2.0</version></namespace></namespaces>"#.to_string(),
+                    });
+                }
+                let body = request.body.as_deref().unwrap_or_default();
+                let soap = |inner: &str| VSphereHttpResponse {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: format!(
+                        r#"<?xml version="1.0" encoding="UTF-8"?><soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"><soapenv:Body>{inner}</soapenv:Body></soapenv:Envelope>"#
+                    ),
+                };
+                if body.contains("<RetrieveServiceContent") {
+                    return Ok(soap(
+                        r#"<RetrieveServiceContentResponse xmlns="urn:vim25"><returnval><rootFolder type="Folder">group-d1</rootFolder><propertyCollector type="PropertyCollector">pc</propertyCollector><viewManager type="ViewManager">vm</viewManager><sessionManager type="SessionManager">sm</sessionManager><about><name>VMware vCenter Server</name><version>8.0.2</version></about></returnval></RetrieveServiceContentResponse>"#,
+                    ));
+                }
+                if body.contains("<Login ") {
+                    let mut headers = BTreeMap::new();
+                    headers.insert(
+                        "set-cookie".to_string(),
+                        vec!["vmware_soap_session=\"s-conc\"; Path=/".to_string()],
+                    );
+                    return Ok(VSphereHttpResponse {
+                        status: 200,
+                        headers,
+                        body: r#"<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"><soapenv:Body><LoginResponse xmlns="urn:vim25"><returnval><key>k</key></returnval></LoginResponse></soapenv:Body></soapenv:Envelope>"#.to_string(),
+                    });
+                }
+                if body.contains("<CreateContainerView") {
+                    return Ok(soap(
+                        r#"<CreateContainerViewResponse xmlns="urn:vim25"><returnval type="ContainerView">cv-1</returnval></CreateContainerViewResponse>"#,
+                    ));
+                }
+                if body.contains("<RetrievePropertiesEx")
+                    && body.contains("<type>Datacenter</type>")
+                {
+                    return Ok(soap(
+                        r#"<RetrievePropertiesExResponse xmlns="urn:vim25"><returnval><objects><obj type="Datacenter">dc-1</obj><propSet><name>name</name><val>DC-1</val></propSet></objects></returnval></RetrievePropertiesExResponse>"#,
+                    ));
+                }
+                Ok(soap(
+                    r#"<RetrievePropertiesExResponse xmlns="urn:vim25"><returnval/></RetrievePropertiesExResponse>"#,
+                ))
+            }
+        }
+
+        #[derive(Clone, Default)]
+        struct VmwareCp {
+            work_requests: Arc<Mutex<Vec<Value>>>,
+            collection_encodings: Arc<Mutex<Vec<Option<String>>>>,
+            collection_reports: Arc<Mutex<Vec<Value>>>,
+            test_reports: Arc<Mutex<Vec<Value>>>,
+        }
+
+        let state = VmwareCp::default();
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/vmware/work",
+                post(
+                    |State(s): State<VmwareCp>, Json(body): Json<Value>| async move {
+                        let call_idx = {
+                            let mut reqs = s.work_requests.lock();
+                            reqs.push(body);
+                            reqs.len()
+                        };
+                        if call_idx == 1 {
+                            // Return 6 collections (> concurrency 4) to verify cap enforcement.
+                            let cols: Vec<Value> = (1..=6)
+                                .map(|i| {
+                                    json!({
+                                        "vmwareVCenterId": format!("vc-{i}"),
+                                        "vcenterName": format!("vCenter {i}"),
+                                        "vcenterUrl": format!("https://vcsa-{i}.lab.internal"),
+                                        "username": "ro@vsphere.local",
+                                        "password": "secret-vmware-password",
+                                        "collectionIntervalInMinutes": 2,
+                                        "settingsVersion": i
+                                    })
+                                })
+                                .collect();
+                            Json(json!({ "collections": cols, "tests": [] }))
+                        } else {
+                            // Second tick while 4 collections are still running hands out an urgent connection test.
+                            Json(json!({
+                                "collections": [],
+                                "tests": [{
+                                    "vmwareVCenterConnectionTestId": "vct-urgent",
+                                    "vcenterUrl": "http://bad-scheme.lab.internal",
+                                    "username": "ro@vsphere.local",
+                                    "password": "secret-vmware-password"
+                                }]
+                            }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/vmware/collection",
+                post(
+                    |State(s): State<VmwareCp>, headers: HeaderMap, body: Bytes| async move {
+                        let encoding = headers
+                            .get(axum::http::header::CONTENT_ENCODING)
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        s.collection_encodings.lock().push(encoding);
+                        let parsed = decode_json_body(&headers, &body);
+                        s.collection_reports.lock().push(parsed);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/vmware/test",
+                post(
+                    |State(s): State<VmwareCp>, Json(body): Json<Value>| async move {
+                        s.test_reports.lock().push(body);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .with_state(state.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-vmware-e2e"),
+            ("PROBE_KEY", "a-strong-random-key-vmware-e2e"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+
+        let transport = Arc::new(GatedSoapTransport {
+            entered: Arc::new(AtomicUsize::new(0)),
+            four_entered: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+        });
+        let transport_dyn: Arc<dyn VSphereTransport> = transport.clone();
+        let deps = Arc::new(VMwareCollectorDeps {
+            resolve: Arc::new(|_, _| {
+                Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::new(10, 10, 0, 5))]) })
+            }),
+            create_transport: Arc::new(move |_, _, _| Arc::clone(&transport_dyn)),
+            now: Arc::new(Utc::now),
+            scope_version: "10.0.0".to_string(),
+            collect_vsan: false,
+            max_payload_bytes: crate::vmware::VMWARE_COLLECTION_MAX_PAYLOAD_BYTES,
+            collection_timeout: Some(Duration::from_secs(10)),
+            test_timeout: Some(Duration::from_secs(10)),
+        });
+
+        // Tick 1 claims 6 from server but caps active collections at 4.
+        let started = coord
+            .poll_vmware_work_once_with_deps(1_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started, VMWARE_PROBE_COLLECTION_CONCURRENCY);
+
+        // Wait until all 4 background tasks have entered the SOAP transport.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while transport.entered.load(Ordering::SeqCst) < VMWARE_PROBE_COLLECTION_CONCURRENCY {
+                transport.four_entered.notified().await;
+            }
+        })
+        .await
+        .map_err(|_| "timed out waiting for 4 VMware collections to start")?;
+
+        // Tick 2 while 4 collections are still running reports all 4 IDs in `runningVMwareVCenterIds`
+        // AND starts the urgent connection test immediately!
+        let started_2 = coord
+            .poll_vmware_work_once_with_deps(12_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_2, 1);
+
+        let reqs = state.work_requests.lock().clone();
+        assert_eq!(reqs.len(), 2);
+        let running_sent: Vec<String> = reqs[1]["runningVMwareVCenterIds"]
+            .as_array()
+            .ok_or("missing runningVMwareVCenterIds")?
+            .iter()
+            .filter_map(|v| v.as_str().map(ToString::to_string))
+            .collect();
+        assert_eq!(running_sent, vec!["vc-1", "vc-2", "vc-3", "vc-4"]);
+
+        // Release all 4 collections and await completion.
+        transport.release.notify_waiters();
+        coord.wait_for_vmware_tasks().await;
+        assert!(coord.running_vmware_vcenter_ids().is_empty());
+
+        let reports = state.collection_reports.lock().clone();
+        assert_eq!(reports.len(), 4);
+        for report in &reports {
+            assert_eq!(report["status"], json!("Succeeded"));
+            assert!(report["resourceMetrics"].is_array());
+            let wire = serde_json::to_string(report)?;
+            assert!(!wire.contains("secret-vmware-password"));
+        }
+
+        // Every collection upload used gzip compression (ProbeUploadCompression.Always).
+        let encodings = state.collection_encodings.lock().clone();
+        assert_eq!(encodings.len(), 4);
+        assert!(
+            encodings.iter().all(|e| e.as_deref() == Some("gzip")),
+            "expected Content-Encoding: gzip on every VMware collection upload, got {encodings:?}"
+        );
+
+        let tests = state.test_reports.lock().clone();
+        assert_eq!(tests.len(), 1);
+        assert_eq!(
+            tests[0]["vmwareVCenterConnectionTestId"],
+            json!("vct-urgent")
+        );
+        assert_eq!(tests[0]["status"], json!("Failed"));
+        assert_eq!(tests[0]["errorCode"], json!("InvalidAddress"));
         Ok(())
     }
 }

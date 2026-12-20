@@ -244,6 +244,7 @@ impl ProbeIngestQueueConsumer {
                     ConnectionTestTarget {
                         table: "HostConnectionTest",
                         id_field: "hostConnectionTestId",
+                        id_field_alias: None,
                         identity_col: Some("presentedIdentity"),
                         identity_field: Some("presentedIdentity"),
                         secret_cols: &[
@@ -264,7 +265,8 @@ impl ProbeIngestQueueConsumer {
                     body,
                     ConnectionTestTarget {
                         table: "VMwareVCenterConnectionTest",
-                        id_field: "vmwareConnectionTestId",
+                        id_field: "vmwareVCenterConnectionTestId",
+                        id_field_alias: Some("vmwareConnectionTestId"),
                         identity_col: Some("presentedCertificate"),
                         identity_field: Some("presentedCertificate"),
                         secret_cols: &["vcenterPassword"],
@@ -279,6 +281,7 @@ impl ProbeIngestQueueConsumer {
                     ConnectionTestTarget {
                         table: "XcpNgConnectionTest",
                         id_field: "xcpNgConnectionTestId",
+                        id_field_alias: None,
                         identity_col: Some("presentedCertificate"),
                         identity_field: Some("presentedCertificate"),
                         secret_cols: &["password", "apiToken", "openMetricsSecret"],
@@ -295,6 +298,7 @@ impl ProbeIngestQueueConsumer {
                     ConnectionTestTarget {
                         table: "StorageArrayConnectionTest",
                         id_field: "storageArrayConnectionTestId",
+                        id_field_alias: None,
                         identity_col: Some("presentedCertificate"),
                         identity_field: Some("presentedCertificate"),
                         secret_cols: &["password"],
@@ -309,6 +313,7 @@ impl ProbeIngestQueueConsumer {
                     ConnectionTestTarget {
                         table: "OpenStackCloudConnectionTest",
                         id_field: "openStackConnectionTestId",
+                        id_field_alias: None,
                         identity_col: Some("presentedCertificate"),
                         identity_field: Some("presentedCertificate"),
                         secret_cols: &["credentialSecret"],
@@ -681,7 +686,11 @@ impl ProbeIngestQueueConsumer {
         target: ConnectionTestTarget,
     ) -> Result<(), HandlerError> {
         let result = body.get("result").unwrap_or(body);
-        let Some(test_id) = parse_uuid_field(result, target.id_field) else {
+        let Some(test_id) = parse_uuid_field(result, target.id_field).or_else(|| {
+            target
+                .id_field_alias
+                .and_then(|alias| parse_uuid_field(result, alias))
+        }) else {
             return Ok(());
         };
         let succeeded = result
@@ -1184,6 +1193,7 @@ struct CollectionTarget {
 struct ConnectionTestTarget {
     table: &'static str,
     id_field: &'static str,
+    id_field_alias: Option<&'static str>,
     identity_col: Option<&'static str>,
     identity_field: Option<&'static str>,
     secret_cols: &'static [&'static str],
