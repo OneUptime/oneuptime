@@ -926,6 +926,8 @@ Kubernetes では、ワーカーだけのログレベルのように、OneUptime
 | `ANALYTICS_KEY` |  | text |  | `analytics.key` | npm start / helm upgrade |
 | `ANALYTICS_HOST` |  | text |  | `analytics.host` | npm start / helm upgrade |
 | `GOOGLE_TAG_MANAGER_ENABLED` | Google Tag Manager. | true or false | `true` | `analytics.googleTagManager.enabled` | npm start / helm upgrade |
+| `GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET` | Google Analytics Measurement Protocol API secret (OneUptime Cloud only). | a secret |  | `analytics.googleAnalytics.measurementProtocolApiSecret` | npm start / helm upgrade |
+| `OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL` | Open Source Deployment Webhook This webhook is called when a new self-hosted open source deployment registers. | a secret |  | `openSourceDeployment.webhookUrl` | npm start / helm upgrade |
 | `NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE` | This webhook notifies slack when the subscription is updated, and when a project's SMS and call balance or AI balance is refilled or adjusted by a master admin. | a secret |  | `notifications.webhooks.slack.onSubscriptionUpdate` | npm start / helm upgrade |
 | `AWS_MARKETPLACE_ACCESS_KEY_ID` | Cloud marketplaces (OneUptime Cloud only - billing must be enabled) Sell OneUptime on AWS Marketplace, Microsoft Marketplace (Azure) and Google Cloud... | a secret |  | `cloudMarketplace.aws.accessKeyId` | npm start / helm upgrade |
 | `AWS_MARKETPLACE_SECRET_ACCESS_KEY` |  | a secret |  | `cloudMarketplace.aws.secretAccessKey` | npm start / helm upgrade |
@@ -1125,7 +1127,6 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES` | Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap. |  | 18.7.0 |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap. |  | 18.7.0 |
 | `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | OneUptime's services run no Node.js any more, so there is no heap to size. | `globalRunner.nodeMaxHeapMb` | 18.7.0 |
-| `GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET` | OneUptime does not send billing conversions to Google Analytics yet (#14695). | `analytics.googleAnalytics.measurementProtocolApiSecret`, `analytics.googleAnalytics.existingSecret.name` | 18.7.0 |
 | `INBOUND_EMAIL_PROVIDER` | SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose. | `inboundEmail.provider` | 18.7.0 |
 | `INCOMING_REQUEST_INGEST_COALESCE_ENABLED` | OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207). |  | 18.7.0 |
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207). | `incomingRequests.maxPendingMegabytesPerMonitor` | 18.7.0 |
@@ -1142,7 +1143,6 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER` | OneUptime does not post new users to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onCreateUser` | 18.7.0 |
 | `NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT` | OneUptime does not post deleted projects to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onDeleteProject` | 18.7.0 |
 | `OPENTELEMETRY_TRACE_PROPAGATION_HOSTS` | OneUptime's server sends no traces of its own, so there are no trace headers to propagate. |  | 18.7.0 |
-| `OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL` | OneUptime records the deployment reports self-hosted installations send, and does not forward them to this address yet (#14695). | `openSourceDeployment.webhookUrl` | 18.7.0 |
 | `PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS` | OneUptime does not time the requests probes send yet, so it logs no slow ones (#14693). |  | 18.7.0 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT` | OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689). |  | 18.7.0 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP` | OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689). |  | 18.7.0 |

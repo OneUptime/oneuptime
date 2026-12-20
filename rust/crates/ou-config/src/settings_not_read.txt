@@ -35,7 +35,6 @@ GLOBAL_PROBE_2_NODE_MAX_HEAP_MB	18.7.0	OneUptime's services run no Node.js any m
 GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES	18.7.0	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.	268435456
 GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES	18.7.0	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.	1610612736
 GLOBAL_RUNNER_NODE_MAX_HEAP_MB	18.7.0	OneUptime's services run no Node.js any more, so there is no heap to size.
-GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET	18.7.0	OneUptime does not send billing conversions to Google Analytics yet (#14695).
 INBOUND_EMAIL_PROVIDER	18.7.0	SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose.	SendGrid
 INCOMING_REQUEST_INGEST_COALESCE_ENABLED	18.7.0	OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207).
 INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR	18.7.0	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
@@ -52,7 +51,6 @@ NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT	18.7.0	OneUptime does not post new
 NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER	18.7.0	OneUptime does not post new users to this Slack webhook yet (#14691).
 NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT	18.7.0	OneUptime does not post deleted projects to this Slack webhook yet (#14691).
 OPENTELEMETRY_TRACE_PROPAGATION_HOSTS	18.7.0	OneUptime's server sends no traces of its own, so there are no trace headers to propagate.
-OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL	18.7.0	OneUptime records the deployment reports self-hosted installations send, and does not forward them to this address yet (#14695).
 PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS	18.7.0	OneUptime does not time the requests probes send yet, so it logs no slow ones (#14693).
 PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT	18.7.0	OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689).
 PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP	18.7.0	OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689).
