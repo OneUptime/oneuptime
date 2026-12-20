@@ -49,13 +49,11 @@ UNREACHABLE_PUB_BASELINE: FrozenSet[str] = frozenset(
     {
         "ou-ai",
         "ou-app",
-        "ou-cli",
         "ou-domain-core",
         "ou-domain-incidents",
         "ou-domain-platform",
         "ou-frontend-host",
         "ou-model-hooks",
-        "ou-resource-policy",
         "ou-runbook",
         "ou-security",
         "ou-telemetry",
@@ -114,7 +112,12 @@ def is_test_only_path(path: pathlib.Path) -> bool:
     return any(part in SKIP_DIR_NAMES for part in path.parts)
 
 
-LINE_COMMENT_OR_STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"|//.*')
+DOCUMENTED_LARGE_FILE_HEADER_LINES = 30
+DOCUMENTED_LARGE_FILE_HEADER_RE = re.compile(
+    r"^\s*//!?\s*(?:#\s*)?(?:Why this file exceeds\b|File length note\b[^\n]*\bexceeds\b)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
 CRATE_REF_RE = re.compile(
     r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\s*::"
     r"|\b(?:use|extern\s+crate)\s+(?:::)?\s*([A-Za-z_][A-Za-z0-9_]*)\b"
@@ -122,14 +125,160 @@ CRATE_REF_RE = re.compile(
 )
 
 
+def _is_ident_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
+def strip_rust_comments_and_literals(source: str) -> str:
+    """Replaces Rust line/block comments, normal/raw/byte/C string literals, and
+    char/byte literals with neutral placeholders while preserving exact line breaks
+    and lifetimes (e.g. `'a`, `'static`).
+    """
+    out: List[str] = []
+    i = 0
+    n = len(source)
+
+    while i < n:
+        ch = source[i]
+
+        # Line comment: `// ...` up to (but not including) `\n`.
+        if ch == "/" and i + 1 < n and source[i + 1] == "/":
+            i += 2
+            while i < n and source[i] != "\n":
+                i += 1
+            continue
+
+        # Nested block comment: `/* ... /* ... */ ... */`.
+        if ch == "/" and i + 1 < n and source[i + 1] == "*":
+            depth = 1
+            i += 2
+            out.append(" ")
+            while i < n and depth > 0:
+                if source[i] == "/" and i + 1 < n and source[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif source[i] == "*" and i + 1 < n and source[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if source[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+
+        # Raw string literal: `r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`.
+        raw_prefix_len = 0
+        if ch == "r" and (i == 0 or not _is_ident_char(source[i - 1])):
+            raw_prefix_len = 1
+        elif (
+            ch in ("b", "c")
+            and i + 1 < n
+            and source[i + 1] == "r"
+            and (i == 0 or not _is_ident_char(source[i - 1]))
+        ):
+            raw_prefix_len = 2
+
+        if raw_prefix_len:
+            j = i + raw_prefix_len
+            hashes = 0
+            while j < n and source[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and source[j] == '"':
+                i = j + 1
+                end_delim = '"' + ("#" * hashes)
+                out.append('""')
+                while i < n:
+                    if source.startswith(end_delim, i):
+                        i += len(end_delim)
+                        break
+                    if source[i] == "\n":
+                        out.append("\n")
+                    i += 1
+                continue
+
+        # Byte/C string literal (`b"..."`, `c"..."`) or normal string (`"..."`).
+        str_start = -1
+        if ch == '"':
+            str_start = i + 1
+        elif (
+            ch in ("b", "c")
+            and i + 1 < n
+            and source[i + 1] == '"'
+            and (i == 0 or not _is_ident_char(source[i - 1]))
+        ):
+            str_start = i + 2
+
+        if str_start != -1:
+            i = str_start
+            out.append('""')
+            while i < n:
+                cur = source[i]
+                if cur == "\\" and i + 1 < n:
+                    if source[i + 1] == "\n":
+                        out.append("\n")
+                    i += 2
+                elif cur == '"':
+                    i += 1
+                    break
+                else:
+                    if cur == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+
+        # Byte character literal: `b'...'`, `b'\''`, `b'\x7b'`.
+        if (
+            ch == "b"
+            and i + 1 < n
+            and source[i + 1] == "'"
+            and (i == 0 or not _is_ident_char(source[i - 1]))
+        ):
+            j = i + 2
+            if j < n and source[j] == "\\":
+                j += 2
+                while j < n and source[j] != "'" and source[j] != "\n" and j - i < 16:
+                    j += 1
+            elif j < n and source[j] not in ("'", "\n"):
+                j += 1
+            if j < n and source[j] == "'":
+                out.append("''")
+                i = j + 1
+                continue
+
+        # Character literal: `'x'`, `'{'`, `'\''`, `'\u{7b}'` (never lifetimes `'a`).
+        if ch == "'":
+            if i + 2 < n and source[i + 1] == "\\":
+                j = i + 3
+                while j < n and source[j] != "'" and source[j] != "\n" and j - i < 16:
+                    j += 1
+                if j < n and source[j] == "'":
+                    out.append("''")
+                    i = j + 1
+                    continue
+            elif i + 2 < n and source[i + 1] not in ("\n", "'", "\\") and source[i + 2] == "'":
+                out.append("''")
+                i += 3
+                continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
 def strip_line_comment_and_strings(line: str) -> str:
-    """Strips `//` comments and double-quoted string contents for brace/attribute scanning."""
-    if "//" not in line and '"' not in line:
-        return line
-    return LINE_COMMENT_OR_STRING_RE.sub(
-        lambda m: '""' if m.group(0)[0] == '"' else "",
-        line,
-    )
+    """Strips comments, strings, and char literals from a single line of Rust code."""
+    return strip_rust_comments_and_literals(line)
+
+
+def has_documented_file_size_exception(source: str) -> bool:
+    """Returns True if the top 30 lines document why a static data-table file exceeds
+    `MAX_PROD_FILE_LINES` (e.g. `//! # Why this file exceeds 2,000 lines` or
+    `//! File length note (#14410): this file exceeds 2,000 lines ...`).
+    """
+    header = "\n".join(source.splitlines()[:DOCUMENTED_LARGE_FILE_HEADER_LINES])
+    return bool(DOCUMENTED_LARGE_FILE_HEADER_RE.search(header))
 
 
 def split_prod_and_test_lines(source: str) -> Tuple[List[Tuple[int, str]], List[Tuple[int, str]]]:
@@ -144,8 +293,8 @@ def split_prod_and_test_lines(source: str) -> Tuple[List[Tuple[int, str]], List[
     cfg_test_brace_depth = 0
     waiting_cfg_test_open_brace = False
 
-    for lineno, raw_line in enumerate(source.splitlines(), 1):
-        code = strip_line_comment_and_strings(raw_line)
+    sanitized_lines = strip_rust_comments_and_literals(source).splitlines()
+    for lineno, code in enumerate(sanitized_lines, 1):
         stripped = code.strip()
 
         if in_cfg_test_mod:
@@ -507,9 +656,8 @@ def check_unused_deps_in_workspace(ws_dir: pathlib.Path, root: pathlib.Path) -> 
         build_rs = crate_dir / "build.rs"
         if build_rs.is_file():
             build_chunks.append(
-                "\n".join(
-                    strip_line_comment_and_strings(ln)
-                    for ln in build_rs.read_text(encoding="utf-8", errors="replace").splitlines()
+                strip_rust_comments_and_literals(
+                    build_rs.read_text(encoding="utf-8", errors="replace")
                 )
             )
 
@@ -518,9 +666,7 @@ def check_unused_deps_in_workspace(ws_dir: pathlib.Path, root: pathlib.Path) -> 
             for rs_file in sorted(src_dir.rglob("*.rs")):
                 raw = rs_file.read_text(encoding="utf-8", errors="replace")
                 if is_test_only_path(rs_file):
-                    test_chunks.append(
-                        "\n".join(strip_line_comment_and_strings(ln) for ln in raw.splitlines())
-                    )
+                    test_chunks.append(strip_rust_comments_and_literals(raw))
                 else:
                     prod_lines, test_lines = split_prod_and_test_lines(raw)
                     prod_chunks.append("\n".join(code for _, code in prod_lines))
@@ -531,9 +677,7 @@ def check_unused_deps_in_workspace(ws_dir: pathlib.Path, root: pathlib.Path) -> 
             if sub_dir.is_dir():
                 for rs_file in sorted(sub_dir.rglob("*.rs")):
                     raw = rs_file.read_text(encoding="utf-8", errors="replace")
-                    test_chunks.append(
-                        "\n".join(strip_line_comment_and_strings(ln) for ln in raw.splitlines())
-                    )
+                    test_chunks.append(strip_rust_comments_and_literals(raw))
 
         prod_refs = extract_referenced_crate_idents("\n".join(prod_chunks))
         test_refs = extract_referenced_crate_idents("\n".join(test_chunks))
@@ -801,15 +945,17 @@ def check_file_sizes(root: pathlib.Path) -> int:
                 if is_test_only_path(rs_file):
                     continue
                 rel = rs_file.relative_to(root).as_posix()
-                if rel in STATIC_DATA_FILE_ALLOWLIST:
-                    continue
                 text = rs_file.read_text(encoding="utf-8", errors="replace")
                 header = "\n".join(text.splitlines()[:10])
                 if "@generated" in header or "DO NOT EDIT" in header:
                     continue
                 checked_files += 1
                 prod_lines, long_fns = scan_source_file_sizes(text)
-                if prod_lines > MAX_PROD_FILE_LINES:
+                exempt_file_size = (
+                    rel in STATIC_DATA_FILE_ALLOWLIST
+                    or has_documented_file_size_exception(text)
+                )
+                if prod_lines > MAX_PROD_FILE_LINES and not exempt_file_size:
                     oversized_files.append((rel, prod_lines))
                 for start_line, fn_name, fn_len in long_fns:
                     oversized_fns.append((rel, start_line, fn_name, fn_len))
@@ -1022,6 +1168,80 @@ def run_self_test() -> int:
             file=sys.stderr,
         )
         return 1
+
+    # Verify char/byte literals (`'{'`, `'}'`, `b'{'`, `b'}'`, `'\''`, `'"'`),
+    # raw/multiline strings, and nested block comments never corrupt brace depth
+    # while lifetimes (`'a`) remain intact.
+    total_tests += 1
+    tricky_braces_src = (
+        "fn uses_char_braces<'a>(s: &'a str, b: u8) -> bool {\n"
+        "    if s.starts_with('{') || b == b'{' || s.ends_with('}') || b == b'}' {\n"
+        "        let _quote = '\\'';\n"
+        "        let _dquote = '\"';\n"
+        "        let _raw = r#\"{\n            {{{\n        \"#;\n"
+        "        /* nested /* {{{ */ comment with { */\n"
+        "        return true;\n"
+        "    }\n"
+        "    false\n"
+        "}\n"
+        "fn following_short_fn() {\n"
+        "    let _ = 1;\n"
+        "    let _ = 2;\n"
+        "    let _ = 3;\n"
+        "    let _ = 4;\n"
+        "}\n"
+    )
+    tricky_prod, tricky_long = scan_source_file_sizes(
+        tricky_braces_src, max_file_lines=100, max_fn_lines=12
+    )
+    if tricky_prod != 18 or tricky_long:
+        print(
+            "FAIL tricky_braces self-test: prod={}, long_fns={}".format(
+                tricky_prod, tricky_long
+            ),
+            file=sys.stderr,
+        )
+        return 1
+
+    # Verify documented static data-table headers in the top 30 lines are recognized.
+    header_cases: Sequence[Tuple[str, str, bool]] = [
+        (
+            "markdown heading why this file exceeds",
+            "//! Module doc\n//!\n//! # Why this file exceeds 2,000 lines (`#14410`)\n",
+            True,
+        ),
+        (
+            "plain why this file exceeds",
+            "// Why this file exceeds 2,000 lines: static catalog table\n",
+            True,
+        ),
+        (
+            "file length note exceeds",
+            "//! File length note (#14410): this file exceeds 2,000 lines because it is static.\n",
+            True,
+        ),
+        (
+            "string literal inside code is not a header comment",
+            'const NOTE: &str = "Why this file exceeds 2,000 lines";\n',
+            False,
+        ),
+        (
+            "comment past line 30 is ignored",
+            ("\n" * 35) + "//! # Why this file exceeds 2,000 lines\n",
+            False,
+        ),
+    ]
+    for name, src, expected in header_cases:
+        total_tests += 1
+        actual = has_documented_file_size_exception(src)
+        if actual != expected:
+            print(
+                "FAIL documented_header self-test {!r}: expected {}, got {}".format(
+                    name, expected, actual
+                ),
+                file=sys.stderr,
+            )
+            return 1
 
     print("ok  {} self-tests passed.".format(total_tests))
     return 0

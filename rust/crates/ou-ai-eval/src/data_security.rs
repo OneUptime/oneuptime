@@ -27,7 +27,7 @@ mod eval_calls;
 mod scoring;
 
 pub use eval_calls::build_eval_call;
-pub use scoring::score_answer;
+pub use scoring::{score_answer, score_words};
 
 /// Default output file matching Node's `Scripts/AI/RunDataSecurityEval.ts`.
 pub const DATA_SECURITY_OUTPUT_PATH: &str = "./ai-data-security-eval-results.json";

@@ -399,13 +399,13 @@ mod raw_mode {
     use rustix::termios::{tcgetattr, tcsetattr, OptionalActions, Termios};
 
     /// The terminal in raw mode until dropped, when its mode before is put back.
-    pub struct RawMode {
+    pub(super) struct RawMode {
         before: Termios,
     }
 
     impl RawMode {
         /// Raw mode on standard input, if it is a terminal that takes it.
-        pub fn enter() -> Option<Self> {
+        pub(super) fn enter() -> Option<Self> {
             let stdin = std::io::stdin();
             let before = tcgetattr(&stdin).ok()?;
             let mut raw = before.clone();
