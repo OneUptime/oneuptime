@@ -5232,18 +5232,12 @@ impl ChannelStore for InMemoryCoreStore {
             VerificationChannelKind::WhatsApp => "WhatsApp",
             VerificationChannelKind::IncomingCallNumber => return Ok(0),
         };
-        let steps = match default_paging_ladder.and_then(Value::as_array) {
-            Some(entries) if !entries.is_empty() => entries
-                .iter()
-                .filter(|entry| {
-                    entry
-                        .get("channel")
-                        .and_then(Value::as_str)
-                        .is_some_and(|ch| ch.eq_ignore_ascii_case(channel_name))
-                })
-                .count() as u32,
-            _ => 1,
-        };
+        let steps =
+            ou_notifications::user_notification_rule_defaults::default_ladder_steps_for_channel(
+                default_paging_ladder,
+                channel_name,
+            )
+            .map_or(1u32, |steps| u32::try_from(steps.len()).unwrap_or(u32::MAX));
         let added = steps.saturating_add(2);
         let mut guard = self.inner.write();
         if let Some(ch) = guard
