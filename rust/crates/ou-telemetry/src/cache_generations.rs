@@ -103,8 +103,8 @@ impl CacheGenerationsInner {
         let now = self.clock.now();
         let read_ttl = self.effective_read_ttl();
         let mut parts = self.parts.lock();
-        let is_tracked = parts.shared.get(key, now).is_some()
-            || parts.last_seen.get(key, now).is_some();
+        let is_tracked =
+            parts.shared.get(key, now).is_some() || parts.last_seen.get(key, now).is_some();
         if !is_tracked {
             return;
         }
@@ -336,7 +336,13 @@ impl CacheGenerations {
     }
 
     async fn shared(&self, key: &str) -> (String, bool) {
-        if let Some(remembered) = self.inner.parts.lock().shared.get(key, self.inner.clock.now()) {
+        if let Some(remembered) = self
+            .inner
+            .parts
+            .lock()
+            .shared
+            .get(key, self.inner.clock.now())
+        {
             return (remembered, false);
         }
         let changes_before = self.inner.changes.load(Ordering::SeqCst);

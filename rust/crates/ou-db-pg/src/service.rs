@@ -2029,9 +2029,7 @@ impl LockedList for SqlxLockedList {
                 })
             })
             .await
-            .map_err(|e| {
-                PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
-            })?;
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
         }
         tx.commit().await.map_err(database_error)
     }

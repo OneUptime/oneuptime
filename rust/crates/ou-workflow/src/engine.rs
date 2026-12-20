@@ -330,6 +330,10 @@ pub trait WorkflowStore: Send + Sync + Debug {
         Ok(None)
     }
 
+    /// Increments `project_id`'s cached rolling 30-day workflow run count after a run is
+    /// scheduled (`QueueWorkflow.incrementMonthlyWorkflowRunCount`, `#14693`).
+    async fn increment_monthly_workflow_run_count(&self, _project_id: &str) {}
+
     /// Resolves the active [`RunAsGrant`] for `workflow` when a run starts or resumes
     /// (`WorkflowRunAsAuthority.resolveForRun`).
     async fn resolve_run_as_grant(
@@ -497,6 +501,9 @@ pub async fn enqueue_workflow_run(
             is_dry_run: request.is_dry_run,
         })
         .await?;
+    store
+        .increment_monthly_workflow_run_count(&wf.project_id)
+        .await;
 
     request.workflow_log_id = Some(log_id.clone());
     queue

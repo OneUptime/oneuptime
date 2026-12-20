@@ -65,7 +65,9 @@ pub trait GenerationBumpListener: Send + Sync {
     fn clear_shared(&self);
 }
 
-static LISTENERS: LazyLock<Mutex<HashMap<String, Vec<Weak<dyn GenerationBumpListener>>>>> =
+type GenerationListenerMap = HashMap<String, Vec<Weak<dyn GenerationBumpListener>>>;
+
+static LISTENERS: LazyLock<Mutex<GenerationListenerMap>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Registers a weak generation-bump listener for its namespace. Dead references are pruned
@@ -466,18 +468,31 @@ mod tests {
         assert_eq!(read(Some("1.5s")), (Duration::from_secs(1), 1));
     }
 
+    static PROCESS_SETTINGS_LOCK: LazyLock<tokio::sync::Mutex<()>> =
+        LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+    fn reset_process_settings() {
+        set_pubsub_subscribed(false);
+        let mut warnings = Vec::new();
+        apply_env_settings(&EnvSource::new(), &mut warnings);
+    }
+
     #[test]
     fn what_the_server_sets_is_what_every_reader_goes_by() {
-        // Each test runs in a process of its own (nextest).
+        let _guard = PROCESS_SETTINGS_LOCK.blocking_lock();
+        reset_process_settings();
         assert_eq!(shared_read_ttl(), DEFAULT_SHARED_READ_TTL);
         set_shared_read_ttl(Duration::from_millis(250));
         assert_eq!(shared_read_ttl(), Duration::from_millis(250));
         set_shared_read_ttl(Duration::from_millis(5));
         assert_eq!(shared_read_ttl(), MIN_SHARED_READ_TTL);
+        reset_process_settings();
     }
 
     #[test]
     fn pubsub_ttl_precedence_matches_node() {
+        let _guard = PROCESS_SETTINGS_LOCK.blocking_lock();
+        reset_process_settings();
         // Unset explicit override: 1 s when unsubscribed, 30 s when subscribed.
         let mut warnings = Vec::new();
         apply_env_settings(&EnvSource::new(), &mut warnings);
@@ -499,7 +514,10 @@ mod tests {
         ]);
         apply_env_settings(&env, &mut warnings);
         assert!(warnings.is_empty());
-        assert_eq!(effective_shared_read_ttl(false), Duration::from_millis(2500));
+        assert_eq!(
+            effective_shared_read_ttl(false),
+            Duration::from_millis(2500)
+        );
         assert_eq!(effective_shared_read_ttl(true), Duration::from_millis(2500));
 
         // Invalid values warn and fall back to defaults.
@@ -511,6 +529,7 @@ mod tests {
         assert_eq!(warnings.len(), 2);
         assert_eq!(effective_shared_read_ttl(false), Duration::from_secs(1));
         assert_eq!(effective_shared_read_ttl(true), Duration::from_secs(30));
+        reset_process_settings();
     }
 
     #[test]
@@ -546,9 +565,7 @@ mod tests {
         }
 
         fn apply_remote_bump(&self, key: &str, token: &str) {
-            self.bumps
-                .lock()
-                .push((key.to_string(), token.to_string()));
+            self.bumps.lock().push((key.to_string(), token.to_string()));
         }
 
         fn clear_shared(&self) {
@@ -558,6 +575,8 @@ mod tests {
 
     #[tokio::test]
     async fn pubsub_subscriber_stretches_ttl_and_dispatches_bumps() -> Result<(), CacheError> {
+        let _guard = PROCESS_SETTINGS_LOCK.lock().await;
+        reset_process_settings();
         let local = Arc::new(LocalCacheBackend::new(64));
         let listener = Arc::new(RecordingListener {
             ns: "test-ns".to_string(),

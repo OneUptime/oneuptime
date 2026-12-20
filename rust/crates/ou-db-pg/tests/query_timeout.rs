@@ -202,8 +202,8 @@ async fn disabled_query_timeout_allows_queries_to_finish() -> TestResult {
     );
 
     // SqlxPgExecutor inherits and overrides query_timeout cleanly.
-    let executor =
-        SqlxPgExecutor::new(pool.clone(), None).with_query_timeout(Some(Duration::from_millis(500)));
+    let executor = SqlxPgExecutor::new(pool.clone(), None)
+        .with_query_timeout(Some(Duration::from_millis(500)));
     assert_eq!(
         executor.timed_pool().effective_query_timeout(),
         Some(Duration::from_millis(500))

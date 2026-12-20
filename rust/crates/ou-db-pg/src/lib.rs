@@ -93,6 +93,11 @@ pub use project_references::{
     validate_references_belong_to_project, ProjectReferenceTable, ProjectReferenceWrite,
     ProjectScopedReference, ReferenceColumn, ReferenceWriteKind,
 };
+pub use query_timeout::{
+    default_query_timeout, is_query_read_timeout, longest_statement_wait_ms,
+    set_default_query_timeout, CancelOnTimeoutPool, CheckedConnection, PgConnFuture,
+    TimedTransaction, CANCEL_ANSWER_WAIT, CANCEL_ANSWER_WAIT_MS, QUERY_READ_TIMEOUT_MESSAGE,
+};
 pub use release::{
     applied_rust_migrations, apply_pending_bridge_migrations, run_release_migrations,
     rust_schema_migrations,
@@ -103,11 +108,6 @@ pub use schema_migrations::{
     SchemaMigrationReport, SendFuture, SqlMigration, StatementLockPolicy,
 };
 pub use sql_script::split_statements;
-pub use query_timeout::{
-    default_query_timeout, is_query_read_timeout, longest_statement_wait_ms,
-    set_default_query_timeout, CancelOnTimeoutPool, CheckedConnection, PgConnFuture,
-    TimedTransaction, CANCEL_ANSWER_WAIT, CANCEL_ANSWER_WAIT_MS, QUERY_READ_TIMEOUT_MESSAGE,
-};
 
 pub use metadata::{
     find_column, find_link_table_relation, find_relation, find_table, has_markdown_columns,

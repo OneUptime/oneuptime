@@ -336,7 +336,8 @@ impl CancelOnTimeoutPool {
             return Ok(cached);
         }
         let mut conn = self.pool.acquire().await?;
-        let pid_query = sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()").fetch_one(&mut *conn);
+        let pid_query =
+            sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()").fetch_one(&mut *conn);
         let backend_pid = match self.effective_query_timeout() {
             Some(limit) => match tokio::time::timeout(limit, pid_query).await {
                 Ok(Ok(pid)) => pid,
@@ -418,7 +419,8 @@ impl CancelOnTimeoutPool {
                 Err(_) => {
                     tracing::warn!(
                         backend_pid,
-                        wait_ms = u64::try_from(self.cancel_answer_wait.as_millis()).unwrap_or(u64::MAX),
+                        wait_ms =
+                            u64::try_from(self.cancel_answer_wait.as_millis()).unwrap_or(u64::MAX),
                         "pg_cancel_backend timed out on idle connection"
                     );
                     idle_conn.close_and_drop();
@@ -451,7 +453,8 @@ impl CancelOnTimeoutPool {
             Err(_) => {
                 tracing::warn!(
                     backend_pid,
-                    wait_ms = u64::try_from(self.cancel_answer_wait.as_millis()).unwrap_or(u64::MAX),
+                    wait_ms =
+                        u64::try_from(self.cancel_answer_wait.as_millis()).unwrap_or(u64::MAX),
                     "pg_cancel_backend timed out"
                 );
                 conn.close_on_drop();
@@ -579,6 +582,16 @@ pub struct TimedTransaction {
     checked: Option<CheckedConnection>,
     poisoned: bool,
     finished: bool,
+}
+
+impl fmt::Debug for TimedTransaction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TimedTransaction")
+            .field("backend_pid", &self.backend_pid())
+            .field("poisoned", &self.poisoned)
+            .field("finished", &self.finished)
+            .finish()
+    }
 }
 
 impl TimedTransaction {

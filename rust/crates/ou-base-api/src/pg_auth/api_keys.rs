@@ -660,7 +660,9 @@ mod tests {
         assert_eq!(resolver.permissions_generation("p").await, "4");
 
         // Subscribe to bumps: TTL stretches to 30 s, and pre-subscription cache is cleared once.
-        let handle = resolver.listen_for_generation_bumps(pubsub.as_ref()).await?;
+        let handle = resolver
+            .listen_for_generation_bumps(pubsub.as_ref())
+            .await?;
         assert!(resolver.is_generations_pubsub_subscribed());
         assert_eq!(resolver.permissions_generation("p").await, "4");
 

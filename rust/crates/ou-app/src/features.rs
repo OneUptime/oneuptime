@@ -3076,6 +3076,7 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         backend.with_workflow_runs(Arc::new(crate::workflow::McpWorkflowRunsOnTheQueue::new(
             context.datastores,
             context.database,
+            context.env,
             Arc::clone(&resolver),
         )));
     backend = backend.with_code_commits(Arc::new(code_commits));

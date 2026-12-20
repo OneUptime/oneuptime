@@ -929,7 +929,10 @@ mod tests {
             &mut warnings,
         );
         assert_eq!(empty, unset_session());
-        assert_eq!(empty.query_timeout(), Some(std::time::Duration::from_secs(35)));
+        assert_eq!(
+            empty.query_timeout(),
+            Some(std::time::Duration::from_secs(35))
+        );
         assert!(warnings.is_empty());
 
         // When DATABASE_STATEMENT_TIMEOUT_MS is raised, unset DATABASE_QUERY_TIMEOUT_MS
