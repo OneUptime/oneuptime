@@ -2408,7 +2408,7 @@ pub fn oid_is_under(oid: &str, root: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('.'))
 }
 
-async fn resolve_snmp_target(
+pub(crate) async fn resolve_snmp_target(
     hostname: &str,
     port: u16,
     timeout: Duration,
@@ -2439,7 +2439,7 @@ async fn resolve_snmp_target(
 }
 
 #[derive(Debug, Clone)]
-struct SnmpSession {
+pub(crate) struct SnmpSession {
     target: SocketAddr,
     version: SnmpVersion,
     community: String,
@@ -2450,7 +2450,7 @@ struct SnmpSession {
 }
 
 impl SnmpSession {
-    fn from_config(target: SocketAddr, config: &SnmpPollConfig) -> Result<Self, String> {
+    pub(crate) fn from_config(target: SocketAddr, config: &SnmpPollConfig) -> Result<Self, String> {
         if let Some(ref err) = config.config_error {
             return Err(err.clone());
         }
@@ -2740,7 +2740,31 @@ impl SnmpSession {
         Err(("SNMPv3 exchange failed after retry".to_string(), false))
     }
 
-    async fn walk_subtree(
+    pub(crate) async fn get_scalars(
+        &mut self,
+        oids: &[String],
+        timeout: Duration,
+    ) -> Result<Vec<SnmpVarbind>, (String, bool)> {
+        let reply = self.exchange(PDU_GET_REQUEST, 0, 0, oids, timeout).await?;
+        if reply.error_status != 0 {
+            return Err((
+                format!("SNMP agent returned error status {}", reply.error_status),
+                false,
+            ));
+        }
+        Ok(reply
+            .varbinds
+            .into_iter()
+            .filter(|vb| {
+                !matches!(
+                    vb.value,
+                    SnmpValue::NoSuchObject | SnmpValue::NoSuchInstance | SnmpValue::EndOfMibView
+                )
+            })
+            .collect())
+    }
+
+    pub(crate) async fn walk_subtree(
         &mut self,
         root_oid: &str,
         max_varbinds: usize,

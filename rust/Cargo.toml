@@ -147,6 +147,8 @@ regex-automata = "0.4"
 # The JavaScript sandbox reads an expression's syntax tree to fold case as JavaScript does (ou-sandbox).
 regex-syntax = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate"] }
+# Pure-Rust SSH2 client (and in-process test server) for agentless Linux/POSIX host collection (ou-probe).
+russh = "0.66"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-pki-types = "1"
 # The ingress's sidecar: whether it runs as root (to give a private key to nginx's

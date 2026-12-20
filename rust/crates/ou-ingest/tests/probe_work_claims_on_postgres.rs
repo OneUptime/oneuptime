@@ -878,12 +878,29 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(host_work["collections"][0]["hostId"], host_id.to_string());
+    assert_eq!(host_work["collections"][0]["hostName"], "db-node-1");
+    assert_eq!(
+        host_work["collections"][0]["hostIdentifier"],
+        format!("host-id-{}", host_id.simple())
+    );
+    assert_eq!(
+        host_work["collections"][0]["collectionIntervalInMinutes"],
+        1
+    );
     assert_eq!(host_work["collections"][0]["password"], "ssh-pass-1");
+    assert_eq!(
+        host_work["collections"][0]["credentials"]["password"],
+        "ssh-pass-1"
+    );
     assert_eq!(
         host_work["tests"][0]["hostConnectionTestId"],
         host_test_id.to_string()
     );
     assert_eq!(host_work["tests"][0]["password"], "ssh-test-pass");
+    assert_eq!(
+        host_work["tests"][0]["credentials"]["password"],
+        "ssh-test-pass"
+    );
 
     // 2. VMware vCenter + ConnectionTest
     let vc_id = Uuid::new_v4();
