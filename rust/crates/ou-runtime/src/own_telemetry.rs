@@ -1709,7 +1709,7 @@ impl OwnTelemetryCollector {
             .store(ratio.to_bits(), Ordering::Relaxed);
         self.ingest_trace_sample_ratio_bits
             .store(ingest_ratio.to_bits(), Ordering::Relaxed);
-        self.flags.store(bits, Ordering::Release);
+        let prev_bits = self.flags.swap(bits, Ordering::AcqRel);
         if !export_logs || !export_traces {
             let mut queues = self.queues.lock();
             if !export_logs {
@@ -1718,6 +1718,9 @@ impl OwnTelemetryCollector {
             if !export_traces {
                 queues.spans.clear();
             }
+        }
+        if prev_bits != bits {
+            tracing::callsite::rebuild_interest_cache();
         }
     }
 
@@ -1923,10 +1926,30 @@ impl OwnTelemetryTeeSubscriber {
 }
 
 impl Subscriber for OwnTelemetryTeeSubscriber {
-    fn register_callsite(&self, _metadata: &'static Metadata<'static>) -> Interest {
-        // Export state can flip dynamically at runtime (e.g. `/alive` selfMonitoring), so never
-        // let tracing permanently cache `Interest::never()` for a callsite.
-        Interest::sometimes()
+    fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+        // Respect `inner`'s own callsite filtering (including per-layer `with_filter`
+        // layers such as `LogLevelSwitch` and `sqlx_slow_query_layer`). Whenever the
+        // collector's export flags flip, `OwnTelemetryCollector::configure_with_ingest_ratio`
+        // rebuilds tracing's interest cache so previously disabled callsites re-evaluate.
+        let inner_interest = self.inner.register_callsite(metadata);
+        if !inner_interest.is_never() {
+            return inner_interest;
+        }
+        if metadata.is_span() {
+            if self.filter_events_by_inner && is_noisy_library_span_target(metadata.target()) {
+                return Interest::never();
+            }
+            if self.collector.traces_enabled() {
+                return Interest::always();
+            }
+        }
+        if metadata.is_event()
+            && !self.filter_events_by_inner
+            && self.collector.accepts_log_level(*metadata.level())
+        {
+            return Interest::always();
+        }
+        Interest::never()
     }
 
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
