@@ -92,9 +92,15 @@ jobs:
         working-directory: rust
         run: cargo fmt --all -- --check
 
+      - name: Check production dead_code suppressions
+        run: python3 rust/scripts/check_rust_hygiene.py --self-test --check-dead-code
+
       - name: Clippy check
         working-directory: rust
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Check unreachable_pub on clean crates
+        run: python3 rust/scripts/check_rust_hygiene.py --check-unreachable-pub
 
       - name: Audit dependencies and licenses with cargo-deny
         working-directory: rust

@@ -27,7 +27,7 @@ use ou_workers::executors::support::failed;
 use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use ou_workers::ExecutorDeps;
 use sqlx::types::{JsonValue, Uuid};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
@@ -837,6 +837,3 @@ pub fn entity_key_for_inventory_row(project_id: &str, entity_type: &str, row_id:
     ident.insert("oneuptime.resource.id".to_string(), row_id.to_string());
     compute_entity_key(project_id, entity_type, &ident)
 }
-
-#[allow(dead_code)]
-fn _pool_marker(_: &PgPool) {}

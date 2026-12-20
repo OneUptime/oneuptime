@@ -2256,8 +2256,8 @@ async fn enforce_product_analytics_retention(
 
     #[derive(Debug, Deserialize)]
     struct ProbeRow {
-        #[allow(dead_code)]
-        found: u8,
+        #[serde(rename = "found")]
+        _found: u8,
     }
 
     for bucket in buckets {
