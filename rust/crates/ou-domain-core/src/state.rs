@@ -6746,7 +6746,7 @@ impl GitHubAppConfig {
 /// The Enterprise Edition feature where a master admin points Help's items -
 /// Give feedback among them - at the server's own team (Node's
 /// `EnterpriseFeature.HelpAndSupport`, as a license names it).
-pub const HELP_AND_SUPPORT_FEATURE: &str = "help-and-support";
+pub use ou_db_pg::enterprise_features::HELP_AND_SUPPORT_FEATURE;
 
 /// Shared runtime state injected into all Wave 1 & Wave 2 Axum handlers.
 pub struct CoreDomainState {

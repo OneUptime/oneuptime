@@ -1760,6 +1760,7 @@ pub struct AppDatabase {
     access_changes: AccessChangeRelay,
     permissions: PermissionRefreshRelay,
     licensing: LicensingRelay,
+    enterprise_features: Arc<dyn ou_db_pg::enterprise_features::EnterpriseFeatures>,
     billing_provider: BillingProviderRelay,
     workspace_messaging: WorkspaceMessagingRelay,
     /// What counts and sends a new private user's invitation: filled once the identity routes,
@@ -1891,6 +1892,8 @@ impl AppDatabase {
             Arc::new(RealtimeModelEventEmitter::new(&bus));
         let realtime_bus = Some(bus);
         let licensing = LicensingRelay::new();
+        let enterprise_features =
+            crate::licensing::server_features(module.is_some(), billing_enabled, licensing.clone());
         let edition_gate = Arc::new(AppEditionWriteGate::new(
             module.is_some(),
             licensing.clone(),
@@ -2016,6 +2019,7 @@ impl AppDatabase {
             access_changes: deps.access_changes,
             permissions: deps.permissions,
             licensing,
+            enterprise_features,
             billing_provider: billing_relay,
             workspace_messaging,
             private_user_invitations,
@@ -2116,6 +2120,15 @@ impl AppDatabase {
     /// ([`crate::licensing::LicensedFeatures`]).
     pub fn licensing(&self) -> LicensingRelay {
         self.licensing.clone()
+    }
+
+    /// Which Enterprise Edition features are currently active on this server
+    /// (`CommunityEditionFeatures` on Community Edition, [`crate::licensing::LicensedFeatures`]
+    /// reading the live license relay on Enterprise Edition, `#14825`).
+    pub fn enterprise_features(
+        &self,
+    ) -> Arc<dyn ou_db_pg::enterprise_features::EnterpriseFeatures> {
+        Arc::clone(&self.enterprise_features)
     }
 
     /// Installs the server's shared [`BillingProvider`] into the live billing

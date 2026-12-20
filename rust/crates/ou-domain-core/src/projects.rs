@@ -3353,7 +3353,10 @@ fn build_invitation_mail_service(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         pg_cfg,
     ));
-    let store = Arc::new(PgEmailStore::new(pg_service));
+    let store = Arc::new(
+        PgEmailStore::new(pg_service)
+            .with_enterprise_features(Arc::clone(&state.enterprise_features)),
+    );
     let transports = Arc::new(ProviderMailTransports::new(
         Arc::new(LocalCacheBackend::new(16)),
         EgressPolicy::new(true),

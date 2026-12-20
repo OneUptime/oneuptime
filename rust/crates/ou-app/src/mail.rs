@@ -8,6 +8,7 @@ use std::sync::Arc;
 use ou_auth::account_mail::AccountMailer;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::{AppConfig, EnvSource};
+use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::PgService;
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
 use ou_notifications::email_settings::{
@@ -46,6 +47,24 @@ pub fn mail_service_from_parts(
     cache: Option<Arc<dyn CacheBackend>>,
     public_base_url: &str,
 ) -> MailService {
+    mail_service_from_parts_with_features(
+        env,
+        pg_service,
+        cache,
+        public_base_url,
+        Arc::new(CommunityEditionFeatures),
+    )
+}
+
+/// Same as [`mail_service_from_parts`], with live [`EnterpriseFeatures`] gating
+/// `GlobalConfig.helpAndSupport` email support addresses (`#14825`).
+pub fn mail_service_from_parts_with_features(
+    env: &EnvSource,
+    pg_service: Arc<PgService>,
+    cache: Option<Arc<dyn CacheBackend>>,
+    public_base_url: &str,
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
+) -> MailService {
     let billing_enabled = crate::billing_enabled(env);
     let mut warnings = Vec::new();
     let block_private = env.parse_switch(
@@ -59,7 +78,9 @@ pub fn mail_service_from_parts(
     }
     let cache: Arc<dyn CacheBackend> =
         cache.unwrap_or_else(|| Arc::new(LocalCacheBackend::new(LOCAL_OAUTH_CACHE_CAPACITY)));
-    let store = Arc::new(PgEmailStore::new(pg_service));
+    let store = Arc::new(
+        PgEmailStore::new(pg_service).with_enterprise_features(enterprise_features),
+    );
     let transports = Arc::new(ProviderMailTransports::new(
         cache,
         EgressPolicy::new(block_private),
@@ -89,7 +110,13 @@ pub fn mail_service(
     database: &AppDatabase,
     cache: Option<Arc<dyn CacheBackend>>,
 ) -> MailService {
-    mail_service_from_parts(env, database.service(), cache, &config.base_url())
+    mail_service_from_parts_with_features(
+        env,
+        database.service(),
+        cache,
+        &config.base_url(),
+        database.enterprise_features(),
+    )
 }
 
 /// Builds the real [`AccountMailer`] (`NotificationAccountMailer`) delivering
