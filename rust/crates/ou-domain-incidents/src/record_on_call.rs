@@ -24,11 +24,13 @@ use crate::escalation::{
 };
 use crate::hooks::ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE;
 use crate::paging_feed::run_text::{
-    run_ended_while_waiting_message, run_record_handled_message, run_record_resolved_message,
+    get_on_call_policy_run_started_early_reason, run_ended_while_waiting_message,
+    run_record_handled_message, run_record_resolved_message,
 };
 use crate::paging_feed::runs::tell_run;
 use crate::paging_feed::{PagingFeedDeps, RunFeedNews};
 use crate::pg::PgOnCallStore;
+use crate::policy_runs::ai_holds::{AI_HOLD_HANDED_OFF, AI_HOLD_HOLDING};
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
@@ -48,6 +50,11 @@ use uuid::Uuid;
 
 /// Legacy regular expression written by Node for criteria that can never match (`RuleCriteria.ts`).
 const LEGACY_NEVER_MATCH_PATTERN: &str = "(?!)";
+
+/// Prefix written on a waiting run that reached nobody and is waiting for a schedule's on-call
+/// hours to begin (`ON_CALL_POLICY_RUN_WAITING_FOR_ON_CALL_HOURS_MESSAGE_START`, `#12654`).
+const ON_CALL_POLICY_RUN_WAITING_FOR_ON_CALL_HOURS_MESSAGE_START: &str =
+    "Waiting for on-call hours. ";
 
 /// Summary returned by [`schedule_on_call_policies_for_record`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -212,6 +219,7 @@ struct RecordSnapshot {
 #[derive(Debug, Clone)]
 struct LoadedOnCallRule {
     id: Uuid,
+    name: String,
     page_as_observers: bool,
     when_to_page: String,
     ai_hold_time_in_minutes: Option<i32>,
@@ -782,6 +790,7 @@ async fn load_enabled_on_call_rules(
     };
     let sql = format!(
         r#"SELECT r."_id",
+                  r."name",
                   r."pageAs",
                   r."whenToPage",
                   r."aiHoldTimeInMinutes",
@@ -854,6 +863,10 @@ async fn load_enabled_on_call_rules(
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let id: Uuid = row.try_get("_id").map_err(pg_failed)?;
+        let name: String = row
+            .try_get::<Option<String>, _>("name")
+            .map_err(pg_failed)?
+            .unwrap_or_default();
         let page_as: Option<String> = row.try_get("pageAs").map_err(pg_failed)?;
         let page_as_observers = page_as
             .as_deref()
@@ -885,6 +898,7 @@ async fn load_enabled_on_call_rules(
 
         out.push(LoadedOnCallRule {
             id,
+            name,
             page_as_observers,
             when_to_page,
             ai_hold_time_in_minutes,
@@ -1543,11 +1557,36 @@ pub async fn on_record_state_changed(
     Ok(())
 }
 
-/// Re-evaluates `Waiting` on-call runs when a record's severity, title, description, or labels
-/// change (`WaitingRunsOnRecordChange`, `#14414` Finding 4f). If a matching rule now pages
-/// immediately (e.g., severity upgraded from Sev-3 to Sev-1), releases the held run right away.
+/// Re-evaluates `Waiting` on-call runs when a record's severity, title, description, labels, or
+/// monitors change (`WaitingRunsOnRecordChange`, `#14414` Finding 4f, `#15932`), without writing
+/// record feed entries. Prefer [`reevaluate_waiting_runs_on_record_change_with_feed`] whenever a
+/// feed writer is available.
 pub async fn reevaluate_waiting_runs_on_record_change(
     pool: &PgPool,
+    kind: TriggeredRecordKind,
+    project_id: Uuid,
+    record_id: Uuid,
+) -> Result<u64, DomainError> {
+    reevaluate_waiting_runs_on_record_change_with_feed(pool, None, kind, project_id, record_id)
+        .await
+}
+
+/// Re-evaluates `Waiting` on-call runs when a record's severity, title, description, labels, or
+/// monitors change (`WaitingRunsOnRecordChange` -> `startWaitingRun`, `#15932`).
+///
+/// Mirrors Node's exact rules:
+/// - Skips runs whose policy is archived and runs waiting for a schedule's on-call hours
+///   (`"Waiting for on-call hours. "`); both are left for the worker.
+/// - Skips already acknowledged or resolved records; the worker ends their waiting runs.
+/// - Only rules that page right now (not `"After OneUptime AI"`, and either `"Right Away"` or
+///   `"Working Hours"` inside working hours) start waiting runs early — never adds new policies
+///   to the record.
+/// - Records `pagingStartedEarlyReason` using [`get_on_call_policy_run_started_early_reason`]
+///   with the matching rule names, marks AI holds as `'Handed off'`, claims the run atomically,
+///   and tells the record's feed (`RunFeedNews::StartedFromWaiting`) when `feed` is provided.
+pub async fn reevaluate_waiting_runs_on_record_change_with_feed(
+    pool: &PgPool,
+    feed: Option<PagingFeedDeps<'_>>,
     kind: TriggeredRecordKind,
     project_id: Uuid,
     record_id: Uuid,
@@ -1555,23 +1594,52 @@ pub async fn reevaluate_waiting_runs_on_record_change(
     let Some(spec) = RecordOnCallSpec::for_kind(kind) else {
         return Ok(0);
     };
-    let waiting_rows: Vec<(Uuid, Option<Uuid>, Option<DateTime<Utc>>)> =
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            r#"SELECT "_id", "onCallDutyPolicyId", "pagingStartsAt"
-               FROM "OnCallDutyPolicyExecutionLog"
-               WHERE "projectId" = $1
-                 AND "{col}" = $2
-                 AND "status" = 'Waiting'
-                 AND "deletedAt" IS NULL"#,
-            col = spec.triggered_by_col
-        )))
-        .bind(project_id)
-        .bind(record_id)
-        .fetch_all(pool)
-        .await
-        .map_err(pg_failed)?;
+    type WaitingRunRow = (Uuid, Option<Uuid>, Option<String>, Option<String>, bool);
+    let waiting_rows: Vec<WaitingRunRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT e."_id",
+                      e."onCallDutyPolicyId",
+                      e."statusMessage",
+                      e."aiHoldOutcome",
+                      COALESCE(p."isArchived", FALSE) AS is_archived
+               FROM "OnCallDutyPolicyExecutionLog" e
+               LEFT JOIN "OnCallDutyPolicy" p
+                 ON p."_id" = e."onCallDutyPolicyId" AND p."deletedAt" IS NULL
+               WHERE e."projectId" = $1
+                 AND e."{col}" = $2
+                 AND e."status" = 'Waiting'
+                 AND e."deletedAt" IS NULL"#,
+        col = spec.triggered_by_col
+    )))
+    .bind(project_id)
+    .bind(record_id)
+    .fetch_all(pool)
+    .await
+    .map_err(pg_failed)?;
 
-    if waiting_rows.is_empty() {
+    let startable: Vec<(Uuid, Uuid, Option<String>)> = waiting_rows
+        .into_iter()
+        .filter_map(|(run_id, policy_id, status_msg, ai_hold, is_archived)| {
+            let pid = policy_id?;
+            if is_archived {
+                return None;
+            }
+            if status_msg.as_deref().is_some_and(|m| {
+                m.starts_with(ON_CALL_POLICY_RUN_WAITING_FOR_ON_CALL_HOURS_MESSAGE_START)
+            }) {
+                return None;
+            }
+            Some((run_id, pid, ai_hold))
+        })
+        .collect();
+
+    if startable.is_empty() {
+        return Ok(0);
+    }
+
+    // Acknowledged or resolved, it needs nobody: the worker ends its runs.
+    let lifecycle =
+        read_record_lifecycle_state(pool, project_id, spec.pending_kind, record_id).await?;
+    if lifecycle != RecordLifecycleState::Open {
         return Ok(0);
     }
 
@@ -1594,88 +1662,73 @@ pub async fn reevaluate_waiting_runs_on_record_change(
         .filter_map(|rec| Uuid::parse_str(&rec.id).ok().map(|id| (id, rec)))
         .collect();
 
-    let mut hold_by_policy: HashMap<Uuid, PolicyHoldState> = HashMap::new();
+    // Policies whose matching rules page right now (`getPoliciesPagingNow`), along with those
+    // rules' names in rule evaluation order.
+    let mut paging_now: HashMap<Uuid, Vec<String>> = HashMap::new();
     for rule in &loaded_rules {
-        if rule.policy_ids.is_empty() || !rule_matches_record(pool, rule, &snapshot).await? {
+        if rule.policy_ids.is_empty() {
             continue;
         }
-        let wh = match rule_records_by_id.get(&rule.id) {
+        // Never a rule set to After OneUptime AI, whose holds start when AI hands them off.
+        if rule
+            .when_to_page
+            .trim()
+            .eq_ignore_ascii_case("After OneUptime AI")
+        {
+            continue;
+        }
+        let held_until = match rule_records_by_id.get(&rule.id) {
             Some(rule_rec) => engine.compute_rule_paging_hold(rule_rec, now).await?,
             None => None,
         };
-        let ai = rule
-            .ai_hold_time_in_minutes
-            .filter(|&m| m > 0)
-            .map(|m| now + chrono::Duration::minutes(i64::from(m)));
-        let combined = match (wh, ai) {
-            (Some(w), Some(a)) if a >= w => Some((a, true)),
-            (Some(w), _) => Some((w, false)),
-            (None, Some(a)) => Some((a, true)),
-            (None, None) => None,
-        };
+        if held_until.is_some() {
+            continue;
+        }
+        if !rule_matches_record(pool, rule, &snapshot).await? {
+            continue;
+        }
         for &pid in &rule.policy_ids {
-            hold_by_policy
-                .entry(pid)
-                .and_modify(|s| s.merge(combined))
-                .or_insert_with(|| match combined {
-                    Some((until, is_ai_hold)) => PolicyHoldState::HeldUntil { until, is_ai_hold },
-                    None => PolicyHoldState::RightAway,
-                });
+            paging_now.entry(pid).or_default().push(rule.name.clone());
         }
     }
 
     let mut released = 0u64;
-    for (run_id, policy_id_opt, current_starts_at) in waiting_rows {
-        let Some(pid) = policy_id_opt else {
+    for (run_id, pid, ai_hold_outcome) in startable {
+        let Some(rule_names) = paging_now.get(&pid) else {
             continue;
         };
-        match hold_by_policy.get(&pid).copied() {
-            Some(PolicyHoldState::RightAway) => {
-                let res = sqlx::query(
-                    r#"UPDATE "OnCallDutyPolicyExecutionLog"
-                       SET "status" = 'Scheduled',
-                           "pagingStartsAt" = NULL,
-                           "aiHoldOutcome" = NULL,
-                           "statusMessage" = 'Record updated; starting on-call paging now.',
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "status" = 'Waiting' AND "deletedAt" IS NULL"#,
-                )
-                .bind(run_id)
-                .execute(pool)
-                .await
-                .map_err(pg_failed)?;
-                released = released.saturating_add(res.rows_affected());
+        let early_reason =
+            get_on_call_policy_run_started_early_reason(spec.pending_kind.noun(), rule_names);
+        let new_ai_hold =
+            (ai_hold_outcome.as_deref() == Some(AI_HOLD_HOLDING)).then_some(AI_HOLD_HANDED_OFF);
+        let res = sqlx::query(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog"
+               SET "status" = 'Scheduled',
+                   "pagingStartsAt" = $2,
+                   "pagingStartedEarlyReason" = $3,
+                   "aiHoldOutcome" = COALESCE($4, "aiHoldOutcome"),
+                   "statusMessage" = 'Execution started.',
+                   "version" = "version" + 1,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1
+                 AND "status" = 'Waiting'
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(run_id)
+        .bind(now)
+        .bind(&early_reason)
+        .bind(new_ai_hold)
+        .execute(pool)
+        .await
+        .map_err(pg_failed)?;
+        if res.rows_affected() > 0 {
+            released = released.saturating_add(res.rows_affected());
+            if let Some(feed_deps) = feed {
+                tell_run(feed_deps, run_id, RunFeedNews::StartedFromWaiting).await;
             }
-            Some(PolicyHoldState::HeldUntil { until, .. })
-                if current_starts_at.is_none_or(|cur| until < cur) =>
-            {
-                let res = sqlx::query(
-                    r#"UPDATE "OnCallDutyPolicyExecutionLog"
-                       SET "pagingStartsAt" = $2,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "status" = 'Waiting' AND "deletedAt" IS NULL"#,
-                )
-                .bind(run_id)
-                .bind(until)
-                .execute(pool)
-                .await
-                .map_err(pg_failed)?;
-                released = released.saturating_add(res.rows_affected());
-            }
-            _ => {}
         }
     }
 
-    // Also schedule any newly matching policies that hadn't been started yet!
-    if let Err(err) = schedule_on_call_policies_for_record(pool, kind, project_id, record_id).await
-    {
-        tracing::error!(
-            project_id = %project_id,
-            record_id = %record_id,
-            error = %err,
-            "Failed scheduling newly matching on-call policies on record update"
-        );
-    }
     Ok(released)
 }
 

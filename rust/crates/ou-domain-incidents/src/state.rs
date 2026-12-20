@@ -3690,6 +3690,17 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
     /// `OnCallDutyPolicyExecutionLogService` did ([`crate::paging_feed::runs`]): for whoever
     /// wrote the run without this store. A store that keeps no feed tells nothing.
     async fn tell_run_feed(&self, _run_id: &str, _news: crate::paging_feed::RunFeedNews) {}
+    /// Retries a pending initial `"started"` or `"waiting"` feed entry from
+    /// `OnCallRunStartedFeedPending` (`recoverPendingInitialFeedEntry`, `#13627`).
+    async fn recover_pending_initial_feed_entry(
+        &self,
+        _run_id: &str,
+        _pending: &crate::policy_runs::in_flight::StartedFeedPending,
+    ) {
+    }
+    /// Ensures a run handed over to its escalation has its `"started"` entry in its record's
+    /// feed before Level 1 pages (`recoverStartedFeedEntryForEscalation`, `#13627`).
+    async fn recover_started_feed_entry_for_escalation(&self, _run_id: &str) {}
     /// Atomic CAS claim for advancing an execution log (`claimEscalationAdvance`).
     async fn claim_escalation_advance(
         &self,

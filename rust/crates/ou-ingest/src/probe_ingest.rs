@@ -3690,17 +3690,40 @@ async fn data_security_work(
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
     let poll_started_at = Utc::now();
+    // Matches Node's `DataSecurity.ts`: a probe that does not declare `dataSecurityScan`
+    // is handed nothing and claims nothing; search clusters require `dataSecuritySearchScan`.
+    if !probe_has_capability(&data, "dataSecurityScan") {
+        record_pending_work_hint(
+            &state,
+            &probe.id,
+            pending_work_feature::DATA_SECURITY,
+            false,
+            poll_started_at,
+            None,
+        )
+        .await;
+        return Ok((StatusCode::OK, Json(empty)).into_response());
+    }
+    let reads_search_clusters = probe_has_capability(&data, "dataSecuritySearchScan");
     let stores = work
-        .claim_data_security_work(&probe.id, poll_started_at)
+        .claim_data_security_work(&probe.id, poll_started_at, reads_search_clusters)
         .await
         .map_err(|err| work_store_failure(&err))?;
+    let next_due_at = if stores.is_empty() {
+        work.next_data_security_due_at(&probe.id, poll_started_at, reads_search_clusters)
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
     record_pending_work_hint(
         &state,
         &probe.id,
         pending_work_feature::DATA_SECURITY,
         !stores.is_empty(),
         poll_started_at,
-        None,
+        next_due_at,
     )
     .await;
     Ok((StatusCode::OK, Json(json!({ "stores": stores }))).into_response())

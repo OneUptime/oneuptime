@@ -19,7 +19,7 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, SecondsFormat, Utc};
-use ou_cache::LocalCacheBackend;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::relation_id::{read as read_id, read_consistent, stamp};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
@@ -187,6 +187,7 @@ pub(super) fn register(
         Arc::new(RunHooks {
             postgres: deps.postgres.clone(),
             dashboard_url: deps.dashboard_url.clone(),
+            cache: deps.cache.clone(),
         }),
     )?;
     registry.register(
@@ -3158,6 +3159,8 @@ struct RunHooks {
     postgres: Option<PgPool>,
     /// Where the Dashboard is, for the policy's link in its record's feed.
     dashboard_url: DashboardUrl,
+    /// Shared cache for remembering failed initial run feed entries (`OnCallRunStartedFeedPending`).
+    cache: Option<Arc<dyn CacheBackend>>,
 }
 
 impl RunHooks {
@@ -3169,6 +3172,7 @@ impl RunHooks {
             service: ctx.service,
             dashboard_url: &self.dashboard_url,
             run_messages: None,
+            cache: self.cache.as_deref(),
         })
     }
 }

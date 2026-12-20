@@ -26,6 +26,7 @@ pub mod aws_savings;
 pub mod azure;
 pub mod azure_pacing;
 pub mod azure_savings;
+pub mod commitment_inventory;
 pub mod commitments;
 pub mod gcp;
 pub mod gcp_savings;

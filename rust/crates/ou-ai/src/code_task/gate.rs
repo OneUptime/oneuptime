@@ -242,7 +242,7 @@ impl Gate<'_> {
 
     /// `CodeFixReadiness.getLlmProviderCheck`: no provider, or a metered one whose credits
     /// are used up.
-    async fn llm_provider_blocker(
+    pub(crate) async fn llm_provider_blocker(
         &self,
         project_id: Uuid,
         project: &crate::store::ProjectAiRow,

@@ -17,10 +17,12 @@
 //! savings are read again within the hour.
 
 use super::accounts::{load_account_rows, AccountRow};
+use super::commitment_inventory::{write_commitments, CommitmentInventoryRead};
 use super::lane::{CostLane, CLOUD_COSTS_RETRY_MINUTES};
 use super::records::{AccountOutcome, CostState, ReadBudget, CLOUD_COST_DEFAULT_CURRENCY};
 use super::summary::iso;
 use super::{aws_savings, azure_savings, gcp_savings, right_sizing};
+use crate::cloud_budgets::commitments::CommitmentEvaluator;
 use crate::cloud_budgets::words::round_cost;
 use crate::cloud_savings::cloud::{CloudError, FailureKind};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -194,6 +196,9 @@ pub struct SavingsRead {
     /// What each account's commitments cover, by the account they are read from: an AWS
     /// organization's management account's are every account's ([`super::commitments`]).
     pub commitments: Vec<(String, Map<String, Value>)>,
+    /// The accounts' individual commitments themselves, kept as `CloudCommitment` rows so
+    /// commitment alerts can be judged against them ([`super::commitment_inventory`]).
+    pub commitment_inventory: Option<CommitmentInventoryRead>,
 }
 
 /// What the lane did (`CloudSavingsLaneOutcome`).
@@ -1098,10 +1103,25 @@ async fn keep_savings(
         })
         .collect();
     let stored = load_savings_by_account(pool, project_id, &cloud_account_ids).await?;
-    let commitments: HashMap<String, &Map<String, Value>> = read
+    let commitments: HashMap<String, Map<String, Value>> = read
         .commitments
         .iter()
-        .map(|(account_id, summary)| (js::trim(account_id).to_lowercase(), summary))
+        .map(|(account_id, summary)| {
+            let mut summary = summary.clone();
+            if let Some(inventory) = &read.commitment_inventory {
+                let mut status = Map::new();
+                status.insert("state".to_string(), json!(inventory.state.as_str()));
+                if let Some(message) = inventory
+                    .message
+                    .as_deref()
+                    .filter(|message| !message.is_empty())
+                {
+                    status.insert("message".to_string(), json!(message));
+                }
+                summary.insert("inventory".to_string(), Value::Object(status));
+            }
+            (js::trim(account_id).to_lowercase(), summary)
+        })
         .collect();
 
     for outcome in &read.accounts {
@@ -1112,7 +1132,7 @@ async fn keep_savings(
         let mut summary =
             summarize_account_savings(stored.get(&row.id).map_or(&[][..], Vec::as_slice), now);
         if let Some(kept) = keep_commitments(
-            commitments.get(&account_key).copied(),
+            commitments.get(&account_key),
             stored_commitments(row.savings_summary.as_ref()),
         ) {
             summary.insert("commitments".to_string(), Value::Object(kept));
@@ -1129,6 +1149,46 @@ async fn keep_savings(
             .execute(pool)
             .await?;
     }
+
+    // Keep the accounts' commitments in step (`CloudCommitmentWriter`) and evaluate commitment
+    // alerts against them right away. A list that could not be read at all keeps what it had.
+    let evaluator = CommitmentEvaluator::new(lane.deps);
+    if let Some(inventory) = &read.commitment_inventory {
+        if inventory.state == CostState::Reading || !inventory.records.is_empty() {
+            let fallback_account_id = read
+                .commitments
+                .first()
+                .map(|(account_id, _)| account_id.as_str())
+                .filter(|id| !id.is_empty())
+                .or_else(|| {
+                    read.accounts
+                        .first()
+                        .map(|outcome| outcome.account_id.as_str())
+                        .filter(|id| !id.is_empty())
+                });
+            let kept = write_commitments(
+                pool,
+                project_id,
+                provider,
+                inventory,
+                &row_ids(&rows),
+                &read_accounts(&read.accounts),
+                fallback_account_id,
+                now,
+            )
+            .await?;
+            evaluator
+                .resolve_gone(project_id, &kept.orphaned_alert_ids)
+                .await;
+        }
+    }
+    if let Err(err) = evaluator.evaluate_project(project_id, now).await {
+        tracing::error!(
+            project_id = %project_id,
+            "Cloud commitments of project {project_id} could not be checked: {err}"
+        );
+    }
+
     Ok((written.created + written.updated, right_sizing.kept))
 }
 

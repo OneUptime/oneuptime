@@ -63,6 +63,7 @@ use ou_cache::CacheBackend;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
 use ou_config::{AppConfig, DatastoreConfig, EnvSource, FeatureSet};
 use ou_crypto::decrypt_with_rotation;
+use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::SqlxPgExecutor;
 use ou_domain_core::cloud_budgets::routes::{routes as cloud_budget_routes, BudgetRoutesState};
@@ -1851,6 +1852,7 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         twilio_status_callback_checks: Some(Arc::new(twilio_status_callback_checks)),
         keypad_signing_secret: context.signing_key.active_key().to_string(),
         keypad_answers: context.database.keypad_answers(),
+        run_feed: context.database.on_call_run_feed(),
         gateway_client,
         gateway_callback_token,
         telegram_client: Some(Arc::new(TelegramClient::default())),
@@ -2490,9 +2492,11 @@ fn ai(
         ai_core.billing,
         ai_core.store as Arc<dyn ou_ai::store::ProjectAiStore>,
     )
-    .with_first_responder_hold_releaser(Arc::new(DomainAiFirstResponderHoldReleaser(
-        context.datastores.postgres.clone(),
-    )))
+    .with_first_responder_hold_releaser(Arc::new(DomainAiFirstResponderHoldReleaser {
+        pool: context.datastores.postgres.clone(),
+        run_feed: context.database.on_call_run_feed(),
+    }))
+    .with_run_feed(context.database.on_call_run_feed())
     // Test connection and Ask AI reach the projects' own MCP servers, directly or through
     // their Runners (#14466).
     .with_external_mcp_servers(external_mcp.store, external_mcp.settings)
@@ -2522,7 +2526,8 @@ fn ai(
     // `ServerProductRoutes` refuse them (#14462).
     state_builder = state_builder
         .with_server_products(products)
-        .with_suggested_fixes(suggested_fixes);
+        .with_suggested_fixes(suggested_fixes)
+        .with_code_tasks(Arc::clone(&code_state));
     if let Some(ch_client) =
         ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
     {
@@ -2738,7 +2743,10 @@ pub(crate) fn ai_clickhouse_query_client(
 /// "Page now" (`POST /ai-first-responder/page-now`, `#14463` Finding 6),
 /// setting `aiHoldOutcome = 'Page now pressed'`, scheduling immediate paging,
 /// and posting an incident/alert feed entry.
-struct DomainAiFirstResponderHoldReleaser(sqlx::PgPool);
+struct DomainAiFirstResponderHoldReleaser {
+    pool: sqlx::PgPool,
+    run_feed: OnCallRunFeedRelay,
+}
 
 #[async_trait::async_trait]
 impl ou_ai::pipelines::AiFirstResponderHoldReleaser for DomainAiFirstResponderHoldReleaser {
@@ -2759,13 +2767,14 @@ impl ou_ai::pipelines::AiFirstResponderHoldReleaser for DomainAiFirstResponderHo
         } else {
             trimmed
         };
-        ou_ai::release_first_responder_holds_in_pg(
-            &self.0,
+        ou_ai::release_first_responder_holds_in_pg_with_feed(
+            &self.pool,
             project_uuid,
             is_alert,
             record_uuid,
             effective_reason,
             chrono::Utc::now(),
+            Some(&self.run_feed),
         )
         .await
         .map_err(ou_ai::AiError::Internal)

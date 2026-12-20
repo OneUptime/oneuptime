@@ -21,7 +21,9 @@
 use super::text::DirectPagePager;
 use super::text::{as_sentence, direct_page_pager, has_markdown, join, m, md, policy, t, trimmed};
 use crate::escalation::{RUN_NOBODY_NOTIFIED_MESSAGE, RUN_WENT_THROUGH_EVERY_RULE_MESSAGE};
+use crate::policy_runs::page_again::ON_CALL_ACKNOWLEDGEMENT_TIMEOUT_MAX_PAGES_AGAIN;
 use ou_markdown::MarkdownText;
+use std::collections::HashSet;
 
 /// A run's status: it waits to page (`OnCallDutyPolicyStatus.Waiting`).
 pub const RUN_WAITING: &str = "Waiting";
@@ -87,6 +89,153 @@ fn is_everybody_passed_on(message: &str) -> bool {
 /// (`isOnCallPolicyRunNobodyNotifiedMessage`).
 fn is_nobody_notified(message: &str) -> bool {
     message == RUN_NOBODY_NOTIFIED_MESSAGE || message == LEGACY_RUN_NOBODY_NOTIFIED_MESSAGE
+}
+
+/// Maximum length of a single rule name inside [`get_on_call_policy_run_started_early_reason`]
+/// (`STARTED_EARLY_RULE_NAME_MAX_LENGTH`).
+const STARTED_EARLY_RULE_NAME_MAX_LENGTH: usize = 150;
+
+/// Why a waiting run started paging early after its record changed
+/// (`OnCallDutyPolicyRunWait.getOnCallPolicyRunStartedEarlyReason`):
+///
+/// - `"The alert now matches on-call rule \"P1 alerts\", which pages right away."`
+/// - `"The incident now matches on-call rules \"P1\" and \"Payments\", which page right away."`
+/// - `"The alert now matches on-call rules \"R1\", \"R2\" and 1 more, which page right away."`
+pub fn get_on_call_policy_run_started_early_reason(
+    record_kind: &str,
+    rule_names: &[String],
+) -> String {
+    let subject = match record_kind {
+        "alert" => "The alert".to_string(),
+        "incident" => "The incident".to_string(),
+        "alert episode" => "The alert episode".to_string(),
+        "incident episode" => "The incident episode".to_string(),
+        other => format!("The {other}"),
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut quoted: Vec<String> = Vec::new();
+    for raw in rule_names {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let clipped = if trimmed.chars().count() > STARTED_EARLY_RULE_NAME_MAX_LENGTH {
+            let prefix: String = trimmed
+                .chars()
+                .take(STARTED_EARLY_RULE_NAME_MAX_LENGTH - 1)
+                .collect();
+            format!("{prefix}…")
+        } else {
+            trimmed.to_string()
+        };
+        if seen.insert(clipped.clone()) {
+            quoted.push(format!("\"{clipped}\""));
+        }
+    }
+    match quoted.len() {
+        0 => format!("{subject} now matches an on-call rule that pages right away."),
+        1 => format!(
+            "{subject} now matches on-call rule {}, which pages right away.",
+            quoted[0]
+        ),
+        2 => format!(
+            "{subject} now matches on-call rules {} and {}, which page right away.",
+            quoted[0], quoted[1]
+        ),
+        n => format!(
+            "{subject} now matches on-call rules {}, {} and {} more, which page right away.",
+            quoted[0],
+            quoted[1],
+            n - 2
+        ),
+    }
+}
+
+/// A timeout in English words (`describeOnCallAcknowledgementTimeout`):
+/// `"30 minutes"`, `"1 minute"`, `"1 hour"`, `"1 hour 30 minutes"`, `"24 hours"`.
+pub fn describe_acknowledgement_timeout(minutes: i64) -> String {
+    let whole = minutes.max(0);
+    let hours = whole / 60;
+    let rest = whole % 60;
+    let minutes_text = if rest == 1 {
+        "1 minute".to_string()
+    } else {
+        format!("{rest} minutes")
+    };
+    if hours == 0 {
+        return minutes_text;
+    }
+    let hours_text = if hours == 1 {
+        "1 hour".to_string()
+    } else {
+        format!("{hours} hours")
+    };
+    if rest == 0 {
+        hours_text
+    } else {
+        format!("{hours_text} {minutes_text}")
+    }
+}
+
+/// Which page again of how many, saying so when it is the last (`getOnCallPageAgainPlaceWithLast`):
+/// `"1 of 5"`, `"5 of 5, the last time"`.
+pub fn page_again_place_with_last(page_again_number: i64) -> String {
+    let max = ON_CALL_ACKNOWLEDGEMENT_TIMEOUT_MAX_PAGES_AGAIN;
+    if page_again_number >= max {
+        format!("{page_again_number} of {max}, the last time")
+    } else {
+        format!("{page_again_number} of {max}")
+    }
+}
+
+/// Input to [`run_paged_again_markdown`] (`OnCallFeedText.getRunPagedAgainMarkdown`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunPagedAgainFeedTextInput {
+    /// The policy, as a link to it in the Dashboard.
+    pub policy_link: MarkdownText,
+    /// Which page again, starting at 1.
+    pub page_again_number: i64,
+    /// The policy's acknowledgement timeout in minutes.
+    pub minutes: i64,
+    /// `"incident"`, `"alert"`, `"incident episode"`, or `"alert episode"`.
+    pub record_kind: String,
+    /// Who acknowledged it last, as a Markdown link to them, when somebody did.
+    pub acknowledged_by: Option<MarkdownText>,
+}
+
+/// A page again, as it starts (`OnCallFeedText.getRunPagedAgainMarkdown`):
+/// `"On-call policy **PolicyX** is paging again (1 of 5): the incident is still not resolved 30 minutes after **[Ana Lopez](...)** acknowledged it."`
+pub fn run_paged_again_markdown(input: &RunPagedAgainFeedTextInput) -> String {
+    let place = page_again_place_with_last(input.page_again_number);
+    let after = describe_acknowledgement_timeout(input.minutes);
+    let kind_trimmed = input.record_kind.trim();
+    let record_kind = if kind_trimmed.is_empty() {
+        "record"
+    } else {
+        kind_trimmed
+    };
+    let acknowledged = match input.acknowledged_by.as_ref() {
+        Some(who) if has_markdown(Some(who)) => md(&["**", "** acknowledged it"], &[m(who)]),
+        _ => md(&["it was acknowledged"], &[]),
+    };
+    md(
+        &[
+            "",
+            " is paging again (",
+            "): the ",
+            " is still not resolved ",
+            " after ",
+            ".",
+        ],
+        &[
+            m(&policy(&input.policy_link, false)),
+            t(&place),
+            t(record_kind),
+            t(&after),
+            m(&acknowledged),
+        ],
+    )
+    .to_string()
 }
 
 /// A run starting (`getRunStartedMarkdown`'s input).
@@ -542,6 +691,65 @@ mod tests {
         assert_eq!(
             direct(RUN_COMPLETED, DirectPagePager::default(), "Done"),
             "OneUptime stopped paging.\n\nDone."
+        );
+    }
+
+    #[test]
+    fn started_early_reason_and_paged_again_match_node_wording() {
+        assert_eq!(
+            get_on_call_policy_run_started_early_reason("alert", &[]),
+            "The alert now matches an on-call rule that pages right away."
+        );
+        assert_eq!(
+            get_on_call_policy_run_started_early_reason("alert", &["P1 alerts".to_string()]),
+            "The alert now matches on-call rule \"P1 alerts\", which pages right away."
+        );
+        assert_eq!(
+            get_on_call_policy_run_started_early_reason(
+                "incident",
+                &[
+                    "P1".to_string(),
+                    "Payments".to_string(),
+                    "P1".to_string(),
+                ],
+            ),
+            "The incident now matches on-call rules \"P1\" and \"Payments\", which page right away."
+        );
+        assert_eq!(
+            get_on_call_policy_run_started_early_reason(
+                "alert episode",
+                &["R1".to_string(), "R2".to_string(), "R3".to_string()],
+            ),
+            "The alert episode now matches on-call rules \"R1\", \"R2\" and 1 more, which page right away."
+        );
+
+        assert_eq!(describe_acknowledgement_timeout(1), "1 minute");
+        assert_eq!(describe_acknowledgement_timeout(30), "30 minutes");
+        assert_eq!(describe_acknowledgement_timeout(60), "1 hour");
+        assert_eq!(describe_acknowledgement_timeout(90), "1 hour 30 minutes");
+        assert_eq!(describe_acknowledgement_timeout(1440), "24 hours");
+
+        let policy_link = md(&["[Payments](https://x/p)"], &[]);
+        let ana = md(&["[Ana Lopez](https://x/u)"], &[]);
+        assert_eq!(
+            run_paged_again_markdown(&RunPagedAgainFeedTextInput {
+                policy_link: policy_link.clone(),
+                page_again_number: 1,
+                minutes: 30,
+                record_kind: "incident".to_string(),
+                acknowledged_by: Some(ana),
+            }),
+            "On-call policy **[Payments](https://x/p)** is paging again (1 of 5): the incident is still not resolved 30 minutes after **[Ana Lopez](https://x/u)** acknowledged it."
+        );
+        assert_eq!(
+            run_paged_again_markdown(&RunPagedAgainFeedTextInput {
+                policy_link,
+                page_again_number: 5,
+                minutes: 90,
+                record_kind: "alert".to_string(),
+                acknowledged_by: None,
+            }),
+            "On-call policy **[Payments](https://x/p)** is paging again (5 of 5, the last time): the alert is still not resolved 1 hour 30 minutes after it was acknowledged."
         );
     }
 }

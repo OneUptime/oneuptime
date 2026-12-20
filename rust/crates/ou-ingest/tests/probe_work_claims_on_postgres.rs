@@ -1047,11 +1047,16 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     let (st, sec_work) = post_json(
         &router,
         "/probe/data-security/work",
-        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "probeCapabilities": ["dataSecurityScan", "dataSecuritySearchScan"]
+        }),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(sec_work["stores"][0]["dataStoreId"], ds_id.to_string());
+    assert_eq!(sec_work["stores"][0]["engine"], "postgresql");
     assert_eq!(
         sec_work["stores"][0]["probeConnectionVariable"],
         "ONEUPTIME_DATASTORE_WAREHOUSE"
@@ -2092,6 +2097,223 @@ async fn issue_15709_packet_capture_response_ingest_validates_pcap_size_truncati
         failed_row.1.as_deref(),
         Some("The probe could not run this capture.")
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn data_security_work_claim_enriches_settings_custom_types_shadow_drafts_and_gates_capabilities(
+) -> TestResult {
+    let Some((_db, pool, _state, _jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let project_id = insert_project(&pool).await?;
+    let probe_key = format!("ds-claim-{}", Uuid::new_v4());
+    let probe_id = insert_probe(&pool, Some(project_id), &probe_key, false).await?;
+    let global_probe_key = format!("ds-global-{}", Uuid::new_v4());
+    let global_probe_id = insert_probe(&pool, None, &global_probe_key, true).await?;
+
+    // Project Data Security settings, custom data type, and proving shadow draft.
+    let setting_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DataSecuritySetting"
+             ("_id", "version", "projectId", "isContentScanEnabled", "maxRowsPerTable",
+              "maxTablesPerScan", "maxBytesPerScan", "disabledDataTypeIds", "allowedValues",
+              "isModelScanEnabled")
+           VALUES ($1, 1, $2, true, 420, 75, 12345678, $3::jsonb, $4::jsonb, false)"#,
+    )
+    .bind(setting_id)
+    .bind(project_id)
+    .bind(json!(["ip-address"]))
+    .bind(json!(["test@example.com"]))
+    .execute(&pool)
+    .await?;
+
+    let custom_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DataSecurityCustomDataType"
+             ("_id", "version", "projectId", "name", "category", "sensitivity",
+              "pattern", "ignoreCase", "keywords", "requiresKeyword", "nameHints",
+              "validator", "isEnabled")
+           VALUES ($1, 1, $2, 'Employee Code', 'Contact and identity', 'Confidential',
+                   'EMP-[0-9]{6}', true, $3::jsonb, false, $4::jsonb, 'None', true)"#,
+    )
+    .bind(custom_id)
+    .bind(project_id)
+    .bind(json!(["employee"]))
+    .bind(json!(["emp code"]))
+    .execute(&pool)
+    .await?;
+
+    let pg_store_id = Uuid::new_v4();
+    let es_store_id = Uuid::new_v4();
+    let global_store_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "DataStore"
+             ("_id", "version", "projectId", "name", "storeKey", "kind", "scanProbeId",
+              "isContentScanEnabled", "probeConnectionVariable", "scanExclusions",
+              "contentScanState")
+           VALUES ($1, 1, $2, 'app-pg', $3, 'Postgres', $4, true, 'PROD_APP_PG',
+                   $5::jsonb, $6::jsonb)"#,
+    )
+    .bind(pg_store_id)
+    .bind(project_id)
+    .bind(format!("pg-{}", pg_store_id.simple()))
+    .bind(probe_id)
+    .bind(json!(["audit.*"]))
+    .bind(json!({ "model": { "resumeAt": "public.customers" } }))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "DataStore"
+             ("_id", "version", "projectId", "name", "storeKey", "kind", "scanProbeId",
+              "isContentScanEnabled", "probeConnectionVariable")
+           VALUES ($1, 1, $2, 'app-es', $3, 'Elasticsearch', $4, true, 'PROD_APP_ES')"#,
+    )
+    .bind(es_store_id)
+    .bind(project_id)
+    .bind(format!("es-{}", es_store_id.simple()))
+    .bind(probe_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "DataStore"
+             ("_id", "version", "projectId", "name", "storeKey", "kind", "scanProbeId",
+              "isContentScanEnabled", "probeConnectionVariable")
+           VALUES ($1, 1, $2, 'global-pg', $3, 'Postgres', $4, true, 'GLOBAL_PG')"#,
+    )
+    .bind(global_store_id)
+    .bind(project_id)
+    .bind(format!("global-{}", global_store_id.simple()))
+    .bind(global_probe_id)
+    .execute(&pool)
+    .await?;
+
+    let proposal_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DataSecurityAiProposal"
+             ("_id", "version", "projectId", "kind", "work", "safety", "status", "title",
+              "planKey", "planFingerprint", "autonomy", "plan")
+           VALUES ($1, 1, $2, 'AddDataType', 'Judge', 'ChangesWhatIsFound', 'Proving',
+                   'Draft badge', $3, $4, 'Suggest', $5::jsonb)"#,
+    )
+    .bind(proposal_id)
+    .bind(project_id)
+    .bind(format!("plan-{}", proposal_id.simple()))
+    .bind(format!("fp-{}", proposal_id.simple()))
+    .bind(json!({
+        "fields": [{ "dataStoreId": pg_store_id.to_string(), "location": "public.users.badge" }],
+        "draft": {
+            "pattern": "BDG-[0-9]{4}",
+            "ignoreCase": false,
+            "keywords": ["badge"],
+            "requiresKeyword": false,
+            "nameHints": ["badge"],
+            "validator": "None"
+        },
+        "narrowed": {
+            "pattern": "BDG-[0-9]{4}",
+            "ignoreCase": false,
+            "keywords": ["badge"],
+            "requiresKeyword": true,
+            "nameHints": ["badge"],
+            "validator": "None"
+        }
+    }))
+    .execute(&pool)
+    .await?;
+
+    // 1. A probe without `dataSecurityScan` claims nothing.
+    let (st, resp) = post_json(
+        &router,
+        "/probe/data-security/work",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(resp["stores"], json!([]));
+
+    // 2. A global probe never claims customer stores even with capabilities.
+    let (st, resp) = post_json(
+        &router,
+        "/probe/data-security/work",
+        json!({
+            "probeId": global_probe_id.to_string(),
+            "probeKey": global_probe_key,
+            "probeCapabilities": ["dataSecurityScan", "dataSecuritySearchScan"],
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(resp["stores"], json!([]));
+
+    // 3. A probe with `dataSecurityScan` (but NOT `dataSecuritySearchScan`) claims Postgres only
+    //    and receives all enriched `DataSecurityProbeStoreWork` fields.
+    let (st, resp) = post_json(
+        &router,
+        "/probe/data-security/work",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "probeCapabilities": ["dataSecurityScan"],
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let stores = resp["stores"].as_array().ok_or("expected stores array")?;
+    assert_eq!(stores.len(), 1, "expected only Postgres claimed: {resp}");
+    let pg_work = &stores[0];
+    assert_eq!(pg_work["dataStoreId"], pg_store_id.to_string());
+    assert_eq!(pg_work["engine"], "postgresql");
+    assert_eq!(pg_work["probeConnectionVariable"], "PROD_APP_PG");
+    assert_eq!(pg_work["limits"]["maxRowsPerTable"], json!(420));
+    assert_eq!(pg_work["limits"]["maxTables"], json!(75));
+    assert_eq!(pg_work["limits"]["maxBytesTotal"], json!(12_345_678));
+    assert_eq!(pg_work["limits"]["timeLimitInSeconds"], json!(600));
+    assert_eq!(pg_work["exclusions"], json!(["audit.*"]));
+    assert_eq!(pg_work["disabledDataTypeIds"], json!(["ip-address"]));
+    assert_eq!(pg_work["allowedValues"], json!(["test@example.com"]));
+    assert_eq!(pg_work["findNamesAndAddresses"], json!(false));
+    assert_eq!(pg_work["modelResumeAt"], json!("public.customers"));
+    let fp_key = pg_work["fingerprintKey"]
+        .as_str()
+        .ok_or("missing fingerprintKey")?;
+    assert_eq!(fp_key.len(), 64, "fingerprintKey must be 64-char hex HMAC");
+    assert_eq!(
+        pg_work["customDataTypes"][0]["dataTypeId"],
+        json!(format!("custom:{custom_id}"))
+    );
+    assert_eq!(
+        pg_work["customDataTypes"][0]["pattern"],
+        json!("EMP-[0-9]{6}")
+    );
+    let shadows = pg_work["shadowDataTypes"]
+        .as_array()
+        .ok_or("missing shadowDataTypes")?;
+    assert_eq!(shadows.len(), 2);
+    assert_eq!(shadows[0]["key"], json!(format!("{proposal_id}:draft")));
+    assert_eq!(shadows[1]["key"], json!(format!("{proposal_id}:narrowed")));
+
+    // 4. A probe with `dataSecuritySearchScan` now claims the Elasticsearch store with engine="search".
+    let (st, resp) = post_json(
+        &router,
+        "/probe/data-security/work",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "probeCapabilities": ["dataSecurityScan", "dataSecuritySearchScan"],
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let stores = resp["stores"].as_array().ok_or("expected stores array")?;
+    assert_eq!(stores.len(), 1, "expected Elasticsearch claimed: {resp}");
+    assert_eq!(stores[0]["dataStoreId"], es_store_id.to_string());
+    assert_eq!(stores[0]["engine"], "search");
+    assert_eq!(stores[0]["shadowDataTypes"], json!([]));
 
     Ok(())
 }

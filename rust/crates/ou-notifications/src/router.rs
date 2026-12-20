@@ -175,6 +175,9 @@ pub struct NotificationRouterState {
     /// answered, once the server fills it ([`with_pg_stores`](Self::with_pg_stores) hands it to
     /// the store).
     pub keypad_answers: crate::on_call_answers::OnCallKeypadAnswersRelay,
+    /// Relays on-call run endings written directly by notification keypad stores into
+    /// `ou-domain-incidents`' record feed (`OnCallDutyPolicyExecutionLogService.addRunStatusToFeed`).
+    pub run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay,
     /// Optional AWS account root ARN for `GET /smtp-config/aws-role-setup`.
     pub server_aws_trusted_principal_arn: Option<String>,
     pub gateway_client: Option<Arc<CallAndSmsGatewayClient>>,
@@ -327,6 +330,7 @@ impl Default for NotificationRouterState {
             incoming_call_store: None,
             data_store: None,
             keypad_answers: crate::on_call_answers::OnCallKeypadAnswersRelay::default(),
+            run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay::default(),
             server_aws_trusted_principal_arn: None,
             gateway_client: None,
             gateway_callback_token: None,
@@ -453,7 +457,8 @@ impl NotificationRouterState {
     ) -> Self {
         let data_store: Arc<dyn stores::NotificationDataStore> = Arc::new(
             stores::PgNotificationDataStore::new(pool.clone(), Arc::clone(&service))
-                .with_keypad_answers(self.keypad_answers.clone()),
+                .with_keypad_answers(self.keypad_answers.clone())
+                .with_run_feed(self.run_feed.clone()),
         );
         let incoming_store: Arc<dyn incoming_call::IncomingCallStore> = Arc::new(
             incoming_call::PgIncomingCallStore::new(pool.clone(), Arc::clone(&data_store)),
@@ -464,7 +469,8 @@ impl NotificationRouterState {
         };
         let keypad: Arc<dyn call_keypad::CallKeypadHandler> = Arc::new(
             call_keypad::PgCallKeypadHandler::new(pool, Arc::clone(&data_store), replay_guard)
-                .with_keypad_answers(self.keypad_answers.clone()),
+                .with_keypad_answers(self.keypad_answers.clone())
+                .with_run_feed(self.run_feed.clone()),
         );
         if self.user_emails.is_none() {
             self.user_emails = Some(Arc::new(PgUserEmails::new(service)));

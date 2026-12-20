@@ -17,7 +17,7 @@ use ou_schema_ir::PgTableDescriptor;
 use ou_wire::LIMIT_MAX;
 use serde_json::{Map, Value};
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use thiserror::Error;
 use uuid::Uuid;
@@ -196,6 +196,15 @@ pub struct UpdateBy {
     /// When `true`, an on-update workflow event reaches only workflows that explicitly watch
     /// a column this update changed (`HEARD_ONLY_WHERE_WATCHED_KEY`, issue `#9019` / `#14146`).
     pub heard_only_where_watched: bool,
+    /// Columns the database computes in the `UPDATE` itself, keyed by column name with an SQL
+    /// expression over the row's own columns (Node's `DatabaseService.getRowWriteSql`).
+    ///
+    /// Set only by server code or hooks, never by client input. Each valid column here overrides
+    /// any literal in `data` for that column during SQL compilation, counts as changing before
+    /// the write (what PostgreSQL will store is unknown until the `UPDATE` runs), and is compared
+    /// against its post-write stored value afterward so realtime and workflow events follow what
+    /// the database actually changed.
+    pub row_write_sql: BTreeMap<String, String>,
 }
 
 impl UpdateBy {
@@ -211,6 +220,7 @@ impl UpdateBy {
             props,
             narrowed_by: Vec::new(),
             heard_only_where_watched: false,
+            row_write_sql: BTreeMap::new(),
         }
     }
 

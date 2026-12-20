@@ -21,7 +21,10 @@ use super::channels::{
     is_out_or_sending, notification_news, OnCallPageChannel, OnCallPageNotification,
     OnCallPageNotificationEvent, PageAnswer, CHANNEL_COLUMNS,
 };
-use super::runs::{news_of_status_change, tell_run, RunFeedNews};
+use super::runs::{
+    news_of_status_change, recover_pending_initial_feed_entry,
+    recover_started_feed_entry_for_escalation, recover_waiting_feed_entry, tell_run, RunFeedNews,
+};
 use super::text::{
     direct_page_step_markdown, direct_page_step_notification_markdown,
     is_level_skipped_by_escalation, is_machine_answered, is_passed_on_skip_line, read_call_outcome,
@@ -29,8 +32,12 @@ use super::text::{
     StepFeedTextInput, ALREADY_PAGED_TIMELINE_MESSAGE, STEP_ACKNOWLEDGED, STEP_ALREADY_PAGED,
     STEP_ERROR, STEP_NOTIFICATION_SENT, STEP_PASSED_ON, STEP_SKIPPED,
 };
+use crate::policy_runs::in_flight::StartedFeedPending;
 use crate::policy_runs::run_message::{RunMessageConfig, RunMessageRefresher};
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_cache::CacheBackend;
+use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedTeller};
 use ou_db_pg::PgService;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::alert_episode_feed::{
@@ -68,6 +75,8 @@ pub struct PagingFeedDeps<'a> {
     pub dashboard_url: &'a DashboardUrl,
     /// What draws the run's Slack and Microsoft Teams message again.
     pub run_messages: Option<&'a RunMessageRefresher>,
+    /// Shared cache holding `OnCallRunStartedFeedPending` retry markers (`#13627`).
+    pub cache: Option<&'a dyn CacheBackend>,
 }
 
 impl std::fmt::Debug for PagingFeedDeps<'_> {
@@ -86,6 +95,7 @@ pub struct PagingFeed {
     service: Arc<PgService>,
     dashboard_url: DashboardUrl,
     run_messages: Option<RunMessageRefresher>,
+    cache: Option<Arc<dyn CacheBackend>>,
 }
 
 impl std::fmt::Debug for PagingFeed {
@@ -106,6 +116,7 @@ impl PagingFeed {
             service,
             dashboard_url,
             run_messages: None,
+            cache: None,
         }
     }
 
@@ -116,6 +127,13 @@ impl PagingFeed {
         self
     }
 
+    /// The same, keeping failed initial feed writes in `cache` for worker retry (`#13627`).
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.cache = Some(cache);
+        self
+    }
+
     /// What it is written with.
     pub fn deps(&self) -> PagingFeedDeps<'_> {
         PagingFeedDeps {
@@ -123,6 +141,7 @@ impl PagingFeed {
             service: &self.service,
             dashboard_url: &self.dashboard_url,
             run_messages: self.run_messages.as_ref(),
+            cache: self.cache.as_deref(),
         }
     }
 
@@ -145,6 +164,28 @@ impl PagingFeed {
     /// ([`super::runs`]).
     pub async fn tell_run(&self, run_id: Uuid, news: RunFeedNews) {
         tell_run(self.deps(), run_id, news).await;
+    }
+
+    /// Retries a pending initial `"started"` or `"waiting"` feed entry from
+    /// `OnCallRunStartedFeedPending` (`recoverPendingInitialFeedEntry`, `#13627`).
+    pub async fn recover_pending_initial_feed_entry(
+        &self,
+        run_id: Uuid,
+        pending: &StartedFeedPending,
+    ) {
+        recover_pending_initial_feed_entry(self.deps(), run_id, pending).await;
+    }
+
+    /// Ensures a run handed over to its escalation has its `"started"` feed entry written before
+    /// Level 1 pages (`recoverStartedFeedEntryForEscalation`, `#13627`).
+    pub async fn recover_started_feed_entry_for_escalation(&self, run_id: Uuid) {
+        recover_started_feed_entry_for_escalation(self.deps(), run_id).await;
+    }
+
+    /// Ensures an existing `Waiting` run discovered during take-over has its `"is not paging yet"`
+    /// feed entry written (`recoverWaitingFeedEntry`, `#13627`).
+    pub async fn recover_waiting_feed_entry(&self, run_id: Uuid) {
+        recover_waiting_feed_entry(self.deps(), run_id).await;
     }
 
     /// The run `run_id` was written with status `after`, having had `before` (none: it was
@@ -176,6 +217,22 @@ impl PagingFeed {
     ) {
         let before = status_before.map(|before| (id, before.to_string()));
         notifications_status_written(self.deps(), &[id], status, before.as_slice()).await;
+    }
+}
+
+#[async_trait]
+impl OnCallRunFeedTeller for PagingFeed {
+    async fn tell_run(&self, run_id: Uuid, news: OnCallRunFeedNews) {
+        let mapped = match news {
+            OnCallRunFeedNews::Created => RunFeedNews::Created,
+            OnCallRunFeedNews::StartedFromWaiting => RunFeedNews::StartedFromWaiting,
+            OnCallRunFeedNews::StatusWritten => RunFeedNews::StatusWritten,
+        };
+        tell_run(self.deps(), run_id, mapped).await;
+    }
+
+    async fn recover_waiting_run(&self, run_id: Uuid) {
+        recover_waiting_feed_entry(self.deps(), run_id).await;
     }
 }
 

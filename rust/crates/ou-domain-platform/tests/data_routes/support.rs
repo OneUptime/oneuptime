@@ -12,6 +12,7 @@ use ou_ai::ProjectLlm;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_platform::data_observability::watched_tables::WatchedTableBilling;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
@@ -149,6 +150,14 @@ impl Platform {
     ) -> TestResult<Option<Self>> {
         Self::start_composed(None, Arc::new(NothingHeldBack), |state| {
             state.with_bi_transport(transport)
+        })
+        .await
+    }
+
+    /// The platform of a server whose cloud client is `clouds`: a test's local fake cloud.
+    pub async fn start_with_clouds(clouds: Arc<Clouds>) -> TestResult<Option<Self>> {
+        Self::start_composed(None, Arc::new(NothingHeldBack), |state| {
+            state.with_clouds(clouds)
         })
         .await
     }
