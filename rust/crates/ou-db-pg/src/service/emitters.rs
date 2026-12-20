@@ -1,0 +1,578 @@
+//! Lifecycle hooks (`PgHooks`) and Audit, Workflow, and Realtime event emitters.
+
+use super::PgRow;
+use crate::metadata::find_column;
+use crate::props::{DbError, InteractionProps};
+use crate::session_audit::{SessionAuditEvent, SignInFailureAuditEvent};
+use async_trait::async_trait;
+use ou_cache::PubSubBackend;
+use ou_schema_ir::PgTableDescriptor;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+use uuid::Uuid;
+
+// ============================================================================
+// 5. Async PgHooks & Audit / Workflow / Realtime Emitters
+// ============================================================================
+
+/// Async lifecycle hook interface invoked around CRUD operations unless `props.ignore_hooks`.
+#[async_trait]
+pub trait PgHooks: Send + Sync {
+    /// Runs before `create` (may mutate insert payload).
+    async fn on_before_create(
+        &self,
+        _table: &'static PgTableDescriptor,
+        data: PgRow,
+        _props: &InteractionProps,
+    ) -> Result<PgRow, DbError> {
+        Ok(data)
+    }
+
+    /// Runs after `create` succeeds.
+    async fn on_create_success(
+        &self,
+        _table: &'static PgTableDescriptor,
+        record: PgRow,
+        _props: &InteractionProps,
+    ) -> Result<PgRow, DbError> {
+        Ok(record)
+    }
+
+    /// Runs when `create` returns an error.
+    async fn on_create_error(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _err: &DbError,
+        _props: &InteractionProps,
+    ) {
+    }
+
+    /// Runs before `find_by` (may narrow query).
+    async fn on_before_find(
+        &self,
+        _table: &'static PgTableDescriptor,
+        query: Map<String, Value>,
+        _props: &InteractionProps,
+    ) -> Result<Map<String, Value>, DbError> {
+        Ok(query)
+    }
+
+    /// Runs after `find_by` succeeds.
+    async fn on_find_success(
+        &self,
+        _table: &'static PgTableDescriptor,
+        rows: Vec<PgRow>,
+        _props: &InteractionProps,
+    ) -> Result<Vec<PgRow>, DbError> {
+        Ok(rows)
+    }
+
+    /// Runs when `find_by` returns an error.
+    async fn on_find_error(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _err: &DbError,
+        _props: &InteractionProps,
+    ) {
+    }
+
+    /// Runs before `update` (may mutate patch).
+    async fn on_before_update(
+        &self,
+        _table: &'static PgTableDescriptor,
+        data: PgRow,
+        _props: &InteractionProps,
+    ) -> Result<PgRow, DbError> {
+        Ok(data)
+    }
+
+    /// Runs after `update` succeeds.
+    async fn on_update_success(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _id: Uuid,
+        _affected: u64,
+        _props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Runs when `update` returns an error.
+    async fn on_update_error(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _err: &DbError,
+        _props: &InteractionProps,
+    ) {
+    }
+
+    /// Runs before `delete`.
+    async fn on_before_delete(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _id: Uuid,
+        _props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Runs after `delete` succeeds.
+    async fn on_delete_success(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _id: Uuid,
+        _affected: u64,
+        _props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Runs when `delete` returns an error.
+    async fn on_delete_error(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _err: &DbError,
+        _props: &InteractionProps,
+    ) {
+    }
+}
+
+/// No-op default hook implementation.
+#[derive(Debug, Default)]
+pub struct NoopPgHooks;
+
+impl PgHooks for NoopPgHooks {}
+
+/// Structured audit event emitted for `@EnableAuditLog` models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEvent {
+    /// Model table name.
+    pub table_name: String,
+    /// CRUD operation (`create`, `update`, `delete`).
+    pub operation: String,
+    /// Affected record ID.
+    pub record_id: String,
+    /// Tenant/project UUID, if any.
+    pub tenant_id: Option<String>,
+    /// Acting user ID, if any.
+    pub user_id: Option<String>,
+    /// Attribution actor type (`User`, `APIKey`, `MCPOAuth`, `Workflow`, `MasterAdmin`, `System`).
+    pub actor_type: String,
+    /// Attribution actor ID.
+    pub actor_id: Option<String>,
+    /// API key name, if used.
+    pub api_key_name: Option<String>,
+    /// MCP client name, if used.
+    pub mcp_client_name: Option<String>,
+    /// Workflow name, if used.
+    pub workflow_name: Option<String>,
+}
+
+/// One person's saved sign-in settings cleared, as the audit log records it
+/// (`SignInSettingsClearedAuditEvent`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SignInSettingsClearedAudit {
+    /// Whose settings were cleared.
+    pub user_id: Uuid,
+    /// Who cleared them: a master admin, or an owner of every project of theirs.
+    pub cleared_by_user_id: Uuid,
+    /// What was removed, as an entry's `changes`: each with its `field`, `oldValue` and
+    /// `newValue`, never a secret.
+    pub changes: Vec<Value>,
+}
+
+/// Async audit log emitter trait.
+#[async_trait]
+pub trait AuditEmitter: Send + Sync {
+    /// Records an audit event.
+    async fn emit_audit(&self, event: AuditEvent);
+
+    /// Records what happened to people's sessions (Node's `AuditLogService.recordSessionEvents`
+    /// and `recordStatusPageSessionEvents`): nothing for an emitter that keeps no audit log.
+    /// Never fails: an entry that cannot be written is logged, and the sign-in or the sign-out
+    /// goes on.
+    async fn record_session_events(&self, events: Vec<SessionAuditEvent>) {
+        let _ = events;
+    }
+
+    /// Records each of these people's sign-in settings cleared in every project they are a
+    /// member of, as an Update of them by whoever cleared it
+    /// (`AuditLogService.recordSignInSettingsCleared`). Nowhere, unless an edition with an audit
+    /// log says where.
+    async fn record_sign_in_settings_cleared(&self, _events: &[SignInSettingsClearedAudit]) {}
+
+    /// Records failed sign-ins to existing accounts in every project each account's person is a
+    /// member of (`AuditLogService.recordSignInFailures`, issue #6788). Nowhere, unless an
+    /// edition with an audit log says where. Never fails: an entry that cannot be written is
+    /// logged.
+    async fn record_sign_in_failures(&self, _events: Vec<SignInFailureAuditEvent>) {}
+
+    /// Records an Update a write OneUptime made for a person round the database's hooks - a
+    /// merge of exceptions, written with raw SQL - once it has committed (Node's
+    /// `AuditLogService.recordUpdate`): each column `after` holds, from its value in `before` to
+    /// its value in `after`. The `include_columns` are recorded even where the model's audit
+    /// configuration leaves them out because only OneUptime writes them; every other column of
+    /// the model stays as it is configured. Never fails: an entry that cannot be written is
+    /// logged. An emitter that keeps no columns records the event alone.
+    async fn record_update(&self, update: AuditUpdate) {
+        self.emit_audit(update.event).await;
+    }
+}
+
+/// An Update a write round the database's hooks made, as [`AuditEmitter::record_update`] records
+/// it (Node's `recordUpdate` data).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditUpdate {
+    /// The record, who changed it, and how.
+    pub event: AuditEvent,
+    /// The columns it changed, as they were.
+    pub before: Map<String, Value>,
+    /// The same columns, as they are now.
+    pub after: Map<String, Value>,
+    /// The columns recorded even where the model's audit configuration leaves them out
+    /// (`includeColumns`).
+    pub include_columns: Vec<String>,
+}
+
+/// In-memory audit emitter useful for unit/integration tests.
+#[derive(Debug, Default)]
+pub struct RecordingAuditEmitter {
+    events: Mutex<Vec<AuditEvent>>,
+    session_events: Mutex<Vec<SessionAuditEvent>>,
+    sign_in_failures: Mutex<Vec<SignInFailureAuditEvent>>,
+    updates: Mutex<Vec<AuditUpdate>>,
+}
+
+impl RecordingAuditEmitter {
+    /// Returns a snapshot of all recorded audit events.
+    pub fn events(&self) -> Vec<AuditEvent> {
+        self.events.lock().clone()
+    }
+
+    /// Returns a snapshot of every session event recorded.
+    pub fn session_events(&self) -> Vec<SessionAuditEvent> {
+        self.session_events.lock().clone()
+    }
+
+    /// Returns a snapshot of every failed sign-in recorded.
+    pub fn sign_in_failures(&self) -> Vec<SignInFailureAuditEvent> {
+        self.sign_in_failures.lock().clone()
+    }
+
+    /// Returns a snapshot of every Update recorded with its columns.
+    pub fn updates(&self) -> Vec<AuditUpdate> {
+        self.updates.lock().clone()
+    }
+}
+
+#[async_trait]
+impl AuditEmitter for RecordingAuditEmitter {
+    async fn emit_audit(&self, event: AuditEvent) {
+        self.events.lock().push(event);
+    }
+
+    async fn record_session_events(&self, events: Vec<SessionAuditEvent>) {
+        self.session_events.lock().extend(events);
+    }
+
+    async fn record_sign_in_failures(&self, events: Vec<SignInFailureAuditEvent>) {
+        self.sign_in_failures.lock().extend(events);
+    }
+
+    async fn record_update(&self, update: AuditUpdate) {
+        self.updates.lock().push(update);
+    }
+}
+
+/// Workflow trigger event emitted on create/update/delete when model enables workflows
+/// and the record passes the private-record fail-closed guard.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowTriggerEvent {
+    /// Model table name.
+    pub table_name: String,
+    /// Trigger kind (`on-create`, `on-update`, `on-delete`).
+    pub trigger: String,
+    /// Affected record ID.
+    pub record_id: String,
+    /// Tenant/project UUID, if any.
+    pub tenant_id: Option<String>,
+    /// Snapshot of record payload (on `on-update`, only the changed columns with stored values).
+    pub data: PgRow,
+    /// `true` when this `on-update` happened while the record's own create was still running
+    /// (`RecordsBeingCreated`), so `-on-create-or-update` triggers skip it.
+    #[serde(default)]
+    pub is_part_of_create: bool,
+    /// `true` when this bookkeeping update should reach only workflows that explicitly watch
+    /// a column it changed (`HEARD_ONLY_WHERE_WATCHED_KEY`).
+    #[serde(default)]
+    pub heard_only_where_watched: bool,
+    /// Names of `customFields` keys whose stored values changed during this update, when
+    /// `customFields` changed (`UPDATED_CUSTOM_FIELDS_KEY`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_custom_fields: Option<Vec<String>>,
+}
+
+/// Process-wide tracker of records whose create is still in progress (from INSERT until after
+/// `on-create` workflow emission), matching Node's `RecordsBeingCreated.ts`.
+fn records_being_created() -> &'static Mutex<HashMap<String, usize>> {
+    static CREATING: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    CREATING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn creating_record_key(table_name: &str, record_id: &str) -> String {
+    format!("{table_name}:{}", record_id.to_ascii_lowercase())
+}
+
+pub(super) fn is_record_being_created(table_name: &str, record_id: &str) -> bool {
+    records_being_created()
+        .lock()
+        .contains_key(&creating_record_key(table_name, record_id))
+}
+
+pub(super) struct CreateInProgressGuard {
+    key: String,
+}
+
+impl CreateInProgressGuard {
+    pub(super) fn start(table_name: &str, record_id: &str) -> Self {
+        let key = creating_record_key(table_name, record_id);
+        let mut guard = records_being_created().lock();
+        *guard.entry(key.clone()).or_insert(0) += 1;
+        Self { key }
+    }
+}
+
+impl Drop for CreateInProgressGuard {
+    fn drop(&mut self) {
+        let mut guard = records_being_created().lock();
+        if let Some(count) = guard.get_mut(&self.key) {
+            if *count <= 1 {
+                guard.remove(&self.key);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+}
+
+/// Async workflow trigger emitter trait.
+#[async_trait]
+pub trait WorkflowTriggerEmitter: Send + Sync {
+    /// Enqueues a workflow trigger event.
+    async fn emit_workflow(&self, event: WorkflowTriggerEvent);
+}
+
+/// In-memory workflow trigger emitter for tests.
+#[derive(Debug, Default)]
+pub struct RecordingWorkflowEmitter {
+    events: Mutex<Vec<WorkflowTriggerEvent>>,
+}
+
+impl RecordingWorkflowEmitter {
+    /// Returns a snapshot of all emitted workflow events.
+    pub fn events(&self) -> Vec<WorkflowTriggerEvent> {
+        self.events.lock().clone()
+    }
+}
+
+#[async_trait]
+impl WorkflowTriggerEmitter for RecordingWorkflowEmitter {
+    async fn emit_workflow(&self, event: WorkflowTriggerEvent) {
+        self.events.lock().push(event);
+    }
+}
+
+/// Fail-closed privacy helper for callers that only hold an in-memory row snapshot: returns
+/// `true` ONLY when `table` has no `isPrivate` column or `row.isPrivate` is explicitly `false`.
+///
+/// `PgService::emit_workflow` reports every workflow-enabled create, update, and soft-delete event
+/// directly to its configured [`WorkflowTriggerEmitter`] (such as `PgWorkflowTriggerEmitter`),
+/// which decides privacy fail-closed from PostgreSQL so updates and soft deletes of public
+/// incidents, alerts, and episodes start their workflows as on Node (#14145).
+pub fn can_emit_workflow_for_record(table: &PgTableDescriptor, row: &PgRow) -> bool {
+    if find_column(table, "isPrivate").is_none() {
+        return true;
+    }
+    matches!(row.get("isPrivate"), Some(Value::Bool(false)))
+}
+
+/// Realtime pub/sub event published over `ou-cache::PubSubBackend`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RealtimeEvent {
+    /// Model table name.
+    pub table_name: String,
+    /// Event kind (`create`, `update`, `delete`).
+    pub event_type: String,
+    /// Affected record ID.
+    pub record_id: String,
+    /// Tenant/project UUID, if any.
+    pub tenant_id: Option<String>,
+}
+
+/// What a realtime emitter decided, before a write ran, about who may hear of it (Node's
+/// `Realtime.snapshotReadAccess`): opaque to `PgService`, which hands it back with the write's
+/// events. The emitter downcasts it to its own type.
+pub type RealtimeWriteDecision = Arc<dyn std::any::Any + Send + Sync>;
+
+/// Async realtime event emitter trait.
+#[async_trait]
+pub trait RealtimeEventEmitter: Send + Sync {
+    /// Publishes a realtime model change event.
+    async fn emit_realtime(&self, event: RealtimeEvent);
+
+    /// Node's `getRealtimeAccessBeforeDelete`: asked by a delete that tells open pages of it
+    /// (`delete_by`, not `hard_delete_by`) before its `DELETE`, while a read can still find
+    /// `rows` - the rows it is about to delete, each with its `_id` and its tenant column - with
+    /// the caller's `props`. What it decides comes back with each of the delete's events
+    /// (`emit_realtime_delete`). The delete waits for it: an emitter bounds it itself, as Node's
+    /// `BEFORE_WRITE_DECISION_TIMEOUT_IN_MS` does. By default nothing is decided.
+    async fn decide_before_delete(
+        &self,
+        table: &'static PgTableDescriptor,
+        rows: &[PgRow],
+        props: &InteractionProps,
+    ) -> Option<RealtimeWriteDecision> {
+        let _ = (table, rows, props);
+        None
+    }
+
+    /// A delete's event, one per row it deleted, once the `DELETE` has run, with what
+    /// `decide_before_delete` decided for the delete (the same for each of its rows). Not called
+    /// when the `DELETE` fails. By default it is told as any other event (`emit_realtime`).
+    async fn emit_realtime_delete(
+        &self,
+        event: RealtimeEvent,
+        decision: Option<RealtimeWriteDecision>,
+    ) {
+        let _ = decision;
+        self.emit_realtime(event).await;
+    }
+
+    /// Node's `getRealtimeAccessBeforeUpdate`: asked by an update before its `UPDATE`, with the
+    /// rows it is about to change by project (`ids_by_tenant`) and the columns it writes
+    /// (`written`). An emitter that tells the update decides who among
+    /// the pages listening could read the rows before it - when the write names a column some
+    /// read of the table may be narrowed by ([`crate::read_narrowing`]), as it may then take a
+    /// row away from someone. What it decides comes back with each of the update's events
+    /// (`emit_realtime_update`). The update waits for it: an emitter bounds it itself, as Node's
+    /// `BEFORE_WRITE_DECISION_TIMEOUT_IN_MS` does. By default nothing is decided.
+    async fn decide_before_update(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids_by_tenant: &[(String, Vec<String>)],
+        written: &[String],
+    ) -> Option<RealtimeWriteDecision> {
+        let _ = (table, ids_by_tenant, written);
+        None
+    }
+
+    /// An update's event, one per row it changed, with what `decide_before_update` decided for
+    /// the update. By default it is told as any other event (`emit_realtime`).
+    async fn emit_realtime_update(
+        &self,
+        event: RealtimeEvent,
+        decision: Option<RealtimeWriteDecision>,
+    ) {
+        let _ = decision;
+        self.emit_realtime(event).await;
+    }
+}
+
+/// `ou-cache::PubSubBackend`-backed realtime event emitter.
+pub struct PubSubRealtimeEmitter {
+    pubsub: Arc<dyn PubSubBackend>,
+}
+
+impl std::fmt::Debug for PubSubRealtimeEmitter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PubSubRealtimeEmitter").finish()
+    }
+}
+
+impl PubSubRealtimeEmitter {
+    /// Creates a new `PubSubRealtimeEmitter` using any `ou-cache::PubSubBackend`.
+    pub fn new(pubsub: Arc<dyn PubSubBackend>) -> Self {
+        Self { pubsub }
+    }
+
+    /// Computes the canonical pub/sub channel name for a realtime event.
+    pub fn channel_for(tenant_id: Option<&str>, table_name: &str) -> String {
+        match tenant_id {
+            Some(tid) => format!("realtime:{tid}:{table_name}"),
+            None => format!("realtime:global:{table_name}"),
+        }
+    }
+}
+
+#[async_trait]
+impl RealtimeEventEmitter for PubSubRealtimeEmitter {
+    async fn emit_realtime(&self, event: RealtimeEvent) {
+        let channel = Self::channel_for(event.tenant_id.as_deref(), &event.table_name);
+        if let Ok(payload) = serde_json::to_string(&event) {
+            let _ = self.pubsub.publish(&channel, payload).await;
+        }
+    }
+}
+
+/// In-memory realtime emitter for tests: keeps every event it is told.
+#[derive(Debug, Default)]
+pub struct RecordingRealtimeEmitter {
+    events: Mutex<Vec<RealtimeEvent>>,
+}
+
+impl RecordingRealtimeEmitter {
+    /// Returns a snapshot of all recorded realtime events.
+    pub fn events(&self) -> Vec<RealtimeEvent> {
+        self.events.lock().clone()
+    }
+}
+
+#[async_trait]
+impl RealtimeEventEmitter for RecordingRealtimeEmitter {
+    async fn emit_realtime(&self, event: RealtimeEvent) {
+        self.events.lock().push(event);
+    }
+}
+
+/// What a write tells beyond its own table, as Node's `DatabaseService` tells it after a
+/// create, an update or a delete: the audit log, the workflows listening for it, and the pages
+/// open on the record. A server takes them from its database layer, so that a route that
+/// writes without going through [`PgService`] tells the same ones.
+#[derive(Clone)]
+pub struct ModelEventEmitters {
+    /// The audit log: the Enterprise Edition's recorder; `None` in the Community Edition,
+    /// which keeps no audit log.
+    pub audit: Option<Arc<dyn AuditEmitter>>,
+    /// The workflows listening for the write.
+    pub workflow: Arc<dyn WorkflowTriggerEmitter>,
+    /// The pages open on the record: the realtime bus.
+    pub realtime: Arc<dyn RealtimeEventEmitter>,
+}
+
+impl std::fmt::Debug for ModelEventEmitters {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelEventEmitters")
+            .field("has_audit", &self.audit.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl ModelEventEmitters {
+    /// Emitters that keep what they are told, for a test that does not read it back: a test
+    /// that does builds its own from [`RecordingAuditEmitter`], [`RecordingWorkflowEmitter`]
+    /// and [`RecordingRealtimeEmitter`].
+    pub fn recording() -> Self {
+        Self {
+            audit: Some(Arc::new(RecordingAuditEmitter::default())),
+            workflow: Arc::new(RecordingWorkflowEmitter::default()),
+            realtime: Arc::new(RecordingRealtimeEmitter::default()),
+        }
+    }
+}
