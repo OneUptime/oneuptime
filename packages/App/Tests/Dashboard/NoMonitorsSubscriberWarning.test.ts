@@ -518,21 +518,21 @@ describe("status page scope guidance under the picker", () => {
 
   test("the server names every picked page when the incident is on no monitor", () => {
     // The route useSubscriberAudience posts the picked pages to.
-    const incidentsApi: string = fs.readFileSync(
-      path.join(
-        PACKAGES,
-        "..",
-        "rust",
-        "crates",
-        "ou-domain-incidents",
-        "src",
-        "incidents_api.rs",
-      ),
-      "utf8",
+    const api: string = path.join(
+      PACKAGES,
+      "..",
+      "rust",
+      "crates",
+      "ou-domain-incidents",
+      "src",
+      "incidents_api",
     );
-
-    expect(incidentsApi).toContain('"/incident/subscriber-audience",');
-    expect(incidentsApi).toContain("build_subscriber_audience(");
+    expect(fs.readFileSync(path.join(api, "mod.rs"), "utf8")).toContain(
+      '"/incident/subscriber-audience",',
+    );
+    expect(fs.readFileSync(path.join(api, "incidents.rs"), "utf8")).toContain(
+      "build_subscriber_audience(",
+    );
 
     const subscriberAudience: string = fs
       .readFileSync(
