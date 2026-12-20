@@ -1,0 +1,2 @@
+# Keep production functions <= 300 lines (#14410).
+too-many-lines-threshold = 300
