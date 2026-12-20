@@ -3,7 +3,7 @@
 use super::*;
 
 // ============================================================================
-// In-Memory Reference Store (Full Implementation for Tests & Local Wiring)
+// In-Memory Test Store (for Unit & Integration Tests)
 // ============================================================================
 
 #[derive(Debug, Default, Clone)]
@@ -80,7 +80,8 @@ pub(super) fn insert_account(
     Ok(user)
 }
 
-/// Complete thread-safe in-memory `IdentityStore` reference implementation.
+/// Thread-safe in-memory `IdentityStore` test implementation (production servers use
+/// `PgIdentityStore`).
 #[derive(Default, Clone)]
 pub struct InMemoryIdentityStore {
     pub(super) inner: Arc<RwLock<MemState>>,
