@@ -1169,7 +1169,7 @@ pub struct RepositoryResolution {
 
 /// [`resolve_by_name`], with the method and the evidence: the name a unique repository matched
 /// the service by, or that it is the only one.
-pub(crate) fn resolve_by_name_with_evidence(
+pub fn resolve_by_name_with_evidence(
     service_name: Option<&str>,
     repositories: &[ResolvableRepository],
 ) -> Option<RepositoryResolution> {

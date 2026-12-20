@@ -99,46 +99,6 @@ pub const fn partial(job: &'static str, issue: u32, missing: &'static str) -> No
 /// The jobs this server does less of than Node did, sorted by name.
 pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     not_run(
-        "DataSecurity:DecideDataTypes",
-        14516,
-        "Queued custom data type discovery for projects with types to prove; nothing here discovers them.",
-    ),
-    not_run(
-        "DataSecurity:DiscoverDataTypes",
-        14516,
-        "Had OneUptime AI discover a project's custom data types; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:DraftRecords",
-        14516,
-        "Had OneUptime AI draft a project's records of processing; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:DraftRecordsOfProcessing",
-        14516,
-        "Queued record drafting for projects with automatic AI on; nothing here drafts them.",
-    ),
-    not_run(
-        "DataSecurity:JudgeFindings",
-        14516,
-        "Had OneUptime AI judge a store's findings; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:ProposeTelemetryFixes",
-        14516,
-        "Had OneUptime AI propose fixes for sensitive data found in telemetry; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:SuggestFieldTypes",
-        14516,
-        "Had OneUptime AI suggest field types for a store; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:TuneScans",
-        14516,
-        "Had OneUptime AI propose scan tuning for a project; nothing here does.",
-    ),
-    not_run(
         "SecurityCases:CheckResponseSteps",
         14511,
         "Checked whether each response step took hold and wrote step-check lines; nothing here checks a step.",
