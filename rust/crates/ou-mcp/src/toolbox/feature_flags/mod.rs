@@ -7,10 +7,13 @@
 
 use std::collections::HashMap;
 
-use ou_ai::feature_flags::attributes::{js_round, Comparison, VariantMetrics, Verdict};
+use ou_ai::feature_flags::attributes::Verdict;
 use ou_ai::feature_flags::cohorts::{self, Request, ServiceFilter};
+use ou_ai::feature_flags::format::{
+    citation_title, comparison_row, nothing_found, DEFAULT_FLAG_LIMIT, MAX_FLAG_LIMIT,
+};
 use ou_analytics_api::scope::TelemetryServiceFilter;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::args::Args;
 use super::citation::CitationTarget;
@@ -19,113 +22,6 @@ use super::read::{text, Page, Reader};
 use super::serialize::{serialize_rows, serialize_text, Row, HIDE_ALL};
 use super::ToolOutput;
 use crate::caller::parse_node_uuid;
-
-const DEFAULT_FLAG_LIMIT: i64 = 20;
-const MAX_FLAG_LIMIT: i64 = 50;
-
-/// `roundPercent`: `numerator` of `denominator` as a percentage, to the hundredth.
-fn round_percent(numerator: u64, denominator: u64) -> f64 {
-    match denominator {
-        0 => 0.0,
-        _ => js_round(numerator as f64 / denominator as f64 * 10_000.0) / 100.0,
-    }
-}
-
-/// A number as JavaScript writes it into JSON: a whole one without a point.
-fn js_number(number: f64) -> Value {
-    match number.fract() == 0.0 && number.abs() < 9_007_199_254_740_992.0 {
-        true => json!(number as i64),
-        false => json!(number),
-    }
-}
-
-/// An object as `JSON.stringify` writes it: its fields in the order given.
-fn object_text(fields: &[(&str, Value)]) -> String {
-    let written: Vec<String> = fields
-        .iter()
-        .map(|(key, value)| format!("{}:{value}", Value::from(*key)))
-        .collect();
-    format!("{{{}}}", written.join(","))
-}
-
-/// A variant, as its flag's row lists it (`formatVariantRow`).
-fn variant_text(variant: &VariantMetrics) -> String {
-    let mut fields = vec![
-        ("variant", json!(variant.variant)),
-        ("spans", json!(variant.span_count)),
-        ("errors", json!(variant.error_span_count)),
-        (
-            "errorRatePercent",
-            js_number(round_percent(variant.error_span_count, variant.span_count)),
-        ),
-        (
-            "p99Ms",
-            js_number(js_round(variant.p99_latency_ms * 100.0) / 100.0),
-        ),
-        ("exceptions", json!(variant.exception_count)),
-        (
-            "exceptionRatePercent",
-            js_number(round_percent(variant.exception_count, variant.span_count)),
-        ),
-    ];
-    if let Some(sessions) = variant.rum_session_count {
-        fields.push(("rumSessions", json!(sessions)));
-        fields.push((
-            "rumErrorSessions",
-            json!(variant.rum_error_session_count.unwrap_or(0)),
-        ));
-    }
-    object_text(&fields)
-}
-
-/// A flag of a service, compared (`formatComparisonRow`): its verdict, the variant that
-/// regressed the most and why, and every variant's figures.
-fn comparison_row(comparison: &Comparison) -> Row {
-    let service = [&comparison.service_name, &comparison.service_id]
-        .into_iter()
-        .flatten()
-        .find(|name| !name.is_empty())
-        .map_or("project", String::as_str);
-    let mut row: Row = vec![
-        ("flagKey", json!(comparison.flag_key)),
-        ("service", json!(service)),
-    ];
-    if let Some(id) = &comparison.service_id {
-        row.push(("serviceId", json!(id)));
-    }
-    if let Some(provider) = &comparison.provider_name {
-        row.push(("provider", json!(provider)));
-    }
-    row.push(("verdict", json!(comparison.verdict.as_str())));
-    if let Some(baseline) = &comparison.baseline_variant {
-        row.push(("baselineVariant", json!(baseline)));
-    }
-    if let Some(top) = comparison.regressions.first() {
-        let error_rate = |metrics: &VariantMetrics| {
-            json!(round_percent(metrics.error_span_count, metrics.span_count))
-        };
-        row.extend([
-            ("suspectVariant", json!(top.suspect_variant)),
-            ("signals", json!(top.signals)),
-            ("reasons", json!(top.reasons)),
-            (
-                "errorRateBaselinePercent",
-                error_rate(&top.baseline_metrics),
-            ),
-            ("errorRateSuspectPercent", error_rate(&top.suspect_metrics)),
-            ("p99BaselineMs", json!(top.p99_baseline_ms)),
-            ("p99SuspectMs", json!(top.p99_suspect_ms)),
-        ]);
-        if let Some(trace) = &top.suspect_metrics.sample_trace_id {
-            row.push(("sampleTraceId", json!(trace)));
-        }
-    }
-    let variants: Vec<String> = comparison.variants.iter().map(variant_text).collect();
-    row.push(("variantCount", json!(comparison.variants.len())));
-    row.push(("variants", json!(format!("[{}]", variants.join(",")))));
-    row.push(("explanation", json!(comparison.explanation)));
-    row
-}
 
 /// The names of the services `ids` are, by id, of those the caller may read
 /// (`readCallerServiceNames`): none when they cannot be read.
@@ -157,31 +53,6 @@ async fn service_names(read: Reader<'_>, ids: &[String]) -> HashMap<String, Stri
         Err(error) => {
             tracing::debug!(error = %error.message, "the services of feature flags were not named");
             HashMap::new()
-        }
-    }
-}
-
-/// `1 flag`, `2 flags`.
-fn counted(count: usize, one: &str, other: &str) -> String {
-    match count {
-        1 => format!("1 {one}"),
-        count => format!("{count} {other}"),
-    }
-}
-
-/// What is said when no flag is listed.
-fn nothing_found(flag_key: Option<&str>, only_regressions: bool) -> String {
-    match (flag_key, only_regressions) {
-        (Some(flag_key), _) => {
-            format!(
-                "No feature flag telemetry found for \"{flag_key}\" in the selected time range."
-            )
-        }
-        (None, true) => {
-            "No feature-flag-induced regressions detected in the selected time range.".to_owned()
-        }
-        (None, false) => {
-            "No OpenTelemetry feature_flag.* telemetry found in the selected time range.".to_owned()
         }
     }
 }
@@ -246,10 +117,6 @@ pub(super) async fn query_feature_flag_impact(
     }
     let found = comparisons.len();
     comparisons.truncate(limit);
-    let regressions = comparisons
-        .iter()
-        .filter(|comparison| comparison.verdict == Verdict::Regression)
-        .count();
     let mut result = match comparisons.is_empty() {
         true => serialize_text(&nothing_found(flag_key, only_regressions), 0),
         false => {
@@ -260,11 +127,7 @@ pub(super) async fn query_feature_flag_impact(
     result.is_truncated |= found > comparisons.len() || compared.truncated_flags;
     Ok(ToolOutput::of(
         result,
-        format!(
-            "Feature flag impact ({}, {})",
-            counted(comparisons.len(), "flag", "flags"),
-            counted(regressions, "regression", "regressions")
-        ),
+        citation_title(&comparisons),
         CitationTarget::page("Traces"),
     ))
 }
@@ -272,7 +135,8 @@ pub(super) async fn query_feature_flag_impact(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_ai::feature_flags::attributes::{compare_variants, CompareInput};
+    use ou_ai::feature_flags::attributes::{compare_variants, CompareInput, VariantMetrics};
+    use ou_ai::feature_flags::format::{counted, round_percent};
 
     fn cohort(variant: &str, spans: u64, errors: u64, p99: f64) -> VariantMetrics {
         VariantMetrics {

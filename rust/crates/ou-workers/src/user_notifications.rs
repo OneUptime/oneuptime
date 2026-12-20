@@ -20,6 +20,11 @@ use ou_crypto::{decrypt_with_rotation, encrypt as encrypt_secret_value, read_sto
 use ou_db_pg::enterprise_features::{
     custom_channels_are_active, CommunityEditionFeatures, EnterpriseFeatures,
 };
+use ou_db_pg::milestones::{
+    is_notification_delivered_status, ActivationMilestone, ProjectMilestones,
+    ProjectMilestonesRelay,
+};
+use ou_db_pg::AccessChangeRelay;
 use ou_delivery_ledger::{
     reason, CustomChannelIdentity, DeliveryChannel, DeliveryConfig, DeliveryDestination,
     DeliveryDispatch, DeliveryOutcome, DeliveryProvider,
@@ -534,6 +539,7 @@ pub struct ChannelDispatcher {
     public_base_url: String,
     send_results: Option<Arc<dyn SendResultObserver>>,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
+    milestones: ProjectMilestonesRelay,
 }
 
 impl fmt::Debug for ChannelDispatcher {
@@ -646,7 +652,34 @@ impl ChannelDispatcher {
             public_base_url: public_base_url.into().trim_end_matches('/').to_string(),
             send_results: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
+            milestones: ProjectMilestonesRelay::new(),
         }
+    }
+
+    /// Wires a shared [`ProjectMilestones`] recorder (`#14805`).
+    #[must_use]
+    pub fn with_milestones(self, milestones: Arc<ProjectMilestones>) -> Self {
+        self.milestones.fill(milestones);
+        self
+    }
+
+    fn milestones(&self) -> Arc<ProjectMilestones> {
+        if let Some(existing) = self.milestones.get() {
+            return Arc::clone(existing);
+        }
+        let created = Arc::new(ProjectMilestones::new(
+            self.pool.clone(),
+            AccessChangeRelay::new(),
+            None,
+        ));
+        let _ = self.milestones.fill(created);
+        self.milestones.get().cloned().unwrap_or_else(|| {
+            Arc::new(ProjectMilestones::new(
+                self.pool.clone(),
+                AccessChangeRelay::new(),
+                None,
+            ))
+        })
     }
 
     /// Asks `features` which Enterprise features work now: custom channels are sent to only
@@ -780,10 +813,27 @@ impl ChannelDispatcher {
         let before =
             record_timeline_send_result_from(&self.pool, timeline_id, status, status_message)
                 .await?;
-        if let (Some(observer), Some(before)) = (&self.send_results, &before) {
-            observer
-                .send_result_written(timeline_id, status, before)
-                .await;
+        if let Some(ref before_status) = before {
+            if is_notification_delivered_status(status) {
+                if let Ok(Some(project_id)) = sqlx::query_scalar::<_, Uuid>(
+                    r#"SELECT "projectId" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
+                )
+                .bind(timeline_id)
+                .fetch_optional(&self.pool)
+                .await
+                {
+                    self.milestones().reach_in_background(
+                        project_id.to_string(),
+                        ActivationMilestone::FirstNotificationDelivered,
+                        None,
+                    );
+                }
+            }
+            if let Some(observer) = &self.send_results {
+                observer
+                    .send_result_written(timeline_id, status, before_status)
+                    .await;
+            }
         }
         Ok(before.is_some())
     }
@@ -2467,7 +2517,46 @@ impl ChannelDispatcher {
         .await?;
         Ok(id)
     }
+}
 
+/// Browser Web Push / UnifiedPush presentation fields carried alongside [`ExpoPushTarget`]
+/// (`PushNotificationMessage.tag`, `icon`, `badge`, `requireInteraction`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PushPresentation {
+    /// Browser notification replacement tag (`PushNotificationMessage.tag`).
+    pub tag: Option<String>,
+    /// Optional icon URL (`PushNotificationMessage.icon`).
+    pub icon: Option<String>,
+    /// Optional badge URL (`PushNotificationMessage.badge`).
+    pub badge: Option<String>,
+    /// Whether the browser keeps the notification on screen until dismissed.
+    pub require_interaction: bool,
+}
+
+impl PushPresentation {
+    /// Reads optional push presentation vars (`PUSH_TAG_VAR`, `PUSH_ICON_VAR`, `PUSH_BADGE_VAR`,
+    /// `PUSH_REQUIRE_INTERACTION_VAR`) from `vars`.
+    pub fn from_email_vars(vars: &Map<String, Value>) -> Self {
+        let non_empty = |key: &str| {
+            vars.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        Self {
+            tag: non_empty(crate::owner_words::PUSH_TAG_VAR),
+            icon: non_empty(crate::owner_words::PUSH_ICON_VAR),
+            badge: non_empty(crate::owner_words::PUSH_BADGE_VAR),
+            require_interaction: vars
+                .get(crate::owner_words::PUSH_REQUIRE_INTERACTION_VAR)
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }
+    }
+}
+
+impl ChannelDispatcher {
     /// Sends a push notification dispatched by `device_type` (Browser Web Push with VAPID,
     /// UnifiedPush with RFC 8291, or Expo Push direct / OneUptime Push Relay), deactivates
     /// dead devices (`DeviceNotRegistered` / 404 / 410), enqueues pending Expo push receipts
@@ -2480,9 +2569,36 @@ impl ChannelDispatcher {
         device_name: Option<&str>,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
+        self.send_push_with_presentation(
+            target,
+            device_type,
+            device_name,
+            about,
+            &PushPresentation::default(),
+        )
+        .await
+    }
+
+    /// Sends a push notification with browser Web Push / UnifiedPush presentation fields
+    /// (`tag`, `icon`, `badge`, `requireInteraction`).
+    pub async fn send_push_with_presentation(
+        &self,
+        target: ExpoPushTarget,
+        device_type: Option<&str>,
+        device_name: Option<&str>,
+        about: &NotificationAbout,
+        presentation: &PushPresentation,
+    ) -> ChannelDeliveryOutcome {
         let mut delivery = self.start_delivery(DeliveryChannel::Push, about);
         let outcome = self
-            .send_push_measured(target, device_type, device_name, about, &mut delivery)
+            .send_push_measured(
+                target,
+                device_type,
+                device_name,
+                about,
+                presentation,
+                &mut delivery,
+            )
             .await;
         delivery.end_as_sent(outcome.sent);
         outcome
@@ -2495,6 +2611,7 @@ impl ChannelDispatcher {
         device_type: Option<&str>,
         device_name: Option<&str>,
         about: &NotificationAbout,
+        presentation: &PushPresentation,
         delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
         let title = target.title.clone();
@@ -2520,6 +2637,10 @@ impl ChannelDispatcher {
             volume: target.volume,
             category_id: target.category_id.as_deref(),
             data: target.data,
+            tag: presentation.tag.as_deref(),
+            icon: presentation.icon.as_deref(),
+            badge: presentation.badge.as_deref(),
+            require_interaction: presentation.require_interaction,
         };
         let dispatch = send_push_to_device(
             &msg,
@@ -3499,7 +3620,9 @@ impl ChannelDispatcher {
                         "Error"
                     },
                     delivery.status_code.map(i32::from),
-                    None::<String>,
+                    delivery.response_body.as_deref().map(|body| {
+                        truncated_for_webhook_log(body, MAX_LOGGED_WEBHOOK_BODY_LENGTH)
+                    }),
                     attempts_i32,
                     message,
                 )
@@ -4449,6 +4572,7 @@ impl UserNotificationService {
             .await
             .unwrap_or_default();
             let push_data = derive_push_entity_data(req, &about);
+            let push_presentation = PushPresentation::from_email_vars(&req.email_envelope.vars);
             for (token, device_type, device_name) in devices {
                 let platform = if device_type.eq_ignore_ascii_case("ios") {
                     ExpoPlatform::Ios
@@ -4469,7 +4593,13 @@ impl UserNotificationService {
                 };
                 let out = self
                     .dispatcher
-                    .send_push(target, Some(&device_type), device_name.as_deref(), &about)
+                    .send_push_with_presentation(
+                        target,
+                        Some(&device_type),
+                        device_name.as_deref(),
+                        &about,
+                        &push_presentation,
+                    )
                     .await;
                 record_outcome(&out);
             }

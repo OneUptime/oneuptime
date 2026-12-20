@@ -125,6 +125,7 @@ use crate::verification_resend::{
     VERIFICATION_EMAIL_RESEND_TOKEN_EXPIRY_SECONDS, VERIFICATION_EMAIL_RESEND_WINDOW_SECONDS,
 };
 use crate::{AuthConfig, AuthError, HttpProtocol};
+use async_trait::async_trait;
 use axum::extract::rejection::FormRejection;
 use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, RawQuery, Request, State};
 use axum::http::request::Parts;
@@ -163,6 +164,32 @@ use uuid::Uuid;
 /// address (Node's `NO_ACCOUNT_CONSENT_STAND_IN`): nobody's, so the answer is
 /// always no, and the read takes the time a real one does.
 pub const NO_ACCOUNT_CONSENT_STAND_IN: &str = "00000000-0000-4000-8000-000000000000";
+
+/// Details of a newly created user account passed to [`UserCreatedObserver`]
+/// (`UserService.onCreateSuccess`, #14691).
+#[derive(Debug, Clone)]
+pub struct CreatedUserEvent {
+    /// New user's UUID string.
+    pub user_id: String,
+    /// User's normalized email address.
+    pub email: String,
+    /// User's full name (empty if omitted).
+    pub name: String,
+    /// Optional company phone number captured at sign-up.
+    pub company_phone_number: Option<String>,
+    /// Optional company name captured at sign-up.
+    pub company_name: Option<String>,
+    /// Optional marketing attribution captured at sign-up.
+    pub attribution: Option<SignUpAttribution>,
+}
+
+/// Observer invoked in the background after a new user account is created in `ou-auth`
+/// (e.g. posting to `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER`, #14691).
+#[async_trait]
+pub trait UserCreatedObserver: Send + Sync + std::fmt::Debug {
+    /// Called after a user account row has been inserted. Never fails the sign-up.
+    async fn on_user_created(&self, event: CreatedUserEvent);
+}
 
 /// Shared state passed to all Identity Axum handlers.
 #[derive(Debug, Clone)]
@@ -219,6 +246,9 @@ pub struct IdentityAppState {
     /// (issue #6788): nowhere until [`IdentityAppState::with_failed_sign_ins`] says, as on a
     /// server without the Enterprise Edition's audit log.
     pub failed_sign_ins: Option<FailedSignIns>,
+    /// Optional observer notified in the background whenever a new user account is created
+    /// (`NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER`, #14691).
+    pub user_created_observer: Option<Arc<dyn UserCreatedObserver>>,
 }
 
 impl IdentityAppState {
@@ -249,7 +279,24 @@ impl IdentityAppState {
             captcha: CaptchaVerifier::new(false, None),
             instance_saml_signing_key: Arc::default(),
             failed_sign_ins: None,
+            user_created_observer: None,
         })
+    }
+
+    /// The same state, notifying `observer` in the background whenever a new user account is created.
+    pub fn with_user_created_observer(mut self, observer: Arc<dyn UserCreatedObserver>) -> Self {
+        self.user_created_observer = Some(observer);
+        self
+    }
+
+    /// Notifies the configured [`UserCreatedObserver`] in the background via [`AfterAnswer`].
+    pub(crate) fn notify_user_created(&self, event: CreatedUserEvent) {
+        let Some(observer) = self.user_created_observer.clone() else {
+            return;
+        };
+        self.after_answer.run(async move {
+            observer.on_user_created(event).await;
+        });
     }
 
     /// The same state, recording failed sign-ins to existing accounts with `failed_sign_ins`.
@@ -2374,6 +2421,14 @@ async fn create_account(
             .update_user_signup_profile(&saved.id, &account.profile)
             .await?;
     }
+    state.notify_user_created(CreatedUserEvent {
+        user_id: saved.id.clone(),
+        email: saved.email.clone(),
+        name: saved.name.clone(),
+        company_phone_number: account.profile.company_phone_number.clone(),
+        company_name: account.profile.company_name.clone(),
+        attribution: account.attribution.clone(),
+    });
     Ok(saved)
 }
 
@@ -7672,14 +7727,23 @@ async fn create_sso_or_provider_user(
         magic_link_token: None,
         magic_link_expires_at: None,
     };
-    if attribution.is_some() {
+    let saved = if attribution.is_some() {
         state
             .store
             .create_user_with_attribution(record, attribution)
-            .await
+            .await?
     } else {
-        state.store.upsert_user(record).await
-    }
+        state.store.upsert_user(record).await?
+    };
+    state.notify_user_created(CreatedUserEvent {
+        user_id: saved.id.clone(),
+        email: saved.email.clone(),
+        name: saved.name.clone(),
+        company_phone_number: None,
+        company_name: None,
+        attribution: attribution.cloned(),
+    });
+    Ok(saved)
 }
 
 /// What a browser's sign-in through a project's or the server's provider keeps with the session

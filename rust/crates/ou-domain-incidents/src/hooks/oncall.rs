@@ -740,8 +740,34 @@ impl ModelHooks for PolicyHooks {
         let created = self
             .after_create(ctx, on_create, created, (&policy_id, &project_id), &record)
             .await;
-        record_follow_up::let_go(self.postgres.as_ref(), &record, false).await;
+        if created.is_err() && !on_create.create_by.caller_holds_follow_up {
+            record_follow_up::let_go(self.postgres.as_ref(), &record, false).await;
+        }
         created
+    }
+
+    async fn after_create_owners(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: &PgRow,
+    ) {
+        if on_create.create_by.caller_holds_follow_up {
+            return;
+        }
+        let Some(policy_id) = created.get("_id").and_then(read_id) else {
+            return;
+        };
+        let Some(project_id) = project_of(created, on_create.create_by.props.tenant_id.as_deref())
+        else {
+            return;
+        };
+        let record = WorkspaceRecord::new(
+            &project_id,
+            WorkspaceEventType::OnCallDutyPolicy,
+            &policy_id,
+        );
+        record_follow_up::let_go(self.postgres.as_ref(), &record, false).await;
     }
 
     async fn on_before_update(

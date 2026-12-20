@@ -1299,8 +1299,20 @@ const SETTINGS = {
     path: "analytics.googleTagManager.enabled",
     as: asBoolean,
   },
+  NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER: {
+    path: "notifications.webhooks.slack.onCreateUser",
+  },
+  NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT: {
+    path: "notifications.webhooks.slack.onCreateProject",
+  },
+  NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT: {
+    path: "notifications.webhooks.slack.onDeleteProject",
+  },
   NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE: {
     path: "notifications.webhooks.slack.onSubscriptionUpdate",
+  },
+  NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK: {
+    path: "notifications.webhooks.slack.onAiFeedback",
   },
   AWS_MARKETPLACE_ACCESS_KEY_ID: { path: "cloudMarketplace.aws.accessKeyId" },
   AWS_MARKETPLACE_SECRET_ACCESS_KEY: {

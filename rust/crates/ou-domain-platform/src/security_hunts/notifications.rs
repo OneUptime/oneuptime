@@ -31,7 +31,7 @@ use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::workspace_message_time;
 use ou_schema_ir::find_ch_table;
 use ou_workers::node_dates::{dates_in_timezones, prefers_twelve_hour};
-use ou_workers::owner_words::PUSH_DATA_VAR;
+use ou_workers::owner_words::{PUSH_DATA_VAR, PUSH_REQUIRE_INTERACTION_VAR, PUSH_TAG_VAR};
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService,
@@ -620,6 +620,11 @@ impl SecurityHuntNotifications {
                     "url": facts.url,
                 }),
             );
+            vars.insert(
+                PUSH_TAG_VAR.into(),
+                json!(format!("security-hunt-{}", facts.hunt_id)),
+            );
+            vars.insert(PUSH_REQUIRE_INTERACTION_VAR.into(), json!(false));
             let request = SendUserNotificationRequest {
                 project_id: facts.project_id,
                 user_id: recipient.user_id,

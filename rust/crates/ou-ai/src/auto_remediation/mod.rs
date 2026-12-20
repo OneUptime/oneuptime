@@ -113,6 +113,8 @@ pub mod agent_job;
 pub mod approval;
 pub mod approved_plan;
 pub mod breakers;
+pub mod chat_actions;
+pub mod chat_message;
 pub mod cloud_change_words;
 pub mod cloud_dry_run;
 pub mod command_access;
@@ -133,6 +135,7 @@ pub mod mcp_compensation;
 pub mod mcp_fix_runner;
 pub mod mcp_plan;
 pub mod mcp_rollback;
+pub mod openstack_workflow_fix;
 pub mod plan_runner;
 pub mod pull_request_notes;
 pub mod read_audience;
@@ -168,6 +171,9 @@ pub struct RemediationServices {
     pub messaging: Arc<dyn WorkspaceMessaging>,
     /// The name the product goes by (`ProductBrandingText.getProductName`).
     pub product_name: String,
+    /// Public base URL of the installation (e.g. `https://oneuptime.com`), used to build
+    /// dashboard links in Slack/Teams remediation messages (`View in OneUptime`, track record links).
+    pub dashboard_url: Option<String>,
     /// The telemetry store, which tells how the services of an incident with no monitor are.
     /// With none, such a fix is never said to have helped.
     pub clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
@@ -199,6 +205,7 @@ impl RemediationServices {
             db,
             messaging,
             product_name: DEFAULT_PRODUCT_NAME.to_string(),
+            dashboard_url: None,
             clickhouse: None,
             server_products: None,
             external_mcp: None,
@@ -240,6 +247,15 @@ impl RemediationServices {
         if let Some(name) = product_name.filter(|name| !name.trim().is_empty()) {
             self.product_name = name;
         }
+        self
+    }
+
+    /// The same, building dashboard links against `dashboard_url`.
+    #[must_use]
+    pub fn with_dashboard_url(mut self, dashboard_url: Option<String>) -> Self {
+        self.dashboard_url = dashboard_url
+            .map(|u| u.trim().trim_end_matches('/').to_string())
+            .filter(|u| !u.is_empty());
         self
     }
 

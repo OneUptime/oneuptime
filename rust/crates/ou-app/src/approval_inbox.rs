@@ -896,6 +896,10 @@ pub struct ApprovalInboxParts {
     pub workflow_engine: Arc<WorkflowEngine>,
     /// The products switched off on this server.
     pub products: ServerProducts,
+    /// Workspace messaging engine used to edit kept remediation fix cards in place (`#15545`).
+    pub workspace_messaging: Arc<dyn ou_db_pg::workspace_messaging::WorkspaceMessaging>,
+    /// Public base URL for dashboard links in refreshed chat messages.
+    pub dashboard_url: Option<String>,
 }
 
 /// The inbox's state: every engine this server can list, and decides what it can; the
@@ -909,7 +913,8 @@ pub fn approval_inbox_state(
     UnifiedApprovalState::new(ai)
         .with_source(Arc::new(
             AutoRemediationApprovals::new(parts.pool, Arc::clone(&parts.service))
-                .with_server_products(parts.products.clone()),
+                .with_server_products(parts.products.clone())
+                .with_workspace_messaging(parts.workspace_messaging, parts.dashboard_url),
         ))
         .with_source(Arc::new(
             RunbookStepApprovals::new(

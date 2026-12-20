@@ -13,6 +13,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{
@@ -24,6 +25,7 @@ use router_support::{
 use serde_json::{json, Value};
 use sha2::Sha256;
 use std::sync::Arc;
+use uuid::Uuid;
 
 // ----------------------------------------------------------------------------
 // Slack
@@ -714,5 +716,146 @@ async fn teams_endpoints_answer_400_without_a_teams_client() -> TestResult {
         assert_eq!(reply.status, StatusCode::BAD_REQUEST);
         assert_eq!(reply.error()?, "Microsoft Teams client is not configured.");
     }
+    Ok(())
+}
+
+/// Microsoft Teams `message/submitAction` with `actionName = "feedback"` posts the 👍/👎 feedback
+/// to `NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK`, resolving the connected project from Postgres,
+/// escaping Slack mentions like `<!channel>`, and answering `200 {}` (#14691).
+#[tokio::test]
+async fn teams_ai_answer_feedback_posts_to_operator_slack_webhook() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    let tenant_id = "tenant-ai-feedback-test";
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1, 1, 'Acme <!channel>', 'acme')"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken"
+               ("_id", "version", "projectId", "workspaceType", "authToken",
+                "workspaceProjectId", "miscData")
+           VALUES ($1, 1, $2, 'MicrosoftTeams', 'graph-token', $3, '{}'::jsonb)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(tenant_id)
+    .execute(&pool)
+    .await?;
+
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let keys = bot_keys().await?;
+    let token = bot_token(&keys.key_pair, BOT_APP_ID)?;
+    let fake_slack = FakeProvider::start(StatusCode::OK, "ok").await?;
+
+    let app = router(
+        NotificationRouterState {
+            bot_verifier: Some(Arc::new(BotFrameworkTokenVerifier::new(
+                MicrosoftTeamsCloud::Commercial,
+                BOT_APP_ID,
+                Some(format!("{}/openid", keys.openid.base_url)),
+            ))),
+            slack_client: Some(Arc::new(SlackClient::new(&fake_slack.base_url, false))),
+            notification_slack_webhook_on_ai_feedback: Some(format!(
+                "{}/services/T0/B0/feedback",
+                fake_slack.base_url
+            )),
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool, service, None),
+    );
+
+    // 1. Dislike with JSON-encoded feedback text containing a channel mention.
+    let dislike = json!({
+        "type": "invoke",
+        "name": "message/submitAction",
+        "channelId": "msteams",
+        "replyToId": "msg-ai-99",
+        "from": { "name": "Jane Doe" },
+        "conversation": { "conversationType": "personal", "tenantId": tenant_id },
+        "value": {
+            "actionName": "feedback",
+            "actionValue": {
+                "reaction": "dislike",
+                "feedback": "{\"feedbackText\":\"Wrong latency <!channel>\"}"
+            }
+        }
+    });
+    let reply = send(
+        &app,
+        Request::builder()
+            .method("POST")
+            .uri("/api/microsoft-bot/messages")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(dislike.to_string()))?,
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json()?, json!({}));
+
+    // 2. Like with empty feedback.
+    let like = json!({
+        "type": "invoke",
+        "name": "message/submitAction",
+        "channelId": "msteams",
+        "replyToId": "msg-ai-100",
+        "from": { "name": "Jane Doe" },
+        "conversation": { "conversationType": "channel", "tenantId": tenant_id },
+        "value": {
+            "actionName": "feedback",
+            "actionValue": {
+                "reaction": "like",
+                "feedback": ""
+            }
+        }
+    });
+    let like_reply = send(
+        &app,
+        Request::builder()
+            .method("POST")
+            .uri("/api/microsoft-bot/messages")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(like.to_string()))?,
+    )
+    .await?;
+    assert_eq!(like_reply.status, StatusCode::OK);
+    assert_eq!(like_reply.json()?, json!({}));
+
+    let requests = fake_slack.requests();
+    assert_eq!(requests.len(), 2, "expected 2 Slack webhook posts");
+    let first_body = requests[0].json()?.to_string();
+    assert!(
+        first_body.contains("OneUptime AI Answer Reported 👎"),
+        "{first_body}"
+    );
+    assert!(first_body.contains(&project_id.to_string()), "{first_body}");
+    assert!(
+        first_body.contains("Microsoft Teams, personal chat"),
+        "{first_body}"
+    );
+    assert!(first_body.contains("Jane Doe"), "{first_body}");
+    assert!(first_body.contains("msg-ai-99"), "{first_body}");
+    assert!(first_body.contains("> Wrong latency"), "{first_body}");
+    assert!(
+        !first_body.contains("<!channel>"),
+        "<!channel> must be escaped: {first_body}"
+    );
+
+    let second_body = requests[1].json()?.to_string();
+    assert!(
+        second_body.contains("OneUptime AI Answer Liked 👍"),
+        "{second_body}"
+    );
+    assert!(second_body.contains("_None given_"), "{second_body}");
     Ok(())
 }

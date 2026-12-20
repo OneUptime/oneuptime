@@ -926,7 +926,11 @@ Auf Kubernetes wird eine Einstellung, die für verschiedene Teile von OneUptime 
 | `ANALYTICS_KEY` |  | text |  | `analytics.key` | npm start / helm upgrade |
 | `ANALYTICS_HOST` |  | text |  | `analytics.host` | npm start / helm upgrade |
 | `GOOGLE_TAG_MANAGER_ENABLED` | Google Tag Manager. | true or false | `true` | `analytics.googleTagManager.enabled` | npm start / helm upgrade |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER` | Notifications Webhook (Slack) This webhook notifies slack when the new user signs up or is created. | a secret |  | `notifications.webhooks.slack.onCreateUser` | npm start / helm upgrade |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT` | This webhook notifies slack when the new project is created. | a secret |  | `notifications.webhooks.slack.onCreateProject` | npm start / helm upgrade |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT` | This webhook notifies slack when the project is deleted, with the feedback the customer gave for deleting it. | a secret |  | `notifications.webhooks.slack.onDeleteProject` | npm start / helm upgrade |
 | `NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE` | This webhook notifies slack when the subscription is updated, and when a project's SMS and call balance or AI balance is refilled or adjusted by a master admin. | a secret |  | `notifications.webhooks.slack.onSubscriptionUpdate` | npm start / helm upgrade |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK` | This webhook notifies slack of each thumbs up or thumbs down people give an answer from OneUptime AI in Microsoft Teams, with what they wrote - reports of... | a secret |  | `notifications.webhooks.slack.onAiFeedback` | npm start / helm upgrade |
 | `AWS_MARKETPLACE_ACCESS_KEY_ID` | Cloud marketplaces (OneUptime Cloud only - billing must be enabled) Sell OneUptime on AWS Marketplace, Microsoft Marketplace (Azure) and Google Cloud... | a secret |  | `cloudMarketplace.aws.accessKeyId` | npm start / helm upgrade |
 | `AWS_MARKETPLACE_SECRET_ACCESS_KEY` |  | a secret |  | `cloudMarketplace.aws.secretAccessKey` | npm start / helm upgrade |
 | `AWS_MARKETPLACE_PRODUCT_CODE` |  | text |  | `cloudMarketplace.aws.productCode` | npm start / helm upgrade |
@@ -1137,10 +1141,6 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `MQTT_BATCH_MAX_PENDING_MIB` | OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688). |  | 18.7.0 |
 | `MQTT_BATCH_MAX_WAIT_MS` | OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688). |  | 18.7.0 |
 | `NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS` | OneUptime reads the server's notification settings for each message it sends, and its email event webhook secrets once at start, so there is no cache to size. |  | 18.7.0 |
-| `NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK` | OneUptime does not post feedback on its AI answers to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onAiFeedback` | 18.7.0 |
-| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT` | OneUptime does not post new projects to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onCreateProject` | 18.7.0 |
-| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER` | OneUptime does not post new users to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onCreateUser` | 18.7.0 |
-| `NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT` | OneUptime does not post deleted projects to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onDeleteProject` | 18.7.0 |
 | `OPENTELEMETRY_TRACE_PROPAGATION_HOSTS` | OneUptime's server sends no traces of its own, so there are no trace headers to propagate. |  | 18.7.0 |
 | `OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL` | OneUptime records the deployment reports self-hosted installations send, and does not forward them to this address yet (#14695). | `openSourceDeployment.webhookUrl` | 18.7.0 |
 | `PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS` | OneUptime does not time the requests probes send yet, so it logs no slow ones (#14693). |  | 18.7.0 |

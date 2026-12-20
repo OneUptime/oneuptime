@@ -24,6 +24,90 @@ use crate::types::WorkflowError;
 /// `WORKFLOW_RUN_AS_GIVER_ONLY_MESSAGE`.
 pub const GIVER_ONLY_MESSAGE: &str = "Only a person, or one of this project's API keys, can choose what a workflow runs as, or change a workflow that runs with more than the default permissions, because the workflow runs with their permissions. A workflow's steps and the master API key can't.";
 
+/// `WORKFLOW_RUN_AS_OWNER_REFUSED_MESSAGE`.
+pub const OWNER_REFUSED_MESSAGE: &str =
+    "Only a Project Owner can let a workflow run as Project Owner. Ask a Project Owner to choose it.";
+
+/// `WORKFLOW_RUN_AS_ROLE_MISSING_MESSAGE`.
+pub const ROLE_MISSING_MESSAGE: &str = "Pick the custom role this workflow runs as.";
+
+/// `WORKFLOW_RUN_AS_ROLE_NOT_FOUND_MESSAGE`.
+pub const ROLE_NOT_FOUND_MESSAGE: &str =
+    "That custom role isn't one of this project's. Pick one of the project's custom roles.";
+
+/// `WORKFLOW_RUN_AS_UNKNOWN_MESSAGE`.
+pub const UNKNOWN_RUN_AS_MESSAGE: &str = "Run As is one of: Default, ProjectOwner, CustomRole.";
+
+/// `getWorkflowRunAsRoleRefusedMessage`.
+pub fn role_refused_message(role_name: &str, permission: &str) -> String {
+    let title = grant_ceiling::permission_title_for_sentence(permission);
+    format!(
+        "You can't let this workflow run as \"{role_name}\": the role has {title}, and your own access doesn't include that permission at the same or a broader scope."
+    )
+}
+
+/// Finds every `global.variables` / `global.variables.<name>` reference in `graph` in the order
+/// first seen (matching Node's `findGlobalVariableReferences`).
+pub fn find_global_variable_references(graph: Option<&Value>) -> Vec<String> {
+    let Some(graph) = graph.filter(|v| v.is_object()) else {
+        return Vec::new();
+    };
+    let Ok(text) = serde_json::to_string(graph) else {
+        return Vec::new();
+    };
+    let needle = "global.variables";
+    let mut names = Vec::new();
+    for (idx, _) in text.match_indices(needle) {
+        let rest = &text[idx + needle.len()..];
+        let name = if let Some(after_dot) = rest.strip_prefix('.') {
+            let end = after_dot
+                .find(|c: char| {
+                    c.is_whitespace()
+                        || matches!(c, '.' | '{' | '}' | '"' | '\'' | '\\' | '[' | ']')
+                })
+                .unwrap_or(after_dot.len());
+            &after_dot[..end]
+        } else {
+            ""
+        };
+        let owned = name.to_string();
+        if !names.contains(&owned) {
+            names.push(owned);
+        }
+    }
+    names
+}
+
+/// Refuses a graph of a raised workflow that references the project's global variables
+/// (`WorkflowService.assertNoGlobalVariables`).
+pub fn assert_no_global_variables(
+    run_as: RunAsKind,
+    custom_role_name: Option<&str>,
+    graph: Option<&Value>,
+) -> Result<(), DbError> {
+    if run_as == RunAsKind::Default {
+        return Ok(());
+    }
+    let names = find_global_variable_references(graph);
+    if names.is_empty() {
+        return Ok(());
+    }
+    let concrete: Vec<String> = names
+        .into_iter()
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("{{{{global.variables.{name}}}}}"))
+        .collect();
+    let named = if concrete.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", concrete.join(", "))
+    };
+    Err(DbError::BadData(format!(
+        "A workflow that runs as {} can't use the project's global variables{named}, because anyone who can edit workflow variables can change them. Add the values it needs as this workflow's own variables and use {{{{local.variables...}}}} instead.",
+        describe(run_as, custom_role_name)
+    )))
+}
+
 /// The most rows one read takes (`LIMIT_MAX`).
 const LIMIT_MAX: u32 = 10_000;
 
@@ -306,6 +390,47 @@ fn own_props(props: &InteractionProps, project_id: &str) -> InteractionProps {
         is_master_admin: false,
         ..props.clone()
     }
+}
+
+/// Refuses `props` giving a workflow of `project_id` this Run As (`WorkflowRunAsAuthority.assertMayGive`),
+/// returning the resolved custom role when `run_as == CustomRole`.
+pub async fn assert_may_give(
+    service: &PgService,
+    run_as: Option<&Value>,
+    custom_role_id: Option<&str>,
+    project_id: &str,
+    props: &InteractionProps,
+) -> Result<Option<RunAsRole>, DbError> {
+    let run_as =
+        read_run_as(run_as).ok_or_else(|| DbError::BadData(UNKNOWN_RUN_AS_MESSAGE.to_string()))?;
+    if run_as == RunAsKind::Default {
+        return Ok(None);
+    }
+    let role = if run_as == RunAsKind::CustomRole {
+        let role_id = custom_role_id
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| DbError::BadData(ROLE_MISSING_MESSAGE.to_string()))?;
+        let loaded = read_role(service, role_id, project_id)
+            .await?
+            .ok_or_else(|| DbError::BadData(ROLE_NOT_FOUND_MESSAGE.to_string()))?;
+        Some(loaded)
+    } else {
+        None
+    };
+    if RunAsGiver::of(props).is_none() {
+        return Err(DbError::NotAuthorized(GIVER_ONLY_MESSAGE.to_string()));
+    }
+    if let Some(missing) =
+        find_missing_permission(run_as, role.as_ref(), &own_props(props, project_id))
+    {
+        let message = if run_as == RunAsKind::ProjectOwner {
+            OWNER_REFUSED_MESSAGE.to_string()
+        } else {
+            role_refused_message(role.as_ref().map_or("", |r| r.name.as_str()), &missing)
+        };
+        return Err(DbError::NotAuthorized(message));
+    }
+    Ok(role)
 }
 
 /// Refuses a caller who may not `action` a workflow of `project_id` that runs as `run_as`

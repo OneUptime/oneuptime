@@ -278,6 +278,18 @@ pub fn markdown_to_slack_mrkdwn(markdown: &str) -> String {
             out.push_str(&convert_inline_markdown_to_mrkdwn(item));
             continue;
         }
+        // Blockquotes: `> line` or `>` -> Slack mrkdwn blockquote (`> line` / `>`).
+        if let Some(quoted) = trimmed_start.strip_prefix("> ") {
+            out.push_str(&line[..indent_len]);
+            out.push_str("> ");
+            out.push_str(&convert_inline_markdown_to_mrkdwn(quoted));
+            continue;
+        }
+        if trimmed_start == ">" {
+            out.push_str(&line[..indent_len]);
+            out.push('>');
+            continue;
+        }
         out.push_str(&convert_inline_markdown_to_mrkdwn(line));
     }
     out
