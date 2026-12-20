@@ -332,11 +332,11 @@ static UNCOUNTED: LazyLock<Mutex<CachedAnswers>> = LazyLock::new(|| Mutex::new(H
 /// How an event says a scrub rule hid the value of a field (`getHiddenValueMarker`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HiddenValueMarker {
-    hidden_key: &'static str,
-    in_key: &'static str,
-    in_traces: &'static str,
+    pub(crate) hidden_key: &'static str,
+    pub(crate) in_key: &'static str,
+    pub(crate) in_traces: &'static str,
     /// The column that may hold what the rule left instead.
-    stored_in: Option<&'static str>,
+    pub(crate) stored_in: Option<&'static str>,
 }
 
 /// The marker of the field a rule groups by; of any other field, the client's address's.

@@ -6,9 +6,10 @@
 //! same request on the same rows: the ids of the rows they read, or the words
 //! they refuse the request with.
 
+use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{
-    append_attribute_filters, ClickHouseClient, ClickHouseError, QuerySettings, Statement,
-    StatementGenerator, BOUND_WATCHLIST_OP_TYPE, QUERY_OR_GROUPS_KEY,
+    append_attribute_filters, ChParamType, ClickHouseClient, ClickHouseError, QuerySettings,
+    Statement, StatementGenerator, BOUND_WATCHLIST_OP_TYPE, QUERY_OR_GROUPS_KEY,
 };
 use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
@@ -815,6 +816,55 @@ async fn bound_watchlist_predicates_match_live_clickhouse() -> TestResult {
         read_ids(&client, database, "SecurityEventItemV1", feed).await?,
         reads(&["s3"])
     );
+
+    Ok(())
+}
+
+/// Statements whose bound parameters exceed `http::Uri`'s 65,534-byte ceiling
+/// (for instance, four enumerated `/24` address sets checked across log client
+/// address attributes) automatically switch to `multipart/form-data` and run
+/// cleanly against ClickHouse with `readonly=2`.
+#[tokio::test]
+async fn live_large_hex_set_parameters_exceeding_uri_limit_use_multipart() -> TestResult {
+    let (_db, client) = ou_testkit::or_skip!(fresh_clickhouse_tables(&[]).await?);
+
+    let mut addresses = Vec::with_capacity(512);
+    for octet in 0..256u16 {
+        addresses.push(format!("198.51.100.{octet}"));
+        addresses.push(format!("::ffff:198.51.100.{octet}"));
+    }
+
+    let mut stmt = Statement::from_sql("SELECT ");
+    stmt.push_param(ChParamType::String, "a+b%20'quote\\line1\nline2");
+    stmt.push_sql(" AS special, ");
+    for (idx, probe) in [
+        "198.51.100.10",
+        "::ffff:198.51.100.255",
+        "203.0.113.1",
+        "198.51.100.0",
+    ]
+    .iter()
+    .enumerate()
+    {
+        if idx > 0 {
+            stmt.push_sql(", ");
+        }
+        stmt.push_param(ChParamType::String, *probe);
+        stmt.push_sql(" IN ");
+        stmt.push_hex_set_param(&addresses);
+        stmt.push_sql(&format!(" AS m{idx}"));
+    }
+
+    let rows = client
+        .query_readonly_statement_json_values(&stmt, &QuerySettings::default())
+        .await?;
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row["special"], "a+b%20'quote\\line1\nline2");
+    assert_eq!(row["m0"], 1);
+    assert_eq!(row["m1"], 1);
+    assert_eq!(row["m2"], 0);
+    assert_eq!(row["m3"], 1);
 
     Ok(())
 }
