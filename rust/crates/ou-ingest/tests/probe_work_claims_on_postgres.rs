@@ -13,13 +13,19 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use chrono::Utc;
 use http_body_util::BodyExt;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_ingest::monitor_ingest::{self, MonitorIngestState, ServerMonitorRecord};
 use ou_ingest::probe_ingest::{self, ProbeIngestState};
-use ou_ingest::probe_work::PgProbeWorkStore;
+use ou_ingest::probe_work::{PgProbeWorkStore, GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE};
+use ou_model_hooks::packet_capture::{
+    FILE_TOO_LARGE_MESSAGE, NOT_A_PCAP_MESSAGE, NOT_RUNNING_CAPTURE_MESSAGE,
+    UNRUNNABLE_INTERFACE_MESSAGE,
+};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_store::PgProbeStore;
 use ou_monitor::server_process_watch::WatchedProcesses;
@@ -500,7 +506,11 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
         json!({
             "probeId": probe_id.to_string(),
             "probeKey": probe_key,
-            "packetCaptureCapability": { "isEnabled": true, "interfaces": ["eth0"] }
+            "packetCaptureCapability": {
+                "isEnabled": true,
+                "isToolAvailable": true,
+                "interfaces": [{ "name": "eth0", "addresses": ["10.0.0.2/24"] }]
+            }
         }),
     )
     .await?;
@@ -1549,5 +1559,539 @@ async fn packet_capture_list_hears_from_running_captures_and_hands_out_jobs_as_n
     );
     assert!(capture_row(&pool, heard).await?.1 >= before - chrono::Duration::seconds(5));
     assert_eq!(capture_row(&pool, another).await?.0, "Pending");
+    Ok(())
+}
+
+fn tiny_pcap(payloads: &[&[u8]]) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&0xa1b2_c3d4_u32.to_le_bytes());
+    buf.extend_from_slice(&2u16.to_le_bytes());
+    buf.extend_from_slice(&4u16.to_le_bytes());
+    buf.extend_from_slice(&0i32.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&262_144u32.to_le_bytes());
+    buf.extend_from_slice(&1u32.to_le_bytes());
+    for payload in payloads {
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        let len = payload.len() as u32;
+        buf.extend_from_slice(&len.to_le_bytes());
+        buf.extend_from_slice(&len.to_le_bytes());
+        buf.extend_from_slice(payload);
+    }
+    buf
+}
+
+#[tokio::test]
+async fn issue_15709_packet_capture_capability_sanitizes_checks_can_capture_and_refuses_bad_reports(
+) -> TestResult {
+    let Some((_db, pool, _state, jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let project_id = insert_project(&pool).await?;
+    let probe_key = format!("cap-pk-{}", Uuid::new_v4());
+    let probe_id = insert_probe(&pool, Some(project_id), &probe_key, false).await?;
+    let global_key = format!("cap-gk-{}", Uuid::new_v4());
+    let global_id = insert_probe(&pool, None, &global_key, true).await?;
+
+    // Missing, non-object, and missing-isEnabled reports are refused with 400 and never queued.
+    for bad_body in [
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key, "packetCaptureCapability": "on" }),
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key, "packetCaptureCapability": { "interfaces": [] } }),
+    ] {
+        let (status, body) =
+            post_json(&router, "/probe/packet-capture/capability", bad_body).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body["message"].as_str().is_some_and(|m| m
+                .contains("packetCaptureCapability is not an object with isEnabled true or false")),
+            "{body}"
+        );
+    }
+    assert!(
+        jobs.snapshot().is_empty(),
+        "invalid reports must not be queued"
+    );
+
+    // Valid report with extra keys, invalid interface name, bad IP, multiline toolVersion, and
+    // over-limit numbers: stored sanitized, and answered `canCapture` = true.
+    let (status, body) = post_json(
+        &router,
+        "/probe/packet-capture/capability",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "packetCaptureCapability": {
+                "isEnabled": true,
+                "isToolAvailable": true,
+                "toolVersion": "  tcpdump version 4.99.3 \nlibpcap 1.10.4",
+                "extraKey": "dropped",
+                "interfaces": [
+                    { "name": "-w", "addresses": ["10.0.0.1/24"] },
+                    { "name": "eth0", "addresses": ["10.0.0.2/24", "10.0.0.2/24", "bad-ip", "fe80::1/64"], "isUp": true, "extra": 1 },
+                    { "name": "eth0", "addresses": ["10.0.0.9/24"] }
+                ],
+                "limits": {
+                    "maxDurationInSeconds": 999999,
+                    "maxPackets": 250_000,
+                    "maxFileSizeInMB": 0
+                }
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "isPacketCaptureAvailable": true }));
+
+    let stored: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "packetCaptureCapability" FROM "Probe" WHERE "_id" = $1"#)
+            .bind(probe_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        stored,
+        Some(json!({
+            "isEnabled": true,
+            "isToolAvailable": true,
+            "toolVersion": "tcpdump version 4.99.3",
+            "interfaces": [
+                { "name": "eth0", "addresses": ["10.0.0.2/24", "fe80::1/64"], "isUp": true }
+            ],
+            "limits": {
+                "maxDurationInSeconds": 1800,
+                "maxPackets": 250_000,
+                "maxFileSizeInMB": 25
+            }
+        }))
+    );
+
+    // Enabled without tcpdump or without any valid interface answers `isPacketCaptureAvailable: false`.
+    let (status, no_tool) = post_json(
+        &router,
+        "/probe/packet-capture/capability",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "packetCaptureCapability": {
+                "isEnabled": true,
+                "isToolAvailable": false,
+                "interfaces": [{ "name": "eth0", "addresses": [] }]
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(no_tool, json!({ "isPacketCaptureAvailable": false }));
+
+    let (status, no_iface) = post_json(
+        &router,
+        "/probe/packet-capture/capability",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "packetCaptureCapability": {
+                "isEnabled": true,
+                "isToolAvailable": true,
+                "interfaces": [{ "name": "-w", "addresses": [] }]
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(no_iface, json!({ "isPacketCaptureAvailable": false }));
+
+    // Global probe stays off and never stores capability.
+    let (status, global_resp) = post_json(
+        &router,
+        "/probe/packet-capture/capability",
+        json!({
+            "probeId": global_id.to_string(),
+            "probeKey": global_key,
+            "packetCaptureCapability": {
+                "isEnabled": true,
+                "isToolAvailable": true,
+                "interfaces": [{ "name": "eth0", "addresses": [] }]
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        global_resp,
+        json!({
+            "isPacketCaptureAvailable": false,
+            "message": GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE
+        })
+    );
+    let global_stored: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "packetCaptureCapability" FROM "Probe" WHERE "_id" = $1"#)
+            .bind(global_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(global_stored, None);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn issue_15709_packet_capture_list_fails_unrunnable_captures_on_server() -> TestResult {
+    let Some((_db, pool, _state, _jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let project_id = insert_project(&pool).await?;
+    let probe_key = format!("list-pk-{}", Uuid::new_v4());
+    let probe_id = insert_probe(&pool, Some(project_id), &probe_key, false).await?;
+
+    let bad_iface_id = Uuid::new_v4();
+    let bad_filter_id = Uuid::new_v4();
+    let good_id = Uuid::new_v4();
+    let now = Utc::now();
+    for (id, iface, filter, offset_secs) in [
+        (bad_iface_id, "-w", "port 53", -30),
+        (bad_filter_id, "eth0", "port 53; reboot", -20),
+        (good_id, "eth0", "tcp port 443", -10),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "PacketCapture"
+                 ("_id", "version", "projectId", "probeId", "name", "interfaceName", "bpfFilter",
+                  "maxDurationInSeconds", "maxPackets", "maxFileSizeInMB", "status", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'cap', $4, $5, 60, 1000, 10, 'Pending', $6, $6)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(probe_id)
+        .bind(iface)
+        .bind(filter)
+        .bind(now + chrono::Duration::seconds(offset_secs))
+        .execute(&pool)
+        .await?;
+    }
+
+    // First poll claims the two oldest (both unrunnable): neither is handed out; both are Failed.
+    let (status, first) = post_json(
+        &router,
+        "/probe/packet-capture/list",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key, "limit": 2 }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["packetCaptures"], json!([]));
+
+    let bad_iface_row: (String, Option<String>) =
+        sqlx::query_as(r#"SELECT "status", "statusMessage" FROM "PacketCapture" WHERE "_id" = $1"#)
+            .bind(bad_iface_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(bad_iface_row.0, "Failed");
+    assert_eq!(
+        bad_iface_row.1.as_deref(),
+        Some(UNRUNNABLE_INTERFACE_MESSAGE)
+    );
+
+    let bad_filter_row: (String, Option<String>) =
+        sqlx::query_as(r#"SELECT "status", "statusMessage" FROM "PacketCapture" WHERE "_id" = $1"#)
+            .bind(bad_filter_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(bad_filter_row.0, "Failed");
+    assert!(
+        bad_filter_row
+            .1
+            .as_deref()
+            .is_some_and(|m| m.contains("The filter can't contain \";\"")),
+        "{bad_filter_row:?}"
+    );
+
+    // Second poll claims and hands out the valid capture cleanly.
+    let (status, second) = post_json(
+        &router,
+        "/probe/packet-capture/list",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key, "limit": 2 }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["packetCaptures"].as_array().map(Vec::len), Some(1));
+    assert_eq!(second["packetCaptures"][0]["id"], good_id.to_string());
+    assert_eq!(capture_row(&pool, good_id).await?.0, "Running");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn issue_15709_packet_capture_response_ingest_validates_pcap_size_truncation_end_reason_and_filename(
+) -> TestResult {
+    let Some((_db, pool, _state, _jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let project_id = insert_project(&pool).await?;
+    let probe_key = format!("ing-pk-{}", Uuid::new_v4());
+    let probe_id = insert_probe(&pool, Some(project_id), &probe_key, false).await?;
+    let other_probe_id = insert_probe(
+        &pool,
+        Some(project_id),
+        &format!("other-pk-{}", Uuid::new_v4()),
+        false,
+    )
+    .await?;
+    sqlx::query(r#"UPDATE "Probe" SET "name" = 'Site A Probe' WHERE "_id" = $1"#)
+        .bind(probe_id)
+        .execute(&pool)
+        .await?;
+
+    let running_id = Uuid::new_v4();
+    let pending_id = Uuid::new_v4();
+    let other_running_id = Uuid::new_v4();
+    let empty_ok_id = Uuid::new_v4();
+    let failed_id = Uuid::new_v4();
+    for (id, owner, status, max_mb) in [
+        (running_id, probe_id, "Running", 1),
+        (pending_id, probe_id, "Pending", 10),
+        (other_running_id, other_probe_id, "Running", 10),
+        (empty_ok_id, probe_id, "Running", 10),
+        (failed_id, probe_id, "Running", 10),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "PacketCapture"
+                 ("_id", "version", "projectId", "probeId", "name", "interfaceName", "bpfFilter",
+                  "maxDurationInSeconds", "maxPackets", "maxFileSizeInMB", "status",
+                  "startedAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'eth0: all traffic', 'eth0', '', 60, 1000, $4, $5,
+                       '2026-10-09T08:30:00Z'::timestamptz, now(), now())"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(owner)
+        .bind(max_mb)
+        .bind(status)
+        .execute(&pool)
+        .await?;
+    }
+
+    // 1. Body validation refusals (400).
+    for (body, expected_substr) in [
+        (
+            json!({ "probeId": probe_id.to_string(), "probeKey": probe_key, "packetCaptureId": "not-a-uuid", "status": "Failed" }),
+            "packetCaptureId is not an ID",
+        ),
+        (
+            json!({ "probeId": probe_id.to_string(), "probeKey": probe_key, "packetCaptureId": running_id.to_string(), "status": "Failed", "statusMessage": 42 }),
+            "statusMessage is not text",
+        ),
+        (
+            json!({ "probeId": probe_id.to_string(), "probeKey": probe_key, "packetCaptureId": running_id.to_string(), "status": "Running" }),
+            "status is neither \"Completed\" nor \"Failed\"",
+        ),
+        (
+            json!({ "probeId": probe_id.to_string(), "probeKey": probe_key, "packetCaptureId": running_id.to_string(), "status": "Completed", "pcapBase64": "not*base64!" }),
+            "pcapBase64 is not base64",
+        ),
+        (
+            json!({ "probeId": probe_id.to_string(), "probeKey": probe_key, "packetCaptureId": running_id.to_string(), "status": "Completed", "pcapBase64": 123 }),
+            "within the capture's size limit",
+        ),
+    ] {
+        let (st, resp) = post_json(&router, "/probe/packet-capture/response/ingest", body).await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+        assert!(
+            resp["message"]
+                .as_str()
+                .is_some_and(|m| m.contains(expected_substr)),
+            "expected '{expected_substr}' in {resp}"
+        );
+    }
+
+    // 2. Capture not Running (Pending, unknown id, or another probe's) => 400 with exact message.
+    for target_id in [pending_id, other_running_id, Uuid::new_v4()] {
+        let (st, resp) = post_json(
+            &router,
+            "/probe/packet-capture/response/ingest",
+            json!({
+                "probeId": probe_id.to_string(),
+                "probeKey": probe_key,
+                "packetCaptureId": target_id.to_string(),
+                "status": "Completed",
+            }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+        assert_eq!(resp["message"], json!(NOT_RUNNING_CAPTURE_MESSAGE));
+    }
+
+    // 3. Non-pcap upload => 400 NOT_A_PCAP_MESSAGE; capture stays Running with no File.
+    let (st, resp) = post_json(
+        &router,
+        "/probe/packet-capture/response/ingest",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "packetCaptureId": running_id.to_string(),
+            "status": "Completed",
+            "pcapBase64": BASE64_STANDARD.encode(b"this is not a pcap file at all"),
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(resp["message"], json!(NOT_A_PCAP_MESSAGE));
+    assert_eq!(capture_row(&pool, running_id).await?.0, "Running");
+
+    // 4. Valid pcap larger than capture's 1 MB limit => 400 FILE_TOO_LARGE_MESSAGE; capture stays Running.
+    let chunk = vec![0xab; 250_000];
+    let oversized_pcap = tiny_pcap(&[&chunk, &chunk, &chunk, &chunk, &chunk]);
+    let (st, resp) = post_json(
+        &router,
+        "/probe/packet-capture/response/ingest",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "packetCaptureId": running_id.to_string(),
+            "status": "Completed",
+            "pcapBase64": BASE64_STANDARD.encode(&oversized_pcap),
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(resp["message"], json!(FILE_TOO_LARGE_MESSAGE));
+    assert_eq!(capture_row(&pool, running_id).await?.0, "Running");
+
+    // 5. Valid pcap with half-written trailing packet + unknown endReason + forged packetCount:
+    //    stores trimmed wholeLength bytes, server-counted packetCount, NULL endReason, and Node filename.
+    let mut good_pcap = tiny_pcap(&[b"packet-one", b"packet-two"]);
+    let whole_length = good_pcap.len();
+    // Append a half-written third record (header claims 20 bytes, only 3 bytes follow).
+    good_pcap.extend_from_slice(&[0u8; 8]);
+    good_pcap.extend_from_slice(&20u32.to_le_bytes());
+    good_pcap.extend_from_slice(&20u32.to_le_bytes());
+    good_pcap.extend_from_slice(&[1, 2, 3]);
+
+    let (st, resp) = post_json(
+        &router,
+        "/probe/packet-capture/response/ingest",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "packetCaptureId": running_id.to_string(),
+            "status": "Completed",
+            "endReason": "BecauseISaidSo",
+            "packetCount": 999,
+            "statusMessage": "done",
+            "pcapBase64": BASE64_STANDARD.encode(&good_pcap),
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(resp, json!({ "result": "ok" }));
+
+    let completed: (
+        String,
+        Option<String>,
+        Option<i32>,
+        Option<i32>,
+        Option<Uuid>,
+    ) = sqlx::query_as(
+        r#"SELECT "status", "endReason", "packetCount", "fileSizeInBytes", "fileId"
+               FROM "PacketCapture" WHERE "_id" = $1"#,
+    )
+    .bind(running_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(completed.0, "Completed");
+    assert_eq!(completed.1, None, "unknown endReason must be dropped");
+    assert_eq!(
+        completed.2,
+        Some(2),
+        "packetCount must come from pcap inspection"
+    );
+    assert_eq!(completed.3, Some(whole_length as i32));
+    let file_id = completed.4.ok_or("expected stored File id")?;
+
+    let file_row: (Option<Uuid>, String, String, bool, Vec<u8>) = sqlx::query_as(
+        r#"SELECT "projectId", "name", "fileType", "isPublic", "file" FROM "File" WHERE "_id" = $1"#,
+    )
+    .bind(file_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(file_row.0, Some(project_id));
+    assert_eq!(
+        file_row.1,
+        "packet-capture-site-a-probe-eth0-2026-10-09T08-30-00Z.pcap"
+    );
+    assert_eq!(file_row.2, "application/vnd.tcpdump.pcap");
+    assert!(!file_row.3);
+    assert_eq!(file_row.4, &good_pcap[..whole_length]);
+
+    // 6. Re-reporting the now-Completed capture is refused with 400.
+    let (st, dup) = post_json(
+        &router,
+        "/probe/packet-capture/response/ingest",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "packetCaptureId": running_id.to_string(),
+            "status": "Completed",
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{dup}");
+    assert_eq!(dup["message"], json!(NOT_RUNNING_CAPTURE_MESSAGE));
+
+    // 7. Known endReason with no packets matched stores Completed with 0 count, 0 size, NULL fileId.
+    let (st, resp) = post_json(
+        &router,
+        "/probe/packet-capture/response/ingest",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "packetCaptureId": empty_ok_id.to_string(),
+            "status": "Completed",
+            "endReason": "StoppedFromDashboard",
+            "pcapBase64": "",
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    let empty_row: (
+        String,
+        Option<String>,
+        Option<i32>,
+        Option<i32>,
+        Option<Uuid>,
+    ) = sqlx::query_as(
+        r#"SELECT "status", "endReason", "packetCount", "fileSizeInBytes", "fileId"
+               FROM "PacketCapture" WHERE "_id" = $1"#,
+    )
+    .bind(empty_ok_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(empty_row.0, "Completed");
+    assert_eq!(empty_row.1.as_deref(), Some("StoppedFromDashboard"));
+    assert_eq!(empty_row.2, Some(0));
+    assert_eq!(empty_row.3, Some(0));
+    assert_eq!(empty_row.4, None);
+
+    // 8. Failure report with empty statusMessage gets Node's default failure text.
+    let (st, resp) = post_json(
+        &router,
+        "/probe/packet-capture/response/ingest",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "packetCaptureId": failed_id.to_string(),
+            "status": "Failed",
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    let failed_row: (String, Option<String>) =
+        sqlx::query_as(r#"SELECT "status", "statusMessage" FROM "PacketCapture" WHERE "_id" = $1"#)
+            .bind(failed_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(failed_row.0, "Failed");
+    assert_eq!(
+        failed_row.1.as_deref(),
+        Some("The probe could not run this capture.")
+    );
+
     Ok(())
 }

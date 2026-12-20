@@ -14,7 +14,7 @@ pub use crate::probe_scheduling::{
 };
 use crate::probe_syslog_budgets::HeldBatch;
 use crate::probe_work::{
-    parse_uuid_list, PgProbeWorkStore, DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
+    is_canonical_uuid, parse_uuid_list, PgProbeWorkStore, DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
     GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE, MAX_EXCLUDED_SCAN_IDS,
     MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM, MAX_RUNNING_PACKET_CAPTURE_IDS,
     PACKET_CAPTURE_PROBE_CONCURRENCY,
@@ -40,6 +40,10 @@ use ou_cache::CacheBackend;
 use ou_db_ch::{ClickHouseClient, IngestBuffer};
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::EnqueueJob;
+use ou_model_hooks::packet_capture::{
+    self, CompletionRecordResult, PacketCaptureDbError, NOT_RUNNING_CAPTURE_MESSAGE,
+    PACKET_CAPTURE_MAX_UPLOAD_BASE64_LENGTH,
+};
 use ou_monitor::ingest_jobs::{
     ingest_job, jobs as ingest_jobs, PROBE_REPORTS_ONLY_ITS_OWN_RESULTS_MESSAGE,
 };
@@ -2516,16 +2520,23 @@ async fn packet_capture_capability(
     body: Bytes,
 ) -> Result<Response, Response> {
     let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
-    if let (Some(work), Some(cap)) = (
-        &state.work_store,
-        data.get("packetCaptureCapability")
-            .filter(|v| v.is_object()),
-    ) {
+    let Some(sanitized) = packet_capture::sanitize_capability(data.get("packetCaptureCapability"))
+    else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            packet_capture::unreadable_probe_report(
+                "what it can capture",
+                "packetCaptureCapability is not an object with isEnabled true or false",
+            ),
+        ));
+    };
+
+    if let Some(work) = &state.work_store {
         let kept = work
-            .record_packet_capture_capability(&probe.id, probe.is_global_probe, cap)
+            .record_packet_capture_capability(&probe.id, probe.is_global_probe, &sanitized)
             .await
             .map_err(|err| work_store_failure(&err))?;
-        if !kept && probe.is_global_probe {
+        if !kept {
             return Ok((
                 StatusCode::OK,
                 Json(json!({
@@ -2535,20 +2546,22 @@ async fn packet_capture_capability(
             )
                 .into_response());
         }
-        let enabled = cap
-            .get("isEnabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
         return Ok((
             StatusCode::OK,
-            Json(json!({ "isPacketCaptureAvailable": enabled })),
+            Json(json!({ "isPacketCaptureAvailable": sanitized.can_capture() })),
         )
             .into_response());
     }
+
     Ok(enqueue_or_503(
         &state,
         "probe-packet-capture-capability",
-        json!({ "probeId": probe.id, "payload": data }),
+        json!({
+            "probeId": probe.id,
+            "payload": {
+                "packetCaptureCapability": sanitized.to_json_value(),
+            },
+        }),
     )
     .await)
 }
@@ -2638,7 +2651,7 @@ async fn packet_capture_list(
     .await?;
 
     let poll_started_at = Utc::now();
-    let jobs = work
+    let claimed = work
         .claim_packet_captures(&probe.id, probe.is_global_probe, limit)
         .await
         .map_err(|err| work_store_failure(&err))?;
@@ -2646,11 +2659,51 @@ async fn packet_capture_list(
         &state,
         &probe.id,
         pending_work_feature::PACKET_CAPTURES,
-        !jobs.is_empty() || !stop_ids.is_empty(),
+        !claimed.is_empty() || !stop_ids.is_empty(),
         poll_started_at,
         None,
     )
     .await;
+
+    let mut jobs: Vec<Value> = Vec::with_capacity(claimed.len());
+    for job in claimed {
+        let interface_name = job
+            .get("interfaceName")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let bpf_filter = job
+            .get("bpfFilter")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if let Some(reason) = packet_capture::find_unrunnable_reason(interface_name, bpf_filter) {
+            let job_id = job
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            tracing::warn!(
+                capture_id = %job_id,
+                probe_id = %probe.id,
+                reason = %reason,
+                "Packet capture claimed by probe was not handed out"
+            );
+            if let Ok(capture_uuid) = Uuid::parse_str(&job_id) {
+                if let Err(err) = work
+                    .record_packet_capture_failure(&probe.id, capture_uuid, &reason)
+                    .await
+                {
+                    tracing::error!(
+                        capture_id = %job_id,
+                        error = %err,
+                        "Could not fail packet capture; the stale-capture sweep will."
+                    );
+                }
+            }
+            continue;
+        }
+        jobs.push(job);
+    }
+
     Ok((
         StatusCode::OK,
         Json(json!({
@@ -2667,15 +2720,152 @@ async fn packet_capture_ingest(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    enqueue_authenticated_probe(
-        &state,
-        &headers,
-        peer,
-        &body,
-        "probe-packet-capture",
-        "payload",
-    )
-    .await
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+
+    let Some(capture_id_str) = data
+        .get("packetCaptureId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| is_canonical_uuid(id))
+    else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            packet_capture::unreadable_probe_report(
+                "a packet capture's result",
+                "packetCaptureId is not an ID",
+            ),
+        ));
+    };
+    let Ok(capture_uuid) = Uuid::parse_str(capture_id_str) else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            packet_capture::unreadable_probe_report(
+                "a packet capture's result",
+                "packetCaptureId is not an ID",
+            ),
+        ));
+    };
+
+    let status_message = match data.get("statusMessage") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.as_str()),
+        Some(_) => {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                packet_capture::unreadable_probe_report(
+                    "a packet capture's result",
+                    "statusMessage is not text",
+                ),
+            ));
+        }
+    };
+
+    match data.get("status").and_then(Value::as_str) {
+        Some("Failed") => {
+            if let Some(work) = &state.work_store {
+                let recorded = work
+                    .record_packet_capture_failure(
+                        &probe.id,
+                        capture_uuid,
+                        status_message.unwrap_or(""),
+                    )
+                    .await
+                    .map_err(|err| work_store_failure(&err))?;
+                if !recorded {
+                    return Err(json_error(
+                        StatusCode::BAD_REQUEST,
+                        NOT_RUNNING_CAPTURE_MESSAGE,
+                    ));
+                }
+                return Ok((StatusCode::OK, Json(json!({ "result": "ok" }))).into_response());
+            }
+            Ok(enqueue_or_503(
+                &state,
+                "probe-packet-capture",
+                json!({ "probeId": probe.id, "payload": data }),
+            )
+            .await)
+        }
+        Some("Completed") => {
+            let pcap: Option<Vec<u8>> = match data.get("pcapBase64") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(text))
+                    if text.len() <= PACKET_CAPTURE_MAX_UPLOAD_BASE64_LENGTH =>
+                {
+                    if text.is_empty() {
+                        None
+                    } else {
+                        let Some(decoded) = packet_capture::decode_pcap_base64(text) else {
+                            return Err(json_error(
+                                StatusCode::BAD_REQUEST,
+                                packet_capture::unreadable_probe_report(
+                                    "a packet capture's result",
+                                    "pcapBase64 is not base64",
+                                ),
+                            ));
+                        };
+                        Some(decoded)
+                    }
+                }
+                Some(_) => {
+                    return Err(json_error(
+                        StatusCode::BAD_REQUEST,
+                        packet_capture::unreadable_probe_report(
+                            "a packet capture's result",
+                            "pcapBase64 is not the capture file as base64 within the capture's size limit",
+                        ),
+                    ));
+                }
+            };
+
+            let end_reason = packet_capture::parse_end_reason(data.get("endReason"));
+
+            if let Some(work) = &state.work_store {
+                match work
+                    .record_packet_capture_completion(
+                        &probe.id,
+                        capture_uuid,
+                        pcap.as_deref(),
+                        end_reason,
+                        status_message,
+                    )
+                    .await
+                {
+                    Ok(CompletionRecordResult::Recorded) => {
+                        return Ok(
+                            (StatusCode::OK, Json(json!({ "result": "ok" }))).into_response()
+                        );
+                    }
+                    Ok(CompletionRecordResult::NotRunning) => {
+                        return Err(json_error(
+                            StatusCode::BAD_REQUEST,
+                            NOT_RUNNING_CAPTURE_MESSAGE,
+                        ));
+                    }
+                    Err(PacketCaptureDbError::BadData(message)) => {
+                        return Err(json_error(StatusCode::BAD_REQUEST, message));
+                    }
+                    Err(PacketCaptureDbError::Database(err)) => {
+                        return Err(work_store_failure(&err));
+                    }
+                }
+            }
+
+            Ok(enqueue_or_503(
+                &state,
+                "probe-packet-capture",
+                json!({ "probeId": probe.id, "payload": data }),
+            )
+            .await)
+        }
+        _ => Err(json_error(
+            StatusCode::BAD_REQUEST,
+            packet_capture::unreadable_probe_report(
+                "a packet capture's result",
+                "status is neither \"Completed\" nor \"Failed\"",
+            ),
+        )),
+    }
 }
 
 async fn snmp_trap_receiver(

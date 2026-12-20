@@ -19,7 +19,7 @@
  *
  *   node Scripts/RustCodegen/GenerateCloudHealthCatalog.js
  *
- * writes rust/crates/ou-domain-core/src/cloud_reads/health_catalog.json.
+ * writes rust/crates/ou-telemetry/src/cloud_health_catalog.json.
  * Run it after changing the TypeScript.
  */
 
@@ -33,7 +33,7 @@ const COMMON = path.join(REPO_ROOT, "packages/Common");
 const HEALTH = path.join(COMMON, "Types/Cloud/CloudResourceHealth.ts");
 const OUT = path.join(
   REPO_ROOT,
-  "rust/crates/ou-domain-core/src/cloud_reads/health_catalog.json",
+  "rust/crates/ou-telemetry/src/cloud_health_catalog.json",
 );
 
 // The rule makers of CloudResourceHealth.ts whose rules the server judges.

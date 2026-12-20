@@ -410,6 +410,11 @@ impl MonitoredResource {
         format!("{}:{}", self.provider, &hash(&self.identity_key)[..40])
     }
 
+    /// What tells this resource apart from every other (`identityKey`).
+    pub fn identity_key(&self) -> &str {
+        &self.identity_key
+    }
+
     /// `getCloudMonitoredResourceNameCandidates`: the names a new row may have, the plainest
     /// first: its name, then with its type, its place and its account, and last with what no
     /// other has.

@@ -1,6 +1,7 @@
 //! Shared authentication, shedding, deduplication, job-queue, and ClickHouse
 //! buffer abstractions for `ou-ingest`.
 
+use crate::aws_firehose_metrics::StreamedSeriesMemory;
 use crate::dsym::{DsymStore, DsymStoreBackend, DsymUploadWorker, PgDsymStore};
 use crate::secondary_stores::{
     DedupClaimOutcome, DedupNamespace, DedupStore, PgSecondaryFeedStore, SecondaryFeedStore,
@@ -40,6 +41,7 @@ use ou_telemetry::auth::{
     RATE_LIMITED_INGESTION_KEY_MESSAGE,
 };
 pub use ou_telemetry::auth::{RefusalField, TelemetryIngestSurface};
+use ou_telemetry::cloud_stream_readings::{CloudStreamReadingsStore, ValkeyStreamReadingsStore};
 use ou_telemetry::ingest_refusals::{
     count_key_refusal, count_switched_off, count_unknown_key_refusal, queue_refusal_surface,
     TelemetryIngestRefusalReason, UnknownIngestionKeyRefusal,
@@ -1962,6 +1964,12 @@ pub struct TelemetryState {
     /// app's security connections (`PushedConnectionAlerts`). `None` keeps them as the project's
     /// events.
     pub pushed_alerts: Option<Arc<dyn crate::pushed_alerts::PushedConnectionAlerts>>,
+    /// Per-process memory of each connection's resources' fewest streamed AWS dimensions
+    /// (`StreamedSeriesMemory`, 1h TTL, 20,000 entries).
+    pub aws_stream_series_memory: Arc<Mutex<StreamedSeriesMemory>>,
+    /// Optional Valkey/in-memory store for AWS metric stream reading minutes
+    /// (`CloudStreamReadings`).
+    pub stream_readings: Option<Arc<dyn CloudStreamReadingsStore>>,
 }
 
 impl std::fmt::Debug for TelemetryState {
@@ -2021,6 +2029,8 @@ impl TelemetryState {
             writer_sheds: WriterSheds::default(),
             writer_insert_turns: Arc::new(Semaphore::new(DEFAULT_WRITER_CONCURRENT_INSERTS)),
             pushed_alerts: None,
+            aws_stream_series_memory: Arc::new(Mutex::new(StreamedSeriesMemory::new())),
+            stream_readings: None,
         };
         (state, key_store, buffer, enqueuer, oidc)
     }
@@ -2039,6 +2049,9 @@ impl TelemetryState {
         let distributed_dedup: Option<Arc<dyn DedupStore>> = valkey
             .as_ref()
             .map(|c| Arc::new(ValkeyDedupStore::new(c.clone())) as Arc<dyn DedupStore>);
+        let stream_readings: Option<Arc<dyn CloudStreamReadingsStore>> = valkey.as_ref().map(|c| {
+            Arc::new(ValkeyStreamReadingsStore::new(c.clone())) as Arc<dyn CloudStreamReadingsStore>
+        });
         let dsym_store: Arc<dyn DsymStoreBackend> = Arc::new(PgDsymStore::new(pool.clone()));
         let feed_store: Arc<dyn SecondaryFeedStore> =
             Arc::new(PgSecondaryFeedStore::new(pool.clone()));
@@ -2065,7 +2078,16 @@ impl TelemetryState {
             writer_sheds: WriterSheds::default(),
             writer_insert_turns: Arc::new(Semaphore::new(DEFAULT_WRITER_CONCURRENT_INSERTS)),
             pushed_alerts: None,
+            aws_stream_series_memory: Arc::new(Mutex::new(StreamedSeriesMemory::new())),
+            stream_readings,
         }
+    }
+
+    /// Attaches a [`CloudStreamReadingsStore`] (used by tests to inspect or inject AWS streamed
+    /// readings).
+    pub fn with_stream_readings(mut self, store: Arc<dyn CloudStreamReadingsStore>) -> Self {
+        self.stream_readings = Some(store);
+        self
     }
 
     /// Hands each data pipeline the PostgreSQL specialized-feed store records for the first

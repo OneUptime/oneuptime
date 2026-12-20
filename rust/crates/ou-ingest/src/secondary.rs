@@ -10,6 +10,10 @@ use crate::auth::{
     CloudStreamSighting, IngestSignal, IngestionKeyError, KeyType, OidcVerifyError,
     TelemetryIngestSurface, TelemetryKeyStore, TelemetryState,
 };
+use crate::aws_firehose_metrics::{
+    decode_delimited_otlp_metrics, decode_json_metric_record, read_concatenated_json,
+    read_metric_resource_facts, shape_streamed_metrics, stamp_connection,
+};
 use crate::compatible::{compatible_key, decode_base64_like_node, KeyScheme};
 use crate::dbt::{
     read_dbt_manifest, read_dbt_node_order, DbtNodeOrder, DATA_CHECK_METRIC_DESCRIPTION,
@@ -27,10 +31,9 @@ use crate::pushed_alerts::{
     requested_connection_id, PushedConnectionAlerts, PushedConnectionRefusal,
 };
 use crate::secondary_decoders::{
-    build_kubernetes_cost_rows_and_metrics, cloudwatch_json_metric_to_otlp,
-    cloudwatch_log_event_to_otlp, decode_pyroscope_payload_to_otlp, kubernetes_cost_retention,
-    mqtt_payload_to_otlp_metrics, resolve_kubernetes_cluster_id,
-    try_decode_firehose_otlp10_metrics, wrap_scope_logs,
+    build_kubernetes_cost_rows_and_metrics, cloudwatch_log_event_to_otlp,
+    decode_pyroscope_payload_to_otlp, kubernetes_cost_retention, mqtt_payload_to_otlp_metrics,
+    resolve_kubernetes_cluster_id, wrap_scope_logs,
 };
 use crate::secondary_stores::{DedupClaimOutcome, DedupNamespace};
 use crate::telemetry_writer::{
@@ -82,7 +85,11 @@ use ou_security::event_normalizer::{
 };
 use ou_security::request_body_too_large_response;
 use ou_telemetry::auth::{BudgetCharge, BudgetSignal, RpmDecision, TelemetryIngestionSwitch};
+use ou_telemetry::aws_stream_stack::read_aws_stream_stack;
 use ou_telemetry::billable::estimate_row_bytes;
+use ou_telemetry::cloud_stream_readings::{
+    note_delivery as note_stream_readings_delivery, StreamedReadingSource,
+};
 use ou_telemetry::ingest_refusals::{count_key_refusal, TelemetryIngestRefusalReason};
 use ou_telemetry::ingestion_keys::{is_uuid, secret_digest, secret_digests_match};
 use ou_telemetry::key_refusals::RefusedKey;
@@ -3045,18 +3052,28 @@ async fn handle_firehose(
         return firehose_response(StatusCode::OK, &request_id, None);
     }
 
+    let stack = read_aws_stream_stack(header_str(&headers, "x-amz-firehose-common-attributes"));
     let (arn_account_id, arn_region) = header_str(&headers, "x-amz-firehose-source-arn")
         .map(parse_aws_source_arn)
         .unwrap_or_default();
-    let mut seen_account_id = arn_account_id;
-    let seen_region = arn_region;
-    let mut seen_namespaces: Vec<String> = Vec::new();
-    let mut seen_log_groups: Vec<String> = Vec::new();
+
+    struct MetricSightingAccum {
+        account_id: String,
+        region: String,
+        namespaces: Vec<String>,
+        newest_ms: Option<i64>,
+    }
+    struct LogSightingAccum {
+        account_id: String,
+        region: String,
+        log_groups: Vec<String>,
+    }
 
     let mut total_decoded: usize = 0;
-    let mut otlp_metrics_batches: Vec<ResourceMetrics> = Vec::new();
-    let mut json_metrics: Vec<OtlpMetric> = Vec::new();
+    let mut raw_metric_resources: Vec<ResourceMetrics> = Vec::new();
     let mut log_records: Vec<OtlpLogRecord> = Vec::new();
+    let mut log_sightings: HashMap<String, LogSightingAccum> = HashMap::new();
+    let mut log_sighting_order: Vec<String> = Vec::new();
     let now = Utc::now();
     let now_ns = datetime_to_unix_nano(now);
 
@@ -3140,115 +3157,171 @@ async fn handle_firehose(
             );
         }
 
-        // CloudWatch Metric Streams `opentelemetry1.0` length-delimited binary protobuf
-        if is_metrics {
-            if let Some((otlp_req, ns_list, acct)) = try_decode_firehose_otlp10_metrics(&rec_bytes)
-            {
-                if seen_account_id.is_empty() && !acct.is_empty() {
-                    seen_account_id = acct;
-                }
-                for ns in ns_list {
-                    if !seen_namespaces.iter().any(|n| n == &ns) {
-                        seen_namespaces.push(ns);
-                    }
-                }
-                otlp_metrics_batches.extend(otlp_req.resource_metrics);
-                continue;
-            }
+        if rec_bytes.is_empty() {
+            continue;
         }
 
-        let text = String::from_utf8_lossy(&rec_bytes);
-        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            if let Ok(val) = serde_json::from_str::<Value>(line) {
-                if seen_account_id.is_empty() {
-                    if let Some(acct) = val
-                        .get("owner")
-                        .or_else(|| val.get("account_id"))
-                        .and_then(Value::as_str)
-                    {
-                        seen_account_id = acct.trim().to_string();
+        // 1. Try CloudWatch Logs documents (`DATA_MESSAGE` / `CONTROL_MESSAGE`, concatenated or
+        //    newline-delimited JSON), then JSON-format CloudWatch Metric Streams updates.
+        let mut recognized = false;
+        if let Ok(text) = std::str::from_utf8(&rec_bytes) {
+            let trimmed_start = text.trim_start();
+            if trimmed_start.starts_with('{') {
+                let docs = read_concatenated_json(text);
+                let mut saw_cw_log = false;
+                for doc in &docs {
+                    let msg_type = doc.get("messageType").and_then(Value::as_str).unwrap_or("");
+                    if msg_type == "CONTROL_MESSAGE" {
+                        saw_cw_log = true;
+                        continue;
                     }
-                }
-                if let Some(events) = val.get("logEvents").and_then(Value::as_array) {
-                    let log_group = val.get("logGroup").and_then(Value::as_str).unwrap_or("");
-                    let log_stream = val.get("logStream").and_then(Value::as_str).unwrap_or("");
-                    if !log_group.is_empty() && !seen_log_groups.iter().any(|g| g == log_group) {
-                        seen_log_groups.push(log_group.to_string());
-                    }
-                    for ev in events {
-                        log_records.push(cloudwatch_log_event_to_otlp(
-                            ev,
-                            log_group,
-                            log_stream,
-                            &seen_account_id,
-                            &seen_region,
-                            now_ns,
-                        ));
-                    }
-                } else if is_metrics {
-                    if let Some(ns) = val.get("namespace").and_then(Value::as_str) {
-                        if !ns.is_empty() && !seen_namespaces.iter().any(|n| n == ns) {
-                            seen_namespaces.push(ns.to_string());
+                    if let Some(events) = doc.get("logEvents").and_then(Value::as_array) {
+                        saw_cw_log = true;
+                        let acct = doc
+                            .get("owner")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&arn_account_id);
+                        let log_group = doc.get("logGroup").and_then(Value::as_str).unwrap_or("");
+                        let log_stream = doc.get("logStream").and_then(Value::as_str).unwrap_or("");
+                        if !acct.is_empty() && !log_group.is_empty() {
+                            let key = format!("{acct}|{arn_region}");
+                            let entry = log_sightings.entry(key.clone()).or_insert_with(|| {
+                                log_sighting_order.push(key);
+                                LogSightingAccum {
+                                    account_id: acct.to_string(),
+                                    region: arn_region.clone(),
+                                    log_groups: Vec::new(),
+                                }
+                            });
+                            if !entry.log_groups.iter().any(|g| g == log_group) {
+                                entry.log_groups.push(log_group.to_string());
+                            }
+                        }
+                        for ev in events {
+                            log_records.push(cloudwatch_log_event_to_otlp(
+                                ev,
+                                log_group,
+                                log_stream,
+                                acct,
+                                &arn_region,
+                                now_ns,
+                            ));
                         }
                     }
-                    if let Some(metric) =
-                        cloudwatch_json_metric_to_otlp(&val, &seen_account_id, &seen_region, now_ns)
-                    {
-                        json_metrics.push(metric);
+                }
+                if saw_cw_log {
+                    recognized = true;
+                }
+            }
+            if !recognized {
+                let json_resources = decode_json_metric_record(text);
+                if !json_resources.is_empty() {
+                    for rm in json_resources {
+                        raw_metric_resources.push(stamp_connection(
+                            rm,
+                            &service_name,
+                            &conn.connection_id,
+                        ));
                     }
-                } else {
+                    recognized = true;
+                }
+            }
+        }
+
+        // 2. CloudWatch Metric Streams `opentelemetry1.0` varint-length-delimited protobuf
+        //    (tried even when the first byte is '{', since 0x7b is varint length 123).
+        if !recognized {
+            if let Some(otlp_resources) = decode_delimited_otlp_metrics(&rec_bytes) {
+                for rm in otlp_resources {
+                    raw_metric_resources.push(stamp_connection(
+                        rm,
+                        &service_name,
+                        &conn.connection_id,
+                    ));
+                }
+                recognized = true;
+            }
+        }
+
+        // 3. Fallback for generic JSON / plain-text log lines sent directly to /aws-firehose/v1/logs.
+        if !recognized && !is_metrics {
+            let text = String::from_utf8_lossy(&rec_bytes);
+            for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                if let Ok(val) = serde_json::from_str::<Value>(line) {
                     let (_, _, rec) = fluent_record_to_otlp_log(val, now_ns);
                     log_records.push(rec);
+                } else {
+                    log_records.push(OtlpLogRecord {
+                        time_unix_nano: now_ns,
+                        observed_time_unix_nano: now_ns,
+                        severity_number: 9,
+                        severity_text: "Information".to_string(),
+                        body: Some(AnyValue::String(line.to_string())),
+                        attributes: vec![kv_str("cloud.provider", "aws")],
+                        dropped_attributes_count: 0,
+                        flags: 0,
+                        trace_id: String::new(),
+                        span_id: String::new(),
+                        event_name: String::new(),
+                    });
                 }
-            } else if !is_metrics {
-                log_records.push(OtlpLogRecord {
-                    time_unix_nano: now_ns,
-                    observed_time_unix_nano: now_ns,
-                    severity_number: 9,
-                    severity_text: "Information".to_string(),
-                    body: Some(AnyValue::String(line.to_string())),
-                    attributes: vec![kv_str("cloud.provider", "aws")],
-                    dropped_attributes_count: 0,
-                    flags: 0,
-                    trace_id: String::new(),
-                    span_id: String::new(),
-                    event_name: String::new(),
-                });
             }
         }
     }
 
-    if !json_metrics.is_empty() {
-        let mut res_attrs = vec![kv_str("cloud.provider", "aws")];
-        if !service_name.is_empty() {
-            res_attrs.push(kv_str("service.name", &service_name));
+    // Shape the whole delivery's metrics at once: keep each resource's own aggregate without
+    // splits, turn carried key metrics into the read's gauges, drop metrics left to the read,
+    // and collect per-minute summaries for `CloudStreamReadings`.
+    let shaped = {
+        let mut memory = state.aws_stream_series_memory.lock();
+        shape_streamed_metrics(
+            raw_metric_resources,
+            &conn.connection_id,
+            now,
+            &mut memory,
+            stack,
+        )
+    };
+
+    let mut deliverable_metrics: Vec<ResourceMetrics> = Vec::new();
+    let mut metric_sightings: HashMap<String, MetricSightingAccum> = HashMap::new();
+    let mut metric_sighting_order: Vec<String> = Vec::new();
+
+    for rm in shaped.resources {
+        let facts = read_metric_resource_facts(&rm);
+        if facts.datapoints == 0 {
+            continue;
         }
-        if !seen_account_id.is_empty() {
-            res_attrs.push(kv_str("cloud.account.id", &seen_account_id));
+        deliverable_metrics.push(rm);
+        if !facts.account_id.is_empty() {
+            let key = format!("{}|{}", facts.account_id, facts.region);
+            let entry = metric_sightings.entry(key.clone()).or_insert_with(|| {
+                metric_sighting_order.push(key);
+                MetricSightingAccum {
+                    account_id: facts.account_id.clone(),
+                    region: facts.region.clone(),
+                    namespaces: Vec::new(),
+                    newest_ms: None,
+                }
+            });
+            for ns in facts.namespaces {
+                if !entry.namespaces.iter().any(|existing| existing == &ns) {
+                    entry.namespaces.push(ns);
+                }
+            }
+            if let Some(ms) = facts.newest_ms {
+                if entry.newest_ms.is_none_or(|prev| ms > prev) {
+                    entry.newest_ms = Some(ms);
+                }
+            }
         }
-        if !seen_region.is_empty() {
-            res_attrs.push(kv_str("cloud.region", &seen_region));
-        }
-        otlp_metrics_batches.push(ResourceMetrics {
-            resource: Some(OtlpResource {
-                attributes: res_attrs,
-                dropped_attributes_count: 0,
-            }),
-            scope_metrics: vec![ScopeMetrics {
-                scope: Some(InstrumentationScope {
-                    name: "oneuptime-aws-firehose".to_string(),
-                    ..InstrumentationScope::default()
-                }),
-                metrics: json_metrics,
-                schema_url: String::new(),
-            }],
-            schema_url: String::new(),
-        });
     }
 
-    if !otlp_metrics_batches.is_empty() {
+    if !deliverable_metrics.is_empty() {
         let req = OtlpMetricsRequest {
-            resource_metrics: otlp_metrics_batches,
+            resource_metrics: deliverable_metrics,
         };
         if let Err(err) = ingest_otlp_metrics_raw(
             state.ingest_buffer.as_ref(),
@@ -3299,18 +3372,51 @@ async fn handle_firehose(
         }
     }
 
-    let sightings = if !seen_account_id.is_empty() {
-        vec![CloudStreamSighting {
-            account_id: seen_account_id,
-            region: seen_region,
-            namespaces: seen_namespaces,
-            log_groups: seen_log_groups,
-            template_version: None,
-            every_metric: None,
-        }]
-    } else {
-        Vec::new()
-    };
+    // Record per-minute health/headline readings and source freshness in Valkey (non-fatal).
+    if let Some(store) = state.stream_readings.as_ref() {
+        let sources: Vec<StreamedReadingSource> = metric_sighting_order
+            .iter()
+            .filter_map(|key| metric_sightings.get(key))
+            .map(|accum| StreamedReadingSource {
+                account_id: accum.account_id.clone(),
+                region: accum.region.clone(),
+                newest_ms: accum.newest_ms,
+            })
+            .collect();
+        note_stream_readings_delivery(
+            store.as_ref(),
+            &conn.connection_id,
+            &shaped.reading_minutes,
+            &sources,
+        )
+        .await;
+    }
+
+    let mut sightings: Vec<CloudStreamSighting> = Vec::new();
+    for key in metric_sighting_order {
+        if let Some(accum) = metric_sightings.remove(&key) {
+            sightings.push(CloudStreamSighting {
+                account_id: accum.account_id,
+                region: accum.region,
+                namespaces: accum.namespaces,
+                log_groups: Vec::new(),
+                template_version: u32::try_from(stack.template_version).ok(),
+                every_metric: Some(stack.every_metric),
+            });
+        }
+    }
+    for key in log_sighting_order {
+        if let Some(accum) = log_sightings.remove(&key) {
+            sightings.push(CloudStreamSighting {
+                account_id: accum.account_id,
+                region: accum.region,
+                namespaces: Vec::new(),
+                log_groups: accum.log_groups,
+                template_version: None,
+                every_metric: None,
+            });
+        }
+    }
     state
         .key_store
         .note_cloud_stream_delivery(&conn.connection_id, sightings);
