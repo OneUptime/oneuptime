@@ -121,6 +121,162 @@ struct LiveAction {
     created_at: DateTime<Utc>,
 }
 
+/// What a policy's block step did for one address (`SecurityAutomaticResponseRecorder.recordBlockStep`).
+#[derive(Debug, Clone)]
+pub struct BlockStepRecord<'a> {
+    /// The project.
+    pub project_id: Uuid,
+    /// The one-step run.
+    pub run_id: Uuid,
+    /// The automatic response policy.
+    pub policy_id: Uuid,
+    /// The case.
+    pub security_case_id: Uuid,
+    /// The address value.
+    pub value: &'a str,
+    /// The block made, if one was created.
+    pub block_id: Option<Uuid>,
+    /// When the block was created, if known.
+    pub block_created_at: Option<DateTime<Utc>>,
+    /// Failure detail when no block was made (and not already blocked).
+    pub failure: Option<&'a str>,
+}
+
+/// What a policy's block step did for one address: records the block it made or why it failed,
+/// and when the block already holds somewhere, stamps its time to block and writes the case's
+/// line. Returns whether it wrote the line. Never fails.
+pub async fn record_block_step(
+    deps: &ExecutorDeps,
+    record: &BlockStepRecord<'_>,
+    now: DateTime<Utc>,
+) -> bool {
+    match record_block_step_inner(deps, record, now).await {
+        Ok(written) => written,
+        Err(error) => {
+            tracing::error!(
+                policy_id = %record.policy_id,
+                value = record.value,
+                %error,
+                "SecurityAutomaticResponseRecorder: could not record what policy's block came to"
+            );
+            false
+        }
+    }
+}
+
+async fn find_action_of_step(
+    pool: &PgPool,
+    run_id: Uuid,
+    policy_id: Uuid,
+    value: &str,
+) -> Result<Option<LiveAction>, String> {
+    let parse_row = |row: &sqlx::postgres::PgRow| -> Result<LiveAction, sqlx::Error> {
+        Ok(LiveAction {
+            id: row.try_get("_id")?,
+            project_id: row.try_get("projectId")?,
+            case_id: row.try_get("securityCaseId")?,
+            policy_name: row.try_get("policyName")?,
+            value: row
+                .try_get::<Option<String>, _>("value")?
+                .unwrap_or_default(),
+            duration: row.try_get("duration")?,
+            prior_block_count: row.try_get("priorBlockCount")?,
+            first_request_at: row.try_get("firstRequestAt")?,
+            block_id: row.try_get("securityBlockId")?,
+            run_id: row.try_get("securityPlaybookRunId")?,
+            created_at: row.try_get("createdAt")?,
+        })
+    };
+    let by_run = sqlx::query(
+        r#"SELECT "_id", "projectId", "securityCaseId", "policyName", "value", "duration",
+                  "priorBlockCount", "firstRequestAt", "securityBlockId", "securityPlaybookRunId",
+                  "createdAt"
+           FROM "SecurityAutomaticResponseAction"
+           WHERE "securityPlaybookRunId" = $1 AND "value" = $2 AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(run_id)
+    .bind(value)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    if let Some(row) = by_run {
+        return parse_row(&row).map(Some).map_err(|error| error.to_string());
+    }
+    let acted: Vec<String> = ACTED_OUTCOMES
+        .iter()
+        .map(|outcome| (*outcome).to_string())
+        .collect();
+    let by_policy = sqlx::query(
+        r#"SELECT "_id", "projectId", "securityCaseId", "policyName", "value", "duration",
+                  "priorBlockCount", "firstRequestAt", "securityBlockId", "securityPlaybookRunId",
+                  "createdAt"
+           FROM "SecurityAutomaticResponseAction"
+           WHERE "securityAutomaticResponsePolicyId" = $1 AND "value" = $2
+             AND "isTrialRun" = FALSE AND "outcome" = ANY($3)
+             AND "securityBlockId" IS NULL AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC
+           LIMIT 1"#,
+    )
+    .bind(policy_id)
+    .bind(value)
+    .bind(&acted)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    match by_policy {
+        Some(row) => parse_row(&row).map(Some).map_err(|error| error.to_string()),
+        None => Ok(None),
+    }
+}
+
+async fn record_block_step_inner(
+    deps: &ExecutorDeps,
+    record: &BlockStepRecord<'_>,
+    now: DateTime<Utc>,
+) -> Result<bool, String> {
+    let Some(mut action) =
+        find_action_of_step(&deps.pool, record.run_id, record.policy_id, record.value).await?
+    else {
+        return Ok(false);
+    };
+    let Some(block_id) = record.block_id else {
+        if let Some(failure) = record.failure.filter(|f| !f.is_empty()) {
+            sqlx::query(
+                r#"UPDATE "SecurityAutomaticResponseAction"
+                   SET "outcome" = 'Failed', "detail" = $2, "updatedAt" = NOW()
+                   WHERE "_id" = $1"#,
+            )
+            .bind(action.id)
+            .bind(failure)
+            .execute(&deps.pool)
+            .await
+            .map_err(|error| error.to_string())?;
+        }
+        return Ok(false);
+    };
+    let blocked_at = record.block_created_at.unwrap_or(now);
+    sqlx::query(
+        r#"UPDATE "SecurityAutomaticResponseAction"
+           SET "securityBlockId" = $2, "blockedAt" = $3, "securityPlaybookRunId" = $4,
+               "updatedAt" = NOW()
+           WHERE "_id" = $1"#,
+    )
+    .bind(action.id)
+    .bind(block_id)
+    .bind(blocked_at)
+    .bind(record.run_id)
+    .execute(&deps.pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    action.block_id = Some(block_id);
+    if action.case_id.is_none() {
+        action.case_id = Some(record.security_case_id);
+    }
+    let written = record_if_held(deps, record.project_id, &[action], now).await?;
+    Ok(written > 0)
+}
+
 /// Every minute: the policies' blocks that took hold since, said on their cases with their time
 /// to block; and the records whose block was never made, failed with why. How many took hold
 /// (`SecurityAutomaticResponseRecorder.recordBlocksTakingHold`).
