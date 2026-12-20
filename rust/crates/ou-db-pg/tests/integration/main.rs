@@ -1,0 +1,36 @@
+//! Consolidated integration tests for `ou-db-pg` (#15509).
+
+mod base_hooks;
+mod explicit_nulls;
+mod file_references;
+mod join_tables;
+mod label_and_parent_scope;
+mod label_groups_live;
+mod migrations_before_applying;
+mod migrations_live;
+mod model_hooks;
+mod model_hooks_live;
+mod monitor_metric_retention;
+mod named_records;
+mod numbered_names;
+mod owned_scope_node;
+mod owned_through_live;
+mod owned_through_matrix;
+mod parent_list_live;
+mod parent_rules;
+mod pg_live;
+mod project_people;
+mod project_references;
+mod read_audience_live;
+mod read_replica_live;
+mod readable_columns_live;
+mod record_privacy;
+mod rehash_on_use_live;
+mod relation_join_columns;
+mod relation_sorts_live;
+mod rule_emptied_limits;
+mod security_and_query_matrix;
+mod server_products;
+mod service_live;
+mod workspace_messaging;
+mod workspace_messaging_not_ported;

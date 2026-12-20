@@ -633,6 +633,72 @@ mod tests {
         Ok(())
     }
 
+    /// Holds consolidated crates to one integration test binary (`tests/integration/main.rs`)
+    /// so Rust Test's instrumented coverage job does not run out of disk building hundreds of
+    /// separately linked test binaries (#15509).
+    #[test]
+    fn integration_test_binaries_are_consolidated() -> Result<(), Box<dyn std::error::Error>> {
+        let rust_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(std::path::Path::parent)
+            .ok_or("ou-testkit lives under rust/crates/")?;
+
+        // Individual top-level `tests/*.rs` binaries pinned by external CI workflows or scripts.
+        let pinned_standalone = [
+            ("ou-ingest", "host_collector_install_sends_data.rs"),
+            ("ou-tz", "british_columbia.rs"),
+        ];
+
+        let mut violations = Vec::new();
+        for dir_name in ["crates", "bins"] {
+            let group_dir = rust_root.join(dir_name);
+            let Ok(entries) = std::fs::read_dir(&group_dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let crate_name = entry.file_name().to_string_lossy().to_string();
+                let tests_dir = entry.path().join("tests");
+                if !tests_dir.is_dir() {
+                    continue;
+                }
+                let has_consolidated = tests_dir.join("integration").join("main.rs").is_file();
+                let mut stray: Vec<String> = Vec::new();
+                for item in std::fs::read_dir(&tests_dir)?.flatten() {
+                    let path = item.path();
+                    if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                        let fname = item.file_name().to_string_lossy().to_string();
+                        if pinned_standalone.contains(&(crate_name.as_str(), fname.as_str())) {
+                            continue;
+                        }
+                        stray.push(fname);
+                    }
+                }
+                stray.sort();
+                if has_consolidated && !stray.is_empty() {
+                    violations.push(format!(
+                        "{crate_name} already consolidates tests in tests/integration/main.rs; \
+                         move {} into tests/integration/ and declare `mod ...;` in tests/integration/main.rs",
+                        stray.join(", ")
+                    ));
+                } else if !has_consolidated && stray.len() > 3 {
+                    violations.push(format!(
+                        "{crate_name} has {} top-level tests/*.rs binaries ({}); \
+                         consolidate them under tests/integration/main.rs (#15509)",
+                        stray.len(),
+                        stray.join(", ")
+                    ));
+                }
+            }
+        }
+        violations.sort();
+        assert!(
+            violations.is_empty(),
+            "Unconsolidated Rust integration test binaries found (#15509):\n{}",
+            violations.join("\n")
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn clickhouse_databases_are_dropped() -> Result<(), Box<dyn std::error::Error>> {
         let db = or_skip!(TestClickHouseDatabase::reserve()?);
