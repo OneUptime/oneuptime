@@ -477,6 +477,7 @@ async fn product_analytics_hooks_and_marketing_events_emit_on_lifecycle_writes()
         cache: Some(Arc::new(LocalCacheBackend::new(64))),
         pool: Some(pool.clone()),
         saas_analytics: Arc::clone(&analytics),
+        ..ProjectBillingConfig::default()
     };
 
     let mut hooks = PgHookRegistry::new();

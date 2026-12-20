@@ -787,6 +787,7 @@ pub async fn start_with_auth(
             // model service, where the project lets OneUptime AI open it on its own.
             model_service: Some(composition.database.service()),
             remediation: Some(remediation),
+            recording_sample_percent: composition.config.ai_investigation_recording_sample_percent,
         },
         Some(server_products),
     );

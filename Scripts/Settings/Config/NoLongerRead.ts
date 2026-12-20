@@ -48,12 +48,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT",
-      why: "OneUptime keeps no recordings of AI investigations, so there is nothing to sample.",
-      lastShippedIn: "18.7.0",
-      shipped: ["0"],
-    },
-    {
       name: "AUDIT_LOG_WRITE_IN_QUEUE",
       why: "OneUptime writes each audit log entry to ClickHouse as the change is made, and queues it only when ClickHouse refuses it, so there is nothing to switch.",
       lastShippedIn: "18.7.0",

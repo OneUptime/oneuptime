@@ -654,6 +654,7 @@
     {"name":"AI_INVESTIGATION_CONCURRENCY","type":"integer","group":"performance","default":"10","min":1,"owner":"oneuptime","takes":"a whole number, 1 or more","restart":"process","helmValue":"app.aiInvestigationConcurrency"},
     {"name":"RECORD_CREATED_FOLLOW_UP_CONCURRENCY","type":"integer","group":"performance","default":"20","min":1,"owner":"oneuptime","takes":"a whole number, 1 or more","restart":"process"},
     {"name":"AUDIT_LOG_WRITE_CONCURRENCY","type":"integer","group":"performance","default":"50","min":1,"owner":"oneuptime","takes":"a whole number, 1 or more","restart":"process"},
+    {"name":"AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT","type":"integer","group":"performance","default":"0","min":0,"max":100,"owner":"oneuptime","takes":"a whole number, 0 to 100","restart":"process"},
     {"name":"DISABLE_QUEUE_WORKERS","type":"boolean","group":"performance","default":"false","owner":"oneuptime","takes":"true or false","restart":"process"},
     {"name":"WORKER_QUEUES","type":"string","group":"performance","owner":"oneuptime","takes":"text","restart":"process"},
     {"name":"WORKER_REPLICAS","type":"string","group":"performance","owner":"oneuptime","takes":"text","restart":"process"},

@@ -8,8 +8,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ou_ai::run_limits::{run_limits_settings_url, AiRunLimitsSource, PgAiRunLimitsReader};
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
-use ou_ai::store::{LlmLogRecord, LlmLogStatus};
+use ou_ai::store::pg::PgAiStore;
+use ou_ai::store::{LlmLogRecord, LlmLogStatus, ProjectAiStore};
 use ou_ai::*;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -292,19 +294,48 @@ async fn a_projects_limits_are_read_from_postgres() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Project" (version, name, slug, "aiRunMaxToolCalls", "aiRunMaxModelCalls",
-                                  "aiRunTimeLimitInMinutes", "incidentAiInvestigationTimeLimitInMinutes")
-           VALUES (1, 'Limits', $1, 4, 0, 45, 15) RETURNING "_id""#,
+                                  "aiRunMaxTokens", "aiRunTimeLimitInMinutes",
+                                  "aiRunCommandTimeLimitInMinutes",
+                                  "incidentAiInvestigationTimeLimitInMinutes")
+           VALUES (1, 'Limits', $1, 4, 0, 50000, 45, 20, 15) RETURNING "_id""#,
     )
     .bind(format!("limits-{}", Uuid::new_v4().simple()))
     .fetch_one(&pool)
     .await?;
     let reader = PgAiRunLimitsReader::new(pool.clone()).with_dashboard_url(Some(DASHBOARD.into()));
+    let store = PgAiStore::new(
+        pool.clone(),
+        Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        )),
+    );
+
+    // Both `PgAiRunLimitsReader` and `PgAiStore::project_run_limit_settings` read from one
+    // source so the investigation/agentic runner and the coding agent's model-call route can
+    // never drift apart (#14616).
+    let from_reader = reader.settings(project).await?;
+    let from_store = store.project_run_limit_settings(project).await?;
+    assert_eq!(from_store, from_reader);
+    assert_eq!(
+        from_reader,
+        Some(AiRunLimitSettings {
+            max_model_calls: Some(0.0),
+            max_tool_calls: Some(4.0),
+            max_tokens: Some(50_000.0),
+            time_limit_in_minutes: Some(45.0),
+            command_time_limit_in_minutes: Some(20.0),
+            incident_investigation_time_limit_in_minutes: Some(15.0),
+            alert_investigation_time_limit_in_minutes: None,
+        })
+    );
 
     let incident = reader
         .read(&project.to_string(), Some(AIRunLane::Incident))
         .await;
     assert_eq!(incident.max_tool_calls, Some(4));
     assert_eq!(incident.max_llm_calls, None, "a cap of 0 is no cap");
+    assert_eq!(incident.max_tokens, Some(50_000));
     assert_eq!(incident.max_wall_clock_ms, 15 * 60_000);
     assert_eq!(
         incident.time_limit_source,
@@ -323,8 +354,11 @@ async fn a_projects_limits_are_read_from_postgres() -> TestResult {
     );
 
     // A project that is not there, or not an id, runs with the defaults rather than not at all.
+    let missing = Uuid::new_v4();
+    assert_eq!(reader.settings(missing).await?, None);
+    assert_eq!(store.project_run_limit_settings(missing).await?, None);
     assert_eq!(
-        reader.read(&Uuid::new_v4().to_string(), None).await,
+        reader.read(&missing.to_string(), None).await,
         AIAgentRunLimits::default()
     );
     assert_eq!(reader.read("nope", None).await, AIAgentRunLimits::default());
@@ -438,6 +472,7 @@ async fn an_incident_investigation_keeps_to_the_incident_lanes_limits() -> TestR
         external_mcp: None,
         model_service: None,
         remediation: None,
+        recording_sample_percent: 0,
     };
     let _ = execute_queued_ai_run(&services, Some(run), None, None).await;
 
