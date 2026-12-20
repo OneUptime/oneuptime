@@ -1486,16 +1486,30 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     hook_srv.abort();
 
     // ---- 8. Live AdminHealth Router (PG + ClickHouse + Valkey + Read-Only Query Console) ----
-    // The job queue's own tables, which /queues and /queues/Worker/failed-jobs read.
-    ou_jobs::PgJobQueue::new(pool.clone())
-        .ensure_schema()
+    // The job queue's own tables (created via PgJobQueue::ensure_schema, never hand-rolled DDL)
+    // populated via the real PgJobQueue::enqueue path and read by /queues & /queues/Worker/failed-jobs.
+    let job_queue = ou_jobs::PgJobQueue::new(pool.clone());
+    job_queue.ensure_schema().await?;
+    let enqueued_id = job_queue
+        .enqueue(&ou_jobs::EnqueueJob::new(
+            "Worker",
+            json!({"jobName": "AdminHealthSeedJob"}),
+        ))
         .await?;
+    assert!(enqueued_id.is_some());
 
     let ah = build_pg_admin_health_router(state.clone(), ids.auth());
     assert_eq!(
         send(&ah, "GET", "/overview", &[user], None).await?.0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
+    let (queues_status, queues_body) = send(&ah, "GET", "/queues", &[admin], None).await?;
+    assert_eq!(queues_status, StatusCode::OK);
+    let worker_queue = queues_body["queues"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["name"] == "Worker"))
+        .ok_or("Worker queue missing from /queues")?;
+    assert_eq!(worker_queue["waiting"], 1);
     for path in [
         "/overview",
         "/queues",
