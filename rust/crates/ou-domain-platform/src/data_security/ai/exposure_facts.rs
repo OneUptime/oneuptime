@@ -66,6 +66,19 @@ pub fn exposure_assessment_facts(
     let mut marks = marks.unwrap_or_default();
     let mut list = ComplianceFactList::new("F");
 
+    add_store_facts(&mut list, store, view, &mut marks);
+    add_exposure_facts(&mut list, view, &mut marks);
+    add_law_obligation_facts(&mut list, view);
+
+    list.into_facts(marks)
+}
+
+fn add_store_facts(
+    list: &mut ComplianceFactList,
+    store: &StoreRecord,
+    view: &AssessmentView,
+    marks: &mut Marks,
+) {
     list.add(
         "store",
         kind::STORE_IDENTITY,
@@ -76,7 +89,7 @@ pub fn exposure_assessment_facts(
                     store.name.as_deref(),
                     MAX_ISSUE_VALUE_LENGTH,
                     "store.name",
-                    &mut marks,
+                    marks,
                 )),
             ),
             ("storeKind", text(store.kind.as_deref().unwrap_or_default())),
@@ -100,7 +113,7 @@ pub fn exposure_assessment_facts(
                 Some(Data::texts(&data_type_names(
                     &type_names,
                     "store.dataTypes",
-                    &mut marks,
+                    marks,
                 ))),
             ),
             ("categories", Some(Data::texts(&view.whose.categories))),
@@ -114,7 +127,7 @@ pub fn exposure_assessment_facts(
         store.region.as_deref(),
         MAX_WORD_LENGTH,
         "store.region",
-        &mut marks,
+        marks,
     );
     list.add(
         "store:location",
@@ -159,7 +172,9 @@ pub fn exposure_assessment_facts(
             ),
         ],
     );
+}
 
+fn add_exposure_facts(list: &mut ComplianceFactList, view: &AssessmentView, marks: &mut Marks) {
     for (index, issue) in view
         .exposure_issues
         .iter()
@@ -170,7 +185,7 @@ pub fn exposure_assessment_facts(
             Some(&issue.title),
             MAX_ISSUE_VALUE_LENGTH,
             &format!("exposureIssues[{index}].title"),
-            &mut marks,
+            marks,
         );
         list.add(
             &format!("issue:{}", issue.id.to_lowercase()),
@@ -311,13 +326,13 @@ pub fn exposure_assessment_facts(
             Some(&secret.location),
             MAX_FINDING_LOCATION_LENGTH,
             &format!("secretsToRotate[{index}].location"),
-            &mut marks,
+            marks,
         );
         let data_type = customer_text(
             Some(&secret.data_type_name),
             MAX_ISSUE_VALUE_LENGTH,
             &format!("secretsToRotate[{index}].dataType"),
-            &mut marks,
+            marks,
         );
         list.add(
             &format!(
@@ -337,7 +352,9 @@ pub fn exposure_assessment_facts(
             ],
         );
     }
+}
 
+fn add_law_obligation_facts(list: &mut ComplianceFactList, view: &AssessmentView) {
     // A US state's notice is a fact of its own where some of the people are known to live in
     // that state (#10952): a person said so or - for Puerto Rico, Guam and the US Virgin Islands,
     // which have country codes of their own (#11424, #11426) - the data does. The others - every
@@ -418,8 +435,6 @@ pub fn exposure_assessment_facts(
             ],
         );
     }
-
-    list.into_facts(marks)
 }
 
 #[cfg(test)]

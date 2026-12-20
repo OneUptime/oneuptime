@@ -295,122 +295,151 @@ pub fn decode_pyroscope_payload_to_otlp(
         }
     }
 
-    // 1. Folded stack text: `root;mid;leaf 42`
     if format_hint.eq_ignore_ascii_case("folded") || looks_like_folded(&inflated) {
-        let text = std::str::from_utf8(&inflated).map_err(|_| "invalid utf8 folded stack")?;
-        let mut dict = ProfilesDictionary::default();
-        let mut str_map = HashMap::new();
-        intern_str(&mut dict.string_table, &mut str_map, "");
-        // Index 0 sentinel entries per OTLP profiles spec
-        dict.mapping_table.push(ProfileMapping::default());
-        dict.function_table.push(ProfileFunction::default());
-        dict.location_table.push(ProfileLocation::default());
-        dict.stack_table.push(ProfileStack::default());
+        return decode_pyroscope_folded(&inflated, spy_name, profile_id, res_attrs, now_ns);
+    }
+    decode_pyroscope_pprof(&inflated, spy_name, profile_id, res_attrs, now_ns)
+}
 
-        let mut func_loc_map: HashMap<String, i32> = HashMap::new();
-        let mut samples = Vec::new();
-        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let Some((stack_str, count_str)) = line.rsplit_once(' ') else {
-                continue;
-            };
-            let Ok(val) = count_str.trim().parse::<i64>() else {
-                continue;
-            };
-            // Folded stacks are root-first; OTLP ProfileStack.location_indices is leaf-first.
-            let mut loc_indices = Vec::new();
-            for frame in stack_str
-                .split(';')
-                .map(str::trim)
-                .filter(|f| !f.is_empty())
-                .rev()
-            {
-                let loc_idx = if let Some(&existing) = func_loc_map.get(frame) {
-                    existing
-                } else {
-                    let name_idx = intern_str(&mut dict.string_table, &mut str_map, frame);
-                    let fn_idx = dict.function_table.len() as i32;
-                    dict.function_table.push(ProfileFunction {
-                        name_strindex: name_idx,
-                        system_name_strindex: name_idx,
-                        filename_strindex: 0,
-                        start_line: 0,
-                    });
-                    let loc_idx = dict.location_table.len() as i32;
-                    dict.location_table.push(ProfileLocation {
-                        mapping_index: 0,
-                        address: 0,
-                        lines: vec![ProfileLine {
-                            function_index: fn_idx,
-                            line: 0,
-                            column: 0,
-                        }],
-                        attribute_indices: Vec::new(),
-                    });
-                    func_loc_map.insert(frame.to_string(), loc_idx);
-                    loc_idx
-                };
-                loc_indices.push(loc_idx);
-            }
-            let stack_idx = dict.stack_table.len() as i32;
-            dict.stack_table.push(ProfileStack {
-                location_indices: loc_indices,
-            });
-            samples.push(OtlpProfileSample {
-                stack_index: stack_idx,
-                attribute_indices: Vec::new(),
-                link_index: 0,
-                values: vec![val.max(0)],
-                timestamps_unix_nano: vec![now_ns],
-            });
-        }
-        if samples.is_empty() {
-            return Err("Folded profile contained no valid stack samples.".to_string());
-        }
-        let type_idx = intern_str(
-            &mut dict.string_table,
-            &mut str_map,
-            if spy_name.is_empty() { "cpu" } else { spy_name },
-        );
-        let unit_idx = intern_str(&mut dict.string_table, &mut str_map, "count");
-        let sample_count = samples.len();
-        let profile = OtlpProfile {
-            sample_type: Some(ProfileValueType {
-                type_strindex: type_idx,
-                unit_strindex: unit_idx,
+fn wrap_pyroscope_profile(
+    res_attrs: Vec<KeyValue>,
+    profile: OtlpProfile,
+    dictionary: ProfilesDictionary,
+) -> OtlpProfilesRequest {
+    OtlpProfilesRequest {
+        resource_profiles: vec![ResourceProfiles {
+            resource: Some(OtlpResource {
+                attributes: res_attrs,
+                dropped_attributes_count: 0,
             }),
-            samples,
-            time_unix_nano: now_ns,
-            duration_nano: 0,
-            period_type: None,
-            period: 0,
-            profile_id,
-            dropped_attributes_count: 0,
-            original_payload_format: "folded".to_string(),
-            attribute_indices: Vec::new(),
-        };
-        let req = OtlpProfilesRequest {
-            resource_profiles: vec![ResourceProfiles {
-                resource: Some(OtlpResource {
-                    attributes: res_attrs,
-                    dropped_attributes_count: 0,
+            scope_profiles: vec![ScopeProfiles {
+                scope: Some(InstrumentationScope {
+                    name: "oneuptime-pyroscope".to_string(),
+                    ..InstrumentationScope::default()
                 }),
-                scope_profiles: vec![ScopeProfiles {
-                    scope: Some(InstrumentationScope {
-                        name: "oneuptime-pyroscope".to_string(),
-                        ..InstrumentationScope::default()
-                    }),
-                    profiles: vec![profile],
-                    schema_url: String::new(),
-                }],
+                profiles: vec![profile],
                 schema_url: String::new(),
             }],
-            dictionary: dict,
-        };
-        return Ok((req, sample_count));
+            schema_url: String::new(),
+        }],
+        dictionary,
     }
+}
 
-    // 2. Full pprof protobuf translation
-    let pprof = parse_pprof_full(&inflated)
+/// 1. Folded stack text: `root;mid;leaf 42`
+fn decode_pyroscope_folded(
+    inflated: &[u8],
+    spy_name: &str,
+    profile_id: String,
+    res_attrs: Vec<KeyValue>,
+    now_ns: u64,
+) -> Result<(OtlpProfilesRequest, usize), String> {
+    let text = std::str::from_utf8(inflated).map_err(|_| "invalid utf8 folded stack")?;
+    let mut dict = ProfilesDictionary::default();
+    let mut str_map = HashMap::new();
+    intern_str(&mut dict.string_table, &mut str_map, "");
+    // Index 0 sentinel entries per OTLP profiles spec
+    dict.mapping_table.push(ProfileMapping::default());
+    dict.function_table.push(ProfileFunction::default());
+    dict.location_table.push(ProfileLocation::default());
+    dict.stack_table.push(ProfileStack::default());
+
+    let mut func_loc_map: HashMap<String, i32> = HashMap::new();
+    let mut samples = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let Some((stack_str, count_str)) = line.rsplit_once(' ') else {
+            continue;
+        };
+        let Ok(val) = count_str.trim().parse::<i64>() else {
+            continue;
+        };
+        // Folded stacks are root-first; OTLP ProfileStack.location_indices is leaf-first.
+        let mut loc_indices = Vec::new();
+        for frame in stack_str
+            .split(';')
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .rev()
+        {
+            let loc_idx = if let Some(&existing) = func_loc_map.get(frame) {
+                existing
+            } else {
+                let name_idx = intern_str(&mut dict.string_table, &mut str_map, frame);
+                let fn_idx = dict.function_table.len() as i32;
+                dict.function_table.push(ProfileFunction {
+                    name_strindex: name_idx,
+                    system_name_strindex: name_idx,
+                    filename_strindex: 0,
+                    start_line: 0,
+                });
+                let loc_idx = dict.location_table.len() as i32;
+                dict.location_table.push(ProfileLocation {
+                    mapping_index: 0,
+                    address: 0,
+                    lines: vec![ProfileLine {
+                        function_index: fn_idx,
+                        line: 0,
+                        column: 0,
+                    }],
+                    attribute_indices: Vec::new(),
+                });
+                func_loc_map.insert(frame.to_string(), loc_idx);
+                loc_idx
+            };
+            loc_indices.push(loc_idx);
+        }
+        let stack_idx = dict.stack_table.len() as i32;
+        dict.stack_table.push(ProfileStack {
+            location_indices: loc_indices,
+        });
+        samples.push(OtlpProfileSample {
+            stack_index: stack_idx,
+            attribute_indices: Vec::new(),
+            link_index: 0,
+            values: vec![val.max(0)],
+            timestamps_unix_nano: vec![now_ns],
+        });
+    }
+    if samples.is_empty() {
+        return Err("Folded profile contained no valid stack samples.".to_string());
+    }
+    let type_idx = intern_str(
+        &mut dict.string_table,
+        &mut str_map,
+        if spy_name.is_empty() { "cpu" } else { spy_name },
+    );
+    let unit_idx = intern_str(&mut dict.string_table, &mut str_map, "count");
+    let sample_count = samples.len();
+    let profile = OtlpProfile {
+        sample_type: Some(ProfileValueType {
+            type_strindex: type_idx,
+            unit_strindex: unit_idx,
+        }),
+        samples,
+        time_unix_nano: now_ns,
+        duration_nano: 0,
+        period_type: None,
+        period: 0,
+        profile_id,
+        dropped_attributes_count: 0,
+        original_payload_format: "folded".to_string(),
+        attribute_indices: Vec::new(),
+    };
+    Ok((
+        wrap_pyroscope_profile(res_attrs, profile, dict),
+        sample_count,
+    ))
+}
+
+/// 2. Full pprof protobuf translation
+fn decode_pyroscope_pprof(
+    inflated: &[u8],
+    spy_name: &str,
+    profile_id: String,
+    res_attrs: Vec<KeyValue>,
+    now_ns: u64,
+) -> Result<(OtlpProfilesRequest, usize), String> {
+    let pprof = parse_pprof_full(inflated)
         .map_err(|_| "Payload is neither folded text nor valid pprof protobuf.".to_string())?;
     let pprof_str = |idx: i64| -> &str {
         usize::try_from(idx)
@@ -584,26 +613,10 @@ pub fn decode_pyroscope_payload_to_otlp(
         original_payload_format: "pprof".to_string(),
         attribute_indices: Vec::new(),
     };
-
-    let req = OtlpProfilesRequest {
-        resource_profiles: vec![ResourceProfiles {
-            resource: Some(OtlpResource {
-                attributes: res_attrs,
-                dropped_attributes_count: 0,
-            }),
-            scope_profiles: vec![ScopeProfiles {
-                scope: Some(InstrumentationScope {
-                    name: "oneuptime-pyroscope".to_string(),
-                    ..InstrumentationScope::default()
-                }),
-                profiles: vec![profile],
-                schema_url: String::new(),
-            }],
-            schema_url: String::new(),
-        }],
-        dictionary: dict,
-    };
-    Ok((req, sample_count))
+    Ok((
+        wrap_pyroscope_profile(res_attrs, profile, dict),
+        sample_count,
+    ))
 }
 
 // ============================================================================

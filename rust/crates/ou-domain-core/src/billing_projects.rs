@@ -488,6 +488,260 @@ fn parse_optional_end_trial_at(
     Ok(Some(Some(parsed)))
 }
 
+fn lookup_target_plan<'a>(
+    state: &'a CoreDomainState,
+    payment_provider_plan_id: &str,
+) -> Result<(&'a ou_billing::SubscriptionPlan, PlanType, bool), DomainError> {
+    let Some(target_plan) = state.subscription_plans.by_id(payment_provider_plan_id) else {
+        let names: Vec<&str> = state
+            .subscription_plans
+            .plans()
+            .iter()
+            .map(|p| p.name())
+            .collect();
+        let listed = if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        };
+        return Err(DomainError::BadData(format!(
+            "That plan is not one this server offers, so nothing was changed or charged. Choose one of these plans: {listed}."
+        )));
+    };
+    let new_plan_type = PlanType::parse(target_plan.name())
+        .ok_or_else(|| DomainError::BadData(format!("Unknown plan '{}'.", target_plan.name())))?;
+    let is_yearly = state
+        .subscription_plans
+        .is_yearly_plan(payment_provider_plan_id);
+    Ok((target_plan, new_plan_type, is_yearly))
+}
+
+async fn change_marketplace_project_plan(
+    state: &CoreDomainState,
+    mut project: ProjectRecord,
+    pid: Uuid,
+    project_id: &str,
+    from_plan_id: Option<String>,
+    payment_provider_plan_id: &str,
+    marketplace: &str,
+) -> Result<(), DomainError> {
+    let (_target_plan, new_plan_type, is_yearly) =
+        lookup_target_plan(state, payment_provider_plan_id)?;
+    if project.payment_provider_plan_id.as_deref() == Some(payment_provider_plan_id)
+        || (project.plan == PlanType::Free && new_plan_type == PlanType::Free)
+    {
+        return Err(DomainError::BadData(
+            "This project is already on that plan.".to_string(),
+        ));
+    }
+    let marketplace_seats = u64::try_from(
+        project
+            .payment_provider_subscription_seats
+            .unwrap_or(1)
+            .max(1),
+    )
+    .unwrap_or(1);
+    if let Some(pool) = state.store.pg_pool() {
+        sqlx::query(
+            r#"UPDATE "Project"
+               SET "paymentProviderPlanId" = $2,
+                   "planName" = $3,
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .bind(payment_provider_plan_id)
+        .bind(new_plan_type.as_str())
+        .execute(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    } else {
+        project.payment_provider_plan_id = Some(payment_provider_plan_id.to_string());
+        project.plan = new_plan_type;
+        project.is_yearly = is_yearly;
+        state.store.upsert_project(project).await?;
+    }
+    state.auth.forget_current_plan(project_id).await;
+    if let Some(pool) = state.store.pg_pool() {
+        state
+            .saas_analytics
+            .on_plan_changed(
+                pool,
+                &state.subscription_plans,
+                pid,
+                from_plan_id.as_deref(),
+                payment_provider_plan_id,
+                marketplace_seats,
+            )
+            .await;
+    }
+    // What every plan change tells people, then the marketplace billing in the Enterprise
+    // Edition hears of it (Node's `changeMarketplaceBilledPlan`): on Vercel the resource's
+    // plan follows.
+    if let Some(hooks) = &state.project_billing_hooks {
+        hooks
+            .after_plan_change(&PlanChanged {
+                project_id: pid,
+                from_plan_id,
+                to_plan_id: payment_provider_plan_id.to_string(),
+                subscription_ids_pending_cancellation: Vec::new(),
+            })
+            .await;
+        hooks
+            .after_marketplace_plan_change(pid, marketplace, payment_provider_plan_id)
+            .await;
+    }
+    Ok(())
+}
+
+/// Stored seats when positive, else the project's unique team member count (Node's
+/// `ProjectService.changePlan`, `#15578`).
+async fn resolve_project_subscription_seats(
+    state: &CoreDomainState,
+    project: &ProjectRecord,
+    pid: Uuid,
+    project_id: &str,
+) -> Result<u64, DomainError> {
+    match project.payment_provider_subscription_seats {
+        Some(stored) if stored > 0 => Ok(u64::try_from(stored).unwrap_or(0)),
+        _ => {
+            if let Some(pool) = state.store.pg_pool() {
+                let count: i64 = sqlx::query_scalar(
+                    r#"SELECT COUNT(DISTINCT "userId")::bigint
+                       FROM "TeamMember"
+                       WHERE "projectId" = $1
+                         AND "deletedAt" IS NULL"#,
+                )
+                .bind(pid)
+                .fetch_one(pool)
+                .await
+                .map_err(|e| DomainError::Internal(e.to_string()))?;
+                Ok(u64::try_from(count.max(0)).unwrap_or(0))
+            } else {
+                let members = state.store.list_team_members_in_project(project_id).await?;
+                let distinct: HashSet<String> = members
+                    .into_iter()
+                    .filter_map(|m| m.user_id.map(|u| u.to_ascii_lowercase()))
+                    .collect();
+                Ok(u64::try_from(distinct.len()).unwrap_or(0))
+            }
+        }
+    }
+}
+
+struct PersistedPlanChange<'a> {
+    pid: Uuid,
+    project_id: &'a str,
+    from_plan_id: Option<String>,
+    payment_provider_plan_id: &'a str,
+    new_plan_type: PlanType,
+    is_yearly: bool,
+    next_sub_id: String,
+    next_metered_sub_id: String,
+    seats: u64,
+    subscription_state: Option<String>,
+    metered_subscription_state: Option<String>,
+    next_trial_end_dt: Option<DateTime<Utc>>,
+    pending_cancellation: Vec<String>,
+}
+
+async fn persist_plan_change_and_notify(
+    state: &CoreDomainState,
+    mut project: ProjectRecord,
+    change: PersistedPlanChange<'_>,
+) -> Result<(), DomainError> {
+    let seats_i32 = i32::try_from(change.seats).unwrap_or(i32::MAX);
+    if let Some(pool) = state.store.pg_pool() {
+        let may_serve = projects_served_again::may_serve_again(
+            None,
+            change.subscription_state.as_deref().map(Some),
+            change.metered_subscription_state.as_deref().map(Some),
+        );
+        let served_before =
+            projects_served_again::read_served_before(pool, &[change.pid], may_serve).await;
+
+        sqlx::query(
+            r#"UPDATE "Project"
+               SET "paymentProviderPlanId" = $2,
+                   "planName" = $3,
+                   "paymentProviderSubscriptionId" = $4,
+                   "paymentProviderMeteredSubscriptionId" = $5,
+                   "paymentProviderSubscriptionSeats" = $6,
+                   "paymentProviderSubscriptionStatus" = COALESCE($7, "paymentProviderSubscriptionStatus"),
+                   "paymentProviderMeteredSubscriptionStatus" = COALESCE($8, "paymentProviderMeteredSubscriptionStatus"),
+                   "trialEndsAt" = COALESCE($9, "trialEndsAt"),
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(change.pid)
+        .bind(change.payment_provider_plan_id)
+        .bind(change.new_plan_type.as_str())
+        .bind(&change.next_sub_id)
+        .bind(&change.next_metered_sub_id)
+        .bind(seats_i32)
+        .bind(change.subscription_state.as_deref())
+        .bind(change.metered_subscription_state.as_deref())
+        .bind(change.next_trial_end_dt)
+        .execute(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        projects_served_again::resume(
+            pool,
+            state.cache.as_deref(),
+            &[change.pid],
+            served_before.as_ref(),
+        )
+        .await;
+    } else {
+        project.payment_provider_plan_id = Some(change.payment_provider_plan_id.to_string());
+        project.plan = change.new_plan_type;
+        project.is_yearly = change.is_yearly;
+        project.payment_provider_subscription_id = Some(change.next_sub_id);
+        project.payment_provider_metered_subscription_id = Some(change.next_metered_sub_id);
+        project.payment_provider_subscription_seats = Some(seats_i32);
+        if let Some(status) = change.subscription_state {
+            project.payment_provider_subscription_status = Some(status);
+        }
+        if let Some(status) = change.metered_subscription_state {
+            project.payment_provider_metered_subscription_status = Some(status);
+        }
+        if let Some(trial_end) = change.next_trial_end_dt {
+            project.trial_ends_at_ms = Some(trial_end.timestamp_millis());
+        }
+        state.store.upsert_project(project).await?;
+    }
+    // The new plan applies to this server's next request (`forgetCurrentPlan`), and what a
+    // plan change tells people is the Enterprise Edition's billing's to tell.
+    state.auth.forget_current_plan(change.project_id).await;
+    if let Some(pool) = state.store.pg_pool() {
+        state
+            .saas_analytics
+            .on_plan_changed(
+                pool,
+                &state.subscription_plans,
+                change.pid,
+                change.from_plan_id.as_deref(),
+                change.payment_provider_plan_id,
+                change.seats.max(1),
+            )
+            .await;
+    }
+    if let Some(hooks) = &state.project_billing_hooks {
+        hooks
+            .after_plan_change(&PlanChanged {
+                project_id: change.pid,
+                from_plan_id: change.from_plan_id,
+                to_plan_id: change.payment_provider_plan_id.to_string(),
+                subscription_ids_pending_cancellation: change.pending_cancellation,
+            })
+            .await;
+    }
+    Ok(())
+}
+
 async fn perform_change_plan(
     state: &CoreDomainState,
     project_id: &str,
@@ -500,7 +754,7 @@ async fn perform_change_plan(
             BILLING_NOT_ENABLED_PLAN_MESSAGE.to_string(),
         ));
     }
-    let mut project = state
+    let project = state
         .store
         .get_project(project_id)
         .await?
@@ -515,103 +769,21 @@ async fn perform_change_plan(
     let pid = Uuid::parse_str(project_id)
         .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
 
-    let lookup_plan = || -> Result<(&ou_billing::SubscriptionPlan, PlanType, bool), DomainError> {
-        let Some(target_plan) = state.subscription_plans.by_id(payment_provider_plan_id) else {
-            let names: Vec<&str> = state
-                .subscription_plans
-                .plans()
-                .iter()
-                .map(|p| p.name())
-                .collect();
-            let listed = if names.is_empty() {
-                "none".to_string()
-            } else {
-                names.join(", ")
-            };
-            return Err(DomainError::BadData(format!(
-                "That plan is not one this server offers, so nothing was changed or charged. Choose one of these plans: {listed}."
-            )));
-        };
-        let new_plan_type = PlanType::parse(target_plan.name()).ok_or_else(|| {
-            DomainError::BadData(format!("Unknown plan '{}'.", target_plan.name()))
-        })?;
-        let is_yearly = state
-            .subscription_plans
-            .is_yearly_plan(payment_provider_plan_id);
-        Ok((target_plan, new_plan_type, is_yearly))
-    };
-
     if let Some(marketplace) = project.billing_marketplace.clone() {
-        let (_target_plan, new_plan_type, is_yearly) = lookup_plan()?;
-        if project.payment_provider_plan_id.as_deref() == Some(payment_provider_plan_id)
-            || (project.plan == PlanType::Free && new_plan_type == PlanType::Free)
-        {
-            return Err(DomainError::BadData(
-                "This project is already on that plan.".to_string(),
-            ));
-        }
-        let marketplace_seats = u64::try_from(
-            project
-                .payment_provider_subscription_seats
-                .unwrap_or(1)
-                .max(1),
+        return change_marketplace_project_plan(
+            state,
+            project,
+            pid,
+            project_id,
+            from_plan_id,
+            payment_provider_plan_id,
+            &marketplace,
         )
-        .unwrap_or(1);
-        if let Some(pool) = state.store.pg_pool() {
-            sqlx::query(
-                r#"UPDATE "Project"
-                   SET "paymentProviderPlanId" = $2,
-                       "planName" = $3,
-                       "version" = "version" + 1,
-                       "updatedAt" = now()
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(pid)
-            .bind(payment_provider_plan_id)
-            .bind(new_plan_type.as_str())
-            .execute(pool)
-            .await
-            .map_err(|e| DomainError::Internal(e.to_string()))?;
-        } else {
-            project.payment_provider_plan_id = Some(payment_provider_plan_id.to_string());
-            project.plan = new_plan_type;
-            project.is_yearly = is_yearly;
-            state.store.upsert_project(project).await?;
-        }
-        state.auth.forget_current_plan(project_id).await;
-        if let Some(pool) = state.store.pg_pool() {
-            state
-                .saas_analytics
-                .on_plan_changed(
-                    pool,
-                    &state.subscription_plans,
-                    pid,
-                    from_plan_id.as_deref(),
-                    payment_provider_plan_id,
-                    marketplace_seats,
-                )
-                .await;
-        }
-        // What every plan change tells people, then the marketplace billing in the Enterprise
-        // Edition hears of it (Node's `changeMarketplaceBilledPlan`): on Vercel the resource's
-        // plan follows.
-        if let Some(hooks) = &state.project_billing_hooks {
-            hooks
-                .after_plan_change(&PlanChanged {
-                    project_id: pid,
-                    from_plan_id,
-                    to_plan_id: payment_provider_plan_id.to_string(),
-                    subscription_ids_pending_cancellation: Vec::new(),
-                })
-                .await;
-            hooks
-                .after_marketplace_plan_change(pid, &marketplace, payment_provider_plan_id)
-                .await;
-        }
-        return Ok(());
+        .await;
     }
 
-    let (target_plan, new_plan_type, is_yearly) = lookup_plan()?;
+    let (target_plan, new_plan_type, is_yearly) =
+        lookup_target_plan(state, payment_provider_plan_id)?;
     if project.payment_provider_plan_id.as_deref() == Some(payment_provider_plan_id)
         || (project.plan == PlanType::Free && new_plan_type == PlanType::Free)
     {
@@ -656,34 +828,7 @@ async fn perform_change_plan(
         }
     }
 
-    // Stored seats when positive, else the project's unique team member count (Node's
-    // `ProjectService.changePlan`, `#15578`).
-    let seats: u64 = match project.payment_provider_subscription_seats {
-        Some(stored) if stored > 0 => u64::try_from(stored).unwrap_or(0),
-        _ => {
-            if let Some(pool) = state.store.pg_pool() {
-                let count: i64 = sqlx::query_scalar(
-                    r#"SELECT COUNT(DISTINCT "userId")::bigint
-                       FROM "TeamMember"
-                       WHERE "projectId" = $1
-                         AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .fetch_one(pool)
-                .await
-                .map_err(|e| DomainError::Internal(e.to_string()))?;
-                u64::try_from(count.max(0)).unwrap_or(0)
-            } else {
-                let members = state.store.list_team_members_in_project(project_id).await?;
-                let distinct: HashSet<String> = members
-                    .into_iter()
-                    .filter_map(|m| m.user_id.map(|u| u.to_ascii_lowercase()))
-                    .collect();
-                u64::try_from(distinct.len()).unwrap_or(0)
-            }
-        }
-    };
-    let seats_i32 = i32::try_from(seats).unwrap_or(i32::MAX);
+    let seats = resolve_project_subscription_seats(state, &project, pid, project_id).await?;
 
     let billing_svc = state.billing_service();
     let metered_plans: Vec<Arc<dyn ServerMeteredPlan>> = ProductType::ALL
@@ -769,89 +914,26 @@ async fn perform_change_plan(
             None
         };
 
-    if let Some(pool) = state.store.pg_pool() {
-        let may_serve = projects_served_again::may_serve_again(
-            None,
-            subscription_state.as_deref().map(Some),
-            metered_subscription_state.as_deref().map(Some),
-        );
-        let served_before =
-            projects_served_again::read_served_before(pool, &[pid], may_serve).await;
-
-        sqlx::query(
-            r#"UPDATE "Project"
-               SET "paymentProviderPlanId" = $2,
-                   "planName" = $3,
-                   "paymentProviderSubscriptionId" = $4,
-                   "paymentProviderMeteredSubscriptionId" = $5,
-                   "paymentProviderSubscriptionSeats" = $6,
-                   "paymentProviderSubscriptionStatus" = COALESCE($7, "paymentProviderSubscriptionStatus"),
-                   "paymentProviderMeteredSubscriptionStatus" = COALESCE($8, "paymentProviderMeteredSubscriptionStatus"),
-                   "trialEndsAt" = COALESCE($9, "trialEndsAt"),
-                   "version" = "version" + 1,
-                   "updatedAt" = now()
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(pid)
-        .bind(payment_provider_plan_id)
-        .bind(new_plan_type.as_str())
-        .bind(&next_sub_id)
-        .bind(&next_metered_sub_id)
-        .bind(seats_i32)
-        .bind(subscription_state.as_deref())
-        .bind(metered_subscription_state.as_deref())
-        .bind(next_trial_end_dt)
-        .execute(pool)
-        .await
-        .map_err(|e| DomainError::Internal(e.to_string()))?;
-
-        projects_served_again::resume(pool, state.cache.as_deref(), &[pid], served_before.as_ref())
-            .await;
-    } else {
-        project.payment_provider_plan_id = Some(payment_provider_plan_id.to_string());
-        project.plan = new_plan_type;
-        project.is_yearly = is_yearly;
-        project.payment_provider_subscription_id = Some(next_sub_id);
-        project.payment_provider_metered_subscription_id = Some(next_metered_sub_id);
-        project.payment_provider_subscription_seats = Some(seats_i32);
-        if let Some(status) = subscription_state {
-            project.payment_provider_subscription_status = Some(status);
-        }
-        if let Some(status) = metered_subscription_state {
-            project.payment_provider_metered_subscription_status = Some(status);
-        }
-        if let Some(trial_end) = next_trial_end_dt {
-            project.trial_ends_at_ms = Some(trial_end.timestamp_millis());
-        }
-        state.store.upsert_project(project).await?;
-    }
-    // The new plan applies to this server's next request (`forgetCurrentPlan`), and what a
-    // plan change tells people is the Enterprise Edition's billing's to tell.
-    state.auth.forget_current_plan(project_id).await;
-    if let Some(pool) = state.store.pg_pool() {
-        state
-            .saas_analytics
-            .on_plan_changed(
-                pool,
-                &state.subscription_plans,
-                pid,
-                from_plan_id.as_deref(),
-                payment_provider_plan_id,
-                seats.max(1),
-            )
-            .await;
-    }
-    if let Some(hooks) = &state.project_billing_hooks {
-        hooks
-            .after_plan_change(&PlanChanged {
-                project_id: pid,
-                from_plan_id,
-                to_plan_id: payment_provider_plan_id.to_string(),
-                subscription_ids_pending_cancellation: pending_cancellation,
-            })
-            .await;
-    }
-    Ok(())
+    persist_plan_change_and_notify(
+        state,
+        project,
+        PersistedPlanChange {
+            pid,
+            project_id,
+            from_plan_id,
+            payment_provider_plan_id,
+            new_plan_type,
+            is_yearly,
+            next_sub_id,
+            next_metered_sub_id,
+            seats,
+            subscription_state,
+            metered_subscription_state,
+            next_trial_end_dt,
+            pending_cancellation,
+        },
+    )
+    .await
 }
 
 /// `PUT /api/project/:id/change-plan` (`ProjectAPI`, #14264).

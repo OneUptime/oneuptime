@@ -450,6 +450,15 @@ async fn resolve_bound_resource_identifier(
     }
 }
 
+fn add_scope_eq(scope: &mut ResolvedInfraScope, key: &str, val: &str) {
+    scope
+        .sql_clauses
+        .push(format!("attributes[{}] = {}", ch_quote(key), ch_quote(val)));
+    scope
+        .applied_attributes
+        .insert(key.to_string(), val.to_string());
+}
+
 /// Resolves complete per-type ClickHouse resource scope predicates for any of the 13
 /// metric-backed monitor types (`#14431` Finding 1).
 pub async fn resolve_infra_scope(
@@ -464,15 +473,6 @@ pub async fn resolve_infra_scope(
         return scope;
     };
 
-    let add_eq = |scope: &mut ResolvedInfraScope, key: &str, val: &str| {
-        scope
-            .sql_clauses
-            .push(format!("attributes[{}] = {}", ch_quote(key), ch_quote(val)));
-        scope
-            .applied_attributes
-            .insert(key.to_string(), val.to_string());
-    };
-
     match mtype {
         monitor_type::METRICS => {
             let service_ids = string_list(cfg.get("telemetryServiceIds"));
@@ -482,6 +482,44 @@ pub async fn resolve_infra_scope(
                     .push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
             }
         }
+        monitor_type::HOST
+        | monitor_type::DOCKER
+        | monitor_type::PODMAN
+        | monitor_type::KUBERNETES
+        | monitor_type::DOCKER_SWARM => {
+            resolve_host_and_container_scope(pool, project_id, mtype, cfg, &mut scope).await;
+        }
+        monitor_type::PROXMOX
+        | monitor_type::OPENSTACK
+        | monitor_type::VMWARE
+        | monitor_type::XCP_NG
+        | monitor_type::CEPH
+        | monitor_type::STORAGE_ARRAY
+        | monitor_type::IOT_DEVICE => {
+            resolve_virtualization_storage_and_iot_scope(
+                pool,
+                project_id,
+                mtype,
+                cfg,
+                metric_name,
+                &mut scope,
+            )
+            .await;
+        }
+        _ => {}
+    }
+
+    scope
+}
+
+async fn resolve_host_and_container_scope(
+    pool: &PgPool,
+    project_id: Uuid,
+    mtype: &str,
+    cfg: &Map<String, Value>,
+    scope: &mut ResolvedInfraScope,
+) {
+    match mtype {
         monitor_type::HOST => {
             let (host_id, _) =
                 resolve_bound_resource_identifier(pool, project_id, mtype, cfg, "hostIdentifier")
@@ -491,7 +529,7 @@ pub async fn resolve_infra_scope(
                 .filter(|s| !s.is_empty())
             {
                 scope.primary_identifier = Some(id.clone());
-                add_eq(&mut scope, "resource.host.name", &id);
+                add_scope_eq(scope, "resource.host.name", &id);
             } else {
                 scope.absence_kind = Some(AbsenceKind::Host);
             }
@@ -502,7 +540,7 @@ pub async fn resolve_infra_scope(
             } else {
                 "podman"
             };
-            add_eq(&mut scope, "resource.container.runtime", runtime);
+            add_scope_eq(scope, "resource.container.runtime", runtime);
             let (host_id, _) =
                 resolve_bound_resource_identifier(pool, project_id, mtype, cfg, "hostIdentifier")
                     .await;
@@ -511,7 +549,7 @@ pub async fn resolve_infra_scope(
                 .filter(|s| !s.is_empty())
             {
                 scope.primary_identifier = Some(id.clone());
-                add_eq(&mut scope, "resource.host.name", &id);
+                add_scope_eq(scope, "resource.host.name", &id);
             } else {
                 scope.absence_kind = Some(if mtype == monitor_type::DOCKER {
                     AbsenceKind::DockerHost
@@ -525,10 +563,10 @@ pub async fn resolve_infra_scope(
                 .and_then(Value::as_object)
             {
                 if let Some(name) = non_empty_str(cf.get("containerName")) {
-                    add_eq(&mut scope, "resource.container.name", name);
+                    add_scope_eq(scope, "resource.container.name", name);
                 }
                 if let Some(img) = non_empty_str(cf.get("containerImage")) {
-                    add_eq(&mut scope, "resource.container.image.name", img);
+                    add_scope_eq(scope, "resource.container.image.name", img);
                 }
             }
         }
@@ -543,19 +581,19 @@ pub async fn resolve_infra_scope(
             .await;
             if let Some(id) = cluster_id {
                 scope.primary_identifier = Some(id.clone());
-                add_eq(&mut scope, "resource.k8s.cluster.name", &id);
+                add_scope_eq(scope, "resource.k8s.cluster.name", &id);
             } else {
                 scope.absence_kind = Some(AbsenceKind::KubernetesCluster);
             }
             if let Some(rf) = cfg.get("resourceFilters").and_then(Value::as_object) {
                 if let Some(ns) = non_empty_str(rf.get("namespace")) {
-                    add_eq(&mut scope, "resource.k8s.namespace.name", ns);
+                    add_scope_eq(scope, "resource.k8s.namespace.name", ns);
                 }
                 if let Some(node) = non_empty_str(rf.get("nodeName")) {
-                    add_eq(&mut scope, "resource.k8s.node.name", node);
+                    add_scope_eq(scope, "resource.k8s.node.name", node);
                 }
                 if let Some(pod) = non_empty_str(rf.get("podName")) {
-                    add_eq(&mut scope, "resource.k8s.pod.name", pod);
+                    add_scope_eq(scope, "resource.k8s.pod.name", pod);
                 }
                 if let Some(wl) = non_empty_str(rf.get("workloadName")) {
                     let kind_raw = non_empty_str(rf.get("workloadType")).unwrap_or("deployment");
@@ -570,7 +608,7 @@ pub async fn resolve_infra_scope(
                         kind
                     };
                     let attr = format!("resource.k8s.{effective_kind}.name");
-                    add_eq(&mut scope, &attr, wl);
+                    add_scope_eq(scope, &attr, wl);
                 }
             }
         }
@@ -585,20 +623,20 @@ pub async fn resolve_infra_scope(
             .await;
             if let Some(id) = cluster_id {
                 scope.primary_identifier = Some(id.clone());
-                add_eq(&mut scope, "resource.docker.swarm.cluster.name", &id);
+                add_scope_eq(scope, "resource.docker.swarm.cluster.name", &id);
             } else {
                 scope.absence_kind = Some(AbsenceKind::DockerSwarmCluster);
             }
             if let Some(rf) = cfg.get("resourceFilters").and_then(Value::as_object) {
                 if let Some(c) = non_empty_str(rf.get("containerName")) {
-                    add_eq(&mut scope, "resource.container.name", c);
+                    add_scope_eq(scope, "resource.container.name", c);
                 }
                 if let Some(n) = non_empty_str(rf.get("nodeName")) {
-                    add_eq(&mut scope, "resource.docker.swarm.node.name", n);
+                    add_scope_eq(scope, "resource.docker.swarm.node.name", n);
                 }
                 let svc = non_empty_str(rf.get("serviceName"));
                 if let Some(s) = svc {
-                    add_eq(&mut scope, "resource.docker.swarm.service.name", s);
+                    add_scope_eq(scope, "resource.docker.swarm.service.name", s);
                 } else if rf.get("tasksOnly") == Some(&Value::Bool(true)) {
                     scope.sql_clauses.push(
                         "mapContains(attributes, 'resource.docker.swarm.service.name')".to_string(),
@@ -613,6 +651,19 @@ pub async fn resolve_infra_scope(
                 }
             }
         }
+        _ => {}
+    }
+}
+
+async fn resolve_virtualization_storage_and_iot_scope(
+    pool: &PgPool,
+    project_id: Uuid,
+    mtype: &str,
+    cfg: &Map<String, Value>,
+    metric_name: Option<&str>,
+    scope: &mut ResolvedInfraScope,
+) {
+    match mtype {
         monitor_type::PROXMOX => {
             let (cluster_id, _) = resolve_bound_resource_identifier(
                 pool,
@@ -624,23 +675,23 @@ pub async fn resolve_infra_scope(
             .await;
             if let Some(id) = cluster_id {
                 scope.primary_identifier = Some(id.clone());
-                add_eq(&mut scope, "resource.proxmox.cluster.name", &id);
+                add_scope_eq(scope, "resource.proxmox.cluster.name", &id);
             } else {
                 scope.absence_kind = Some(AbsenceKind::ProxmoxCluster);
             }
             if let Some(rf) = cfg.get("resourceFilters").and_then(Value::as_object) {
                 // Precedence: guestId > nodeName > scope/pveId
                 if let Some(guest) = non_empty_str(rf.get("guestId")) {
-                    add_eq(&mut scope, "id", guest);
+                    add_scope_eq(scope, "id", guest);
                 } else if let Some(node) = non_empty_str(rf.get("nodeName")) {
-                    add_eq(&mut scope, "pve.scope", "node");
-                    add_eq(&mut scope, "pve.id", node);
+                    add_scope_eq(scope, "pve.scope", "node");
+                    add_scope_eq(scope, "pve.id", node);
                 } else {
                     if let Some(s) = non_empty_str(rf.get("scope")) {
-                        add_eq(&mut scope, "pve.scope", s);
+                        add_scope_eq(scope, "pve.scope", s);
                     }
                     if let Some(pid) = non_empty_str(rf.get("pveId")) {
-                        add_eq(&mut scope, "pve.id", pid);
+                        add_scope_eq(scope, "pve.id", pid);
                     }
                 }
             }
@@ -652,28 +703,28 @@ pub async fn resolve_infra_scope(
                     .await;
             if let Some(id) = cloud_id {
                 scope.primary_identifier = Some(id.clone());
-                add_eq(&mut scope, "resource.openstack.cloud.name", &id);
+                add_scope_eq(scope, "resource.openstack.cloud.name", &id);
             } else {
                 scope.absence_kind = Some(AbsenceKind::OpenStackCloud);
             }
             if let Some(rf) = cfg.get("resourceFilters").and_then(Value::as_object) {
                 if let Some(region) = non_empty_str(rf.get("regionName")) {
-                    add_eq(&mut scope, "openstack.region.name", region);
+                    add_scope_eq(scope, "openstack.region.name", region);
                 }
                 if let Some(az) = non_empty_str(rf.get("availabilityZone")) {
                     let attr = openstack_az_label(metric_name);
-                    add_eq(&mut scope, attr, az);
+                    add_scope_eq(scope, attr, az);
                 }
                 if let Some(hv) = non_empty_str(rf.get("hypervisorName")) {
                     let attr = openstack_hypervisor_label(metric_name);
-                    add_eq(&mut scope, attr, hv);
+                    add_scope_eq(scope, attr, hv);
                 }
                 if let Some(svc) = non_empty_str(rf.get("serviceName")) {
-                    add_eq(&mut scope, "service", svc);
+                    add_scope_eq(scope, "service", svc);
                 }
                 if let Some(proj) = non_empty_str(rf.get("projectId")) {
                     let attr = openstack_project_label(metric_name);
-                    add_eq(&mut scope, attr, proj);
+                    add_scope_eq(scope, attr, proj);
                 }
             }
         }
@@ -688,7 +739,7 @@ pub async fn resolve_infra_scope(
             .await;
             if let Some(id) = vc_id {
                 scope.primary_identifier = Some(id.clone());
-                add_eq(&mut scope, "resource.vmware.vcenter.name", &id);
+                add_scope_eq(scope, "resource.vmware.vcenter.name", &id);
             } else {
                 scope.absence_kind = Some(AbsenceKind::VmwareVCenter);
             }
@@ -705,7 +756,7 @@ pub async fn resolve_infra_scope(
                     ),
                 ] {
                     if let Some(val) = non_empty_str(rf.get(field)) {
-                        add_eq(&mut scope, attr, val);
+                        add_scope_eq(scope, attr, val);
                     }
                 }
             }
@@ -719,19 +770,19 @@ pub async fn resolve_infra_scope(
                 .filter(|s| !s.is_empty())
             {
                 scope.primary_identifier = Some(id.clone());
-                add_eq(&mut scope, "resource.xcp_ng.pool.id", &id);
+                add_scope_eq(scope, "resource.xcp_ng.pool.id", &id);
             } else {
                 scope.absence_kind = Some(AbsenceKind::XcpNgPool);
             }
             if let Some(rf) = cfg.get("resourceFilters").and_then(Value::as_object) {
                 if let Some(s) = non_empty_str(rf.get("scope")) {
-                    add_eq(&mut scope, "xcp_ng.scope", &s.to_ascii_lowercase());
+                    add_scope_eq(scope, "xcp_ng.scope", &s.to_ascii_lowercase());
                 }
                 if let Some(xid) = non_empty_str(rf.get("xcpNgId")) {
-                    add_eq(&mut scope, "xcp_ng.id", &xid.to_ascii_lowercase());
+                    add_scope_eq(scope, "xcp_ng.id", &xid.to_ascii_lowercase());
                 }
                 if let Some(host) = non_empty_str(rf.get("hostName")) {
-                    add_eq(&mut scope, "host_name", host);
+                    add_scope_eq(scope, "host_name", host);
                 }
             }
         }
@@ -746,16 +797,16 @@ pub async fn resolve_infra_scope(
             .await;
             if let Some(id) = cluster_id {
                 scope.primary_identifier = Some(id.clone());
-                add_eq(&mut scope, "resource.ceph.cluster.name", &id);
+                add_scope_eq(scope, "resource.ceph.cluster.name", &id);
             } else {
                 scope.absence_kind = Some(AbsenceKind::CephCluster);
             }
             if let Some(rf) = cfg.get("resourceFilters").and_then(Value::as_object) {
                 if let Some(osd) = non_empty_str(rf.get("osdId")) {
-                    add_eq(&mut scope, "ceph_daemon", osd);
+                    add_scope_eq(scope, "ceph_daemon", osd);
                 }
                 if let Some(pid) = non_empty_str(rf.get("poolId")) {
-                    add_eq(&mut scope, "pool_id", pid);
+                    add_scope_eq(scope, "pool_id", pid);
                 }
             }
         }
@@ -766,7 +817,7 @@ pub async fn resolve_infra_scope(
             scope.storage_system = storage_sys.clone();
             if let Some(id) = arr_id {
                 scope.primary_identifier = Some(id.clone());
-                add_eq(&mut scope, "resource.storage.array.name", &id);
+                add_scope_eq(scope, "resource.storage.array.name", &id);
             } else {
                 scope.absence_kind = Some(AbsenceKind::StorageArray);
             }
@@ -782,7 +833,7 @@ pub async fn resolve_infra_scope(
                 ] {
                     if let Some(val) = non_empty_str(rf.get(field)) {
                         let attr = storage_array_object_label(obj_kind, sys, metric_name);
-                        add_eq(&mut scope, attr, val);
+                        add_scope_eq(scope, attr, val);
                     }
                 }
             }
@@ -811,16 +862,14 @@ pub async fn resolve_infra_scope(
                 }
             }
             if let Some(id) = dev_id {
-                add_eq(&mut scope, "device.id", id);
+                add_scope_eq(scope, "device.id", id);
             }
             if let Some(dt) = dev_type {
-                add_eq(&mut scope, "iot.device.type", dt);
+                add_scope_eq(scope, "iot.device.type", dt);
             }
         }
         _ => {}
     }
-
-    scope
 }
 
 fn docker_swarm_image_clause(raw_image: &str) -> String {
