@@ -21,10 +21,11 @@ use crate::security_case_ingest::{
 };
 use crate::security_data_hooks::common::{date_text, now as js_now, table};
 use crate::security_data_hooks::network_address_block::{self, NetworkAddressBlock};
+use crate::security_entity_links::EventConnectionWindow;
 use crate::security_entity_risk::recorder::{EntityRisk, RiskFinding};
 use crate::security_entity_risk::score::{risk_points_for_severity, Observation};
 use crate::security_event_alerting::{
-    open_deduped_records, resolve_severity_id, AlertableMatch, SecurityRecordKind,
+    open_deduped_records_with_links, resolve_severity_id, AlertableMatch, SecurityRecordKind,
 };
 use crate::security_event_rows::{
     build_security_event_row, insert_security_event_rows, telemetry_service_from_name,
@@ -830,13 +831,18 @@ impl ThreatIntelMatches {
                     }
                 })
                 .collect();
-            created += open_deduped_records(
+            created += open_deduped_records_with_links(
                 &self.deps.service,
                 &self.deps.pool,
+                self.deps.clickhouse.as_ref(),
                 kind,
                 feed.project_id,
                 severity_id,
                 &matches,
+                Some(EventConnectionWindow {
+                    start: window.0,
+                    end: window.1,
+                }),
                 &label,
             )
             .await;

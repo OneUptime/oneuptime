@@ -153,16 +153,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Had OneUptime AI propose scan tuning for a project; nothing here does.",
     ),
-    partial(
-        "DetectionRules:EvaluateDetectionRules",
-        14511,
-        "Its alerts and incidents are not linked to the records their entities name, and its new cases are not triaged by OneUptime AI.",
-    ),
-    partial(
-        "DetectionRules:EvaluateRealTime",
-        14511,
-        "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name and AI triage.",
-    ),
     not_run(
         "SecurityCases:CheckResponseSteps",
         14511,

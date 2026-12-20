@@ -79,12 +79,14 @@ pub mod security_case_matches;
 pub mod security_case_notifications;
 pub mod security_case_pull_request_follower;
 pub mod security_case_targets;
+pub mod security_case_triage;
 pub mod security_case_values;
 pub mod security_cloud_waf;
 pub mod security_connections;
 pub mod security_data;
 pub mod security_data_hooks;
 pub mod security_detection;
+pub mod security_entity_links;
 pub mod security_entity_risk;
 pub mod security_event_alerting;
 pub mod security_event_dedupe;
@@ -640,9 +642,22 @@ fn routes(
 /// - Moving over from PagerDuty and Opsgenie: reading a tool, importing what
 ///   was chosen, and sweeping runs that went quiet (`#14473`)
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
-    let detection_ops: Arc<dyn DomainJobExecutor> = Arc::new(
-        security_detection::SecurityDetectionAndOpsExecutor::new(deps.clone()),
-    );
+    register_executors_with_ai(registry, deps, None);
+}
+
+/// Registers every real `ou-domain-platform` background worker executor, passing `project_llm`
+/// into security detection executors so newly opened cases trigger automatic OneUptime AI triage
+/// using the server's AI provider & budget checks.
+pub fn register_executors_with_ai(
+    registry: &mut DomainExecutorRegistry,
+    deps: &ExecutorDeps,
+    project_llm: Option<Arc<dyn ou_ai::ProjectLlm>>,
+) {
+    let mut detection_exec = security_detection::SecurityDetectionAndOpsExecutor::new(deps.clone());
+    if let Some(llm) = project_llm {
+        detection_exec = detection_exec.with_project_llm(llm);
+    }
+    let detection_ops: Arc<dyn DomainJobExecutor> = Arc::new(detection_exec);
     for job_name in [
         "DetectionRules:EvaluateDetectionRules",
         "DetectionRules:EvaluateRealTime",
