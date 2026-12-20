@@ -672,12 +672,16 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityCases:ReviewAiHolds" => {
-                let n = review_expired_ai_holds(&self.deps.pool, now)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                let n = crate::security_case_ai_hold::review_holds(
+                    &self.deps.pool,
+                    &self.deps.service,
+                    now,
+                )
+                .await
+                .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
                     records_processed: n,
-                    summary: format!("Released {n} expired AI hold(s) with outcome TimeRanOut"),
+                    summary: format!("Reviewed active AI holds and ended {n} hold(s)"),
                 })
             }
             "SecurityCases:WorkCasesWithAi" => {

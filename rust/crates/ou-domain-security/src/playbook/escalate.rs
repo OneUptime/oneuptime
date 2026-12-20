@@ -2,23 +2,21 @@
 //!
 //! Page on-call runs the step's on-call policy about the case, as `OnCallPageService.page` does
 //! for one policy: about the case's incident when it became one, so the people paged land on the
-//! incident, else about a new alert that names the case, links to it and names the policy - which
-//! the alert starts itself once it is set up, as every alert starts the policies it names. Node
-//! linked that alert to the records the case is exactly connected to (Security Connections); this
-//! server does not read those yet, so the alert is linked to nothing, as Node's was when they
-//! could not be read.
+//! incident, else about a new alert that names the case, links to it, links to the exact records
+//! the case names (`read_case_incident_links`), and names the policy - which the alert starts
+//! itself once it is set up.
 //!
-//! Declare an incident: an incident declared for the case, as OneUptime, the two linked both ways: the case keeps the
-//! incident's id and says so on its timeline, and the incident's description and feed name the
-//! case. Node linked the incident to the hosts, clusters and services the case is exactly
-//! connected to (Security Connections' `readIncidentLinks`); this server does not read those
-//! connections yet, so the incident is declared without them, as Node declared one when they
-//! could not be read.
+//! Declare an incident: an incident declared for the case, as OneUptime, the two linked both ways:
+//! the case keeps the incident's id and says so on its timeline, and the incident's description,
+//! affected resources, and feed name the case and the exact records the case names.
 
-use super::actions::{said, Outcome, StepContext, STEPS_ISSUE_URL};
-use super::engine::{ai_name, EVENT_NOTIFICATION};
+use super::actions::{said, Outcome, StepContext};
+use super::engine::{ai_name, Run, EVENT_NOTIFICATION};
 use chrono::{DateTime, Utc};
 use ou_db_pg::{find_table, InteractionProps};
+use ou_domain_platform::security_case_incident_links::{
+    apply_linked_resources, incident_declared_from_case_markdown, read_case_incident_links,
+};
 use ou_domain_platform::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
 };
@@ -27,6 +25,7 @@ use ou_model_hooks::incident_feed::{
     create_incident_feed_item, IncidentFeedEventType, IncidentFeedItem,
 };
 use ou_model_hooks::DashboardUrl;
+use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -123,6 +122,49 @@ fn record_label(kind: &str, prefixed: Option<String>, number: Option<i64>) -> St
     }
 }
 
+/// What a skipped `Page On-Call` step says when OneUptime AI's hold ended without alerting people
+/// (`SecurityCaseAiHold.getPageSkippedMessage`).
+pub(super) fn page_skipped_message(outcome: &str, ai_name: &str) -> String {
+    if outcome == TAKEN_BY_PERSON {
+        format!("Skipped: a person took the case while {ai_name} responded first, so nobody else was paged.")
+    } else {
+        format!("Skipped: the case was resolved while {ai_name} responded first, so nobody had to be paged.")
+    }
+}
+
+/// Reads the case's hold of a page for `run` (`SecurityCaseAiHold.getPageDecision`):
+/// a hold that cannot be read pages.
+pub(super) async fn read_hold_decision(
+    deps: &ExecutorDeps,
+    run: &Run,
+) -> Result<HoldDecision, String> {
+    let hold: Option<(Option<String>, Option<DateTime<Utc>>)> = sqlx::query_as(
+        r#"SELECT "aiHoldOutcome", "aiHoldEndedAt" FROM "SecurityCase"
+           WHERE "_id" = $1 AND "projectId" = $2"#,
+    )
+    .bind(run.case_id)
+    .bind(run.project_id)
+    .fetch_optional(&deps.pool)
+    .await
+    .map_err(|error| format!("The case's hold could not be read: {error}"))?;
+    let run_row: Option<(Option<Uuid>, Option<DateTime<Utc>>)> = sqlx::query_as(
+        r#"SELECT "triggeredByUserId", "createdAt" FROM "SecurityPlaybookRun" WHERE "_id" = $1"#,
+    )
+    .bind(run.id)
+    .fetch_optional(&deps.pool)
+    .await
+    .map_err(|error| format!("The run could not be read: {error}"))?;
+    let (outcome, ended) = hold.unwrap_or_default();
+    let (started_by, created) = run_row.unwrap_or_default();
+    Ok(hold_decision(
+        outcome.as_deref(),
+        ended,
+        &run.trigger,
+        started_by.is_some(),
+        created,
+    ))
+}
+
 impl StepContext<'_> {
     /// Runs the step's on-call policy about the case's incident, or about a new alert that names
     /// the case (`pageOnCall`).
@@ -143,26 +185,6 @@ impl StepContext<'_> {
             ));
         };
         let policy_name = policy_name.unwrap_or_default();
-        // While OneUptime AI responds first to the case, a run that started on its own pages
-        // nobody yet.
-        match self.hold_decision().await? {
-            HoldDecision::Page => {}
-            HoldDecision::Wait => {
-                return Ok(Outcome::failed(format!(
-                    "{} is responding first to this case, and this OneUptime server does not yet hold a page until it is done ({STEPS_ISSUE_URL}). Nobody was paged.",
-                    ai_name(self.deps).await
-                )))
-            }
-            HoldDecision::Skip(outcome) => {
-                let ai = ai_name(self.deps).await;
-                let why = if outcome == TAKEN_BY_PERSON {
-                    format!("Skipped: a person took the case while {ai} responded first, so nobody else was paged.")
-                } else {
-                    format!("Skipped: the case was resolved while {ai} responded first, so nobody had to be paged.")
-                };
-                return Ok(Outcome::skipped(said(&["", ""], &[&why])));
-            }
-        }
         let label = match self.case.incident_id {
             Some(incident_id) => {
                 match self
@@ -186,36 +208,6 @@ impl StepContext<'_> {
         .about(EVENT_NOTIFICATION);
         outcome.details = Some(FeedMarkdown::multiline_text(&summary));
         Ok(outcome)
-    }
-
-    /// What the case's hold of a page says of this run's Page On-Call step
-    /// (`SecurityCaseAiHold.getPageDecision`): a hold that cannot be read pages.
-    async fn hold_decision(&self) -> Result<HoldDecision, String> {
-        let hold: Option<(Option<String>, Option<DateTime<Utc>>)> = sqlx::query_as(
-            r#"SELECT "aiHoldOutcome", "aiHoldEndedAt" FROM "SecurityCase"
-               WHERE "_id" = $1 AND "projectId" = $2"#,
-        )
-        .bind(self.case.id)
-        .bind(self.case.project_id)
-        .fetch_optional(&self.deps.pool)
-        .await
-        .map_err(|error| format!("The case's hold could not be read: {error}"))?;
-        let run: Option<(Option<Uuid>, Option<DateTime<Utc>>)> = sqlx::query_as(
-            r#"SELECT "triggeredByUserId", "createdAt" FROM "SecurityPlaybookRun" WHERE "_id" = $1"#,
-        )
-        .bind(self.run.id)
-        .fetch_optional(&self.deps.pool)
-        .await
-        .map_err(|error| format!("The run could not be read: {error}"))?;
-        let (outcome, ended) = hold.unwrap_or_default();
-        let (started_by, created) = run.unwrap_or_default();
-        Ok(hold_decision(
-            outcome.as_deref(),
-            ended,
-            &self.run.trigger,
-            started_by.is_some(),
-            created,
-        ))
     }
 
     /// Starts `policy_id` about the case's incident (`startPolicy`): a run of it, which the
@@ -285,7 +277,7 @@ impl StepContext<'_> {
         let values = self.template_values().await?;
         let description = self.message_markdown(&values);
         let alerts = find_table("Alert").ok_or("The Alert table is not known.")?;
-        let alert = Map::from_iter([
+        let mut alert = Map::from_iter([
             ("projectId".to_string(), json!(self.case.project_id)),
             (
                 "title".to_string(),
@@ -300,6 +292,23 @@ impl StepContext<'_> {
                 json!([{ "_id": policy_id }]),
             ),
         ]);
+        match read_case_incident_links(
+            &self.deps.pool,
+            self.deps.clickhouse.as_ref(),
+            self.case.project_id,
+            self.case.id,
+        )
+        .await
+        {
+            Ok(linked) => apply_linked_resources(&mut alert, &linked),
+            Err(error) => {
+                tracing::error!(
+                    case_id = %self.case.id,
+                    "Security playbook: what case {} names could not be read; its alert is linked to nothing: {error}",
+                    self.case.number
+                );
+            }
+        }
         let created = self
             .deps
             .service
@@ -375,8 +384,25 @@ impl StepContext<'_> {
                 ],
             )
         };
+        let linked = match read_case_incident_links(
+            &self.deps.pool,
+            self.deps.clickhouse.as_ref(),
+            self.case.project_id,
+            self.case.id,
+        )
+        .await
+        {
+            Ok(linked) => linked,
+            Err(error) => {
+                tracing::error!(
+                    case_id = %self.case.id,
+                    "Security playbook: what case {case_number} names could not be read; the incident is declared without them: {error}"
+                );
+                Vec::new()
+            }
+        };
         let incidents = find_table("Incident").ok_or("The Incident table is not known.")?;
-        let record = Map::from_iter([
+        let mut record = Map::from_iter([
             ("projectId".to_string(), json!(self.case.project_id)),
             (
                 "title".to_string(),
@@ -386,6 +412,7 @@ impl StepContext<'_> {
             ("description".to_string(), json!(description.as_str())),
             ("isCreatedAutomatically".to_string(), json!(true)),
         ]);
+        apply_linked_resources(&mut record, &linked);
         let created = self
             .deps
             .service
@@ -454,12 +481,8 @@ impl StepContext<'_> {
             },
         )
         .await;
-        // "🛡️ Declared from security case [SEC-1](link)." on the incident's feed
-        // (`incidentDeclaredFromCaseMarkdown`, with no records linked).
-        let from_case: MarkdownText = FeedMarkdown::template(
-            &["🛡️ Declared from security case [", "](", ")."],
-            &[MarkdownArg::Text(case_number), MarkdownArg::Text(&case_url)],
-        );
+        let from_case: MarkdownText =
+            incident_declared_from_case_markdown(case_number, &case_url, &linked);
         let _ = create_incident_feed_item(
             &self.deps.service,
             IncidentFeedItem::new(

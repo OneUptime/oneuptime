@@ -1400,9 +1400,16 @@ pub async fn investigation_verdict(
 /// tool). The project's tools read as the project, so anyone else is shown what of it they may
 /// read ([`crate::evidence_for_viewer`]).
 fn may_read_all_of(state: &AiState, props: &InteractionProps, tool_name: &str) -> bool {
-    if crate::incidents_tool_reads::is_incidents_tool_read(tool_name) {
-        // Setup Health and who_is_told read as the viewer themselves (even a ProjectOwner does not
-        // read as OneUptime root), so route them through `run_for_viewer` with `viewer.props`.
+    if crate::incidents_tool_reads::is_incidents_tool_read(tool_name)
+        || crate::code_reads::is_code_read_tool(tool_name)
+    {
+        // Setup Health, who_is_told, and connected code reads run as the viewer themselves (even a
+        // ProjectOwner does not read as OneUptime root), so route them through `run_for_viewer`
+        // with `viewer.props`.
+        return false;
+    }
+    if tool_name == "query_resource_telemetry" && !(props.is_root || props.is_master_admin) {
+        // Parent infrastructure resource access is checked as the viewer in `run_for_viewer`.
         return false;
     }
     props.is_root

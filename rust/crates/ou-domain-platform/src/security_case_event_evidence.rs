@@ -523,6 +523,86 @@ async fn add_events(
         None => HashMap::new(),
     };
 
+    let user_id = props
+        .user_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok());
+    persist_events(
+        pool,
+        &service,
+        project,
+        case_id,
+        &events,
+        &read,
+        &kept_copies,
+        hunt.as_ref(),
+        detection.as_ref(),
+        user_id,
+    )
+    .await
+}
+
+/// Keeps security events on a case as OneUptime itself (root, all sources readable),
+/// used by the Preserve Evidence playbook step (`SecurityCaseEvidenceService.addEvents` with
+/// `{ isRoot: true }`).
+///
+/// # Errors
+///
+/// When ClickHouse or Postgres cannot be read or written.
+pub async fn add_events_as_root(
+    pool: &sqlx::PgPool,
+    service: &PgService,
+    clickhouse: &ClickHouseClient,
+    project_id: Uuid,
+    case_id: Uuid,
+    events: &[EventReference],
+) -> Result<AddResult, String> {
+    if events.is_empty() {
+        return Ok(AddResult::default());
+    }
+    let capped: Vec<EventReference> = events
+        .iter()
+        .take(SECURITY_CASE_EVENT_EVIDENCE_MAX_PER_ADD)
+        .cloned()
+        .collect();
+    let services = TelemetryServiceFilter {
+        service_ids: None,
+        excluded_service_ids: None,
+    };
+    let project_str = project_id.to_string();
+    let read = read_events(clickhouse, &project_str, &capped, &services)
+        .await
+        .map_err(|error| error.to_string())?;
+    persist_events(
+        pool,
+        service,
+        project_id,
+        case_id,
+        &capped,
+        &read,
+        &HashMap::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .map_err(|error| error.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn persist_events(
+    pool: &sqlx::PgPool,
+    service: &PgService,
+    project: Uuid,
+    case_id: Uuid,
+    events: &[EventReference],
+    read: &HashMap<String, Map<String, Value>>,
+    kept_copies: &HashMap<String, Map<String, Value>>,
+    hunt: Option<&NamedBy>,
+    detection: Option<&NamedBy>,
+    user_id: Option<Uuid>,
+) -> Result<AddResult, PlatformError> {
+    let project_id = project.to_string();
     let wanted: Vec<String> = events
         .iter()
         .map(|reference| reference.event_uid.clone())
@@ -542,13 +622,9 @@ async fn add_events(
     .map_err(|error| PlatformError::Internal(error.to_string()))?;
     let mut kept_uids: HashSet<String> = kept_already.into_iter().collect();
 
-    let user_id = props
-        .user_id
-        .as_deref()
-        .and_then(|id| Uuid::parse_str(id).ok());
     let mut result = AddResult::default();
     let mut lines: Vec<ou_markdown::escape::MarkdownText> = Vec::new();
-    for reference in &events {
+    for reference in events {
         if kept_uids.contains(&reference.event_uid) {
             result.already_on_case.push(reference.event_uid.clone());
             continue;
@@ -571,7 +647,7 @@ async fn add_events(
                 continue;
             }
         };
-        let snapshot = build_event_snapshot(&row, hunt.as_ref(), detection.as_ref());
+        let snapshot = build_event_snapshot(&row, hunt, detection);
         let name = event_evidence_name(&snapshot);
         let event_uid = snapshot
             .get("eventUid")
@@ -617,8 +693,8 @@ async fn add_events(
     if !result.added.is_empty() {
         let feed = events_added_markdown(
             result.added.len(),
-            hunt.as_ref().map(|hunt| hunt.name.as_str()),
-            detection.as_ref().map(|detection| detection.name.as_str()),
+            hunt.map(|hunt| hunt.name.as_str()),
+            detection.map(|detection| detection.name.as_str()),
         );
         let items: Vec<MarkdownArg<'_>> = lines.iter().map(MarkdownArg::Markdown).collect();
         let more = FeedMarkdown::bullet_list(&items, None).into_string();
@@ -626,7 +702,7 @@ async fn add_events(
         let user = user_id.map(|id| id.to_string());
         // The events are kept; what the timeline says about them never undoes that.
         create_security_case_feed_item(
-            &service,
+            service,
             &SecurityCaseFeedItem {
                 project_id: &project_id,
                 security_case_id: &case,

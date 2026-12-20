@@ -1813,12 +1813,30 @@ impl AppDatabase {
             .unwrap_or_else(|| "localhost".to_string());
         let public_base_url = format!("{http_protocol}://{host}");
         let approval_signing_key = ApprovalSigningKey::default();
+        let approval_protected = Arc::new(
+            ou_domain_platform::security_protected_addresses::ProtectedAddresses::new(
+                datastores.postgres.clone(),
+                relays.ip_whitelist.clone(),
+                ou_http_kit::ssrf::SsrfPolicy::default(),
+            )
+            .with_oneuptime_hosts(
+                relays.oneuptime_hosts.0.clone(),
+                relays.oneuptime_hosts.1.clone(),
+            ),
+        );
+        let approval_evidence = Arc::new(
+            ou_domain_platform::security_playbook_decision::PlatformPlaybookApprovalEvidenceReader::new(
+                Some(datastores.clickhouse.clone()),
+                approval_protected,
+            ),
+        );
         let live_workspace_messaging = LiveWorkspaceMessaging::new(
             datastores.postgres.clone(),
             Arc::clone(&service),
             public_base_url.clone(),
         )
-        .with_approval_signing_key(approval_signing_key.clone());
+        .with_approval_signing_key(approval_signing_key.clone())
+        .with_playbook_approval_evidence(approval_evidence);
         workspace_messaging.fill(Arc::new(live_workspace_messaging));
         relays
             .linked_pull_requests
