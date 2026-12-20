@@ -16,8 +16,16 @@ use ou_db_ch::{
     QuerySettings, Statement,
 };
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_core::cloud_reads::oneuptime_aws_sessions::{
+    remember as remember_aws_session, AwsRolePurpose, RememberAwsSession,
+};
+use ou_domain_core::cloud_savings::aws::role_session_name;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_log_scan::scan_logs_for_security_events;
+use ou_domain_platform::security_trusted_proxies::clear_cache as clear_trusted_proxies_cache;
+use ou_domain_platform::security_user_erasure::erased_tokens::clear_cache as clear_erased_tokens_cache;
+use ou_domain_platform::security_vault_lookups::clear_scrub_rule_cache;
+use ou_security::log_parsers::SecurityLogFormat;
 use ou_testkit::TestClickHouseDatabase;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
@@ -105,7 +113,7 @@ async fn store(ch: &ClickHouseClient, table: &str, rows: &[Value]) -> TestResult
 
 async fn events_of(ch: &ClickHouseClient, project_id: Uuid) -> TestResult<Vec<Value>> {
     let mut stmt = Statement::from_sql(
-        "SELECT className, statusName, principalIp, principalUser, message, attributes, primaryEntityId FROM ",
+        "SELECT eventUid, className, severityName, statusName, principalIp, principalUser, targetUser, productName, requestOutcome, traceId, message, attributes, primaryEntityId FROM ",
     );
     stmt.push_identifier(ch.database());
     stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
@@ -331,5 +339,538 @@ async fn a_scan_that_fell_a_day_behind_skips_ahead_and_says_which_logs_it_skippe
         events_of(&ch, project).await?.is_empty(),
         "the skipped logs were not read"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn log_scan_parses_windows_gcp_azure_openstack_follows_traces_resolves_vaults_and_stores_shared_once(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(
+        fresh_clickhouse_tables(&[
+            "LogItemV3",
+            "SecurityEventItemV1",
+            "SpanItemV3",
+            "ExceptionItemV3",
+            "SecurityAddressVaultV1",
+            "SecurityUserVaultV1",
+        ])
+        .await?
+    );
+
+    clear_trusted_proxies_cache();
+    clear_erased_tokens_cache();
+    clear_scrub_rule_cache();
+
+    let project = seed_project(&pool).await?;
+    let cache = Arc::new(LocalCacheBackend::new(1024));
+    let deps = ExecutorDeps::new(pool.clone(), hooked_service(&pool)?, cache.clone())
+        .with_clickhouse(ch.clone());
+
+    let now = Utc::now();
+    let cursor = now - Duration::minutes(10);
+    let arrived = now - Duration::minutes(5);
+    let source = add_source(&pool, project, cursor).await?;
+
+    // 1. Seed AWS CloudConnection + internet-facing ALB (198.51.100.200) for own-LB trust.
+    let cloud_conn = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "secrets", "config")
+           VALUES ($1, 1, $2, 'Prod AWS', 'aws', '', '{}'::jsonb)"#,
+    )
+    .bind(cloud_conn)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let alb_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" (
+               "_id", "version", "projectId", "name", "slug", "resourceIdentifier", "cloudResourceKind",
+               "cloudProvider", "cloudResourceType", "cloudAccountId", "cloudRegion",
+               "cloudProperties", "cloudEndpoints", "cloudRelationships",
+               "providerResourceId", "cloudConnectionId", "isArchived"
+           ) VALUES ($1, 1, $2, 'prod-alb', $3, $4, 'resource', 'aws',
+                     'AWS::ElasticLoadBalancingV2::LoadBalancer', '111111111111', 'us-east-1',
+                     $5, '["prod-alb.us-east-1.elb.amazonaws.com"]'::jsonb, '[]'::jsonb,
+                     'arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/app/prod-alb/abcdef0123456789',
+                     $6, FALSE)"#,
+    )
+    .bind(alb_id)
+    .bind(project)
+    .bind(format!("alb-{}", alb_id.simple()))
+    .bind(format!("alb-ident-{}", alb_id.simple()))
+    .bind(json!({
+        "Type": "application",
+        "Scheme": "internet-facing",
+        "Subnets": ["subnet-1"],
+        "InterfaceSubnets": ["subnet-1"],
+        "InterfaceAddresses": ["198.51.100.200"],
+        "InterfacesRead": true
+    }))
+    .bind(cloud_conn)
+    .execute(&pool)
+    .await?;
+
+    // 2. Seed enabled IP-address LogScrubRule that redacts log body & attributes.
+    let log_scrub_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "LogScrubRule" (
+               "_id", "version", "projectId", "name", "patternType", "scrubAction",
+               "fieldsToScrub", "isEnabled", "sortOrder", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Scrub Log IPs', 'ipAddress', 'redact', 'both', true, 1, 'System', NOW(), NOW())"#,
+    )
+    .bind(log_scrub_rule_id)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+
+    // 3. Seed OpenStackCloud + OpenStackResource (Project 'payments', Instance 'web-1').
+    let os_cloud_id = Uuid::new_v4();
+    let os_project_ext = "24bdcff1aab8474895dbaac509793de1";
+    let os_instance_ext = "11111111-2222-3333-4444-555555555555";
+    let os_user_ext = "2d5ca7ff0a1a4bc6b4a4dd9e8a95ec85";
+    sqlx::query(
+        r#"INSERT INTO "OpenStackCloud" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'prod-cloud', $3, NOW(), NOW())"#,
+    )
+    .bind(os_cloud_id)
+    .bind(project)
+    .bind(format!("os-cloud-{}", os_cloud_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OpenStackResource" (
+               "_id", "version", "projectId", "openStackCloudId", "kind", "externalId", "name",
+               "openStackProjectId", "lastSeenAt", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES
+             (gen_random_uuid(), 1, $1, $2, 'Project', $3, 'payments', NULL, NOW(), 'System', NOW(), NOW()),
+             (gen_random_uuid(), 1, $1, $2, 'Instance', $4, 'web-1', $3, NOW(), 'System', NOW(), NOW())"#,
+    )
+    .bind(project)
+    .bind(os_cloud_id)
+    .bind(os_project_ext)
+    .bind(os_instance_ext)
+    .execute(&pool)
+    .await?;
+
+    // 4. Seed erased user token & vault entries in ClickHouse.
+    let addr_token = "[HASHED:0123456789abcdef]";
+    let active_user_token = "[HASHED:aaaaaaaaaaaaaaaa]";
+    let erased_user_token = "[HASHED:bbbbbbbbbbbbbbbb]";
+    sqlx::query(
+        r#"INSERT INTO "SecurityUserErasureRequest" (
+               "_id", "version", "projectId", "tokens", "status", "requestedAt",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES (gen_random_uuid(), 1, $1, $2, 'Completed', NOW(), 'System', NOW(), NOW())"#,
+    )
+    .bind(project)
+    .bind(json!([erased_user_token]))
+    .execute(&pool)
+    .await?;
+    store(
+        &ch,
+        "SecurityAddressVaultV1",
+        &[json!({
+            "projectId": project.to_string(),
+            "token": addr_token,
+            "address": "203.0.113.88",
+            "firstSeenAt": format_clickhouse_datetime(arrived),
+            "lastSeenAt": format_clickhouse_datetime(arrived),
+        })],
+    )
+    .await?;
+    store(
+        &ch,
+        "SecurityUserVaultV1",
+        &[
+            json!({
+                "projectId": project.to_string(),
+                "token": active_user_token,
+                "userValue": "alice",
+                "firstSeenAt": format_clickhouse_datetime(arrived),
+                "lastSeenAt": format_clickhouse_datetime(arrived),
+            }),
+            json!({
+                "projectId": project.to_string(),
+                "token": erased_user_token,
+                "userValue": "bob",
+                "firstSeenAt": format_clickhouse_datetime(arrived),
+                "lastSeenAt": format_clickhouse_datetime(arrived),
+            }),
+        ],
+    )
+    .await?;
+
+    // 5. Remember a OneUptime AWS session in cache so the CloudTrail record is marked as OneUptime's own.
+    remember_aws_session(
+        cache.as_ref(),
+        RememberAwsSession {
+            project_id: &project.to_string(),
+            connection_id: &cloud_conn.to_string(),
+            role_arn: "arn:aws:iam::111111111111:role/OneUptimeReadOnly",
+            purpose: AwsRolePurpose::CloudConnect,
+            access_key_id: "ASIAIOSFODNN7EXAMPLE",
+            issued_at_ms: (arrived - Duration::minutes(10)).timestamp_millis(),
+            expires_at_ms: (arrived + Duration::minutes(50)).timestamp_millis(),
+        },
+        arrived,
+    )
+    .await;
+
+    // 6. Seed a SpanItemV3 + ExceptionItemV3 for trace follow-up from a web-attack log line.
+    let trace_id = "t-log-follow-db";
+    let service = Uuid::new_v4();
+    store(
+        &ch,
+        "SpanItemV3",
+        &[
+            json!({
+                "projectId": project.to_string(),
+                "primaryEntityId": service.to_string(),
+                "primaryEntityType": "OpenTelemetry",
+                "startTime": format_clickhouse_datetime64(arrived),
+                "endTime": format_clickhouse_datetime64(arrived),
+                "durationUnixNano": 20_000_000,
+                "traceId": trace_id,
+                "spanId": "s-srv",
+                "parentSpanId": "",
+                "name": "GET /items",
+                "kind": "SPAN_KIND_SERVER",
+                "statusCode": 2,
+                "attributes": {
+                    "http.request.method": "GET",
+                    "url.full": "https://shop.example/items?id=1 union select password",
+                    "http.response.status_code": "500",
+                    "network.peer.address": "198.51.100.200",
+                    "http.request.header.x-forwarded-for": addr_token,
+                },
+                "retentionDate": format_clickhouse_datetime(arrived + Duration::days(15)),
+                "_id": Uuid::now_v7().to_string(),
+                "createdAt": format_clickhouse_datetime(arrived),
+            }),
+            json!({
+                "projectId": project.to_string(),
+                "primaryEntityId": service.to_string(),
+                "primaryEntityType": "OpenTelemetry",
+                "startTime": format_clickhouse_datetime64(arrived),
+                "endTime": format_clickhouse_datetime64(arrived),
+                "durationUnixNano": 15_000_000,
+                "traceId": trace_id,
+                "spanId": "s-db",
+                "parentSpanId": "s-srv",
+                "name": "SELECT",
+                "kind": "SPAN_KIND_CLIENT",
+                "statusCode": 2,
+                "attributes": {
+                    "db.system": "postgresql",
+                    "db.statement": "SELECT * FROM items WHERE id = 1 union select password",
+                },
+                "retentionDate": format_clickhouse_datetime(arrived + Duration::days(15)),
+                "_id": Uuid::now_v7().to_string(),
+                "createdAt": format_clickhouse_datetime(arrived),
+            }),
+        ],
+    )
+    .await?;
+    store(
+        &ch,
+        "ExceptionItemV3",
+        &[json!({
+            "projectId": project.to_string(),
+            "primaryEntityId": service.to_string(),
+            "primaryEntityType": "OpenTelemetry",
+            "time": format_clickhouse_datetime64(arrived),
+            "timeUnixNano": 0,
+            "exceptionType": "PostgresError",
+            "message": "syntax error at or near union",
+            "traceId": trace_id,
+            "spanId": "s-db",
+            "sessionId": "",
+            "userId": "",
+            "duplicateOf": "",
+            "fingerprint": "fp-log-pg",
+            "attributes": {},
+            "entityKeys": [],
+            "serviceEntityKey": "",
+            "retentionDate": format_clickhouse_datetime(arrived + Duration::days(15)),
+            "_id": Uuid::now_v7().to_string(),
+            "createdAt": format_clickhouse_datetime(arrived),
+        })],
+    )
+    .await?;
+
+    // 7. Pre-store an Azure Activity Log event (as if Cloud Audit Logs already ingested it) so
+    //    SecurityEventStoreOnce skips the duplicate when the same record arrives in logs!
+    let azure_dup_body = json!({
+        "time": arrived.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "category": "Administrative",
+        "operationName": "MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/WRITE",
+        "resultType": "Success",
+        "correlationId": "dup-corr-1",
+        "callerIpAddress": "203.0.113.7",
+        "identity": { "claims": { "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn": "alice@example.com" } },
+        "resourceId": "/SUBSCRIPTIONS/00000000-0000-0000-0000-000000000000/RESOURCEGROUPS/RG/PROVIDERS/MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/1"
+    })
+    .to_string();
+    let azure_dup_parsed = ou_security::log_parsers::parse_security_log_line(
+        &ou_security::log_parsers::SecurityLogLine {
+            body: azure_dup_body.clone(),
+            time: arrived,
+            ..ou_security::log_parsers::SecurityLogLine::default()
+        },
+    );
+    assert_eq!(azure_dup_parsed.len(), 1);
+    let pre_stored_uid = azure_dup_parsed[0].event_uid.clone();
+    store(
+        &ch,
+        "SecurityEventItemV1",
+        &[json!({
+            "projectId": project.to_string(),
+            "primaryEntityId": service.to_string(),
+            "time": format_clickhouse_datetime64(arrived),
+            "eventUid": pre_stored_uid,
+            "className": "API Activity",
+            "vendorName": "Microsoft",
+            "productName": "Azure Activity Log",
+            "attributes": {},
+            "retentionDate": format_clickhouse_datetime(arrived + Duration::days(15)),
+            "_id": Uuid::now_v7().to_string(),
+            "createdAt": format_clickhouse_datetime(arrived),
+        })],
+    )
+    .await?;
+
+    // 8. Build log rows covering Windows, Google Cloud, Azure Activity (duplicate), Azure Resource
+    //    (Key Vault), OpenStack (auth + role assignment + API call + SG rule), CloudTrail (OneUptime
+    //    session), traced web-attack (own ALB + addr vault + DB trace), SSH (scrub rule + active
+    //    user vault + erased user vault).
+    // Application log line with no IP of its own: trace follow-up reads the trace's own-ALB peer
+    // (198.51.100.200), trusted X-Forwarded-For hash token, child DB span, and PostgresError.
+    let mut traced_web = log_row(
+        project,
+        r#"WARN suspicious query /items?id=1 union select password"#,
+        arrived,
+        arrived,
+    );
+    traced_web["traceId"] = json!(trace_id);
+    traced_web["spanId"] = json!("s-srv");
+
+    let mut os_auth = log_row(
+        project,
+        &format!(
+            r#"oslo.messaging.notification.identity.authenticate {{"message_id":"os-m1","event_type":"identity.authenticate","payload":{{"typeURI":"http://schemas.dmtf.org/cloud/audit/1.0/event","action":"authenticate","outcome":"success","initiator":{{"user_id":"{os_user_ext}","name":"carol","host":{{"address":"198.51.100.9"}}}}}}}}"#
+        ),
+        arrived,
+        arrived,
+    );
+    os_auth["attributes"] = json!({ "openstack.cloud.name": "prod-cloud" });
+
+    let mut os_role = log_row(
+        project,
+        &format!(
+            r#"oslo.messaging.notification.identity.role_assignment.created {{"message_id":"os-m2","event_type":"identity.role_assignment.created","payload":{{"typeURI":"http://schemas.dmtf.org/cloud/audit/1.0/event","action":"created.role_assignment","outcome":"success","role":"admin","project":"{os_project_ext}","user":"{os_user_ext}"}}}}"#
+        ),
+        arrived,
+        arrived,
+    );
+    os_role["attributes"] = json!({ "openstack.cloud.name": "prod-cloud" });
+
+    let mut os_api = log_row(
+        project,
+        &format!(
+            r#"oslo.messaging.notification.audit.http.response {{"message_id":"os-m3","event_type":"audit.http.response","payload":{{"typeURI":"http://schemas.dmtf.org/cloud/audit/1.0/event","action":"delete","outcome":"success","requestPath":"/v2.1/servers/{os_instance_ext}","initiator":{{"user_id":"{os_user_ext}","name":"carol","host":{{"address":"198.51.100.12"}}}}}}}}"#
+        ),
+        arrived,
+        arrived,
+    );
+    os_api["attributes"] = json!({
+        "openstack.cloud.name": "prod-cloud",
+        "openstack.request_id": "req-os-99"
+    });
+
+    let mut os_sg = log_row(
+        project,
+        &format!(
+            r#"oslo.messaging.notification.security_group_rule.create.end {{"message_id":"os-m4","event_type":"security_group_rule.create.end","payload":{{"security_group_rule":{{"security_group_id":"sg-99","direction":"ingress","protocol":"tcp","port_range_min":22,"port_range_max":22,"remote_ip_prefix":"0.0.0.0/0","project_id":"{os_project_ext}"}}}}}}"#
+        ),
+        arrived,
+        arrived,
+    );
+    os_sg["attributes"] = json!({
+        "openstack.cloud.name": "prod-cloud",
+        "openstack.request_id": "req-os-99"
+    });
+
+    let aws_session_name = role_session_name(&cloud_conn.to_string());
+    let ct_own_session = json!({
+        "eventID": "ct-own-1",
+        "eventTime": arrived.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "eventSource": "s3.amazonaws.com",
+        "eventName": "PutBucketPolicy",
+        "readOnly": false,
+        "recipientAccountId": "111111111111",
+        "sourceIPAddress": "198.51.100.5",
+        "userIdentity": {
+            "type": "AssumedRole",
+            "accountId": "111111111111",
+            "accessKeyId": "ASIAIOSFODNN7EXAMPLE",
+            "arn": format!("arn:aws:sts::111111111111:assumed-role/OneUptimeReadOnly/{aws_session_name}"),
+            "sessionContext": {
+                "sessionIssuer": {
+                    "arn": "arn:aws:iam::111111111111:role/OneUptimeReadOnly"
+                }
+            }
+        }
+    })
+    .to_string();
+
+    let rows = vec![
+        log_row(project, SecurityLogFormat::WindowsEvents.example(), arrived, arrived),
+        log_row(project, SecurityLogFormat::GoogleCloudAudit.example(), arrived, arrived),
+        log_row(project, &azure_dup_body, arrived, arrived),
+        log_row(project, SecurityLogFormat::AzureResourceLogs.example(), arrived, arrived),
+        os_auth,
+        os_role,
+        os_api,
+        os_sg,
+        log_row(project, &ct_own_session, arrived, arrived),
+        traced_web,
+        log_row(
+            project,
+            &format!("sshd[10]: Failed password for {active_user_token} from [REDACTED] port 2222 ssh2"),
+            arrived,
+            arrived,
+        ),
+        log_row(
+            project,
+            &format!("sshd[11]: Failed password for {erased_user_token} from 198.51.100.77 port 2222 ssh2"),
+            arrived,
+            arrived,
+        ),
+    ];
+    store(&ch, "LogItemV3", &rows).await?;
+
+    let summary = scan_logs_for_security_events(&deps, StdDuration::from_secs(300)).await?;
+    assert_eq!(summary.sources_scanned, 1, "{summary:?}");
+    assert_eq!(summary.sources_failed, 0, "{summary:?}");
+    // 12 rows minus 1 pre-stored Azure Activity duplicate = 11 new events stored!
+    assert_eq!(summary.events_found, 11, "{summary:?}");
+
+    let events = events_of(&ch, project).await?;
+    // 1 pre-stored + 11 newly stored = 12 total rows.
+    assert_eq!(events.len(), 12, "{events:?}");
+
+    // Verify Windows, GCP, and Azure Key Vault parsed through the SQL prefilter.
+    assert!(events.iter().any(|e| e["productName"] == json!("Windows")));
+    assert!(events
+        .iter()
+        .any(|e| e["productName"] == json!("Google Cloud Audit Logs")));
+    assert!(events
+        .iter()
+        .any(|e| e["productName"] == json!("Azure Key Vault")));
+    // Duplicate Azure Activity Log was NOT stored a second time.
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["eventUid"] == json!(pre_stored_uid))
+            .count(),
+        1
+    );
+
+    // Verify OpenStackAuditJoin: inventory project & instance names, cached user name, same-request IP.
+    let os_role_ev = events
+        .iter()
+        .find(|e| e["eventUid"] == json!("openstack-audit:os-m2"))
+        .ok_or("missing OpenStack role assignment event")?;
+    assert_eq!(
+        os_role_ev["attributes"]["openstack.audit.project_name"],
+        json!("payments")
+    );
+    assert_eq!(os_role_ev["targetUser"], json!("carol"));
+    assert!(os_role_ev["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("project payments") && m.contains("carol")));
+
+    let os_api_ev = events
+        .iter()
+        .find(|e| e["eventUid"] == json!("openstack-audit:os-m3"))
+        .ok_or("missing OpenStack API event")?;
+    assert_eq!(
+        os_api_ev["attributes"]["openstack.audit.part_name"],
+        json!("web-1")
+    );
+    assert_eq!(
+        os_api_ev["attributes"]["openstack.audit.project_name"],
+        json!("payments")
+    );
+
+    let os_sg_ev = events
+        .iter()
+        .find(|e| e["eventUid"] == json!("openstack-audit:os-m4"))
+        .ok_or("missing OpenStack SG rule event")?;
+    assert_eq!(os_sg_ev["principalIp"], json!("198.51.100.12"));
+    assert_eq!(
+        os_sg_ev["attributes"]["openstack.audit.project_name"],
+        json!("payments")
+    );
+
+    // Verify OneUptimeAwsSessions marked the CloudTrail event as OneUptime's own.
+    let ct_ev = events
+        .iter()
+        .find(|e| e["eventUid"] == json!("cloudtrail:ct-own-1"))
+        .ok_or("missing CloudTrail event")?;
+    assert_eq!(ct_ev["attributes"]["oneuptime.actor"], json!("oneuptime"));
+
+    // Verify trace follow-up + own ALB + address vault on the web-attack log line.
+    let web_ev = events
+        .iter()
+        .find(|e| e["traceId"] == json!(trace_id))
+        .ok_or("missing traced web-attack event")?;
+    assert_eq!(web_ev["requestOutcome"], json!("Reached Database"));
+    assert_eq!(web_ev["severityName"], json!("Critical"));
+    assert_eq!(web_ev["principalIp"], json!("203.0.113.88"));
+    assert_eq!(
+        web_ev["attributes"]["oneuptime.exception.type"],
+        json!("PostgresError")
+    );
+
+    // Verify LogScrubRule naming + active UserVault resolution on SSH line 1.
+    let ssh_active = events
+        .iter()
+        .find(|e| e["productName"] == json!("SSH") && e["principalUser"] == json!("alice"))
+        .ok_or("missing vault-resolved SSH event")?;
+    assert_eq!(ssh_active["principalIp"], json!(""));
+    assert_eq!(
+        ssh_active["attributes"]["oneuptime.request.client_address_scrub_rule_id"],
+        json!(log_scrub_rule_id.to_string())
+    );
+    assert_eq!(
+        ssh_active["attributes"]["oneuptime.request.client_address_scrub_rule"],
+        json!("Scrub Log IPs")
+    );
+    assert_eq!(
+        ssh_active["attributes"]["oneuptime.principal_user_hashed_as"],
+        json!(active_user_token)
+    );
+
+    // Verify erased user token stays unresolved fail-closed on SSH line 2.
+    let ssh_erased = events
+        .iter()
+        .find(|e| e["principalUser"] == json!(erased_user_token))
+        .ok_or("missing erased-token SSH event")?;
+    assert_eq!(ssh_erased["principalIp"], json!("198.51.100.77"));
+
+    // Verify byFormat counts in lastScanResult exclude the skipped Azure duplicate.
+    let result: Value =
+        sqlx::query_scalar(r#"SELECT "lastScanResult" FROM "SecurityLogSource" WHERE "_id" = $1"#)
+            .bind(source)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(result["byFormat"]["windows-events"], json!(1));
+    assert_eq!(result["byFormat"]["google-cloud-audit"], json!(1));
+    assert_eq!(result["byFormat"]["azure-resource-logs"], json!(1));
+    assert_eq!(result["byFormat"]["openstack-audit"], json!(4));
+    assert!(result["byFormat"].get("azure-activity").is_none());
+    assert!(result.get("refusedTelemetry").is_some());
     Ok(())
 }

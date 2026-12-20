@@ -9,7 +9,9 @@ use super::statements::{
 };
 use super::WindowRead;
 use crate::security_arrivals::read_page_end;
+use crate::security_request_trace::follow_events;
 use crate::security_sensitive_files::SensitiveFileSites;
+use crate::security_vault_lookups::{name_hashed_addresses, name_hashed_users, name_scrub_rules};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_security::log_parsers::sensitive_file_answers::keep_sensitive_file_outcomes;
@@ -21,6 +23,7 @@ use ou_security::telemetry_signals::trace::{
 use ou_security::telemetry_signals::{
     signal_of, SecurityTelemetrySignal, SecurityTelemetrySourceKind,
 };
+use ou_workers::ExecutorDeps;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -194,12 +197,13 @@ async fn mark_fetched_forgeries(
     }
 }
 
-/// A page's events as they are stored (`TraceSecurityScan.prepareEvents`).
-///
-/// Not here yet: following an attack into what its trace says the request did
-/// (`SecurityRequestTrace`), and naming the address, the user and the rule a Hash scrub rule hid
-/// behind (the vaults' lookups).
+/// A page's events as they are stored (`TraceSecurityScan.prepareEvents`):
+/// leaves requests already reported by logs, judges sensitive-file answers, marks fetched SSRF
+/// calls, follows web attacks into their full request trace, preserves sensitive-file outcomes,
+/// resolves address & user vault Hash tokens, and names IP-address scrub rules on remaining
+/// hidden addresses.
 pub async fn prepare_events(
+    deps: &ExecutorDeps,
     clickhouse: &ClickHouseClient,
     project_id: Uuid,
     sites: &mut SensitiveFileSites,
@@ -208,6 +212,26 @@ pub async fn prepare_events(
     let unjudged = leave_requests_to_their_logs(clickhouse, project_id, events).await;
     let mut events = sites.judge(unjudged).await;
     mark_fetched_forgeries(clickhouse, project_id, &mut events).await;
+
+    // Follow only WebAttack events into their request trace (matching TraceSecurityScan.ts:245).
+    let mut web_attack_indices: Vec<usize> = Vec::new();
+    let mut web_attacks: Vec<NormalizedEvent> = Vec::new();
+    for (idx, event) in events.iter().enumerate() {
+        if signal_of(event) == SecurityTelemetrySignal::WebAttack.as_str() {
+            web_attack_indices.push(idx);
+            web_attacks.push(event.clone());
+        }
+    }
+    if !web_attacks.is_empty() {
+        let _ = follow_events(deps, clickhouse, project_id, &mut web_attacks).await;
+        for (idx, updated) in web_attack_indices.into_iter().zip(web_attacks) {
+            events[idx] = updated;
+        }
+    }
+
     keep_sensitive_file_outcomes(&mut events);
+    let _ = name_hashed_addresses(deps, clickhouse, project_id, &mut events).await;
+    let _ = name_hashed_users(&deps.pool, clickhouse, project_id, &mut events).await;
+    name_scrub_rules(&deps.pool, project_id, &mut events).await;
     events
 }

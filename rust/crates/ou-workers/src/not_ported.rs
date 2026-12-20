@@ -153,16 +153,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Had OneUptime AI propose scan tuning for a project; nothing here does.",
     ),
-    partial(
-        "DetectionRules:EvaluateDetectionRules",
-        14511,
-        "Its alerts and incidents are not linked to the records their entities name, and its new cases are not triaged by OneUptime AI.",
-    ),
-    partial(
-        "DetectionRules:EvaluateRealTime",
-        14511,
-        "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name and AI triage.",
-    ),
     not_run(
         "SecurityCases:CheckResponseSteps",
         14511,
@@ -187,21 +177,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityCases:WorkCasesWithAi",
         14511,
         "Handed due cases to the AI agent; nothing here does.",
-    ),
-    partial(
-        "SecurityEvents:EraseUsers",
-        14511,
-        "Blanks a user in the security events only; Node also rewrote the vault token and the user's alerts, incidents, fingerprints and threat-intel stamps.",
-    ),
-    partial(
-        "SecurityEvents:ScanLogsForSecurityEvents",
-        14511,
-        "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, trust the project's own load balancers, or store once what another way reads.",
-    ),
-    partial(
-        "SecurityEvents:ScanTelemetryForSecurityEvents",
-        14511,
-        "Reads traces, network flows, the audit log and session replay with Node's cursors, but does not follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers.",
     ),
     partial(
         "SecurityPlaybooks:RunPlaybook",

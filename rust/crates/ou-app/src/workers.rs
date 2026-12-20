@@ -435,7 +435,11 @@ pub async fn start_with_auth(
         composition.datastores.atomic_cache(),
     );
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
-    ou_domain_platform::register_executors(&mut executors, &deps);
+    ou_domain_platform::register_executors_with_ai(
+        &mut executors,
+        &deps,
+        Some(Arc::clone(&ai_service) as Arc<dyn ProjectLlm>),
+    );
     // A collection adds no table past a project's free ones where watched tables are charged and
     // it has no way to pay, and the daily count reads the same billing (`WatchedTableLimit`).
     ou_domain_platform::data_observability::store_scanner::register_watched_table_jobs(
