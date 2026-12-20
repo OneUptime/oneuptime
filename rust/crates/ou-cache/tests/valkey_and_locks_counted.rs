@@ -200,7 +200,9 @@ async fn each_lookup_of_the_shared_cache_is_counted_a_hit_a_miss_or_an_error() -
 async fn in_memory_ttl_cache_counts_lookups_and_evictions() -> TestResult {
     let cache = LocalCacheBackend::new(2);
     assert_eq!(cache.get("absent").await?, None);
-    cache.set("k1", "v1".to_string(), Duration::from_secs(60)).await?;
+    cache
+        .set("k1", "v1".to_string(), Duration::from_secs(60))
+        .await?;
     assert_eq!(cache.get("k1").await?.as_deref(), Some("v1"));
 
     assert_eq!(
@@ -218,9 +220,7 @@ async fn in_memory_ttl_cache_counts_lookups_and_evictions() -> TestResult {
         .await?;
     tokio::time::sleep(Duration::from_millis(40)).await;
     assert_eq!(cache.get("short").await?, None);
-    assert!(
-        CACHE_EVICTION_COUNT.sum_of(&[("cache.tier", "memory_ttl"), ("reason", "ttl")]) >= 1.0
-    );
+    assert!(CACHE_EVICTION_COUNT.sum_of(&[("cache.tier", "memory_ttl"), ("reason", "ttl")]) >= 1.0);
 
     // Exceed capacity (2) so moka evicts at least one entry for capacity.
     for idx in 0..8 {

@@ -1799,7 +1799,10 @@ impl SqlxPgExecutor {
                 }
             }
         }
-        let mut conn = self.waiters.acquire(&self.primary, DbPoolRole::Primary).await?;
+        let mut conn = self
+            .waiters
+            .acquire(&self.primary, DbPoolRole::Primary)
+            .await?;
         let started = std::time::Instant::now();
         let read = bind_sqlx_params(sqlx::query(compiled_sql(sql)), params)
             .fetch_all(&mut *conn)
@@ -2172,9 +2175,8 @@ impl PgExecutor for SqlxPgExecutor {
             .fetch_all(&mut *tx)
             .await;
         record_pg_query_result("UPDATE", DbPoolRole::Primary, started.elapsed(), &written);
-        let written = written.map_err(|e| {
-            PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
-        })?;
+        let written = written
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
         let mut ids = Vec::with_capacity(written.len());
         for row in &written {
             ids.push(row.try_get::<Uuid, _>("_id").map_err(database_error)?);
@@ -2250,9 +2252,8 @@ impl PgExecutor for SqlxPgExecutor {
         .execute(&mut *conn)
         .await;
         record_pg_query_result("DELETE", DbPoolRole::Primary, started.elapsed(), &res);
-        let res = res.map_err(|e| {
-            PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
-        })?;
+        let res = res
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
         Ok(res.rows_affected())
     }
 
@@ -2271,9 +2272,8 @@ impl PgExecutor for SqlxPgExecutor {
             .fetch_all(&mut *tx)
             .await;
         record_pg_query_result("SELECT", DbPoolRole::Primary, started.elapsed(), &rows);
-        let rows = rows.map_err(|e| {
-            PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
-        })?;
+        let rows = rows
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
         let mut places = Vec::with_capacity(rows.len());
         for row in rows {
             let id: Uuid = row.try_get("_id").map_err(database_error)?;
@@ -2311,7 +2311,8 @@ impl PgExecutor for SqlxPgExecutor {
             .fetch_all(&mut *conn)
             .await;
         record_pg_query_result("SELECT", DbPoolRole::Primary, started.elapsed(), &rows);
-        let rows = rows.map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(join_table)))?;
+        let rows =
+            rows.map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(join_table)))?;
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             let s: Uuid = row.try_get(src_col).map_err(database_error)?;
@@ -2412,9 +2413,8 @@ impl PgExecutor for SqlxPgExecutor {
             .fetch_optional(&mut *conn)
             .await;
         record_pg_query_result("SELECT", DbPoolRole::Primary, started.elapsed(), &row);
-        let row = row.map_err(|e| {
-            PostgresErrorTranslator::translate_sqlx(&e, Some(table.table_name))
-        })?;
+        let row =
+            row.map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(table.table_name)))?;
         let Some(row) = row else {
             return Ok(None);
         };

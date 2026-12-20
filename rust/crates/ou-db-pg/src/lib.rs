@@ -118,6 +118,7 @@ pub use metadata::{
     SCHEMA_COLUMN_BILLING_GATES, SCHEMA_TABLE_BILLING_GATES, SCOPE_EXEMPT_PERMISSIONS,
     SYSTEM_SERVER_OWNED_COLUMNS,
 };
+pub use metrics::PgPoolWaiters;
 pub use props::{
     holds_project_wide, DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,
     TakenBy, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
@@ -148,7 +149,6 @@ pub use read_audience::{AudienceCondition, NarrowedThrough, ReadAudience};
 pub use read_audience_reader::{
     ReadAudienceOptions, ReadAudienceSubject, ReadNarrowingPermissions, ReadNarrowingRow,
 };
-pub use metrics::PgPoolWaiters;
 pub use read_replica::{
     MarkingRealtimeEmitter, ReadReplicaFallbacks, ReadReplicaRouter, ReadReplicaRouting,
     ReadReplicaStats, ReplicaReads, LISTS_FROM_REPLICA_TABLES,

@@ -1472,7 +1472,12 @@ fn record_ch_op<T>(operation: &str, duration: Duration, result: &Result<T, Click
     );
     if let Err(err) = result {
         let err_type = describe_clickhouse_error(err);
-        db_metrics::record_error(DbSystem::ClickHouse, operation, DbPoolRole::Default, &err_type);
+        db_metrics::record_error(
+            DbSystem::ClickHouse,
+            operation,
+            DbPoolRole::Default,
+            &err_type,
+        );
         if let ClickHouseError::Timeout(msg) = err {
             let reason = if is_clickhouse_timeout_response(0, msg) {
                 "max_execution_time"
@@ -2983,10 +2988,7 @@ mod tests {
             ("db.pool.role", "default"),
             ("outcome", "success"),
         ]);
-        let rows = match client
-            .query_with_settings("SELECT 1 AS ok", &[])
-            .await
-        {
+        let rows = match client.query_with_settings("SELECT 1 AS ok", &[]).await {
             Ok(rows) => rows,
             Err(err) => unreachable!("SELECT 1 failed against live ClickHouse: {err}"),
         };
@@ -3034,10 +3036,7 @@ mod tests {
             ("reason", "max_execution_time"),
         ]);
         let timed_out = client
-            .query_with_settings(
-                "SELECT sleep(3)",
-                &[("max_execution_time", "1")],
-            )
+            .query_with_settings("SELECT sleep(3)", &[("max_execution_time", "1")])
             .await;
         assert!(matches!(timed_out, Err(ClickHouseError::Timeout(_))));
         assert!(

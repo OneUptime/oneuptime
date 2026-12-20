@@ -29,9 +29,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use ou_http_kit::egress::{check_address, ip_literal};
 #[cfg(feature = "testing")]
 use ou_http_kit::MeasuredRequestExt;
-use ou_http_kit::egress::{check_address, ip_literal};
 use ou_http_kit::{
     CertificateCheck, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy, TlsOptions,
     Unanswered,

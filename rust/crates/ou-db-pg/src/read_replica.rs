@@ -224,10 +224,9 @@ impl ReadReplicaStats {
             Outcome::Replica => (&self.served, ReadReplicaOutcome::Replica),
             Outcome::RecentWrite => (&self.for_writes, ReadReplicaOutcome::PrimaryRecentWrite),
             Outcome::ReplicaBehind => (&self.for_lag, ReadReplicaOutcome::PrimaryReplicaBehind),
-            Outcome::MarksUnavailable => (
-                &self.for_marks,
-                ReadReplicaOutcome::PrimaryMarksUnavailable,
-            ),
+            Outcome::MarksUnavailable => {
+                (&self.for_marks, ReadReplicaOutcome::PrimaryMarksUnavailable)
+            }
         };
         counter.fetch_add(1, Ordering::Relaxed);
         db_metrics::record_read_replica_read(metric_outcome);

@@ -219,15 +219,18 @@ mod tests {
         assert_eq!(waiters.count(), 0);
 
         // Now hold conn2 past acquire_timeout -> acquire_timeout metric increments.
-        let timeout_before = database::TIMEOUT_COUNT
-            .sum_of(&[("db.system.name", "postgresql"), ("reason", "acquire_timeout")]);
+        let timeout_before = database::TIMEOUT_COUNT.sum_of(&[
+            ("db.system.name", "postgresql"),
+            ("reason", "acquire_timeout"),
+        ]);
         let timed_out = waiters.acquire(&pool, DbPoolRole::Primary).await;
         assert!(matches!(timed_out, Err(sqlx::Error::PoolTimedOut)));
         assert_eq!(waiters.count(), 0);
         assert_eq!(
-            database::TIMEOUT_COUNT
-                .sum_of(&[("db.system.name", "postgresql"), ("reason", "acquire_timeout")])
-                - timeout_before,
+            database::TIMEOUT_COUNT.sum_of(&[
+                ("db.system.name", "postgresql"),
+                ("reason", "acquire_timeout")
+            ]) - timeout_before,
             1.0
         );
         drop(conn2);
@@ -236,21 +239,21 @@ mod tests {
         let base_opts: PgConnectOptions = db.url().parse()?;
         let timed_pool = PgPoolOptions::new()
             .max_connections(2)
-            .connect_with(base_opts.options([
-                ("statement_timeout", "100"),
-                ("lock_timeout", "50"),
-            ]))
+            .connect_with(base_opts.options([("statement_timeout", "100"), ("lock_timeout", "50")]))
             .await?;
-        let q_timeout_before = database::TIMEOUT_COUNT
-            .sum_of(&[("db.system.name", "postgresql"), ("reason", "query_timeout")]);
+        let q_timeout_before = database::TIMEOUT_COUNT.sum_of(&[
+            ("db.system.name", "postgresql"),
+            ("reason", "query_timeout"),
+        ]);
         let started = std::time::Instant::now();
         let res = sqlx::query("SELECT pg_sleep(1)").execute(&timed_pool).await;
         record_pg_query_result("SELECT", DbPoolRole::Primary, started.elapsed(), &res);
         assert!(res.is_err());
         assert_eq!(
-            database::TIMEOUT_COUNT
-                .sum_of(&[("db.system.name", "postgresql"), ("reason", "query_timeout")])
-                - q_timeout_before,
+            database::TIMEOUT_COUNT.sum_of(&[
+                ("db.system.name", "postgresql"),
+                ("reason", "query_timeout")
+            ]) - q_timeout_before,
             1.0
         );
 

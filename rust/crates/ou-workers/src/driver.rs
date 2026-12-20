@@ -1247,15 +1247,27 @@ mod tests {
             });
         let (_stop_tx, mut stop_rx) = watch::channel(None);
 
-        assert_eq!(QUEUE_JOB_CONNECTIONS_RUNNING.read_now(), vec![(0.0, vec![])]);
-        assert_eq!(QUEUE_JOB_CONNECTIONS_WAITING.read_now(), vec![(0.0, vec![])]);
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_RUNNING.read_now(),
+            vec![(0.0, vec![])]
+        );
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_WAITING.read_now(),
+            vec![(0.0, vec![])]
+        );
 
         let first = acquire_global_slot(&Some(Arc::clone(&slots)), &mut stop_rx)
             .await
             .flatten();
         assert!(first.is_some());
-        assert_eq!(QUEUE_JOB_CONNECTIONS_RUNNING.read_now(), vec![(1.0, vec![])]);
-        assert_eq!(QUEUE_JOB_CONNECTIONS_WAITING.read_now(), vec![(0.0, vec![])]);
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_RUNNING.read_now(),
+            vec![(1.0, vec![])]
+        );
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_WAITING.read_now(),
+            vec![(0.0, vec![])]
+        );
 
         let waiting_slots = Arc::clone(&slots);
         let mut waiter_stop = stop_rx.clone();
@@ -1269,17 +1281,35 @@ mod tests {
         while slots.snapshot().waiting == 0 && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        assert_eq!(QUEUE_JOB_CONNECTIONS_RUNNING.read_now(), vec![(1.0, vec![])]);
-        assert_eq!(QUEUE_JOB_CONNECTIONS_WAITING.read_now(), vec![(1.0, vec![])]);
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_RUNNING.read_now(),
+            vec![(1.0, vec![])]
+        );
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_WAITING.read_now(),
+            vec![(1.0, vec![])]
+        );
 
         drop(first);
         let second = waiter.await.ok().flatten();
         assert!(second.is_some());
-        assert_eq!(QUEUE_JOB_CONNECTIONS_RUNNING.read_now(), vec![(1.0, vec![])]);
-        assert_eq!(QUEUE_JOB_CONNECTIONS_WAITING.read_now(), vec![(0.0, vec![])]);
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_RUNNING.read_now(),
+            vec![(1.0, vec![])]
+        );
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_WAITING.read_now(),
+            vec![(0.0, vec![])]
+        );
 
         drop(second);
-        assert_eq!(QUEUE_JOB_CONNECTIONS_RUNNING.read_now(), vec![(0.0, vec![])]);
-        assert_eq!(QUEUE_JOB_CONNECTIONS_WAITING.read_now(), vec![(0.0, vec![])]);
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_RUNNING.read_now(),
+            vec![(0.0, vec![])]
+        );
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_WAITING.read_now(),
+            vec![(0.0, vec![])]
+        );
     }
 }

@@ -656,11 +656,7 @@ fn describe_redis_error(err: &fred::error::Error) -> String {
     format!("{:?}", err.kind())
 }
 
-fn record_redis_op<T>(
-    operation: &str,
-    duration: Duration,
-    result: &Result<T, fred::error::Error>,
-) {
+fn record_redis_op<T>(operation: &str, duration: Duration, result: &Result<T, fred::error::Error>) {
     db_metrics::record_operation(
         DbSystem::Redis,
         operation,

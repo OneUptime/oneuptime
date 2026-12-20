@@ -1065,8 +1065,8 @@ impl StatusPageMicroCache {
                             body: body.clone(),
                             fresh_until: now + ttl,
                         };
-                        let weight =
-                            u32::try_from(stored.body.len().saturating_add(256)).unwrap_or(u32::MAX);
+                        let weight = u32::try_from(stored.body.len().saturating_add(256))
+                            .unwrap_or(u32::MAX);
                         if u64::from(weight) > self.max_bytes {
                             count_cache_eviction(
                                 CacheTier::MemoryLru,
@@ -1791,7 +1791,11 @@ mod cache_metrics_tests {
 
         let resp2 = micro
             .get_or_fetch(key, false, "req-2", now, || async {
-                Ok((StatusCode::INTERNAL_SERVER_ERROR, HeaderMap::new(), Bytes::new()))
+                Ok((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    HeaderMap::new(),
+                    Bytes::new(),
+                ))
             })
             .await;
         assert_eq!(resp2.status(), StatusCode::OK);
