@@ -61,6 +61,12 @@ const BLOCK_SELECT: [&str; 11] = [
 /// A block's case, under either name a write gives it.
 const CASE_KEYS: [&str; 2] = ["securityCaseId", "securityCase"];
 
+/// Internal `CreateBy.misc_data_props` flag set only by server-side Challenge This Network
+/// (`SecurityBlockService.acknowledgedNetworks`, `#10354`). Stripped from HTTP requests by
+/// `ou-base-api`'s `__` prefix guard so direct API creates of ASNs are always refused.
+pub const ACKNOWLEDGES_UNCHECKED_NETWORK_KEY: &str =
+    "__ou_security_block_acknowledges_unchecked_network";
+
 /// The automatic response policy's name, passed in `misc_data_props` on root creates so the
 /// timeline line names the policy ("The Scanners policy challenged ...").
 pub const POLICY_NAME_KEY: &str = "securityAutomaticResponsePolicyName";
@@ -426,6 +432,7 @@ impl SecurityBlockHooks {
         ctx: HookContext<'_>,
         readied: &Readied,
         props: &InteractionProps,
+        acknowledges_unchecked_network: bool,
         now: DateTime<Utc>,
     ) -> Result<Option<String>, DbError> {
         let value = &readied.read.value;
@@ -433,8 +440,8 @@ impl SecurityBlockHooks {
             return Ok(Some(already_blocked_message(value, &by)));
         }
         // A network by its ASN: no list says which addresses it holds, so only a person who
-        // said they know that blocks it, and never through a create.
-        if readied.read.indicator_type == IndicatorType::Asn {
+        // said they know that blocks it, and never through a direct API create.
+        if readied.read.indicator_type == IndicatorType::Asn && !acknowledges_unchecked_network {
             return Ok(Some(asn_unchecked_message(value)));
         }
         let protection = self
@@ -471,8 +478,20 @@ impl ModelHooks for SecurityBlockHooks {
     ) -> Result<OnCreate, DbError> {
         let now = now();
         let readied = normalize(&mut create_by.data, &create_by.props, now).map_err(bad)?;
+        let acknowledges_unchecked_network = !create_by.props.is_root
+            && create_by
+                .misc_data_props
+                .get(ACKNOWLEDGES_UNCHECKED_NETWORK_KEY)
+                == Some(&Value::Bool(true))
+            && may_go_past_limits(&create_by.props, &readied.project_id);
         if let Some(refusal) = self
-            .check_targets(ctx, &readied, &create_by.props, now)
+            .check_targets(
+                ctx,
+                &readied,
+                &create_by.props,
+                acknowledges_unchecked_network,
+                now,
+            )
             .await?
         {
             return Err(bad(refusal));

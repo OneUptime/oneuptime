@@ -1638,7 +1638,14 @@ async fn an_aws_accounts_recommendations_are_kept_in_step_once_a_day() -> TestRe
         .await?;
     w.add_recommendation(account, "r-gone", "AWS Cost Optimization Hub", yesterday)
         .await?;
-    w.add_recommendation(account, "r-mine", "OneUptime", yesterday)
+    let mine = w
+        .add_recommendation(account, "r-mine", "OneUptime", yesterday)
+        .await?;
+    // Tied to an active resource so OneUptime's right-sizing pass does not sweep it as an orphan.
+    sqlx::query(r#"UPDATE "CloudCostRecommendation" SET "cloudResourceId" = $2 WHERE "_id" = $1"#)
+        .bind(mine)
+        .bind(instance)
+        .execute(&w.pool)
         .await?;
     // A recommendation the recommender still makes, whose row cannot be brought up to date.
     w.add_recommendation(account, "r-stuck", "AWS Cost Optimization Hub", yesterday)

@@ -5,14 +5,17 @@
 //! switched on as it is; a policy's kind never changes, and its mode changes one policy at a
 //! time, OneUptime stamping when, by whom, the trial's week, and who turned it on.
 
-use super::common::{date_of, date_text, now, person_of, select, text_of};
+use super::common::{date_of, date_text, id_of, now, person_of, select, text_of};
+use crate::security_automatic_response::rules::run_in_real_time;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{
-    relation_id, CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy,
+    relation_id, CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate,
+    PgRow, UpdateBy,
 };
 use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
+use uuid::Uuid;
 
 /// A project's own policy, made from the blank one.
 pub const KIND_CUSTOM: &str = "Custom";
@@ -358,6 +361,48 @@ impl ModelHooks for SecurityAutomaticResponsePolicyHooks {
             let user_id = person_of(&update_by.props).map(String::from);
             for (column, value) in mode_stamps(row, &to, now(), user_id.as_deref()) {
                 update_by.data.insert(column.to_string(), value);
+            }
+        }
+        Ok(())
+    }
+
+    /// A ready policy turned into its trial run or on runs the Rule Library rules it acts on in
+    /// real time (`SecurityAutomaticResponseRules.runInRealTime`), adding any the project has not
+    /// got yet.
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let mode = text_of(&on_update.update_by.data, "mode");
+        if !matches!(mode, Some(MODE_TRIAL_RUN | MODE_ON)) {
+            return Ok(());
+        }
+        let root = InteractionProps::root();
+        let columns = select(&["_id", "projectId", "kind"]);
+        for id in updated_ids {
+            match ctx
+                .service
+                .find_one_by_id(ctx.table, *id, Some(&columns), &root)
+                .await
+            {
+                Ok(Some(policy)) => {
+                    let project_id =
+                        id_of(&policy, "projectId").and_then(|value| Uuid::parse_str(&value).ok());
+                    let kind = text_of(&policy, "kind").unwrap_or_default();
+                    if let Some(project_id) = project_id {
+                        run_in_real_time(ctx.service, project_id, kind, None).await;
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::error!(
+                        policy_id = %id,
+                        %error,
+                        "SecurityAutomaticResponsePolicyService: could not ready policy after its change"
+                    );
+                }
             }
         }
         Ok(())

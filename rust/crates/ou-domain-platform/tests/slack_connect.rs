@@ -12,10 +12,12 @@
 mod common;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
-use axum::http::{Method, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -29,6 +31,8 @@ use ou_domain_platform::state::{
     PlatformDomainState, PlatformStore,
 };
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::chat_members::ChatWorkspace;
+use ou_notifications::slack_home::{get_chosen_project, resolve_home_member};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use tokio::net::TcpListener;
@@ -41,6 +45,98 @@ const DOCS_MANIFEST: &str = include_str!("../../../../Docs/releasing/slack-app-m
 
 /// The forms the fake Slack's token endpoints were sent, by method.
 type Forms = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+
+/// A `views.publish` request recorded by the fake Slack: `(authorization, json_body)`.
+#[derive(Debug, Clone)]
+struct RecordedPublish {
+    authorization: Option<String>,
+    body: Value,
+}
+
+#[derive(Default)]
+struct FakeSlackState {
+    forms: Forms,
+    publishes: Mutex<Vec<RecordedPublish>>,
+    publish_delay_ms: AtomicU64,
+    fail_publish: AtomicBool,
+}
+
+impl FakeSlackState {
+    fn publishes(&self) -> Vec<RecordedPublish> {
+        self.publishes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn clear_publishes(&self) {
+        self.publishes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+}
+
+async fn wait_for_publishes(
+    slack: &FakeSlackState,
+    expected: usize,
+) -> TestResult<Vec<RecordedPublish>> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let seen = slack.publishes();
+        if seen.len() >= expected {
+            return Ok(seen);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "timed out waiting for {expected} views.publish call(s); saw {}",
+                seen.len()
+            )
+            .into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn view_project_id(publish: &RecordedPublish) -> Option<String> {
+    let raw = publish
+        .body
+        .pointer("/view/private_metadata")
+        .and_then(Value::as_str)?;
+    serde_json::from_str::<Value>(raw)
+        .ok()?
+        .get("projectId")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn switcher_option_ids(publish: &RecordedPublish) -> Vec<String> {
+    publish
+        .body
+        .pointer("/view/blocks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block.get("accessory"))
+        .filter(|acc| acc.get("action_id").and_then(Value::as_str) == Some("SwitchHomeProject"))
+        .filter_map(|acc| acc.get("options").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|opt| opt.get("value").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn has_home_buttons(publish: &RecordedPublish) -> bool {
+    publish
+        .body
+        .pointer("/view/blocks")
+        .and_then(Value::as_array)
+        .is_some_and(|blocks| {
+            blocks
+                .iter()
+                .any(|b| b.get("type").and_then(Value::as_str) == Some("actions"))
+        })
+}
 
 fn unsigned_jwt(claims: &Value) -> String {
     let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","typ":"JWT"}"#);
@@ -62,9 +158,9 @@ fn remember(forms: &Forms, method: &str, form: &HashMap<String, String>) {
 }
 
 /// `oauth.v2.access`: the install of the app into workspace T1, or another.
-async fn oauth_access(State(forms): State<Forms>, body: String) -> Json<Value> {
+async fn oauth_access(State(slack): State<Arc<FakeSlackState>>, body: String) -> Json<Value> {
     let form = form_of(&body);
-    remember(&forms, "oauth.v2.access", &form);
+    remember(&slack.forms, "oauth.v2.access", &form);
     let team = match form.get("code").map(String::as_str) {
         Some("install-code") => json!({ "id": "T1", "name": "Acme" }),
         Some("other-workspace-code") => json!({ "id": "T2", "name": "Elsewhere" }),
@@ -85,9 +181,9 @@ async fn oauth_access(State(forms): State<Forms>, body: String) -> Json<Value> {
 }
 
 /// `openid.connect.token`: a person of workspace T1 signed in, or of another.
-async fn openid_token(State(forms): State<Forms>, body: String) -> Json<Value> {
+async fn openid_token(State(slack): State<Arc<FakeSlackState>>, body: String) -> Json<Value> {
     let form = form_of(&body);
-    remember(&forms, "openid.connect.token", &form);
+    remember(&slack.forms, "openid.connect.token", &form);
     let (team, user) = match form.get("code").map(String::as_str) {
         Some("member-code") => ("T1", "UMEMBER"),
         Some("stranger-code") => ("T9", "USTRANGER"),
@@ -107,11 +203,43 @@ async fn openid_token(State(forms): State<Forms>, body: String) -> Json<Value> {
     }))
 }
 
-async fn fake_slack(forms: Forms) -> TestResult<String> {
+/// `views.publish`: records the published App Home tab and optionally delays/fails.
+async fn views_publish(
+    State(slack): State<Arc<FakeSlackState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let delay = slack.publish_delay_ms.load(Ordering::SeqCst);
+    if delay > 0 {
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+    }
+    let authorization = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    slack
+        .publishes
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(RecordedPublish {
+            authorization,
+            body,
+        });
+    if slack.fail_publish.load(Ordering::SeqCst) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": "invalid_blocks" })),
+        );
+    }
+    (StatusCode::OK, Json(json!({ "ok": true })))
+}
+
+async fn fake_slack(slack: Arc<FakeSlackState>) -> TestResult<String> {
     let app = Router::new()
         .route("/api/oauth.v2.access", post(oauth_access))
         .route("/api/openid.connect.token", post(openid_token))
-        .with_state(forms);
+        .route("/api/views.publish", post(views_publish))
+        .with_state(slack);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
     tokio::spawn(async move {
@@ -120,18 +248,25 @@ async fn fake_slack(forms: Forms) -> TestResult<String> {
     Ok(base)
 }
 
-async fn seed(pool: &PgPool, project: Uuid, user: Uuid, permission: &str) -> TestResult {
+async fn seed_named(
+    pool: &PgPool,
+    project: Uuid,
+    project_name: &str,
+    user: Uuid,
+    permission: &str,
+) -> TestResult {
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
-           VALUES ($1, 1, 'Acme', $2, NOW(), NOW()) ON CONFLICT DO NOTHING"#,
+           VALUES ($1, 1, $2, $3, NOW(), NOW()) ON CONFLICT DO NOTHING"#,
     )
     .bind(project)
+    .bind(project_name)
     .bind(format!("acme-{}", project.simple()))
     .execute(pool)
     .await?;
     sqlx::query(
         r#"INSERT INTO "User" ("_id", "version", "email", "slug", "isEmailVerified", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, true, NOW(), NOW())"#,
+           VALUES ($1, 1, $2, $3, true, NOW(), NOW()) ON CONFLICT DO NOTHING"#,
     )
     .bind(user)
     .bind(format!("{}@acme.test", user.simple()))
@@ -172,6 +307,10 @@ async fn seed(pool: &PgPool, project: Uuid, user: Uuid, permission: &str) -> Tes
     .execute(pool)
     .await?;
     Ok(())
+}
+
+async fn seed(pool: &PgPool, project: Uuid, user: Uuid, permission: &str) -> TestResult {
+    seed_named(pool, project, "Acme", user, permission).await
 }
 
 /// A platform on `pool` with the Slack app the documented settings set up,
@@ -304,8 +443,9 @@ fn the_manifest_served_is_the_one_the_docs_give() {
 #[tokio::test]
 async fn connect_slack_and_sign_in_with_slack_from_the_dashboard() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let forms: Forms = Arc::default();
-    let base = fake_slack(Arc::clone(&forms)).await?;
+    let slack = Arc::new(FakeSlackState::default());
+    let forms = Arc::clone(&slack.forms);
+    let base = fake_slack(Arc::clone(&slack)).await?;
     let router = platform(&pool, &base);
     let (project, admin, member) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     seed(&pool, project, admin, "ProjectAdmin").await?;
@@ -420,6 +560,21 @@ async fn connect_slack_and_sign_in_with_slack_from_the_dashboard() -> TestResult
         account(&pool, project, admin).await?,
         Some(("UADMIN".to_owned(), String::new()))
     );
+    // Installing immediately publishes the installer's Slack Home tab (#15851).
+    let install_publishes = wait_for_publishes(&slack, 1).await?;
+    assert_eq!(install_publishes.len(), 1);
+    assert_eq!(
+        install_publishes[0].authorization.as_deref(),
+        Some("Bearer xoxb-bot-token")
+    );
+    assert_eq!(install_publishes[0].body["user_id"], json!("UADMIN"));
+    assert_eq!(install_publishes[0].body["view"]["type"], json!("home"));
+    assert_eq!(
+        view_project_id(&install_publishes[0]).as_deref(),
+        Some(project_id.as_str())
+    );
+    assert!(has_home_buttons(&install_publishes[0]));
+    slack.clear_publishes();
     {
         let forms = forms
             .lock()
@@ -522,6 +677,19 @@ async fn connect_slack_and_sign_in_with_slack_from_the_dashboard() -> TestResult
         .ok_or("the member's account is not linked")?;
     assert_eq!(slack_user, "UMEMBER");
     assert_eq!(decrypted(&token)?, "xoxp-UMEMBER");
+    // Signing in with Slack also publishes the member's Home tab (#15851).
+    let sign_in_publishes = wait_for_publishes(&slack, 1).await?;
+    assert_eq!(sign_in_publishes.len(), 1);
+    assert_eq!(
+        sign_in_publishes[0].authorization.as_deref(),
+        Some("Bearer xoxb-bot-token")
+    );
+    assert_eq!(sign_in_publishes[0].body["user_id"], json!("UMEMBER"));
+    assert_eq!(sign_in_publishes[0].body["view"]["type"], json!("home"));
+    assert_eq!(
+        view_project_id(&sign_in_publishes[0]).as_deref(),
+        Some(project_id.as_str())
+    );
 
     // An account of another workspace than the project's is refused, and changes nothing.
     let (url, cookie) = start(
@@ -558,5 +726,262 @@ async fn connect_slack_and_sign_in_with_slack_from_the_dashboard() -> TestResult
         pressed.json()?["message"],
         "This Connect button has expired or was already used. Press the button in Slack again."
     );
+    Ok(())
+}
+
+/// Issue #15851: both `install_callback` and `sign_in_callback` draw the linked Slack account's
+/// Home tab via `views.publish`, and for a person connected in several projects of the same
+/// workspace, the project they connected in is remembered in `WorkspaceHomeChoice` so later Home
+/// openings open on it too (while a single-project connection writes no choice row).
+#[tokio::test]
+async fn slack_home_fills_in_after_connect_and_remembers_project_in_several() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let slack = Arc::new(FakeSlackState::default());
+    let base = fake_slack(Arc::clone(&slack)).await?;
+    let router = platform(&pool, &base);
+
+    let (project_a, project_b) = (Uuid::new_v4(), Uuid::new_v4());
+    let (admin, member) = (Uuid::new_v4(), Uuid::new_v4());
+    seed_named(&pool, project_a, "Acme Production", admin, "ProjectAdmin").await?;
+    seed_named(&pool, project_a, "Acme Production", member, "ProjectMember").await?;
+    seed_named(&pool, project_b, "Acme Staging", admin, "ProjectAdmin").await?;
+    seed_named(&pool, project_b, "Acme Staging", member, "ProjectMember").await?;
+
+    let (pa_str, pb_str) = (project_a.to_string(), project_b.to_string());
+    let (admin_str, member_str) = (admin.to_string(), member.to_string());
+
+    // 1. Install in Project A (only 1 project in T1): publishes Home for UADMIN, remembers nothing.
+    let (url, cookie) = start(
+        &router,
+        "/api/slack/install-url?from=project-settings",
+        &user_headers(&admin_str, &pa_str),
+    )
+    .await?;
+    come_back(
+        &router,
+        &format!("/api/slack/auth/{pa_str}/{admin_str}"),
+        "install-code",
+        &url,
+        &cookie,
+    )
+    .await?;
+    let publishes = wait_for_publishes(&slack, 1).await?;
+    assert_eq!(publishes[0].body["user_id"], json!("UADMIN"));
+    assert_eq!(
+        view_project_id(&publishes[0]).as_deref(),
+        Some(pa_str.as_str())
+    );
+    assert!(has_home_buttons(&publishes[0]));
+    assert!(switcher_option_ids(&publishes[0]).is_empty());
+    assert_eq!(
+        get_chosen_project(&pool, "Slack", "UADMIN", &[project_a, project_b]).await,
+        None
+    );
+    slack.clear_publishes();
+
+    // 2. Sign in with Slack in Project A (only 1 project): publishes Home for UMEMBER, remembers nothing.
+    let (url, cookie) = start(
+        &router,
+        "/api/slack/sign-in-url?from=user-settings",
+        &member_headers(&member_str, &pa_str, "ProjectMember"),
+    )
+    .await?;
+    come_back(
+        &router,
+        &format!("/api/slack/auth/{pa_str}/{member_str}/user"),
+        "member-code",
+        &url,
+        &cookie,
+    )
+    .await?;
+    let publishes = wait_for_publishes(&slack, 1).await?;
+    assert_eq!(publishes[0].body["user_id"], json!("UMEMBER"));
+    assert_eq!(
+        view_project_id(&publishes[0]).as_deref(),
+        Some(pa_str.as_str())
+    );
+    assert!(has_home_buttons(&publishes[0]));
+    assert!(switcher_option_ids(&publishes[0]).is_empty());
+    assert_eq!(
+        get_chosen_project(&pool, "Slack", "UMEMBER", &[project_a, project_b]).await,
+        None
+    );
+    slack.clear_publishes();
+
+    // 3. Install Project B into the same workspace T1: UADMIN is now in 2 projects!
+    //    Home shows Project B with Switch project menu offering Project A, and Project B is remembered.
+    let (url, cookie) = start(
+        &router,
+        "/api/slack/install-url?from=project-settings",
+        &user_headers(&admin_str, &pb_str),
+    )
+    .await?;
+    come_back(
+        &router,
+        &format!("/api/slack/auth/{pb_str}/{admin_str}"),
+        "install-code",
+        &url,
+        &cookie,
+    )
+    .await?;
+    let publishes = wait_for_publishes(&slack, 1).await?;
+    assert_eq!(publishes[0].body["user_id"], json!("UADMIN"));
+    assert_eq!(
+        view_project_id(&publishes[0]).as_deref(),
+        Some(pb_str.as_str())
+    );
+    assert!(has_home_buttons(&publishes[0]));
+    assert_eq!(switcher_option_ids(&publishes[0]), vec![pa_str.clone()]);
+    assert_eq!(
+        get_chosen_project(&pool, "Slack", "UADMIN", &[project_a, project_b]).await,
+        Some(project_b)
+    );
+    // Later `app_home_opened` (no explicit chosen_project_id) opens on Project B.
+    let reopened = resolve_home_member(&pool, None, ChatWorkspace::Slack("T1"), "UADMIN", None)
+        .await
+        .map_err(|r| format!("unexpected refusal: {r:?}"))?;
+    assert_eq!(reopened.member.project_id, project_b);
+    assert!(reopened.is_in_several_projects);
+    slack.clear_publishes();
+
+    // 4. Sign in UMEMBER to Project B: UMEMBER is now in 2 projects!
+    //    Home shows Project B with Switch project menu offering Project A, and Project B is remembered.
+    let (url, cookie) = start(
+        &router,
+        "/api/slack/sign-in-url?from=user-settings",
+        &member_headers(&member_str, &pb_str, "ProjectMember"),
+    )
+    .await?;
+    come_back(
+        &router,
+        &format!("/api/slack/auth/{pb_str}/{member_str}/user"),
+        "member-code",
+        &url,
+        &cookie,
+    )
+    .await?;
+    let publishes = wait_for_publishes(&slack, 1).await?;
+    assert_eq!(publishes[0].body["user_id"], json!("UMEMBER"));
+    assert_eq!(
+        view_project_id(&publishes[0]).as_deref(),
+        Some(pb_str.as_str())
+    );
+    assert!(has_home_buttons(&publishes[0]));
+    assert_eq!(switcher_option_ids(&publishes[0]), vec![pa_str.clone()]);
+    assert_eq!(
+        get_chosen_project(&pool, "Slack", "UMEMBER", &[project_a, project_b]).await,
+        Some(project_b)
+    );
+    let reopened = resolve_home_member(&pool, None, ChatWorkspace::Slack("T1"), "UMEMBER", None)
+        .await
+        .map_err(|r| format!("unexpected refusal: {r:?}"))?;
+    assert_eq!(reopened.member.project_id, project_b);
+    slack.clear_publishes();
+
+    // 5. Re-signing in UMEMBER to Project A updates the remembered choice cleanly (upsert).
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    let (url, cookie) = start(
+        &router,
+        "/api/slack/sign-in-url?from=user-settings",
+        &member_headers(&member_str, &pa_str, "ProjectMember"),
+    )
+    .await?;
+    come_back(
+        &router,
+        &format!("/api/slack/auth/{pa_str}/{member_str}/user"),
+        "member-code",
+        &url,
+        &cookie,
+    )
+    .await?;
+    let publishes = wait_for_publishes(&slack, 1).await?;
+    assert_eq!(
+        view_project_id(&publishes[0]).as_deref(),
+        Some(pa_str.as_str())
+    );
+    assert_eq!(switcher_option_ids(&publishes[0]), vec![pb_str.clone()]);
+    let reopened = resolve_home_member(&pool, None, ChatWorkspace::Slack("T1"), "UMEMBER", None)
+        .await
+        .map_err(|r| format!("unexpected refusal: {r:?}"))?;
+    assert_eq!(reopened.member.project_id, project_a);
+    Ok(())
+}
+
+/// Issue #15851: refreshing the Home tab runs detached from the OAuth redirect and never holds up
+/// the browser or fails the connection when Slack is slow or rejects `views.publish`.
+#[tokio::test]
+async fn slack_home_refresh_is_detached_and_never_fails_or_delays_connect() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let slack = Arc::new(FakeSlackState::default());
+    slack.publish_delay_ms.store(500, Ordering::SeqCst);
+    slack.fail_publish.store(true, Ordering::SeqCst);
+    let base = fake_slack(Arc::clone(&slack)).await?;
+    let router = platform(&pool, &base);
+
+    let (project, admin, member) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    seed(&pool, project, admin, "ProjectAdmin").await?;
+    seed(&pool, project, member, "ProjectMember").await?;
+    let (pid, admin_id, member_id) = (project.to_string(), admin.to_string(), member.to_string());
+
+    let (url, cookie) = start(
+        &router,
+        "/api/slack/install-url?from=project-settings",
+        &user_headers(&admin_id, &pid),
+    )
+    .await?;
+    let t0 = Instant::now();
+    let landed = come_back(
+        &router,
+        &format!("/api/slack/auth/{pid}/{admin_id}"),
+        "install-code",
+        &url,
+        &cookie,
+    )
+    .await?;
+    assert!(
+        t0.elapsed() < Duration::from_millis(350),
+        "install redirect waited on views.publish ({:?})",
+        t0.elapsed()
+    );
+    assert_eq!(
+        landed,
+        format!("{SERVER}/dashboard/{pid}/settings/slack-integration")
+    );
+    assert!(connection(&pool, project).await?.is_some());
+
+    let (url, cookie) = start(
+        &router,
+        "/api/slack/sign-in-url?from=user-settings",
+        &member_headers(&member_id, &pid, "ProjectMember"),
+    )
+    .await?;
+    let t1 = Instant::now();
+    let landed = come_back(
+        &router,
+        &format!("/api/slack/auth/{pid}/{member_id}/user"),
+        "member-code",
+        &url,
+        &cookie,
+    )
+    .await?;
+    assert!(
+        t1.elapsed() < Duration::from_millis(350),
+        "sign-in redirect waited on views.publish ({:?})",
+        t1.elapsed()
+    );
+    assert_eq!(
+        landed,
+        format!("{SERVER}/dashboard/{pid}/user-settings/slack-integration")
+    );
+    assert!(account(&pool, project, member).await?.is_some());
+
+    // Both detached `views.publish` calls still reach Slack despite failing.
+    let publishes = wait_for_publishes(&slack, 2).await?;
+    assert!(publishes
+        .iter()
+        .any(|p| p.body["user_id"] == json!("UADMIN")));
+    assert!(publishes
+        .iter()
+        .any(|p| p.body["user_id"] == json!("UMEMBER")));
     Ok(())
 }

@@ -22,7 +22,7 @@ use crate::topology::{
 use crate::PlatformError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use ou_base_api::SubscriptionPlan;
+use ou_base_api::{AuthResolver, SubscriptionPlan};
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::{ConfigWarning, DatastoreConfig, EnvSource};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
@@ -4746,6 +4746,9 @@ pub struct PlatformDomainState {
     /// composed it; those routes then refuse as they did before they were
     /// served.
     pub hooked_service: Option<Arc<PgService>>,
+    /// Auth resolver used for enriching chat member props (plan & edition) when
+    /// drawing the Slack Home tab after OAuth connect.
+    pub auth_resolver: Option<Arc<dyn AuthResolver>>,
     /// What Run now applies a rule with; `None` where no server composed it, which then runs none.
     pub rule_runs: Option<Arc<dyn RuleRuns>>,
     /// Reads a calendar drawn on the maintenance calendar at once (Read now on Calendar
@@ -4874,6 +4877,7 @@ impl PlatformDomainState {
             workspace_cache: Arc::clone(&workspace_cache) as Arc<dyn CacheBackend>,
             workspace_lock_cache: workspace_cache,
             hooked_service: None,
+            auth_resolver: None,
             rule_runs: None,
             external_calendar_reader: None,
             security_connections: None,
@@ -5059,6 +5063,12 @@ impl PlatformDomainState {
     /// Runs rules over the records there are already through `runs`.
     pub fn with_rule_runs(mut self, runs: Arc<dyn RuleRuns>) -> Self {
         self.rule_runs = Some(runs);
+        self
+    }
+
+    /// Resolves project plans and edition when drawing the Slack Home tab.
+    pub fn with_auth_resolver(mut self, auth: Arc<dyn AuthResolver>) -> Self {
+        self.auth_resolver = Some(auth);
         self
     }
 

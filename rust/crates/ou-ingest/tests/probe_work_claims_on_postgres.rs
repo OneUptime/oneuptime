@@ -912,6 +912,12 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         vc_id.to_string()
     );
     assert_eq!(vm_work["collections"][0]["vcenterPassword"], "vc-secret");
+    assert_eq!(vm_work["collections"][0]["password"], "vc-secret");
+    assert_eq!(vm_work["collections"][0]["username"], "admin");
+    assert_eq!(vm_work["collections"][0]["vcenterName"], "vc-1");
+    assert!(vm_work["collections"][0]["collectionIntervalInMinutes"]
+        .as_i64()
+        .is_some_and(|m| m >= 1));
 
     // 3. XCP-ng Connection
     let xcp_id = Uuid::new_v4();
