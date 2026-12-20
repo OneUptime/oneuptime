@@ -608,19 +608,19 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-case/connections",
-            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
+            post(crate::security_case_connections::routes::post_connections),
         )
         .route(
             "/security-case/connections/telemetry",
-            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
+            post(crate::security_case_connections::routes::post_connections_telemetry),
         )
         .route(
             "/security-case/resource-security",
-            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
+            post(crate::security_case_connections::routes::post_resource_security),
         )
         .route(
             "/security-case/resource-security-scope",
-            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
+            post(crate::security_case_connections::routes::post_resource_security_scope),
         )
         .route(
             "/security-case/incident-security",

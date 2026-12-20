@@ -832,15 +832,24 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
     ];
     for uri in [
         "/api/security-case/entity-activity",
-        "/api/security-case/connections",
-        "/api/security-case/connections/telemetry",
-        "/api/security-case/resource-security",
-        "/api/security-case/resource-security-scope",
         "/api/security-case-context/story",
         "/api/security-case-context/impact",
         "/api/security-case-context/matches",
     ] {
         routes.push(for_members(uri, Some(READ_EVENTS_REFUSED), reading_events));
+    }
+    for uri in [
+        "/api/security-case/connections",
+        "/api/security-case/connections/telemetry",
+        "/api/security-case/resource-security",
+        "/api/security-case/resource-security-scope",
+    ] {
+        routes.push(Route::post(uri).answers(
+            thrown(StatusCode::INTERNAL_SERVER_ERROR, no_database),
+            sign_in_required(),
+            not_authorized(READ_EVENTS_REFUSED),
+            not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
+        ));
     }
     for action in [
         "block-check",
