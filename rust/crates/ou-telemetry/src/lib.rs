@@ -249,7 +249,6 @@ pub use valkey_gates::{
 };
 pub use wal_writer::{
     WalBatchWriter, WalBatcherConfig, WalBatcherStats, WalFlushObserver, WalPressureSnapshot,
-    WalWriterError,
-    DEFAULT_BATCH_FLUSH_INTERVAL, DEFAULT_BATCH_MAX_BYTES, DEFAULT_BATCH_MAX_ROWS,
+    WalWriterError, DEFAULT_BATCH_FLUSH_INTERVAL, DEFAULT_BATCH_MAX_BYTES, DEFAULT_BATCH_MAX_ROWS,
     DEFAULT_DRAIN_RETRY_BASE_DELAY, DEFAULT_DRAIN_RETRY_MAX_DELAY, DEFAULT_MAX_IN_MEMORY_BYTES,
 };

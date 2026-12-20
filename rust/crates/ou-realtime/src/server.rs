@@ -1082,11 +1082,7 @@ impl RealtimeServer {
         tenant_id: &str,
         model_name: &str,
         event_type: ModelEventType,
-        (model_ids, owner_ids, readers_before): (
-            &[String],
-            &HashMap<String, String>,
-            Option<&str>,
-        ),
+        (model_ids, owner_ids, readers_before): (&[String], &HashMap<String, String>, Option<&str>),
     ) {
         let model_room = model_room_id(tenant_id, model_name, event_type);
         let Some(Listeners {

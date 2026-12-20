@@ -127,7 +127,9 @@ async fn analytics_realtime_access_and_exception_item_creates_deliver_over_valke
     let Some(services) = Services::start().await? else {
         return Ok(());
     };
-    let Some((ch_db, _ch_client)) = ou_db_ch::testing::fresh_clickhouse_tables(&["ExceptionItemV3"]).await? else {
+    let Some((ch_db, _ch_client)) =
+        ou_db_ch::testing::fresh_clickhouse_tables(&["ExceptionItemV3"]).await?
+    else {
         return Ok(());
     };
     let ch_extra = [("CLICKHOUSE_DATABASE", ch_db.database())];
@@ -180,8 +182,9 @@ async fn analytics_realtime_access_and_exception_item_creates_deliver_over_valke
     label_props.user_tenant_access_permission.insert(
         pid_str.clone(),
         UserTenantAccessPermission {
-            permissions: vec![UserPermission::allow("ReadTelemetryException")
-                .with_labels([label_a.to_string()])],
+            permissions: vec![
+                UserPermission::allow("ReadTelemetryException").with_labels([label_a.to_string()])
+            ],
             is_sso_sign_in_awaited: false,
         },
     );
@@ -214,7 +217,9 @@ async fn analytics_realtime_access_and_exception_item_creates_deliver_over_valke
     let inserts = ClickHouseInserts::new(composition.datastores.clickhouse.clone())
         .with_realtime(composition.database.realtime_model_emitter());
     let exc_id = Uuid::now_v7().to_string();
-    let now_str = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string();
+    let now_str = chrono::Utc::now()
+        .format("%Y-%m-%d %H:%M:%S%.3f")
+        .to_string();
     let retention_str = (chrono::Utc::now() + chrono::Duration::days(15))
         .format("%Y-%m-%d %H:%M:%S%.3f")
         .to_string();
@@ -260,7 +265,9 @@ async fn analytics_realtime_access_and_exception_item_creates_deliver_over_valke
     assert_eq!(event_type, ModelEventType::Create);
     assert_eq!(model_ids, vec![exc_id.clone()]);
     assert_eq!(
-        owner_ids.get(&exc_id.to_ascii_lowercase()).map(String::as_str),
+        owner_ids
+            .get(&exc_id.to_ascii_lowercase())
+            .map(String::as_str),
         Some(svc_a_str.to_ascii_lowercase().as_str())
     );
 
@@ -305,7 +312,9 @@ async fn analytics_realtime_access_and_exception_item_creates_deliver_over_valke
         {
             if model_name == "ExceptionItemV3"
                 && tenant_id.eq_ignore_ascii_case(&pid_str)
-                && model_ids.iter().any(|id| id.eq_ignore_ascii_case(&api_exc_id))
+                && model_ids
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(&api_exc_id))
             {
                 found_api = Some((event_type, model_ids, owner_ids));
                 break;
@@ -315,7 +324,9 @@ async fn analytics_realtime_access_and_exception_item_creates_deliver_over_valke
     let (api_event_type, api_ids, api_owners) =
         found_api.ok_or("expected API-created ExceptionItemV3 realtime event over Valkey")?;
     assert_eq!(api_event_type, ModelEventType::Create);
-    assert!(api_ids.iter().any(|id| id.eq_ignore_ascii_case(&api_exc_id)));
+    assert!(api_ids
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(&api_exc_id)));
     assert_eq!(
         api_owners
             .get(&api_exc_id.to_ascii_lowercase())

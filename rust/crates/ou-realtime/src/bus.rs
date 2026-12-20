@@ -349,6 +349,9 @@ pub fn waiting_events() -> usize {
     WAITING_EVENTS.load(Ordering::Relaxed)
 }
 
+/// One queued `(record_id, optional_service_id)` pair waiting to be flushed.
+type BatchQueueEntry = (String, Option<String>);
+
 /// Bounded pending-event batcher enforcing `MAX_WAITING_EVENTS` (5,000) and
 /// draining up to `MAX_EVENTS_PER_DELIVERY` (100) IDs per delivery. Each change it queues or
 /// drops is counted (`oneuptime.realtime.event.count`), and what it holds is part of
@@ -357,7 +360,7 @@ pub fn waiting_events() -> usize {
 pub struct ModelEventBatcher {
     max_per_delivery: usize,
     max_waiting: usize,
-    queues: Mutex<HashMap<BatchKey, VecDeque<(String, Option<String>)>>>,
+    queues: Mutex<HashMap<BatchKey, VecDeque<BatchQueueEntry>>>,
 }
 
 impl Default for ModelEventBatcher {
