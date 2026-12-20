@@ -21,7 +21,8 @@
 //! - [`agent_completion`]: the limits a coding agent's model calls are held to, and told
 //!   with each answer (`CodeFixAgentCompletion`); [`agent_telemetry`]: the production telemetry
 //!   calls the server reads for the agent's run, counted and held to the same limits
-//!   (`CodeAgentTelemetry`).
+//!   (`CodeAgentTelemetry`), backed by [`agent_telemetry_tools`] (`CodeAgentTelemetryTools`) and
+//!   [`telemetry_scope`] (`CodeAgentTelemetryScope`).
 //! - [`pull_request_opener`]: a fix's pull request, opened by OneUptime on the repository's
 //!   host (`CodeFixPullRequestOpener`).
 //! - [`ci_repair`]: the failing CI of one of its pull requests, repaired on its own
@@ -85,6 +86,7 @@
 
 pub mod agent_completion;
 pub mod agent_telemetry;
+pub mod agent_telemetry_tools;
 pub mod auto_retry;
 pub mod automatic_pull_requests;
 pub mod ci_log;

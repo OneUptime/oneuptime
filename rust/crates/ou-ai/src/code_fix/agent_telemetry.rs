@@ -12,9 +12,10 @@
 //! every later completion of the run. A read that fails, or takes longer than
 //! [`TELEMETRY_TOOL_TIMEOUT`], is answered as an error result the model reads.
 //!
-//! Not ported yet: the tools themselves and the scope they read (Node's
-//! `CodeAgentTelemetryTools`, and `CodeAgentTelemetryScope.getOffer`: the repository's
-//! services). The run is offered the read-only observability toolbox of its project.
+//! The tools themselves live in [`super::agent_telemetry_tools`] (Node's
+//! `CodeAgentTelemetryTools`), and what each run may read in [`super::telemetry_scope`]
+//! (`CodeAgentTelemetryScope.getOffer`: the repository's services, narrowed by the pull request's
+//! read audience).
 
 use std::time::Duration;
 
@@ -150,7 +151,9 @@ mod tests {
         );
 
         let all = limits(Some(5), Some(10), Some(1_000));
-        let tool_calls = evaluate_tool_call(&all, 10, 1_000, 5, 10, Some(5)).unwrap_err();
+        let tool_calls = evaluate_tool_call(&all, 10, 1_000, 5, 10, Some(5))
+            .err()
+            .unwrap_or_default();
         assert!(
             tool_calls.starts_with("This run has made 5 tool calls"),
             "{tool_calls}"
@@ -160,19 +163,25 @@ mod tests {
             "{tool_calls}"
         );
 
-        let time = evaluate_tool_call(&all, 10, 1_000, 4, 10, Some(10)).unwrap_err();
+        let time = evaluate_tool_call(&all, 10, 1_000, 4, 10, Some(10))
+            .err()
+            .unwrap_or_default();
         assert!(
             time.starts_with("This run has reached its time limit of 30 minutes"),
             "{time}"
         );
 
-        let model_calls = evaluate_tool_call(&all, 10, 1_000, 4, 9, Some(10)).unwrap_err();
+        let model_calls = evaluate_tool_call(&all, 10, 1_000, 4, 9, Some(10))
+            .err()
+            .unwrap_or_default();
         assert!(
             model_calls.starts_with("This run has made 10 model calls"),
             "{model_calls}"
         );
 
-        let tokens = evaluate_tool_call(&all, 9, 1_000, 4, 9, Some(10)).unwrap_err();
+        let tokens = evaluate_tool_call(&all, 9, 1_000, 4, 9, Some(10))
+            .err()
+            .unwrap_or_default();
         assert!(
             tokens.starts_with("This run has used this project's limit of 1,000 tokens"),
             "{tokens}"
