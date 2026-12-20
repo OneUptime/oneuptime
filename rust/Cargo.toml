@@ -49,6 +49,7 @@ members = [
     "crates/ou-database-agent",
     "crates/ou-runbook",
     "crates/ou-ai",
+    "crates/ou-ai-eval",
     "crates/ou-mcp",
     "crates/ou-model-hooks",
     "crates/ou-markdown",
