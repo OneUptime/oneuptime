@@ -32,3 +32,4 @@ pub mod server_busy;
 pub(crate) mod test_support;
 pub mod trusted_ca;
 pub mod wire;
+pub mod xcp_ng;

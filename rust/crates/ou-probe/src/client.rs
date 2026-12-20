@@ -49,6 +49,10 @@ pub const MAX_MONITORS_DUE_IN_MS: u64 = 24 * 60 * 60 * 1000;
 /// (`RESULT_UPLOAD_TIMEOUT_IN_MS` in `CollectTableHealth.ts` and `ScanDatabases.ts`: 2 minutes).
 pub const DATA_RESULT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
+/// Minimum upload timeout for agentless collection reports such as XCP-ng (`5` minutes,
+/// matching `XCP_NG_REPORT_UPLOAD_TIMEOUT_IN_MS` in `FetchXcpNgWork.ts`).
+pub const COLLECTION_REPORT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
 const GZIP_REFUSED_WARNING: &str =
     "control plane refused gzip-compressed probe upload; downgrading to uncompressed for 5 minutes";
 const CLOCK_SKEW_WARNING: &str =
@@ -671,12 +675,30 @@ impl ProbeApiClient {
         allow_gzip: bool,
         timeout: Option<Duration>,
     ) -> Result<ControlPlaneResponse, ProbeClientError> {
+        self.post_authenticated_json_with_options(route, extra, allow_gzip, false, timeout)
+            .await
+    }
+
+    /// Sends an authenticated POST request with explicit gzip and timeout options.
+    ///
+    /// When `always_gzip` is `true`, the payload is gzip-compressed regardless of size
+    /// (unless the server recently refused gzip with HTTP 400/415), matching Node's
+    /// `ProbeUploadCompression.Always` used by agentless collection uploads.
+    pub async fn post_authenticated_json_with_options(
+        &self,
+        route: &str,
+        extra: Value,
+        allow_gzip: bool,
+        always_gzip: bool,
+        timeout: Option<Duration>,
+    ) -> Result<ControlPlaneResponse, ProbeClientError> {
         let payload = AuthenticatedPayload {
             auth: self.auth_body()?,
             payload: extra,
         };
         let json_bytes = serde_json::to_vec(&payload).map_err(json_error)?;
-        self.post_json(route, json_bytes, allow_gzip, timeout).await
+        self.post_json(route, json_bytes, allow_gzip, always_gzip, timeout)
+            .await
     }
 
     /// Claims due network devices (`POST /probe/network-device/list`).
@@ -828,6 +850,7 @@ impl ProbeApiClient {
                 "/probe/packet-capture/response/ingest",
                 json_bytes,
                 true,
+                false,
                 Some(timeout),
             )
             .await?;
@@ -960,10 +983,18 @@ impl ProbeApiClient {
         Ok(resp.json)
     }
 
-    /// Posts an XCP-ng collection report (`POST /probe/xcp-ng/collection`).
+    /// Posts an XCP-ng collection report (`POST /probe/xcp-ng/collection`), always gzip-compressed
+    /// with at least a 5-minute upload timeout (`XCP_NG_REPORT_UPLOAD_TIMEOUT_IN_MS`).
     pub async fn ingest_xcp_ng_collection(&self, report: Value) -> Result<Value, ProbeClientError> {
+        let timeout = self.request_timeout.max(COLLECTION_REPORT_UPLOAD_TIMEOUT);
         let resp = self
-            .post_authenticated_json("/probe/xcp-ng/collection", report, true)
+            .post_authenticated_json_with_options(
+                "/probe/xcp-ng/collection",
+                report,
+                true,
+                true,
+                Some(timeout),
+            )
             .await?;
         Ok(resp.json)
     }
@@ -1087,7 +1118,8 @@ impl ProbeApiClient {
         allow_gzip: bool,
     ) -> Result<ControlPlaneResponse, ProbeClientError> {
         let json_bytes = serde_json::to_vec(body).map_err(json_error)?;
-        self.post_json(route, json_bytes, allow_gzip, None).await
+        self.post_json(route, json_bytes, allow_gzip, false, None)
+            .await
     }
 
     /// The non-generic body of [`Self::post_raw`], once the payload is JSON bytes: answered
@@ -1097,16 +1129,18 @@ impl ProbeApiClient {
         route: &str,
         json_bytes: Vec<u8>,
         allow_gzip: bool,
+        always_gzip: bool,
         timeout: Option<Duration>,
     ) -> Result<ControlPlaneResponse, ProbeClientError> {
         let url = format!("{}{}", self.ingest_base_url, route);
 
         // Compressing into memory cannot fail; if it ever did, the upload goes uncompressed.
-        let compressed = (allow_gzip
-            && json_bytes.len() >= PROBE_UPLOAD_GZIP_MIN_BYTES
-            && !self.is_gzip_refused())
-        .then(|| gzip_compress(&json_bytes).ok())
-        .flatten();
+        let should_gzip = (always_gzip
+            || (allow_gzip && json_bytes.len() >= PROBE_UPLOAD_GZIP_MIN_BYTES))
+            && !self.is_gzip_refused();
+        let compressed = should_gzip
+            .then(|| gzip_compress(&json_bytes).ok())
+            .flatten();
 
         if let Some(compressed) = compressed {
             match self.send_bytes(&url, compressed, true, timeout).await {
