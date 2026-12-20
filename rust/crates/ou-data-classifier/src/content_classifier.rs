@@ -20,11 +20,9 @@
 //! location is "" - the caller names the object. Every High match feeds the scan's fingerprints;
 //! fields named for passwords are checked for passwords kept as they are.
 //!
-//! Not read here yet, and said so:
-//!
-//! - Office documents (DOCX, XLSX, PPTX) and every other ZIP archive: Node opens them; this answers
-//!   with Node's own warning for an archive it does not read, "not scanned: a ZIP archive is not
-//!   supported yet", and finds nothing in them.
+//! - Office documents (DOCX, XLSX, PPTX) are opened inside strict ZIP bounds (`zip_reader` and
+//!   `office_documents`): Word and PowerPoint as free text, Excel as tabular sheets; non-Office
+//!   ZIP archives are answered "not scanned: a ZIP archive is not supported yet".
 //! - The names-and-addresses model: it is not run here. What it found in a content's free text can
 //!   be given ([`ContentScan::recognitions`]), as Node's `classifyContent` takes it; with none, no
 //!   person's name or postal address is found in free text, as in a scan without the model.
@@ -38,6 +36,9 @@ use crate::field_classifier::{FieldClassification, ModelRecognitions};
 use crate::finding_tally::{DataTypeTally, DataTypeTallyJson, FoundValue};
 use crate::fingerprint::FingerprintAccumulator;
 use crate::js::{JsStr, JsString};
+use crate::office_documents::{
+    get_office_kind, read_presentation, read_word_document, read_workbook, OfficeKind,
+};
 use crate::path_pattern::{object_extension, without_gzip_suffix};
 use crate::shadow_count::{ShadowCounts, ShadowDetector};
 use crate::text_readers::{
@@ -46,6 +47,7 @@ use crate::text_readers::{
 };
 use crate::text_scanner::{find_in, Scanner, TextScanOptions, MAX_SCANNED_TEXT_LENGTH};
 use crate::unplaced_fields::UnplacedField;
+use crate::zip_reader::{ZipError, ZipReader};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -80,13 +82,13 @@ pub enum ContentFormat {
     /// HTML.
     #[serde(rename = "HTML")]
     Html,
-    /// A Word document: Node's, never this crate's answer, which does not open one.
+    /// A Word document (DOCX).
     #[serde(rename = "DOCX")]
     Word,
-    /// An Excel workbook: Node's, never this crate's answer.
+    /// An Excel workbook (XLSX).
     #[serde(rename = "XLSX")]
     Excel,
-    /// A PowerPoint presentation: Node's, never this crate's answer.
+    /// A PowerPoint presentation (PPTX).
     #[serde(rename = "PPTX")]
     PowerPoint,
     /// A key or a certificate, or a key store.
@@ -860,6 +862,91 @@ fn text_format(extension: &str, base_name: &str, text: JsStr<'_>) -> ContentForm
     ContentFormat::Text
 }
 
+fn describe_zip_refusal(error: &ZipError) -> String {
+    if error.is_zip_bomb {
+        format!("not scanned: refused as a zip bomb ({})", error.message)
+    } else {
+        format!(
+            "not scanned: the ZIP archive could not be read ({})",
+            error.message
+        )
+    }
+}
+
+fn classify_office_document(
+    bytes: &[u8],
+    extension: &str,
+    scan: &ContentScan<'_>,
+    fingerprints: &mut FingerprintAccumulator,
+    mut warnings: Vec<String>,
+) -> ContentClassification {
+    let mut zip = match ZipReader::open(bytes) {
+        Ok(zip) => zip,
+        Err(error) => {
+            warnings.push(describe_zip_refusal(&error));
+            return empty_classification(ContentFormat::Unsupported, warnings);
+        }
+    };
+    let Some(kind) = get_office_kind(&zip, extension) else {
+        return not_supported("a ZIP archive", warnings);
+    };
+    match kind {
+        OfficeKind::Excel => {
+            let table = match read_workbook(&mut zip, |value| {
+                holds_sensitive_value_in(value, scan.scanner)
+            }) {
+                Ok(table) => table,
+                Err(error) => {
+                    warnings.push(describe_zip_refusal(&error));
+                    return empty_classification(ContentFormat::Unsupported, warnings);
+                }
+            };
+            warnings.extend(table.warnings);
+            structured_classification(
+                ContentFormat::Excel,
+                StructuredRead {
+                    collector: table.collector,
+                    records: table.records,
+                    leftover_text: JsString::default(),
+                    is_structured: true,
+                },
+                scan,
+                fingerprints,
+                warnings,
+            )
+        }
+        OfficeKind::Word | OfficeKind::PowerPoint => {
+            let document = match if kind == OfficeKind::Word {
+                read_word_document(&mut zip)
+            } else {
+                read_presentation(&mut zip)
+            } {
+                Ok(doc) => doc,
+                Err(error) => {
+                    warnings.push(describe_zip_refusal(&error));
+                    return empty_classification(ContentFormat::Unsupported, warnings);
+                }
+            };
+            warnings.extend(document.warnings);
+            let format = if kind == OfficeKind::Word {
+                ContentFormat::Word
+            } else {
+                ContentFormat::PowerPoint
+            };
+            let text = JsString::from(document.text.as_str());
+            free_text_classification(
+                format,
+                text.as_js(),
+                true,
+                false,
+                scan,
+                fingerprints,
+                warnings,
+            )
+        }
+    }
+}
+
 /// What an object holds, from its name and its first bytes (`classifyContent`).
 /// `is_truncated`: the bytes are the start of a longer object, so its last record is cut.
 pub fn classify_content(
@@ -898,10 +985,8 @@ pub fn classify_content(
     };
     let extension = object_extension(name);
     let base_name = base_name(name);
-    // An Office document or any other archive: not opened here (see the top of this file), and
-    // answered as Node answers an archive it does not read.
     if is_zip(bytes) {
-        return not_supported("a ZIP archive", Vec::new());
+        return classify_office_document(bytes, &extension, scan, fingerprints, warnings);
     }
     let key_store = KEY_STORE_EXTENSIONS
         .iter()
@@ -1060,14 +1145,176 @@ mod tests {
             classified("x", b"ORC,1\n", false).format,
             ContentFormat::Text
         );
-        let docx = classified("report.docx", b"PK\x03\x04rest", false);
+        let plain_zip = classified("archive.zip", b"PK\x03\x04rest", false);
         assert_eq!(
-            docx.warnings,
+            plain_zip.warnings,
             ["not scanned: a ZIP archive is not supported yet"]
         );
         let key_store = classified("keys/app.p12", b"\x30\x82\x00\x01\x00", false);
         assert_eq!(key_store.format, ContentFormat::KeyFile);
         assert_eq!(key_store.records_with_sensitive, 1);
+    }
+
+    fn build_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+        let mut archive: Vec<u8> = Vec::new();
+        let mut central: Vec<u8> = Vec::new();
+        for (name, data, deflate) in entries {
+            let local_offset = archive.len() as u32;
+            let (method, payload): (u16, Vec<u8>) = if *deflate {
+                let mut enc =
+                    flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+                let _ = enc.write_all(data);
+                (8, enc.finish().unwrap_or_default())
+            } else {
+                (0, data.to_vec())
+            };
+            let name_bytes = name.as_bytes();
+            let comp_len = payload.len() as u32;
+            let uncomp_len = data.len() as u32;
+
+            // Local file header
+            archive.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            archive.extend_from_slice(&20u16.to_le_bytes());
+            archive.extend_from_slice(&0x0800u16.to_le_bytes());
+            archive.extend_from_slice(&method.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&0u32.to_le_bytes());
+            archive.extend_from_slice(&comp_len.to_le_bytes());
+            archive.extend_from_slice(&uncomp_len.to_le_bytes());
+            archive.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(name_bytes);
+            archive.extend_from_slice(&payload);
+
+            // Central directory header
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0x0800u16.to_le_bytes());
+            central.extend_from_slice(&method.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&comp_len.to_le_bytes());
+            central.extend_from_slice(&uncomp_len.to_le_bytes());
+            central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&local_offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+        let cd_offset = archive.len() as u32;
+        let cd_size = central.len() as u32;
+        let count = entries.len() as u16;
+        archive.extend_from_slice(&central);
+        // EOCD
+        archive.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&count.to_le_bytes());
+        archive.extend_from_slice(&count.to_le_bytes());
+        archive.extend_from_slice(&cd_size.to_le_bytes());
+        archive.extend_from_slice(&cd_offset.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive
+    }
+
+    #[test]
+    fn docx_xlsx_and_pptx_are_classified_and_zip_bombs_are_refused() {
+        let docx_bytes = build_zip(&[(
+            "word/document.xml",
+            br#"<w:document><w:body><w:p><w:r><w:t>Contact alice@acme-corp.io for payroll</w:t></w:r></w:p></w:body></w:document>"#,
+            true,
+        )]);
+        let docx = classified("report.docx", &docx_bytes, false);
+        assert_eq!(docx.format, ContentFormat::Word);
+        assert!(docx
+            .locations
+            .iter()
+            .flat_map(|loc| &loc.classifications)
+            .any(|c| c.found.data_type_id == "email-address"));
+
+        // Truncated DOCX without central directory still reads via local headers.
+        let truncated_docx = &docx_bytes[..docx_bytes.len() - 30];
+        let docx_cut = classified("report.docx", truncated_docx, true);
+        assert_eq!(docx_cut.format, ContentFormat::Word);
+        assert!(docx_cut
+            .locations
+            .iter()
+            .flat_map(|loc| &loc.classifications)
+            .any(|c| c.found.data_type_id == "email-address"));
+
+        // XLSX with shared strings and workbook sheet name.
+        let xlsx_bytes = build_zip(&[
+            (
+                "xl/workbook.xml",
+                br#"<workbook><sheets><sheet name="Staff" r:id="rId1"/></sheets></workbook>"#,
+                true,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                br#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#,
+                true,
+            ),
+            (
+                "xl/sharedStrings.xml",
+                br#"<sst><si><t>email</t></si><si><t>bob@acme-corp.io</t></si><si><t>carol@acme-corp.io</t></si></sst>"#,
+                true,
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                br#"<worksheet><dimension ref="A1:A3"/><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="s"><v>1</v></c></row><row r="3"><c r="A3" t="s"><v>2</v></c></row></sheetData></worksheet>"#,
+                true,
+            ),
+        ]);
+        let xlsx = classified("staff.xlsx", &xlsx_bytes, false);
+        assert_eq!(xlsx.format, ContentFormat::Excel);
+        assert_eq!(xlsx.record_count, 2);
+        assert!(xlsx
+            .locations
+            .iter()
+            .any(|loc| loc.location == "Staff.email"));
+
+        // PPTX with slide text.
+        let pptx_bytes = build_zip(&[
+            ("ppt/presentation.xml", b"<p:presentation/>", false),
+            (
+                "ppt/slides/slide1.xml",
+                br#"<p:sld><a:p><a:r><a:t>Reach dave@acme-corp.io today</a:t></a:r></a:p></p:sld>"#,
+                true,
+            ),
+        ]);
+        let pptx = classified("deck.pptx", &pptx_bytes, false);
+        assert_eq!(pptx.format, ContentFormat::PowerPoint);
+        assert!(pptx
+            .locations
+            .iter()
+            .flat_map(|loc| &loc.classifications)
+            .any(|c| c.found.data_type_id == "email-address"));
+
+        // Zip bomb: entry claiming an impossible deflate ratio (> 1032x).
+        let mut bomb = build_zip(&[("word/document.xml", b"hello", true)]);
+        // Patch central directory uncompressed size to 10_000_000 bytes (ratio >> 1032).
+        if let Some(pos) = bomb
+            .windows(4)
+            .position(|w| w == 0x0201_4b50u32.to_le_bytes())
+        {
+            bomb[pos + 24..pos + 28].copy_from_slice(&10_000_000u32.to_le_bytes());
+        }
+        let refused = classified("bomb.docx", &bomb, false);
+        assert_eq!(refused.format, ContentFormat::Unsupported);
+        assert!(
+            refused
+                .warnings
+                .iter()
+                .any(|w| w.starts_with("not scanned: refused as a zip bomb")),
+            "warnings: {:?}",
+            refused.warnings
+        );
     }
 
     #[test]

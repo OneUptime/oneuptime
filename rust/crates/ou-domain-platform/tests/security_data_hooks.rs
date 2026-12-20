@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError, LocalCacheBackend};
 use ou_db_pg::{
-    DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, PgHookRegistry, PgRow, PgService,
-    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission,
+    CreateBy, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, PgHookRegistry, PgRow,
+    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission,
     UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_platform::security_data_hooks::security_automatic_response_policy::{
@@ -18,13 +18,14 @@ use ou_domain_platform::security_data_hooks::security_automatic_response_policy:
 };
 use ou_domain_platform::security_data_hooks::security_block::{
     BlockDestination, BlockTargets, DestinationsFound, ProtectionCheck, SecurityBlockHooks,
-    UnreadBlockTargets,
+    UnreadBlockTargets, ACKNOWLEDGES_UNCHECKED_NETWORK_KEY,
 };
 use ou_domain_platform::security_data_hooks::security_block_rules::{
-    Action, IndicatorType, IndicatorValue, ACTION_NEVER_CHANGES_MESSAGE,
-    CHALLENGE_ONLY_ADDRESSES_MESSAGE, CHALLENGE_ONLY_AT_THE_EDGE_MESSAGE, CHOOSE_ACTION_MESSAGE,
-    CHOOSE_REACH_MESSAGE, ENTER_VALUE_MESSAGE, EXPIRY_IN_THE_PAST_MESSAGE, EXPIRY_TOO_FAR_MESSAGE,
-    LIFT_ONLY_MESSAGE, NEEDS_A_PROJECT_MESSAGE, NOT_DELETABLE_MESSAGE, REACH_NEVER_CHANGES_MESSAGE,
+    asn_takes_admin_message, asn_unchecked_message, Action, IndicatorType, IndicatorValue,
+    ACTION_NEVER_CHANGES_MESSAGE, CHALLENGE_ONLY_ADDRESSES_MESSAGE,
+    CHALLENGE_ONLY_AT_THE_EDGE_MESSAGE, CHOOSE_ACTION_MESSAGE, CHOOSE_REACH_MESSAGE,
+    ENTER_VALUE_MESSAGE, EXPIRY_IN_THE_PAST_MESSAGE, EXPIRY_TOO_FAR_MESSAGE, LIFT_ONLY_MESSAGE,
+    NEEDS_A_PROJECT_MESSAGE, NOT_DELETABLE_MESSAGE, REACH_NEVER_CHANGES_MESSAGE,
     REASON_TOO_LONG_MESSAGE, UNTIL_LIFTED_TAKES_ADMIN_MESSAGE, VALUE_NEVER_CHANGES_MESSAGE,
     WILDCARD_DOMAIN_MESSAGE,
 };
@@ -1527,5 +1528,347 @@ async fn a_policys_mode_changes_one_at_a_time_and_is_stamped() -> TestResult {
         h.row(table, &ready).await?.get("trialStartedAt"),
         Some(&Value::Null)
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn turning_a_ready_policy_into_trial_or_on_runs_its_library_rules_in_real_time() -> TestResult
+{
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(
+        &mut hooks,
+        &SecurityDataHookDeps::new(
+            Some(pool.clone()),
+            Some(Arc::new(LocalCacheBackend::new(100))),
+        ),
+    )?;
+    let svc = service(&pool, hooks);
+    let root = InteractionProps::root();
+    let admin = admin();
+    let policy_table = table_of("SecurityAutomaticResponsePolicy")?;
+    let rule_table = table_of("DetectionRule")?;
+
+    // Seed two existing scanner rules: one scheduled+enabled (should become real-time),
+    // and one disabled (must stay disabled and off real-time).
+    let scheduled_sqli_id: Uuid = Uuid::new_v4();
+    let disabled_traversal_id: Uuid = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DetectionRule" (
+               "_id", "version", "projectId", "name", "sigmaRuleYaml", "isEnabled", "isRealTime",
+               "evaluationIntervalInMinutes", "groupByField", "matchCountThreshold",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES
+           ($1, 1, $3::uuid, 'SQL injection attempts',
+            E'title: SQL injection attempts\nid: cfdf6ad4-7138-4201-8a1c-6bf962335cee\nlevel: high\ndetection:\n  selection:\n    className: HTTP Activity\n    web.attack.kind: sql-injection\n  condition: selection\n',
+            true, false, 5, 'principalIp', 3, 'System', NOW(), NOW()),
+           ($2, 1, $3::uuid, 'Path traversal attempts',
+            E'title: Path traversal attempts\nid: 68d61e5d-79d2-4f41-8c1b-c017f6d0bd52\nlevel: medium\ndetection:\n  selection:\n    className: HTTP Activity\n    web.attack.kind: path-traversal\n  condition: selection\n',
+            false, false, 5, 'principalIp', 3, 'System', NOW(), NOW())"#,
+    )
+    .bind(scheduled_sqli_id)
+    .bind(disabled_traversal_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+
+    let scanners_id = svc
+        .create(
+            policy_table,
+            object(json!({
+                "projectId": PROJECT,
+                "kind": "Scanners",
+                "name": "Scanners",
+                "mode": "Off",
+                "blockAction": "Challenge",
+                "duration": "OneHour",
+                "matchConditions": { "note": 1 },
+            })),
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or("scanners id")?;
+
+    // Turn Scanners into TrialRun -> adds the 3 missing scanner rules in real time, switches
+    // SQL injection probe to real time, leaves disabled Path traversal probe untouched.
+    svc.update_one_by_id(
+        policy_table,
+        scanners_id,
+        object(json!({ "mode": "TrialRun" })),
+        None,
+        &admin,
+    )
+    .await?;
+
+    let scanner_rows: Vec<(String, bool, bool, Option<Value>)> = sqlx::query_as(
+        r#"SELECT "name", "isEnabled", "isRealTime", "responseSteps"
+           FROM "DetectionRule"
+           WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL
+           ORDER BY "name" ASC"#,
+    )
+    .bind(PROJECT)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(scanner_rows.len(), 5);
+    for (name, enabled, real_time, steps) in &scanner_rows {
+        if name == "Path traversal attempts" {
+            assert!(!enabled && !real_time, "disabled rule must stay off");
+        } else {
+            assert!(
+                *enabled && *real_time,
+                "{name} should be enabled & real-time"
+            );
+            if name != "SQL injection attempts" {
+                assert!(
+                    steps
+                        .as_ref()
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty()),
+                    "{name} should carry Rule Library responseSteps"
+                );
+            }
+        }
+    }
+
+    // Turn PasswordGuessing to On -> adds its 3 Rule Library rules in real time.
+    let password_id = svc
+        .create(
+            policy_table,
+            object(json!({
+                "projectId": PROJECT,
+                "kind": "PasswordGuessing",
+                "name": "Password Guessing",
+                "mode": "Off",
+                "blockAction": "Block",
+                "duration": "OneHour",
+                "matchConditions": { "note": 1 },
+            })),
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or("password guessing id")?;
+    svc.update_one_by_id(
+        policy_table,
+        password_id,
+        object(json!({ "mode": "On" })),
+        None,
+        &admin,
+    )
+    .await?;
+
+    let after_password = svc
+        .count_by(
+            rule_table,
+            object(json!({ "projectId": PROJECT })),
+            None,
+            &root,
+            false,
+        )
+        .await?;
+    assert_eq!(after_password.count, 8);
+
+    // Turning KnownBadAddresses or Custom to On adds no rules.
+    let known_bad_id = svc
+        .create(
+            policy_table,
+            object(json!({
+                "projectId": PROJECT,
+                "kind": "KnownBadAddresses",
+                "name": "Known Bad Addresses",
+                "mode": "Off",
+                "blockAction": "Block",
+                "duration": "OneHour",
+                "matchConditions": { "note": 1 },
+            })),
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or("known bad id")?;
+    svc.update_one_by_id(
+        policy_table,
+        known_bad_id,
+        object(json!({ "mode": "On" })),
+        None,
+        &admin,
+    )
+    .await?;
+
+    let after_known_bad = svc
+        .count_by(
+            rule_table,
+            object(json!({ "projectId": PROJECT })),
+            None,
+            &root,
+            false,
+        )
+        .await?;
+    assert_eq!(after_known_bad.count, 8);
+    Ok(())
+}
+
+#[tokio::test]
+async fn ready_policy_rule_activation_stops_cleanly_at_real_time_cap() -> TestResult {
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(
+        &mut hooks,
+        &SecurityDataHookDeps::new(
+            Some(pool.clone()),
+            Some(Arc::new(LocalCacheBackend::new(100))),
+        ),
+    )?;
+    let svc = service(&pool, hooks);
+    let root = InteractionProps::root();
+    let admin = admin();
+    let policy_table = table_of("SecurityAutomaticResponsePolicy")?;
+
+    // Seed 49 real-time rules so only 1 slot remains under the 50 real-time rule cap.
+    for idx in 0..49 {
+        sqlx::query(
+            r#"INSERT INTO "DetectionRule" (
+                   "_id", "version", "projectId", "name", "sigmaRuleYaml", "isEnabled", "isRealTime",
+                   "evaluationIntervalInMinutes", "matchCountThreshold",
+                   "createdByActorType", "createdAt", "updatedAt"
+               ) VALUES ($1, 1, $2::uuid, $3, $4, true, true, 5, 1, 'System', NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(PROJECT)
+        .bind(format!("Existing RT Rule {idx}"))
+        .bind(format!(
+            "title: Existing RT Rule {idx}\nid: 11111111-1111-4111-8111-{idx:012}\nlevel: low\ndetection:\n  sel:\n    activityName: login\n  condition: sel\n"
+        ))
+        .execute(&pool)
+        .await?;
+    }
+
+    let scanners_id = svc
+        .create(
+            policy_table,
+            object(json!({
+                "projectId": PROJECT,
+                "kind": "Scanners",
+                "name": "Scanners",
+                "mode": "Off",
+                "blockAction": "Challenge",
+                "duration": "OneHour",
+                "matchConditions": { "note": 1 },
+            })),
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or("scanners id")?;
+
+    // Policy update succeeds and fills only the single remaining slot (total = 50).
+    svc.update_one_by_id(
+        policy_table,
+        scanners_id,
+        object(json!({ "mode": "TrialRun" })),
+        None,
+        &admin,
+    )
+    .await?;
+
+    let real_time_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "DetectionRule"
+           WHERE "projectId" = $1::uuid AND "isRealTime" = true AND "deletedAt" IS NULL"#,
+    )
+    .bind(PROJECT)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(real_time_count, 50);
+    Ok(())
+}
+
+#[tokio::test]
+async fn asn_block_requires_admin_and_internal_acknowledgement() -> TestResult {
+    let Some(h) = Harness::start(Targets::with(&[Destination {
+        every_machine: false,
+        supports: true,
+    }]))
+    .await?
+    else {
+        return Ok(());
+    };
+    let admin = admin();
+    let member = member();
+    let block_table = table_of("SecurityBlock")?;
+
+    // Without the internal flag, even Security Admin is refused on direct create.
+    assert_eq!(
+        refusal(
+            h.block(
+                json!({
+                    "projectId": PROJECT,
+                    "value": "AS14061",
+                    "action": "Challenge",
+                    "reach": "Edge",
+                }),
+                &admin,
+            )
+            .await
+        ),
+        asn_unchecked_message("AS14061")
+    );
+
+    // Non-admin with the internal flag is still refused as needing Security Admin.
+    let mut member_create = CreateBy::new(
+        object(json!({
+            "projectId": PROJECT,
+            "value": "AS14061",
+            "action": "Challenge",
+            "reach": "Edge",
+        })),
+        member,
+    );
+    member_create
+        .misc_data_props
+        .insert(ACKNOWLEDGES_UNCHECKED_NETWORK_KEY.to_string(), json!(true));
+    assert_eq!(
+        refusal(h.service.create_with(block_table, member_create).await),
+        asn_takes_admin_message("AS14061")
+    );
+
+    // Security Admin with the internal flag succeeds.
+    let mut admin_create = CreateBy::new(
+        object(json!({
+            "projectId": PROJECT,
+            "value": "AS14061",
+            "action": "Challenge",
+            "reach": "Edge",
+        })),
+        admin,
+    );
+    admin_create
+        .misc_data_props
+        .insert(ACKNOWLEDGES_UNCHECKED_NETWORK_KEY.to_string(), json!(true));
+    let created = h.service.create_with(block_table, admin_create).await?;
+    assert_eq!(text(&created.record, "value"), Some("AS14061"));
+    assert_eq!(text(&created.record, "indicatorType"), Some("Asn"));
+    assert_eq!(text(&created.record, "action"), Some("Challenge"));
+    assert_eq!(text(&created.record, "reach"), Some("Edge"));
     Ok(())
 }

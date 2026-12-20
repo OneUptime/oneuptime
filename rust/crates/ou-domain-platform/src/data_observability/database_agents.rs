@@ -563,6 +563,10 @@ fn read_lineage_edge(value: &Value) -> Option<CollectedLineageEdge> {
         } else {
             None
         },
+        column_mappings: item
+            .get("columnMappings")
+            .map(crate::data_observability::lineage::columns::read_column_mappings)
+            .unwrap_or_default(),
     })
 }
 
@@ -739,6 +743,9 @@ pub fn read_table_health_snapshot(
         is_view_lineage_complete: lineage.is_some()
             && item.get("isViewLineageComplete") == Some(&Value::Bool(true)),
         lineage,
+        spend: None,
+        skipped_tables: None,
+        unwatched_tables: None,
     })
 }
 
@@ -781,6 +788,9 @@ mod tests {
             seconds_since_stats_reset: None,
             lineage: None,
             is_view_lineage_complete: false,
+            spend: None,
+            skipped_tables: None,
+            unwatched_tables: None,
         });
         // A time in the future is read as now.
         assert_eq!(snapshot.collected_at, now);

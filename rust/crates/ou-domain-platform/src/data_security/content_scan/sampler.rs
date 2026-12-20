@@ -134,6 +134,8 @@ pub struct ContentScanResult {
     pub is_complete: bool,
     /// Per-store scan state carried into the next scan (for example, `metricRotationCursor`).
     pub next_state: Option<Map<String, Value>>,
+    /// Posture facts read during the content scan (for self-managed Elasticsearch/OpenSearch).
+    pub posture: Option<Map<String, Value>>,
 }
 
 /// One connection to a database, of any engine a worker samples.

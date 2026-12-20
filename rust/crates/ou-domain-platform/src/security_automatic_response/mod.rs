@@ -21,5 +21,6 @@ pub mod owners;
 pub mod policy;
 pub mod recorder;
 pub mod repeat_offenders;
+pub mod rules;
 pub mod signed_in;
 pub mod trial;

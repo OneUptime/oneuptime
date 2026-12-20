@@ -878,12 +878,29 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(host_work["collections"][0]["hostId"], host_id.to_string());
+    assert_eq!(host_work["collections"][0]["hostName"], "db-node-1");
+    assert_eq!(
+        host_work["collections"][0]["hostIdentifier"],
+        format!("host-id-{}", host_id.simple())
+    );
+    assert_eq!(
+        host_work["collections"][0]["collectionIntervalInMinutes"],
+        1
+    );
     assert_eq!(host_work["collections"][0]["password"], "ssh-pass-1");
+    assert_eq!(
+        host_work["collections"][0]["credentials"]["password"],
+        "ssh-pass-1"
+    );
     assert_eq!(
         host_work["tests"][0]["hostConnectionTestId"],
         host_test_id.to_string()
     );
     assert_eq!(host_work["tests"][0]["password"], "ssh-test-pass");
+    assert_eq!(
+        host_work["tests"][0]["credentials"]["password"],
+        "ssh-test-pass"
+    );
 
     // 2. VMware vCenter + ConnectionTest
     let vc_id = Uuid::new_v4();
@@ -921,16 +938,29 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
 
     // 3. XCP-ng Connection
     let xcp_id = Uuid::new_v4();
+    let xcp_pool_hosts = json!([{
+        "hostUuid": "11111111-1111-1111-1111-111111111111",
+        "address": "https://10.0.0.21",
+        "certificateFingerprint": "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"
+    }]);
+    let xcp_watermark = json!({
+        "lastTimestampSeconds": 1_700_000_000_i64,
+        "seenUuidsAtLastTimestamp": ["msg-1"]
+    });
     sqlx::query(
         r#"INSERT INTO "XcpNgConnection"
              ("_id", "version", "projectId", "name", "collectionProbeId",
-              "address", "connectionType", "apiToken")
-           VALUES ($1, 1, $2, 'xcp-1', $3, 'https://xo.internal', 'XenOrchestra', $4)"#,
+              "address", "connectionType", "apiToken", "collectionIntervalInMinutes",
+              "xapiPoolId", "xapiMasterAddress", "xapiPoolHosts", "messageWatermark")
+           VALUES ($1, 1, $2, 'xcp-1', $3, 'https://xo.internal', 'XenOrchestra', $4, 3,
+                   'pool-uuid-1', 'https://10.0.0.20', $5, $6)"#,
     )
     .bind(xcp_id)
     .bind(project_id)
     .bind(probe_id)
     .bind(ou_crypto::encrypt("xo-token-7", &test_secret()))
+    .bind(&xcp_pool_hosts)
+    .bind(&xcp_watermark)
     .execute(&pool)
     .await?;
     let (st, xcp_work) = post_json(
@@ -944,7 +974,19 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         xcp_work["collections"][0]["xcpNgConnectionId"],
         xcp_id.to_string()
     );
+    assert_eq!(xcp_work["collections"][0]["connectionName"], "xcp-1");
+    assert_eq!(xcp_work["collections"][0]["collectionIntervalInMinutes"], 3);
     assert_eq!(xcp_work["collections"][0]["apiToken"], "xo-token-7");
+    assert_eq!(xcp_work["collections"][0]["xapiPoolId"], "pool-uuid-1");
+    assert_eq!(
+        xcp_work["collections"][0]["xapiMasterAddress"],
+        "https://10.0.0.20"
+    );
+    assert_eq!(xcp_work["collections"][0]["xapiPoolHosts"], xcp_pool_hosts);
+    assert_eq!(
+        xcp_work["collections"][0]["messageWatermark"],
+        xcp_watermark
+    );
 
     // 4. Storage Array Connection
     let sa_id = Uuid::new_v4();
@@ -971,6 +1013,8 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         sa_work["collections"][0]["storageArrayConnectionId"],
         sa_id.to_string()
     );
+    assert_eq!(sa_work["collections"][0]["connectionName"], "ontap-1");
+    assert_eq!(sa_work["collections"][0]["collectionIntervalInMinutes"], 5);
     assert_eq!(sa_work["collections"][0]["password"], "sa-secret-9");
 
     // 5. OpenStack Cloud + OpenStack Cloud Checks (API + Lifecycle)

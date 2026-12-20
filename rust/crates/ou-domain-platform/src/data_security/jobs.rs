@@ -14,10 +14,20 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ou_database_agent::js::js_trim;
 use ou_database_agent::rows::js_date_parse;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use std::collections::BTreeSet;
 use std::time::Duration;
 use uuid::Uuid;
 
+/// Schedules configuration reads of every cloud connection due for one.
+pub const READ_DUE_CONNECTIONS_JOB: &str = "DataSecurity:ReadDueConnections";
+/// Reads one cloud connection's data stores, posture, and IAM access.
+pub const READ_CONNECTION_JOB: &str = "DataSecurity:ReadConnection";
+/// Proposes owners for a project's newly discovered data stores.
+pub const PROPOSE_PROJECT_STORE_OWNERS_JOB: &str = "DataSecurity:ProposeProjectStoreOwners";
+/// Payload field naming the AWS accounts a scoped connection read should read.
+pub const CONNECTION_READ_ACCOUNT_IDS_KEY: &str = "accountIds";
 /// Finds a project's stores in inventory, the Database product and the service map.
 pub const DISCOVER_PROJECT_JOB: &str = "DataSecurity:DiscoverProject";
 /// Assesses the exposure a Critical issue opened a security case for.
@@ -98,6 +108,127 @@ pub async fn queue_store_scan(pool: &PgPool, project_id: Uuid, data_store_id: Uu
 /// `queueDataSecurityEvaluation`.
 pub async fn queue_evaluation(pool: &PgPool, project_id: Uuid) -> bool {
     queue_data_security_evaluation(Some(pool), &project_id.to_string()).await
+}
+
+/// Returns true when `value` is a 12-digit AWS account ID (`isAccountId`).
+pub fn is_aws_account_id(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.len() == 12 && trimmed.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Normalizes a list of account IDs: trimmed, non-empty, unique, sorted.
+pub fn normalize_account_ids(account_ids: &[String]) -> Vec<String> {
+    let set: BTreeSet<String> = account_ids
+        .iter()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .collect();
+    set.into_iter().collect()
+}
+
+/// Returns the AWS account IDs needed to refresh `stores`, or `None` for a full connection read
+/// (`getStoreReadAccountIds`).
+pub fn get_store_read_account_ids(stores: &[(Option<&str>, Option<&str>)]) -> Option<Vec<String>> {
+    let mut accounts: BTreeSet<String> = BTreeSet::new();
+    for (provider, account_number) in stores {
+        let provider = provider.unwrap_or_default().trim();
+        let account = account_number.unwrap_or_default().trim();
+        if provider != "aws" || !is_aws_account_id(account) {
+            return None;
+        }
+        accounts.insert(account.to_string());
+    }
+    if accounts.is_empty() {
+        None
+    } else {
+        Some(accounts.into_iter().collect())
+    }
+}
+
+/// Reads the optional comma-separated `accountIds` field from a `ReadConnection` job payload
+/// (`readConnectionReadAccountIds`).
+pub fn read_connection_read_account_ids(payload: &Value) -> Vec<String> {
+    let Some(raw) = payload
+        .get(CONNECTION_READ_ACCOUNT_IDS_KEY)
+        .and_then(Value::as_str)
+    else {
+        return Vec::new();
+    };
+    raw.split(',')
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+/// `queueDataSecurityConnectionRead`: queues a `DataSecurity:ReadConnection` job, scoped to
+/// `account_ids` when non-empty.
+pub async fn queue_connection_read(
+    pool: &PgPool,
+    project_id: Uuid,
+    cloud_connection_id: Uuid,
+    account_ids: Option<&[String]>,
+) -> bool {
+    let normalized = account_ids.map(normalize_account_ids).unwrap_or_default();
+    let mut payload = serde_json::Map::new();
+    payload.insert("projectId".to_string(), json!(project_id.to_string()));
+    payload.insert(
+        "cloudConnectionId".to_string(),
+        json!(cloud_connection_id.to_string()),
+    );
+    let (key, description) = if normalized.is_empty() {
+        (
+            format!("data-security-read-{cloud_connection_id}"),
+            format!("the read of connection {cloud_connection_id}"),
+        )
+    } else {
+        let joined = normalized.join(",");
+        let hash = hex::encode(Sha256::digest(joined.as_bytes()));
+        let short_hash = hash.get(..32).unwrap_or(&hash);
+        payload.insert(CONNECTION_READ_ACCOUNT_IDS_KEY.to_string(), json!(joined));
+        (
+            format!("data-security-read-accounts-{cloud_connection_id}-{short_hash}"),
+            format!(
+                "the read of connection {cloud_connection_id}'s accounts {}",
+                normalized.join(", ")
+            ),
+        )
+    };
+    queue(
+        pool,
+        READ_CONNECTION_JOB,
+        key,
+        Value::Object(payload),
+        Duration::ZERO,
+        &description,
+    )
+    .await
+}
+
+/// `queueDataStoreOwnerProposals`: queues store owner proposal after a first read
+/// (or daily per project).
+pub async fn queue_propose_project_store_owners(
+    pool: &PgPool,
+    project_id: Uuid,
+    cloud_connection_id: Option<Uuid>,
+) -> bool {
+    let key = match cloud_connection_id {
+        Some(conn_id) => format!("data-security-owners-{conn_id}"),
+        None => format!("data-security-owners-{project_id}"),
+    };
+    let mut payload = serde_json::Map::new();
+    payload.insert("projectId".to_string(), json!(project_id.to_string()));
+    if let Some(conn_id) = cloud_connection_id {
+        payload.insert("cloudConnectionId".to_string(), json!(conn_id.to_string()));
+    }
+    queue(
+        pool,
+        PROPOSE_PROJECT_STORE_OWNERS_JOB,
+        key,
+        Value::Object(payload),
+        Duration::ZERO,
+        &format!("OneUptime AI's owners for the stores of project {project_id}"),
+    )
+    .await
 }
 
 /// `queueDataSecurityTelemetryScan`: scans one project's telemetry for sensitive data.
@@ -273,6 +404,30 @@ mod tests {
         assert_eq!(notice.map(|n| n.issue_ids), Some(issues.to_vec()));
         assert_eq!(
             HeldOwnerNotice::read(&json!({ "projectId": project.to_string() })),
+            None
+        );
+    }
+
+    #[test]
+    fn get_store_read_account_ids_scopes_aws_stores_and_falls_back_otherwise() {
+        assert_eq!(
+            get_store_read_account_ids(&[
+                (Some("aws"), Some("222233334444")),
+                (Some("aws"), Some("111122223333")),
+                (Some("aws"), Some("111122223333")),
+            ]),
+            Some(vec!["111122223333".to_string(), "222233334444".to_string()])
+        );
+        assert_eq!(get_store_read_account_ids(&[]), None);
+        assert_eq!(
+            get_store_read_account_ids(&[(Some("azure"), Some("111122223333"))]),
+            None
+        );
+        assert_eq!(
+            get_store_read_account_ids(&[
+                (Some("aws"), Some("111122223333")),
+                (Some("aws"), Some("not-an-account")),
+            ]),
             None
         );
     }

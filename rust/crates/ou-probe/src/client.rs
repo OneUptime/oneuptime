@@ -49,7 +49,7 @@ pub const MAX_MONITORS_DUE_IN_MS: u64 = 24 * 60 * 60 * 1000;
 /// (`RESULT_UPLOAD_TIMEOUT_IN_MS` in `CollectTableHealth.ts` and `ScanDatabases.ts`: 2 minutes).
 pub const DATA_RESULT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
-/// Minimum upload timeout for large agentless collection reports such as VMware / XCP-ng
+/// Minimum upload timeout for large agentless collection reports such as VMware and XCP-ng
 /// (`REPORT_UPLOAD_TIMEOUT_IN_MS` in `FetchVMwareWork.ts` and `FetchXcpNgWork.ts`: 5 minutes).
 pub const COLLECTION_REPORT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
@@ -680,6 +680,10 @@ impl ProbeApiClient {
     }
 
     /// Sends an authenticated POST request with explicit gzip policy and timeout override.
+    ///
+    /// When `always_gzip` is `true` (and `allow_gzip` is `true`), the payload is gzip-compressed
+    /// regardless of size (unless the server recently refused gzip with HTTP 400/415), matching
+    /// Node's `ProbeUploadCompression.Always` used by agentless collection uploads.
     pub async fn post_authenticated_json_with_options(
         &self,
         route: &str,
@@ -867,10 +871,18 @@ impl ProbeApiClient {
         Ok(resp.json)
     }
 
-    /// Posts an agentless host collection report (`POST /probe/host/collection`).
+    /// Posts an agentless host collection report (`POST /probe/host/collection`), always
+    /// gzip-compressed with at least a 5-minute upload timeout (`HOST_REPORT_UPLOAD_TIMEOUT_IN_MS`).
     pub async fn ingest_host_collection(&self, report: Value) -> Result<Value, ProbeClientError> {
+        let timeout = self.request_timeout.max(COLLECTION_REPORT_UPLOAD_TIMEOUT);
         let resp = self
-            .post_authenticated_json("/probe/host/collection", report, true)
+            .post_authenticated_json_with_options(
+                "/probe/host/collection",
+                report,
+                true,
+                true,
+                Some(timeout),
+            )
             .await?;
         Ok(resp.json)
     }
@@ -986,10 +998,18 @@ impl ProbeApiClient {
         Ok(resp.json)
     }
 
-    /// Posts an XCP-ng collection report (`POST /probe/xcp-ng/collection`).
+    /// Posts an XCP-ng collection report (`POST /probe/xcp-ng/collection`), always gzip-compressed
+    /// with at least a 5-minute upload timeout (`XCP_NG_REPORT_UPLOAD_TIMEOUT_IN_MS`).
     pub async fn ingest_xcp_ng_collection(&self, report: Value) -> Result<Value, ProbeClientError> {
+        let timeout = self.request_timeout.max(COLLECTION_REPORT_UPLOAD_TIMEOUT);
         let resp = self
-            .post_authenticated_json("/probe/xcp-ng/collection", report, true)
+            .post_authenticated_json_with_options(
+                "/probe/xcp-ng/collection",
+                report,
+                true,
+                true,
+                Some(timeout),
+            )
             .await?;
         Ok(resp.json)
     }
@@ -1017,13 +1037,21 @@ impl ProbeApiClient {
         Ok(resp.json)
     }
 
-    /// Posts a storage array collection report (`POST /probe/storage-array/collection`).
+    /// Posts a storage array collection report (`POST /probe/storage-array/collection`), always
+    /// gzip-compressed with at least a 5-minute upload timeout (`REPORT_UPLOAD_TIMEOUT_IN_MS`).
     pub async fn ingest_storage_array_collection(
         &self,
         report: Value,
     ) -> Result<Value, ProbeClientError> {
+        let timeout = self.request_timeout.max(COLLECTION_REPORT_UPLOAD_TIMEOUT);
         let resp = self
-            .post_authenticated_json("/probe/storage-array/collection", report, true)
+            .post_authenticated_json_with_options(
+                "/probe/storage-array/collection",
+                report,
+                true,
+                true,
+                Some(timeout),
+            )
             .await?;
         Ok(resp.json)
     }

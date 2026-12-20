@@ -114,11 +114,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Starts no follow-up round on a cluster or a resource after a fix of commands that did not help.",
     ),
     partial(
-        "DataObservability:CollectDueStores",
-        14516,
-        "Collects PostgreSQL, MySQL and MariaDB databases with their checks, but records the other engines Node read (SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena, Oracle, MongoDB, Dataverse) and buckets' watched paths as not collected.",
-    ),
-    partial(
         "DataSecurity:AiEvaluateIssue",
         14516,
         "Analyzes each new or reopened issue, proposes owners for a store with none and records what each kind of work did, but proposes no scrub rules for a telemetry issue, weighs no code owners of the file that declares a store when it proposes its owners, and the analysis names no code that declares the store, all of which Node did.",
@@ -164,21 +159,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Had OneUptime AI propose fixes for sensitive data found in telemetry; nothing here does.",
     ),
     not_run(
-        "DataSecurity:ReadConnection",
-        14516,
-        "Read one cloud connection's stores and data; nothing here calls a cloud.",
-    ),
-    not_run(
-        "DataSecurity:ReadDueConnections",
-        14516,
-        "Queued a read for each cloud connection due; nothing here reads them.",
-    ),
-    partial(
-        "DataSecurity:ScanDueStores",
-        14516,
-        "Samples the PostgreSQL, MySQL, MariaDB and SQL Server databases that are due with Node's classifiers; Node also read buckets and BigQuery datasets through their cloud connection and Elasticsearch and OpenSearch, and ran its names-and-addresses model on free text.",
-    ),
-    not_run(
         "DataSecurity:SuggestFieldTypes",
         14516,
         "Had OneUptime AI suggest field types for a store; nothing here does.",
@@ -197,16 +177,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "DetectionRules:EvaluateRealTime",
         14511,
         "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name and AI triage.",
-    ),
-    partial(
-        "SecurityBlocklist:ReconcileProject",
-        14511,
-        "Applies blocks on Cloudflare only; Node also applied and removed them on AWS WAF, Azure WAF, Cloud Armor, Defender, CrowdStrike and CrowdSec.",
-    ),
-    partial(
-        "SecurityBlocklist:ReconcileSecurityBlocklist",
-        14511,
-        "Reconciles up to 200 projects in place, ignoring retry times, with ReconcileProject's gaps; Node queued one reconcile per project due.",
     ),
     not_run(
         "SecurityCases:CheckResponseSteps",

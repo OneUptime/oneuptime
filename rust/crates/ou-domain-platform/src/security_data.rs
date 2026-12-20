@@ -25,8 +25,7 @@ use crate::state::{
 };
 use crate::telemetry_reads::service_filter_of;
 use crate::unserved::{
-    first_refusal, refusing, refusing_actions, refusing_each, Check, Holding, Model, Permissions,
-    Unserved,
+    first_refusal, refusing, refusing_actions, Check, Holding, Model, Permissions, Unserved,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
@@ -581,11 +580,14 @@ pub fn validate_narrowing_series_labels(
 pub fn routes() -> Router<Arc<PlatformDomainState>> {
     Router::new()
         // -- DetectionRuleAPI --
-        .merge(refusing_each(
-            "/detection-rule",
-            MethodFilter::POST,
-            &DETECTION_RULE_ACTIONS,
-        ))
+        .route(
+            "/detection-rule/draft-with-ai",
+            post(crate::detection_rule_draft::post_draft_with_ai),
+        )
+        .route(
+            "/detection-rule/retrohunt",
+            post(crate::detection_rule_retrohunt::post_retrohunt),
+        )
         .route(
             "/detection-rule/retention",
             post(crate::detection_rule_routes::post_retention),
@@ -742,14 +744,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         // -- SecurityWatchlistAPI --
         .merge(crate::security_watchlists::routes::routes())
         // -- SecurityAttackCampaignAPI --
-        .route(
-            "/security-event/attack-campaigns",
-            refusing(MethodFilter::POST, &ATTACK_CAMPAIGNS),
-        )
-        .route(
-            "/security-event/attack-campaigns/{action}",
-            refusing_actions(MethodFilter::POST, &ATTACK_CAMPAIGN_ACTIONS),
-        )
+        .merge(crate::security_attack_campaigns::routes())
         // -- Security Block / Policy / Connections --
         .route(
             "/security-automatic-response-policy/overview",
@@ -773,15 +768,23 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-block-cloud-waf/candidates",
-            refusing(MethodFilter::POST, &CLOUD_WAF),
+            post(crate::security_cloud_waf::routes::post_candidates),
         )
         .route(
             "/security-block-cloud-waf/check-access",
-            refusing(MethodFilter::POST, &CLOUD_WAF),
+            post(crate::security_cloud_waf::routes::post_check_access),
         )
         .route(
-            "/security-block-cloud-waf/{cloudWafId}/{action}",
-            refusing_actions(MethodFilter::POST, &CLOUD_WAF_ACTIONS),
+            "/security-block-cloud-waf/{cloudWafId}/check",
+            post(crate::security_cloud_waf::routes::post_check),
+        )
+        .route(
+            "/security-block-cloud-waf/{cloudWafId}/put-back",
+            post(crate::security_cloud_waf::routes::post_put_back),
+        )
+        .route(
+            "/security-block-cloud-waf/{cloudWafId}/remove",
+            post(crate::security_cloud_waf::routes::post_remove),
         )
         .route(
             "/security-event-connection/test",
@@ -813,7 +816,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-trusted-proxies/automatic",
-            refusing(MethodFilter::POST, &AUTOMATIC_TRUSTED_PROXIES),
+            post(crate::security_trusted_proxies::post_automatic),
         )
         .route(
             "/security-log-lines/check",
@@ -848,6 +851,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         .merge(crate::data_observability::lineage::routes::routes())
         // -- DataSecurityAPI --
         .merge(crate::data_security::routes::routes())
+        .merge(crate::data_security::response::routes::router())
         .route(
             "/data-security/audit-evidence/{action}",
             refusing_actions(MethodFilter::POST, &AUDIT_EVIDENCE_ACTIONS),
@@ -3518,43 +3522,6 @@ const SECURITY_EVENT_READER: &[Check] = &[
     Check::Permitted(SECURITY_EVENT_READ, READ_EVENTS_REFUSED),
 ];
 
-/// `DetectionRuleAPI`'s routes: a signed-in member who may use the rules,
-/// and, to run them over events, read those events.
-static DETECTION_RULE_ACTIONS: [(&str, Unserved); 2] = [
-    (
-        "draft-with-ai",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::Member,
-                Check::CanCreate(
-                    "DetectionRule",
-                    "Drafting a detection rule takes a role that can create detection rules.",
-                ),
-            ],
-            "Drafting a detection rule with OneUptime AI is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "retrohunt",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::Member,
-                Check::CanRead(
-                    "DetectionRule",
-                    "Running a rule on past events takes a role that can read detection rules.",
-                ),
-                Check::Permitted(
-                    SECURITY_EVENT_READ,
-                    "Running a rule on past events takes a role that can read security events.",
-                ),
-            ],
-            "Running a rule on past events is not served by this OneUptime server yet.",
-        ),
-    ),
-];
-
 /// `SecurityCaseAPI`'s reads of the events around a case or a resource:
 /// `/entity-activity`, `/connections`, `/connections/telemetry`,
 /// `/resource-security` and `/resource-security-scope`.
@@ -3661,61 +3628,6 @@ static SECURITY_CASE_CONTEXT_ACTIONS: [(&str, Unserved); 3] = [
     ),
 ];
 
-/// What attack campaigns are refused with here.
-const ATTACK_CAMPAIGNS_NOT_SERVED: &str =
-    "Attack campaigns are not served by this OneUptime server yet.";
-
-/// `SecurityAttackCampaignAPI`'s list: a reader of security events.
-static ATTACK_CAMPAIGNS: Unserved =
-    Unserved::thrown(SECURITY_EVENT_READER, ATTACK_CAMPAIGNS_NOT_SERVED);
-
-/// A reader of security events who may block: what a campaign's actions
-/// take (`readBlocker`).
-const CAMPAIGN_BLOCKER: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-        Check::Permitted(SECURITY_EVENT_READ, READ_EVENTS_REFUSED),
-        Check::CanCreate(
-            "SecurityBlock",
-            "Blocking or challenging a campaign takes a role that can block addresses: Security Member, Security Admin, Project Admin or Project Owner.",
-        ),
-    ],
-    ATTACK_CAMPAIGNS_NOT_SERVED,
-);
-
-/// A campaign's actions.
-static ATTACK_CAMPAIGN_ACTIONS: [(&str, Unserved); 5] = [
-    ("block-check", CAMPAIGN_BLOCKER),
-    ("block", CAMPAIGN_BLOCKER),
-    ("network-check", CAMPAIGN_BLOCKER),
-    ("network-challenge", CAMPAIGN_BLOCKER),
-    ("of-case-address", CAMPAIGN_BLOCKER),
-];
-
-/// `SecurityBlockCloudWafAPI`'s routes, each of which may change where the
-/// blocklist is enforced.
-static CLOUD_WAF: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanCreate(
-            "SecurityBlockCloudWaf",
-            "Adding, checking and removing a WAF takes a role that can change where the blocklist is enforced: Project Owner, Project Admin or Security Admin.",
-        ),
-    ],
-    "Cloud WAFs are not served by this OneUptime server yet.",
-);
-
-/// A WAF's own actions.
-static CLOUD_WAF_ACTIONS: [(&str, Unserved); 3] = [
-    ("check", CLOUD_WAF),
-    ("put-back", CLOUD_WAF),
-    ("remove", CLOUD_WAF),
-];
-
 /// `SecurityProtectedEntityAPI`'s `/automatic`.
 static AUTOMATIC_PROTECTIONS: Unserved = Unserved::thrown(
     &[
@@ -3778,16 +3690,6 @@ async fn automatic_protections(
         Err(error) => error.into_response(),
     }
 }
-
-/// `SecurityTrustedProxiesAPI`'s `/security-trusted-proxies/automatic`.
-static AUTOMATIC_TRUSTED_PROXIES: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-    ],
-    "Finding your trusted proxies is not served by this OneUptime server yet.",
-);
 
 // ---- Data Observability ----------------------------------------------------
 
@@ -4048,10 +3950,8 @@ static IMPACT_ASSESSMENT_ACTIONS: [(&str, Unserved); 2] =
     [("draft", DS_OPERATE), ("edit", DS_OPERATE)];
 
 /// `/data-store/:id/:action`.
-static DATA_STORE_ACTIONS: [(&str, Unserved); 4] = [
+static DATA_STORE_ACTIONS: [(&str, Unserved); 2] = [
     ("draft-record", DS_OPERATE),
-    ("respond", DS_OPERATE),
-    ("response-actions", DS_READ),
     ("impact-assessment", DS_READ_ISSUES),
 ];
 
@@ -4077,10 +3977,9 @@ const DS_FIX_WITH_AI: Unserved = Unserved::thrown(
 );
 
 /// `/data-security-issue/:id/:action`.
-static DATA_SECURITY_ISSUE_ACTIONS: [(&str, Unserved); 6] = [
+static DATA_SECURITY_ISSUE_ACTIONS: [(&str, Unserved); 5] = [
     ("explain", DS_READ_ISSUES),
     ("analysis", DS_READ_ISSUES),
-    ("containment", DS_READ_ISSUES),
     ("code-fix", DS_READ_ISSUES),
     ("fix-with-ai", DS_FIX_WITH_AI),
     ("fix-plan", DS_WORK_ISSUES),

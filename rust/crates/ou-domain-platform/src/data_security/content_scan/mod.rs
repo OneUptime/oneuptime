@@ -8,9 +8,13 @@
 //! the store's own summary ([`findings`]). The project's evaluation is queued then, so
 //! sensitivity, checks and issues follow from what was found.
 
+pub mod bigquery;
 pub mod claim;
 pub mod findings;
+pub mod model_files;
+pub mod object_store;
 pub mod runner;
 pub mod sampler;
+pub mod search_store;
 pub mod setup;
 pub mod sql_server;

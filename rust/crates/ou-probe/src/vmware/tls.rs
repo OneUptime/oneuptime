@@ -483,8 +483,7 @@ impl VSphereHttpTransport {
         }
     }
 
-    /// Overrides timeouts and response ceiling (for tests).
-    #[cfg(test)]
+    /// Overrides timeouts and response ceiling (for sibling agentless transports and tests).
     pub fn with_limits(
         mut self,
         connect_timeout: Duration,

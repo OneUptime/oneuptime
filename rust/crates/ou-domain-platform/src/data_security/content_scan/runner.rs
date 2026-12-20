@@ -3,25 +3,34 @@
 
 use super::super::jobs::{queue_evaluation, queue_store_scan};
 use super::super::kinds::{kind, kind_info, provider};
+use super::bigquery::{parse_bigquery_target, sample_bigquery_dataset};
 use super::claim::{claim_due_stores, is_scannable_by_workers, STORES_CLAIMED_PER_RUN};
 use super::findings::{record_content_scan, record_failed_scan, ScanOf, FAILED, SKIPPED};
+use super::model_files::{model_directory, server_model_unavailable_warning};
+use super::object_store::{
+    list_azure_blob_containers, sample_object_store, sample_storage_account,
+    AwsS3ObjectStoreReader, AzureBlobObjectStoreReader, GcsObjectStoreReader, ObjectStoreReader,
+};
 use super::sampler::{sample_database, ContentScanResult};
+use super::search_store::sample_search_store;
 use super::setup::{scan_setup, ScanSetup};
 use super::sql_server::read_sql_server_target;
 use crate::data_observability::collection::{
     database_connection_approval, ApprovedHosts, DatabaseHostGuard,
 };
 use chrono::{DateTime, Duration, Utc};
+use ou_config::EnvSource;
 use ou_db_pg::trial_features::{TrialFeatureGate, TrialHeldBackFeature};
 use ou_db_pg::PgService;
-use serde_json::Value;
+use ou_domain_core::cloud_savings::cloud::ConnectionSettings;
+use ou_domain_core::cloud_savings::clouds::Clouds;
+use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// What a store with no way to read it is recorded as.
 const NO_WAY_IN: &str = "Content scanning needs the connection's content permission, or a connection string for a store you run.";
-/// Why a scan whose project has free text read by the names-and-addresses model says it was not.
-const MODEL_NOT_RUN: &str = "Names and street addresses in free text were not looked for: the model could not start on this server.";
 
 /// What a scan reaches.
 #[derive(Debug, Clone, Copy)]
@@ -30,12 +39,19 @@ pub struct ScanContext<'a> {
     pub pool: &'a PgPool,
     /// The records' service, hooks and all.
     pub service: &'a PgService,
-    /// Where the server may open a database connection.
+    /// Where the server may open a database or search connection.
     pub guard: &'a dyn DatabaseHostGuard,
-    /// The key connection strings are kept encrypted with, and the one before it.
+    /// The key connection strings and cloud secrets are encrypted with, and the one before it.
     pub secrets: (&'a str, Option<&'a str>),
     /// What a trial without a card is held back from (`ou_db_pg::trial_features`).
     pub trial_gate: &'a dyn TrialFeatureGate,
+    /// Cloud HTTP client and endpoint configuration (falls back to real clouds when `None`).
+    pub clouds: Option<&'a Clouds>,
+    /// Whether this server is OneUptime Cloud (`IsBillingEnabled`), which sets Search posture
+    /// `readFrom` to `"Internet"` vs `"Network"`.
+    pub is_billing_enabled: bool,
+    /// Process environment for `DATA_SECURITY_MODEL_DIRECTORY`.
+    pub env: Option<&'a EnvSource>,
 }
 
 /// How a scan ended.
@@ -43,7 +59,7 @@ pub struct ScanContext<'a> {
 pub enum ScanOutcome {
     /// It read the store, and wrote this many findings.
     Read {
-        /// The tables read.
+        /// The tables, objects, or indices read.
         tables: u64,
         /// The findings written.
         findings: u64,
@@ -67,10 +83,19 @@ pub async fn queue_due_scans(pool: &PgPool, now: DateTime<Utc>) -> Result<u64, s
 }
 
 struct Store {
+    name: String,
     kind: String,
+    region: String,
+    cloud_account_number: String,
+    provider_resource_id: String,
     connection_string: Option<String>,
+    cloud_connection_id: Option<Uuid>,
+    cloud_connection_provider: Option<String>,
+    cloud_connection_config: Option<Value>,
+    cloud_connection_secrets: Option<String>,
     has_cloud_content: bool,
     exclusions: Vec<String>,
+    previous_state: Option<Map<String, Value>>,
 }
 
 async fn read_store(
@@ -79,7 +104,10 @@ async fn read_store(
     id: Uuid,
 ) -> Result<Option<Store>, sqlx::Error> {
     let row = sqlx::query(
-        r#"SELECT s."kind", s."connectionString", s."scanExclusions",
+        r#"SELECT s."name", s."kind", s."region", s."cloudAccountNumber", s."providerResourceId",
+                  s."connectionString", s."scanExclusions", s."contentScanState",
+                  s."cloudConnectionId", c."provider" AS "connProvider",
+                  c."config" AS "connConfig", c."secrets" AS "connSecrets",
                   COALESCE(c."config"->>'dataSecurity' = 'content', false) AS "hasCloudContent"
            FROM "DataStore" s
            LEFT JOIN "CloudConnection" c ON c."_id" = s."cloudConnectionId"
@@ -92,11 +120,28 @@ async fn read_store(
     .await?;
     row.map(|row| {
         let exclusions: Option<Value> = row.try_get("scanExclusions")?;
+        let state: Option<Value> = row.try_get("contentScanState")?;
         Ok(Store {
+            name: row
+                .try_get::<Option<String>, _>("name")?
+                .unwrap_or_default(),
             kind: row.try_get("kind")?,
+            region: row
+                .try_get::<Option<String>, _>("region")?
+                .unwrap_or_default(),
+            cloud_account_number: row
+                .try_get::<Option<String>, _>("cloudAccountNumber")?
+                .unwrap_or_default(),
+            provider_resource_id: row
+                .try_get::<Option<String>, _>("providerResourceId")?
+                .unwrap_or_default(),
             connection_string: row
                 .try_get::<Option<String>, _>("connectionString")?
                 .filter(|text| !text.is_empty()),
+            cloud_connection_id: row.try_get("cloudConnectionId")?,
+            cloud_connection_provider: row.try_get("connProvider")?,
+            cloud_connection_config: row.try_get("connConfig")?,
+            cloud_connection_secrets: row.try_get("connSecrets")?,
             has_cloud_content: row.try_get("hasCloudContent")?,
             exclusions: exclusions
                 .as_ref()
@@ -106,6 +151,10 @@ async fn read_store(
                 .filter_map(Value::as_str)
                 .map(str::to_string)
                 .collect(),
+            previous_state: state.and_then(|v| match v {
+                Value::Object(map) => Some(map),
+                _ => None,
+            }),
         })
     })
     .transpose()
@@ -121,16 +170,7 @@ fn engine_of(kind_name: &str) -> Option<&'static str> {
     }
 }
 
-/// Why this server does not sample a kind Node sampled.
-fn not_sampled_here(kind_name: &str) -> String {
-    format!(
-        "OneUptime does not scan {kind_name} stores on this server yet: it scans PostgreSQL, MySQL, MariaDB and SQL Server databases."
-    )
-}
-
-/// Where this server may connect for a connection string (`assertDatabaseConnectionAllowed`): the
-/// addresses the egress guard approved for each host it names, which the session dials; or why
-/// it may not connect. A SQL Server's host is held to the guard and dialed by name.
+/// Where this server may connect for a connection string (`assertDatabaseConnectionAllowed`).
 async fn approval_of(
     guard: &dyn DatabaseHostGuard,
     engine: &str,
@@ -157,7 +197,23 @@ enum Sampled {
     },
 }
 
-async fn sample_store(ctx: &ScanContext<'_>, store: &Store, setup: &ScanSetup) -> Sampled {
+fn resolve_clouds(ctx: &ScanContext<'_>) -> Result<Clouds, String> {
+    if let Some(clouds) = ctx.clouds {
+        return Ok(clouds.clone());
+    }
+    let env = match ctx.env {
+        Some(env) => Arc::new(env.clone()),
+        None => Arc::new(EnvSource::from_process_env().unwrap_or_default()),
+    };
+    Clouds::new(env)
+}
+
+async fn sample_store(
+    ctx: &ScanContext<'_>,
+    project_id: Uuid,
+    store: &Store,
+    setup: &ScanSetup,
+) -> Sampled {
     let not = |status, why: String, is_for_later| Sampled::Not {
         status,
         why,
@@ -165,55 +221,175 @@ async fn sample_store(ctx: &ScanContext<'_>, store: &Store, setup: &ScanSetup) -
     };
     let is_self_managed =
         kind_info(&store.kind).is_some_and(|info| info.provider == provider::SELF_MANAGED);
-    if !is_self_managed {
-        return if store.has_cloud_content {
-            not(FAILED, not_sampled_here(&store.kind), true)
-        } else {
-            not(SKIPPED, NO_WAY_IN.to_string(), true)
+
+    if is_self_managed {
+        let Some(stored) = &store.connection_string else {
+            return not(SKIPPED, NO_WAY_IN.to_string(), true);
+        };
+        let (secret, previous) = ctx.secrets;
+        let connection_string = match ou_crypto::decrypt_with_rotation(stored, secret, previous) {
+            Ok(connection_string) => connection_string,
+            Err(error) => {
+                return not(
+                    FAILED,
+                    format!("The store's connection string could not be read: {error}"),
+                    false,
+                );
+            }
+        };
+
+        if matches!(store.kind.as_str(), kind::ELASTICSEARCH | kind::OPENSEARCH) {
+            let read_from = if ctx.is_billing_enabled {
+                "Internet"
+            } else {
+                "Network"
+            };
+            return match sample_search_store(
+                &store.kind,
+                &connection_string,
+                ctx.guard,
+                read_from,
+                &store.exclusions,
+                setup,
+            )
+            .await
+            {
+                Ok(result) => Sampled::Read(Box::new(result)),
+                Err(error) => not(FAILED, error, false),
+            };
+        }
+
+        let Some(engine) = engine_of(&store.kind) else {
+            return not(SKIPPED, NO_WAY_IN.to_string(), true);
+        };
+        let approved = match approval_of(ctx.guard, engine, &connection_string).await {
+            Ok(approved) => approved,
+            Err(refusal) => return not(FAILED, refusal, false),
+        };
+        return match sample_database(
+            engine,
+            &connection_string,
+            &approved,
+            &store.exclusions,
+            setup,
+        )
+        .await
+        {
+            Ok(result) => Sampled::Read(Box::new(result)),
+            Err(error) => not(FAILED, error, false),
         };
     }
-    let Some(stored) = &store.connection_string else {
+
+    // Cloud store: requires an enabled CloudConnection with dataSecurity = "content".
+    let Some(conn_id) = store.cloud_connection_id else {
         return not(SKIPPED, NO_WAY_IN.to_string(), true);
     };
-    let Some(engine) = engine_of(&store.kind) else {
-        return not(FAILED, not_sampled_here(&store.kind), true);
+    if !store.has_cloud_content {
+        return not(SKIPPED, NO_WAY_IN.to_string(), true);
+    }
+    let clouds = match resolve_clouds(ctx) {
+        Ok(clouds) => clouds,
+        Err(err) => return not(FAILED, err, false),
     };
     let (secret, previous) = ctx.secrets;
-    let connection_string = match ou_crypto::decrypt_with_rotation(stored, secret, previous) {
-        Ok(connection_string) => connection_string,
-        Err(error) => {
-            return not(
-                FAILED,
-                format!("The store's connection string could not be read: {error}"),
-                false,
+    let settings = match ConnectionSettings::from_row(
+        project_id,
+        conn_id,
+        store.cloud_connection_provider.as_deref().unwrap_or(""),
+        store.cloud_connection_config.as_ref(),
+        store.cloud_connection_secrets.as_deref().unwrap_or(""),
+        secret,
+        previous,
+    ) {
+        Ok(settings) => settings,
+        Err(err) => return not(FAILED, err.message, false),
+    };
+
+    match store.kind.as_str() {
+        kind::AWS_S3_BUCKET => {
+            let region = if store.region.trim().is_empty() {
+                "us-east-1"
+            } else {
+                store.region.trim()
+            };
+            let reader = match AwsS3ObjectStoreReader::new(
+                clouds,
+                settings,
+                &store.name,
+                region,
+                &store.cloud_account_number,
+            ) {
+                Ok(reader) => reader,
+                Err(err) => return not(FAILED, err, false),
+            };
+            let result = sample_object_store(
+                &reader,
+                &store.exclusions,
+                store.previous_state.as_ref(),
+                setup,
             )
+            .await;
+            Sampled::Read(Box::new(result))
         }
-    };
-    // Every host the connection string can reach is held to the egress guard, and the session
-    // dials the addresses it approved.
-    let approved = match approval_of(ctx.guard, engine, &connection_string).await {
-        Ok(approved) => approved,
-        Err(refusal) => return not(FAILED, refusal, false),
-    };
-    match sample_database(
-        engine,
-        &connection_string,
-        &approved,
-        &store.exclusions,
-        setup,
-    )
-    .await
-    {
-        Ok(result) => Sampled::Read(Box::new(result)),
-        Err(error) => not(FAILED, error, false),
+        kind::GCP_STORAGE_BUCKET => {
+            let reader = match GcsObjectStoreReader::new(clouds, settings, &store.name) {
+                Ok(reader) => reader,
+                Err(err) => return not(FAILED, err, false),
+            };
+            let result = sample_object_store(
+                &reader,
+                &store.exclusions,
+                store.previous_state.as_ref(),
+                setup,
+            )
+            .await;
+            Sampled::Read(Box::new(result))
+        }
+        kind::AZURE_STORAGE_ACCOUNT => {
+            let containers = match list_azure_blob_containers(&clouds, &settings, &store.name).await
+            {
+                Ok(containers) => containers,
+                Err(err) => return not(FAILED, err, false),
+            };
+            match sample_storage_account(
+                &containers,
+                &store.exclusions,
+                store.previous_state.as_ref(),
+                setup,
+                |container| {
+                    let reader = AzureBlobObjectStoreReader::new(
+                        clouds.clone(),
+                        settings.clone(),
+                        &store.name,
+                        container,
+                    )?;
+                    Ok(Box::new(reader) as Box<dyn ObjectStoreReader>)
+                },
+            )
+            .await
+            {
+                Ok(result) => Sampled::Read(Box::new(result)),
+                Err(err) => not(FAILED, err, false),
+            }
+        }
+        kind::GCP_BIGQUERY_DATASET => {
+            let (gcp_project, dataset_id) = parse_bigquery_target(
+                Some(&store.provider_resource_id),
+                Some(&store.cloud_account_number),
+                &store.name,
+            );
+            match sample_bigquery_dataset(&clouds, &settings, &gcp_project, &dataset_id, setup)
+                .await
+            {
+                Ok(result) => Sampled::Read(Box::new(result)),
+                Err(err) => not(FAILED, err, false),
+            }
+        }
+        _ => not(SKIPPED, NO_WAY_IN.to_string(), true),
     }
 }
 
-/// Samples one store's content (`scanStore`). Before it reads anything it asks the claim's rule
-/// again: a store whose switch was turned off, or whose project turned content scanning off or
-/// stopped being served, after it was claimed - or one Scan Now queued - is left alone. It asks
-/// once more before it writes what it read, so the same turned off while it read keeps nothing of
-/// the scan: no finding, and no masked sample.
+/// Samples one store's content (`scanStore`).
 pub async fn scan_store(
     ctx: &ScanContext<'_>,
     project_id: Uuid,
@@ -238,9 +414,6 @@ pub async fn scan_store(
     let setup = scan_setup(ctx.pool, project_id, ctx.secrets.0, scan.started_at)
         .await
         .map_err(failed)?;
-    // Scanning connects OneUptime's own workers to the store: held back from a trial without a
-    // card, for stores saved before that was asked too. The store waits for its next scan, as
-    // one whose scanning is off does.
     if !ctx
         .trial_gate
         .may_use(&project_id.to_string())
@@ -253,7 +426,7 @@ pub async fn scan_store(
         record_failed_scan(ctx.service, scan, SKIPPED, &why, Some(next), now).await;
         return Ok(ScanOutcome::NotRead(why));
     }
-    let sampled = sample_store(ctx, &store, &setup).await;
+    let sampled = sample_store(ctx, project_id, &store, &setup).await;
     if !is_scannable().await.map_err(failed)? {
         return Ok(ScanOutcome::NotScanned);
     }
@@ -261,11 +434,11 @@ pub async fn scan_store(
     match sampled {
         Sampled::Read(mut result) => {
             if setup.wants_model && result.rows_read > 0 {
-                result.warnings.push(MODEL_NOT_RUN.to_string());
+                let dir = model_directory(ctx.env);
+                result.warnings.push(server_model_unavailable_warning(&dir));
             }
             let findings =
                 record_content_scan(ctx.service, ctx.pool, scan, &setup, &result, now).await?;
-            // Sensitivity, checks and issues follow from what was found.
             queue_evaluation(ctx.pool, project_id).await;
             Ok(ScanOutcome::Read {
                 tables: result.objects_read,
@@ -277,7 +450,6 @@ pub async fn scan_store(
             why,
             is_for_later,
         } => {
-            // Tried again when its claim runs out, unless nothing here will read it any sooner.
             let next = is_for_later.then(|| now + Duration::hours(setup.interval_in_hours));
             record_failed_scan(ctx.service, scan, status, &why, next, now).await;
             Ok(ScanOutcome::NotRead(why))

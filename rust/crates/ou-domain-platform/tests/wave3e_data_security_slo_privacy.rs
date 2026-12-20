@@ -367,6 +367,9 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
         guard: &server_guard,
         secrets: (TEST_SECRET, None),
         trial_gate: &NothingHeldBack,
+        clouds: None,
+        is_billing_enabled: false,
+        env: None,
     };
     let allowing = ScanContext {
         guard: &ThisMachine,

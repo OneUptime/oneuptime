@@ -206,6 +206,8 @@ pub async fn collect_store_with_deps(
         guard: &guard,
         encryption_secret: deps.service.encryption_secret(),
         previous_encryption_secret: previous_secret.as_deref(),
+        transport: Some(job_bi_transport(deps)),
+        env: Some(&deps.env),
     };
     collect_store(&ctx, project_id, store_id).await
 }
@@ -358,16 +360,6 @@ impl DomainJobExecutor for DataStoreScannerExecutor {
                 Ok(JobExecutionResult {
                     records_processed: u64::try_from(count).unwrap_or(0),
                     summary: format!("Read {count} BI tools"),
-                })
-            }
-            // Honest non-faking handlers: never advance cursors or stamp fake lastReadAt
-            "DataSecurity:ReadDueConnections" | "DataSecurity:ReadConnection" => {
-                Ok(JobExecutionResult {
-                    records_processed: 0,
-                    summary: format!(
-                        "{}: no server-side external connector rows eligible; no cursors or timestamps fabricated",
-                        spec.name
-                    ),
                 })
             }
             other => Err(HandlerError::Failed(format!(
