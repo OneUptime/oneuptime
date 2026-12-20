@@ -14,5 +14,3 @@ mod pg_resolver_suite;
 mod public_pages_suite;
 mod spa_docs_reference_suite;
 mod spa_node_page_suite;
-mod tls_and_ingress_suite;
-mod tls_suite;

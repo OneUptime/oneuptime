@@ -3,17 +3,19 @@
 //! `EnterpriseLicenseSeats.ts` and `LicenseServerRateLimit.ts`.
 
 use async_trait::async_trait;
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease};
 use ou_ee::license::{
-    evaluate_seat_limit, EnterpriseFeature, InMemoryLicenseInputsLoader, LicenseApiState,
-    LicenseInputs, LicenseInputsLoader, LicenseProvider, LicenseServerRateLimitBucket,
+    classify_license, encode_ed25519_spki_pem, evaluate_seat_limit, issue_license_token,
+    verify_license_token, EnterpriseFeature, InMemoryLicenseInputsLoader, LicenseInputs,
+    LicenseInputsLoader, LicenseProvider, LicenseServerRateLimitBucket,
     LicenseServerRateLimitScope, LicenseServerRateLimiter, LicenseSnapshot, LicenseStatus,
-    LicenseTokenSource, LicenseVerification, ReportedInstanceUsage, TrustedLicenseKeyRing,
+    LicenseTokenClaims, LicenseTokenSource, LicenseVerification, ReportedInstanceUsage,
+    TrustedLicenseKeyRing, LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER, LICENSE_TOKEN_MAX_LENGTH,
 };
 use ou_security::RateLimitDecision;
-use parking_lot::RwLock;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -240,6 +242,8 @@ impl DistributedLock for DownCache {
 
 #[tokio::test]
 async fn the_limiter_counts_each_address_and_fails_open() -> TestResult {
+    // The first refusal in a window is logged: every field of that line is computed.
+    ou_testkit::trace_everything();
     let ip = Some("203.0.113.9");
     let limiter = LicenseServerRateLimiter::new(Arc::new(LocalCacheBackend::new(512)), 900);
     let validate = LicenseServerRateLimitBucket::Validate;
@@ -251,11 +255,22 @@ async fn the_limiter_counts_each_address_and_fails_open() -> TestResult {
         let decision = limiter.consume(validate, Some(&key), ip).await;
         assert_eq!(decision, RateLimitDecision::Allowed);
     }
+
     let refused = limiter.consume(validate, Some("one more"), ip).await;
     assert!(matches!(
         refused,
         RateLimitDecision::RateLimited {
             scope: LicenseServerRateLimitScope::Ip,
+            is_first_rejection_in_window: true,
+            ..
+        }
+    ));
+    let refused_again = limiter.consume(validate, Some("two more"), ip).await;
+    assert!(matches!(
+        refused_again,
+        RateLimitDecision::RateLimited {
+            scope: LicenseServerRateLimitScope::Ip,
+            is_first_rejection_in_window: false,
             ..
         }
     ));
@@ -270,24 +285,53 @@ async fn the_limiter_counts_each_address_and_fails_open() -> TestResult {
 }
 
 #[test]
-fn license_api_state_debug_shows_no_secrets() {
-    let state = LicenseApiState {
-        is_billing_enabled: true,
-        provider: Arc::new(LicenseProvider::new(
-            Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs::default())),
-            TrustedLicenseKeyRing::empty(),
-        )),
-        signing_key: None,
-        rate_limiter: Arc::new(LicenseServerRateLimiter::new(
-            Arc::new(LocalCacheBackend::new(8)),
-            900,
-        )),
-        licenses: RwLock::new(HashMap::new()),
-        client_stored_key: RwLock::new(Some("KEY".to_string())),
-        client_stored_token: RwLock::new(None),
-    };
-    assert_eq!(
-        format!("{state:?}"),
-        "LicenseApiState { is_billing_enabled: true, has_signing_key: false }"
+fn oversized_tokens_unbound_declarative_tokens_and_cloud_seats() -> TestResult {
+    let now = Utc::now();
+    let rng = aws_lc_rs::rand::SystemRandom::new();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).map_err(|_| "keygen")?;
+    let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|_| "from_pkcs8")?;
+    let raw_pub: [u8; 32] = key_pair.public_key().as_ref().try_into()?;
+    let pub_pem = encode_ed25519_spki_pem(&raw_pub);
+    let (kid, token) = issue_license_token(
+        &key_pair,
+        LicenseTokenClaims {
+            iss: LICENSE_TOKEN_ISSUER.to_string(),
+            aud: LICENSE_TOKEN_AUDIENCE.to_string(),
+            sub: "lic-1".to_string(),
+            license_key: "key-1".to_string(),
+            company_name: "Acme".to_string(),
+            exp: (now + ChronoDuration::days(30)).timestamp(),
+            iat: Some(now.timestamp()),
+            features: vec!["*".to_string()],
+            user_limit: Some(10),
+            is_evaluation: false,
+            can_be_white_labelled: None,
+            environment: None,
+            instance_id: None,
+        },
+    )?;
+    let mut ring = TrustedLicenseKeyRing::empty();
+    assert!(ring.insert_verified_pem("wrong-kid", &pub_pem).is_err());
+    ring.insert_verified_pem(&kid, &pub_pem)?;
+
+    let huge = "a".repeat(LICENSE_TOKEN_MAX_LENGTH + 1);
+    assert!(verify_license_token(&huge, &ring, None).is_err());
+
+    let snap = classify_license(
+        &LicenseInputs {
+            env_token: Some(token),
+            instance_id: Some("inst-1".to_string()),
+            ..LicenseInputs::default()
+        },
+        &ring,
+        now,
     );
+    assert_eq!(snap.status, LicenseStatus::Invalid);
+    assert_eq!(snap.reason.as_deref(), Some("instance-mismatch"));
+
+    let valid_snap = snapshot(LicenseStatus::Valid, Some(5));
+    let seats = evaluate_seat_limit(true, &valid_snap, "inst-1", 99, None, &[]);
+    assert!(!seats.enforced);
+    assert!(seats.has_seat_for_new_user);
+    Ok(())
 }
