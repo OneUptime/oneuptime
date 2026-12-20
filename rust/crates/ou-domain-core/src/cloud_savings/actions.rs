@@ -25,14 +25,15 @@ use super::owners::{self, EditCheck, Owners};
 use super::plan::{self, Facts, NotOffered, Plan};
 use super::runner::{
     clamp_text, is_kind_allowed, savings_access, ActionRow, Engine, LONG_TEXT, ORIGIN_PERSON,
-    SHORT_TEXT, STATUS_APPLIED, STATUS_APPLIED_WITHOUT_ASKING, STATUS_APPLYING, STATUS_DISMISSED,
-    STATUS_FAILED, STATUS_PROPOSED, STEP_LEASE,
+    ORIGIN_RULE, SHORT_TEXT, STATUS_APPLIED, STATUS_APPLIED_WITHOUT_ASKING, STATUS_APPLYING,
+    STATUS_DISMISSED, STATUS_FAILED, STATUS_PROPOSED, STEP_LEASE,
 };
 use crate::DomainError;
 use chrono::{DateTime, Utc};
 use ou_db_pg::InteractionProps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// Why a dismissal needs a reason.
@@ -156,8 +157,38 @@ fn text(row: &sqlx::postgres::PgRow, column: &str) -> Result<String, sqlx::Error
         .unwrap_or_default())
 }
 
+/// Cached cloud account facts for batch savings evaluation (`CloudSavingsActions.readSavingOf`).
+#[derive(Debug, Clone)]
+pub struct AccountCacheEntry {
+    /// Cloud account / subscription / project ID.
+    pub account_cloud_id: String,
+    /// Account-level environment setting (`Production`, `NonProduction`, etc.).
+    pub environment: String,
+    /// Linked cloud connection row ID.
+    pub cloud_connection_id: Option<Uuid>,
+}
+
+/// Cached cloud connection facts for batch savings evaluation (`CloudSavingsActions.readSavingOf`).
+#[derive(Debug, Clone)]
+pub struct ConnectionCacheEntry {
+    /// Connection `config` JSON.
+    pub config: Option<Value>,
+    /// Whether the connection is enabled.
+    pub is_enabled: Option<bool>,
+}
+
+/// AI rule attribution written onto a rule-originated `CloudSavingsAction`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RuleAttribution<'a> {
+    /// `AutoRemediationRule._id`.
+    pub id: Option<Uuid>,
+    /// `AutoRemediationRule.name`.
+    pub name: Option<&'a str>,
+}
+
 impl Recommendation {
-    fn from_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+    /// Reads a `CloudCostRecommendation` row from SQL columns.
+    pub fn from_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
         Ok(Self {
             id: row.try_get("_id")?,
             cloud_account_id: row.try_get("cloudAccountId")?,
@@ -208,40 +239,85 @@ pub async fn read_saving(
         ));
     };
     let recommendation = Recommendation::from_row(&row).map_err(read_failed)?;
-    let Some(account) = sqlx::query(
-        r#"SELECT "accountId", "environment", "cloudConnectionId" FROM "CloudAccount"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    let mut accounts = HashMap::new();
+    let mut connections = HashMap::new();
+    read_saving_of(
+        pool,
+        project_id,
+        recommendation,
+        &mut accounts,
+        &mut connections,
     )
-    .bind(recommendation.cloud_account_id)
-    .bind(project_id)
-    .fetch_optional(pool)
     .await
-    .map_err(read_failed)?
-    else {
-        return Err(DomainError::NotFound(
-            "The saving's cloud account was not found.".to_string(),
-        ));
-    };
-    let account_cloud_id = text(&account, "accountId").map_err(read_failed)?;
-    let account_environment = text(&account, "environment").map_err(read_failed)?;
-    let cloud_connection_id: Option<Uuid> =
-        account.try_get("cloudConnectionId").map_err(read_failed)?;
-    // The connection, as it reads now: (its settings, whether it is on).
-    let connection: Option<(Option<Value>, Option<bool>)> = match cloud_connection_id {
-        Some(id) => sqlx::query(
-            r#"SELECT "config", "isEnabled" FROM "CloudConnection"
+}
+
+/// Builds the full [`Saving`] context for an already-loaded [`Recommendation`], caching
+/// `CloudAccount` and `CloudConnection` lookups across a batch (`CloudSavingsActions.readSavingOf`).
+pub async fn read_saving_of(
+    pool: &PgPool,
+    project_id: Uuid,
+    recommendation: Recommendation,
+    accounts: &mut HashMap<Uuid, Option<AccountCacheEntry>>,
+    connections: &mut HashMap<Uuid, Option<ConnectionCacheEntry>>,
+) -> Result<Saving, DomainError> {
+    let account = if let Some(cached) = accounts.get(&recommendation.cloud_account_id) {
+        cached.clone()
+    } else {
+        let fetched = sqlx::query(
+            r#"SELECT "accountId", "environment", "cloudConnectionId" FROM "CloudAccount"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
-        .bind(id)
+        .bind(recommendation.cloud_account_id)
         .bind(project_id)
         .fetch_optional(pool)
         .await
         .map_err(read_failed)?
-        .map(|row| -> Result<_, sqlx::Error> {
-            Ok((row.try_get("config")?, row.try_get("isEnabled")?))
+        .map(|row| -> Result<AccountCacheEntry, sqlx::Error> {
+            Ok(AccountCacheEntry {
+                account_cloud_id: text(&row, "accountId")?,
+                environment: text(&row, "environment")?,
+                cloud_connection_id: row.try_get("cloudConnectionId")?,
+            })
         })
         .transpose()
-        .map_err(read_failed)?,
+        .map_err(read_failed)?;
+        accounts.insert(recommendation.cloud_account_id, fetched.clone());
+        fetched
+    };
+    let Some(account) = account else {
+        return Err(DomainError::NotFound(
+            "The saving's cloud account was not found.".to_string(),
+        ));
+    };
+    let account_cloud_id = account.account_cloud_id;
+    let account_environment = account.environment;
+    let cloud_connection_id = account.cloud_connection_id;
+    let connection = match cloud_connection_id {
+        Some(id) => {
+            if let Some(cached) = connections.get(&id) {
+                cached.clone()
+            } else {
+                let fetched = sqlx::query(
+                    r#"SELECT "config", "isEnabled" FROM "CloudConnection"
+                       WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+                )
+                .bind(id)
+                .bind(project_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(read_failed)?
+                .map(|row| -> Result<ConnectionCacheEntry, sqlx::Error> {
+                    Ok(ConnectionCacheEntry {
+                        config: row.try_get("config")?,
+                        is_enabled: row.try_get("isEnabled")?,
+                    })
+                })
+                .transpose()
+                .map_err(read_failed)?;
+                connections.insert(id, fetched.clone());
+                fetched
+            }
+        }
         None => None,
     };
     let resource = match recommendation.cloud_resource_id {
@@ -293,12 +369,12 @@ pub async fn read_saving(
         Some(account_environment.as_str()),
         &labels,
     );
-    let access = savings_access(connection.as_ref().and_then(|(config, _)| config.as_ref()));
+    let access = savings_access(connection.as_ref().and_then(|c| c.config.as_ref()));
     let connection_state = if cloud_connection_id.is_none() {
         "NoConnection"
     } else if connection
         .as_ref()
-        .is_none_or(|(_, enabled)| *enabled == Some(false))
+        .is_none_or(|c| c.is_enabled == Some(false))
     {
         "ConnectionOff"
     } else if access == "off" {
@@ -893,4 +969,206 @@ pub async fn undo(ask: Ask<'_>, engine: &Engine, action_id: Uuid) -> Result<Valu
         return Err(DomainError::BadData(SOMEONE_ELSE_ACTED.to_string()));
     }
     step_and_answer(engine, action.id, ask.now).await
+}
+
+/// Inserts a rule-originated `CloudSavingsAction` row matching Node's
+/// `CloudSavingsActions.buildAction`.
+#[allow(clippy::too_many_arguments)]
+async fn insert_rule_action(
+    pool: &PgPool,
+    project_id: Uuid,
+    saving: &Saving,
+    plan: &Plan,
+    status: &str,
+    rule: RuleAttribution<'_>,
+    summary: Option<&str>,
+    next_step_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Result<ActionRow, DomainError> {
+    let id = Uuid::new_v4();
+    let recommendation = &saving.recommendation;
+    // A rule's delete of a disk always takes its final snapshot first (`finalSnapshot: true`).
+    let final_snapshot = plan.final_snapshot.is_some();
+    let resource_id = if recommendation.resource_id.is_empty() {
+        &plan.target.id
+    } else {
+        &recommendation.resource_id
+    };
+    let resource_name = [
+        saving.resource_name.as_deref().unwrap_or(""),
+        &recommendation.resource_name,
+    ]
+    .into_iter()
+    .find(|name| !name.is_empty())
+    .unwrap_or(&plan.target.id);
+    let summary_text = summary
+        .filter(|s| !s.is_empty())
+        .map(|s| clamp_text(s, LONG_TEXT));
+    let rule_name = rule
+        .name
+        .filter(|n| !n.is_empty())
+        .map(|n| clamp_text(n, SHORT_TEXT));
+
+    sqlx::query(
+        r#"INSERT INTO "CloudSavingsAction"
+           ("_id", "version", "createdAt", "updatedAt", "projectId", "cloudAccountId",
+            "cloudConnectionId", "cloudResourceId", "recommendationId", "provider", "kind",
+            "status", "origin", "environment", "resourceId", "resourceName", "resourceType",
+            "region", "fromConfiguration", "toConfiguration", "finalSnapshot", "undo",
+            "monthlySavings", "currency", "target", "progress", "undoProgress",
+            "summary", "nextStepAt", "autoRemediationRuleId", "autoRemediationRuleName")
+           VALUES ($1, 1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+                   $16, $17, $18, $19, $20, $21, $22, $23, '{}'::jsonb, '{}'::jsonb,
+                   $24, $25, $26, $27)"#,
+    )
+    .bind(id)
+    .bind(now)
+    .bind(project_id)
+    .bind(recommendation.cloud_account_id)
+    .bind(saving.cloud_connection_id)
+    .bind(recommendation.cloud_resource_id)
+    .bind(clamp_text(&recommendation.recommendation_id, LONG_TEXT))
+    .bind(&recommendation.provider)
+    .bind(plan.kind)
+    .bind(status)
+    .bind(ORIGIN_RULE)
+    .bind(saving.readings.reading.environment.as_str())
+    .bind(clamp_text(resource_id, LONG_TEXT))
+    .bind(clamp_text(resource_name, SHORT_TEXT))
+    .bind(clamp_text(&recommendation.resource_type, SHORT_TEXT))
+    .bind(clamp_text(&recommendation.region, SHORT_TEXT))
+    .bind(clamp_text(plan.from.as_deref().unwrap_or(""), SHORT_TEXT))
+    .bind(clamp_text(plan.to.as_deref().unwrap_or(""), SHORT_TEXT))
+    .bind(final_snapshot)
+    .bind(plan::undo_of(plan.kind, final_snapshot))
+    .bind(recommendation.monthly_savings.max(0.0))
+    .bind(if recommendation.currency.is_empty() {
+        "USD"
+    } else {
+        recommendation.currency.as_str()
+    })
+    .bind(serde_json::to_value(&plan.target).unwrap_or_else(|_| json!({})))
+    .bind(summary_text)
+    .bind(next_step_at)
+    .bind(rule.id)
+    .bind(rule_name)
+    .execute(pool)
+    .await
+    .map_err(read_failed)?;
+
+    Engine::load_in_project(pool, id, project_id)
+        .await
+        .map_err(read_failed)?
+        .ok_or_else(|| DomainError::Internal("Created savings action not found.".to_string()))
+}
+
+/// A proposal for an owner, from an AI rule (or the project's defaults), with why it is proposed
+/// rather than made (`CloudSavingsActions.propose`).
+pub async fn propose(
+    pool: &PgPool,
+    project_id: Uuid,
+    saving: &Saving,
+    rule: RuleAttribution<'_>,
+    reason: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<ActionRow, DomainError> {
+    let plan = saving.plan.as_ref().map_err(|_| {
+        DomainError::BadData("OneUptime cannot make this change from here.".to_string())
+    })?;
+    let created = insert_rule_action(
+        pool,
+        project_id,
+        saving,
+        plan,
+        STATUS_PROPOSED,
+        rule,
+        reason,
+        None,
+        now,
+    )
+    .await?;
+    feed::write(pool, FeedEvent::Proposed, &created, None, None, now).await;
+    Ok(created)
+}
+
+/// A change an AI rule makes without asking: created `Applying` with `nextStepAt = now`, taken
+/// through its steps by the worker (`CloudSavingsActions.makeWithoutAsking`).
+pub async fn make_without_asking(
+    pool: &PgPool,
+    project_id: Uuid,
+    saving: &Saving,
+    rule: RuleAttribution<'_>,
+    now: DateTime<Utc>,
+) -> Result<ActionRow, DomainError> {
+    let plan = saving.plan.as_ref().map_err(|_| {
+        DomainError::BadData("OneUptime cannot make this change from here.".to_string())
+    })?;
+    insert_rule_action(
+        pool,
+        project_id,
+        saving,
+        plan,
+        STATUS_APPLYING,
+        rule,
+        None,
+        Some(now),
+        now,
+    )
+    .await
+}
+
+/// Expires `Proposed` actions whose recommendation is no longer made by the recommender
+/// (`CloudSavingsActions.expireGone`). Leaves changes already under way to finish.
+pub async fn expire_gone(
+    pool: &PgPool,
+    project_id: Uuid,
+    cloud_account_ids: &[Uuid],
+    current_recommendation_ids: &HashSet<String>,
+    now: DateTime<Utc>,
+) -> Result<usize, sqlx::Error> {
+    if cloud_account_ids.is_empty() {
+        return Ok(0);
+    }
+    let waiting = sqlx::query(
+        r#"SELECT "_id", "recommendationId" FROM "CloudSavingsAction"
+           WHERE "projectId" = $1
+             AND "cloudAccountId" = ANY($2)
+             AND "status" = 'Proposed'
+             AND "deletedAt" IS NULL
+           LIMIT 1000"#,
+    )
+    .bind(project_id)
+    .bind(cloud_account_ids)
+    .fetch_all(pool)
+    .await?;
+
+    let mut expired = 0usize;
+    for row in waiting {
+        let id: Uuid = row.try_get("_id")?;
+        let Some(rec_id) = row
+            .try_get::<Option<String>, _>("recommendationId")?
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        if current_recommendation_ids.contains(&rec_id) {
+            continue;
+        }
+        let updated = sqlx::query(
+            r#"UPDATE "CloudSavingsAction"
+               SET "status" = 'Expired',
+                   "expiredAt" = $2,
+                   "summary" = 'No longer needed: the recommender no longer makes this saving.',
+                   "updatedAt" = $2,
+                   "version" = "version" + 1
+               WHERE "_id" = $1 AND "status" = 'Proposed' AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(now)
+        .execute(pool)
+        .await?
+        .rows_affected();
+        expired += updated as usize;
+    }
+    Ok(expired)
 }

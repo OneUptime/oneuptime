@@ -22,6 +22,7 @@
 //! each read of the project's costs ([`bill`]).
 
 pub mod actions;
+pub mod ai;
 pub mod api;
 pub mod aws;
 pub mod azure;
