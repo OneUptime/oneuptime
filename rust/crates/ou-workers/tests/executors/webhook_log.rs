@@ -19,16 +19,21 @@ use uuid::Uuid;
 
 use crate::fixtures::TestResult;
 
-/// An endpoint on this machine that answers every post with `status`: its address, and how
-/// many posts it was sent.
-async fn answering(status: StatusCode) -> Result<(String, Arc<AtomicUsize>), std::io::Error> {
+/// An endpoint on this machine that answers every post with `status` and `body`: its address,
+/// and how many posts it was sent.
+async fn answering(
+    status: StatusCode,
+    body: impl Into<String>,
+) -> Result<(String, Arc<AtomicUsize>), std::io::Error> {
     let asked = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&asked);
+    let body: String = body.into();
     let app = Router::new().fallback(move || {
         let counter = Arc::clone(&counter);
+        let body = body.clone();
         async move {
             counter.fetch_add(1, Ordering::SeqCst);
-            (status, "{}")
+            (status, body)
         }
     });
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -89,9 +94,10 @@ async fn a_webhook_is_kept_in_the_log_with_nodes_words_and_its_body_cut() -> Tes
         project_id: Some(project_id),
         ..NotificationAbout::default()
     };
-    let (taken, _) = answering(StatusCode::OK).await?;
-    let (missing, _) = answering(StatusCode::NOT_FOUND).await?;
-    let (busy, busy_asked) = answering(StatusCode::SERVICE_UNAVAILABLE).await?;
+    let long_answer = format!(r#"{{"received":"{}"}}"#, "r".repeat(2_500));
+    let (taken, _) = answering(StatusCode::OK, long_answer.clone()).await?;
+    let (missing, _) = answering(StatusCode::NOT_FOUND, "not found here").await?;
+    let (busy, busy_asked) = answering(StatusCode::SERVICE_UNAVAILABLE, "try again later").await?;
     let long = json!({ "text": "x".repeat(3_000) });
     let short = json!({ "text": "short" });
 
@@ -114,8 +120,8 @@ async fn a_webhook_is_kept_in_the_log_with_nodes_words_and_its_body_cut() -> Tes
     // A status worth sending again for is sent again, twice.
     assert_eq!(busy_asked.load(Ordering::SeqCst), 3);
 
-    let rows: Vec<(Option<i32>, String, String, String, i32)> = sqlx::query_as(
-        r#"SELECT "responseStatusCode", "requestBody", "status", "statusMessage", "attempts"
+    let rows: Vec<(Option<i32>, String, Option<String>, String, String, i32)> = sqlx::query_as(
+        r#"SELECT "responseStatusCode", "requestBody", "responseBody", "status", "statusMessage", "attempts"
            FROM "WebhookLog" WHERE "projectId" = $1 ORDER BY "responseStatusCode""#,
     )
     .bind(project_id)
@@ -123,12 +129,14 @@ async fn a_webhook_is_kept_in_the_log_with_nodes_words_and_its_body_cut() -> Tes
     .await?;
     let long_body = long.to_string();
     let kept_of_long = format!("{}…[truncated]", &long_body[..2_000]);
+    let kept_of_long_answer = format!("{}…[truncated]", &long_answer[..2_000]);
     assert_eq!(
         rows,
         [
             (
                 Some(200),
                 kept_of_long,
+                Some(kept_of_long_answer),
                 "Success".to_string(),
                 "Webhook delivered successfully (HTTP 200).".to_string(),
                 1
@@ -136,6 +144,7 @@ async fn a_webhook_is_kept_in_the_log_with_nodes_words_and_its_body_cut() -> Tes
             (
                 Some(404),
                 short.to_string(),
+                Some("not found here".to_string()),
                 "Error".to_string(),
                 "Webhook endpoint returned status 404.".to_string(),
                 1
@@ -143,6 +152,7 @@ async fn a_webhook_is_kept_in_the_log_with_nodes_words_and_its_body_cut() -> Tes
             (
                 Some(503),
                 short.to_string(),
+                Some("try again later".to_string()),
                 "Error".to_string(),
                 "Webhook endpoint returned status 503 after 3 attempts.".to_string(),
                 3
