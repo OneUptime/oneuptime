@@ -5,18 +5,32 @@
 //! on watched tables ([`summary`]); and the monitor on a Power BI tool's failed refreshes
 //! ([`refresh_alert`]).
 //!
-//! Metabase, Superset, Tableau, Looker, Hightouch and Census are read. Power BI is not read by
-//! this server yet: its read fails saying so, and what an earlier read kept stays as it was.
+//! Metabase, Superset, Tableau, Looker, Power BI, Hightouch and Census are read. Power BI scans
+//! workspaces incrementally ([`power_bi_scanner`], [`power_bi_read_state`], [`power_bi_scan`]),
+//! reads Power Query expressions ([`power_query`]) and exported dataflows ([`power_bi_dataflows`]),
+//! records dashboard views from the activity log ([`power_bi_activity`], [`usage`]), and tracks
+//! dataset refresh histories ([`power_bi_refreshes`]).
 
 pub mod connectors;
 pub mod matching;
+pub mod power_bi_activity;
+pub mod power_bi_dataflows;
+pub mod power_bi_read_state;
+pub mod power_bi_refreshes;
+pub mod power_bi_scan;
+pub mod power_bi_scanner;
+#[cfg(test)]
+mod power_bi_tests;
+pub mod power_query;
 pub mod refresh_alert;
+pub mod request_error;
 pub mod routes;
 pub mod summary;
 pub mod sync;
 pub mod tables;
 #[cfg(test)]
 mod tests;
+pub mod usage;
 
 use crate::state::PlatformConfig;
 use ou_config::EnvSource;
