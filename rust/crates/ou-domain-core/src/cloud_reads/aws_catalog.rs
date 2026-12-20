@@ -15,6 +15,13 @@ use std::sync::LazyLock;
 
 /// The period most key metrics are read at, in seconds (`AWS_DEFAULT_PERIOD_SECONDS`).
 pub const DEFAULT_PERIOD_SECONDS: i64 = 300;
+/// Period in seconds of an AWS key metric published a few times a day (`HOURLY_PERIOD_SECONDS`).
+pub const HOURLY_PERIOD_SECONDS: i64 = 3600;
+/// Period in seconds of a daily AWS storage key metric (`DAILY_PERIOD_SECONDS`).
+pub const DAILY_PERIOD_SECONDS: i64 = 86400;
+/// The template version an unversioned AWS stream stack is held to
+/// (`AWS_STREAM_TEMPLATE_UNVERSIONED`).
+pub const AWS_STREAM_TEMPLATE_UNVERSIONED: i64 = 1;
 
 /// The Regions a connection reads when it names none (`AWS_ALL_COMMERCIAL_REGIONS`): every
 /// commercial Region, those every account has and those an account opts in to. A Region the
@@ -185,6 +192,20 @@ pub fn key_metric(namespace: &str, metric_name: &str) -> Option<&'static AwsKeyM
         .metrics
         .iter()
         .find(|metric| metric.metric_name.to_lowercase() == wanted)
+}
+
+/// Whether any stream writes the metric: none writes a daily or hourly one
+/// (`isAwsKeyMetricStreamable`).
+pub fn is_key_metric_streamable(metric: &AwsKeyMetric) -> bool {
+    metric.streamed_since.is_some()
+}
+
+/// Whether the key-metric filters of `template_version` carry `metric`
+/// (`isAwsKeyMetricInTemplate`).
+pub fn is_key_metric_in_template(metric: &AwsKeyMetric, template_version: i64) -> bool {
+    metric
+        .streamed_since
+        .is_some_and(|since| since <= template_version)
 }
 
 /// Whether a series of the metric, on these dimensions, is one it is read from

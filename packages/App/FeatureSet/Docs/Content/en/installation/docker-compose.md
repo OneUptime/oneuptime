@@ -1333,7 +1333,7 @@ On a server where Docker has less than 16 GB of memory, `npm start` gives ClickH
 
 ClickHouse refuses a query that would take more than its limit, and a full Valkey refuses writes, which the senders of telemetry retry. A `config.env` from before 18.8.0 may still hold the Node.js heaps `npm start` wrote, such as `APP_NODE_MAX_HEAP_MB`: `npm start` empties each one that still has the value it wrote, as nothing reads them any more, and the server names one you set yourself.
 
-With the scale overlay, `npm start` sizes the limits on every server, 16 GB or more too, and keeps a share for each replica of the overlay's `worker`, `critical-worker` and `telemetry-writer` services. Its Valkey takes `SCALE_VALKEY_MAX_MEMORY`, 4 GB when empty, instead of `VALKEY_MAX_MEMORY`, and PostgreSQL 1 GB of shared buffers. So the services' shares are smaller, and ClickHouse takes what is left of 85% of the memory. No service is kept more than 8096 MB.
+With the scale overlay, `npm start` sizes the limits on every server, 16 GB or more too, and keeps a share for each replica of the overlay's `worker`, `critical-worker` and `telemetry-writer` services. Its Valkey takes `SCALE_VALKEY_MAX_MEMORY`, 4 GB when empty, instead of `VALKEY_MAX_MEMORY`, and PostgreSQL 1 GB of shared buffers. The overlay starts that Valkey only while `COMPOSE_PROFILES` names a profile, any profile: with the overlay alone, `npm start` counts none and leaves the 4 GB to ClickHouse. So the services' shares are smaller, and ClickHouse takes what is left of 85% of the memory. No service is kept more than 8096 MB.
 
 | Setting | What it limits | Share of the memory | At least |
 | --- | --- | --- | --- |

@@ -117,13 +117,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Checking an address is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-block/check",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Cloud WAFs are not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-block-cloud-waf/:cloudWafId/check",
@@ -208,20 +201,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14466,
     },
     NotPortedRoute {
-        answer: "Reading an incident's security cases is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/incident-security",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Reading automatic response policies is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-automatic-response-policy/overview",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Reading how security is set up is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/setup/status",
@@ -236,18 +215,8 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case-context/story",
             "POST /api/security-case/connections",
             "POST /api/security-case/connections/telemetry",
-            "POST /api/security-case/entity-activity",
             "POST /api/security-case/resource-security",
             "POST /api/security-case/resource-security-scope",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-block/destinations",
-            "POST /api/security-block/for-values",
-            "POST /api/security-block/repeat-offenders",
         ],
         issue: 14511,
     },
@@ -304,6 +273,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14524,
         missing: "Started following a linked fix at once: took a telemetry leak's baseline, set a pull request merged already waiting for the deploy that ships it and checked it, and said on the issue's timeline that OneUptime follows it to production.",
+    },
+    NotPortedHook {
+        table: "SecurityAutomaticResponsePolicy",
+        when: &[When::Update],
+        gap: Gap::Partial,
+        issue: 14511,
+        missing: "Ran the Rule Library's rules a ready policy acts on in real time once it was turned into its trial run or on, adding those the project had not got; here the project's rules stay as it left them.",
     },
     NotPortedHook {
         table: "SecurityBlockCloudWaf",

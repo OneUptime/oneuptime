@@ -40,7 +40,7 @@
 //! read, and no read moves.
 
 use crate::props::InteractionProps;
-use crate::service::{PgRow, RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter};
+use crate::service::{PgRow, RealtimeEvent, RealtimeEventEmitter, RealtimeWriteDecision};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::{CacheBackend, CacheError};
@@ -585,17 +585,37 @@ impl RealtimeEventEmitter for MarkingRealtimeEmitter {
         table: &'static PgTableDescriptor,
         rows: &[PgRow],
         props: &InteractionProps,
-    ) -> Option<RealtimeDeleteDecision> {
+    ) -> Option<RealtimeWriteDecision> {
         self.inner.decide_before_delete(table, rows, props).await
     }
 
     async fn emit_realtime_delete(
         &self,
         event: RealtimeEvent,
-        decision: Option<RealtimeDeleteDecision>,
+        decision: Option<RealtimeWriteDecision>,
     ) {
         self.mark(&event).await;
         self.inner.emit_realtime_delete(event, decision).await;
+    }
+
+    async fn decide_before_update(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids_by_tenant: &[(String, Vec<String>)],
+        written: &[String],
+    ) -> Option<RealtimeWriteDecision> {
+        self.inner
+            .decide_before_update(table, ids_by_tenant, written)
+            .await
+    }
+
+    async fn emit_realtime_update(
+        &self,
+        event: RealtimeEvent,
+        decision: Option<RealtimeWriteDecision>,
+    ) {
+        self.mark(&event).await;
+        self.inner.emit_realtime_update(event, decision).await;
     }
 }
 

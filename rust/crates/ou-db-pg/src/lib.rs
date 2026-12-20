@@ -39,6 +39,7 @@ pub mod query;
 pub mod rbac;
 pub mod read_audience;
 pub mod read_audience_reader;
+pub mod read_narrowing;
 pub mod read_replica;
 pub mod record_privacy;
 pub mod rehash_on_use;
@@ -153,7 +154,7 @@ pub use service::{
     ListChange, ListChanges, ListPlace, LockListExecRequest, LockedList, M2mWrite,
     ModelEventEmitters, MoveInListResult, MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo,
     PgExecutor, PgHooks, PgRow, PgService, PgServiceConfig, PostgresErrorTranslator,
-    PubSubRealtimeEmitter, RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter,
+    PubSubRealtimeEmitter, RealtimeEvent, RealtimeEventEmitter, RealtimeWriteDecision,
     RecordingAuditEmitter, RecordingRealtimeEmitter, RecordingWorkflowEmitter,
     SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter,
     WorkflowTriggerEvent, SLUG_SUFFIX_LENGTH,

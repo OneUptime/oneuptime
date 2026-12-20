@@ -702,18 +702,30 @@ fn every_route() -> Vec<Route> {
             writes,
         ));
     }
-    for (action, writes) in [
-        ("published", false),
-        ("add", true),
-        ("remove", true),
-        ("keep-for", true),
-        ("readers", false),
-        ("unreported", false),
-        ("collection", false),
+    for (action, body, writes) in [
+        (
+            "published",
+            json!({ "metricName": "CPUUtilization" }),
+            false,
+        ),
+        ("add", json!({ "metricName": "CPUUtilization" }), true),
+        ("remove", json!({ "metricName": "CPUUtilization" }), true),
+        ("keep-for", json!({ "metricName": "CPUUtilization" }), true),
+        (
+            "readers",
+            json!({ "key": "resource|aws::ec2::instance|x|aws/ec2|cpuutilization" }),
+            false,
+        ),
+        (
+            "unreported",
+            json!({ "keys": ["aws/ec2|cpuutilization"] }),
+            false,
+        ),
+        ("collection", json!({}), false),
     ] {
         routes.push(post_route(
             format!("/api/cloud-connection/resource-metrics/{VM}/{action}"),
-            json!({ "metricName": "CPUUtilization" }),
+            body,
             writes,
         ));
     }
@@ -756,6 +768,7 @@ fn reads_postgres_inventory(uri: &str) -> bool {
             && (uri.ends_with("/try-collector-config-again")
                 || uri.ends_with("/retry-probe-collection")))
         || uri.starts_with("/api/cloud-connection/app-service-site/")
+        || (uri.starts_with("/api/cloud-connection/resource-metrics/") && uri.ends_with("/readers"))
         || INVENTORY_SUMMARIES.iter().any(|(prefix, _)| {
             *prefix != "storage-array-resource"
                 && uri.starts_with(&format!("/api/{prefix}/inventory-summary/"))
@@ -4280,5 +4293,107 @@ async fn the_cloud_and_controller_routes_take_a_project_owner_or_admin() -> Test
             READ_CLOUD_RESOURCES_REFUSED,
         );
     }
+    Ok(())
+}
+
+/// What reads an added metric, and why a key metric did not report (#15682): each route validates
+/// its request as Node's did, and answers with real reader lists and unreported explanations.
+#[tokio::test]
+async fn what_reads_an_added_metric_and_why_a_key_metric_did_not_report_work_as_node_did(
+) -> TestResult {
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    let uri = |action: &str| format!("/api/cloud-connection/resource-metrics/{VM}/{action}");
+    let reply = fx
+        .post(&uri("readers"))
+        .by_owner()
+        .json(json!({}))
+        .send()
+        .await?;
+    assert_refused(
+        &reply,
+        "readers without a key",
+        StatusCode::BAD_REQUEST,
+        "Say which added metric to look up what reads.",
+    );
+    let reply = fx
+        .post(&uri("readers"))
+        .by_owner()
+        .json(json!({ "key": "resource|aws::ec2::instance|x|aws/ec2|cpuutilization" }))
+        .send()
+        .await?;
+    if crate::ON_POSTGRES {
+        // On PostgreSQL the resource is read by its project's AWS connection
+        // (`ensure_cloud_resource_and_connection` in `twin_network.rs`), which reads no metric
+        // of it yet: Node's next refusal. Once one is added, `/readers` answers with its readers.
+        assert_refused(
+            &reply,
+            "readers of a metric not added",
+            StatusCode::BAD_REQUEST,
+            "This metric is not added to what this resource's cloud connection reads.",
+        );
+        let added = fx
+            .post(&uri("add"))
+            .by_owner()
+            .json(json!({ "name": "CPUUtilization", "scope": "resource", "namespace": "AWS/EC2" }))
+            .send()
+            .await?;
+        added.assert_ok();
+        let key = added.json["added"]["key"]
+            .as_str()
+            .ok_or("no key")?
+            .to_string();
+        assert_eq!(
+            key,
+            format!("resource|aws::ec2::instance|{VM}|aws/ec2|cpuutilization")
+        );
+        let reply = fx
+            .post(&uri("readers"))
+            .by_owner()
+            .json(json!({ "key": key }))
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({
+                "readers": [],
+                "hidden": 0,
+                "uncheckedKinds": [],
+                "hiddenByKind": {},
+            })
+        );
+    } else {
+        // The in-memory store keeps no connection of a resource: Node's refusal for one no
+        // connection reads.
+        assert_refused(
+            &reply,
+            "readers of a resource no connection reads",
+            StatusCode::BAD_REQUEST,
+            "No cloud connection reads this resource, so it has no added metrics.",
+        );
+    }
+    let reply = fx
+        .post(&uri("unreported"))
+        .by_member()
+        .json(json!({}))
+        .send()
+        .await?;
+    assert_refused(
+        &reply,
+        "unreported without keys",
+        StatusCode::BAD_REQUEST,
+        "Name the key metrics to explain, by their keys.",
+    );
+    let reply = fx
+        .post(&uri("unreported"))
+        .by_member()
+        .json(json!({ "keys": ["aws/ec2|cpuutilization"] }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["metrics"].as_array().map(Vec::len), Some(1));
+    assert_eq!(reply.json["metrics"][0]["key"], "aws/ec2|cpuutilization");
+    assert_eq!(reply.json["metrics"][0]["name"], "CPUUtilization");
     Ok(())
 }

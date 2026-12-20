@@ -51,6 +51,7 @@ use ou_telemetry::otlp_codec::{
     NumberValue, OtlpLogRecord, OtlpLogsRequest, OtlpMetric, OtlpMetricData, OtlpMetricsRequest,
     OtlpResource, ResourceLogs, ResourceMetrics, RowMaterializeContext, ScopeLogs, ScopeMetrics,
 };
+use ou_telemetry::retention_edition::RetentionOverrides;
 use ou_telemetry::service_resolution::{
     PgTelemetryServiceStore, TelemetryServiceStore, SERVICE_ENTITY_TYPE,
 };
@@ -2699,7 +2700,15 @@ async fn resolve_sentry_materialize_context(
             };
             if let Some(res) = found {
                 primary_entity_id = res.service_id;
-                if let Some(days) = res.retain_telemetry_data_for_days.filter(|&d| d > 0) {
+                // The service's own days count only while `telemetry-retention` is active
+                // (`applyRetentionOverrideEdition`).
+                let own_days = RetentionOverrides {
+                    resource_days: res.retain_telemetry_data_for_days,
+                    ..RetentionOverrides::default()
+                }
+                .counted()
+                .resource_days;
+                if let Some(days) = own_days.filter(|&d| d > 0) {
                     retention_days = days;
                 }
             }

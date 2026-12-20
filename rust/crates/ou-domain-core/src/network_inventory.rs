@@ -46,6 +46,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_db_ch::ClickHouseError;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::table_permission::{
     assert_may_change_every_record, check_model_permissions, check_table_level_permissions,
@@ -7572,104 +7573,127 @@ async fn cloud_metrics_keep_for(
     Ok(Json(json!({ "addedMetrics": next_metrics })))
 }
 
-/// What a resource-metrics route asks of the person, given the project.
-type CloudGate = fn(&InteractionProps, &str) -> Result<(), DomainError>;
-
-/// A resource-metrics route that reads the resource's metrics, once `gate`
-/// lets the person through.
-struct CloudMetricsAction {
-    action: &'static str,
-    require_write: bool,
-    gate: CloudGate,
+/// The cloud resource a resource-metrics route is for, as the caller may read it
+/// (`CloudResourceMetrics.loadTarget`).
+async fn cloud_metrics_context(
+    state: &CoreDomainState,
+    project_id: &str,
+    rid: &str,
+    props: &InteractionProps,
+) -> Result<crate::cloud_parity::CloudResourceMetricsContext, DomainError> {
+    state
+        .store
+        .get_cloud_resource_metrics_context_as_caller(project_id, rid, props)
+        .await?
+        .ok_or_else(|| DomainError::BadData(CLOUD_RESOURCE_NOT_FOUND_MESSAGE.to_string()))
 }
 
-async fn cloud_metrics_query_action(
-    state: Arc<CoreDomainState>,
-    rid_raw: String,
-    route: CloudMetricsAction,
+/// What reads one of the additions that apply to the resource, by its key (`readersOf`, #9807):
+/// monitors, dashboard widgets, Metric SLOs, metric recording rules (and what reads their output
+/// metrics down the chain), plus `keepFor` for type-wide additions. Named only where the caller
+/// may read them; counted where they may not.
+async fn cloud_metrics_readers(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(rid_raw): Path<String>,
     headers: HeaderMap,
-    qp: HashMap<String, String>,
+    Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let CloudMetricsAction {
-        action,
-        require_write,
-        gate,
-    } = route;
     let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
-    let (project_id, props, _) =
-        auth_person_request(&state, &headers, qp, &body, require_write).await?;
-    gate(&props, &project_id)?;
-    let ctx = state
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, false).await?;
+    assert_can_change_cloud_reads(&props, &project_id)?;
+    let key = payload
+        .get("key")
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty())
+        .ok_or_else(|| {
+            DomainError::BadData("Say which added metric to look up what reads.".to_string())
+        })?;
+    let readers = state
         .store
-        .get_cloud_resource_metrics_context_as_caller(&project_id, &rid, &props)
+        .find_cloud_added_metric_readers_as_caller(
+            &project_id,
+            &rid,
+            key,
+            &props,
+            state.records.clone(),
+            state.config.billing_enabled,
+        )
+        .await?;
+    let value = serde_json::to_value(readers)
+        .map_err(|err| DomainError::Internal(format!("serializing added metric readers: {err}")))?;
+    Ok(Json(value))
+}
+
+/// When each key metric the resource did not report last did, and why (`explainUnreported`,
+/// #9569): for whoever may read the resource.
+async fn cloud_metrics_unreported(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(rid_raw): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read_cloud_resource(&props, &project_id)?;
+    let raw_keys = payload
+        .get("keys")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            DomainError::BadData("Name the key metrics to explain, by their keys.".to_string())
+        })?;
+    let keys: Vec<String> = raw_keys
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    cloud_metrics_context(&state, &project_id, &rid, &props).await?;
+    let target = state
+        .store
+        .get_cloud_resource_unreported_target(&project_id, &rid)
         .await?
         .ok_or_else(|| DomainError::BadData(CLOUD_RESOURCE_NOT_FOUND_MESSAGE.to_string()))?;
-    let added = get_cloud_added_metrics_of_resource(
-        &ctx.added_metrics,
-        &ctx.resource_type,
-        &ctx.resource_id,
-    );
-    // How its metrics were collected (`collectionOf`): none where its reads keep nothing to say.
-    if action == "collection" {
-        let collection = state
-            .store
-            .get_cloud_resource_collection_target(&project_id, &rid)
-            .await?
-            .and_then(|target| crate::cloud_reads::collection::get_collection(&target));
-        return Ok(Json(json!({ "collection": collection })));
-    }
-    Ok(Json(json!({
-        "cloudResourceId": rid,
-        "action": action,
-        "metrics": added,
-    })))
+    let pid = Uuid::parse_str(&project_id)
+        .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+    let metrics = crate::cloud_reads::unreported::explain_unreported(
+        state.clickhouse.as_deref(),
+        pid,
+        &target,
+        &keys,
+        Utc::now(),
+    )
+    .await
+    .map_err(|err| match err {
+        ClickHouseError::Timeout(msg) => DomainError::QueryTimeout(msg),
+        other => DomainError::Internal(format!(
+            "Failed reading metric history from ClickHouse: {other}"
+        )),
+    })?;
+    Ok(Json(json!({ "metrics": metrics })))
 }
 
-async fn cloud_metrics_readers(
-    State(st): State<Arc<CoreDomainState>>,
-    Path(rid): Path<String>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let route = CloudMetricsAction {
-        action: "readers",
-        require_write: false,
-        gate: assert_can_change_cloud_reads,
-    };
-    cloud_metrics_query_action(st, rid, route, headers, qp, body).await
-}
-
-async fn cloud_metrics_unreported(
-    State(st): State<Arc<CoreDomainState>>,
-    Path(rid): Path<String>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let route = CloudMetricsAction {
-        action: "unreported",
-        require_write: false,
-        gate: assert_can_read_cloud_resource,
-    };
-    cloud_metrics_query_action(st, rid, route, headers, qp, body).await
-}
-
+/// How the resource's metrics were collected (`collectionOf`, #10291) - for whoever may read the
+/// resource, as Node's: none where its reads keep nothing to say.
 async fn cloud_metrics_collection(
-    State(st): State<Arc<CoreDomainState>>,
-    Path(rid): Path<String>,
+    State(state): State<Arc<CoreDomainState>>,
+    Path(rid_raw): Path<String>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    // For whoever may read the resource, as Node's (#10291).
-    let route = CloudMetricsAction {
-        action: "collection",
-        require_write: false,
-        gate: assert_can_read_cloud_resource,
-    };
-    cloud_metrics_query_action(st, rid, route, headers, qp, body).await
+    let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
+    let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read_cloud_resource(&props, &project_id)?;
+    cloud_metrics_context(&state, &project_id, &rid, &props).await?;
+    let collection = state
+        .store
+        .get_cloud_resource_collection_target(&project_id, &rid)
+        .await?
+        .and_then(|target| crate::cloud_reads::collection::get_collection(&target));
+    Ok(Json(json!({ "collection": collection })))
 }
 
 /// What the form needs to show the IAM role command for a project

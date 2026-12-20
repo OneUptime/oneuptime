@@ -24,6 +24,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::docs_site_links::AppDocsSiteLinks;
 use axum::extract::{ConnectInfo, Request};
 use axum::http::uri::PathAndQuery;
 use axum::http::{HeaderMap, Uri};
@@ -79,6 +80,7 @@ use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::feedback_store::PgDocsFeedbackStore;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
+use ou_frontend_host::site_links::DocsSiteLinksReader;
 use ou_frontend_host::spa::InstallScriptHost;
 use ou_ingest::rum_metrics::RumMetrics;
 use ou_mcp::event_broadcaster::McpEventBroadcaster;
@@ -92,13 +94,16 @@ use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::messaging_push::{
     ExpoPushClient, TelegramClient, WhatsAppClient, WhatsAppSendsOnTheirWay,
 };
-use ou_notifications::project_messaging::{MessagingCostConfig, ProjectSendChecks};
+use ou_notifications::project_messaging::{
+    register_auto_recharge_handler, MessagingCostConfig, ProjectSendChecks,
+};
 use ou_notifications::router::admin_email::PgUserEmails;
 use ou_notifications::router::alt_callbacks::{AltProviderCallbackSecrets, SinchVoiceAppSecret};
 use ou_notifications::router::{
     notification_router, read_push_relay_server_enabled, EmailEventSecrets, NotificationRouterState,
 };
 use ou_notifications::slack::SlackClient;
+use ou_notifications::sms_or_call_auto_recharge::SmsOrCallAutoRecharge;
 use ou_notifications::teams::{
     BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
@@ -334,6 +339,14 @@ impl Composition {
                     self.database.set_licensing(licensing);
                 }
                 if let Some(provider) = crate::enterprise::billing_provider(module, &enterprise) {
+                    // Every message paid from a project's SMS and call balance asks Auto
+                    // Recharge first, where the server bills its projects (#15626).
+                    if crate::billing_enabled(&self.env) {
+                        register_auto_recharge_handler(Some(Arc::new(sms_or_call_auto_recharge(
+                            self,
+                            Arc::clone(&provider),
+                        ))));
+                    }
                     self.database.set_billing_provider(provider);
                 }
             })
@@ -422,6 +435,11 @@ impl Composition {
                     )?);
                     // Through the telemetry writers when TELEMETRY_WRITER_URL names them (#14694).
                     let delivery = ingest::wal_delivery_client(self, &signing_key)?;
+                    // What ClickHouse did not take as this process stops goes to another
+                    // replica, when TELEMETRY_WAL_HANDOFF_URL names them (#14872).
+                    if let Some(handoff) = ingest::wal_handoff(self, &signing_key)? {
+                        runtime.service.wal_writer.set_handoff(handoff);
+                    }
                     let (shutdown_tx, shutdown_rx) = watch::channel(false);
                     let handles = runtime.spawn_background_tasks(delivery, shutdown_rx);
                     let mut bg = self.started.background.lock().await;
@@ -1372,6 +1390,14 @@ pub fn log_level_controller(config: &AppConfig, env: &EnvSource) -> DynamicLogLe
 /// Mounts what Node mounts for every role, then each feature set the role
 /// enables, in Node's order, then the Enterprise module's routers.
 pub fn mount(context: &Context<'_>) -> (Router, FeatureMounts) {
+    // Whether a resource's or a project's telemetry retention overrides count, asked each time a
+    // row's retention is worked out (`applyRetentionOverrideEdition`): the server's features, by
+    // its license, for the whole process.
+    ou_telemetry::retention_edition::install(Some(crate::licensing::server_features(
+        context.edition.is_enterprise(),
+        crate::billing_enabled(context.env),
+        context.database.licensing(),
+    )));
     let mut builder = Builder::default();
     every_role(context, &mut builder);
     for (feature_set, mount) in FEATURE_SETS {
@@ -1711,6 +1737,38 @@ pub(crate) fn project_send_checks(
         MessagingCostConfig::from_settings(|key| env.get_non_empty(key)),
     )
     .with_mail_service(mail, public_base_url)
+}
+
+/// Auto Recharge of a project's SMS and call balance, charged through `provider` (#15626): the
+/// recharge lock and the memory of a failed charge in the shared cache, the owners told through
+/// the server's mail when a charge fails, and the operator's Slack channel
+/// (`NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE`) of every refill.
+fn sms_or_call_auto_recharge(
+    composition: &Composition,
+    provider: Arc<dyn ou_billing::BillingProvider>,
+) -> SmsOrCallAutoRecharge {
+    let datastores = &composition.datastores;
+    let mail = Arc::new(crate::mail::mail_service(
+        &composition.config,
+        &composition.env,
+        &composition.database,
+        Some(datastores.cache_backend()),
+    ));
+    SmsOrCallAutoRecharge::new(
+        datastores.postgres.clone(),
+        composition.database.service(),
+        provider,
+        datastores.cache_backend(),
+        datastores.distributed_lock(),
+        datastores.atomic_cache(),
+    )
+    .with_owner_mail(mail)
+    .with_operator_slack(
+        Arc::new(SlackClient::default()),
+        composition
+            .env
+            .get_non_empty("NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE"),
+    )
 }
 
 fn notification(context: &Context<'_>, builder: &mut Builder) {
@@ -2301,7 +2359,13 @@ fn ai(
             context.env,
             context.datastores,
             context.database,
-        ));
+        ))
+        // An outside pull request registered to be followed is read on its host first, as
+        // Node's `LinkedPullRequestReader` reads it (#14464).
+        .with_linked_pull_requests(Arc::new(crate::database::linked_pull_request_reader(
+            context.env,
+            &context.database.service(),
+        )));
     let code_state = Arc::new(code_state);
     // A saving's pull request starts its task through Code's own state (#14929).
     let for_savings = Arc::clone(&code_state);
@@ -2493,6 +2557,21 @@ fn ai(
     // with Code's Try again.
     state_builder =
         state_builder.with_remediation_round_counters(context.datastores.atomic_cache());
+    // The pull request a task asked from a step of an AI fix opens is linked on the fix's
+    // incident's or alert's feed and channels, in the name the installation goes by.
+    let product_name: Option<Arc<dyn ou_ai::code_webhooks::ProductNameSource>> =
+        context.edition.module().map(|module| {
+            Arc::new(crate::enterprise::EnterpriseBranding(Arc::clone(module)))
+                as Arc<dyn ou_ai::code_webhooks::ProductNameSource>
+        });
+    state_builder = state_builder.with_pull_request_opened(Arc::new(
+        ou_ai::auto_remediation::pull_request_notes::FixPullRequestNotes::new(
+            context.datastores.postgres.clone(),
+            context.database.service(),
+            Arc::new(context.database.workspace_messaging()),
+            product_name,
+        ),
+    ));
     // A citation's telemetry loaded again for someone who may read only some resources' is read
     // from those alone, as the analytics routes work them out (#14462).
     state_builder = state_builder.with_telemetry_read_scopes(Arc::new(
@@ -2592,6 +2671,7 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
             context.database,
             context.config,
             context.env,
+            context.edition,
         ),
         products,
     }
@@ -3267,6 +3347,9 @@ fn docs(context: &Context<'_>, builder: &mut Builder) {
         app_version(context.env),
     ));
     engine.google_tag_manager = google_tag_manager(context.env);
+    // Each page's links follow the server's Help and Support settings
+    // (`DocsSiteLinksStore.useReader(DocsSiteLinks.getLinks)`).
+    let engine = engine.with_site_links(docs_site_links(context));
     builder.mount(
         Some(FeatureSet::Docs),
         "ou_frontend_host::docs::DocsEngine (/docs)",
@@ -3283,6 +3366,23 @@ fn install(context: &Context<'_>, builder: &mut Builder) {
     );
 }
 
+/// What the docs' and the API reference's pages link to, as the server's Help and Support
+/// settings say, a reader's session read as every page reads it.
+fn docs_site_links(context: &Context<'_>) -> Arc<dyn DocsSiteLinksReader> {
+    let sessions = PgFrontendResolver::new(
+        context.datastores.postgres.clone(),
+        Arc::clone(context.auth),
+        PgFrontendSettings {
+            billing_enabled: crate::billing_enabled(context.env),
+            host: context.config.host.clone(),
+        },
+    );
+    Arc::new(AppDocsSiteLinks::new(
+        context.edition.module().cloned(),
+        Arc::new(sessions),
+    ))
+}
+
 fn api_reference(context: &Context<'_>, builder: &mut Builder) {
     let engine = ApiReferenceEngine::new(
         context.config.base_url(),
@@ -3295,7 +3395,8 @@ fn api_reference(context: &Context<'_>, builder: &mut Builder) {
                 .join("APIReference")
                 .join("Static"),
         ),
-    );
+    )
+    .with_site_links(docs_site_links(context));
     builder.mount(
         Some(FeatureSet::ApiReference),
         "ou_frontend_host::api_reference::ApiReferenceEngine (/reference)",

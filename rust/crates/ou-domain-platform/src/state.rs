@@ -1,9 +1,11 @@
 //! Shared domain models, trait-based storage/provider interfaces, and
 //! complete in-memory reference implementations for `ou-domain-platform`.
 
+use crate::calendar_feed_cache::CalendarFeedCache;
 use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExecutor};
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
+use crate::oncall_calendar_feed::ScheduleSegments;
 use crate::rule_run::RuleRuns;
 use crate::security_connections::SecurityConnections;
 use crate::status_page_subscribers::{LiveSubscriberNotifier, SubscriberMessageLimits};
@@ -48,7 +50,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::{watch, Mutex, Semaphore};
 use uuid::Uuid;
@@ -1383,8 +1385,9 @@ pub struct TeamUnsubscribeNotice {
     pub status_page_id: String,
     /// Subscriber UUID.
     pub subscriber_id: String,
-    /// Status Page title.
-    pub page_title: String,
+    /// The status page's name, else its title, else `Status Page` (Node's
+    /// `statusPage.name || statusPage.pageTitle || "Status Page"`).
+    pub status_page_name: String,
     /// The subscriber's channel, as Node's `StatusPageSubscriberUnsubscribeChannel` names it
     /// (`Email`, `SMS`, `Slack`, `MicrosoftTeams`, `Webhook`).
     pub channel: String,
@@ -1393,10 +1396,27 @@ pub struct TeamUnsubscribeNotice {
     pub contact: String,
     /// Source of unsubscribe (`unsubscribe-link`, `manage-subscription`, etc.).
     pub source: String,
-    /// Recipient teammate email addresses (status page owners + creator).
-    pub recipient_emails: Vec<String>,
+    /// Who is told: the page's owners and the subscriber's creator who are members of the
+    /// project, each once.
+    pub recipients: Vec<NoticeRecipient>,
     /// When the unsubscribe occurred.
     pub unsubscribed_at: DateTime<Utc>,
+    /// Who added the subscriber: the teammate's name, else their email address.
+    pub added_by_name: Option<String>,
+    /// When the subscriber was added.
+    pub added_at: Option<DateTime<Utc>>,
+    /// The status page's list of subscribers on the subscriber's channel, in the Dashboard.
+    pub subscriber_list_url: String,
+}
+
+/// A teammate told that a subscriber the team added unsubscribed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeRecipient {
+    /// The teammate's user id.
+    pub user_id: String,
+    /// Their email address.
+    pub email: String,
 }
 
 /// OneUptime AI's conversion of one query of a dashboard being imported to
@@ -2048,32 +2068,16 @@ pub enum CalendarFeedKind {
     ScheduledMaintenanceProject,
 }
 
-/// One materialized on-call shift used to render `.ics` feeds and `/my-shifts`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CalendarShiftEvent {
-    /// Unique stable event UID.
-    pub uid: String,
-    /// Schedule UUID.
-    pub schedule_id: String,
-    /// Schedule display name.
-    pub schedule_name: String,
-    /// Assigned user UUID.
-    pub user_id: String,
-    /// Assigned user display name.
-    pub user_name: String,
-    /// Inclusive shift start (UTC).
-    pub start: DateTime<Utc>,
-    /// Exclusive shift end (UTC).
-    pub end: DateTime<Utc>,
-    /// Summary text.
-    pub summary: String,
-    /// Optional description text.
-    pub description: Option<String>,
-    /// Optional link URL.
-    pub url: Option<String>,
-    /// Last-modified instant (determines deterministic DTSTAMP / ETag).
-    pub last_modified: DateTime<Utc>,
+/// A schedule someone can hold a shift on, as `/my-shifts` reads it: the schedule and its
+/// project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserShiftSchedule {
+    /// The project.
+    pub project_id: String,
+    /// Its name, when it has one and still exists (`loadProjectNames`).
+    pub project_name: Option<String>,
+    /// The schedule.
+    pub schedule: CalendarFeedSchedule,
 }
 
 /// Stored capability-token calendar feed row.
@@ -2098,6 +2102,18 @@ pub struct CalendarFeedRecord {
     pub plan_enabled: bool,
     /// Whether the personal feed owner is still an active project member (`false` -> 200 empty VCALENDAR).
     pub owner_is_project_member: bool,
+    /// Whether a personal feed shows the shifts its owner covers for others through an override
+    /// (`includeCoveringShifts`, on unless turned off); `true` for every other feed.
+    pub include_covering_shifts: bool,
+    /// Whether a schedule or project feed shows where nobody is on call though a layer means
+    /// to cover (`includeCoverageGaps`); `false` for every other feed.
+    pub include_coverage_gaps: bool,
+    /// The shortest such gap it shows, in minutes (`minimumGapMinutes`, 60 by default).
+    pub minimum_gap_minutes: i64,
+    /// Whether a schedule or project feed's link is regenerated when a member leaves the
+    /// project (`rotateWhenMemberLeaves`); `false` for every other feed.
+    #[serde(default)]
+    pub rotate_when_member_leaves: bool,
     /// Encrypted plaintext token (read ONLY by `/current`, never by public `.ics` routes).
     pub encrypted_token: String,
     /// Unkeyed SHA-256 hex digest of the active 43-char base64url token.
@@ -2132,17 +2148,40 @@ pub struct CalendarFeedRecord {
     pub simulate_render_delay_ms: u64,
 }
 
-/// Cached rendered `.ics` body for stale-while-error fallback and ETag matching.
-#[derive(Debug, Clone)]
-pub struct CachedCalendarBody {
-    /// Serialized RFC 5545 body.
-    pub body: String,
-    /// Strong quoted ETag (`"..."`).
-    pub etag: String,
-    /// Last-Modified instant.
-    pub last_modified: DateTime<Utc>,
-    /// When cached.
-    pub cached_at: DateTime<Utc>,
+/// One schedule an on-call feed is rendered from (`ScheduleInfo`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalendarFeedSchedule {
+    /// Schedule UUID.
+    pub id: String,
+    /// Its `shiftConfigVersion`, which moves on with every change to who is on call in it.
+    pub shift_config_version: i64,
+    /// Its name.
+    pub name: String,
+    /// The zone it is set in, when it has one.
+    pub timezone: Option<String>,
+}
+
+/// What an on-call feed's render is decided from, read on every fetch before any cache
+/// (`OnCallCalendarFeedRenderer.resolveContext`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CalendarFeedFacts {
+    /// Whether a personal feed's owner still exists.
+    pub owner_exists: bool,
+    /// The zone they chose.
+    pub owner_timezone: Option<String>,
+    /// Whether the feed's project still exists.
+    pub project_exists: bool,
+    /// Its name.
+    pub project_name: Option<String>,
+    /// The name of the schedule a personal feed's `?schedule=` names, when it is one of the
+    /// feed's project's: no other project's schedule is ever named.
+    pub filter_schedule_name: Option<String>,
+    /// The schedules it is rendered from, each of the feed's project and not deleted: a
+    /// personal feed's owner's (`getCandidateScheduleIdsForUser`: those whose layers have
+    /// them and, unless the feed leaves them out, those of the people they cover for through
+    /// an override overlapping the window), narrowed to its `?schedule=`; a schedule feed's
+    /// schedule; a project feed's every schedule, by name. A maintenance feed has none.
+    pub schedules: Vec<CalendarFeedSchedule>,
 }
 
 /// Stored ShortLink record.
@@ -2472,13 +2511,26 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         Ok(true)
     }
 
-    /// Returns deduplicated active teammate emails for a status page's owners plus optional creator.
-    async fn find_status_page_owner_emails(
+    /// The teammates told when a subscriber the team added unsubscribes: the status page's
+    /// owners and its creator, who are members of the project, each once
+    /// (`StatusPageService.findOwners`, `TeamMemberService.filterUsersToProjectMembers`).
+    async fn find_status_page_notice_recipients(
         &self,
         _status_page_id: &str,
         _creator_user_id: Option<&str>,
-    ) -> StoreResult<Vec<String>> {
+    ) -> StoreResult<Vec<NoticeRecipient>> {
         Ok(Vec::new())
+    }
+
+    /// A user's name, else their email address: who added a subscriber, as the team's notice
+    /// names them. `None` for a user not there.
+    async fn find_user_name_or_email(&self, _user_id: &str) -> StoreResult<Option<String>> {
+        Ok(None)
+    }
+
+    /// A status page's name, else its title, else `Status Page`: `None` for a page not there.
+    async fn find_status_page_name(&self, _status_page_id: &str) -> StoreResult<Option<String>> {
+        Ok(None)
     }
 
     // -- Scheduled Maintenance & Attachments ----------------------------------
@@ -2592,6 +2644,13 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     ) -> StoreResult<Option<Vec<crate::security_protected_addresses::ProtectedAddressGroup>>> {
         Ok(None)
     }
+    /// What reads what a project protects (`SecurityProtectedAddresses`); `None` from a store
+    /// that reads none of it.
+    fn protected_addresses(
+        &self,
+    ) -> Option<Arc<crate::security_protected_addresses::ProtectedAddresses>> {
+        None
+    }
     /// `feed` held to everything its project protects as it is served
     /// (`SecurityBlocklistFeedProtection.check`), read only once a fetch is let in: its protected
     /// addresses, and whether what would protect an entry could not be read. A store that reads
@@ -2657,13 +2716,47 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     ) -> StoreResult<Option<CalendarFeedRecord>>;
     /// Upserts a calendar feed.
     async fn upsert_calendar_feed(&self, feed: CalendarFeedRecord) -> StoreResult<()>;
-    /// Returns materialized on-call shift events for a feed scope.
-    async fn list_calendar_shifts(
+    /// Records a served fetch of `fetched` (`recordFetch`): its fetch count, when and by what
+    /// it was last fetched and whether that fetch was served a shortened body, and nothing
+    /// else, so a fetch that began before its link was rotated or turned off writes none of
+    /// that back.
+    async fn record_calendar_feed_fetch(&self, fetched: &CalendarFeedRecord) -> StoreResult<()>;
+    /// Every project `user_id` is a member of now, each once
+    /// (`ProjectMembership.getMemberProjectIds`): never one they left or were only invited to.
+    async fn list_member_project_ids(&self, user_id: &str) -> StoreResult<Vec<String>>;
+    /// The schedules of `project_ids` that `user_id` can hold a shift on between
+    /// `window_start` and `window_end` (`getCandidateScheduleIdsForUser` with
+    /// `includeCoveringShifts`, then `loadSchedules`): those whose layers have them, and those
+    /// whose layers have someone they cover for through an override overlapping the window.
+    /// Each once, and not one deleted.
+    async fn list_user_shift_schedules(
+        &self,
+        user_id: &str,
+        project_ids: &[String],
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<Vec<UserShiftSchedule>>;
+    /// What an on-call feed's render is decided from ([`CalendarFeedFacts`]), its schedules
+    /// over `window_start` to `window_end`, narrowed to a personal feed's `schedule_filter`.
+    async fn read_calendar_feed_facts(
+        &self,
+        feed: &CalendarFeedRecord,
+        schedule_filter: Option<&str>,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<CalendarFeedFacts>;
+    /// Each of `schedules` worked out from its layers and overrides over `window_start` to
+    /// `window_end`, in one pass for all of them (`renderScheduleSegments` over
+    /// `OnCallShiftMaterializer.materializeForSchedules`): its shifts and where its layers
+    /// mean to cover. One that no longer exists has no shifts and `now` as its last edit.
+    async fn materialize_calendar_schedules(
         &self,
         project_id: &str,
-        user_id: Option<&str>,
-        schedule_id: Option<&str>,
-    ) -> StoreResult<Vec<CalendarShiftEvent>>;
+        schedules: &[CalendarFeedSchedule],
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> StoreResult<Vec<ScheduleSegments>>;
 
     // -- ShortLinks ---------------------------------------------------------
     /// Looks up a short link by its 8-char `short_id`.
@@ -2850,7 +2943,7 @@ pub struct InMemoryPlatformStore {
     subscriber_message_templates:
         RwLock<HashMap<(String, String, String), SubscriberMessageTemplate>>,
     status_page_private_sessions: RwLock<HashMap<(String, String, String), String>>,
-    status_page_owner_emails: RwLock<HashMap<String, Vec<String>>>,
+    status_page_notice_recipients: RwLock<HashMap<String, Vec<NoticeRecipient>>>,
     maintenances: RwLock<HashMap<(String, String), ScheduledMaintenanceRecord>>,
     attachment_holders: RwLock<HashMap<(AttachmentOwner, String), AttachmentHolder>>,
     files: RwLock<HashMap<String, StoredFile>>,
@@ -2866,7 +2959,8 @@ pub struct InMemoryPlatformStore {
     data_sources: RwLock<HashMap<(String, String), DataSourceRecord>>,
     dashboards: RwLock<HashMap<String, DashboardRecord>>,
     calendar_feeds: RwLock<HashMap<String, CalendarFeedRecord>>,
-    calendar_shifts: RwLock<HashMap<String, Vec<CalendarShiftEvent>>>,
+    calendar_schedules: RwLock<HashMap<String, Vec<ScheduleSegments>>>,
+    calendar_materializations: AtomicUsize,
     short_links: RwLock<HashMap<String, ShortLinkRecord>>,
     inventory_items: RwLock<Vec<TopologyInventoryItemRecord>>,
     inventory_relationships: RwLock<Vec<TopologyInventoryRelationshipRecord>>,
@@ -3013,11 +3107,16 @@ impl InMemoryPlatformStore {
         );
     }
 
-    /// Seeds status page owner emails (for `notifyTeamOfUnsubscribe` tests).
-    pub fn seed_status_page_owner_emails(&self, status_page_id: &str, emails: Vec<String>) {
-        self.status_page_owner_emails
+    /// Seeds the teammates told about a status page's subscriber unsubscribing (for
+    /// `notifyTeamOfUnsubscribe` tests).
+    pub fn seed_status_page_notice_recipients(
+        &self,
+        status_page_id: &str,
+        recipients: Vec<NoticeRecipient>,
+    ) {
+        self.status_page_notice_recipients
             .write()
-            .insert(status_page_id.to_string(), emails);
+            .insert(status_page_id.to_string(), recipients);
     }
 
     /// Seeds a scheduled maintenance event.
@@ -3063,11 +3162,19 @@ impl InMemoryPlatformStore {
         self.dashboards.write().insert(record.id.clone(), record);
     }
 
-    /// Keeps a project's on-call shifts.
-    pub fn seed_calendar_shifts(&self, project_id: &str, shifts: Vec<CalendarShiftEvent>) {
-        self.calendar_shifts
-            .write()
-            .insert(project_id.to_string(), shifts);
+    /// Keeps an on-call schedule of `project_id`, its shifts as worked out over any window:
+    /// a personal feed is rendered from the schedules its owner has a shift on, a project
+    /// feed from all, by name.
+    pub fn seed_calendar_schedule(&self, project_id: &str, segments: ScheduleSegments) {
+        let mut schedules = self.calendar_schedules.write();
+        let kept = schedules.entry(project_id.to_string()).or_default();
+        kept.retain(|schedule| schedule.schedule_id != segments.schedule_id);
+        kept.push(segments);
+    }
+
+    /// How many times schedules were worked out for a feed.
+    pub fn calendar_materializations(&self) -> usize {
+        self.calendar_materializations.load(Ordering::SeqCst)
     }
 
     /// Keeps a short link.
@@ -3528,17 +3635,25 @@ impl PlatformStore for InMemoryPlatformStore {
             .cloned())
     }
 
-    async fn find_status_page_owner_emails(
+    async fn find_status_page_notice_recipients(
         &self,
         status_page_id: &str,
         _creator_user_id: Option<&str>,
-    ) -> StoreResult<Vec<String>> {
+    ) -> StoreResult<Vec<NoticeRecipient>> {
         Ok(self
-            .status_page_owner_emails
+            .status_page_notice_recipients
             .read()
             .get(status_page_id)
             .cloned()
             .unwrap_or_default())
+    }
+
+    async fn find_status_page_name(&self, status_page_id: &str) -> StoreResult<Option<String>> {
+        Ok(self
+            .subscriber_policies
+            .read()
+            .get(status_page_id)
+            .map(|policy| policy.page_title.clone()))
     }
 
     async fn get_scheduled_maintenance(
@@ -3937,22 +4052,155 @@ impl PlatformStore for InMemoryPlatformStore {
         Ok(())
     }
 
-    async fn list_calendar_shifts(
+    async fn record_calendar_feed_fetch(&self, fetched: &CalendarFeedRecord) -> StoreResult<()> {
+        if let Some(kept) = self.calendar_feeds.write().get_mut(&fetched.id) {
+            kept.fetch_count = fetched.fetch_count;
+            kept.last_fetched_at = fetched.last_fetched_at;
+            kept.last_fetched_client = fetched.last_fetched_client.clone();
+            kept.last_render_truncated = fetched.last_render_truncated;
+        }
+        Ok(())
+    }
+
+    /// In memory nobody is a member of a project: membership is kept in the database.
+    async fn list_member_project_ids(&self, _user_id: &str) -> StoreResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    /// In memory a person can hold a shift on the seeded schedules
+    /// ([`InMemoryPlatformStore::seed_calendar_schedule`]) of `project_ids` they have a shift
+    /// on, and every project is nameless.
+    async fn list_user_shift_schedules(
+        &self,
+        user_id: &str,
+        project_ids: &[String],
+        _window_start: DateTime<Utc>,
+        _window_end: DateTime<Utc>,
+    ) -> StoreResult<Vec<UserShiftSchedule>> {
+        let seeded = self.calendar_schedules.read();
+        Ok(project_ids
+            .iter()
+            .flat_map(|project_id| {
+                seeded
+                    .get(project_id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|segments| {
+                        segments
+                            .shifts
+                            .iter()
+                            .any(|shift| shift.user_id.eq_ignore_ascii_case(user_id))
+                    })
+                    .map(|segments| UserShiftSchedule {
+                        project_id: project_id.clone(),
+                        project_name: None,
+                        schedule: CalendarFeedSchedule {
+                            id: segments.schedule_id.clone(),
+                            shift_config_version: segments.shift_config_version,
+                            name: segments.schedule_name.clone(),
+                            timezone: segments.schedule_timezone.clone(),
+                        },
+                    })
+            })
+            .collect())
+    }
+
+    /// In memory every owner and project exists, and a schedule is one seeded
+    /// ([`InMemoryPlatformStore::seed_calendar_schedule`]): a personal feed's are those its
+    /// owner has a shift on, a project feed's every one, by name.
+    async fn read_calendar_feed_facts(
+        &self,
+        feed: &CalendarFeedRecord,
+        schedule_filter: Option<&str>,
+        _window_start: DateTime<Utc>,
+        _window_end: DateTime<Utc>,
+    ) -> StoreResult<CalendarFeedFacts> {
+        let seeded = self
+            .calendar_schedules
+            .read()
+            .get(&feed.project_id)
+            .cloned()
+            .unwrap_or_default();
+        let info = |segments: &ScheduleSegments| CalendarFeedSchedule {
+            id: segments.schedule_id.clone(),
+            shift_config_version: segments.shift_config_version,
+            name: segments.schedule_name.clone(),
+            timezone: segments.schedule_timezone.clone(),
+        };
+        let mut schedules: Vec<CalendarFeedSchedule> = match feed.kind {
+            CalendarFeedKind::ScheduledMaintenanceProject => Vec::new(),
+            CalendarFeedKind::OnCallSchedule => seeded
+                .iter()
+                .filter(|segments| feed.schedule_id.as_deref() == Some(&segments.schedule_id))
+                .map(info)
+                .collect(),
+            CalendarFeedKind::OnCallProject => seeded.iter().map(info).collect(),
+            CalendarFeedKind::OnCallUser => {
+                let owner = feed.user_id.as_deref().unwrap_or_default();
+                seeded
+                    .iter()
+                    .filter(|segments| {
+                        segments
+                            .shifts
+                            .iter()
+                            .any(|shift| shift.user_id.eq_ignore_ascii_case(owner))
+                    })
+                    .filter(|segments| schedule_filter.is_none_or(|id| segments.schedule_id == id))
+                    .map(info)
+                    .collect()
+            }
+        };
+        schedules.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        Ok(CalendarFeedFacts {
+            owner_exists: true,
+            owner_timezone: None,
+            project_exists: true,
+            project_name: None,
+            filter_schedule_name: schedule_filter.and_then(|id| {
+                seeded
+                    .iter()
+                    .find(|segments| segments.schedule_id == id)
+                    .map(|segments| segments.schedule_name.clone())
+            }),
+            schedules,
+        })
+    }
+
+    async fn materialize_calendar_schedules(
         &self,
         project_id: &str,
-        user_id: Option<&str>,
-        schedule_id: Option<&str>,
-    ) -> StoreResult<Vec<CalendarShiftEvent>> {
-        Ok(self
-            .calendar_shifts
+        schedules: &[CalendarFeedSchedule],
+        _window_start: DateTime<Utc>,
+        _window_end: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> StoreResult<Vec<ScheduleSegments>> {
+        self.calendar_materializations
+            .fetch_add(1, Ordering::SeqCst);
+        let seeded = self
+            .calendar_schedules
             .read()
             .get(project_id)
             .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|s| {
-                user_id.is_none_or(|u| s.user_id == u)
-                    && schedule_id.is_none_or(|sc| s.schedule_id == sc)
+            .unwrap_or_default();
+        Ok(schedules
+            .iter()
+            .map(|schedule| {
+                seeded
+                    .iter()
+                    .find(|segments| segments.schedule_id == schedule.id)
+                    .cloned()
+                    .unwrap_or_else(|| ScheduleSegments {
+                        schedule_id: schedule.id.clone(),
+                        schedule_name: schedule.name.clone(),
+                        schedule_timezone: schedule.timezone.clone(),
+                        project_id: project_id.to_string(),
+                        shift_config_version: schedule.shift_config_version,
+                        last_modified_at: now,
+                        truncated: false,
+                        shifts: Vec::new(),
+                        envelope: Vec::new(),
+                        envelope_truncated: false,
+                    })
             })
             .collect())
     }
@@ -4330,8 +4578,10 @@ pub struct PlatformDomainState {
     pub mail_service: Option<Arc<MailService>>,
     /// Render concurrency semaphore (`RENDER_CONCURRENCY = 4`).
     pub calendar_render_semaphore: Arc<Semaphore>,
-    /// Stale-while-error & body cache for `.ics` feeds keyed by feed ID.
-    pub calendar_body_cache: RwLock<HashMap<String, CachedCalendarBody>>,
+    /// The calendar feeds' bodies, kept 300 s, and their last good bodies, kept a day
+    /// (`OnCallCalendarFeedCache`): in the cache every process reads where the server has
+    /// Valkey ([`Self::for_server`]), else in this process.
+    pub calendar_feed_cache: CalendarFeedCache,
     /// 5s TTL + single-flight coordinator for `StatusAPI`.
     pub health_coordinator: Mutex<HealthCheckCoordinator>,
     /// Products switched off in memory (unit tests or `for_server` without PG).
@@ -4362,7 +4612,9 @@ pub struct PlatformDomainState {
     pub workspace_cache: Arc<dyn CacheBackend>,
     /// The same cache as [`Self::workspace_cache`], for the changes that
     /// happen in one step: taking and giving back the lock of an ask of a
-    /// project's members (`setStringIfNotExists`, `deleteKeyIfValue`).
+    /// project's members (`setStringIfNotExists`, `deleteKeyIfValue`), and
+    /// marking the team told about a status page subscriber unsubscribing
+    /// (`status-page-subscriber-unsubscribe-notice-*`).
     pub workspace_lock_cache: Arc<dyn AtomicCacheBackend>,
     /// The server's database service, with every table's hooks: what a route
     /// that saves records as its caller - through each table's own checks and
@@ -4475,7 +4727,7 @@ impl PlatformDomainState {
             rate_limit_store: rl_store,
             mail_service: None,
             calendar_render_semaphore: Arc::new(Semaphore::new(concurrency)),
-            calendar_body_cache: RwLock::new(HashMap::new()),
+            calendar_feed_cache: CalendarFeedCache::in_process(),
             health_coordinator: Mutex::new(HealthCheckCoordinator::default()),
             server_disabled_products: RwLock::new(BTreeMap::new()),
             server_products: RwLock::new(None),
@@ -4571,6 +4823,12 @@ impl PlatformDomainState {
         state.teams_connect = crate::teams_connect::TeamsConnectApp::from_env(env);
         state.slack_connect = crate::slack_connect::SlackConnectApp::from_env(env);
         state.oauth_states_in_valkey = oauth_states.as_valkey().is_some();
+        // Where the server has Valkey, every process keeps the feeds' bodies there, as Node
+        // kept them in Redis; without it, this process is the whole cluster.
+        if state.oauth_states_in_valkey {
+            state.calendar_feed_cache =
+                CalendarFeedCache::shared(Arc::clone(&oauth_states) as Arc<dyn CacheBackend>);
+        }
         state.oauth_state_cache = oauth_states;
         let ModelEventEmitters {
             audit,
@@ -4614,6 +4872,10 @@ impl PlatformDomainState {
     pub fn wiring(&self) -> Vec<(&'static str, bool)> {
         vec![
             ("oauth_states_in_valkey", self.oauth_states_in_valkey),
+            (
+                "calendar_feeds_cached_in_valkey",
+                self.calendar_feed_cache.is_shared(),
+            ),
             ("has_audit_emitter", self.audit_emitter.is_some()),
             ("has_workflow_emitter", self.workflow_emitter.is_some()),
             ("has_realtime_emitter", self.realtime_emitter.is_some()),
@@ -4657,6 +4919,13 @@ impl PlatformDomainState {
     /// Runs rules over the records there are already through `runs`.
     pub fn with_rule_runs(mut self, runs: Arc<dyn RuleRuns>) -> Self {
         self.rule_runs = Some(runs);
+        self
+    }
+
+    /// Keeps the calendar feeds' bodies in `cache` (a test's, shared by the states it
+    /// makes as a cluster's processes share Valkey).
+    pub fn with_calendar_feed_cache(mut self, cache: CalendarFeedCache) -> Self {
+        self.calendar_feed_cache = cache;
         self
     }
 

@@ -8,6 +8,7 @@ mod attribution_and_mobile_social;
 mod captcha;
 mod client_bodies;
 mod common;
+mod failed_sign_ins;
 mod first_account;
 mod message_limits;
 mod oidc_callbacks;

@@ -138,6 +138,9 @@ pub struct AdminConfigSnapshot {
     pub install_kind: String,
     /// The rows, `roles` empty.
     pub rows: Vec<ConfigurationRow>,
+    /// What the support bundle says of the same settings: `config`,
+    /// `configWarnings` and `settings`.
+    pub bundle: crate::support_bundle::BundleSettings,
 }
 
 impl AdminConfigSnapshot {
@@ -155,7 +158,11 @@ impl AdminConfigSnapshot {
                     .then(|| row_of(definition, setting, env, &install_kind))
             })
             .collect();
-        Self { install_kind, rows }
+        Self {
+            install_kind,
+            rows,
+            bundle: crate::support_bundle::BundleSettings::from_env(env),
+        }
     }
 
     /// The answer, with each setting's value in each role as `views` say it.
@@ -244,7 +251,7 @@ fn row_of(
     }
 }
 
-const fn secret_state_name(state: SecretState) -> &'static str {
+pub(crate) const fn secret_state_name(state: SecretState) -> &'static str {
     match state {
         SecretState::Set => "set",
         SecretState::Placeholder => "placeholder",

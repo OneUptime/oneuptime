@@ -20,12 +20,11 @@ use uuid::Uuid;
 
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
 use crate::ask_ai::tools::read_permissions_of;
+use crate::incidents_tool_reads::{self, no_monitor_named};
 use crate::investigation_card::row_uuid;
 use crate::pipelines::AiState;
 use crate::telemetry_read_scope::TelemetryScope;
-use crate::toolbox::{
-    setup_health_answer, PgClickHouseToolExecutor, ToolCallerContext, TELEMETRY_NOT_HELD_MESSAGE,
-};
+use crate::toolbox::{PgClickHouseToolExecutor, ToolCallerContext, TELEMETRY_NOT_HELD_MESSAGE};
 
 /// What the viewer is told when what the tool read cannot be held to what they may read.
 pub const EVIDENCE_NOT_LOADED_MESSAGE: &str = "This evidence could not be loaded.";
@@ -134,12 +133,6 @@ enum Records {
         table: &'static str,
         not_found: NotFound,
     },
-    /// The monitor `who_is_told` found (`monitorId`): when the viewer may not read it, the
-    /// answer names only what it was asked for.
-    FoundMonitor,
-    /// The project's monitors, on-call policies and status pages, counted again as the viewer
-    /// may count them (`get_setup_health`).
-    SetupHealth,
 }
 
 /// What a tool answers about a record the viewer may not read.
@@ -351,18 +344,12 @@ static HOLDINGS: &[Holding] = &[
         &[Reads::Table("Team")],
         &[Records::List("rows", "Team")],
     ),
-    rows_of(
-        &["who_is_told"],
-        &[Reads::Table("Monitor")],
-        &[
-            Records::FoundMonitor,
-            Records::List("onCallPolicies", "OnCallDutyPolicy"),
-        ],
-    ),
+    // Read by the incidents domain as the viewer ([`read_incidents_for_viewer`]).
+    rows_of(&["who_is_told"], &[Reads::Table("Monitor")], &[]),
     rows_of(
         &["get_setup_health"],
         &[Reads::AnyOf(SETUP_HEALTH_READERS)],
-        &[Records::SetupHealth],
+        &[],
     ),
     // OneUptime's own docs and Dashboard pages: nothing of the project's.
     rows_of(
@@ -591,6 +578,9 @@ pub(crate) async fn run_for_viewer(
             return Err(format!("Permission denied for tool: {tool_name}"));
         }
     }
+    if let Some(read) = read_incidents_for_viewer(service, viewer, project, tool_name, args).await {
+        return read;
+    }
 
     let mut executor = PgClickHouseToolExecutor::new(
         pool.clone(),
@@ -619,6 +609,36 @@ pub(crate) async fn run_for_viewer(
         return Ok(outcome);
     }
     hold_records(service, viewer, holding.records, args, outcome).await
+}
+
+/// `who_is_told` and `get_setup_health`, read by the incidents domain as the viewer, as Node ran
+/// every tool again under the viewer's own props: Setup Health as they may see it, and a
+/// monitor's chain without what they may not read of it. The monitor itself must be one they
+/// may read, or it is not found, in Node's words. `None` for any other tool.
+async fn read_incidents_for_viewer(
+    service: &PgService,
+    viewer: &InteractionProps,
+    project: Uuid,
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Option<Result<ToolExecutionOutcome, String>> {
+    let args = Value::Object(args.clone());
+    let read = match incidents_tool_reads::read(None, project, viewer, tool_name, &args).await? {
+        Ok(read) => read,
+        Err(error) => return Some(Err(error)),
+    };
+    if let Some(monitor) = read.found_monitor.filter(|_| !sees_everything(viewer)) {
+        match readable(service, viewer, "Monitor", &[monitor.to_string()]).await {
+            Ok(kept) if kept.contains(&monitor) => {}
+            Ok(_) => {
+                return Some(Err(no_monitor_named(
+                    incidents_tool_reads::monitor_argument(&args),
+                )))
+            }
+            Err(error) => return Some(Err(error)),
+        }
+    }
+    Some(Ok(read.into_outcome()))
 }
 
 /// The resources whose rows of each of `tables` `viewer` may read.
@@ -837,34 +857,6 @@ async fn hold_records(
                     }
                 }
             }
-            Records::FoundMonitor => {
-                let Some(id) = answer
-                    .get("monitorId")
-                    .and_then(Value::as_str)
-                    .and_then(|id| Uuid::parse_str(id.trim()).ok())
-                else {
-                    continue;
-                };
-                if !readable(service, viewer, "Monitor", &[id.to_string()])
-                    .await?
-                    .contains(&id)
-                {
-                    let asked = args
-                        .get("monitor")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    answer.insert("monitor".to_string(), Value::String(asked));
-                    answer.insert("monitorId".to_string(), Value::Null);
-                }
-            }
-            Records::SetupHealth => {
-                return Ok(setup_health_answer(
-                    counted(service, viewer, "Monitor").await?,
-                    counted(service, viewer, "OnCallDutyPolicy").await?,
-                    counted(service, viewer, "StatusPage").await?,
-                ));
-            }
         }
     }
     if let Some(count) = answer.get("count").and_then(Value::as_u64) {
@@ -879,29 +871,6 @@ async fn hold_records(
             .map(|count| count.saturating_sub(left_out)),
         error_message: None,
     })
-}
-
-/// How many records of `table` `viewer` may read in the project: none of a table they may not
-/// read at all.
-async fn counted(
-    service: &PgService,
-    viewer: &InteractionProps,
-    table: &str,
-) -> Result<i64, String> {
-    let Some(descriptor) = find_table(table) else {
-        return Ok(0);
-    };
-    match service
-        .count_by(descriptor, Map::new(), None, viewer, false)
-        .await
-    {
-        Ok(counted) => Ok(i64::try_from(counted.count).unwrap_or(i64::MAX)),
-        Err(error) if is_refusal(&error) => Ok(0),
-        Err(error) => {
-            tracing::warn!(%error, table, "a viewer's records were not counted");
-            Err(EVIDENCE_NOT_LOADED_MESSAGE.to_string())
-        }
-    }
 }
 
 /// Whether the model service refused the read itself: the viewer may not read the table.
@@ -979,8 +948,6 @@ mod tests {
                     | Records::Asked { table, .. } => vec![table],
                     Records::Kinds { tables, .. } => tables.iter().map(|(_, t)| *t).collect(),
                     Records::Probes => vec!["Probe"],
-                    Records::FoundMonitor => vec!["Monitor"],
-                    Records::SetupHealth => vec!["Monitor", "OnCallDutyPolicy", "StatusPage"],
                 };
                 for table in tables {
                     assert!(find_table(table).is_some(), "{table}");

@@ -18,6 +18,7 @@ use ou_domain_platform::status_page_uptime::compute_uptime_history;
 use ou_domain_platform::testing::postgres;
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::sync::Arc;
 use uuid::Uuid;
 
 fn listed_resources(world: &Announcements) -> Value {
@@ -300,7 +301,7 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
 {
     postgres(async {
         let (state, store) = common::twin_platform();
-        let router = common::router(state);
+        let router = common::router(Arc::clone(&state));
         let now = Utc::now();
 
         let project = new_id();
@@ -799,6 +800,10 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
             .await?;
 
         // 1. OVERVIEW endpoint: full StatusPageAPI payload + Cache-Control + ETag + 304!
+        // The uptime window is counted back from the clock in 10-second ticks, so the
+        // two requests that follow are held to one instant: a tick boundary falling
+        // between them would give the second a new ETag and a 200.
+        state.config.set_now(Some(Utc::now()));
         let ov_resp = send(
             &router,
             Method::GET,
@@ -822,6 +827,7 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
         )
         .await?;
         assert_eq!(ov_304.status, StatusCode::NOT_MODIFIED);
+        state.config.set_now(None);
         let ov_post = send(
             &router,
             Method::POST,

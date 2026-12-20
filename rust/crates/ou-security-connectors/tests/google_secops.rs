@@ -1776,3 +1776,95 @@ fn every_pass_s_budget_is_declared_together_with_a_four_minute_clock() {
     assert_eq!(budget.max_events, Some((20 + 200) * 1000 + 16 * 1000));
     assert_eq!(budget.max_duration, Some(StdDuration::from_secs(240)));
 }
+
+#[tokio::test]
+async fn enterprise_ioc_matches_sends_query_retries_401_and_handles_empty_and_bad_bodies() -> Outcome
+{
+    let account = Arc::new(ServiceAccount::new()?);
+    let calls = Mutex::new(0usize);
+    let api = FakeApi::new({
+        let account = Arc::clone(&account);
+        move |request, _| {
+            if request.url == TOKEN_URI {
+                let Some(_) = account.claims(request) else {
+                    return Ok(answer(400, &json!({ "error": "invalid_grant" })));
+                };
+                return Ok(answer(
+                    200,
+                    &json!({ "access_token": ACCESS_TOKEN, "expires_in": 3600 }),
+                ));
+            }
+            let mut n = calls.lock();
+            *n += 1;
+            assert_eq!(
+                path_of(request),
+                format!("{INSTANCE_PATH}/legacy:legacySearchEnterpriseWideIoCs")
+            );
+            assert_eq!(
+                query_of(request, "maxMatchesToReturn").as_deref(),
+                Some("10000")
+            );
+            assert_eq!(
+                query_of(request, "addMandiantAttributes").as_deref(),
+                Some("true")
+            );
+            Ok(match *n {
+                1 => google_error(401, "UNAUTHENTICATED", "expired", None),
+                2 => answer(
+                    200,
+                    &json!({
+                        "matches": [{ "artifactIndicator": { "domain": "c2.example" } }],
+                        "moreDataAvailable": true,
+                    }),
+                ),
+                3 => HttpResponse {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body_text: String::new(),
+                    body_json: None,
+                },
+                _ => HttpResponse {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body_text: "<html>oops</html>".to_string(),
+                    body_json: None,
+                },
+            })
+        }
+    });
+    let transport: Arc<dyn ou_security_connectors::ConnectorTransport> = api.clone();
+    let cfg = settings(&account, true);
+    let result = ou_security_connectors::google_secops::search_enterprise_ioc_matches(
+        &cfg,
+        polled(),
+        10_000,
+        &transport,
+    )
+    .await?;
+    assert_eq!(result.matches.len(), 1);
+    assert!(result.more_data_available);
+
+    // Empty body parses as zero matches.
+    let empty = ou_security_connectors::google_secops::search_enterprise_ioc_matches(
+        &cfg,
+        polled(),
+        10_000,
+        &transport,
+    )
+    .await?;
+    assert!(empty.matches.is_empty());
+    assert!(!empty.more_data_available);
+
+    // Non-JSON body returns a clear error.
+    let bad = ou_security_connectors::google_secops::search_enterprise_ioc_matches(
+        &cfg,
+        polled(),
+        10_000,
+        &transport,
+    )
+    .await;
+    assert!(bad.err().is_some_and(|e| e
+        .message()
+        .contains("IOC matches search returned a non-JSON body")));
+    Ok(())
+}

@@ -575,6 +575,57 @@ async fn group_d_cloud_streaming_rotation_azure_state_label_rbac_and_added_metri
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(cap_err["message"], ADDED_METRIC_RESOURCE_FULL);
 
+    // What reads an added metric (#15682) returns real reader results for added metrics and
+    // refuses unknown keys.
+    let (st, _, readers) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/cloud-connection/resource-metrics/{cr_visible}/readers"),
+        &owner_jwt,
+        project_id,
+        Some(json!({ "key": res_key })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{readers}");
+    assert_eq!(readers["readers"], json!([]));
+    assert_eq!(readers["hidden"], json!(0));
+    assert_eq!(readers["uncheckedKinds"], json!([]));
+    assert_eq!(readers["hiddenByKind"], json!({}));
+
+    let (st, _, not_added) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/cloud-connection/resource-metrics/{cr_visible}/readers"),
+        &owner_jwt,
+        project_id,
+        Some(json!({ "key": "resource|aws::ec2::instance|nowhere|aws/ec2|nothing" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{not_added}");
+    assert_eq!(
+        not_added["message"],
+        "This metric is not added to what this resource's cloud connection reads."
+    );
+
+    // Why a key metric did not report (#15682) explains catalog key metrics of the resource.
+    let (st, _, unreported) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/cloud-connection/resource-metrics/{cr_visible}/unreported"),
+        &owner_jwt,
+        project_id,
+        Some(json!({ "keys": ["aws/ec2|cpuutilization"] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{unreported}");
+    assert_eq!(
+        unreported["metrics"].as_array().map(Vec::len),
+        Some(1),
+        "{unreported}"
+    );
+    assert_eq!(unreported["metrics"][0]["key"], "aws/ec2|cpuutilization");
+    assert_eq!(unreported["metrics"][0]["name"], "CPUUtilization");
+
     // Remove CPUUtilization by key -> 9 remain persisted in Postgres CloudConnection.addedMetrics!
     let (st, _, rem_res) = send_json(
         &app,

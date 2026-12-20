@@ -26,6 +26,7 @@ Docker Compose держит каждое хранилище данных в то
 | `oneuptime_valkey` | Ничего, если не задано `VALKEY_APPEND_ONLY=yes`: тогда кэш OneUptime. | Ничего, что нужно сохранять: задания, ожидающие выполнения, находятся в PostgreSQL. | Восстанавливать нечего. OneUptime снова заполнит свой кэш. | Нет. Пока Valkey не отвечает: **Valkey** (`valkey`). Когда он не может писать в том: **Сохранение на диск Valkey** (`valkey-persistence-failed`). |
 | `oneuptime_clamav` | Сигнатуры вредоносного ПО ClamAV, когда его запускает `COMPOSE_PROFILES=clamav`. | Повторная загрузка сигнатур. Пока ClamAV не отвечает, загрузки файлов отклоняются. | Восстанавливать нечего: ClamAV загружает их при запуске. | Нет. |
 | `oneuptime_sip-voice-gateway-voices` | Голоса Piper, положенные в него для SIP Voice Gateway, когда его запускает `COMPOSE_PROFILES=sip-voice-gateway`. | Эти голоса. Пока их не положат обратно, шлюз озвучивает звонки с помощью eSpeak-NG из своего образа. | Положите в него снова файлы Piper `.onnx` и их файлы `.onnx.json` (см. [SMS и звонки в изолированной сети](/docs/self-hosted/air-gapped-sms-and-calls)). | Нет. |
+| `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
 
 Две вещи в папке `oneuptime` так же важны:
 
@@ -46,6 +47,8 @@ Docker Compose держит каждое хранилище данных в то
 | `data-<release>-clickhouse-keeper-0`, `-1`, `-2` | С оператором Altinity: ClickHouse Keeper, который хранит записи о реплицируемых таблицах. | Один том: ничего, так как два других по-прежнему согласны между собой. Больше одного: таблицы ClickHouse могут перейти в режим только для чтения, и новая телеметрия не сохраняется. | Один том: новый догоняет два других. Больше одного: когда Keeper заработает, выполните [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica) для каждой таблицы в режиме только для чтения. | **Состояние OneUptime > ClickHouse** показывает реплики в режиме только для чтения и подключение к Keeper (Enterprise Edition). |
 
 Ключи хранятся не на томе: чарт держит их в Secret `<release>-secrets`, если вы не задали их в значениях Helm. `helm uninstall` оставляет этот Secret и тома на месте, а удаление пространства имён удаляет и то и другое. Храните копию ключей за пределами кластера: см. [Сохраните ключи](/docs/installation/kubernetes#сохраните-ключи).
+
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
 
 ## Сколько может потерять резервная копия
 

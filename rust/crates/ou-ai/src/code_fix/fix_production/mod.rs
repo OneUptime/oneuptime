@@ -11,6 +11,7 @@
 //! - [`log_verdict`]: the LogPattern check's decisions (`LogFixVerdict`).
 //! - [`metric_verdict`]: the MetricHealth check's decisions (`MetricFixVerdict`).
 //! - [`cost_verdict`]: the CostOptimization check's decisions (`CostOptimizationFixVerdict`).
+//! - [`rum_ux_verdict`]: the RumUx check's decisions (`RumUxFixVerdict`).
 //! - [`follow_up`]: what follows a verdict, decided: the comment on the pull request and
 //!   whether a second round starts on its own (`FixRegressionFollowUp`).
 //! - [`feed`]: what a decided check says on an incident's or an alert's feed
@@ -32,6 +33,7 @@ pub mod performance_verdict;
 pub mod picker;
 pub mod profile_verdict;
 pub mod recurrence_verdict;
+pub mod rum_ux_verdict;
 pub mod side_effect_guard;
 pub mod telemetry;
 pub mod telemetry_verdict;

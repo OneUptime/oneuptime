@@ -36,7 +36,7 @@ percent-encoding.workspace = true
 quick-xml.workspace = true
 rand.workspace = true
 reqwest.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["net"] }
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true

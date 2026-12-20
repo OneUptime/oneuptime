@@ -357,6 +357,7 @@ pub async fn start_with_auth(
         &composition.database,
         &composition.config,
         env,
+        &composition.edition,
     );
     let workflow_executor = Arc::new(WorkflowJobExecutor::new(workflow_engine));
 

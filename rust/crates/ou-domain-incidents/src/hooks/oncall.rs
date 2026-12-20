@@ -10,6 +10,9 @@ use super::{
 use crate::live_notifications::{
     normalize_external_calendar_link, HOLIDAYS_PER_CALENDAR, HOLIDAY_MAX_LENGTH_IN_DAYS,
 };
+use crate::paging_feed::run_text::is_run_status_feed_news;
+use crate::paging_feed::runs::tell_run;
+use crate::paging_feed::{PagingFeedDeps, RunFeedNews};
 use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use crate::schedule_math::{move_moment_to_timezone, move_restriction_times_json_to_timezone};
 use async_trait::async_trait;
@@ -30,6 +33,7 @@ use ou_model_hooks::js;
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::record_follow_up;
 use ou_model_hooks::resource_rules::{apply_rules_to_new_resource, ruled_resource};
+use ou_model_hooks::DashboardUrl;
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
 use ou_notifications::email_settings::{
     read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
@@ -178,7 +182,13 @@ pub(super) fn register(
             }),
         )?;
     }
-    registry.register("OnCallDutyPolicyExecutionLog", Arc::new(RunHooks))?;
+    registry.register(
+        "OnCallDutyPolicyExecutionLog",
+        Arc::new(RunHooks {
+            postgres: deps.postgres.clone(),
+            dashboard_url: deps.dashboard_url.clone(),
+        }),
+    )?;
     registry.register(
         "UserOnCallLog",
         Arc::new(PageHooks {
@@ -3144,7 +3154,24 @@ pub struct OnCallRunCreateCarryForward {
 }
 
 /// A run of an on-call policy (`OnCallDutyPolicyExecutionLogService`).
-struct RunHooks;
+struct RunHooks {
+    postgres: Option<PgPool>,
+    /// Where the Dashboard is, for the policy's link in its record's feed.
+    dashboard_url: DashboardUrl,
+}
+
+impl RunHooks {
+    /// What a run written through the records' service tells its record's feed with
+    /// ([`crate::paging_feed::runs`]).
+    fn feed<'a>(&'a self, ctx: HookContext<'a>) -> Option<PagingFeedDeps<'a>> {
+        Some(PagingFeedDeps {
+            pool: self.postgres.as_ref()?,
+            service: ctx.service,
+            dashboard_url: &self.dashboard_url,
+            run_messages: None,
+        })
+    }
+}
 
 /// When paging starts, in Node's words for a run that waits for no hours of its own
 /// (`getOnCallPolicyRunWaitingMessage` and `WorkingHours.describeMoment`, in UTC): the day
@@ -3247,6 +3274,49 @@ impl ModelHooks for RunHooks {
             create_by,
             CarryForward::new(OnCallRunCreateCarryForward { is_policy_archived }),
         ))
+    }
+
+    /// A policy's run says in its record's feed that it started paging, or that it waits to
+    /// (`onCreateSuccess`); an archived policy's run, a direct page and a test page say
+    /// nothing as they are created.
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let run_id = created
+            .get("_id")
+            .and_then(read_id)
+            .and_then(|id| Uuid::parse_str(&id).ok());
+        if let (Some(feed), Some(run_id)) = (self.feed(ctx), run_id) {
+            tell_run(feed, run_id, RunFeedNews::Created).await;
+        }
+        Ok(created)
+    }
+
+    /// Each run an update gives a status that is news says in its record's feed how it ended
+    /// (`onUpdateSuccess`, `addRunStatusToFeed`).
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let status = on_update
+            .update_by
+            .data
+            .get("status")
+            .and_then(Value::as_str);
+        if !is_run_status_feed_news(status) {
+            return Ok(());
+        }
+        if let Some(feed) = self.feed(ctx) {
+            for run_id in updated_ids {
+                tell_run(feed, *run_id, RunFeedNews::StatusWritten).await;
+            }
+        }
+        Ok(())
     }
 }
 

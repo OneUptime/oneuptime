@@ -42,6 +42,10 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "production checks with LiveDomainVerifier",
     ),
     (
+        "Checking an address is not served by this OneUptime server yet.",
+        "only a store without a PostgreSQL pool answers it",
+    ),
+    (
         "Connecting GitHub is not served by this OneUptime server yet.",
         "a constant nothing reads: GitHub connects through its live routes",
     ),
@@ -110,11 +114,23 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "only a server composed without security connections, its hooked database service or a PostgreSQL pool answers it",
     ),
     (
+        "Reading automatic response policies is not served by this OneUptime server yet.",
+        "only a store without a PostgreSQL pool answers it",
+    ),
+    (
         "Reading how far an erasure has got is not served by this OneUptime server yet.",
         "only a store without a PostgreSQL pool answers it",
     ),
     (
+        "Reading an incident's security cases is not served by this OneUptime server yet.",
+        "only a store without a PostgreSQL pool answers it",
+    ),
+    (
         "Reading what OneUptime protects is not served by this OneUptime server yet.",
+        "only a store without a PostgreSQL pool answers it",
+    ),
+    (
+        "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
         "only a store without a PostgreSQL pool answers it",
     ),
     (

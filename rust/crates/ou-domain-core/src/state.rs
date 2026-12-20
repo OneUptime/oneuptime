@@ -3882,6 +3882,32 @@ pub trait NetworkInventoryStore: Send + Sync {
     ) -> Result<Option<crate::cloud_reads::collection::CollectionTarget>, DomainError> {
         Ok(None)
     }
+    /// What a resource's `unreported` route reads of it and of the connection it is linked to
+    /// (`CloudResourceMetrics.loadTarget`, #9569).
+    async fn get_cloud_resource_unreported_target(
+        &self,
+        _project_id: &str,
+        _resource_id: &str,
+    ) -> Result<Option<crate::cloud_reads::unreported::UnreportedTarget>, DomainError> {
+        Ok(None)
+    }
+    /// What reads an added cloud metric applying to `resource_id`, scoped to `props`
+    /// (`CloudResourceMetrics.readersOf`, #9807).
+    async fn find_cloud_added_metric_readers_as_caller(
+        &self,
+        _project_id: &str,
+        _resource_id: &str,
+        _key: &str,
+        _props: &InteractionProps,
+        _records: Option<Arc<ou_db_pg::PgService>>,
+        _billing_enabled: bool,
+    ) -> Result<crate::cloud_reads::added_metric_readers::CloudAddedMetricReaders, DomainError>
+    {
+        Err(DomainError::BadData(
+            crate::cloud_reads::added_metric_readers::NO_CONNECTION_FOR_ADDED_METRICS_MESSAGE
+                .to_string(),
+        ))
+    }
     /// Saves the full `CloudAddedMetric` list for a cloud connection (`#14159`).
     async fn save_cloud_connection_added_metrics(
         &self,
@@ -6582,6 +6608,26 @@ impl NetworkInventoryStore for InMemoryCoreStore {
                 )),
                 telemetry_attributes: None,
             }],
+        }))
+    }
+
+    async fn get_cloud_resource_unreported_target(
+        &self,
+        _project_id: &str,
+        resource_id: &str,
+    ) -> Result<Option<crate::cloud_reads::unreported::UnreportedTarget>, DomainError> {
+        let rid = resource_id.to_ascii_lowercase();
+        Ok(Some(crate::cloud_reads::unreported::UnreportedTarget {
+            provider: "aws".to_string(),
+            resource_type: "AWS::EC2::Instance".to_string(),
+            account_id: "123456789012".to_string(),
+            region: "us-east-1".to_string(),
+            created_at: None,
+            provider_resource_id: Some(format!(
+                "arn:aws:ec2:us-east-1:123456789012:instance/{rid}"
+            )),
+            telemetry_attributes: None,
+            connection: None,
         }))
     }
 

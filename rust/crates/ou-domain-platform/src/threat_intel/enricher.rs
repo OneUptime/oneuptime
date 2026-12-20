@@ -80,6 +80,23 @@ async fn project_has_indicators(ch: &ClickHouseClient, project_id: Uuid) -> Resu
             }
         }
     }
+    let has = has_indicators_for_project(ch, project_id).await?;
+    if let Ok(mut known) = HAS_INDICATORS.lock() {
+        known.insert(project_id, (has, Instant::now()));
+    }
+    Ok(has)
+}
+
+/// `ThreatIntelIndicatorService.hasIndicatorsForProject`: whether the project holds any indicator
+/// row at all, read now.
+///
+/// # Errors
+///
+/// When ClickHouse cannot be read.
+pub async fn has_indicators_for_project(
+    ch: &ClickHouseClient,
+    project_id: Uuid,
+) -> Result<bool, String> {
     let mut statement = Statement::from_sql("SELECT 1 FROM ");
     statement.push_identifier(ch.database());
     statement.push_sql(".ThreatIntelIndicatorItemV1 WHERE projectId = ");
@@ -95,11 +112,7 @@ async fn project_has_indicators(ch: &ClickHouseClient, project_id: Uuid) -> Resu
         )
         .await
         .map_err(|error| error.to_string())?;
-    let has = !rows.is_empty();
-    if let Ok(mut known) = HAS_INDICATORS.lock() {
-        known.insert(project_id, (has, Instant::now()));
-    }
-    Ok(has)
+    Ok(!rows.is_empty())
 }
 
 /// An observable as indicators are kept: an address the one way, anything else trimmed and in

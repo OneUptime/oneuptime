@@ -145,6 +145,12 @@ spec:
             {{- end }}
             - name: PORT
               value: {{ $.Values.ingest.ports.http | quote }}
+            # Where this pod hands the telemetry its log still holds as it stops
+            # while ClickHouse is away: another pod of this Deployment, which keeps it
+            # in its own log and writes it to ClickHouse (#14872). A Deployment's
+            # pods keep no disk, so it would go with the pod.
+            - name: TELEMETRY_WAL_HANDOFF_URL
+              value: {{ printf "http://%s-ingest.%s.svc.%s:%v" $.Release.Name $.Release.Namespace $.Values.global.clusterDomain $.Values.ingest.ports.http | quote }}
             - name: APP_ROLE
               value: {{ $.Values.ingest.role | default "ingest" | quote }}
             {{- if $.Values.ingest.enabledFeatures }}

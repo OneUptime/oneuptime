@@ -2131,6 +2131,17 @@ impl ScheduleResolution {
         policy_id: Option<&str>,
         at: DateTime<Utc>,
     ) -> Option<String> {
+        Self::current_on_call(layers, overrides, policy_id, at).map(|ev| ev.user_id)
+    }
+
+    /// The slice on call at exact timestamp `at` (if any): who is on call, and - where an
+    /// override put them there - whom they stand in for (`getCurrentOnCallInSchedule`).
+    pub fn current_on_call(
+        layers: &[LayerInput],
+        overrides: &[UserOverrideRecord],
+        policy_id: Option<&str>,
+        at: DateTime<Utc>,
+    ) -> Option<ScheduleEvent> {
         let res = Self::resolve(
             layers,
             overrides,
@@ -2142,7 +2153,6 @@ impl ScheduleResolution {
         res.events
             .into_iter()
             .find(|ev| ev.starts_at <= at && at < ev.ends_at)
-            .map(|ev| ev.user_id)
     }
 
     /// Resolves the "next in rotation" backup user at timestamp `at` for a schedule, as

@@ -49,7 +49,7 @@ const LATER_SHA: &str = "ffeeddccbbaa99887766554433221100ffeeddcc";
 const EARLIER_SHA: &str = "0011223344556677889900aabbccddeeff001122";
 
 /// The tables the checks read.
-const CLICKHOUSE_TABLES: [&str; 8] = [
+const CLICKHOUSE_TABLES: [&str; 10] = [
     "ChangeEventV1",
     "ExceptionItemV3",
     "SpanItemV3",
@@ -58,6 +58,8 @@ const CLICKHOUSE_TABLES: [&str; 8] = [
     "MetricItemV3",
     "KubernetesCostAllocationV1",
     "CloudCostV1",
+    "RumSessionV1",
+    "RumProductAnalyticsEventV1",
 ];
 
 fn precise(at: DateTime<Utc>) -> String {
@@ -3089,5 +3091,532 @@ async fn a_regressed_fix_is_commented_on_once_and_costs_its_lane_its_autonomy() 
             "<!-- oneuptime-fix-production-verdict:{second} -->\n\n### OneUptime: Production verification complete\n\nProduction verification finished for this pull request. Open OneUptime to see the verdict.\n\n<sub>Production telemetry is not posted on public repositories by default.</sub>"
         )
     );
+    Ok(())
+}
+
+impl Harness {
+    /// The sessions of RUM app `app_id`, one starting at each of `times` through `routes`, the
+    /// i-th with `rage_clicks(i)` rage clicks, reporting `app_version`.
+    async fn rum_sessions(
+        &self,
+        app_id: Uuid,
+        times: &[DateTime<Utc>],
+        routes: &[&str],
+        rage_clicks: impl Fn(usize) -> i32,
+        app_version: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let routes: Vec<String> = routes
+            .iter()
+            .map(|route| format!("https://shop.example.com{route}"))
+            .collect();
+        let lines: String = times
+            .iter()
+            .enumerate()
+            .map(|(index, time)| {
+                format!(
+                    "{}\n",
+                    json!({
+                        "_id": Uuid::new_v4().to_string(),
+                        "projectId": self.project_id.to_string(),
+                        "rumApplicationId": app_id.to_string(),
+                        "primaryEntityId": app_id.to_string(),
+                        "primaryEntityType": "RealUserMonitor",
+                        "sessionId": format!("{app_id}-{}", time.timestamp_nanos_opt().unwrap_or_default()),
+                        "startTime": precise(*time),
+                        "version": 2,
+                        "isFinalized": true,
+                        "rageClickCount": rage_clicks(index),
+                        "entryUrl": routes.first().cloned().unwrap_or_default(),
+                        "routes": routes,
+                        "appVersion": app_version,
+                        "retentionDate": "2099-01-01 00:00:00",
+                        "createdAt": to_the_second(*time),
+                    })
+                )
+            })
+            .collect();
+        self.clickhouse
+            .insert_json_each_row_bytes("RumSessionV1Local", lines.as_bytes())
+            .await?;
+        Ok(())
+    }
+
+    /// One reading of RUM app `app_id`'s Web Vital `name` on `route`, `value` at each of `times`.
+    async fn web_vitals(
+        &self,
+        app_id: Uuid,
+        name: &str,
+        route: &str,
+        times: &[DateTime<Utc>],
+        value: f64,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let lines: String = times
+            .iter()
+            .map(|time| {
+                format!(
+                    "{}\n",
+                    json!({
+                        "_id": Uuid::new_v4().to_string(),
+                        "projectId": self.project_id.to_string(),
+                        "primaryEntityId": app_id.to_string(),
+                        "primaryEntityType": "RealUserMonitor",
+                        "name": name,
+                        "time": precise(*time),
+                        "timeUnixNano": time.timestamp_nanos_opt().unwrap_or_default(),
+                        "metricPointType": "Gauge",
+                        "value": value,
+                        "attributes": { "app.route": route },
+                        "entityKeys": [],
+                        "retentionDate": to_the_second(*time + Duration::days(30)),
+                        "createdAt": to_the_second(*time),
+                    })
+                )
+            })
+            .collect();
+        self.clickhouse
+            .insert_json_each_row_bytes("MetricItemV3Local", lines.as_bytes())
+            .await?;
+        Ok(())
+    }
+
+    /// A session of RUM app `app_id` at `at`, of the person `visitor`, that viewed `pages` in
+    /// order, a minute apart.
+    async fn product_session(
+        &self,
+        app_id: Uuid,
+        session_id: &str,
+        visitor: &str,
+        at: DateTime<Utc>,
+        pages: &[&str],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let lines: String = pages
+            .iter()
+            .enumerate()
+            .map(|(index, page)| {
+                let time = at + Duration::minutes(i64::try_from(index).unwrap_or_default());
+                format!(
+                    "{}\n",
+                    json!({
+                        "projectId": self.project_id.to_string(),
+                        "rumApplicationId": app_id.to_string(),
+                        "kind": "page",
+                        "name": page,
+                        "time": precise(time),
+                        "sessionId": session_id,
+                        "visitorId": visitor,
+                        "identifiedUserKey": "",
+                        "page": page,
+                    })
+                )
+            })
+            .collect();
+        self.clickhouse
+            .insert_json_each_row_bytes("RumProductAnalyticsEventV1Local", lines.as_bytes())
+            .await?;
+        Ok(())
+    }
+
+    /// A saved funnel of RUM app `app_id` from the cart to the checkout, within an hour.
+    async fn saved_funnel(&self, app_id: Uuid) -> Result<Uuid, Box<dyn std::error::Error>> {
+        sqlx::query(
+            r#"INSERT INTO "RumApplication" ("_id", "version", "projectId", "name", "slug",
+                   "appIdentifier", "isArchived")
+               VALUES ($1, 1, $2, 'storefront-web', $3, 'storefront-web', false)"#,
+        )
+        .bind(app_id)
+        .bind(self.project_id)
+        .bind(format!("storefront-web-{app_id}"))
+        .execute(&self.pool)
+        .await?;
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "RumProductAnalyticsSavedView" ("_id", "version", "projectId",
+                   "rumApplicationId", "name", "viewType", "definition")
+               VALUES ($1, 1, $2, $3, 'Checkout', 'funnel', $4)"#,
+        )
+        .bind(id)
+        .bind(self.project_id)
+        .bind(app_id)
+        .bind(json!({
+            "steps": [{ "kind": "page", "name": "/cart" }, { "kind": "page", "name": "/checkout" }],
+            "windowMs": 3_600_000,
+        }))
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// A merged fix of the RUM insight of `insight_type` with `evidence`, watched for its users.
+    async fn rum_fix(
+        &self,
+        insight_type: &str,
+        evidence: Value,
+        merged_ago: Duration,
+    ) -> Result<(Uuid, Uuid), Box<dyn std::error::Error>> {
+        let insight_id = self.insight(insight_type, evidence).await?;
+        let run_id = self.run("CodeRequest", None, Some(insight_id)).await?;
+        let fix_id = self
+            .merged_fix(Some(run_id), merged_ago, Some("RumUx"), Some(FIX_SHA))
+            .await?;
+        Ok((fix_id, insight_id))
+    }
+}
+
+/// A frustration fix of a route, watched by its sessions: the day before the merge, every
+/// session on the checkout rage-clicked; since the deploy - its version reported by the app, so
+/// only its sessions count - one in five does, and other pages' sessions are not read. That is
+/// verified and resolves the insight; the baseline keeps Node's keys.
+#[tokio::test]
+async fn a_frustration_fix_is_verified_when_its_routes_sessions_frustrate_far_less() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let app_id = Uuid::new_v4();
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let (fix_id, insight_id) = h
+        .rum_fix(
+            "RumFrustrationSpike",
+            json!({ "rumFrustration": {
+                "rumApplicationId": app_id.to_string(), "rumApplicationName": "storefront-web",
+                "route": "/checkout", "dominantSignal": "rageClicks",
+            } }),
+            merged_ago,
+        )
+        .await?;
+    // The day before the merge: 60 sessions through the checkout, each with 2 rage clicks; and 40
+    // on the home page with none, which are not the route's.
+    h.rum_sessions(
+        app_id,
+        &spread(merged_at, 1, 60),
+        &["/checkout"],
+        |_| 2,
+        "2.3.1",
+    )
+    .await?;
+    h.rum_sessions(app_id, &spread(merged_at, 1, 40), &["/"], |_| 0, "2.3.1")
+        .await?;
+    let deployed_at = merged_at + Duration::hours(1);
+    h.change(
+        deployed_at,
+        None,
+        json!({ "vcs.ref.head.revision": FIX_SHA, "service.version": "2.3.2" }),
+    )
+    .await?;
+    // Since the deploy: 50 sessions of the deployed version, one in five rage-clicking once;
+    // and 30 of the old one still, all rage-clicking, which are not the fix's.
+    h.rum_sessions(
+        app_id,
+        &spread(now, 1, 50),
+        &["/checkout"],
+        |index| i32::from(index % 5 == 0),
+        "2.3.2",
+    )
+    .await?;
+    h.rum_sessions(app_id, &spread(now, 1, 30), &["/checkout"], |_| 3, "2.3.1")
+        .await?;
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (1, 0), "{report:?}");
+    let row = h.fix_row(fix_id).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Verified"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.unwrap_or_default();
+    assert!(
+        summary.starts_with(
+            "User frustration on \"/checkout\" in \"storefront-web\" dropped from 2.00/session to 0.20/session in the "
+        ) && summary.ends_with(" since version 2.3.2 shipped the fix (50 sessions)."),
+        "{summary}"
+    );
+    let baseline = row.baseline.unwrap_or_default();
+    let kept = &baseline["rumUx"];
+    assert_eq!(kept["kind"], json!("Frustration"));
+    assert_eq!(kept["rumApplicationId"], json!(app_id.to_string()));
+    assert_eq!(kept["rumApplicationName"], json!("storefront-web"));
+    assert_eq!(kept["route"], json!("/checkout"));
+    assert_eq!(kept["dominantSignal"], json!("rageClicks"));
+    assert_eq!(kept["baselineFrustrationRate"], json!(2.0));
+    assert_eq!(kept["baselineSampleCount"], json!(60.0));
+    assert_eq!(kept["insightId"], json!(insight_id.to_string()));
+    assert_eq!(h.insight_status(insight_id).await?, "Resolved");
+    Ok(())
+}
+
+/// A Web Vitals fix, watched by the route's p75: still Poor since the deploy, a little better
+/// only, is regressed and puts its insight back in front of people. A fix of an app whose users were too few before
+/// the merge cannot be told about, at once.
+#[tokio::test]
+async fn a_web_vitals_fix_still_poor_since_the_deploy_is_regressed_and_a_thin_one_cannot_be_told(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let app_id = Uuid::new_v4();
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let (fix_id, insight_id) = h
+        .rum_fix(
+            "RumWebVitalsRegression",
+            json!({ "rumWebVitals": {
+                "rumApplicationId": app_id.to_string(), "rumApplicationName": "storefront-web",
+                "route": "/home", "vitalKey": "lcp", "metricName": "web_vital.lcp",
+            } }),
+            merged_ago,
+        )
+        .await?;
+    // The day before the merge: LCP 4,800 ms, reported under two names; another route's is
+    // not read.
+    h.web_vitals(
+        app_id,
+        "web_vital.lcp",
+        "/home",
+        &spread(merged_at, 1, 30),
+        4800.0,
+    )
+    .await?;
+    h.web_vitals(
+        app_id,
+        "browser.largest_contentful_paint",
+        "/home",
+        &spread(merged_at, 1, 30),
+        4800.0,
+    )
+    .await?;
+    h.web_vitals(
+        app_id,
+        "web_vital.lcp",
+        "/about",
+        &spread(merged_at, 1, 30),
+        900.0,
+    )
+    .await?;
+    h.change(
+        merged_at + Duration::hours(1),
+        None,
+        json!({ "vcs.ref.head.revision": FIX_SHA }),
+    )
+    .await?;
+    // Since the deploy: 4,600 ms - 4% better, still Poor.
+    h.web_vitals(
+        app_id,
+        "web_vital.lcp",
+        "/home",
+        &spread(now, 1, 40),
+        4600.0,
+    )
+    .await?;
+
+    // An INP fix whose app had 5 readings the day before the merge.
+    let thin_app = Uuid::new_v4();
+    let (thin_fix, _) = h
+        .rum_fix(
+            "RumWebVitalsRegression",
+            json!({ "rumWebVitals": {
+                "rumApplicationId": thin_app.to_string(), "vitalKey": "inp", "metricName": "web_vital.inp",
+            } }),
+            merged_ago,
+        )
+        .await?;
+    h.web_vitals(
+        thin_app,
+        "web_vital.inp",
+        "",
+        &spread(merged_at, 1, 5),
+        700.0,
+    )
+    .await?;
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (2, 0), "{report:?}");
+    let row = h.fix_row(fix_id).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Regressed"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.unwrap_or_default();
+    assert!(
+        summary.starts_with(
+            "P75 LCP on \"/home\" in \"storefront-web\" remained Poor at 4,600\u{a0}ms (vs 4,800\u{a0}ms before merge) in the "
+        ) && summary.ends_with(
+            " (40 samples), so the fix did not resolve the Web Vital regression."
+        ),
+        "{summary}"
+    );
+    let kept = &row.baseline.unwrap_or_default()["rumUx"];
+    assert_eq!(kept["vitalKey"], json!("lcp"));
+    assert_eq!(kept["vitalName"], json!("web_vital.lcp"));
+    assert_eq!(kept["baselineP75"], json!(4800.0));
+    assert_eq!(kept["baselineSampleCount"], json!(60.0));
+    assert_eq!(h.insight_status(insight_id).await?, "ActionRequired");
+    let thin = h.fix_row(thin_fix).await?;
+    assert_eq!(
+        thin.production_status.as_deref(),
+        Some("Unverifiable"),
+        "{thin:?}"
+    );
+    assert_eq!(
+        thin.production_summary.as_deref(),
+        Some("P75 INP recorded 5 samples in the 24 hours before the fix merged: too few to measure p75 against.")
+    );
+    Ok(())
+}
+
+/// A funnel fix, watched by the sessions that entered its step. Of an inferred step transition:
+/// half of them went on before the merge against a healthy 80%, and since the deploy 3 in 4 do -
+/// most of the drop recovered - which is verified. Of a saved funnel, read as its Funnels page
+/// reads it, each person given the funnel's hour: a quarter went on before the merge, and no more
+/// since - which is regressed.
+#[tokio::test]
+async fn a_funnel_fix_is_verified_once_its_step_recovers_and_regressed_while_it_stays_down(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let (inferred_app, saved_app) = (Uuid::new_v4(), Uuid::new_v4());
+    let saved_view = h.saved_funnel(saved_app).await?;
+    let now = Utc::now();
+    let merged_ago = Duration::days(3);
+    let merged_at = now - merged_ago;
+    let funnel = |app_id: Uuid, saved_view: Option<Uuid>, healthy: f64| {
+        let mut evidence = json!({
+            "rumApplicationId": app_id.to_string(), "rumApplicationName": "storefront-web",
+            "funnelName": "Checkout", "funnelSource": "inferred-transition", "stepIndex": 1,
+            "fromStepKind": "page", "fromStepName": "/cart",
+            "toStepKind": "page", "toStepName": "/checkout",
+            "baselineConversionRatePercent": healthy,
+        });
+        if let Some(saved_view) = saved_view {
+            evidence["savedViewId"] = json!(saved_view.to_string());
+            evidence["funnelSource"] = json!("saved-funnel");
+        }
+        json!({ "productFunnel": evidence })
+    };
+    let (inferred_fix, inferred_insight) = h
+        .rum_fix(
+            "ProductFunnelDrop",
+            funnel(inferred_app, None, 80.0),
+            merged_ago,
+        )
+        .await?;
+    let (saved_fix, saved_insight) = h
+        .rum_fix(
+            "ProductFunnelDrop",
+            funnel(saved_app, Some(saved_view), 70.0),
+            merged_ago,
+        )
+        .await?;
+    // In the hours before the merge, 40 sessions of each app entered the cart: half of the
+    // inferred app's went on to the checkout, a quarter of the saved funnel's.
+    let before: Vec<DateTime<Utc>> = (0..40)
+        .map(|index| merged_at - Duration::hours(2) - Duration::minutes(index * 20))
+        .collect();
+    for (index, at) in before.iter().enumerate() {
+        let to_checkout = |every: usize| -> &[&str] {
+            if index % every == 0 {
+                &["/cart", "/checkout"]
+            } else {
+                &["/cart", "/help"]
+            }
+        };
+        h.product_session(
+            inferred_app,
+            &format!("before-{index}"),
+            &format!("a-{index}"),
+            *at,
+            to_checkout(2),
+        )
+        .await?;
+        h.product_session(
+            saved_app,
+            &format!("saved-before-{index}"),
+            &format!("b-{index}"),
+            *at,
+            to_checkout(4),
+        )
+        .await?;
+    }
+    h.change(
+        merged_at + Duration::hours(1),
+        None,
+        json!({ "vcs.ref.head.revision": FIX_SHA }),
+    )
+    .await?;
+    // Since the deploy, 40 more each: 3 in 4 of the inferred app's went on, still a quarter of the
+    // saved funnel's.
+    for (index, at) in spread(now - Duration::hours(2), 1, 40).iter().enumerate() {
+        let inferred: &[&str] = if index % 4 == 0 {
+            &["/cart", "/help"]
+        } else {
+            &["/cart", "/checkout"]
+        };
+        let saved: &[&str] = if index % 4 == 0 {
+            &["/cart", "/checkout"]
+        } else {
+            &["/cart", "/help"]
+        };
+        h.product_session(
+            inferred_app,
+            &format!("after-{index}"),
+            &format!("c-{index}"),
+            *at,
+            inferred,
+        )
+        .await?;
+        h.product_session(
+            saved_app,
+            &format!("saved-after-{index}"),
+            &format!("d-{index}"),
+            *at,
+            saved,
+        )
+        .await?;
+    }
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (2, 0), "{report:?}");
+    let row = h.fix_row(inferred_fix).await?;
+    assert_eq!(
+        row.production_status.as_deref(),
+        Some("Verified"),
+        "{row:?}"
+    );
+    let summary = row.production_summary.unwrap_or_default();
+    assert!(
+        summary.starts_with(
+            "Funnel conversion \"/cart -> /checkout\" in \"storefront-web\" recovered from 50.0% to 75.0% (prior healthy 80.0%) in the "
+        ),
+        "{summary}"
+    );
+    let kept = &row.baseline.unwrap_or_default()["rumUx"];
+    assert_eq!(kept["baselineConversionRatePercent"], json!(50.0));
+    assert_eq!(kept["priorHealthyConversionRatePercent"], json!(80.0));
+    assert_eq!(kept["baselineSampleCount"], json!(40.0));
+    assert_eq!(kept["fromStepKind"], json!("page"));
+    assert_eq!(h.insight_status(inferred_insight).await?, "Resolved");
+    let saved = h.fix_row(saved_fix).await?;
+    assert_eq!(
+        saved.production_status.as_deref(),
+        Some("Regressed"),
+        "{saved:?}"
+    );
+    let summary = saved.production_summary.unwrap_or_default();
+    assert!(
+        summary.starts_with(
+            "Funnel conversion \"/cart -> /checkout\" in \"storefront-web\" stayed depressed at 25.0% in the "
+        ) && summary.ends_with(
+            " (40 sessions), against 25.0% before merge (prior healthy 70.0%), so the fix did not restore conversion."
+        ),
+        "{summary}"
+    );
+    let kept = &saved.baseline.unwrap_or_default()["rumUx"];
+    assert_eq!(kept["savedViewId"], json!(saved_view.to_string()));
+    assert_eq!(kept["funnelSource"], json!("saved-funnel"));
+    assert_eq!(h.insight_status(saved_insight).await?, "ActionRequired");
     Ok(())
 }

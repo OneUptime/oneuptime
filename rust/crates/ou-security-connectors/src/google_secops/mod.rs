@@ -13,6 +13,10 @@ mod client;
 pub mod closer;
 mod passes;
 
+pub use client::{
+    chronicle_api_base_url, extract_error_reason, GoogleSecOpsIocMatches, SCOPE as CHRONICLE_SCOPE,
+};
+
 use crate::catalog::{Provider, GOOGLE_SECOPS_REGIONS};
 use crate::google::ServiceAccount;
 use crate::redaction::redact_text;
@@ -144,6 +148,24 @@ impl Settings {
             timeout,
         ))
     }
+}
+
+/// Searches enterprise-wide IOC matches in Google SecOps for `window`
+/// (`GoogleSecOpsClient.searchEnterpriseIocMatches`).
+///
+/// # Errors
+///
+/// When the settings are invalid, Google refuses the request, or the request fails.
+pub async fn search_enterprise_ioc_matches(
+    settings: &ConnectorSettings,
+    window: FetchWindow,
+    max_matches: usize,
+    transport: &Arc<dyn ConnectorTransport>,
+) -> Result<GoogleSecOpsIocMatches, ConnectorError> {
+    let client = Settings::read(settings)?.client(transport, StdDuration::from_secs(60))?;
+    client
+        .search_enterprise_ioc_matches(window, max_matches)
+        .await
 }
 
 /// Whether settings name a Google SecOps instance Google can be asked with, without the network:

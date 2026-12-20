@@ -14,6 +14,7 @@ mod discovered_device_age_out;
 mod discovered_inventory;
 mod discovery_imports;
 mod discovery_scans;
+mod due_connection_reads;
 mod packet_capture;
 mod site_rollups;
 mod support;

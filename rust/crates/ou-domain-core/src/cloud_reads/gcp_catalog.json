@@ -39,6 +39,495 @@
   "vpn.googleapis.com/tunnel_established",
   "file.googleapis.com/nfs/server/used_bytes_percent"
  ],
+ "types": [
+  {
+   "resourceType": "gce_instance",
+   "metrics": [
+    {
+     "storedName": "compute.googleapis.com/instance/cpu/utilization",
+     "group": "compute"
+    },
+    {
+     "storedName": "compute.googleapis.com/instance/network/received_bytes_count",
+     "group": "network"
+    },
+    {
+     "storedName": "compute.googleapis.com/instance/network/sent_bytes_count",
+     "group": "network"
+    },
+    {
+     "storedName": "agent.googleapis.com/memory/percent_used",
+     "group": "memory",
+     "reportedBy": "ops-agent"
+    },
+    {
+     "storedName": "agent.googleapis.com/disk/percent_used",
+     "group": "storage",
+     "reportedBy": "ops-agent"
+    },
+    {
+     "storedName": "compute.googleapis.com/instance/memory/balloon/ram_used",
+     "group": "memory",
+     "onlyWhen": "kind"
+    },
+    {
+     "storedName": "compute.googleapis.com/instance/disk/read_bytes_count",
+     "group": "storage"
+    },
+    {
+     "storedName": "compute.googleapis.com/instance/disk/write_bytes_count",
+     "group": "storage"
+    },
+    {
+     "storedName": "compute.googleapis.com/instance/disk/read_ops_count",
+     "group": "storage"
+    },
+    {
+     "storedName": "compute.googleapis.com/instance/disk/write_ops_count",
+     "group": "storage"
+    },
+    {
+     "storedName": "compute.googleapis.com/firewall/dropped_packets_count",
+     "group": "network"
+    }
+   ]
+  },
+  {
+   "resourceType": "cloudsql_database",
+   "metrics": [
+    {
+     "storedName": "cloudsql.googleapis.com/database/cpu/utilization",
+     "group": "compute"
+    },
+    {
+     "storedName": "cloudsql.googleapis.com/database/memory/utilization",
+     "group": "memory"
+    },
+    {
+     "storedName": "cloudsql.googleapis.com/database/disk/utilization",
+     "group": "storage"
+    },
+    {
+     "storedName": "cloudsql.googleapis.com/database/network/connections",
+     "group": "connections"
+    },
+    {
+     "storedName": "cloudsql.googleapis.com/database/up",
+     "group": "availability"
+    },
+    {
+     "storedName": "cloudsql.googleapis.com/database/disk/bytes_used",
+     "group": "storage"
+    },
+    {
+     "storedName": "cloudsql.googleapis.com/database/disk/read_ops_count",
+     "group": "storage"
+    },
+    {
+     "storedName": "cloudsql.googleapis.com/database/disk/write_ops_count",
+     "group": "storage"
+    },
+    {
+     "storedName": "cloudsql.googleapis.com/database/network/received_bytes_count",
+     "group": "network"
+    },
+    {
+     "storedName": "cloudsql.googleapis.com/database/network/sent_bytes_count",
+     "group": "network"
+    },
+    {
+     "storedName": "cloudsql.googleapis.com/database/replication/replica_lag",
+     "group": "replication",
+     "onlyWhen": "replica"
+    }
+   ]
+  },
+  {
+   "resourceType": "gcs_bucket",
+   "metrics": [
+    {
+     "storedName": "storage.googleapis.com/api/request_count",
+     "group": "traffic"
+    },
+    {
+     "storedName": "storage.googleapis.com/storage/total_bytes",
+     "group": "storage"
+    },
+    {
+     "storedName": "storage.googleapis.com/storage/object_count",
+     "group": "storage"
+    }
+   ]
+  },
+  {
+   "resourceType": "https_lb_rule",
+   "metrics": [
+    {
+     "storedName": "loadbalancing.googleapis.com/https/request_count",
+     "group": "traffic"
+    },
+    {
+     "storedName": "loadbalancing.googleapis.com/https/total_latencies",
+     "group": "latency"
+    },
+    {
+     "storedName": "loadbalancing.googleapis.com/https/backend_latencies",
+     "group": "latency"
+    }
+   ]
+  },
+  {
+   "resourceType": "internal_http_lb_rule",
+   "metrics": [
+    {
+     "storedName": "loadbalancing.googleapis.com/https/internal/request_count",
+     "group": "traffic"
+    },
+    {
+     "storedName": "loadbalancing.googleapis.com/https/internal/total_latencies",
+     "group": "latency"
+    },
+    {
+     "storedName": "loadbalancing.googleapis.com/https/internal/backend_latencies",
+     "group": "latency"
+    }
+   ]
+  },
+  {
+   "resourceType": "cloud_run_revision",
+   "metrics": [
+    {
+     "storedName": "run.googleapis.com/request_count",
+     "group": "traffic"
+    },
+    {
+     "storedName": "run.googleapis.com/request_latencies",
+     "group": "latency"
+    },
+    {
+     "storedName": "run.googleapis.com/container/instance_count",
+     "group": "compute"
+    },
+    {
+     "storedName": "run.googleapis.com/container/cpu/utilizations",
+     "group": "compute"
+    },
+    {
+     "storedName": "run.googleapis.com/container/memory/utilizations",
+     "group": "memory"
+    },
+    {
+     "storedName": "run.googleapis.com/container/max_request_concurrencies",
+     "group": "traffic"
+    },
+    {
+     "storedName": "run.googleapis.com/container/billable_instance_time",
+     "group": "compute"
+    }
+   ]
+  },
+  {
+   "resourceType": "cloud_run_job",
+   "metrics": [
+    {
+     "storedName": "run.googleapis.com/job/completed_execution_count",
+     "group": "traffic"
+    },
+    {
+     "storedName": "run.googleapis.com/job/running_executions",
+     "group": "traffic"
+    },
+    {
+     "storedName": "run.googleapis.com/container/cpu/utilizations",
+     "group": "compute"
+    },
+    {
+     "storedName": "run.googleapis.com/container/memory/utilizations",
+     "group": "memory"
+    }
+   ]
+  },
+  {
+   "resourceType": "cloud_function",
+   "metrics": [
+    {
+     "storedName": "cloudfunctions.googleapis.com/function/execution_count",
+     "group": "traffic"
+    },
+    {
+     "storedName": "cloudfunctions.googleapis.com/function/execution_times",
+     "group": "latency"
+    },
+    {
+     "storedName": "cloudfunctions.googleapis.com/function/user_memory_bytes",
+     "group": "memory"
+    },
+    {
+     "storedName": "cloudfunctions.googleapis.com/function/active_instances",
+     "group": "compute"
+    }
+   ]
+  },
+  {
+   "resourceType": "pubsub_subscription",
+   "metrics": [
+    {
+     "storedName": "pubsub.googleapis.com/subscription/num_undelivered_messages",
+     "group": "backlog"
+    },
+    {
+     "storedName": "pubsub.googleapis.com/subscription/oldest_unacked_message_age",
+     "group": "backlog"
+    },
+    {
+     "storedName": "pubsub.googleapis.com/subscription/sent_message_count",
+     "group": "traffic"
+    },
+    {
+     "storedName": "pubsub.googleapis.com/subscription/ack_message_count",
+     "group": "traffic"
+    },
+    {
+     "storedName": "pubsub.googleapis.com/subscription/expired_ack_deadlines_count",
+     "group": "errors"
+    },
+    {
+     "storedName": "pubsub.googleapis.com/subscription/dead_letter_message_count",
+     "group": "errors",
+     "onlyWhen": "setup"
+    }
+   ]
+  },
+  {
+   "resourceType": "pubsub_topic",
+   "metrics": [
+    {
+     "storedName": "pubsub.googleapis.com/topic/message_sizes_count",
+     "group": "traffic"
+    },
+    {
+     "storedName": "pubsub.googleapis.com/topic/send_request_count",
+     "group": "traffic"
+    },
+    {
+     "storedName": "pubsub.googleapis.com/topic/message_sizes",
+     "group": "traffic"
+    }
+   ]
+  },
+  {
+   "resourceType": "redis_instance",
+   "metrics": [
+    {
+     "storedName": "redis.googleapis.com/stats/memory/usage_ratio",
+     "group": "memory"
+    },
+    {
+     "storedName": "redis.googleapis.com/clients/connected",
+     "group": "connections"
+    },
+    {
+     "storedName": "redis.googleapis.com/stats/memory/system_memory_usage_ratio",
+     "group": "memory"
+    },
+    {
+     "storedName": "redis.googleapis.com/stats/cache_hit_ratio",
+     "group": "cache"
+    },
+    {
+     "storedName": "redis.googleapis.com/stats/evicted_keys",
+     "group": "cache"
+    },
+    {
+     "storedName": "redis.googleapis.com/keyspace/keys",
+     "group": "cache"
+    },
+    {
+     "storedName": "redis.googleapis.com/stats/cpu_utilization",
+     "group": "compute"
+    },
+    {
+     "storedName": "redis.googleapis.com/stats/reject_connections_count",
+     "group": "errors"
+    },
+    {
+     "storedName": "redis.googleapis.com/stats/network_traffic",
+     "group": "network"
+    },
+    {
+     "storedName": "redis.googleapis.com/replication/master/slaves/lag",
+     "group": "replication",
+     "onlyWhen": "tier"
+    }
+   ]
+  },
+  {
+   "resourceType": "spanner_instance",
+   "metrics": [
+    {
+     "storedName": "spanner.googleapis.com/instance/cpu/utilization",
+     "group": "compute"
+    },
+    {
+     "storedName": "spanner.googleapis.com/instance/cpu/smoothed_utilization",
+     "group": "compute"
+    },
+    {
+     "storedName": "spanner.googleapis.com/instance/storage/utilization",
+     "group": "storage"
+    },
+    {
+     "storedName": "spanner.googleapis.com/instance/storage/used_bytes",
+     "group": "storage"
+    },
+    {
+     "storedName": "spanner.googleapis.com/api/request_count",
+     "group": "traffic"
+    },
+    {
+     "storedName": "spanner.googleapis.com/api/request_latencies",
+     "group": "latency"
+    }
+   ]
+  },
+  {
+   "resourceType": "cloud_tasks_queue",
+   "metrics": [
+    {
+     "storedName": "cloudtasks.googleapis.com/queue/depth",
+     "group": "backlog"
+    },
+    {
+     "storedName": "cloudtasks.googleapis.com/queue/task_attempt_count",
+     "group": "traffic"
+    },
+    {
+     "storedName": "cloudtasks.googleapis.com/queue/task_attempt_delays",
+     "group": "latency"
+    }
+   ]
+  },
+  {
+   "resourceType": "gae_app",
+   "metrics": [
+    {
+     "storedName": "appengine.googleapis.com/http/server/response_count",
+     "group": "traffic"
+    },
+    {
+     "storedName": "appengine.googleapis.com/http/server/response_latencies",
+     "group": "latency"
+    },
+    {
+     "storedName": "appengine.googleapis.com/system/instance_count",
+     "group": "compute"
+    },
+    {
+     "storedName": "appengine.googleapis.com/system/cpu/utilization",
+     "group": "compute"
+    },
+    {
+     "storedName": "appengine.googleapis.com/system/memory/usage",
+     "group": "memory"
+    }
+   ]
+  },
+  {
+   "resourceType": "nat_gateway",
+   "metrics": [
+    {
+     "storedName": "router.googleapis.com/nat/sent_bytes_count",
+     "group": "network"
+    },
+    {
+     "storedName": "router.googleapis.com/nat/received_bytes_count",
+     "group": "network"
+    },
+    {
+     "storedName": "router.googleapis.com/nat/open_connections",
+     "group": "connections"
+    },
+    {
+     "storedName": "router.googleapis.com/nat/new_connections_count",
+     "group": "connections"
+    },
+    {
+     "storedName": "router.googleapis.com/nat/port_usage",
+     "group": "connections"
+    },
+    {
+     "storedName": "router.googleapis.com/nat/dropped_sent_packets_count",
+     "group": "errors"
+    }
+   ]
+  },
+  {
+   "resourceType": "vpn_gateway",
+   "metrics": [
+    {
+     "storedName": "vpn.googleapis.com/tunnel_established",
+     "group": "availability"
+    },
+    {
+     "storedName": "vpn.googleapis.com/network/sent_bytes_count",
+     "group": "network"
+    },
+    {
+     "storedName": "vpn.googleapis.com/network/received_bytes_count",
+     "group": "network"
+    },
+    {
+     "storedName": "vpn.googleapis.com/network/dropped_sent_packets_count",
+     "group": "errors"
+    },
+    {
+     "storedName": "vpn.googleapis.com/network/dropped_received_packets_count",
+     "group": "errors"
+    },
+    {
+     "storedName": "vpn.googleapis.com/gateway/connections",
+     "group": "connections"
+    }
+   ]
+  },
+  {
+   "resourceType": "filestore_instance",
+   "metrics": [
+    {
+     "storedName": "file.googleapis.com/nfs/server/used_bytes_percent",
+     "group": "storage"
+    },
+    {
+     "storedName": "file.googleapis.com/nfs/server/used_bytes",
+     "group": "storage"
+    },
+    {
+     "storedName": "file.googleapis.com/nfs/server/read_ops_count",
+     "group": "storage"
+    },
+    {
+     "storedName": "file.googleapis.com/nfs/server/write_ops_count",
+     "group": "storage"
+    },
+    {
+     "storedName": "file.googleapis.com/nfs/server/read_bytes_count",
+     "group": "storage"
+    },
+    {
+     "storedName": "file.googleapis.com/nfs/server/write_bytes_count",
+     "group": "storage"
+    },
+    {
+     "storedName": "file.googleapis.com/nfs/server/average_read_latency",
+     "group": "latency"
+    },
+    {
+     "storedName": "file.googleapis.com/nfs/server/average_write_latency",
+     "group": "latency"
+    }
+   ]
+  }
+ ],
  "readMetrics": [
   {
    "metricType": "compute.googleapis.com/instance/cpu/utilization",
