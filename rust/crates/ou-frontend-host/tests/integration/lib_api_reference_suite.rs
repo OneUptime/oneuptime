@@ -1286,3 +1286,64 @@ async fn api_reference_required_badges_and_create_examples_match_create_schema_o
     );
     Ok(())
 }
+
+/// Regression for mobile Lighthouse WCAG 2.2 `target-size` (#14398): top-bar links inside
+/// `.ref-header-actions` (including `<nav data-reference-site-links>` Home/Chat/Support/GitHub)
+/// must render as flex-laid-out targets at least 24x24px so adjacent mobile links never fail
+/// touch-target sizing or wrap-overflow the viewport.
+#[tokio::test]
+async fn api_reference_header_links_meet_mobile_target_size_css() -> TestResult {
+    let engine = reference(false);
+    for slug in ["introduction", "monitor"] {
+        let html = engine
+            .render_page_html("en", slug, None)
+            .await
+            .ok_or_else(|| format!("missing page for {slug}"))?;
+
+        assert!(
+            html.contains(r#"<nav data-reference-site-links"#),
+            "{slug} must render the site links nav in the header"
+        );
+        assert!(
+            html.contains(
+                ".ref-header-actions nav{display:flex;flex-wrap:wrap;align-items:center;"
+            ),
+            "{slug} must style header site-links nav with wrapping flex layout"
+        );
+        let link_rule_prefix = ".ref-header-actions a{";
+        let start = html
+            .find(link_rule_prefix)
+            .ok_or_else(|| format!("{slug} missing `.ref-header-actions a` CSS rule"))?;
+        let rest = &html[start + link_rule_prefix.len()..];
+        let end = rest
+            .find('}')
+            .ok_or_else(|| format!("{slug} unterminated `.ref-header-actions a` CSS rule"))?;
+        let decls = &rest[..end];
+
+        assert!(
+            decls.contains("display:inline-flex") && decls.contains("align-items:center"),
+            "{slug} `.ref-header-actions a` must be inline-flex centered: {decls}"
+        );
+        let min_height = decls
+            .split(';')
+            .find_map(|d| d.trim().strip_prefix("min-height:"))
+            .and_then(|v| v.trim().strip_suffix("px"))
+            .and_then(|n| n.parse::<u32>().ok())
+            .ok_or_else(|| format!("{slug} missing numeric px min-height in `{decls}`"))?;
+        assert!(
+            min_height >= 24,
+            "{slug} `.ref-header-actions a` min-height must be >= 24px, got {min_height}px"
+        );
+        let min_width = decls
+            .split(';')
+            .find_map(|d| d.trim().strip_prefix("min-width:"))
+            .and_then(|v| v.trim().strip_suffix("px"))
+            .and_then(|n| n.parse::<u32>().ok())
+            .ok_or_else(|| format!("{slug} missing numeric px min-width in `{decls}`"))?;
+        assert!(
+            min_width >= 24,
+            "{slug} `.ref-header-actions a` min-width must be >= 24px, got {min_width}px"
+        );
+    }
+    Ok(())
+}
