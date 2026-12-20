@@ -782,8 +782,8 @@ pub mod http {
         &CLIENT_REQUEST_DURATION,
     ];
 
-    /// Those this release does not record: the requests a server makes to other servers.
-    pub static NOT_RECORDED: [&Metric; 2] = [&CLIENT_REQUEST_COUNT, &CLIENT_REQUEST_DURATION];
+    /// Those this release does not record yet: none.
+    pub static NOT_RECORDED: [&Metric; 0] = [];
 
     /// A status code's class, as the metrics say it: `2xx` to `5xx`, or `unknown` for none.
     pub fn status_class(status_code: u16) -> String {
@@ -1335,14 +1335,9 @@ pub mod health {
         &LOG_QUEUE_CAPACITY,
     ];
 
-    /// Those this release does not record: the errors it meets, by Node's fault domains, and
-    /// the log lines it sends over OTLP, which it does not send.
-    pub static NOT_RECORDED: [&Metric; 4] = [
-        &FAULT_COUNT,
-        &LOG_PROCESSED,
-        &LOG_QUEUE_SIZE,
-        &LOG_QUEUE_CAPACITY,
-    ];
+    /// Those this release does not record yet: the log lines it sends over OTLP, which it does
+    /// not send yet.
+    pub static NOT_RECORDED: [&Metric; 3] = [&LOG_PROCESSED, &LOG_QUEUE_SIZE, &LOG_QUEUE_CAPACITY];
 
     /// A datastore `/status/...` checks (`dependency`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2871,9 +2866,8 @@ pub mod cache {
         &SEMAPHORE_LOCK_LOST_COUNT,
     ];
 
-    /// Those this release does not record yet: the in-memory caches' evictions. (Nor does it
-    /// count their lookups, the `memory_ttl` and `memory_lru` tiers of `CACHE_REQUEST_COUNT`.)
-    pub static NOT_RECORDED: [&Metric; 1] = [&CACHE_EVICTION_COUNT];
+    /// Those this release does not record yet: none.
+    pub static NOT_RECORDED: [&Metric; 0] = [];
 
     /// Those a Rust server has nothing to record of: it keeps no project's rules between the
     /// incidents and alerts it creates, reading them each time, so no generation of them starts.
@@ -4317,12 +4311,15 @@ mod tests {
     #[test]
     fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_the_http_metrics() {
         for (language, note) in notes_before_each_table("| `http.server.request.count`") {
-            for metric in http::NOT_RECORDED {
-                assert!(
-                    note.contains(&format!("`{}`", metric.name)),
-                    "{language}: {}\n{note}",
-                    metric.name
-                );
+            for metric in http::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = http::NOT_RECORDED
+                    .iter()
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+            if http::NOT_RECORDED.is_empty() {
+                assert!(!note.contains("not yet"), "{language}: {note}");
             }
         }
     }
@@ -4367,6 +4364,7 @@ mod tests {
             .iter()
             .chain(worker::ALL.iter())
             .chain(cron::ALL.iter())
+            .chain(database::ALL.iter())
             .chain(health::ALL.iter())
             .chain(telemetry_ingest::ALL.iter())
             .chain(automation::ALL.iter())
@@ -4382,9 +4380,10 @@ mod tests {
             .find(|line| line.starts_with("This release records the tables of"))
             .unwrap_or_default()
             .to_lowercase();
-        let (recorded, not_recorded) = note
-            .split_once("it does not record the other tables yet")
-            .unwrap_or_default();
+        let split_at = note
+            .find("the node.js processes table is")
+            .unwrap_or(note.len());
+        let (recorded, not_recorded) = note.split_at(split_at);
         let metrics = text
             .split("\n## The metrics\n")
             .nth(1)
@@ -5296,6 +5295,22 @@ mod tests {
                 "{}",
                 metric.name
             );
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_databases() {
+        for (language, note) in notes_before_each_table("| `db.client.operation.count`") {
+            for metric in database::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = database::NOT_RECORDED
+                    .iter()
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+            if database::NOT_RECORDED.is_empty() {
+                assert!(!note.contains("not yet"), "{language}: {note}");
+            }
         }
     }
 
