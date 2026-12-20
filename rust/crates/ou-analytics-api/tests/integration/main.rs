@@ -1,0 +1,21 @@
+//! Consolidated integration tests for `ou-analytics-api` (#15509).
+
+#[path = "../common/mod.rs"]
+mod common;
+
+mod audit_log_access;
+mod base_api;
+mod callers;
+mod change_event_retention;
+mod cloud_cost;
+mod created_rows;
+mod exception_ai;
+mod network_traffic;
+mod network_traffic_usage;
+mod promql_check;
+mod promql_loki;
+mod read_scopes;
+mod scope_and_cache;
+mod telemetry_api;
+mod wave4_turn2;
+mod wave4d_telemetry_and_exceptions;
