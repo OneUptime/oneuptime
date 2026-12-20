@@ -51,10 +51,13 @@ Den som driver sonden slår på inspelningar där sonden körs: instrumentpanele
 | Värdnätverk | Låter sonden se värdens egna gränssnitt, och en speglad port. Utan det ser sonden bara sin containers nätverk. |
 | Capabilityn `NET_RAW` | Låter tcpdump spela in. Docker ger den som standard. Kubernetes Pod Security-standard ”restricted” tar bort den, så lägg till den. |
 
+The official probe image runs as a non-root user (`65532`), whose effective capability set stays empty even when `NET_RAW` is granted. Run a probe that captures as root (`--user root` in Docker, `user: root` in Docker Compose, `securityContext.runAsUser: 0` in Kubernetes) so `tcpdump` inherits `NET_RAW`.
+
 :::tabs
 @tab Docker
 ```bash
 docker run --name oneuptime-probe --network host --restart unless-stopped \
+  --user root \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
@@ -69,6 +72,7 @@ services:
     image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
+    user: root
     cap_add:
       - NET_RAW
     environment:
@@ -99,6 +103,7 @@ spec:
         - name: oneuptime-probe
           image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
+            runAsUser: 0
             capabilities:
               add: ["NET_RAW"]
           env:
@@ -209,6 +214,8 @@ Sonden körs utan `PROBE_PACKET_CAPTURE_ENABLED=true`. Starta om den med instäl
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump kunde inte öppna gränssnittet. Ge sondens container capabilityn `NET_RAW`: `--cap-add NET_RAW` med Docker, `cap_add` med Docker Compose, `securityContext.capabilities.add` med Kubernetes.
+
+If the probe runs as the official image's default non-root user (`65532`), `NET_RAW` alone does not reach `tcpdump`'s effective capabilities: run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

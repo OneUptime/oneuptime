@@ -17,6 +17,7 @@ use ou_config::EnvSource;
 use ou_db_pg::milestones::{
     deterministic_uuid_v8, MilestoneAnalyticsEvent, MilestoneAnalyticsSink,
 };
+use ou_http_kit::trusting_process_roots;
 use reqwest::Client;
 use serde_json::{json, Map, Value};
 
@@ -58,7 +59,7 @@ impl PostHogMilestoneAnalytics {
     ) -> Self {
         let host = analytics_host.as_ref().trim().trim_end_matches('/');
         let capture_url = format!("{host}/capture/");
-        let client = Client::builder()
+        let client = trusting_process_roots(Client::builder())
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap_or_default();
