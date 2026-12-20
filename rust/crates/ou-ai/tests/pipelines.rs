@@ -161,8 +161,20 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
             "title is required",
         ),
         (
+            "/api/ai-agent-data/get-telemetry-tools",
+            json!({}),
+            bad,
+            "taskId is required",
+        ),
+        (
             "/api/ai-agent-data/run-telemetry-tool",
             json!({"projectId": "p1"}),
+            bad,
+            "taskId is required",
+        ),
+        (
+            "/api/ai-agent-data/run-telemetry-tool",
+            json!({"taskId": "11111111-1111-4111-8111-111111111111"}),
             bad,
             "toolName is required",
         ),

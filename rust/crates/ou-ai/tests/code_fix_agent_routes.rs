@@ -736,8 +736,33 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     assert_eq!(body["message"]["role"], json!("assistant"));
     assert_eq!(llm.seen_tools.lock()[0], vec!["read_file".to_string()]);
 
-    // run-telemetry-tool resolves projectId from taskId and executes real observability executor.
-    let (st, body) = post_json(
+    // get-telemetry-tools and run-telemetry-tool follow Node's CodeAgentTelemetry contract:
+    // without PostgreSQL's TelemetryScope, get-telemetry-tools returns 200 with empty tools +
+    // refusal reason + limits/budget, and run-telemetry-tool refuses with 400.
+    let (st, list_body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-telemetry-tools",
+        json!({
+            "aiAgentId": global_runner_id,
+            "aiAgentKey": global_runner_key,
+            "taskId": task_id,
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{list_body}");
+    assert_eq!(list_body["tools"], json!([]));
+    assert_eq!(list_body["repository"], Value::Null);
+    assert_eq!(list_body["services"], json!([]));
+    assert_eq!(
+        list_body["reason"],
+        json!(
+            "This task's repository is no longer connected to the project through the GitHub App, so OneUptime cannot tell which services it serves."
+        )
+    );
+    assert!(list_body["limits"].is_object());
+    assert!(list_body["budget"].is_object());
+
+    let (st, run_body) = post_json(
         &app,
         "/api/ai-agent-data/run-telemetry-tool",
         json!({
@@ -745,13 +770,12 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
             "aiAgentKey": global_runner_key,
             "taskId": task_id,
             "toolName": "search_logs",
-            "arguments": { "query": "checkout" }
+            "arguments": { "bodySearchText": "checkout" }
         }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["allowed"], json!(true));
-    assert!(body["output"].is_string());
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{run_body}");
+    assert_eq!(run_body["message"], list_body["reason"]);
 
     // post-github-review posts only a GitHub review task's review: an exception fix has no
     // pull request to review, and nothing is posted or claimed.
