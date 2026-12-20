@@ -1,0 +1,1279 @@
+//! Unified SLO evaluation worker engine (`Slo:EvaluateSlos`, `#14461` Finding 1).
+//!
+//! Replaces the broken stub in `ou-workers/src/executors/monitors.rs` with the
+//! real, unified SLO engine sharing all math with [`crate::slo`]:
+//! - Measures ALL 4 SLI types:
+//!   1. `Monitor Uptime`: honors `multiMonitorMode` (`AnyDown` vs `MonitorSecondsAverage`),
+//!      excludes `isMonitoringOff` and pre-`firstMeasuredAt` time, honors configured
+//!      `downtimeMonitorStatuses` and falls back to ALL non-operational statuses
+//!      (`COALESCE("isOperationalState", false) = false`) when none are specified.
+//!   2. `Request Success` & `Request Latency`: queries ClickHouse `SpanItemV3` in
+//!      settled 5-minute buckets (`plan_request_counting`), filtering `services`,
+//!      entry spans, and `requestFilter`, writing `good.count`/`total.count` to
+//!      `SloHistoryLocal` (`SloHistory`), and computing event SLI.
+//!   3. `Metric`: validates `metricQueryConfig`, queries ClickHouse `MetricItemV3`
+//!      (Counter good/total or Histogram threshold), writes `good.count`/`total.count`
+//!      to `SloHistoryLocal`, and computes event SLI.
+//! - Honors `windowType` (`Rolling` vs `Calendar Month` + `timezone`).
+//! - Updates `ServiceLevelObjective`, then persists the `SloHistory` series the SLO's
+//!   charts, burn-down and dashboard widget read (`sli.percent`,
+//!   `error.budget.remaining.percent`, `burn.rate`, Node's `SloHistoryMetricName`; and
+//!   `good.count`/`total.count` for event SLIs), and posts the same reading as
+//!   `oneuptime.slo.*` metrics ([`crate::slo_metrics`]). A guard that stops the
+//!   measurement posts the SLO's target only.
+//! - Evaluates enabled `ServiceLevelObjectiveBurnRateRule`s (both long & short windows,
+//!   refire suppression) and the tier the SLO is in of its error budget policy
+//!   (`ServiceLevelObjectiveErrorBudgetPolicyTier`, with hysteresis via
+//!   `compute_slo_policy_tier` and `evaluate_deploy_gate`, which also sets
+//!   `deploymentsAllowed`/`deploymentsFrozenAt`). What they raise is created through the
+//!   records' service, as Node's `AlertService.create` and `IncidentService.create` created
+//!   it - so its number, first state, owners, label and owner rules, feed, channels and
+//!   on-call pages are the hooks' - in the rule's or tier's own words
+//!   ([`crate::slo_templates`]), with its root cause, remediation notes, privacy, labels,
+//!   on-call policies and owners, and the SLO as its resource. What they have open is
+//!   resolved through the state timeline's service, with why, once they recover.
+
+mod measurement;
+mod records_and_feed;
+
+pub use measurement::*;
+pub(crate) use records_and_feed::*;
+
+use crate::slo::{
+    calendar_month_window, compute_error_budget, compute_event_sli, compute_slo_policy_tier,
+    compute_slo_status, compute_time_sli, evaluate_deploy_gate, rolling_compliance_window,
+    settled_request_step_end, validate_metric_query_config, TimeSliInput,
+};
+use crate::slo_feed::{
+    is_unmeasured_status, js_round, post_slo_feed_item, slo_feed_chat_markdown, slo_markdown_link,
+    slo_status_color, status_changed_feed_parts, to_slo_feed_markdown, SloFeedRequestBudget,
+    SloFeedStatusMeasurement, AT_RISK, BUDGET_EXHAUSTED, HEALTHY, MISCONFIGURED, PAUSED,
+    STATUS_CHANGED, WAITING,
+};
+use crate::slo_metrics::{
+    save_slo_metrics, status_metric_value, SloMetricSubject, SloMetricValues,
+};
+use crate::slo_notifications::{
+    post_slo_status_change, send_slo_status_change_notification, DeploymentGateTransition,
+    SloStatusChangeNotice,
+};
+use crate::slo_request_filter::parse_slo_request_filter;
+use crate::slo_templates::SloTemplateContext;
+use crate::state::{
+    SliType, SloErrorBudgetPolicyTierRecord, SloMetricQueryConfig, SloMultiMonitorMode, SloStatus,
+    SloWindowType,
+};
+use async_trait::async_trait;
+use chrono::{DateTime, Duration, Utc};
+use ou_markdown::MarkdownText;
+use ou_model_hooks::DashboardUrl;
+use ou_monitor::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
+use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
+use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::ExecutorDeps;
+use serde_json::Value;
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+/// How far ahead an evaluation schedules the next, in minutes (`SLO_EVALUATION_CADENCE_MINUTES`).
+pub const SLO_EVALUATION_CADENCE_MINUTES: i64 = 5;
+/// The least time between two status-change notifications of one SLO's owners, in minutes.
+pub(super) const STATUS_NOTIFICATION_MIN_INTERVAL_MINUTES: i64 = 60;
+/// The at-risk threshold of an SLO that has none (`DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE`).
+pub(super) const DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE: f64 = 20.0;
+
+/// The trailing window the current burn rate is read over, in minutes
+/// (`SLO_CURRENT_BURN_RATE_WINDOW_MINUTES`).
+pub const SLO_CURRENT_BURN_RATE_WINDOW_MINUTES: i64 = 60;
+
+/// `SloHistory.metricName` of the SLI, in percent (`SloHistoryMetricName.SliPercent`).
+pub const SLO_HISTORY_SLI_PERCENT: &str = "sli.percent";
+/// `SloHistory.metricName` of the error budget left, in percent
+/// (`SloHistoryMetricName.ErrorBudgetRemainingPercent`).
+pub const SLO_HISTORY_ERROR_BUDGET_REMAINING_PERCENT: &str = "error.budget.remaining.percent";
+/// `SloHistory.metricName` of the current burn rate (`SloHistoryMetricName.BurnRate`).
+pub const SLO_HISTORY_BURN_RATE: &str = "burn.rate";
+
+/// Summary of an SLO evaluation sweep.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SloEvaluationSummary {
+    /// Number of due SLOs evaluated.
+    pub evaluated: u64,
+    /// Number of burn-rate alerts or incidents opened/resolved.
+    pub burn_rate_actions: u64,
+    /// Number of policy tier transitions or alerts/incidents opened/resolved.
+    pub policy_tier_actions: u64,
+    /// Number of SLOs marked `Misconfigured` due to invalid config.
+    pub misconfigured: u64,
+}
+
+pub(super) fn parse_sli_type(raw: &str) -> SliType {
+    match raw {
+        "Monitor Uptime" => SliType::MonitorUptime,
+        "Request Success" => SliType::RequestSuccess,
+        "Request Latency" => SliType::RequestLatency,
+        "Metric" => SliType::Metric,
+        _ => SliType::MonitorUptime,
+    }
+}
+
+pub(super) fn parse_window_type(raw: &str) -> SloWindowType {
+    match raw {
+        "Calendar Month" => SloWindowType::CalendarMonth,
+        _ => SloWindowType::Rolling,
+    }
+}
+
+pub(super) fn parse_multi_monitor_mode(raw: &str) -> SloMultiMonitorMode {
+    match raw {
+        "Monitor Seconds Average" => SloMultiMonitorMode::MonitorSecondsAverage,
+        _ => SloMultiMonitorMode::AnyDown,
+    }
+}
+
+pub(super) fn parse_slo_status(raw: Option<&str>) -> SloStatus {
+    match raw.unwrap_or("Healthy") {
+        "Healthy" => SloStatus::Healthy,
+        "At Risk" => SloStatus::AtRisk,
+        "Budget Exhausted" => SloStatus::BudgetExhausted,
+        "Misconfigured" => SloStatus::Misconfigured,
+        "Paused" => SloStatus::Paused,
+        _ => SloStatus::Healthy,
+    }
+}
+
+pub(super) fn slo_status_str(status: SloStatus) -> &'static str {
+    match status {
+        SloStatus::Healthy => "Healthy",
+        SloStatus::AtRisk => "At Risk",
+        SloStatus::BudgetExhausted => "Budget Exhausted",
+        SloStatus::Misconfigured => "Misconfigured",
+        SloStatus::Paused => "Paused",
+    }
+}
+
+/// Evaluates all enabled, non-archived, due SLOs (`nextEvaluationAt IS NULL OR nextEvaluationAt <= now`)
+/// of active projects (`getDueSlos`: `ProjectService.getActiveProjectStatusQuery`).
+pub async fn evaluate_due_slos(
+    deps: &ExecutorDeps,
+    now: DateTime<Utc>,
+) -> Result<SloEvaluationSummary, String> {
+    let mut summary = SloEvaluationSummary::default();
+    let active_statuses: Vec<String> = ACTIVE_SUBSCRIPTION_STATUSES
+        .iter()
+        .map(|status| (*status).to_string())
+        .collect();
+    let rows = sqlx::query(
+        r#"SELECT s."_id", s."projectId"
+           FROM "ServiceLevelObjective" s
+           JOIN "Project" p ON p."_id" = s."projectId" AND p."deletedAt" IS NULL
+           WHERE s."deletedAt" IS NULL
+             AND COALESCE(s."isArchived", false) = false
+             AND COALESCE(s."isEnabled", true) = true
+             AND (s."nextEvaluationAt" IS NULL OR s."nextEvaluationAt" <= $1)
+             AND COALESCE(p."isBlocked", false) = false
+             AND (p."paymentProviderSubscriptionStatus" IS NULL
+                  OR p."paymentProviderSubscriptionStatus" = ANY($2::text[]))
+             AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL
+                  OR p."paymentProviderMeteredSubscriptionStatus" = ANY($2::text[]))
+           ORDER BY s."nextEvaluationAt" ASC NULLS FIRST, s."_id" ASC
+           LIMIT 200"#,
+    )
+    .bind(now)
+    .bind(&active_statuses)
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(|err| format!("Failed to query due SLOs: {err}"))?;
+
+    for row in rows {
+        let slo_id: Uuid = row
+            .try_get("_id")
+            .map_err(|err| format!("SLO _id decode: {err}"))?;
+        let project_id: Uuid = row
+            .try_get("projectId")
+            .map_err(|err| format!("SLO projectId decode: {err}"))?;
+        match evaluate_single_slo(deps, project_id, slo_id, now).await {
+            Ok(one) => {
+                summary.evaluated += 1;
+                summary.burn_rate_actions += one.burn_rate_actions;
+                summary.policy_tier_actions += one.policy_tier_actions;
+                summary.misconfigured += one.misconfigured;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    slo_id = %slo_id,
+                    project_id = %project_id,
+                    error = %err,
+                    "SLO evaluation failed for single SLO"
+                );
+            }
+        }
+    }
+
+    Ok(summary)
+}
+
+struct LoadedSloRow {
+    name: String,
+    sli_type_raw: String,
+    sli_type: SliType,
+    target_percentage: f64,
+    window_type: SloWindowType,
+    window_days: Option<u32>,
+    timezone: Option<String>,
+    multi_mode: SloMultiMonitorMode,
+    metric_cfg_val: Option<Value>,
+    stored_status: String,
+    at_risk_threshold: f64,
+    prev_tier_id: Option<String>,
+    prev_tier_name: Option<String>,
+    stored_deployments_allowed: bool,
+    prev_deployments_frozen_at: Option<DateTime<Utc>>,
+    status_notification_sent_at: Option<DateTime<Utc>>,
+    latency_threshold_ms: Option<f64>,
+    request_filter: Option<String>,
+    last_accumulated: Option<DateTime<Utc>>,
+    first_accumulated: Option<DateTime<Utc>>,
+    stored_fingerprint: Option<String>,
+}
+
+async fn load_active_slo_row(
+    pool: &PgPool,
+    project_id: Uuid,
+    slo_id: Uuid,
+) -> Result<Option<LoadedSloRow>, String> {
+    let row_opt = sqlx::query(
+        r#"SELECT "_id", "projectId", "name", "sliType",
+                  "targetPercentage"::float8 AS "targetPercentage",
+                  "windowType", "windowDays", "timezone", "multiMonitorMode",
+                  "metricQueryConfig", "sloStatus", "atRiskThresholdPercentage",
+                  "currentErrorBudgetPolicyTierId", "currentErrorBudgetPolicyTierName",
+                  "deploymentsAllowed", "deploymentsFrozenAt", "statusChangeNotificationSentAt",
+                  "latencyThresholdInMilliseconds"::float8 AS "latencyThresholdInMilliseconds",
+                  "requestFilter", "lastAccumulatedBucketEndAt", "firstAccumulatedBucketStartAt",
+                  "eventAccumulationFingerprint", "isEnabled", "isArchived"
+           FROM "ServiceLevelObjective"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(slo_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| format!("Failed to load SLO {slo_id}: {err}"))?;
+
+    let Some(row) = row_opt else {
+        return Ok(None);
+    };
+
+    let is_enabled: bool = row
+        .try_get::<Option<bool>, _>("isEnabled")
+        .unwrap_or(Some(true))
+        .unwrap_or(true);
+    let is_archived: bool = row
+        .try_get::<Option<bool>, _>("isArchived")
+        .unwrap_or(Some(false))
+        .unwrap_or(false);
+    if !is_enabled || is_archived {
+        return Ok(None);
+    }
+
+    let sli_type_raw: String = row
+        .try_get::<Option<String>, _>("sliType")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "Monitor Uptime".to_string());
+    let window_type_raw: String = row
+        .try_get("windowType")
+        .unwrap_or_else(|_| "Rolling".to_string());
+    let window_days_i32: Option<i32> = row.try_get("windowDays").unwrap_or(None);
+    let multi_mode_raw: String = row
+        .try_get("multiMonitorMode")
+        .unwrap_or_else(|_| "Any Down".to_string());
+
+    Ok(Some(LoadedSloRow {
+        name: row
+            .try_get::<Option<String>, _>("name")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+        sli_type: parse_sli_type(&sli_type_raw),
+        sli_type_raw,
+        target_percentage: row
+            .try_get::<Option<f64>, _>("targetPercentage")
+            .ok()
+            .flatten()
+            .unwrap_or(0.0),
+        window_type: parse_window_type(&window_type_raw),
+        window_days: window_days_i32
+            .and_then(|d| u32::try_from(d).ok())
+            .filter(|d| *d > 0),
+        timezone: row.try_get("timezone").unwrap_or(None),
+        multi_mode: parse_multi_monitor_mode(&multi_mode_raw),
+        metric_cfg_val: row.try_get("metricQueryConfig").unwrap_or(None),
+        stored_status: row
+            .try_get::<Option<String>, _>("sloStatus")
+            .ok()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| HEALTHY.to_string()),
+        at_risk_threshold: row
+            .try_get::<Option<i32>, _>("atRiskThresholdPercentage")
+            .ok()
+            .flatten()
+            .map_or(DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE, f64::from),
+        prev_tier_id: row
+            .try_get::<Option<Uuid>, _>("currentErrorBudgetPolicyTierId")
+            .unwrap_or(None)
+            .map(|u| u.to_string()),
+        prev_tier_name: row
+            .try_get("currentErrorBudgetPolicyTierName")
+            .unwrap_or(None),
+        stored_deployments_allowed: row
+            .try_get::<Option<bool>, _>("deploymentsAllowed")
+            .ok()
+            .flatten()
+            != Some(false),
+        prev_deployments_frozen_at: row.try_get("deploymentsFrozenAt").unwrap_or(None),
+        status_notification_sent_at: row
+            .try_get("statusChangeNotificationSentAt")
+            .unwrap_or(None),
+        latency_threshold_ms: row
+            .try_get::<Option<f64>, _>("latencyThresholdInMilliseconds")
+            .unwrap_or(None)
+            .filter(|v| v.is_finite() && *v >= 1.0)
+            .map(js_round),
+        request_filter: row.try_get("requestFilter").unwrap_or(None),
+        last_accumulated: row.try_get("lastAccumulatedBucketEndAt").unwrap_or(None),
+        first_accumulated: row.try_get("firstAccumulatedBucketStartAt").unwrap_or(None),
+        stored_fingerprint: row.try_get("eventAccumulationFingerprint").unwrap_or(None),
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn measure_monitor_uptime_sli(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    slo_id: Uuid,
+    slo: &LoadedSloRow,
+    target_is_valid: bool,
+    window_start: DateTime<Utc>,
+    window_end: DateTime<Utc>,
+    now: DateTime<Utc>,
+    guard: &SloGuard<'_>,
+    summary: &mut SloEvaluationSummary,
+) -> Result<Option<MeasuredSli>, String> {
+    let m_ctx = load_monitor_uptime_context(&deps.pool, project_id, slo_id).await?;
+    let reason = if slo.sli_type_raw != "Monitor Uptime" {
+        Some("This SLO's SLI type is not one OneUptime measures. Choose Monitor Uptime, Request Success, Request Latency or Metric.")
+    } else if m_ctx.attached_monitor_count == 0 {
+        Some("No monitors are attached to this SLO, so there is nothing to measure. Attach monitors, or add a monitor rule that matches some.")
+    } else if !target_is_valid {
+        Some("This SLO's target is outside the valid range - it must be greater than 0 and below 100.")
+    } else if m_ctx.monitor_ids.is_empty() {
+        Some("None of the monitors attached to this SLO exist any more.")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        summary.misconfigured += 1;
+        guard.apply(MISCONFIGURED, reason).await?;
+        return Ok(None);
+    }
+    if m_ctx.monitors.iter().all(|m| m.is_paused) {
+        guard
+            .apply(
+                PAUSED,
+                "Every monitor attached to this SLO is archived or disabled - by hand, by a manual incident or by a maintenance event - so there is no live signal to measure.",
+            )
+            .await?;
+        return Ok(None);
+    }
+    let res = compute_time_sli(TimeSliInput {
+        monitor_ids: &m_ctx.monitor_ids,
+        timelines: &m_ctx.timelines,
+        downtime_status_ids: &m_ctx.downtime_status_ids,
+        first_measured_at: &m_ctx.first_measured_at,
+        window_start,
+        window_end,
+        now,
+        mode: slo.multi_mode,
+    });
+    if res.total_seconds <= 0.0 {
+        // No time measured is no measurement, never a healthy 100%: Waiting while
+        // nothing has checked the monitors yet, Misconfigured when they recorded no
+        // status in the window.
+        let waiting = m_ctx.is_waiting_for_first_check();
+        if !waiting {
+            summary.misconfigured += 1;
+        }
+        guard
+            .apply(
+                if waiting { WAITING } else { MISCONFIGURED },
+                if waiting {
+                    "Nothing has checked the monitors attached to this SLO yet, so it has no time to measure. It is measured automatically from their first check."
+                } else {
+                    "The monitors attached to this SLO have not recorded any status in its window yet. It is measured automatically once they do."
+                },
+            )
+            .await?;
+        return Ok(None);
+    }
+    let budget = compute_error_budget(
+        Some(res.bad_seconds),
+        Some(res.sli_percentage),
+        res.total_seconds,
+        slo.target_percentage,
+    )
+    .map_err(|e| e.to_string())?;
+    let earliest_data = m_ctx.earliest_data();
+    Ok(Some(MeasuredSli {
+        sli_percentage: res.sli_percentage,
+        budget_remaining_pct: budget.budget_remaining_percentage,
+        budget_total_seconds: Some(budget.budget_total),
+        budget_remaining_seconds: Some(budget.budget_remaining),
+        good_events: None,
+        total_events: None,
+        budget_total_events: None,
+        budget_remaining_events: None,
+        burn_rate: 0.0,
+        monitor_ctx: Some(m_ctx),
+        event_buckets: Vec::new(),
+        earliest_data,
+        windows_end: now,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn measure_event_sli(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    slo_id: Uuid,
+    slo: &LoadedSloRow,
+    rules: &[FullBurnRateRule],
+    target_is_valid: bool,
+    window_start: DateTime<Utc>,
+    now: DateTime<Utc>,
+    guard: &SloGuard<'_>,
+    summary: &mut SloEvaluationSummary,
+) -> Result<Option<MeasuredSli>, String> {
+    let is_metric = slo.sli_type == SliType::Metric;
+    let service_ids = load_slo_service_ids(&deps.pool, slo_id).await?;
+    let metric_cfg: Option<SloMetricQueryConfig> = slo
+        .metric_cfg_val
+        .clone()
+        .and_then(|v| serde_json::from_value::<SloMetricQueryConfig>(v).ok());
+    // A request filter reads spans: a Metric SLO has none to read.
+    let filter = if is_metric {
+        Ok(Vec::new())
+    } else {
+        parse_slo_request_filter(slo.request_filter.as_deref())
+    };
+    let metric_error = if is_metric {
+        match metric_cfg.as_ref() {
+            None => Some(
+                "Choose the metric this SLO counts, such as http.server.request.duration."
+                    .to_string(),
+            ),
+            Some(cfg) => validate_metric_query_config(cfg)
+                .err()
+                .map(|e| e.to_string()),
+        }
+    } else {
+        None
+    };
+    let reason = if service_ids.is_empty() {
+        Some(if is_metric {
+            "No services are chosen for this SLO, so there is no metric to measure. Choose the services whose metric it measures.".to_string()
+        } else {
+            "No services are chosen for this SLO, so there are no requests to measure. Choose the services whose requests it measures.".to_string()
+        })
+    } else if let Some(error) = metric_error {
+        Some(format!(
+            "This SLO's metric cannot be counted: {error} Fix it in Settings, What It Measures."
+        ))
+    } else if let Err(error) = &filter {
+        // Counting every request while the SLO says it counts some would be a wrong SLI.
+        Some(format!(
+            "This SLO's request filter cannot be read: {} Fix it in Settings, What It Measures.",
+            error.message()
+        ))
+    } else if slo.sli_type == SliType::RequestLatency && slo.latency_threshold_ms.is_none() {
+        Some("This SLO has no latency threshold, so no request can be measured as fast enough. Set the latency threshold in its settings.".to_string())
+    } else if !target_is_valid {
+        Some("This SLO's target is outside the valid range - it must be greater than 0 and below 100.".to_string())
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        summary.misconfigured += 1;
+        guard.apply(MISCONFIGURED, &reason).await?;
+        return Ok(None);
+    }
+    let filter = filter.unwrap_or_default();
+    let counter = match metric_cfg.as_ref().filter(|_| is_metric) {
+        Some(config) => EventCounter::Metric {
+            service_ids: &service_ids,
+            config,
+        },
+        None => EventCounter::Requests {
+            service_ids: &service_ids,
+            sli_type: slo.sli_type,
+            latency_threshold_ms: slo.latency_threshold_ms,
+            filter: &filter,
+        },
+    };
+    // What the counts are counted for: another starts the counting again.
+    let fingerprint = event_accumulation_fingerprint(
+        &slo.sli_type_raw,
+        &service_ids,
+        slo.latency_threshold_ms,
+        slo.request_filter.as_deref().filter(|_| !is_metric),
+        slo.metric_cfg_val.as_ref().filter(|_| is_metric),
+    );
+    // Every window ends at the newest settled step, a few minutes behind now, so a step
+    // is summed only once its events have arrived (`countedUntil`): a rolling window
+    // reaches back from there, a calendar month from its first day.
+    let counted_until = settled_request_step_end(now);
+    let (window_start, window_end) = match slo.window_type {
+        SloWindowType::Rolling => rolling_compliance_window(slo.window_days, counted_until),
+        SloWindowType::CalendarMonth => (window_start, counted_until),
+    };
+    // The oldest time this evaluation needs counts for: the window's start, or the
+    // longest burn rate rule's lookback when that is older.
+    let longest_lookback = rules
+        .iter()
+        .map(|rule| i64::from(rule.long_window_minutes))
+        .fold(SLO_CURRENT_BURN_RATE_WINDOW_MINUTES, i64::max);
+    let needed_from = window_start.min(counted_until - Duration::minutes(longest_lookback));
+    let counted = match deps.clickhouse.as_ref() {
+        Some(ch) => {
+            let counted = measure_events(
+                ch,
+                project_id,
+                slo_id,
+                &counter,
+                needed_from,
+                slo.first_accumulated,
+                slo.last_accumulated,
+                slo.stored_fingerprint.as_deref() == Some(fingerprint.as_str()),
+                now,
+            )
+            .await?;
+            // What the counts now cover, at once and without hooks: they are kept
+            // already, so the next evaluation carries on from here whatever happens to
+            // this one.
+            sqlx::query(
+                r#"UPDATE "ServiceLevelObjective"
+                   SET "firstAccumulatedBucketStartAt" = $2,
+                       "lastAccumulatedBucketEndAt" = $3,
+                       "eventAccumulationFingerprint" = $4
+                   WHERE "_id" = $1"#,
+            )
+            .bind(slo_id)
+            .bind(counted.first)
+            .bind(counted.last)
+            .bind(&fingerprint)
+            .execute(&deps.pool)
+            .await
+            .map_err(|err| format!("Failed to save what SLO {slo_id} has counted: {err}"))?;
+            Some(counted)
+        }
+        None => None,
+    };
+    let read_from = counted.map_or(window_start, |counted| needed_from.max(counted.first));
+    let buckets = if let Some(ch) = deps.clickhouse.as_ref() {
+        load_slo_event_buckets_from_ch(ch, project_id, slo_id, read_from, window_end).await?
+    } else {
+        Vec::new()
+    };
+    let ev_res = compute_event_sli(&buckets, window_start, window_end, None);
+    if ev_res.total_count == 0 {
+        summary.misconfigured += 1;
+        let uncounted = match (deps.clickhouse.as_ref(), metric_cfg.as_ref()) {
+            (Some(ch), Some(config)) if is_metric && slo.stored_status != MISCONFIGURED => {
+                metric_uncounted_reason(ch, project_id, &service_ids, config, (window_start, now))
+                    .await
+            }
+            _ => None,
+        };
+        guard
+            .apply(
+                MISCONFIGURED,
+                if let Some(reason) = uncounted {
+                    reason
+                } else if is_metric {
+                    "The services this SLO measures have not sent an event of its metric in its window yet. It is measured automatically once the metric reaches OneUptime."
+                } else {
+                    "The services this SLO measures have not served a request in its window yet. It is measured automatically once their traces reach OneUptime."
+                },
+            )
+            .await?;
+        return Ok(None);
+    }
+    let good_f = ev_res.good_count as f64;
+    let total_f = ev_res.total_count as f64;
+    let sli_pct = ev_res.sli_percentage.unwrap_or(100.0);
+    let bad = (total_f - good_f).max(0.0);
+    let budget = compute_error_budget(
+        Some(bad),
+        ev_res.sli_percentage,
+        total_f,
+        slo.target_percentage,
+    )
+    .map_err(|e| e.to_string())?;
+    let earliest_data = counted
+        .map(|counted| counted.first)
+        .or_else(|| buckets.iter().map(|b| b.bucket_start).min());
+    Ok(Some(MeasuredSli {
+        sli_percentage: sli_pct,
+        budget_remaining_pct: budget.budget_remaining_percentage,
+        budget_total_seconds: None,
+        budget_remaining_seconds: None,
+        good_events: Some(good_f),
+        total_events: Some(total_f),
+        budget_total_events: Some(budget.budget_total),
+        budget_remaining_events: Some(budget.budget_remaining),
+        burn_rate: 0.0,
+        monitor_ctx: None,
+        event_buckets: buckets,
+        earliest_data,
+        windows_end: counted_until,
+    }))
+}
+
+struct EvaluatedSloOutcome<'a> {
+    new_status: &'static str,
+    status_changed: bool,
+    should_notify_owners: bool,
+    active_tier_id_opt: Option<String>,
+    active_tier_name_opt: Option<String>,
+    tier_changed: bool,
+    deployments_allowed: bool,
+    deployments_frozen_at: Option<DateTime<Utc>>,
+    gate_transition: Option<DeploymentGateTransition>,
+    budget_remaining_seconds: f64,
+    request_budget: Option<SloFeedRequestBudget>,
+    all_tiers: &'a [FullPolicyTier],
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn persist_and_notify_slo_evaluation(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    slo_id: Uuid,
+    slo: &LoadedSloRow,
+    measurement: &MeasuredSli,
+    outcome: &EvaluatedSloOutcome<'_>,
+    metric_subject: &SloMetricSubject<'_>,
+    dashboard_url: &DashboardUrl,
+    slo_link: &MarkdownText,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    let active_tier_uuid = outcome
+        .active_tier_id_opt
+        .as_deref()
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let keep_entered_at = !outcome.tier_changed && active_tier_uuid.is_some();
+    let entered_at = if outcome.tier_changed && active_tier_uuid.is_some() {
+        Some(now)
+    } else {
+        None
+    };
+    sqlx::query(
+        r#"UPDATE "ServiceLevelObjective"
+           SET "currentSliPercentage" = $2::float8::numeric,
+               "errorBudgetRemainingPercentage" = $3::float8::numeric,
+               "errorBudgetTotalSeconds" = $4::float8::numeric,
+               "errorBudgetRemainingSeconds" = $5::float8::numeric,
+               "goodEventCount" = $6,
+               "totalEventCount" = $7,
+               "errorBudgetTotalEvents" = $8::float8::numeric,
+               "errorBudgetRemainingEvents" = $9::float8::numeric,
+               "currentBurnRate" = $10::float8::numeric,
+               "sloStatus" = $11,
+               "currentErrorBudgetPolicyTierId" = $12,
+               "currentErrorBudgetPolicyTierName" = $13,
+               "currentErrorBudgetPolicyTierEnteredAt" =
+                   CASE WHEN $14 THEN "currentErrorBudgetPolicyTierEnteredAt" ELSE $15 END,
+               "deploymentsAllowed" = $16,
+               "deploymentsFrozenAt" = $17,
+               "updatedAt" = NOW()
+           WHERE "_id" = $1"#,
+    )
+    .bind(slo_id)
+    .bind(measurement.sli_percentage)
+    .bind(measurement.budget_remaining_pct)
+    .bind(measurement.budget_total_seconds.map(f64::round))
+    .bind(measurement.budget_remaining_seconds.map(f64::round))
+    .bind(measurement.good_events.map(|v| v.round() as i64))
+    .bind(measurement.total_events.map(|v| v.round() as i64))
+    .bind(measurement.budget_total_events)
+    .bind(measurement.budget_remaining_events)
+    .bind(measurement.burn_rate)
+    .bind(outcome.new_status)
+    .bind(active_tier_uuid)
+    .bind(outcome.active_tier_name_opt.as_deref())
+    .bind(keep_entered_at)
+    .bind(entered_at)
+    .bind(outcome.deployments_allowed)
+    .bind(outcome.deployments_frozen_at)
+    .execute(&deps.pool)
+    .await
+    .map_err(|err| format!("Failed to update ServiceLevelObjective {slo_id}: {err}"))?;
+
+    // 6. What changed, after the write that committed it: the StatusChanged item, the
+    //    policy's change on the feed and in the channels, and the status in the channels.
+    let status_measurement = SloFeedStatusMeasurement {
+        sli_percentage: measurement.sli_percentage,
+        target_percentage: slo.target_percentage,
+        error_budget_remaining_percentage: measurement.budget_remaining_pct,
+        error_budget_remaining_seconds: outcome.budget_remaining_seconds,
+        request_budget: outcome.request_budget.clone(),
+        current_burn_rate: measurement.burn_rate,
+        current_burn_rate_window_in_minutes: SLO_CURRENT_BURN_RATE_WINDOW_MINUTES as f64,
+        at_risk_threshold_percentage: slo.at_risk_threshold,
+    };
+    if outcome.status_changed {
+        let parts = status_changed_feed_parts(
+            slo_link,
+            Some(slo.stored_status.as_str()),
+            outcome.new_status,
+            Some(&status_measurement),
+            None,
+        );
+        let (feed_info, more) = to_slo_feed_markdown(&parts);
+        post_slo_feed_item(
+            &deps.service,
+            project_id,
+            slo_id,
+            STATUS_CHANGED,
+            slo_status_color(outcome.new_status),
+            feed_info,
+            more,
+            now,
+        )
+        .await;
+    }
+    let policy = PolicyChange {
+        tier_changed: outcome.tier_changed,
+        previous_tier_name: slo.prev_tier_name.as_deref(),
+        previous_tier: outcome
+            .all_tiers
+            .iter()
+            .find(|t| slo.prev_tier_id.as_deref() == Some(t.record.id.as_str())),
+        new_tier: outcome
+            .active_tier_id_opt
+            .as_deref()
+            .and_then(|id| outcome.all_tiers.iter().find(|t| t.record.id == id)),
+        gate_transition: outcome.gate_transition,
+        deployments_allowed: outcome.deployments_allowed,
+        budget_remaining_pct: measurement.budget_remaining_pct,
+        budget_remaining_seconds: outcome.budget_remaining_seconds,
+        request_budget: outcome.request_budget.as_ref(),
+    };
+    post_policy_change(deps, project_id, slo_id, slo_link, &policy, now).await;
+    post_slo_status_change(
+        deps,
+        project_id,
+        slo_id,
+        Some(slo.stored_status.as_str()),
+        outcome.new_status,
+        now,
+        |from| {
+            slo_feed_chat_markdown(&status_changed_feed_parts(
+                slo_link,
+                from,
+                outcome.new_status,
+                Some(&status_measurement),
+                None,
+            ))
+        },
+    )
+    .await;
+
+    // 7. History snapshot and `oneuptime.slo.*` metrics (non-fatal on ClickHouse failure).
+    write_slo_history_snapshot(deps, project_id, slo_id, measurement, now).await;
+    let values = SloMetricValues {
+        sli_percent: Some(measurement.sli_percentage),
+        target_percent: Some(slo.target_percentage),
+        error_budget_remaining_percent: Some(measurement.budget_remaining_pct),
+        error_budget_remaining_seconds: measurement.budget_remaining_seconds,
+        burn_rate: Some(measurement.burn_rate),
+        status: status_metric_value(outcome.new_status),
+    };
+    if let Err(err) = save_slo_metrics(deps, metric_subject, &values).await {
+        tracing::error!(
+            slo_id = %slo_id,
+            project_id = %project_id,
+            "Slo:EvaluateSlos - Error writing SLO metrics for SLO {slo_id}: {err}"
+        );
+    }
+
+    // 8. Notify owners on move into At Risk or Budget Exhausted.
+    if outcome.should_notify_owners {
+        let link = crate::slo_feed::slo_link(dashboard_url, project_id, slo_id);
+        let notified = send_slo_status_change_notification(
+            deps,
+            &SloStatusChangeNotice {
+                project_id,
+                slo_id,
+                slo_name: &slo.name,
+                new_status: outcome.new_status,
+                sli_percentage: measurement.sli_percentage,
+                target_percentage: slo.target_percentage,
+                error_budget_remaining_percentage: measurement.budget_remaining_pct,
+                error_budget_remaining_seconds: outcome.budget_remaining_seconds,
+                request_budget: outcome.request_budget.as_ref(),
+                slo_view_link: &link,
+            },
+        )
+        .await;
+        if notified {
+            sqlx::query(
+                r#"UPDATE "ServiceLevelObjective" SET "statusChangeNotificationSentAt" = $2
+                   WHERE "_id" = $1"#,
+            )
+            .bind(slo_id)
+            .bind(now)
+            .execute(&deps.pool)
+            .await
+            .map_err(|err| {
+                format!("Failed to stamp the status notification of SLO {slo_id}: {err}")
+            })?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn evaluate_slo_rules_and_tiers(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    slo_id: Uuid,
+    slo: &LoadedSloRow,
+    is_event_sli: bool,
+    measurement: &MeasuredSli,
+    outcome: &EvaluatedSloOutcome<'_>,
+    rules: &[FullBurnRateRule],
+    dashboard_url: &DashboardUrl,
+    now: DateTime<Utc>,
+    summary: &mut SloEvaluationSummary,
+) {
+    let current_tier = outcome
+        .active_tier_id_opt
+        .as_deref()
+        .and_then(|id| outcome.all_tiers.iter().find(|t| t.record.id == id));
+    let record_ctx = RecordContext {
+        deps,
+        project_id,
+        slo_id,
+        measures_monitors: !is_event_sli,
+        slo_name: &slo.name,
+        dashboard_url,
+        template: SloTemplateContext {
+            slo_id: slo_id.to_string(),
+            slo_name: &slo.name,
+            slo_link: crate::slo_feed::slo_link(dashboard_url, project_id, slo_id),
+            slo_status: outcome.new_status,
+            target_percentage: slo.target_percentage,
+            current_sli_percentage: measurement.sli_percentage,
+            error_budget_remaining_percentage: measurement.budget_remaining_pct,
+            error_budget_remaining_seconds: outcome.budget_remaining_seconds,
+            request_budget: outcome.request_budget.as_ref(),
+            is_calendar_month: slo.window_type == SloWindowType::CalendarMonth,
+            window_days: slo.window_days,
+            timezone: slo.timezone.as_deref(),
+            policy_tier: current_tier.map(template_policy_tier),
+        },
+        now,
+    };
+    for rule in rules {
+        match evaluate_burn_rate_rule(
+            &record_ctx,
+            rule,
+            slo.sli_type,
+            measurement,
+            slo.multi_mode,
+            slo.target_percentage,
+        )
+        .await
+        {
+            Ok(actions) => summary.burn_rate_actions += actions,
+            Err(err) => tracing::error!(
+                slo_id = %slo_id,
+                project_id = %project_id,
+                "Slo:EvaluateSlos - Error evaluating burn rate rule {} for SLO {slo_id}: {err}",
+                rule.id
+            ),
+        }
+    }
+    // The tiers the SLO is not in first, so a superseded record closes before the new
+    // tier's opens.
+    let mut ordered: Vec<&FullPolicyTier> = outcome
+        .all_tiers
+        .iter()
+        .filter(|t| {
+            t.is_enabled && Some(t.record.id.as_str()) != outcome.active_tier_id_opt.as_deref()
+        })
+        .collect();
+    ordered.extend(current_tier);
+    for tier in ordered {
+        match evaluate_policy_tier_outputs(&record_ctx, tier, current_tier).await {
+            Ok(actions) => summary.policy_tier_actions += actions,
+            Err(err) => tracing::error!(
+                slo_id = %slo_id,
+                project_id = %project_id,
+                "Slo:EvaluateSlos - Error evaluating error budget policy tier {} for SLO {slo_id}: {err}",
+                tier.id_uuid
+            ),
+        }
+    }
+}
+
+/// Evaluates one specific SLO by `(project_id, slo_id)` at instant `now`, as Node's
+/// `evaluateSlo` does: the cadence stamp first, then the measurement - or a guard that
+/// stops it (Misconfigured, Paused, Waiting) and says why - then everything an evaluation
+/// does with what it measured.
+pub async fn evaluate_single_slo(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    slo_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<SloEvaluationSummary, String> {
+    let mut summary = SloEvaluationSummary::default();
+    let Some(slo) = load_active_slo_row(&deps.pool, project_id, slo_id).await? else {
+        return Ok(summary);
+    };
+
+    // The cadence first: an evaluation that fails below is not retried every tick.
+    stamp_cadence(&deps.pool, slo_id, now).await?;
+    // The enabled burn rate rules: a request SLO counts back to their longest lookback.
+    let rules = load_enabled_burn_rate_rules(&deps.pool, slo_id).await?;
+
+    // The SLO's labels, stamped as `oneuptime.label.*` on its metrics.
+    let label_names = load_slo_label_names(&deps.pool, slo_id).await?;
+    let metric_subject = SloMetricSubject {
+        project_id,
+        slo_id,
+        slo_name: Some(slo.name.as_str()),
+        label_names: &label_names,
+    };
+    let dashboard_url = DashboardUrl::from_env(&deps.env);
+    let slo_link = slo_markdown_link(&dashboard_url, project_id, slo_id, &slo.name);
+    let guard = SloGuard {
+        deps,
+        project_id,
+        slo_id,
+        stored_status: &slo.stored_status,
+        metric_subject: &metric_subject,
+        target_percentage: slo.target_percentage,
+        slo_markdown_link: &slo_link,
+        now,
+    };
+    let target_is_valid = slo.target_percentage > 0.0 && slo.target_percentage < 100.0;
+
+    // 1. Compute compliance window honoring Calendar Month + timezone vs Rolling days
+    let (window_start, window_end) = match slo.window_type {
+        SloWindowType::CalendarMonth => match calendar_month_window(slo.timezone.as_deref(), now) {
+            Ok(cw) => (cw.start_date, cw.end_date.min(now)),
+            Err(err) => {
+                tracing::warn!(slo_id = %slo_id, error = %err, "Invalid calendar timezone");
+                summary.misconfigured += 1;
+                guard
+                    .apply(
+                        MISCONFIGURED,
+                        "This SLO's time zone is not one OneUptime knows, so its calendar month cannot be measured. Choose its time zone in its settings.",
+                    )
+                    .await?;
+                return Ok(summary);
+            }
+        },
+        SloWindowType::Rolling => rolling_compliance_window(slo.window_days, now),
+    };
+
+    // 2. Measure SLI over the compliance window, or stop at a guard that says why not.
+    let is_event_sli = matches!(
+        slo.sli_type_raw.as_str(),
+        "Request Success" | "Request Latency" | "Metric"
+    );
+    let maybe_measurement = if !is_event_sli {
+        measure_monitor_uptime_sli(
+            deps,
+            project_id,
+            slo_id,
+            &slo,
+            target_is_valid,
+            window_start,
+            window_end,
+            now,
+            &guard,
+            &mut summary,
+        )
+        .await?
+    } else {
+        measure_event_sli(
+            deps,
+            project_id,
+            slo_id,
+            &slo,
+            &rules,
+            target_is_valid,
+            window_start,
+            now,
+            &guard,
+            &mut summary,
+        )
+        .await?
+    };
+    let Some(mut measurement) = maybe_measurement else {
+        return Ok(summary);
+    };
+
+    measurement.burn_rate = measure_subwindow_burn_rate(
+        slo.sli_type,
+        &measurement,
+        slo.multi_mode,
+        slo.target_percentage,
+        measurement.windows_end - Duration::minutes(SLO_CURRENT_BURN_RATE_WINDOW_MINUTES),
+        measurement.windows_end,
+    )?
+    .0;
+
+    let request_budget = is_event_sli.then(|| SloFeedRequestBudget {
+        sli_type: slo.sli_type_raw.clone(),
+        remaining_events: measurement.budget_remaining_events.unwrap_or(0.0),
+    });
+    let budget_remaining_seconds = measurement.budget_remaining_seconds.unwrap_or(0.0);
+
+    // 3. The status, with hysteresis.
+    let hysteresis_input = if is_unmeasured_status(&slo.stored_status) {
+        SloStatus::Healthy
+    } else {
+        parse_slo_status(Some(slo.stored_status.as_str()))
+    };
+    let new_status = slo_status_str(compute_slo_status(
+        measurement.budget_remaining_pct,
+        hysteresis_input,
+        slo.at_risk_threshold,
+    ));
+    let status_changed = new_status != slo.stored_status;
+    let is_escalation_to_exhausted =
+        new_status == BUDGET_EXHAUSTED && slo.stored_status != BUDGET_EXHAUSTED;
+    let is_notification_rate_limit_cleared = slo
+        .status_notification_sent_at
+        .is_none_or(|at| (now - at).num_minutes() >= STATUS_NOTIFICATION_MIN_INTERVAL_MINUTES);
+    let should_notify_owners = status_changed
+        && (new_status == AT_RISK || new_status == BUDGET_EXHAUSTED)
+        && (is_escalation_to_exhausted || is_notification_rate_limit_cleared);
+
+    // 4. Error budget policy tier and deployment gate.
+    let all_tiers = load_policy_tiers(&deps.pool, slo_id).await?;
+    let tier_records: Vec<SloErrorBudgetPolicyTierRecord> = all_tiers
+        .iter()
+        .filter(|t| t.is_enabled)
+        .map(|t| t.record.clone())
+        .collect();
+    let active_tier = compute_slo_policy_tier(
+        measurement.budget_remaining_pct,
+        &tier_records,
+        slo.prev_tier_id.as_deref(),
+    );
+    let active_tier_id_opt = active_tier.map(|t| t.id.clone());
+    let active_tier_name_opt = active_tier.map(|t| t.name.clone());
+    let tier_changed = active_tier_id_opt != slo.prev_tier_id;
+    let deploy_gate = evaluate_deploy_gate(
+        active_tier,
+        if slo.stored_deployments_allowed {
+            None
+        } else {
+            slo.prev_deployments_frozen_at
+        },
+        now,
+    );
+    let gate_transition = match (
+        slo.stored_deployments_allowed,
+        deploy_gate.deployments_allowed,
+    ) {
+        (true, false) => Some(DeploymentGateTransition::Frozen),
+        (false, true) => Some(DeploymentGateTransition::Allowed),
+        _ => None,
+    };
+
+    // The re-read, as late as it can be: an SLO disabled, archived or deleted after the
+    // sweep began stops here, before anything describes it.
+    if !is_slo_still_evaluated(&deps.pool, slo_id).await? {
+        log_slo_no_longer_evaluated(project_id, slo_id);
+        return Ok(summary);
+    }
+
+    let outcome = EvaluatedSloOutcome {
+        new_status,
+        status_changed,
+        should_notify_owners,
+        active_tier_id_opt,
+        active_tier_name_opt,
+        tier_changed,
+        deployments_allowed: deploy_gate.deployments_allowed,
+        deployments_frozen_at: deploy_gate.deployments_frozen_at,
+        gate_transition,
+        budget_remaining_seconds,
+        request_budget,
+        all_tiers: &all_tiers,
+    };
+
+    persist_and_notify_slo_evaluation(
+        deps,
+        project_id,
+        slo_id,
+        &slo,
+        &measurement,
+        &outcome,
+        &metric_subject,
+        &dashboard_url,
+        &slo_link,
+        now,
+    )
+    .await?;
+
+    evaluate_slo_rules_and_tiers(
+        deps,
+        project_id,
+        slo_id,
+        &slo,
+        is_event_sli,
+        &measurement,
+        &outcome,
+        &rules,
+        &dashboard_url,
+        now,
+        &mut summary,
+    )
+    .await;
+
+    Ok(summary)
+}
+
+// ============================================================================
+// Worker Executor
+// ============================================================================
+
+/// `DomainJobExecutor` for `Slo:EvaluateSlos`.
+#[derive(Debug)]
+pub struct SloEvaluateExecutor {
+    pub(super) deps: ExecutorDeps,
+}
+
+impl SloEvaluateExecutor {
+    /// Creates a new SLO evaluation executor.
+    pub fn new(deps: ExecutorDeps) -> Self {
+        Self { deps }
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for SloEvaluateExecutor {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        _ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let summary = evaluate_due_slos(&self.deps, Utc::now())
+            .await
+            .map_err(HandlerError::Failed)?;
+        Ok(JobExecutionResult {
+            records_processed: summary.evaluated,
+            summary: format!(
+                "Evaluated {} SLOs (burn_rate_actions={}, policy_tier_actions={}, misconfigured={})",
+                summary.evaluated,
+                summary.burn_rate_actions,
+                summary.policy_tier_actions,
+                summary.misconfigured
+            ),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const SERVICE: &str = "a0000000-0000-4000-8000-000000000001";
+
+    /// Each expected value is Node's own: `crypto.createHash("sha256")` of `JSON.stringify` of
+    /// the object `SloRequestCounting.getFingerprint` builds, so a fingerprint Node kept on an
+    /// SLO still matches and its counts are not counted again.
+    #[test]
+    fn the_counting_fingerprint_is_the_one_node_kept() {
+        let services = [SERVICE.to_string()];
+        let success =
+            event_accumulation_fingerprint("Request Success", &services, None, None, None);
+        assert_eq!(
+            success,
+            "6b8de2351b9bed38a70c9dc875e13ed31c1876de5565b403fa90b5edd789f26c"
+        );
+        // A Request Success SLO's threshold plays no part, nor does a blank filter.
+        assert_eq!(
+            event_accumulation_fingerprint(
+                "Request Success",
+                &services,
+                Some(250.0),
+                Some("  "),
+                None
+            ),
+            success
+        );
+        assert_eq!(
+            event_accumulation_fingerprint(
+                "Request Latency",
+                &[
+                    SERVICE.to_string(),
+                    "0b6b2c8e-1b38-4c5e-9b1a-6f1b2a3c4d5e".to_string(),
+                    SERVICE.to_string(),
+                ],
+                Some(250.0),
+                Some("  @http.route:/checkout* name:\"POST /checkout\" "),
+                None,
+            ),
+            "8b02e277697ceea43846b2086f8ec4fc5597ea46f24188ae81ecaf081b046d0d"
+        );
+        let histogram = json!({
+            "metricName": " http.server.request.duration ",
+            "kind": "Histogram",
+            "goodAtOrUnder": "0.5",
+            "goodFilter": "a counter's only",
+        });
+        assert_eq!(
+            event_accumulation_fingerprint("Metric", &services, None, None, Some(&histogram)),
+            "793d2528e773145b299aa5faa73148a4ee996cef28ede8b1792c99314b10d946"
+        );
+        let no_kind = json!({ "filter": " @k:v " });
+        assert_eq!(
+            event_accumulation_fingerprint("Metric", &services, None, None, Some(&no_kind)),
+            "44aa881114ec754cad6b71fa4c4067da9927396edba17e5cb1df30f10e09c1d2"
+        );
+    }
+
+    #[test]
+    fn a_range_is_its_five_minute_steps() -> Result<(), &'static str> {
+        let at = |minutes: i64| {
+            DateTime::<Utc>::from_timestamp(1_700_000_100 + minutes * 60, 0).ok_or("a time")
+        };
+        assert_eq!(
+            step_starts((at(0)?, at(15)?)),
+            vec![at(0)?, at(5)?, at(10)?]
+        );
+        assert_eq!(step_starts((at(2)?, at(7)?)), vec![at(0)?, at(5)?]);
+        assert!(step_starts((at(5)?, at(5)?)).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_count_clickhouse_answers_is_read_as_node_reads_it() {
+        assert_eq!(to_count(Some(&json!("12"))), 12);
+        assert_eq!(to_count(Some(&json!(7))), 7);
+        assert_eq!(to_count(Some(&json!(-3))), 0);
+        assert_eq!(to_count(Some(&json!("none"))), 0);
+        assert_eq!(to_count(None), 0);
+    }
+}
