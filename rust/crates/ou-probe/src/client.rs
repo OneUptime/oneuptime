@@ -1082,13 +1082,21 @@ impl ProbeApiClient {
         Ok(resp.json)
     }
 
-    /// Posts an OpenStack cloud collection report (`POST /probe/openstack/collection`).
+    /// Posts an OpenStack cloud collection report (`POST /probe/openstack/collection`), always
+    /// gzip-compressed with at least a 5-minute upload timeout (`REPORT_UPLOAD_TIMEOUT_IN_MS`).
     pub async fn ingest_openstack_collection(
         &self,
         report: Value,
     ) -> Result<Value, ProbeClientError> {
+        let timeout = self.request_timeout.max(COLLECTION_REPORT_UPLOAD_TIMEOUT);
         let resp = self
-            .post_authenticated_json("/probe/openstack/collection", report, true)
+            .post_authenticated_json_with_options(
+                "/probe/openstack/collection",
+                report,
+                true,
+                true,
+                Some(timeout),
+            )
             .await?;
         Ok(resp.json)
     }

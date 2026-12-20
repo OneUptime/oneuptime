@@ -20,6 +20,7 @@ pub mod ingress;
 pub mod interface_addresses;
 pub mod monitors;
 pub mod network_device;
+pub mod openstack;
 pub mod outbound_proxy;
 pub mod packet_capture;
 pub mod pending_work;
