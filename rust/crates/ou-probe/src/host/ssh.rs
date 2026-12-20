@@ -31,7 +31,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use parking_lot::Mutex;
 use russh::client::{self, Config as SshClientConfig};
-use russh::keys::{decode_secret_key, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::keys::{decode_secret_key, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -1165,93 +1165,111 @@ impl SshCommandExecutor for LiveSshCommandExecutor {
         command: &str,
     ) -> SshExecResult {
         // Validate credentials before opening any socket.
-        let decoded_key = match credentials.auth_method {
-            HostCredentialAuthMethod::SshKey => {
-                let Some(pem) = credentials
-                    .ssh_private_key
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                else {
-                    return SshExecResult {
-                        succeeded: false,
-                        stdout: None,
-                        error_code: Some(HostCollectionErrorCode::AuthenticationFailed),
-                        error_message: Some(
-                            "No SSH private key is configured for this host.".to_string(),
-                        ),
-                        presented_identity: None,
-                    };
-                };
-                match decode_secret_key(pem, credentials.ssh_passphrase.as_deref()) {
-                    Ok(key) => Some(Arc::new(key)),
-                    Err(_) => {
-                        return SshExecResult {
-                            succeeded: false,
-                            stdout: None,
-                            error_code: Some(HostCollectionErrorCode::AuthenticationFailed),
-                            error_message: Some(
-                                "SSH authentication was rejected by the host. Check the username, SSH key, or password and click Try again."
-                                    .to_string(),
-                            ),
-                            presented_identity: None,
-                        };
-                    }
-                }
-            }
-            HostCredentialAuthMethod::SshPassword => {
-                if credentials.password.as_deref().is_none_or(str::is_empty) {
-                    return SshExecResult {
-                        succeeded: false,
-                        stdout: None,
-                        error_code: Some(HostCollectionErrorCode::AuthenticationFailed),
-                        error_message: Some(
-                            "No SSH password is configured for this host.".to_string(),
-                        ),
-                        presented_identity: None,
-                    };
-                }
-                None
-            }
-            other => {
-                return SshExecResult {
-                    succeeded: false,
-                    stdout: None,
-                    error_code: Some(HostCollectionErrorCode::AuthenticationFailed),
-                    error_message: Some(format!(
-                        "Unsupported SSH auth method: {}.",
-                        other.as_str()
-                    )),
-                    presented_identity: None,
-                };
-            }
+        let decoded_key = match validate_ssh_credentials(credentials) {
+            Ok(key) => key,
+            Err(err_result) => return *err_result,
         };
 
+        let tcp_stream = match self.connect_pinned_tcp(address, port).await {
+            Ok(stream) => stream,
+            Err(err_result) => return *err_result,
+        };
+
+        let mut handle = match perform_ssh_handshake(tcp_stream, trusted_identity_fingerprint).await
+        {
+            Ok(handle) => handle,
+            Err(err_result) => return *err_result,
+        };
+
+        // Single authentication attempt — never retry to prevent fail2ban/PAM lockout.
+        if let Err(err_result) =
+            authenticate_ssh_session(&mut handle, credentials, decoded_key).await
+        {
+            return *err_result;
+        }
+
+        // Open one exec channel and read bounded stdout within SSH_EXEC_TIMEOUT.
+        run_ssh_exec_channel(&mut handle, command).await
+    }
+}
+
+fn ssh_failure_result(code: HostCollectionErrorCode, message: String) -> SshExecResult {
+    SshExecResult {
+        succeeded: false,
+        stdout: None,
+        error_code: Some(code),
+        error_message: Some(message),
+        presented_identity: None,
+    }
+}
+
+fn validate_ssh_credentials(
+    credentials: &HostCollectionCredentials,
+) -> Result<Option<Arc<PrivateKey>>, Box<SshExecResult>> {
+    match credentials.auth_method {
+        HostCredentialAuthMethod::SshKey => {
+            let Some(pem) = credentials
+                .ssh_private_key
+                .as_deref()
+                .filter(|s| !s.is_empty())
+            else {
+                return Err(Box::new(ssh_failure_result(
+                    HostCollectionErrorCode::AuthenticationFailed,
+                    "No SSH private key is configured for this host.".to_string(),
+                )));
+            };
+            match decode_secret_key(pem, credentials.ssh_passphrase.as_deref()) {
+                Ok(key) => Ok(Some(Arc::new(key))),
+                Err(_) => Err(Box::new(ssh_failure_result(
+                    HostCollectionErrorCode::AuthenticationFailed,
+                    "SSH authentication was rejected by the host. Check the username, SSH key, or password and click Try again."
+                        .to_string(),
+                ))),
+            }
+        }
+        HostCredentialAuthMethod::SshPassword => {
+            if credentials.password.as_deref().is_none_or(str::is_empty) {
+                return Err(Box::new(ssh_failure_result(
+                    HostCollectionErrorCode::AuthenticationFailed,
+                    "No SSH password is configured for this host.".to_string(),
+                )));
+            }
+            Ok(None)
+        }
+        other => Err(Box::new(ssh_failure_result(
+            HostCollectionErrorCode::AuthenticationFailed,
+            format!("Unsupported SSH auth method: {}.", other.as_str()),
+        ))),
+    }
+}
+
+impl LiveSshCommandExecutor {
+    async fn connect_pinned_tcp(
+        &self,
+        address: &str,
+        port: u16,
+    ) -> Result<TcpStream, Box<SshExecResult>> {
         let pinned_ips: Vec<IpAddr> = if self.allow_loopback_for_tests {
             let clean = address.trim().trim_start_matches('[').trim_end_matches(']');
             match clean.parse::<IpAddr>() {
                 Ok(ip) => vec![ip],
-                Err(_) => match resolve_pinned_addresses(address, port).await {
-                    Ok(ips) => ips,
-                    Err(e) => return transport_error_to_ssh_result(e),
-                },
+                Err(_) => resolve_pinned_addresses(address, port)
+                    .await
+                    .map_err(|e| Box::new(transport_error_to_ssh_result(e)))?,
             }
         } else {
-            match resolve_pinned_addresses(address, port).await {
-                Ok(ips) => ips,
-                Err(e) => return transport_error_to_ssh_result(e),
-            }
+            resolve_pinned_addresses(address, port)
+                .await
+                .map_err(|e| Box::new(transport_error_to_ssh_result(e)))?
         };
 
-        // Connect TCP to pinned IP within SSH_CONNECT_TIMEOUT.
-        let mut connected: Option<TcpStream> = None;
         let mut last_connect_err: Option<(HostCollectionErrorCode, String)> = None;
         for ip in pinned_ips {
             let addr = SocketAddr::new(ip, port);
             match tokio::time::timeout(SSH_CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
                 Ok(Ok(stream)) => {
                     let _ = stream.set_nodelay(true);
-                    connected = Some(stream);
-                    break;
+                    return Ok(stream);
                 }
                 Ok(Err(io_err)) => {
                     last_connect_err = Some(classify_ssh_io_error(&io_err));
@@ -1265,235 +1283,202 @@ impl SshCommandExecutor for LiveSshCommandExecutor {
             }
         }
 
-        let Some(tcp_stream) = connected else {
-            let (code, msg) = last_connect_err.unwrap_or_else(|| {
-                (
-                    HostCollectionErrorCode::Unreachable,
-                    format!("Could not reach SSH host {address}:{port}."),
-                )
-            });
-            return SshExecResult {
-                succeeded: false,
-                stdout: None,
-                error_code: Some(code),
-                error_message: Some(msg),
-                presented_identity: None,
-            };
-        };
-
-        let check_state = Arc::new(Mutex::new(HostKeyCheckState {
-            error_code: None,
-            presented: None,
-        }));
-        let handler = PinningSshClientHandler {
-            trusted_fingerprint: trusted_identity_fingerprint
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string),
-            state: Arc::clone(&check_state),
-        };
-        let config = Arc::new(SshClientConfig {
-            inactivity_timeout: Some(SSH_EXEC_TIMEOUT),
-            ..SshClientConfig::default()
+        let (code, msg) = last_connect_err.unwrap_or_else(|| {
+            (
+                HostCollectionErrorCode::Unreachable,
+                format!("Could not reach SSH host {address}:{port}."),
+            )
         });
+        Err(Box::new(ssh_failure_result(code, msg)))
+    }
+}
 
-        let mut handle = match tokio::time::timeout(
-            SSH_CONNECT_TIMEOUT,
-            client::connect_stream(config, tcp_stream, handler),
-        )
-        .await
-        {
-            Ok(Ok(h)) => h,
-            Ok(Err(err)) => {
-                let guard = check_state.lock().clone();
-                if let (Some(code), Some(identity)) = (guard.error_code, guard.presented) {
-                    let display_fp = identity
-                        .ssh_fingerprint
-                        .as_deref()
-                        .unwrap_or(&identity.fingerprint256);
-                    let message = if code == HostCollectionErrorCode::HostKeyUntrusted {
-                        format!(
-                            "This host's SSH key ({display_fp}) is not yet trusted. Verify the fingerprint on the host and trust it to start collection."
-                        )
-                    } else {
-                        format!(
-                            "This host presented a different SSH key ({display_fp}) than the pinned fingerprint. Confirm the host was rebuilt or rekeyed before trusting the new key."
-                        )
-                    };
-                    return SshExecResult {
-                        succeeded: false,
-                        stdout: None,
-                        error_code: Some(code),
-                        error_message: Some(message),
-                        presented_identity: Some(identity),
-                    };
-                }
-                let (code, msg) = classify_russh_error(&err);
-                return SshExecResult {
+async fn perform_ssh_handshake(
+    tcp_stream: TcpStream,
+    trusted_identity_fingerprint: Option<&str>,
+) -> Result<client::Handle<PinningSshClientHandler>, Box<SshExecResult>> {
+    let check_state = Arc::new(Mutex::new(HostKeyCheckState {
+        error_code: None,
+        presented: None,
+    }));
+    let handler = PinningSshClientHandler {
+        trusted_fingerprint: trusted_identity_fingerprint
+            .filter(|s| !s.trim().is_empty())
+            .map(ToString::to_string),
+        state: Arc::clone(&check_state),
+    };
+    let config = Arc::new(SshClientConfig {
+        inactivity_timeout: Some(SSH_EXEC_TIMEOUT),
+        ..SshClientConfig::default()
+    });
+
+    match tokio::time::timeout(
+        SSH_CONNECT_TIMEOUT,
+        client::connect_stream(config, tcp_stream, handler),
+    )
+    .await
+    {
+        Ok(Ok(handle)) => Ok(handle),
+        Ok(Err(err)) => {
+            let guard = check_state.lock().clone();
+            if let (Some(code), Some(identity)) = (guard.error_code, guard.presented) {
+                let display_fp = identity
+                    .ssh_fingerprint
+                    .as_deref()
+                    .unwrap_or(&identity.fingerprint256);
+                let message = if code == HostCollectionErrorCode::HostKeyUntrusted {
+                    format!(
+                        "This host's SSH key ({display_fp}) is not yet trusted. Verify the fingerprint on the host and trust it to start collection."
+                    )
+                } else {
+                    format!(
+                        "This host presented a different SSH key ({display_fp}) than the pinned fingerprint. Confirm the host was rebuilt or rekeyed before trusting the new key."
+                    )
+                };
+                return Err(Box::new(SshExecResult {
                     succeeded: false,
                     stdout: None,
                     error_code: Some(code),
-                    error_message: Some(msg),
-                    presented_identity: None,
-                };
+                    error_message: Some(message),
+                    presented_identity: Some(identity),
+                }));
             }
-            Err(_) => {
-                return SshExecResult {
-                    succeeded: false,
-                    stdout: None,
-                    error_code: Some(HostCollectionErrorCode::Timeout),
-                    error_message: Some(format!(
-                        "SSH handshake timed out after {}ms.",
-                        SSH_CONNECT_TIMEOUT.as_millis()
-                    )),
-                    presented_identity: None,
-                };
-            }
-        };
-
-        // Single authentication attempt — never retry to prevent fail2ban/PAM lockout.
-        let username = credentials.username.as_deref().unwrap_or("");
-        let auth_ok = match credentials.auth_method {
-            HostCredentialAuthMethod::SshKey => {
-                let Some(key_arc) = decoded_key else {
-                    return SshExecResult {
-                        succeeded: false,
-                        stdout: None,
-                        error_code: Some(HostCollectionErrorCode::AuthenticationFailed),
-                        error_message: Some(
-                            "No SSH private key is configured for this host.".to_string(),
-                        ),
-                        presented_identity: None,
-                    };
-                };
-                let hash_alg = handle
-                    .best_supported_rsa_hash()
-                    .await
-                    .ok()
-                    .flatten()
-                    .flatten();
-                let key_with_alg = PrivateKeyWithHashAlg::new(key_arc, hash_alg);
-                tokio::time::timeout(
-                    SSH_CONNECT_TIMEOUT,
-                    handle.authenticate_publickey(username, key_with_alg),
-                )
-                .await
-            }
-            HostCredentialAuthMethod::SshPassword => {
-                let password = credentials.password.as_deref().unwrap_or("");
-                tokio::time::timeout(
-                    SSH_CONNECT_TIMEOUT,
-                    handle.authenticate_password(username, password),
-                )
-                .await
-            }
-            _ => unreachable!("checked before TCP connect"),
-        };
-
-        match auth_ok {
-            Ok(Ok(res)) if res.success() => {}
-            Ok(Ok(_)) => {
-                let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
-                return SshExecResult {
-                    succeeded: false,
-                    stdout: None,
-                    error_code: Some(HostCollectionErrorCode::AuthenticationFailed),
-                    error_message: Some(
-                        "SSH authentication was rejected by the host. Check the username, SSH key, or password and click Try again."
-                            .to_string(),
-                    ),
-                    presented_identity: None,
-                };
-            }
-            Ok(Err(err)) => {
-                let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
-                let (code, msg) = classify_russh_error(&err);
-                return SshExecResult {
-                    succeeded: false,
-                    stdout: None,
-                    error_code: Some(code),
-                    error_message: Some(msg),
-                    presented_identity: None,
-                };
-            }
-            Err(_) => {
-                let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
-                return SshExecResult {
-                    succeeded: false,
-                    stdout: None,
-                    error_code: Some(HostCollectionErrorCode::Timeout),
-                    error_message: Some("SSH authentication timed out.".to_string()),
-                    presented_identity: None,
-                };
-            }
+            let (code, msg) = classify_russh_error(&err);
+            Err(Box::new(ssh_failure_result(code, msg)))
         }
+        Err(_) => Err(Box::new(ssh_failure_result(
+            HostCollectionErrorCode::Timeout,
+            format!(
+                "SSH handshake timed out after {}ms.",
+                SSH_CONNECT_TIMEOUT.as_millis()
+            ),
+        ))),
+    }
+}
 
-        // Open one exec channel and read bounded stdout within SSH_EXEC_TIMEOUT.
-        let exec_outcome = tokio::time::timeout(SSH_EXEC_TIMEOUT, async {
-            let mut channel = handle.channel_open_session().await.map_err(|e| {
+async fn authenticate_ssh_session(
+    handle: &mut client::Handle<PinningSshClientHandler>,
+    credentials: &HostCollectionCredentials,
+    decoded_key: Option<Arc<PrivateKey>>,
+) -> Result<(), Box<SshExecResult>> {
+    let username = credentials.username.as_deref().unwrap_or("");
+    let auth_ok = match credentials.auth_method {
+        HostCredentialAuthMethod::SshKey => {
+            let Some(key_arc) = decoded_key else {
+                return Err(Box::new(ssh_failure_result(
+                    HostCollectionErrorCode::AuthenticationFailed,
+                    "No SSH private key is configured for this host.".to_string(),
+                )));
+            };
+            let hash_alg = handle
+                .best_supported_rsa_hash()
+                .await
+                .ok()
+                .flatten()
+                .flatten();
+            let key_with_alg = PrivateKeyWithHashAlg::new(key_arc, hash_alg);
+            tokio::time::timeout(
+                SSH_CONNECT_TIMEOUT,
+                handle.authenticate_publickey(username, key_with_alg),
+            )
+            .await
+        }
+        HostCredentialAuthMethod::SshPassword => {
+            let password = credentials.password.as_deref().unwrap_or("");
+            tokio::time::timeout(
+                SSH_CONNECT_TIMEOUT,
+                handle.authenticate_password(username, password),
+            )
+            .await
+        }
+        _ => unreachable!("checked before TCP connect"),
+    };
+
+    match auth_ok {
+        Ok(Ok(res)) if res.success() => Ok(()),
+        Ok(Ok(_)) => {
+            let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
+            Err(Box::new(ssh_failure_result(
+                HostCollectionErrorCode::AuthenticationFailed,
+                "SSH authentication was rejected by the host. Check the username, SSH key, or password and click Try again."
+                    .to_string(),
+            )))
+        }
+        Ok(Err(err)) => {
+            let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
+            let (code, msg) = classify_russh_error(&err);
+            Err(Box::new(ssh_failure_result(code, msg)))
+        }
+        Err(_) => {
+            let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
+            Err(Box::new(ssh_failure_result(
+                HostCollectionErrorCode::Timeout,
+                "SSH authentication timed out.".to_string(),
+            )))
+        }
+    }
+}
+
+async fn run_ssh_exec_channel(
+    handle: &mut client::Handle<PinningSshClientHandler>,
+    command: &str,
+) -> SshExecResult {
+    let exec_outcome = tokio::time::timeout(SSH_EXEC_TIMEOUT, async {
+        let mut channel = handle.channel_open_session().await.map_err(|e| {
+            (
+                HostCollectionErrorCode::PermissionDenied,
+                format!("Could not open SSH session channel: {e}"),
+            )
+        })?;
+        channel
+            .exec(true, command.as_bytes().to_vec())
+            .await
+            .map_err(|e| {
                 (
                     HostCollectionErrorCode::PermissionDenied,
-                    format!("Could not open SSH session channel: {e}"),
+                    format!("Could not execute read-only SSH inspection command: {e}"),
                 )
             })?;
-            channel
-                .exec(true, command.as_bytes().to_vec())
-                .await
-                .map_err(|e| {
-                    (
-                        HostCollectionErrorCode::PermissionDenied,
-                        format!("Could not execute read-only SSH inspection command: {e}"),
-                    )
-                })?;
 
-            let mut stdout_buf: Vec<u8> = Vec::new();
-            while let Some(msg) = channel.wait().await {
-                match msg {
-                    ChannelMsg::Data { data } => {
-                        if stdout_buf.len() + data.len() <= SSH_MAX_STDOUT_BYTES {
-                            stdout_buf.extend_from_slice(&data);
-                        }
+        let mut stdout_buf: Vec<u8> = Vec::new();
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => {
+                    if stdout_buf.len() + data.len() <= SSH_MAX_STDOUT_BYTES {
+                        stdout_buf.extend_from_slice(&data);
                     }
-                    ChannelMsg::ExtendedData { .. } => {
-                        // Drain stderr so the channel never blocks on backpressure.
-                    }
-                    ChannelMsg::Close => break,
-                    _ => {}
                 }
+                ChannelMsg::ExtendedData { .. } => {
+                    // Drain stderr so the channel never blocks on backpressure.
+                }
+                ChannelMsg::Close => break,
+                _ => {}
             }
-            Ok::<String, (HostCollectionErrorCode, String)>(
-                String::from_utf8_lossy(&stdout_buf).into_owned(),
-            )
-        })
-        .await;
-
-        let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
-
-        match exec_outcome {
-            Ok(Ok(stdout)) => SshExecResult {
-                succeeded: true,
-                stdout: Some(stdout),
-                error_code: None,
-                error_message: None,
-                presented_identity: None,
-            },
-            Ok(Err((code, msg))) => SshExecResult {
-                succeeded: false,
-                stdout: None,
-                error_code: Some(code),
-                error_message: Some(msg),
-                presented_identity: None,
-            },
-            Err(_) => SshExecResult {
-                succeeded: false,
-                stdout: None,
-                error_code: Some(HostCollectionErrorCode::Timeout),
-                error_message: Some(format!(
-                    "SSH telemetry command did not complete within {}ms.",
-                    SSH_EXEC_TIMEOUT.as_millis()
-                )),
-                presented_identity: None,
-            },
         }
+        Ok::<String, (HostCollectionErrorCode, String)>(
+            String::from_utf8_lossy(&stdout_buf).into_owned(),
+        )
+    })
+    .await;
+
+    let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
+
+    match exec_outcome {
+        Ok(Ok(stdout)) => SshExecResult {
+            succeeded: true,
+            stdout: Some(stdout),
+            error_code: None,
+            error_message: None,
+            presented_identity: None,
+        },
+        Ok(Err((code, msg))) => ssh_failure_result(code, msg),
+        Err(_) => ssh_failure_result(
+            HostCollectionErrorCode::Timeout,
+            format!(
+                "SSH telemetry command did not complete within {}ms.",
+                SSH_EXEC_TIMEOUT.as_millis()
+            ),
+        ),
     }
 }
 

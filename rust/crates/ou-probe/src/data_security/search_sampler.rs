@@ -923,6 +923,137 @@ pub(super) async fn check_search_endpoint_from_probe(
     facts
 }
 
+struct SearchScanAccumulator {
+    fingerprints: FingerprintAccumulator,
+    locations: Vec<LocationFindings>,
+    plaintext_password_fields: Vec<String>,
+    unplaced_fields: Vec<UnplacedField>,
+    shadow_counts: ShadowCounts,
+    estimated_records: f64,
+    saw_model_free_text: bool,
+}
+
+fn build_search_http_client(
+    connection: &SearchConnection,
+    trusted_cas: &TrustedCas,
+    secrets: &[String],
+) -> Result<Client, String> {
+    let clean = |err: &str| sanitize_error_message(err, secrets);
+    let mut builder = trusted_cas.trusted_by(Client::builder());
+    if connection.danger_accept_invalid_certs {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
+    if let Some(ref pem) = connection.ca_certificate_pem {
+        let cert = Certificate::from_pem(pem.as_bytes())
+            .map_err(|e| format!("Could not read the connection: {}", clean(&e.to_string())))?;
+        builder = builder.add_root_certificate(cert);
+    }
+    builder.timeout(STATEMENT_TIMEOUT).build().map_err(|e| {
+        format!(
+            "Could not connect to the cluster: {}",
+            clean(&e.to_string())
+        )
+    })
+}
+
+fn select_eligible_search_groups(
+    groups: Vec<IndexGroup>,
+    exclusion_lines: &[String],
+    max_tables: usize,
+    warnings: &mut Vec<String>,
+    is_complete: &mut bool,
+) -> Vec<IndexGroup> {
+    let mut eligible: Vec<IndexGroup> = groups
+        .into_iter()
+        .filter(|g| !is_search_group_excluded(g, exclusion_lines))
+        .collect();
+    let eligible_count = eligible.len();
+    eligible.sort_by_key(|g| i32::from(g.documents == 0));
+    let chosen: Vec<IndexGroup> = eligible.into_iter().take(max_tables).collect();
+
+    if eligible_count > chosen.len() {
+        *is_complete = false;
+        push_warning(
+            warnings,
+            format!(
+                "{} indices were not sampled: the scan reads at most {} indices.",
+                eligible_count - chosen.len(),
+                max_tables,
+            ),
+        );
+    }
+    chosen
+}
+
+fn classify_search_group_sources(
+    group: &IndexGroup,
+    sources: &[JsonValue],
+    exclusion_lines: &[String],
+    options: &CompiledScanOptions,
+    acc: &mut SearchScanAccumulator,
+) {
+    let mut collector = FieldCollector::new(FieldCollectorLimits {
+        max_fields: MAX_FIELDS_PER_INDEX,
+        max_values_per_field: MAX_FIELD_VALUES,
+        max_depth: 12,
+        max_value_length: MAX_VALUE_LENGTH,
+    });
+    for source in sources {
+        collector.add_record(source, "");
+    }
+    let fields: Vec<CollectedField> = collector
+        .into_fields()
+        .into_iter()
+        .filter(|f| !is_search_field_excluded(group, &f.path.to_string(), exclusion_lines))
+        .collect();
+
+    if sources.is_empty() || fields.is_empty() {
+        return;
+    }
+
+    if options.find_names_and_addresses
+        && !acc.saw_model_free_text
+        && fields
+            .iter()
+            .any(|f| !values_for_model(&f.path.to_string(), &f.values, false).is_empty())
+    {
+        acc.saw_model_free_text = true;
+    }
+
+    let scan_ctx = FieldsScan {
+        scanner: &options.scanner,
+        location_kind: DataStoreLocationKind::Field,
+        recognitions: None,
+        shadow_detectors: &options.shadow_detectors,
+    };
+    let classified = classify_collected_fields(&fields, &scan_ctx, &mut acc.fingerprints);
+    let prefix = format!("{}{LOCATION_SEPARATOR}", group.name);
+
+    for mut loc in classified.locations {
+        loc.location = format!("{prefix}{}", loc.location);
+        acc.locations.push(loc);
+    }
+    for mut unplaced in classified.unplaced_fields {
+        let path = format!("{prefix}{}", unplaced.location);
+        if acc.unplaced_fields.len() < MAX_UNPLACED_FIELDS_PER_SCAN
+            && utf16_len(&path) <= MAX_UNPLACED_LOCATION_LENGTH
+        {
+            unplaced.location = path;
+            acc.unplaced_fields.push(unplaced);
+        }
+    }
+    merge_shadow_counts(&mut acc.shadow_counts, &classified.shadow_counts, &prefix);
+    for field in classified.plaintext_password_fields {
+        if acc.plaintext_password_fields.len() < MAX_PLAINTEXT_PASSWORD_FIELDS {
+            acc.plaintext_password_fields
+                .push(format!("{prefix}{field}"));
+        }
+    }
+
+    let total_docs = group.documents.max(sources.len() as u64) as f64;
+    acc.estimated_records += classified.sensitive_share * total_docs;
+}
+
 pub(super) async fn sample_search_store(
     kind: &str,
     connection_string: &str,
@@ -936,14 +1067,16 @@ pub(super) async fn sample_search_store(
         ..ContentScanResult::default()
     };
     let mut warnings: Vec<String> = Vec::new();
-    let mut fingerprints = FingerprintAccumulator::new(&options.fingerprint_key);
-    let mut locations: Vec<LocationFindings> = Vec::new();
-    let mut plaintext_password_fields: Vec<String> = Vec::new();
-    let mut unplaced_fields: Vec<UnplacedField> = Vec::new();
-    let mut shadow_counts: ShadowCounts = BTreeMap::new();
+    let mut acc = SearchScanAccumulator {
+        fingerprints: FingerprintAccumulator::new(&options.fingerprint_key),
+        locations: Vec::new(),
+        plaintext_password_fields: Vec::new(),
+        unplaced_fields: Vec::new(),
+        shadow_counts: BTreeMap::new(),
+        estimated_records: 0.0,
+        saw_model_free_text: false,
+    };
     let mut is_complete = true;
-    let mut estimated_records: f64 = 0.0;
-    let mut saw_model_free_text = false;
 
     if Utc::now() >= options.deadline {
         result.warnings =
@@ -954,22 +1087,7 @@ pub(super) async fn sample_search_store(
 
     let connection = read_search_connection(connection_string)
         .map_err(|err| format!("Could not read the connection: {}", clean(&err)))?;
-
-    let mut builder = trusted_cas.trusted_by(Client::builder());
-    if connection.danger_accept_invalid_certs {
-        builder = builder.danger_accept_invalid_certs(true);
-    }
-    if let Some(ref pem) = connection.ca_certificate_pem {
-        let cert = Certificate::from_pem(pem.as_bytes())
-            .map_err(|e| format!("Could not read the connection: {}", clean(&e.to_string())))?;
-        builder = builder.add_root_certificate(cert);
-    }
-    let http = builder.timeout(STATEMENT_TIMEOUT).build().map_err(|e| {
-        format!(
-            "Could not connect to the cluster: {}",
-            clean(&e.to_string())
-        )
-    })?;
+    let http = build_search_http_client(&connection, trusted_cas, &secrets)?;
 
     // 1-2. Connect to cluster root and list indices & data streams.
     let (engine, groups) = connect_and_list_search_groups(
@@ -1009,28 +1127,13 @@ pub(super) async fn sample_search_store(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let mut eligible: Vec<IndexGroup> = groups
-        .into_iter()
-        .filter(|g| !is_search_group_excluded(g, &exclusion_lines))
-        .collect();
-    let eligible_count = eligible.len();
-    eligible.sort_by_key(|g| i32::from(g.documents == 0));
-    let chosen: Vec<IndexGroup> = eligible
-        .into_iter()
-        .take(options.limits.max_tables)
-        .collect();
-
-    if eligible_count > chosen.len() {
-        is_complete = false;
-        push_warning(
-            &mut warnings,
-            format!(
-                "{} indices were not sampled: the scan reads at most {} indices.",
-                eligible_count - chosen.len(),
-                options.limits.max_tables,
-            ),
-        );
-    }
+    let chosen = select_eligible_search_groups(
+        groups,
+        &exclusion_lines,
+        options.limits.max_tables,
+        &mut warnings,
+        &mut is_complete,
+    );
 
     let mut consecutive_failures = 0usize;
     let total_chosen = chosen.len();
@@ -1149,81 +1252,23 @@ pub(super) async fn sample_search_store(
             });
         }
 
-        let mut collector = FieldCollector::new(FieldCollectorLimits {
-            max_fields: MAX_FIELDS_PER_INDEX,
-            max_values_per_field: MAX_FIELD_VALUES,
-            max_depth: 12,
-            max_value_length: MAX_VALUE_LENGTH,
-        });
-        for source in &sources {
-            collector.add_record(source, "");
-        }
-        let fields: Vec<CollectedField> = collector
-            .into_fields()
-            .into_iter()
-            .filter(|f| !is_search_field_excluded(group, &f.path.to_string(), &exclusion_lines))
-            .collect();
-
-        if sources.is_empty() || fields.is_empty() {
-            continue;
-        }
-
-        if options.find_names_and_addresses
-            && !saw_model_free_text
-            && fields
-                .iter()
-                .any(|f| !values_for_model(&f.path.to_string(), &f.values, false).is_empty())
-        {
-            saw_model_free_text = true;
-        }
-
-        let scan_ctx = FieldsScan {
-            scanner: &options.scanner,
-            location_kind: DataStoreLocationKind::Field,
-            recognitions: None,
-            shadow_detectors: &options.shadow_detectors,
-        };
-        let classified = classify_collected_fields(&fields, &scan_ctx, &mut fingerprints);
-        let prefix = format!("{}{LOCATION_SEPARATOR}", group.name);
-
-        for mut loc in classified.locations {
-            loc.location = format!("{prefix}{}", loc.location);
-            locations.push(loc);
-        }
-        for mut unplaced in classified.unplaced_fields {
-            let path = format!("{prefix}{}", unplaced.location);
-            if unplaced_fields.len() < MAX_UNPLACED_FIELDS_PER_SCAN
-                && utf16_len(&path) <= MAX_UNPLACED_LOCATION_LENGTH
-            {
-                unplaced.location = path;
-                unplaced_fields.push(unplaced);
-            }
-        }
-        merge_shadow_counts(&mut shadow_counts, &classified.shadow_counts, &prefix);
-        for field in classified.plaintext_password_fields {
-            if plaintext_password_fields.len() < MAX_PLAINTEXT_PASSWORD_FIELDS {
-                plaintext_password_fields.push(format!("{prefix}{field}"));
-            }
-        }
-
-        let total_docs = group.documents.max(sources.len() as u64) as f64;
-        estimated_records += classified.sensitive_share * total_docs;
+        classify_search_group_sources(group, &sources, &exclusion_lines, options, &mut acc);
     }
 
-    if saw_model_free_text {
+    if acc.saw_model_free_text {
         push_warning(&mut warnings, MODEL_NOT_INSTALLED_WARNING.to_string());
     }
 
-    result.locations = locations;
-    result.fingerprints = fingerprints.fingerprints();
-    result.plaintext_password_fields = plaintext_password_fields;
+    result.locations = acc.locations;
+    result.fingerprints = acc.fingerprints.fingerprints();
+    result.plaintext_password_fields = acc.plaintext_password_fields;
     result.warnings = warnings;
     result.is_complete = is_complete;
     result.estimated_records =
-        (result.objects_read > 0).then_some(estimated_records.round() as u64);
-    result.unplaced_fields = unplaced_fields;
+        (result.objects_read > 0).then_some(acc.estimated_records.round() as u64);
+    result.unplaced_fields = acc.unplaced_fields;
     if !options.shadow_detectors.is_empty() {
-        result.shadow_counts = Some(shadow_counts);
+        result.shadow_counts = Some(acc.shadow_counts);
     }
 
     Ok(result)

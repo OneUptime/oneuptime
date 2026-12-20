@@ -10,6 +10,8 @@ use crate::vmware::soap::{PerfEntityMetric, PerfSeries};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+use MetricKind::{Gauge, Sum};
+use MetricValueType::{Double, Int};
 
 /// Scope name stamped on every probe-built VMware `scopeMetrics` (`VMWARE_PROBE_SCOPE_NAME`).
 pub const VMWARE_PROBE_SCOPE_NAME: &str = "oneuptime-probe-vmware";
@@ -41,14 +43,22 @@ pub struct VCenterMetricDefinition {
 
 /// Looks up any `vcenter.*` metric definition (`getVCenterMetricDefinition`).
 pub fn get_vcenter_metric_definition(name: &str) -> Option<VCenterMetricDefinition> {
-    use MetricKind::{Gauge, Sum};
-    use MetricValueType::{Double, Int};
+    if name.starts_with("vcenter.host.") {
+        return get_vcenter_host_metric_definition(name);
+    }
+    if name.starts_with("vcenter.vm.") || name.starts_with("vcenter.resource_pool.") {
+        return get_vcenter_pool_and_vm_metric_definition(name);
+    }
+    get_vcenter_cluster_datacenter_metric_definition(name)
+}
+
+fn get_vcenter_cluster_datacenter_metric_definition(name: &str) -> Option<VCenterMetricDefinition> {
     let def = match name {
         "vcenter.cluster.cpu.effective" => VCenterMetricDefinition {
             description: "The effective CPU available to the cluster. This value excludes CPU from hosts in maintenance mode or are unresponsive.",
             unit: "MHz",
-            kind: Sum,
-            value_type: Int,
+            kind: MetricKind::Sum,
+            value_type: MetricValueType::Int,
         },
         "vcenter.cluster.cpu.limit" => VCenterMetricDefinition {
             description: "The amount of CPU available to the cluster.",
@@ -164,6 +174,13 @@ pub fn get_vcenter_metric_definition(name: &str) -> Option<VCenterMetricDefiniti
             kind: Gauge,
             value_type: Double,
         },
+        _ => return None,
+    };
+    Some(def)
+}
+
+fn get_vcenter_host_metric_definition(name: &str) -> Option<VCenterMetricDefinition> {
+    let def = match name {
         "vcenter.host.cpu.capacity" => VCenterMetricDefinition {
             description: "Total CPU capacity of the host system.",
             unit: "MHz",
@@ -296,6 +313,13 @@ pub fn get_vcenter_metric_definition(name: &str) -> Option<VCenterMetricDefiniti
             kind: Gauge,
             value_type: Double,
         },
+        _ => return None,
+    };
+    Some(def)
+}
+
+fn get_vcenter_pool_and_vm_metric_definition(name: &str) -> Option<VCenterMetricDefinition> {
+    let def = match name {
         "vcenter.resource_pool.cpu.shares" => VCenterMetricDefinition {
             description: "The amount of shares of CPU in the resource pool.",
             unit: "{shares}",
