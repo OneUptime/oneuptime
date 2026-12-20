@@ -27,9 +27,11 @@ use crate::state::{
     OnCallRuleKind, OnCallRuleRecord, OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore,
 };
 use chrono::{DateTime, Duration, Utc};
+use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
 use ou_notifications::rules::{
     get_on_call_page_merged_line, OnCallPageCoverKind, OnCallPageCoverName,
 };
+use ou_runtime::app_metrics::notification::{PageStartKind, SendSchedule};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -1217,7 +1219,11 @@ impl EscalationEngine {
         log.status_message = "Executing escalation rules.".to_string();
         self.oncall_store.upsert_execution_log(log.clone()).await?;
 
-        let outcome = self.advance_execution(&log.id, None, true).await?;
+        let page_start = timing::current_page_start()
+            .unwrap_or_else(|| timing::start_page(None, self.clock.now()));
+        let outcome =
+            timing::run_in_page_start(page_start, self.advance_execution(&log.id, None, true))
+                .await?;
         let updated = self
             .oncall_store
             .get_execution_log(&log.id)
@@ -1242,11 +1248,20 @@ impl EscalationEngine {
         {
             return Ok(unclaimed(log));
         }
+        let wait_until = log.wait_until;
         log.status = OnCallDutyPolicyStatus::Executing;
         log.wait_until = None;
         log.status_message = "Resumed from off-hours hold.".to_string();
         self.oncall_store.upsert_execution_log(log).await?;
-        self.advance_execution(execution_log_id, None, true).await
+        let page_start = timing::current_page_start().unwrap_or_else(|| PageStartMoment {
+            started_at: timing::get_due_moment(wait_until, now),
+            start: PageStartKind::PageStarted,
+        });
+        timing::run_in_page_start(
+            page_start,
+            self.advance_execution(execution_log_id, None, true),
+        )
+        .await
     }
 
     /// Atomically moves an `Executing` run on from the level it is on, as
@@ -1292,9 +1307,14 @@ impl EscalationEngine {
             .get_execution_log(execution_log_id)
             .await?
             .ok_or_else(|| DomainError::NotFound("Execution log not found.".to_string()))?;
-        let moved = self
-            .advance(execution_log_id, None, true, Some(level))
-            .await;
+        let moved = timing::run_as_scheduled_send(
+            ScheduledSendMoment {
+                due_at: self.clock.now(),
+                schedule: SendSchedule::Escalation,
+            },
+            self.advance(execution_log_id, None, true, Some(level)),
+        )
+        .await;
         if moved.is_err() {
             self.give_back_move_from(&before).await;
         }
@@ -1379,6 +1399,8 @@ impl EscalationEngine {
 
         // Atomic CAS claim on `last_escalation_rule_executed_at`.
         let prev_at = log.last_escalation_rule_executed_at;
+        let default_due_at =
+            timing::get_due_moment(Some(prev_at.unwrap_or(log.created_at) + wait), now);
         // Guarantee a strictly fresh claim timestamp if the clock didn't move yet.
         let claim_at = match prev_at {
             Some(prev) if now <= prev => prev + Duration::milliseconds(1),
@@ -1461,6 +1483,7 @@ impl EscalationEngine {
             }
         }
 
+        let mut is_policy_repeat = false;
         loop {
             for rule in candidates {
                 let (targets, off_hours_end) = self
@@ -1477,8 +1500,31 @@ impl EscalationEngine {
                     .upsert_execution_log(cur_log.clone())
                     .await?;
 
-                let (paged_user_ids, merged_user_ids) =
-                    self.page_level(&mut cur_log, &rule, targets, now).await?;
+                let (paged_user_ids, merged_user_ids) = if timing::current_page_start().is_some() {
+                    self.page_level(&mut cur_log, &rule, targets, now).await?
+                } else if is_policy_repeat {
+                    let due_at =
+                        timing::current_scheduled_send().map_or(default_due_at, |send| send.due_at);
+                    timing::run_as_scheduled_send(
+                        ScheduledSendMoment {
+                            due_at,
+                            schedule: SendSchedule::PolicyRepeat,
+                        },
+                        self.page_level(&mut cur_log, &rule, targets, now),
+                    )
+                    .await?
+                } else if timing::current_scheduled_send().is_some() {
+                    self.page_level(&mut cur_log, &rule, targets, now).await?
+                } else {
+                    timing::run_as_scheduled_send(
+                        ScheduledSendMoment {
+                            due_at: default_due_at,
+                            schedule: SendSchedule::Escalation,
+                        },
+                        self.page_level(&mut cur_log, &rule, targets, now),
+                    )
+                    .await?
+                };
 
                 if paged_user_ids.is_empty() && merged_user_ids.is_empty() {
                     // Nobody at this level could be paged: passed at once, with its line.
@@ -1544,6 +1590,7 @@ impl EscalationEngine {
                 break;
             }
             cur_log.executed_policy_repeats += 1;
+            is_policy_repeat = true;
             pass_reached = false;
             candidates = rules.clone();
         }
@@ -2178,7 +2225,14 @@ impl EscalationEngine {
         };
         let mut advance = None;
         if moves {
-            let moved = self.advance_execution(&log.id, picked, true).await?;
+            let moved = timing::run_as_scheduled_send(
+                ScheduledSendMoment {
+                    due_at: now,
+                    schedule: SendSchedule::Escalation,
+                },
+                self.advance_execution(&log.id, picked, true),
+            )
+            .await?;
             let after_log = self.oncall_store.get_execution_log(&log.id).await?;
             let rules = self
                 .oncall_store

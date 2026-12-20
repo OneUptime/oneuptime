@@ -69,6 +69,9 @@ pub struct ScheduledRecordPolicies {
     pub observer_policy_ids: Vec<Uuid>,
     /// `OnCallDutyPolicyExecutionLog` IDs created by this call.
     pub execution_log_ids: Vec<Uuid>,
+    /// Subset of `execution_log_ids` scheduled to page immediately (`status = 'Scheduled'`,
+    /// not held in `Waiting` and not archived-policy `Error`).
+    pub immediate_execution_log_ids: Vec<Uuid>,
 }
 
 /// The kind of record a policy run pages about, as `notification.trigger.type` names it. A test
@@ -482,6 +485,7 @@ async fn schedule_on_call_policies_for_record_with_clock(
     let project_id_str = project_id.to_string();
     let record_id_str = record_id.to_string();
     let mut execution_log_ids: Vec<Uuid> = Vec::new();
+    let mut immediate_execution_log_ids: Vec<Uuid> = Vec::new();
 
     for (pid, is_observer_page) in responder_policy_ids
         .iter()
@@ -576,6 +580,9 @@ async fn schedule_on_call_policies_for_record_with_clock(
                         }
                     }
                     execution_log_ids.push(log_uuid);
+                    if hold_until.is_none() {
+                        immediate_execution_log_ids.push(log_uuid);
+                    }
                 }
             }
             Err(err) => {
@@ -604,6 +611,7 @@ async fn schedule_on_call_policies_for_record_with_clock(
         responder_policy_ids,
         observer_policy_ids,
         execution_log_ids,
+        immediate_execution_log_ids,
     })
 }
 

@@ -32,6 +32,8 @@ use crate::policy_runs::runs::keep_page_again_start_if_missing;
 use crate::state::{DomainError, ManualClock, NotificationDispatcher, OnCallStore};
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
+use ou_delivery_ledger::timing::{self, PageStartMoment};
+use ou_runtime::app_metrics::notification::PageStartKind;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -122,6 +124,7 @@ struct ClockRunRow {
     user_notification_event_type: String,
     is_observer_page: bool,
     policy_timeout_mins: Option<i32>,
+    policy_updated_at: Option<DateTime<Utc>>,
     policy_is_archived: bool,
     policy_exists: bool,
     record: Option<(PendingRecordKind, Uuid)>,
@@ -215,6 +218,7 @@ async fn fetch_running_clocks(pool: &PgPool) -> Result<Vec<ClockRunRow>, DomainE
                   COALESCE(e."userNotificationEventType", 'Incident Created') AS event_type,
                   COALESCE(e."isObserverPage", false) AS is_observer_page,
                   p."acknowledgementTimeoutInMinutes",
+                  p."updatedAt" AS policy_updated_at,
                   COALESCE(p."isArchived", false) AS policy_is_archived,
                   (p."_id" IS NOT NULL) AS policy_exists,
                   e."triggeredByIncidentId",
@@ -264,6 +268,7 @@ async fn fetch_running_clocks(pool: &PgPool) -> Result<Vec<ClockRunRow>, DomainE
             policy_timeout_mins: row
                 .try_get("acknowledgementTimeoutInMinutes")
                 .map_err(pg_failed)?,
+            policy_updated_at: row.try_get("policy_updated_at").map_err(pg_failed)?,
             policy_is_archived: row.try_get("policy_is_archived").map_err(pg_failed)?,
             policy_exists: row.try_get("policy_exists").map_err(pg_failed)?,
             record,
@@ -332,11 +337,17 @@ async fn process_clock_run(
     }
 
     // Check whether timeout has elapsed.
-    let due_at = run.clock_started_at + Duration::minutes(minutes);
-    if now < due_at {
+    let ran_out_at = run.clock_started_at + Duration::minutes(minutes);
+    if now < ran_out_at {
         report.skipped += 1;
         return;
     }
+    // `getOnCallPageAgainDueAt`: if the policy was changed after the clock ran out (e.g. its
+    // timeout was shortened), the page again was due from the change, not before it existed.
+    let due_at = match run.policy_updated_at {
+        Some(changed_at) if changed_at > ran_out_at => changed_at,
+        _ => ran_out_at,
+    };
 
     // Check max page-again cap per `(policy, record)`.
     let pages_again_so_far = match count_pages_again(deps.pool, policy_id, record_kind, record_id)
@@ -452,6 +463,10 @@ async fn process_clock_run(
 
     // Step 5: Execute the escalation level (starting at the rule that was paging on ack, or rule 1)
     // AND make sure the acknowledger themselves is also paged if rotation moved on.
+    let page_start = PageStartMoment {
+        started_at: timing::get_due_moment(Some(due_at), now),
+        start: PageStartKind::PageStarted,
+    };
     let clock = Arc::new(ManualClock::new(now));
     let engine = EscalationEngine::new(
         Arc::clone(&deps.oncall_store),
@@ -459,9 +474,11 @@ async fn process_clock_run(
         clock,
     );
     let target_rule = claim.start_at_rule_id.as_deref();
-    let advance_res = engine
-        .advance_execution(&new_run_id_str, target_rule, true)
-        .await;
+    let advance_res = timing::run_in_page_start(
+        page_start,
+        engine.advance_execution(&new_run_id_str, target_rule, true),
+    )
+    .await;
 
     match advance_res {
         Ok(outcome) => {
@@ -473,16 +490,19 @@ async fn process_clock_run(
                     .iter()
                     .any(|u| u.eq_ignore_ascii_case(ack_uid));
                 if !already_paged {
-                    let _ = page_acknowledger_directly(
-                        deps,
-                        run.project_id,
-                        policy_id,
-                        new_run_id,
-                        record_kind,
-                        record_id,
-                        ack_uid,
-                        &status_msg,
-                        now,
+                    let _ = timing::run_in_page_start(
+                        page_start,
+                        page_acknowledger_directly(
+                            deps,
+                            run.project_id,
+                            policy_id,
+                            new_run_id,
+                            record_kind,
+                            record_id,
+                            ack_uid,
+                            &status_msg,
+                            now,
+                        ),
                     )
                     .await;
                 }
