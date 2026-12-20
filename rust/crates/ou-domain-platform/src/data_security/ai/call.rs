@@ -18,8 +18,9 @@ use super::input::{is_valid_uuid, Prompt};
 use ou_ai::governance::{
     AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
     AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_REQUEST_FEATURE, AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE,
-    AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE, AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE,
-    AI_DATA_SECURITY_RULE_DRAFT_FEATURE, AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
+    AI_DATA_SECURITY_ISSUE_EXPLANATION_FEATURE, AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE,
+    AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE, AI_DATA_SECURITY_RULE_DRAFT_FEATURE,
+    AI_DATA_SECURITY_SCRUB_RULES_FEATURE, AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
 };
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_db_pg::DbError;
@@ -31,10 +32,14 @@ use uuid::Uuid;
 pub enum Feature {
     /// OneUptime AI's analysis of an issue that opened (`AnalyzeIssue`).
     AnalyzeIssue,
+    /// A person asked to explain/analyze an issue (`ExplainIssue`).
+    ExplainIssue,
     /// Who owns a store that has no owners (`ProposeStoreOwners`).
     ProposeStoreOwners,
     /// A group of issues one mistake made, named (`NameIssueGroup`).
     NameIssueGroup,
+    /// Scrub rules written for telemetry findings Scrub It cannot cover (`WriteScrubRules`).
+    WriteScrubRules,
     /// OneUptime AI's read of a pull request's Sensitive data section (`ReviewPullRequests`).
     ReviewPullRequests,
     /// An exposure's assessment written up on its own, as Data Security opens a case for a
@@ -51,8 +56,10 @@ impl Feature {
     pub const fn label(self) -> &'static str {
         match self {
             Self::AnalyzeIssue => AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE,
+            Self::ExplainIssue => AI_DATA_SECURITY_ISSUE_EXPLANATION_FEATURE,
             Self::ProposeStoreOwners => AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
             Self::NameIssueGroup => AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE,
+            Self::WriteScrubRules => AI_DATA_SECURITY_SCRUB_RULES_FEATURE,
             Self::ReviewPullRequests => AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE,
             Self::DraftExposureAssessment => AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
             Self::DraftExposureAssessmentOnRequest => {
@@ -67,6 +74,8 @@ impl Feature {
     pub const fn uses_fast_model(self) -> bool {
         match self {
             Self::AnalyzeIssue
+            | Self::ExplainIssue
+            | Self::WriteScrubRules
             | Self::ReviewPullRequests
             | Self::DraftExposureAssessment
             | Self::DraftExposureAssessmentOnRequest

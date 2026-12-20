@@ -241,6 +241,7 @@ impl DomainJobExecutor for DataSecurityExecutor {
                     service: &self.deps.service,
                     pool,
                     clickhouse: self.deps.clickhouse.as_ref(),
+                    code_tasks: None,
                 };
                 let outcome = grouper
                     .group_project(project_id, Utc::now())

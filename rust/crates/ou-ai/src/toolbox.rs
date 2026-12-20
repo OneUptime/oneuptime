@@ -365,21 +365,21 @@ pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
             "limit": {"type": "integer"},
             "skip": {"type": "integer"}
         }), &[]),
-        read_tool("query_resource_telemetry", "Query metrics, log severity volume, or trace summary scoped to a specific monitored resource.", json!({
-            "resourceType": {"type": "string"},
+        read_tool("query_resource_telemetry", "Query metrics, log severity volume or trace operation/error/latency summaries for one accessible infrastructure resource. Safely includes secondary resource membership. Metrics without metricName discover names seen in this resource/time window; with a name return a bounded trend (default) or whole-window summary. Filter metrics by attribute with attributes, and read one series per attribute value with groupBy. Host metrics split by an attribute (system.cpu.utilization and system.memory.* by state, system.filesystem.* by mountpoint) are read one series per value automatically. No raw log messages.", json!({
+            "resourceType": {"type": "string", "enum": ["Host", "DockerHost", "PodmanHost", "KubernetesCluster", "DockerSwarmCluster", "ProxmoxCluster", "OpenStackCloud", "VMwareVCenter", "XcpNgPool", "CephCluster", "StorageArray", "ServerlessFunction", "CloudResource", "IoTFleet", "NetworkDevice", "DatabaseServer"]},
             "resourceId": {"type": "string"},
             "startTime": {"type": "string"},
             "endTime": {"type": "string"},
             "signal": {"type": "string", "enum": ["metrics", "logs", "traces"]},
             "metricName": {"type": "string"},
-            "aggregationType": {"type": "string"},
+            "aggregationType": {"type": "string", "enum": ["Avg", "Min", "Max", "Sum", "Count", "P50", "P75", "P90", "P95", "P99"]},
             "attributes": {"type": "object"},
             "groupBy": {"type": "array", "items": {"type": "string"}},
-            "mode": {"type": "string"},
+            "mode": {"type": "string", "enum": ["trend", "summary"]},
             "severityText": {"type": "string"},
             "rootOnly": {"type": "boolean"},
             "limit": {"type": "integer"}
-        }), &[]),
+        }), &["resourceType", "resourceId", "signal"]),
         read_tool("query_containers", "List containers running or recently stopped on a Docker or Podman host with CPU/memory usage.", json!({
             "startTime": {"type": "string"},
             "endTime": {"type": "string"},
@@ -1715,6 +1715,11 @@ pub struct PgClickHouseToolExecutor {
     cloud_live_reader: Option<Arc<dyn crate::cloud_live_read::CloudLiveReader>>,
     /// What reads the incidents domain (Setup Health), when not the one the server installed.
     incidents_tool_reader: Option<Arc<dyn crate::incidents_tool_reads::IncidentsToolReader>>,
+    /// What reads connected code repositories, when not the ones the server installed.
+    code_readers: Option<Arc<crate::code_task::RepositoryReaders>>,
+    /// When executing on behalf of a viewer, authorizes parent infrastructure resource lookups
+    /// through `PgService` under the viewer's `InteractionProps`.
+    viewer_resource_access: Option<(Arc<ou_db_pg::PgService>, ou_db_pg::InteractionProps)>,
     /// The live reads this run made: commands of its own, counted against its quota.
     live_reads: Arc<std::sync::atomic::AtomicI64>,
     /// Whether the spans of the company AI tools' services (their people's chats with Claude
@@ -1755,6 +1760,8 @@ impl PgClickHouseToolExecutor {
             telemetry_scopes: None,
             cloud_live_reader: None,
             incidents_tool_reader: None,
+            code_readers: None,
+            viewer_resource_access: None,
             live_reads: Arc::default(),
             reads_company_ai_chats: false,
             run_feed: OnCallRunFeedRelay::default(),
@@ -1864,6 +1871,24 @@ impl PgClickHouseToolExecutor {
         reader: Arc<dyn crate::incidents_tool_reads::IncidentsToolReader>,
     ) -> Self {
         self.incidents_tool_reader = Some(reader);
+        self
+    }
+
+    /// Reads connected code repositories through `readers` rather than the server's.
+    #[must_use]
+    pub fn with_code_readers(mut self, readers: Arc<crate::code_task::RepositoryReaders>) -> Self {
+        self.code_readers = Some(readers);
+        self
+    }
+
+    /// Authorizes parent infrastructure resource reads for `query_resource_telemetry` as `props`.
+    #[must_use]
+    pub fn with_viewer_resource_access(
+        mut self,
+        service: Arc<ou_db_pg::PgService>,
+        props: ou_db_pg::InteractionProps,
+    ) -> Self {
+        self.viewer_resource_access = Some((service, props));
         self
     }
 
@@ -2076,8 +2101,9 @@ impl PgClickHouseToolExecutor {
                 )
                 .await
             }
-            "find_code_for_exception" => self.tool_find_code_for_exception(args).await,
-            "search_code" | "read_code_file" => self.tool_code_lookup_note(tool_name, args).await,
+            "find_code_for_exception" | "search_code" | "read_code_file" => {
+                self.tool_code_read(tool_name, args).await
+            }
             "find_workflow_components" => self.tool_find_workflow_components(args).await,
             "check_workflow_draft" => Ok(Self::tool_check_workflow_draft(args)),
             "draft_data_security_rule" => self.tool_draft_data_security_rule(args),
@@ -2585,6 +2611,8 @@ impl PgClickHouseToolExecutor {
             ("CloudResource", "CloudResource"),
             ("NetworkDevice", "NetworkDevice"),
             ("StorageArray", "StorageArray"),
+            ("ServerlessFunction", "ServerlessFunction"),
+            ("IoTFleet", "IoTFleet"),
         ];
         let mut results = Vec::new();
         for &(kind, table) in tables {
@@ -2849,90 +2877,24 @@ impl PgClickHouseToolExecutor {
         ))
     }
 
-    async fn tool_find_code_for_exception(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let Some(ex_id) = arg_uuid(args, "exceptionId").or_else(|| arg_uuid(args, "id")) else {
-            return Err("exceptionId (UUID) is required.".to_string());
-        };
-        let row = sqlx::query(
-            r#"SELECT "exceptionType", "message", "stackTrace"
-               FROM "TelemetryException"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(ex_id)
-        .bind(self.caller.project_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| format!("find_code_for_exception failed: {e}"))?;
-        let repos = sqlx::query(
-            r#"SELECT "_id", "name", "organizationName", "repositoryName"
-               FROM "CodeRepository"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               LIMIT 20"#,
-        )
-        .bind(self.caller.project_id)
-        .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
-        let repo_list: Vec<Value> = repos
-            .iter()
-            .map(|r| {
-                json!({
-                    "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                    "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
-                    "organizationName": r.try_get::<Option<String>, _>("organizationName").ok().flatten(),
-                    "repositoryName": r.try_get::<Option<String>, _>("repositoryName").ok().flatten(),
-                })
-            })
-            .collect();
-        let ex_json = row.map(|r| {
-            json!({
-                "exceptionType": r.try_get::<Option<String>, _>("exceptionType").ok().flatten(),
-                "message": r.try_get::<Option<String>, _>("message").ok().flatten(),
-                "stackTrace": r.try_get::<Option<String>, _>("stackTrace").ok().flatten(),
-            })
-        });
-        let n = usize::from(ex_json.is_some());
-        Ok(json_outcome(
-            json!({ "exception": ex_json, "repositories": repo_list }),
-            n,
-        ))
-    }
-
-    async fn tool_code_lookup_note(
+    /// `find_code_for_exception`, `search_code`, and `read_code_file`, reading connected code
+    /// repositories as OneUptime for the run ([`crate::code_reads`]).
+    async fn tool_code_read(
         &self,
         tool_name: &str,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
-        let repos = sqlx::query(
-            r#"SELECT "_id", "name", "organizationName", "repositoryName", "mainBranchName"
-               FROM "CodeRepository"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               LIMIT 20"#,
+        let props = crate::incidents_tool_reads::props_of_oneuptime(self.caller.project_id);
+        let map = args.as_object().cloned().unwrap_or_default();
+        crate::code_reads::run(
+            self.code_readers.clone(),
+            self.caller.project_id,
+            &props,
+            tool_name,
+            &map,
         )
-        .bind(self.caller.project_id)
-        .fetch_all(&self.pool)
         .await
-        .unwrap_or_default();
-        let repo_list: Vec<Value> = repos
-            .iter()
-            .map(|r| {
-                json!({
-                    "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                    "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
-                    "organizationName": r.try_get::<Option<String>, _>("organizationName").ok().flatten(),
-                    "repositoryName": r.try_get::<Option<String>, _>("repositoryName").ok().flatten(),
-                    "mainBranchName": r.try_get::<Option<String>, _>("mainBranchName").ok().flatten(),
-                })
-            })
-            .collect();
-        let n = repo_list.len();
-        Ok(json_outcome(
-            json!({ "tool": tool_name, "arguments": args, "repositories": repo_list }),
-            n,
-        ))
+        .unwrap_or_else(|| Err(crate::code_reads::NO_CODE_READERS_MESSAGE.to_string()))
     }
 
     /// What a workflow can be made of (`crate::setup_actions::workflow`): the project's custom
@@ -3284,11 +3246,20 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
-        match arg_str(args, "signal").unwrap_or("metrics") {
-            "logs" => self.tool_ch_search_logs(args).await,
-            "traces" => self.tool_ch_query_traces(args).await,
-            _ => self.tool_ch_query_metrics(args).await,
-        }
+        let map = args.as_object().cloned().unwrap_or_default();
+        let viewer = self
+            .viewer_resource_access
+            .as_ref()
+            .map(|(service, props)| (service.as_ref(), props));
+        crate::resource_telemetry::execute(
+            &self.pool,
+            viewer,
+            self.caller.project_id,
+            &map,
+            Utc::now(),
+            |sql| async move { self.run_ch_query(&sql).await },
+        )
+        .await
     }
 
     async fn tool_ch_rum_web_vitals(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {

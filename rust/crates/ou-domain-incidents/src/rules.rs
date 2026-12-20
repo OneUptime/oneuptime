@@ -1684,7 +1684,6 @@ pub(crate) struct OwnerRuleTableSpec {
     monitor_join: Option<&'static str>,
     monitor_label_join: Option<&'static str>,
     creator_team_join: Option<&'static str>,
-    owning_team_join: Option<&'static str>,
     pub(crate) owner_user_rule_join: &'static str,
     pub(crate) owner_team_rule_join: &'static str,
     has_inheritance: bool,
@@ -1706,7 +1705,6 @@ impl OwnerRuleTableSpec {
                 monitor_join: Some("IncidentOwnerRuleMonitor"),
                 monitor_label_join: Some("IncidentOwnerRuleMonitorLabel"),
                 creator_team_join: Some("IncidentOwnerRuleCreatorTeam"),
-                owning_team_join: Some("IncidentOwnerRuleOwningTeam"),
                 owner_user_rule_join: "IncidentOwnerRuleOwnerUser",
                 owner_team_rule_join: "IncidentOwnerRuleOwnerTeam",
                 has_inheritance: true,
@@ -1724,7 +1722,6 @@ impl OwnerRuleTableSpec {
                 monitor_join: Some("AlertOwnerRuleMonitor"),
                 monitor_label_join: Some("AlertOwnerRuleMonitorLabel"),
                 creator_team_join: Some("AlertOwnerRuleCreatorTeam"),
-                owning_team_join: None,
                 owner_user_rule_join: "AlertOwnerRuleOwnerUser",
                 owner_team_rule_join: "AlertOwnerRuleOwnerTeam",
                 has_inheritance: true,
@@ -1745,7 +1742,6 @@ impl OwnerRuleTableSpec {
                 monitor_join: None,
                 monitor_label_join: None,
                 creator_team_join: None,
-                owning_team_join: None,
                 owner_user_rule_join: "IncidentEpisodeOwnerRuleOwnerUser",
                 owner_team_rule_join: "IncidentEpisodeOwnerRuleOwnerTeam",
                 has_inheritance: false,
@@ -1763,7 +1759,6 @@ impl OwnerRuleTableSpec {
                 monitor_join: None,
                 monitor_label_join: None,
                 creator_team_join: None,
-                owning_team_join: None,
                 owner_user_rule_join: "AlertEpisodeOwnerRuleOwnerUser",
                 owner_team_rule_join: "AlertEpisodeOwnerRuleOwnerTeam",
                 has_inheritance: false,
@@ -1781,7 +1776,6 @@ impl OwnerRuleTableSpec {
                 monitor_join: Some("ScheduledMaintenanceOwnerRuleMonitor"),
                 monitor_label_join: Some("ScheduledMaintenanceOwnerRuleMonitorLabel"),
                 creator_team_join: None,
-                owning_team_join: None,
                 owner_user_rule_join: "ScheduledMaintenanceOwnerRuleOwnerUser",
                 owner_team_rule_join: "ScheduledMaintenanceOwnerRuleOwnerTeam",
                 has_inheritance: true,
@@ -1794,20 +1788,24 @@ impl OwnerRuleTableSpec {
 }
 
 /// An enabled owner rule of a project, as the owner rule engine reads it: what it matches on,
-/// whom it names, whether it tells them, and the resources it inherits owners from.
+/// whom it names, its Creator's Teams list (added when the creator is a member, never a match
+/// condition), whether it tells them, and the resources it inherits owners from.
 #[derive(Debug, Clone)]
 struct OwnerRuleRow {
     id: Uuid,
     name: String,
     notify: bool,
     filter: LegacyRuleFilter,
+    /// Teams listed under Creator's Team (`IncidentOwnerRuleCreatorTeam` /
+    /// `AlertOwnerRuleCreatorTeam`): each one the creator belongs to is added as an owner.
+    creator_team_ids: Vec<Uuid>,
     /// The switches of [`INHERITED_OWNER_SOURCES`] it turns on, by slot.
     inherits: [bool; 6],
 }
 
 /// The resources an incident, alert or maintenance owner rule can inherit owners from, one
-/// switch each, by slot: the switch's column alias, the source's owner tables and the column
-/// they name a resource by.
+/// switch each, by slot (in Node's `OWNER_RULE_INHERIT_SOURCES` order): the switch's column
+/// alias, the source's owner tables and the column they name a resource by.
 const INHERITED_OWNER_SOURCES: [(&str, &str, &str, &str); 6] = [
     (
         "inhMon",
@@ -1829,16 +1827,16 @@ const INHERITED_OWNER_SOURCES: [(&str, &str, &str, &str); 6] = [
         "dockerHostId",
     ),
     (
-        "inhSvc",
-        "ServiceOwnerUser",
-        "ServiceOwnerTeam",
-        "serviceId",
-    ),
-    (
         "inhPodman",
         "PodmanHostOwnerUser",
         "PodmanHostOwnerTeam",
         "podmanHostId",
+    ),
+    (
+        "inhSvc",
+        "ServiceOwnerUser",
+        "ServiceOwnerTeam",
+        "serviceId",
     ),
 ];
 
@@ -1917,12 +1915,11 @@ async fn load_owner_rules(
         Some(tbl) => load_rule_join_sets(pool, tbl, spec.rule_fk, "labelId", &rule_ids).await?,
         None => HashMap::new(),
     };
+    // Creator's Teams are added as owners when the creator belongs to them (`CreatorTeams.pick`),
+    // never used as a matching condition; Owning Teams (`IncidentOwnerRuleOwningTeam`) control
+    // who may edit/delete the rule (`TeamOwnedRulePermission`), never whether the rule matches.
     let creator_teams_by_rule = match spec.creator_team_join {
-        Some(tbl) => load_rule_join_sets(pool, tbl, spec.rule_fk, "teamId", &rule_ids).await?,
-        None => HashMap::new(),
-    };
-    let owning_teams_by_rule = match spec.owning_team_join {
-        Some(tbl) => load_rule_join_sets(pool, tbl, spec.rule_fk, "teamId", &rule_ids).await?,
+        Some(tbl) => load_rule_join_vecs(pool, tbl, spec.rule_fk, "teamId", &rule_ids).await?,
         None => HashMap::new(),
     };
 
@@ -1941,14 +1938,6 @@ async fn load_owner_rules(
                 .unwrap_or_default(),
             monitor_ids: mons_by_rule.get(&rule_id).cloned().unwrap_or_default(),
             monitor_label_ids: mon_labels_by_rule
-                .get(&rule_id)
-                .cloned()
-                .unwrap_or_default(),
-            creator_team_ids: creator_teams_by_rule
-                .get(&rule_id)
-                .cloned()
-                .unwrap_or_default(),
-            owning_team_ids: owning_teams_by_rule
                 .get(&rule_id)
                 .cloned()
                 .unwrap_or_default(),
@@ -1987,14 +1976,19 @@ async fn load_owner_rules(
                 .unwrap_or_default(),
             notify,
             filter,
+            creator_team_ids: creator_teams_by_rule
+                .get(&rule_id)
+                .cloned()
+                .unwrap_or_default(),
             inherits,
         });
     }
     Ok(rules)
 }
 
-/// One owner rule that matched a record, and everyone it adds: the people and teams it names
-/// and the owners of the resources it inherits from, each once (Node's `OwnerRulePlanEntry`).
+/// One owner rule that matched a record, and everyone it adds: the people and teams it names,
+/// the listed Creator's Teams the creator belongs to, and the owners of the resources it inherits
+/// from, each once (Node's `OwnerRulePlanEntry`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerRulePlanEntry {
     /// The rule.
@@ -2005,8 +1999,10 @@ pub struct OwnerRulePlanEntry {
     pub notify: bool,
     /// The people it adds: those it names, then those it inherits.
     pub user_ids: Vec<Uuid>,
-    /// The teams it adds: those it names, then those it inherits.
+    /// The teams it adds: those it names, then the creator's teams it picks, then those it inherits.
     pub team_ids: Vec<Uuid>,
+    /// Of those teams, the ones it adds as the creator's team (`creatorTeamIds`).
+    pub creator_team_ids: Vec<Uuid>,
 }
 
 /// What a record's owner rules will add, worked out before anything is written (Node's
@@ -2014,7 +2010,9 @@ pub struct OwnerRulePlanEntry {
 /// everyone the rules add, each with whether they are told.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnerRulePlan {
-    /// The rules that matched, in the order they ran, with whom each adds.
+    /// At least one rule matched, whether or not it adds anyone.
+    pub any_rule_matched: bool,
+    /// The rules that matched and add something, in the order they ran, with whom each adds.
     pub entries: Vec<OwnerRulePlanEntry>,
     /// Everyone the rules add, and whether they are told.
     pub users_to_add: HashMap<Uuid, bool>,
@@ -2054,37 +2052,63 @@ async fn plan_owner_rules(
     )
     .await?;
 
-    // Whether any matching rule that inherits from a source tells its owners, by slot.
-    let mut inherit_notify: [Option<bool>; 6] = [None; 6];
-    let mut matched: Vec<&OwnerRuleRow> = Vec::new();
+    // Node's `OwnerRulePlanBuilder`: a single `inheritNotify` flag across all matched rules that
+    // inherit from any source — inherited owners are notified when any matched rule that inherits
+    // has `notifyOwners` enabled.
+    let mut inherit_notify: Option<bool> = None;
+    let mut inherited_sources = [false; 6];
+    let mut matched: Vec<(&OwnerRuleRow, Vec<Uuid>)> = Vec::new();
 
     for rule in rules {
         if !matches_rule(pool, &rule.filter, subject).await? {
             continue;
         }
+        plan.any_rule_matched = true;
         let notify = rule.notify;
-        if let Some(uids) = rule_users.get(&rule.id) {
-            for &uid in uids {
-                plan.users_to_add
-                    .entry(uid)
-                    .and_modify(|n| *n |= notify)
-                    .or_insert(notify);
+        let named_users = rule_users.get(&rule.id).map_or(&[][..], Vec::as_slice);
+        let named_teams = rule_teams.get(&rule.id).map_or(&[][..], Vec::as_slice);
+        // `CreatorTeams.pick`: teams the rule lists that the creator is an accepted member of,
+        // in the rule's order (empty when the event has no creator).
+        let picked_creator_teams: Vec<Uuid> = if subject.created_by_user_id.is_some() {
+            let mut picked = Vec::new();
+            for &tid in &rule.creator_team_ids {
+                if subject.creator_team_ids.contains(&tid) && !picked.contains(&tid) {
+                    picked.push(tid);
+                }
+            }
+            picked
+        } else {
+            Vec::new()
+        };
+        let rule_inherits_any = rule.inherits.iter().any(|&v| v);
+        if rule_inherits_any {
+            inherit_notify = Some(inherit_notify.unwrap_or(false) || notify);
+            for (slot, &inherits) in rule.inherits.iter().enumerate() {
+                if inherits {
+                    inherited_sources[slot] = true;
+                }
             }
         }
-        if let Some(tids) = rule_teams.get(&rule.id) {
-            for &tid in tids {
-                plan.teams_to_add
-                    .entry(tid)
-                    .and_modify(|n| *n |= notify)
-                    .or_insert(notify);
-            }
+        let adds_something = !named_users.is_empty()
+            || !named_teams.is_empty()
+            || !rule.creator_team_ids.is_empty()
+            || rule_inherits_any;
+        if !adds_something {
+            continue;
         }
-        for (slot, inherits) in rule.inherits.iter().enumerate() {
-            if *inherits {
-                inherit_notify[slot] = Some(inherit_notify[slot].unwrap_or(false) || notify);
-            }
+        for &uid in named_users {
+            plan.users_to_add
+                .entry(uid)
+                .and_modify(|n| *n |= notify)
+                .or_insert(notify);
         }
-        matched.push(rule);
+        for &tid in named_teams.iter().chain(picked_creator_teams.iter()) {
+            plan.teams_to_add
+                .entry(tid)
+                .and_modify(|n| *n |= notify)
+                .or_insert(notify);
+        }
+        matched.push((rule, picked_creator_teams));
     }
 
     // Who owns the record's resources, for the sources a matching rule inherits from.
@@ -2094,14 +2118,15 @@ async fn plan_owner_rules(
         &subject.host_ids,
         &subject.k8s_cluster_ids,
         &subject.docker_host_ids,
-        &subject.service_ids,
         &subject.podman_host_ids,
+        &subject.service_ids,
     ];
+    let notify_inherited = inherit_notify.unwrap_or(false);
     let mut inherited: [(Vec<Uuid>, Vec<Uuid>); 6] = Default::default();
     for (slot, (_, user_tbl, team_tbl, fk_col)) in INHERITED_OWNER_SOURCES.iter().enumerate() {
-        let Some(notify) = inherit_notify[slot] else {
+        if !inherited_sources[slot] {
             continue;
-        };
+        }
         let ids = source_ids[slot];
         if ids.is_empty() {
             continue;
@@ -2119,8 +2144,8 @@ async fn plan_owner_rules(
         for &uid in &inh_users {
             plan.users_to_add
                 .entry(uid)
-                .and_modify(|n| *n |= notify)
-                .or_insert(notify);
+                .and_modify(|n| *n |= notify_inherited)
+                .or_insert(notify_inherited);
         }
         let inh_teams: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT DISTINCT "teamId"
@@ -2135,13 +2160,13 @@ async fn plan_owner_rules(
         for &tid in &inh_teams {
             plan.teams_to_add
                 .entry(tid)
-                .and_modify(|n| *n |= notify)
-                .or_insert(notify);
+                .and_modify(|n| *n |= notify_inherited)
+                .or_insert(notify_inherited);
         }
         inherited[slot] = (inh_users, inh_teams);
     }
 
-    for rule in matched {
+    for (rule, picked_creator_teams) in matched {
         let mut user_ids: Vec<Uuid> = Vec::new();
         let mut team_ids: Vec<Uuid> = Vec::new();
         let push = |ids: &mut Vec<Uuid>, id: Uuid| {
@@ -2153,6 +2178,9 @@ async fn plan_owner_rules(
             push(&mut user_ids, uid);
         }
         for &tid in rule_teams.get(&rule.id).map_or(&[][..], Vec::as_slice) {
+            push(&mut team_ids, tid);
+        }
+        for &tid in &picked_creator_teams {
             push(&mut team_ids, tid);
         }
         for (slot, inherits) in rule.inherits.iter().enumerate() {
@@ -2172,6 +2200,7 @@ async fn plan_owner_rules(
             notify: rule.notify,
             user_ids,
             team_ids,
+            creator_team_ids: picked_creator_teams,
         });
     }
     Ok(plan)
@@ -2226,11 +2255,12 @@ pub(crate) async fn apply_chosen_owner_rules(
     };
 
     let OwnerRulePlan {
-        entries,
+        any_rule_matched,
+        entries: _,
         users_to_add,
         teams_to_add,
     } = plan_owner_rules(pool, &spec, &rules, &subject).await?;
-    outcome.matched = !entries.is_empty();
+    outcome.matched = any_rule_matched;
 
     if users_to_add.is_empty() && teams_to_add.is_empty() {
         return Ok(outcome);

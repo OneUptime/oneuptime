@@ -46,9 +46,9 @@ pub const MAX_FINDING_LOCATION_LENGTH: usize = 300;
 /// The most a short word of the data takes: a location's kind, a TLS version.
 pub(crate) const MAX_WORD_LENGTH: usize = 100;
 /// The most a cloud tag's key or value takes.
-const MAX_TAG_LENGTH: usize = 200;
+pub(crate) const MAX_TAG_LENGTH: usize = 200;
 /// The most tags that go in.
-const MAX_TAGS: usize = 30;
+pub(crate) const MAX_TAGS: usize = 30;
 /// The most accounts or regions a store's configuration lists.
 const MAX_LISTED_ACCOUNTS: usize = 10;
 /// The most grants an analysis names (`MAX_ANALYSIS_GRANTS`).

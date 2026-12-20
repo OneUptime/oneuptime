@@ -250,6 +250,22 @@ pub fn case_reached_priority_job(
     notification_job(Value::Object(data), PRIORITY_NOTIFICATION_DELAY)
 }
 
+/// OneUptime AI's hold of a new case's alerts ended (`SecurityCaseNotifications.aiHoldEnded`):
+/// sends immediately (no rollup wait, since it already waited).
+pub fn ai_hold_ended_job(project_id: &str, case_id: &str, actor: Option<&str>) -> EnqueueJob {
+    let mut data = Map::new();
+    data.insert(
+        "kind".into(),
+        json!(NotificationKind::PriorityReached.as_str()),
+    );
+    data.insert("projectId".into(), json!(project_id));
+    data.insert("securityCaseId".into(), json!(case_id));
+    if let Some(actor) = actor.filter(|actor| !actor.is_empty()) {
+        data.insert("actorUserId".into(), json!(actor));
+    }
+    notification_job(Value::Object(data), Duration::ZERO)
+}
+
 /// The case was assigned to a user, a team, or both; `actor` made the change, `playbook_name`
 /// when a playbook did. None when it was assigned to neither (`caseAssigned`).
 pub fn case_assigned_job(

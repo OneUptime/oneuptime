@@ -4,11 +4,13 @@ use crate::common::{router, send, send_json, HttpResponse, TestResult};
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::usage::AiUsage;
 use ou_ai::ProjectLlm;
+use ou_code_host::hosts::http::CodeHostTransport;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -59,6 +61,97 @@ impl Platform {
             state.with_project_llm(llm)
         })
         .await
+    }
+
+    /// The platform wired with `CodeTaskApiState`, optional ClickHouse, optional mock LLM,
+    /// optional code-host transport (for local mock GitLab/Forgejo), and optional `Clouds`.
+    pub async fn start_full(
+        clickhouse: Option<ClickHouseClient>,
+        llm: Option<Arc<dyn ProjectLlm>>,
+        code_host_transport: Option<Arc<dyn CodeHostTransport>>,
+        clouds: Option<Arc<Clouds>>,
+    ) -> TestResult<Option<Self>> {
+        let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(None);
+        };
+        PgJobQueue::new(pool.clone()).ensure_schema().await?;
+        let mut hooks = PgHookRegistry::new();
+        register_model_hooks(
+            &mut hooks,
+            &SecurityDataHookDeps::new(Some(pool.clone()), None),
+        )?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                encryption_secret: PlatformConfig::default().encryption_secret,
+                ..PgServiceConfig::default()
+            },
+        ));
+        let ai_store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
+        let usage = AiUsage::new(
+            ai_store.clone(),
+            ai_store.clone(),
+            ai_store.clone(),
+            AiDailyUsageCounter::without_valkey(),
+            false,
+        );
+        let billing = AiBilling::new(
+            ai_store.clone(),
+            RechargeGuard::without_valkey(),
+            false,
+            None,
+        );
+        let mut code_tasks = CodeTaskApiState::new(
+            crate::common::auth_resolver(),
+            Arc::clone(&service),
+            pool.clone(),
+            ai_store.clone(),
+            ai_store,
+            usage,
+            billing,
+        );
+        if let Some(transport) = code_host_transport {
+            code_tasks =
+                code_tasks.with_code_hosts(CodeHosts::new(Arc::clone(&service), transport));
+        }
+        let config = PlatformConfig::default();
+        let mut store = PgPlatformStore::new(pool.clone(), &config);
+        if let Some(ch) = clickhouse {
+            store = store.with_clickhouse(ch);
+        }
+        let mut state = PlatformDomainState::with_components(
+            config,
+            Arc::new(store) as Arc<dyn PlatformStore>,
+            Arc::new(InMemoryDataSourceExecutor::default()),
+            Arc::new(InMemoryOAuthProvider),
+            Arc::new(InMemoryHealthProbe::default()),
+        )
+        .with_hooked_service(service)
+        .with_trial_gate(Arc::new(NothingHeldBack))
+        .with_code_tasks(Arc::new(code_tasks));
+        if let Some(llm) = llm {
+            state = state.with_project_llm(llm);
+        }
+        if let Some(clouds) = clouds {
+            state = state.with_clouds(clouds);
+        }
+        let state = Arc::new(state);
+        let project: &'static str = Box::leak(Uuid::new_v4().to_string().into_boxed_str());
+        let platform = Self {
+            _database: database,
+            pool,
+            router: router(Arc::clone(&state)),
+            state,
+            project,
+        };
+        platform
+            .run(
+                &[r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+                   VALUES ('{project}', 1, 'Shop', 'shop')"#],
+            )
+            .await?;
+        Ok(Some(platform))
     }
 
     /// The platform wired with `CodeTaskApiState` (for `fix_data_security_issue_with_ai`).

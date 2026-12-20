@@ -485,7 +485,7 @@ fn production_check(value: Option<&str>) -> Option<&'static str> {
 }
 
 /// `FixProductionReportUtil.fromPullRequest`: how a merged fix does in production.
-fn production_report(pull_request: &PullRequest) -> Option<Value> {
+pub(crate) fn production_report(pull_request: &PullRequest) -> Option<Value> {
     let status = production_status(pull_request.production_status.as_deref())?;
     let check = production_check(pull_request.production_check.as_deref())?;
     let mut report = Map::new();

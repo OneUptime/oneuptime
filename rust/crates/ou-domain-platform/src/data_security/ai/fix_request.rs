@@ -64,7 +64,7 @@ fn remediation_key(check_id: &str, kind: &str) -> Option<&'static str> {
 /// `issueFacts`: an issue as its check saw it - its title, check and severity, the names of the
 /// data types found, the evidence, why the check matters and the fix for the store's cloud: its
 /// steps, its command and its Terraform, but the parts `left_out`.
-fn issue_facts(
+pub(crate) fn issue_facts(
     issue: &IssueRecord,
     store: &StoreRecord,
     namer: &DataTypeNamer,

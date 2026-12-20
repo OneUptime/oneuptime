@@ -15,15 +15,21 @@
 
 use super::decision::{DecisionEntry, DecisionReason};
 use super::facts::sha256_hex;
+use super::group_fix_actions::apply_fix_group_in_code;
 use super::jobs::queue_owner_rule_proposals;
 use super::plan::{AskReason, ChangeSafety, ProposalKind, WithoutAskingVerdict, WorkDecision};
+use super::scrub_action::{apply_scrub_telemetry, on_scrub_telemetry_made_without_asking};
 use crate::data_security::ai::analysis::PURPLE_500;
-use crate::data_security::feed::{DATA_STORE_FEED, ISSUE_FEED};
+use crate::data_security::feed::{DATA_STORE_FEED, GREEN_500, ISSUE_FEED, RED_500};
+use crate::data_security::group_fix::GroupFixDesk;
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::code_task::CodeTaskApiState;
 use ou_database_agent::js::utf16_prefix;
 use ou_db_pg::{find_table, InteractionProps};
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable};
+use ou_model_hooks::DashboardUrl;
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -80,10 +86,13 @@ pub struct ProposalIssue {
 pub struct Proposal<'a> {
     /// The project.
     pub project_id: Uuid,
-    /// The issue it is for: none for an owner rule, or for the owners of a store with no issue.
+    /// The issue it is for: none for an owner rule, a group fix, or the owners of a store with no
+    /// issue.
     pub issue: Option<ProposalIssue>,
-    /// Its store: none for an owner rule.
+    /// Its store: none for an owner rule or a group fix.
     pub data_store_id: Option<Uuid>,
+    /// The group of issues whose cause it fixes, for a group's fix.
+    pub group_id: Option<Uuid>,
     /// The kind of change.
     pub kind: ProposalKind,
     /// The change.
@@ -96,6 +105,10 @@ pub struct Proposal<'a> {
     pub risk_score: Option<i64>,
     /// Now.
     pub now: DateTime<Utc>,
+    /// Code tasks state for changes that open a pull request without asking.
+    pub code_tasks: Option<&'a CodeTaskApiState>,
+    /// Cloud client (not used without asking, kept for symmetry).
+    pub clouds: Option<&'a Clouds>,
 }
 
 /// `getDataSecurityAiPlanLane`: the text of a plan key before its first ":".
@@ -196,7 +209,10 @@ async fn read_same_subject(pool: &PgPool, proposal: &Proposal<'_>) -> Result<Vec
     };
     let rows = match kind {
         ProposalKind::FixIssueGroupInCode | ProposalKind::FixIssueGroupInCloud => {
-            return Err("A group's fix proposal is for a group.".to_string());
+            let group = proposal
+                .group_id
+                .ok_or_else(|| "A group's fix proposal is for a group.".to_string())?;
+            by_id(r#""dataSecurityIssueGroupId" = $3"#, group).await
         }
         // An owner rule, a change to the scans, or a data type of the project's own: each a thing
         // of its own, by its plan key.
@@ -244,20 +260,25 @@ async fn read_same_subject(pool: &PgPool, proposal: &Proposal<'_>) -> Result<Vec
 }
 
 /// `writeTimelines`: what the issue's and the store's timelines say, once each.
+#[allow(clippy::too_many_arguments)]
 async fn write_timelines(
     deps: &ExecutorDeps,
     proposal: &Proposal<'_>,
     proposal_id: &str,
+    event_type: &str,
+    color: &str,
     markdown: &str,
+    more_information: Option<&str>,
 ) {
-    let line = |feed: FeedTable, record_id: Uuid, event_type: &str| FeedItem {
+    let line = |feed: FeedTable, record_id: Uuid| FeedItem {
         record_id: record_id.to_string(),
         project_id: proposal.project_id.to_string(),
         event_type: event_type.to_string(),
         feed_info_in_markdown: markdown.to_string(),
-        more_information_in_markdown: Some(proposal.change.change_markdown.clone())
-            .filter(|more| !more.is_empty()),
-        display_color: Some(PURPLE_500.to_string()),
+        more_information_in_markdown: more_information
+            .filter(|more| !more.is_empty())
+            .map(str::to_string),
+        display_color: Some(color.to_string()),
         extra: if feed.table == ISSUE_FEED.table && !proposal_id.is_empty() {
             // The entry's Undo, Approve or Dismiss reads the proposal by it.
             Map::from_iter([("dataSecurityAiProposalId".to_string(), json!(proposal_id))])
@@ -267,20 +288,10 @@ async fn write_timelines(
         ..FeedItem::default()
     };
     if let Some(issue) = proposal.issue {
-        create_feed_item(
-            &deps.service,
-            ISSUE_FEED,
-            line(ISSUE_FEED, issue.id, "AiProposed"),
-        )
-        .await;
+        create_feed_item(&deps.service, ISSUE_FEED, line(ISSUE_FEED, issue.id)).await;
     }
     if let Some(store) = proposal.data_store_id {
-        create_feed_item(
-            &deps.service,
-            DATA_STORE_FEED,
-            line(DATA_STORE_FEED, store, "AiProposed"),
-        )
-        .await;
+        create_feed_item(&deps.service, DATA_STORE_FEED, line(DATA_STORE_FEED, store)).await;
     }
 }
 
@@ -401,6 +412,12 @@ pub async fn propose(deps: &ExecutorDeps, proposal: Proposal<'_>) -> Result<Deci
     if let Some(store) = proposal.data_store_id {
         row.insert("dataStoreId".to_string(), json!(store.to_string()));
     }
+    if let Some(group) = proposal.group_id {
+        row.insert(
+            "dataSecurityIssueGroupId".to_string(),
+            json!(group.to_string()),
+        );
+    }
     if let Some(reason) = ask_reason {
         row.insert("askReason".to_string(), json!(reason.as_str()));
     }
@@ -441,9 +458,9 @@ pub async fn propose(deps: &ExecutorDeps, proposal: Proposal<'_>) -> Result<Deci
     }
 
     if proposal.verdict.run_without_asking {
-        // No change this server proposes may be made without asking (each changes who is told),
-        // and none is made here: it waits for a person, as every other one does.
-        tracing::error!("DataSecurity AI: proposal {proposal_id} of a change that always asks was let run without asking; it waits for a person instead");
+        if let Ok(proposal_uuid) = Uuid::parse_str(&proposal_id) {
+            return make_without_asking(deps, &proposal, proposal_uuid, &title, entry).await;
+        }
     }
     let markdown = FeedMarkdown::template(
         &[
@@ -452,10 +469,232 @@ pub async fn propose(deps: &ExecutorDeps, proposal: Proposal<'_>) -> Result<Deci
         ],
         &[MarkdownArg::Text(&title)],
     );
-    write_timelines(deps, &proposal, &proposal_id, markdown.as_str()).await;
+    write_timelines(
+        deps,
+        &proposal,
+        &proposal_id,
+        "AiProposed",
+        PURPLE_500,
+        markdown.as_str(),
+        Some(&proposal.change.change_markdown),
+    )
+    .await;
     let mut proposed = entry(DecisionReason::Proposed, Some(proposal_id));
     proposed.ask_reason = ask_reason;
     Ok(proposed)
+}
+
+/// `DataSecurityAiProposals.makeWithoutAsking`: claims the newly created proposal from `Proposed`,
+/// applies it as OneUptime (root), writes timelines and containment notices, or records failure.
+async fn make_without_asking<F>(
+    deps: &ExecutorDeps,
+    proposal: &Proposal<'_>,
+    proposal_id: Uuid,
+    title: &str,
+    entry: F,
+) -> Result<DecisionEntry, String>
+where
+    F: Fn(DecisionReason, Option<String>) -> DecisionEntry,
+{
+    let pid_str = proposal_id.to_string();
+    let now = Utc::now();
+    let claimed = sqlx::query(
+        r#"UPDATE "DataSecurityAiProposal"
+           SET "status" = 'Approved', "approvedAt" = $2, "version" = "version" + 1, "updatedAt" = now()
+           WHERE "_id" = $1 AND "status" = 'Proposed' AND "deletedAt" IS NULL"#,
+    )
+    .bind(proposal_id)
+    .bind(now)
+    .execute(&deps.pool)
+    .await
+    .map_err(|error| error.to_string())?
+    .rows_affected();
+    if claimed == 0 {
+        return Ok(entry(DecisionReason::Proposed, Some(pid_str)));
+    }
+
+    let root = InteractionProps::root();
+    let applied: Result<(Value, String, Option<String>), String> = match proposal.kind {
+        ProposalKind::ScrubTelemetry => apply_scrub_telemetry(
+            &deps.service,
+            &deps.pool,
+            proposal.project_id,
+            proposal.data_store_id,
+            Some(&proposal.change.plan),
+            &root,
+        )
+        .await
+        .map(|made| (made.result, made.summary_markdown, made.details_markdown))
+        .map_err(|err| err.to_string()),
+        ProposalKind::FixIssueGroupInCode => {
+            let dashboard = DashboardUrl::from_env(&deps.env);
+            let previous = deps.env.previous_encryption_secret();
+            let desk = GroupFixDesk {
+                service: &deps.service,
+                pool: &deps.pool,
+                code_tasks: proposal.code_tasks,
+                clouds: proposal.clouds,
+                secrets: (deps.service.encryption_secret(), previous.as_deref()),
+                dashboard: &dashboard,
+                now: Utc::now(),
+            };
+            apply_fix_group_in_code(
+                &desk,
+                proposal.project_id,
+                proposal.group_id,
+                Some(&proposal.change.plan),
+                &root,
+                None,
+            )
+            .await
+            .map(|made| (made.result, made.summary_markdown, None))
+            .map_err(|err| err.to_string())
+        }
+        other => Err(format!(
+            "{} cannot be applied without asking.",
+            other.as_str()
+        )),
+    };
+
+    match applied {
+        Ok((result, summary_markdown, details_markdown)) => {
+            if let Err(error) = sqlx::query(
+                r#"UPDATE "DataSecurityAiProposal"
+                   SET "status" = 'AppliedWithoutAsking', "appliedAt" = $2, "result" = $3,
+                       "version" = "version" + 1, "updatedAt" = now()
+                   WHERE "_id" = $1 AND "status" = 'Approved' AND "deletedAt" IS NULL"#,
+            )
+            .bind(proposal_id)
+            .bind(Utc::now())
+            .bind(&result)
+            .execute(&deps.pool)
+            .await
+            {
+                tracing::error!(
+                    "DataSecurity AI: could not mark autonomous proposal {proposal_id} applied: {error}"
+                );
+            }
+            let opening = FeedMarkdown::template(
+                &[
+                    "OneUptime AI made this change without asking, as the project's AI rules allow: **",
+                    "**.",
+                ],
+                &[MarkdownArg::Text(title)],
+            );
+            let markdown = format!(
+                "{} {summary_markdown} Undo it here, or from Data Security > AI.",
+                opening.as_str()
+            );
+            write_timelines(
+                deps,
+                proposal,
+                &pid_str,
+                "AiChangeMade",
+                GREEN_500,
+                &markdown,
+                details_markdown.as_deref(),
+            )
+            .await;
+
+            if proposal.kind == ProposalKind::ScrubTelemetry {
+                on_scrub_telemetry_made_without_asking(
+                    deps,
+                    proposal.project_id,
+                    proposal.data_store_id,
+                    proposal.issue.map(|i| i.id),
+                    title,
+                    Some(&proposal.change.plan),
+                    &result,
+                )
+                .await;
+            }
+
+            Ok(entry(DecisionReason::AppliedWithoutAsking, Some(pid_str)))
+        }
+        Err(message) => {
+            let trimmed = utf16_prefix(&message, 500).to_string();
+            let shown = if trimmed.is_empty() {
+                "The change could not be made.".to_string()
+            } else {
+                trimmed
+            };
+            tracing::error!(
+                "DataSecurity AI: could not make proposal {proposal_id} of project {}: {shown}",
+                proposal.project_id
+            );
+            if let Err(error) = sqlx::query(
+                r#"UPDATE "DataSecurityAiProposal"
+                   SET "status" = 'Failed', "failedAt" = $2, "failureMessage" = $3,
+                       "version" = "version" + 1, "updatedAt" = now()
+                   WHERE "_id" = $1 AND "status" = 'Approved' AND "deletedAt" IS NULL"#,
+            )
+            .bind(proposal_id)
+            .bind(Utc::now())
+            .bind(&shown)
+            .execute(&deps.pool)
+            .await
+            {
+                tracing::error!(
+                    "DataSecurity AI: could not record that proposal {proposal_id} failed: {error}"
+                );
+            }
+            let markdown = FeedMarkdown::template(
+                &[
+                    "The change OneUptime AI proposed could not be made, and nothing changed: ",
+                    "",
+                ],
+                &[MarkdownArg::Text(&shown)],
+            );
+            write_timelines(
+                deps,
+                proposal,
+                &pid_str,
+                "AiChangeFailed",
+                RED_500,
+                markdown.as_str(),
+                None,
+            )
+            .await;
+            let mut failed_entry = entry(DecisionReason::ApplyFailed, Some(pid_str));
+            failed_entry.detail = Some(shown);
+            Ok(failed_entry)
+        }
+    }
+}
+
+/// `DataSecurityAiProposalService.expireWaitingInLane`: expires all `Proposed` proposals of
+/// `kind` in `lane` (`planKey LIKE '<lane>:%'`). Returns the count expired.
+pub async fn expire_waiting_in_lane(
+    pool: &PgPool,
+    project_id: Uuid,
+    kind: ProposalKind,
+    lane: &str,
+    at: DateTime<Utc>,
+) -> Result<u64, sqlx::Error> {
+    if lane.is_empty()
+        || !lane
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Ok(0);
+    }
+    let prefix = format!("{lane}:%");
+    let res = sqlx::query(
+        r#"UPDATE "DataSecurityAiProposal"
+           SET "status" = 'Expired', "expiredAt" = $1, "version" = "version" + 1, "updatedAt" = now()
+           WHERE "projectId" = $2
+             AND "kind" = $3
+             AND "planKey" LIKE $4
+             AND "status" = 'Proposed'
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(at)
+    .bind(project_id)
+    .bind(kind.as_str())
+    .bind(prefix)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
 }
 
 #[cfg(test)]

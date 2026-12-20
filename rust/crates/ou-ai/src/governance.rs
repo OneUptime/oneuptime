@@ -67,6 +67,9 @@ pub const AI_SECURITY_CASE_TRIAGE_FEATURE: &str = "AI Security Case Triage";
 pub const AI_DATA_SECURITY_FIELD_SUGGESTION_FEATURE: &str = "AI Data Security Field Suggestion";
 /// Data security finding verdicts feature label.
 pub const AI_DATA_SECURITY_FINDING_VERDICTS_FEATURE: &str = "AI Data Security Finding Verdicts";
+/// Interactive (non-autonomous) Data Security issue explanation feature label
+/// (`AI_DATA_SECURITY_ISSUE_EXPLANATION_FEATURE`, kept verbatim as stored).
+pub const AI_DATA_SECURITY_ISSUE_EXPLANATION_FEATURE: &str = "DataSecurityIssueExplanation";
 /// Data security issue analysis feature label.
 pub const AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE: &str = "AI Data Security Issue Analysis";
 /// Data security store owners feature label.

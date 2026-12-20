@@ -10,9 +10,11 @@ use super::actions::{said, Outcome, StepContext};
 use super::engine::EVENT_NOTIFICATION;
 use super::lines::CaseValues;
 use ou_db_pg::workspace_messaging::WorkspaceType;
+use ou_domain_platform::data_security::integrations::owners_to_notify;
 use ou_domain_platform::security_case_notifications::{
     security_case_summary_markdown, CaseSummary,
 };
+use ou_domain_platform::security_signals::entities::{SecurityEntity, ENTITY_DATA_STORE};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{user_text, FEED_NOBODY_NAMED};
 use ou_notifications::email_log::EmailAbout;
@@ -21,8 +23,16 @@ use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::workspace_bot_posts::{BotPost, BotPostResponse, PostBlock};
 use ou_workers::executors::workspace_summaries::workspace_bot_posts_of;
 use serde_json::{json, Map};
+use sqlx::{PgPool, Row};
+use std::collections::HashSet;
 use std::time::Duration;
 use uuid::Uuid;
+
+/// The most data stores one `Notify Data Store Owners` step emails the owners of
+/// (`MAX_NOTIFIED_DATA_STORES`).
+pub const MAX_NOTIFIED_DATA_STORES: usize = 10;
+const DATA_STORE_ENTITY_PREFIX: &str = "data-store:";
+const DATA_SENSITIVITIES: [&str; 4] = ["Public", "Internal", "Confidential", "Restricted"];
 
 /// How long the mail service is waited on for each email a step sends (`timeoutInMs`).
 const EMAIL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -296,6 +306,346 @@ impl StepContext<'_> {
         ))
         .about(EVENT_NOTIFICATION))
     }
+
+    /// Emails the owners of the data stores named by the case (`NotifyDataStoreOwners`,
+    /// `SecurityPlaybookDataStoreOwners.notify`).
+    pub(super) async fn notify_data_store_owners(&self) -> Result<Outcome, String> {
+        let keys = get_case_data_store_keys(&self.case.entities);
+        if keys.is_empty() {
+            return Ok(Outcome::skipped(said(
+                &["The case names no data store."],
+                &[],
+            )));
+        }
+        let stores = find_case_data_stores(&self.deps.pool, self.case.project_id, &keys).await?;
+        if stores.is_empty() {
+            return Ok(Outcome::skipped(said(
+                &["The data stores the case names are no longer in Data Security."],
+                &[],
+            )));
+        }
+
+        // Each owner once, in discovery order, with every store of theirs the case is about.
+        let mut recipients: Vec<(Uuid, String, Vec<&CaseDataStore>)> = Vec::new();
+        let mut without_owners: Vec<&CaseDataStore> = Vec::new();
+
+        for store in &stores {
+            let owners = owners_to_notify(&self.deps.pool, self.case.project_id, store.id)
+                .await
+                .map_err(|error| format!("The data store's owners could not be read: {error}"))?;
+            if owners.is_empty() {
+                without_owners.push(store);
+                continue;
+            }
+            for owner in owners {
+                if let Some((_, _, owned)) =
+                    recipients.iter_mut().find(|(id, _, _)| *id == owner.id)
+                {
+                    owned.push(store);
+                } else {
+                    recipients.push((owner.id, owner.email, vec![store]));
+                }
+            }
+        }
+
+        let without_owners_lines: Vec<MarkdownText> = without_owners
+            .iter()
+            .map(|store| {
+                let described = describe_owned_store(store);
+                FeedMarkdown::template(
+                    &["", " has no owner."],
+                    &[MarkdownArg::Markdown(&described)],
+                )
+            })
+            .collect();
+
+        if recipients.is_empty() {
+            let summary = if without_owners.len() == 1 {
+                said(
+                    &["No owner to email: the data store the case is about has none."],
+                    &[],
+                )
+            } else {
+                let count = without_owners.len().to_string();
+                said(
+                    &[
+                        "No owner to email: none of the ",
+                        " data stores the case is about has one.",
+                    ],
+                    &[&count],
+                )
+            };
+            let mut outcome = Outcome::skipped(summary);
+            let args: Vec<MarkdownArg<'_>> = without_owners_lines
+                .iter()
+                .map(MarkdownArg::Markdown)
+                .collect();
+            outcome.details = Some(FeedMarkdown::bullet_list(&args, None));
+            return Ok(outcome);
+        }
+
+        let values = self.template_values().await?;
+        let subject = format!("[{}] {}", values.number, values.title);
+        let template = self.step.text("message");
+        let mail = self.deps.effective_mail_service();
+        let mut failures: Vec<(Uuid, String)> = Vec::new();
+
+        for (owner_id, owner_email, owned_stores) in &recipients {
+            let md = build_data_store_owners_message(&values, owned_stores, template);
+            let html = ou_markdown::render_email_markdown(md.as_str());
+            let vars = Map::from_iter([
+                ("subject".to_string(), json!(subject)),
+                ("message".to_string(), json!(html)),
+            ]);
+            let email = OutgoingEmail {
+                to_email: owner_email.clone(),
+                envelope: EmailEnvelope {
+                    subject: subject.clone(),
+                    is_subject_literal: true,
+                    template_type: Some(SIMPLE_MESSAGE_TEMPLATE.to_string()),
+                    vars,
+                    body: None,
+                    language: None,
+                },
+                ..OutgoingEmail::default()
+            };
+            let options = EmailSendOptions {
+                project_id: Some(self.case.project_id.to_string()),
+                timeout: Some(EMAIL_TIMEOUT),
+                about: EmailAbout {
+                    user_id: Some(owner_id.to_string()),
+                    ..EmailAbout::default()
+                },
+                ..EmailSendOptions::default()
+            };
+            if let Err(error) = mail.send(&email, &options).await {
+                failures.push((*owner_id, error.to_string()));
+            }
+        }
+
+        let not_sent = self.describe_not_emailed(&failures).await;
+        let sent = recipients.len() - not_sent.len();
+        let notified_stores = stores.len() - without_owners.len();
+
+        if sent == 0 {
+            return Ok(Outcome::failed(format!(
+                "No email was sent. {}",
+                not_sent.join(" ")
+            )));
+        }
+
+        let owners_text = plural(sent, "owner", "owners");
+        let stores_text = plural(notified_stores, "data store", "data stores");
+        let summary = if not_sent.is_empty() {
+            said(&["Emailed ", " of ", "."], &[&owners_text, &stores_text])
+        } else {
+            let missed = not_sent.len().to_string();
+            said(
+                &["Emailed ", " of ", "; ", " could not be emailed."],
+                &[&owners_text, &stores_text, &missed],
+            )
+        };
+
+        let mut detail_items: Vec<MarkdownText> = without_owners_lines;
+        for line in &not_sent {
+            detail_items.push(said(&["Not emailed: ", ""], &[line]));
+        }
+        let mut outcome = Outcome::succeeded(summary).about(EVENT_NOTIFICATION);
+        if !detail_items.is_empty() {
+            let args: Vec<MarkdownArg<'_>> =
+                detail_items.iter().map(MarkdownArg::Markdown).collect();
+            outcome.details = Some(FeedMarkdown::bullet_list(&args, None));
+        }
+        Ok(outcome)
+    }
+}
+
+/// A data store row read for `Notify Data Store Owners` (`findCaseDataStores`).
+#[derive(Debug, Clone)]
+pub(crate) struct CaseDataStore {
+    pub id: Uuid,
+    pub name: String,
+    pub store_key: String,
+    pub sensitivity: Option<String>,
+    pub sensitivity_override: Option<String>,
+}
+
+fn plural(count: usize, one: &str, other: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { other })
+}
+
+/// Whether `value` carries the `"data-store:"` prefix (`isDataStoreEntityValue`).
+pub fn is_data_store_entity_value(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.len() > DATA_STORE_ENTITY_PREFIX.len()
+        && trimmed[..DATA_STORE_ENTITY_PREFIX.len()].eq_ignore_ascii_case(DATA_STORE_ENTITY_PREFIX)
+}
+
+/// The store key inside a `"data-store:<key>"` entity value, or `""`
+/// (`getDataStoreKeyOfEntityValue`).
+pub fn data_store_key_of_entity_value(value: &str) -> String {
+    if is_data_store_entity_value(value) {
+        value.trim()[DATA_STORE_ENTITY_PREFIX.len()..]
+            .trim()
+            .to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// The keys of the data stores a case names, each once in order, up to
+/// [`MAX_NOTIFIED_DATA_STORES`] (`getCaseDataStoreKeys`).
+pub fn get_case_data_store_keys(entities: &[SecurityEntity]) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for entity in entities {
+        if entity.entity_type != ENTITY_DATA_STORE && !is_data_store_entity_value(&entity.value) {
+            continue;
+        }
+        let key = data_store_key_of_entity_value(&entity.value);
+        if !key.is_empty() && !keys.contains(&key) {
+            keys.push(key);
+            if keys.len() >= MAX_NOTIFIED_DATA_STORES {
+                break;
+            }
+        }
+    }
+    keys
+}
+
+/// Effective store sensitivity (`getEffectiveStoreSensitivity`).
+fn effective_store_sensitivity<'a>(
+    sensitivity: Option<&'a str>,
+    sensitivity_override: Option<&'a str>,
+) -> &'a str {
+    if let Some(override_val) = sensitivity_override.filter(|s| DATA_SENSITIVITIES.contains(s)) {
+        return override_val;
+    }
+    if let Some(val) = sensitivity.filter(|s| DATA_SENSITIVITIES.contains(s)) {
+        return val;
+    }
+    "Public"
+}
+
+fn describe_owned_store(store: &CaseDataStore) -> MarkdownText {
+    let label = if !store.name.is_empty() {
+        store.name.as_str()
+    } else {
+        store.store_key.as_str()
+    };
+    let sensitivity = effective_store_sensitivity(
+        store.sensitivity.as_deref(),
+        store.sensitivity_override.as_deref(),
+    );
+    said(&["**", "** (", " data)"], &[label, sensitivity])
+}
+
+fn build_data_store_owners_message(
+    values: &CaseValues,
+    stores: &[&CaseDataStore],
+    template: &str,
+) -> MarkdownText {
+    let lead = if !template.trim().is_empty() {
+        values.render(template)
+    } else {
+        let noun = if stores.len() == 1 {
+            "a data store"
+        } else {
+            "data stores"
+        };
+        said(
+            &["Security case **", "**, ", ", is about ", " you own:"],
+            &[&values.number, &values.title, noun],
+        )
+    };
+    let described: Vec<MarkdownText> = stores.iter().map(|s| describe_owned_store(s)).collect();
+    let bullet_args: Vec<MarkdownArg<'_>> = described.iter().map(MarkdownArg::Markdown).collect();
+    let bullets = FeedMarkdown::bullet_list(&bullet_args, None);
+    let link = FeedMarkdown::link(MarkdownArg::Text("Open the case"), &values.url);
+    FeedMarkdown::join(
+        &[
+            MarkdownArg::Markdown(&lead),
+            MarkdownArg::Markdown(&bullets),
+            MarkdownArg::Markdown(&link),
+        ],
+        "\n\n",
+    )
+}
+
+/// Finds a case's data stores by `storeKey` (or fallback UUID `_id`), each once in `keys` order
+/// (`findCaseDataStores`).
+pub(crate) async fn find_case_data_stores(
+    pool: &PgPool,
+    project_id: Uuid,
+    keys: &[String],
+) -> Result<Vec<CaseDataStore>, String> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        r#"SELECT "_id", "name", "storeKey", "sensitivity", "sensitivityOverride"
+           FROM "DataStore"
+           WHERE "projectId" = $1 AND "storeKey" = ANY($2) AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(keys)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("The case's data stores could not be read: {error}"))?;
+
+    let mut by_key_or_id: Vec<CaseDataStore> =
+        rows.into_iter().filter_map(read_store_row).collect();
+    let found_keys: HashSet<String> = by_key_or_id.iter().map(|s| s.store_key.clone()).collect();
+    let missing_ids: Vec<Uuid> = keys
+        .iter()
+        .filter(|key| !found_keys.contains(key.as_str()))
+        .filter_map(|key| Uuid::parse_str(key).ok())
+        .collect();
+
+    if !missing_ids.is_empty() {
+        let id_rows = sqlx::query(
+            r#"SELECT "_id", "name", "storeKey", "sensitivity", "sensitivityOverride"
+               FROM "DataStore"
+               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(&missing_ids)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| format!("The case's data stores by id could not be read: {error}"))?;
+        by_key_or_id.extend(id_rows.into_iter().filter_map(read_store_row));
+    }
+
+    let mut ordered: Vec<CaseDataStore> = Vec::new();
+    for key in keys {
+        if let Some(store) = by_key_or_id
+            .iter()
+            .find(|c| c.store_key == *key || c.id.to_string() == *key)
+        {
+            if !ordered.iter().any(|kept| kept.id == store.id) {
+                ordered.push(store.clone());
+            }
+        }
+    }
+    Ok(ordered)
+}
+
+fn read_store_row(row: sqlx::postgres::PgRow) -> Option<CaseDataStore> {
+    let id: Uuid = row.try_get("_id").ok()?;
+    Some(CaseDataStore {
+        id,
+        name: row
+            .try_get::<Option<String>, _>("name")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+        store_key: row
+            .try_get::<Option<String>, _>("storeKey")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+        sensitivity: row.try_get("sensitivity").ok().flatten(),
+        sensitivity_override: row.try_get("sensitivityOverride").ok().flatten(),
+    })
 }
 
 /// The people of `rows` with an address.
@@ -360,6 +710,32 @@ mod tests {
         assert_eq!(
             describe_channel_error("Security", ""),
             "#Security: The message was not posted."
+        );
+    }
+
+    #[test]
+    fn case_data_store_keys_extract_prefixed_keys_once_in_order() {
+        let entities = vec![
+            SecurityEntity {
+                entity_type: ENTITY_DATA_STORE.to_string(),
+                value: "data-store:s3://customer-pii".to_string(),
+            },
+            SecurityEntity {
+                entity_type: "Other".to_string(),
+                value: "DATA-STORE:rds://prod-db".to_string(),
+            },
+            SecurityEntity {
+                entity_type: ENTITY_DATA_STORE.to_string(),
+                value: "data-store:s3://customer-pii".to_string(),
+            },
+            SecurityEntity {
+                entity_type: "Host".to_string(),
+                value: "web-1".to_string(),
+            },
+        ];
+        assert_eq!(
+            get_case_data_store_keys(&entities),
+            vec!["s3://customer-pii", "rds://prod-db"]
         );
     }
 }

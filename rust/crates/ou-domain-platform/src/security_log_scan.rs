@@ -15,28 +15,31 @@
 //!
 //! The events keep the time the log line was written, are filed under one "OneUptime Logs"
 //! service per project, and name the log record they came from and the trace, span and session
-//! it was written in. A threat a security product wrote in the logs - a firewall's or an IDS's,
-//! in CEF, LEEF or its vendor's own syslog - opens a case as a connected product's alert does,
-//! from the source's Open Cases From Severity (`SecurityLogCases`).
-//!
-//! Not here yet: following a line into the traced request it was written in, naming the
-//! addresses and users a scrub rule hid behind the address and user vaults or the rule that hid
-//! them, marking OneUptime's own CloudTrail session, naming OpenStack projects, storing once a
-//! record another way reads too (Entra ID sign-ins, cloud audit logs),
-//! the load balancers among the project's own cloud resources, what its ingestion budgets
-//! refused and the risk of the threats.
+//! it was written in. Each page runs through the full Node `SecurityLogScanner.storeEvents`
+//! pipeline: sensitive-file answer judgement, OneUptime AWS session marking, OpenStack inventory
+//! and user enrichment, traced-request follow-up, address & user vault token resolution (with
+//! fail-closed erased-token enforcement), IP scrub-rule naming, threat-intel enrichment,
+//! store-once deduplication under per-product locks for shared cloud/Entra records, real-time
+//! detection rule screening, and security-device threat case creation.
 
+use crate::openstack_audit_join;
+use crate::refused_telemetry::{
+    observe_refused_telemetry, REFUSED_TELEMETRY_OBSERVATION_RESULT_KEY,
+    REFUSED_TELEMETRY_RESULT_KEY,
+};
 use crate::security_arrivals::{
-    iso, keep_refused_telemetry, push_after_arrival_place, push_arrival_order, read_ch_date,
-    read_iso, read_page_end, ArrivalPlace, PartialWindow,
+    iso, push_after_arrival_place, push_arrival_order, read_ch_date, read_iso, read_page_end,
+    ArrivalPlace, PartialWindow,
 };
 use crate::security_case_ingest::{
     record_detections, SecurityDetectionSignal, SOURCE_CONNECTED_PRODUCT,
 };
 use crate::security_event_rows::{
-    build_security_event_row, insert_security_event_rows, telemetry_service_from_name,
-    TelemetryServiceMetadata,
+    build_security_event_row, insert_security_event_rows, insert_security_event_rows_sync,
+    telemetry_service_from_name, TelemetryServiceMetadata,
 };
+use crate::security_event_store_once::{split, store_new, SplitEvents};
+use crate::security_request_trace;
 use crate::security_sensitive_files::{SensitiveFileScan, SensitiveFileSites};
 use crate::security_signals::entities::{
     entities_from_observables, merge_security_entities, SecurityEntity, ENTITY_HOST,
@@ -45,11 +48,13 @@ use crate::security_signals::entities::{
 use crate::security_signals::matched_events::{build_matched_event, MatchedEvents};
 use crate::security_signals::ocsf_severity_id;
 use crate::security_trusted_proxies::trusted_proxies_of;
+use crate::security_vault_lookups;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, ChParamType, ClickHouseClient,
     ParamOptions, QuerySettings, Statement,
 };
+use ou_domain_core::cloud_reads::oneuptime_aws_sessions;
 use ou_security::log_parsers::sensitive_file_answers::keep_sensitive_file_outcomes;
 use ou_security::log_parsers::{
     parse_security_log_line, security_log_prefilter, SecurityLogLine, SecurityLogPrefilter,
@@ -63,6 +68,9 @@ use sqlx::Row;
 use std::collections::BTreeMap;
 use std::time::Instant;
 use uuid::Uuid;
+
+/// Default ClickHouse cluster name when `CLICKHOUSE_CLUSTER_NAME` is unset.
+const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
 
 /// The service every project's log events are filed under (`SECURITY_LOGS_SERVICE_NAME`).
 pub const SECURITY_LOGS_SERVICE_NAME: &str = "OneUptime Logs";
@@ -634,6 +642,10 @@ async fn scan_source(
     let mut service: Option<TelemetryServiceMetadata> = None;
     let mut last_event_found_at: Option<DateTime<Utc>> = None;
     let mut threats_left = LOG_THREATS_PER_SCAN_LIMIT;
+    let cluster = deps
+        .env
+        .get_non_empty("CLICKHOUSE_CLUSTER_NAME")
+        .unwrap_or_else(|| DEFAULT_CLICKHOUSE_CLUSTER_NAME.to_string());
     let proxies = trusted_proxies_of(deps, source.project_id).await;
     let mut sites = SensitiveFileSites::for_scan(
         deps.cache.clone(),
@@ -681,7 +693,6 @@ async fn scan_source(
             // says is decided by what the same site answered the scan's other requests, or is no
             // event; one answered with the site's own page found nothing (#10912, #11036).
             let mut events = sites.judge(parsed).await;
-            keep_sensitive_file_outcomes(&mut events);
             if !events.is_empty() {
                 if service.is_none() {
                     service = Some(
@@ -696,36 +707,145 @@ async fn scan_source(
                 let Some(service) = service.as_ref() else {
                     break 'windows;
                 };
+
+                // 1. Mark OneUptime's own AWS CloudTrail sessions (#10427).
+                let _ = oneuptime_aws_sessions::mark_security_events(
+                    Some(deps.cache.as_ref()),
+                    &source.project_id.to_string(),
+                    &mut events,
+                )
+                .await;
+
+                // 2. Enrich OpenStack audit events with same-request context, inventory names,
+                //    and cached user names (`OpenStackAuditJoin`).
+                openstack_audit_join::enrich_events(
+                    &deps.pool,
+                    deps.cache.as_ref(),
+                    source.project_id,
+                    &mut events,
+                )
+                .await;
+
+                // 3. Follow lines written inside a traced request into that trace (`SecurityRequestTrace`).
+                security_request_trace::follow_events(
+                    deps,
+                    clickhouse,
+                    source.project_id,
+                    &mut events,
+                )
+                .await;
+
+                // 4. Keep sensitive-file outcomes decided by the site's own page (#10912).
+                keep_sensitive_file_outcomes(&mut events);
+
+                // 5. Name Hash-rule addresses and users from the vaults (#10395, #10632, #10908),
+                //    then name the IP scrub rule behind any address that stays hidden (#10397).
+                let _ = security_vault_lookups::name_hashed_addresses(
+                    deps,
+                    clickhouse,
+                    source.project_id,
+                    &mut events,
+                )
+                .await;
+                let _ = security_vault_lookups::name_hashed_users(
+                    &deps.pool,
+                    clickhouse,
+                    source.project_id,
+                    &mut events,
+                )
+                .await;
+                security_vault_lookups::name_scrub_rules(
+                    &deps.pool,
+                    source.project_id,
+                    &mut events,
+                )
+                .await;
+
+                // 6. Stamp Threat Intel indicator matches before rows are built.
                 crate::threat_intel::enricher::enrich_normalized_events(
                     clickhouse,
                     source.project_id,
                     &mut events,
                 )
                 .await;
-                let stored_rows: Vec<Value> = events
-                    .iter()
-                    .map(|event| build_security_event_row(event, source.project_id, service, now))
-                    .collect();
-                insert_security_event_rows(clickhouse, &stored_rows).await?;
-                real_time::screen(&deps.pool, source.project_id, &stored_rows).await;
-                for event in &events {
+
+                // 7. Store shared-product records (Entra ID, CloudTrail, GCP Audit, Azure Activity,
+                //    Azure Key Vault/Storage/SQL) once under per-product locks (`SecurityEventStoreOnce`);
+                //    all other log events insert directly.
+                let SplitEvents { shared, rest } = split(events);
+                let mut stored_events: Vec<NormalizedEvent> = Vec::new();
+                let mut stored_rows: Vec<Value> = Vec::new();
+
+                if !rest.is_empty() {
+                    let rest_rows: Vec<Value> = rest
+                        .iter()
+                        .map(|event| {
+                            build_security_event_row(event, source.project_id, service, now)
+                        })
+                        .collect();
+                    insert_security_event_rows(clickhouse, &rest_rows).await?;
+                    stored_rows.extend(rest_rows);
+                    stored_events.extend(rest);
+                }
+
+                for group in shared {
+                    let mut group_rows_out: Vec<Value> = Vec::new();
+                    let kept =
+                        store_new(
+                            clickhouse,
+                            &cluster,
+                            deps.valkey.as_deref(),
+                            source.project_id,
+                            group,
+                            |fresh| {
+                                let service = service.clone();
+                                let group_rows: Vec<Value> = fresh
+                                    .iter()
+                                    .map(|event| {
+                                        build_security_event_row(
+                                            event,
+                                            source.project_id,
+                                            &service,
+                                            now,
+                                        )
+                                    })
+                                    .collect();
+                                group_rows_out = group_rows.clone();
+                                async move {
+                                    insert_security_event_rows_sync(clickhouse, &group_rows).await
+                                }
+                            },
+                        )
+                        .await?;
+                    if !kept.is_empty() {
+                        stored_rows.extend(group_rows_out);
+                        stored_events.extend(kept);
+                    }
+                }
+
+                if !stored_rows.is_empty() {
+                    real_time::screen(&deps.pool, source.project_id, &stored_rows).await;
+                }
+                for event in &stored_events {
                     let format = format_of(event);
                     *by_format.entry(format.clone()).or_insert(0) += 1;
                     last_found_by_format.insert(format, json!(iso(now)));
                 }
-                counts.events_found += events.len() as u64;
-                last_event_found_at = Some(now);
-                let (opened, detections) = record_threats(
-                    deps,
-                    source.project_id,
-                    source.case_minimum_severity.as_deref(),
-                    &events,
-                    &stored_rows,
-                    threats_left,
-                )
-                .await;
-                threats_left = threats_left.saturating_sub(detections);
-                counts.cases_opened += opened;
+                counts.events_found += stored_events.len() as u64;
+                if !stored_events.is_empty() {
+                    last_event_found_at = Some(now);
+                    let (opened, detections) = record_threats(
+                        deps,
+                        source.project_id,
+                        source.case_minimum_severity.as_deref(),
+                        &stored_events,
+                        &stored_rows,
+                        threats_left,
+                    )
+                    .await;
+                    threats_left = threats_left.saturating_sub(detections);
+                    counts.cases_opened += opened;
+                }
             }
             processed += rows.len() as u64;
             offset = 0;
@@ -763,7 +883,23 @@ async fn scan_source(
         result.insert(key.to_string(), value);
     }
     partial.write(&mut result);
-    keep_refused_telemetry(previous, &mut result);
+    let refused = observe_refused_telemetry(
+        &deps.pool,
+        deps.valkey.as_deref(),
+        source.project_id,
+        "Logs",
+        Some(previous),
+        now,
+    )
+    .await;
+    result.insert(
+        REFUSED_TELEMETRY_RESULT_KEY.to_string(),
+        json!(refused.refusals),
+    );
+    result.insert(
+        REFUSED_TELEMETRY_OBSERVATION_RESULT_KEY.to_string(),
+        json!(refused.observation),
+    );
     sqlx::query(
         r#"UPDATE "SecurityLogSource"
            SET "cursor" = $2, "lastScannedAt" = $3, "lastError" = NULL, "lastScanResult" = $4,

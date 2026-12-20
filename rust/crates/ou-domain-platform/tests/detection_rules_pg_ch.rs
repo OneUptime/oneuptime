@@ -1152,3 +1152,250 @@ async fn a_rule_is_checked_when_saved_and_handed_over_as_it_moves_to_real_time()
     assert!((Utc::now() - resumes).num_seconds() < 180);
     Ok(())
 }
+
+#[tokio::test]
+async fn detection_rules_link_alerts_and_incidents_to_entities_and_queue_ai_triage_on_new_cases(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let seeded = seed_project(&pool).await?;
+    let project = seeded.project_id;
+
+    // Enable AI + automatic security case triage + configure a project LLM provider.
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "enableAi" = true, "enableAutomaticSecurityCaseTriage" = true
+           WHERE "_id" = $1"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" (
+               "_id", "version", "projectId", "name", "slug", "llmType", "modelName",
+               "isDefault", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Test LLM', $3, 'OpenAI', 'gpt-4o', true, 'System', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(format!("test-llm-{}", Uuid::new_v4().simple()))
+    .execute(&pool)
+    .await?;
+
+    // Seed exact-matchable Host, CloudResource, and Service (via log source),
+    // plus a private-IP-only Host that must NOT be linked (Possible match only).
+    let exact_host_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Host" (
+               "_id", "version", "projectId", "name", "slug", "hostIdentifier", "hostIpAddresses",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Prod Web 1', $3, 'web-prod-1.acme.internal', '203.0.113.40', 'System', NOW(), NOW())"#,
+    )
+    .bind(exact_host_id)
+    .bind(project)
+    .bind(format!("prod-web-1-{}", exact_host_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let private_host_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Host" (
+               "_id", "version", "projectId", "name", "slug", "hostIdentifier", "hostIpAddresses",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Internal Only', $3, 'internal-box.local', '10.20.30.40', 'System', NOW(), NOW())"#,
+    )
+    .bind(private_host_id)
+    .bind(project)
+    .bind(format!("internal-only-{}", private_host_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let cloud_id = Uuid::new_v4();
+    let arn = "arn:aws:ec2:us-east-1:123456789012:instance/i-0abc1234";
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" (
+               "_id", "version", "projectId", "name", "slug", "resourceIdentifier",
+               "cloudProvider", "cloudResourceType", "providerResourceId", "inventoriedAt",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Prod EC2', $3, $4, 'aws', 'AWS::EC2::Instance', $4, NOW(), 'System', NOW(), NOW())"#,
+    )
+    .bind(cloud_id)
+    .bind(project)
+    .bind(format!("prod-ec2-{}", cloud_id.simple()))
+    .bind(arn)
+    .execute(&pool)
+    .await?;
+
+    let service_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" (
+               "_id", "version", "projectId", "name", "slug",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Checkout API', $3, 'System', NOW(), NOW())"#,
+    )
+    .bind(service_id)
+    .bind(project)
+    .bind(format!("checkout-{}", service_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        hooked_service(&pool)?,
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone());
+
+    // Scheduled rule creating BOTH alert and incident, plus a case.
+    let rule_id = save_rule(
+        &pool,
+        project,
+        "Suspicious host login",
+        "title: Suspicious host login\nlevel: high\ndetection:\n  sel:\n    user: intruder\n  condition: sel",
+        1,
+        Some(true),
+        Some(true),
+        Some(true),
+    )
+    .await?;
+    sqlx::query(
+        r#"UPDATE "DetectionRule"
+           SET "groupByField" = 'principalHost'
+           WHERE "_id" = $1"#,
+    )
+    .bind(rule_id)
+    .execute(&pool)
+    .await?;
+
+    let now = Utc::now();
+    let arrived = now - Duration::minutes(4);
+    let mut ev = sign_in_event(project, "intruder", "10.20.30.40", arrived, arrived);
+    ev["principalHost"] = json!("web-prod-1.acme.internal");
+    ev["observables"] = json!(["web-prod-1.acme.internal", "10.20.30.40", arn]);
+    ev["attributes"] = json!({
+        "oneuptime.log.resource.type": "OpenTelemetry",
+        "oneuptime.log.resource.id": service_id.to_string(),
+    });
+    store_events(&ch, &[ev]).await?;
+
+    let summary = evaluate_due_detection_rules(&deps, now, StdDuration::from_secs(120)).await?;
+    assert_eq!(summary.alerts_created, 1);
+    assert_eq!(summary.incidents_created, 1);
+    assert_eq!(summary.cases_opened, 1);
+
+    // Alert and Incident must be linked to exact_host_id, cloud_id, and service_id — NOT private_host_id!
+    let alert_hosts: Vec<Uuid> = sqlx::query_scalar(r#"SELECT "hostId" FROM "AlertHost""#)
+        .fetch_all(&pool)
+        .await?;
+    assert_eq!(alert_hosts, vec![exact_host_id]);
+    let alert_clouds: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT "cloudResourceId" FROM "AlertCloudResource""#)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(alert_clouds, vec![cloud_id]);
+    let alert_services: Vec<Uuid> = sqlx::query_scalar(r#"SELECT "serviceId" FROM "AlertService""#)
+        .fetch_all(&pool)
+        .await?;
+    assert_eq!(alert_services, vec![service_id]);
+
+    let inc_hosts: Vec<Uuid> = sqlx::query_scalar(r#"SELECT "hostId" FROM "IncidentHost""#)
+        .fetch_all(&pool)
+        .await?;
+    assert_eq!(inc_hosts, vec![exact_host_id]);
+    let inc_clouds: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT "cloudResourceId" FROM "IncidentCloudResource""#)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(inc_clouds, vec![cloud_id]);
+    let inc_services: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT "serviceId" FROM "IncidentService""#)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(inc_services, vec![service_id]);
+
+    // Newly opened case must have a Queued Investigation AIRun + AIInvestigation job!
+    let case_id: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "SecurityCase" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    let run_rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+        r#"SELECT "_id", "runType", "status" FROM "AIRun"
+           WHERE "projectId" = $1 AND "triggeredBySecurityCaseId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project)
+    .bind(case_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(run_rows.len(), 1);
+    assert_eq!(run_rows[0].1, "Investigation");
+    assert_eq!(run_rows[0].2, "Queued");
+    let queued_jobs: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM "ou_jobs"
+           WHERE "queue" = 'AIInvestigation' AND "payload"->>'runId' = $1"#,
+    )
+    .bind(run_rows[0].0.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(queued_jobs, 1);
+
+    // Turning automatic triage off prevents queueing AI triage on a new real-time case, while
+    // real-time alerts still link to exact entities.
+    sqlx::query(
+        r#"UPDATE "Project" SET "enableAutomaticSecurityCaseTriage" = false WHERE "_id" = $1"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+
+    let rt_rule = save_rule(
+        &pool,
+        project,
+        "Real-time intruder",
+        "title: RT intruder\nlevel: high\ndetection:\n  sel:\n    user: rt_intruder\n  condition: sel",
+        1,
+        Some(true),
+        Some(false),
+        Some(true),
+    )
+    .await?;
+    sqlx::query(
+        r#"UPDATE "DetectionRule"
+           SET "isRealTime" = true, "groupByField" = 'principalHost'
+           WHERE "_id" = $1"#,
+    )
+    .bind(rt_rule)
+    .execute(&pool)
+    .await?;
+
+    let mut rt_ev = sign_in_event(project, "rt_intruder", "203.0.113.40", now, now);
+    rt_ev["principalHost"] = json!("rt-other.acme.internal");
+    rt_ev["observables"] = json!(["rt-other.acme.internal", "203.0.113.40"]);
+    assert_eq!(real_time::screen(&pool, project, &[rt_ev.clone()]).await, 1);
+    store_events(&ch, &[rt_ev]).await?;
+    let rt_job = take_real_time_jobs(&pool).await?.remove(0);
+    let rt_summary = evaluate_real_time(&deps, &rt_job, StdDuration::from_secs(120)).await?;
+    assert_eq!(rt_summary.alerts_created, 1);
+    assert_eq!(rt_summary.cases_opened, 1);
+
+    // Public single-holder IP 203.0.113.40 linked exact_host_id onto the real-time alert too!
+    let alert_host_links: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*)::bigint FROM "AlertHost" WHERE "hostId" = $1"#)
+            .bind(exact_host_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(alert_host_links, 2);
+
+    // Still only 1 AIRun total because automatic triage was turned off before the real-time case.
+    let total_runs: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM "AIRun" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(total_runs, 1);
+
+    Ok(())
+}

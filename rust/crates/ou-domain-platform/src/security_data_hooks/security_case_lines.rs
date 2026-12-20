@@ -2,7 +2,7 @@
 //! (`Utils/SecurityCase/SecurityCaseMarkdown.ts`), with whatever people wrote - a title, a name, an
 //! address - as plain text in them.
 
-use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 
 fn line(literals: &[&str], values: &[&str]) -> String {
     let values: Vec<MarkdownArg<'_>> = values
@@ -10,6 +10,126 @@ fn line(literals: &[&str], values: &[&str]) -> String {
         .map(|value| MarkdownArg::Text(value))
         .collect();
     FeedMarkdown::template(literals, &values).into_string()
+}
+
+fn by_playbook(playbook_name: Option<&str>) -> MarkdownText {
+    match playbook_name.filter(|s| !s.is_empty()) {
+        Some(name) => FeedMarkdown::template(&[" (playbook **", "**)"], &[MarkdownArg::Text(name)]),
+        None => MarkdownText::default(),
+    }
+}
+
+fn by_actor(playbook_name: Option<&str>, ai_name: Option<&str>) -> MarkdownText {
+    match ai_name.filter(|s| !s.is_empty()) {
+        Some(name) => FeedMarkdown::template(&[" (by **", "**)"], &[MarkdownArg::Text(name)]),
+        None => by_playbook(playbook_name),
+    }
+}
+
+/// `caseOpenedByPersonMarkdown`.
+pub fn case_opened_by_person() -> String {
+    "🗂️ Opened this case.".to_string()
+}
+
+/// `statusChangedMarkdown`.
+pub fn status_changed(
+    from: &str,
+    to: &str,
+    verdict: Option<&str>,
+    reopens: Option<bool>,
+    playbook_name: Option<&str>,
+    ai_name: Option<&str>,
+    by_step_checks: bool,
+) -> String {
+    let actor = by_actor(playbook_name, ai_name);
+    if let Some(verdict) = verdict.filter(|s| !s.is_empty()) {
+        return FeedMarkdown::template(
+            &["✅ Closed as **", "**", "."],
+            &[MarkdownArg::Text(verdict), MarkdownArg::Markdown(&actor)],
+        )
+        .into_string();
+    }
+    if reopens.unwrap_or(from == "Closed") {
+        return FeedMarkdown::template(
+            &["↩️ Reopened as **", "**", "."],
+            &[MarkdownArg::Text(to), MarkdownArg::Markdown(&actor)],
+        )
+        .into_string();
+    }
+    if by_step_checks {
+        return line(
+            &[
+                "🛡️ Status changed from **",
+                "** to **",
+                "**: OneUptime verified every step of the Response Plan that contains the threat.",
+            ],
+            &[from, to],
+        );
+    }
+    FeedMarkdown::template(
+        &["🔁 Status changed from **", "** to **", "**", "."],
+        &[
+            MarkdownArg::Text(from),
+            MarkdownArg::Text(to),
+            MarkdownArg::Markdown(&actor),
+        ],
+    )
+    .into_string()
+}
+
+/// `priorityChangedMarkdown`.
+pub fn priority_changed(
+    from: &str,
+    to: &str,
+    playbook_name: Option<&str>,
+    ai_name: Option<&str>,
+) -> String {
+    let actor = by_actor(playbook_name, ai_name);
+    FeedMarkdown::template(
+        &["🚩 Priority changed from **", "** to **", "**", "."],
+        &[
+            MarkdownArg::Text(from),
+            MarkdownArg::Text(to),
+            MarkdownArg::Markdown(&actor),
+        ],
+    )
+    .into_string()
+}
+
+/// `assigneeChangedMarkdown`.
+pub fn assignee_changed(
+    user_name: Option<&str>,
+    team_name: Option<&str>,
+    playbook_name: Option<&str>,
+) -> String {
+    let by = by_playbook(playbook_name);
+    let user_name = user_name.filter(|s| !s.is_empty());
+    let team_name = team_name.filter(|s| !s.is_empty());
+    match (user_name, team_name) {
+        (Some(user), Some(team)) => FeedMarkdown::template(
+            &["👤 Assigned to **", "** in **", "**", "."],
+            &[
+                MarkdownArg::Text(user),
+                MarkdownArg::Text(team),
+                MarkdownArg::Markdown(&by),
+            ],
+        )
+        .into_string(),
+        (Some(user), None) => FeedMarkdown::template(
+            &["👤 Assigned to **", "**", "."],
+            &[MarkdownArg::Text(user), MarkdownArg::Markdown(&by)],
+        )
+        .into_string(),
+        (None, Some(team)) => FeedMarkdown::template(
+            &["👥 Moved to the **", "** queue", "."],
+            &[MarkdownArg::Text(team), MarkdownArg::Markdown(&by)],
+        )
+        .into_string(),
+        (None, None) => {
+            FeedMarkdown::template(&["👤 Unassigned", "."], &[MarkdownArg::Markdown(&by)])
+                .into_string()
+        }
+    }
 }
 
 /// `taskAddedMarkdown`.

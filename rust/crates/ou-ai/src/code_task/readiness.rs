@@ -370,10 +370,10 @@ struct ResolvedRepository {
 /// A repository AI can work in, as resolution reads it (`ResolvableRepository`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvableRepository {
-    pub(crate) id: Uuid,
-    pub(crate) name: String,
-    pub(crate) organization_name: String,
-    pub(crate) repository_name: String,
+    pub id: Uuid,
+    pub name: String,
+    pub organization_name: String,
+    pub repository_name: String,
 }
 
 impl CodeFixReadiness {

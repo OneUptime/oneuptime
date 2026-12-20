@@ -6,12 +6,13 @@
 //! is not shown.
 
 use super::analysis::project_language;
-use super::dossier::read_dossier;
+use super::dossier::read_dossier_with_code_tasks;
 use super::engine::read_data_types;
 use super::fix_request::data_security_fix_request;
 use super::prompt::issue_analysis_prompt;
 use chrono::{DateTime, Utc};
 use ou_ai::ai_context::AiContextActivity;
+use ou_ai::code_task::CodeTaskApiState;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -66,6 +67,8 @@ pub struct AiInput<'a> {
     pub service: &'a PgService,
     /// The database.
     pub pool: &'a PgPool,
+    /// Code tasks state for reading declared code in the example dossier.
+    pub code_tasks: Option<&'a CodeTaskApiState>,
 }
 
 impl AiInput<'_> {
@@ -240,9 +243,16 @@ impl AiInput<'_> {
         issue_id: Uuid,
         now: DateTime<Utc>,
     ) -> Result<Value, DbError> {
-        let dossier = read_dossier(self.service, self.pool, project_id, issue_id, now)
-            .await
-            .map_err(DbError::BadData)?;
+        let dossier = read_dossier_with_code_tasks(
+            self.service,
+            self.pool,
+            self.code_tasks,
+            project_id,
+            issue_id,
+            now,
+        )
+        .await
+        .map_err(DbError::BadData)?;
         let (namer, _) = read_data_types(self.pool, project_id)
             .await
             .map_err(|error| DbError::Database(error.to_string()))?;

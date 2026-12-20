@@ -17,6 +17,7 @@ use crate::detection_reads::{
 };
 use crate::detection_rule_exceptions::{load_exceptions_for_project, DetectionRuleException};
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::ProjectLlm;
 use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ParamOptions, Statement};
 use ou_security_rules::reader::RuleReader;
 use ou_security_rules::real_time::{
@@ -332,6 +333,21 @@ pub async fn evaluate_real_time(
     job: &RealTimeJob,
     budget: StdDuration,
 ) -> Result<DetectionEvalSummary, String> {
+    evaluate_real_time_with_ai(deps, None, job, budget).await
+}
+
+/// Judges what a real-time job is for, using `project_llm` to gate automatic OneUptime AI triage
+/// on newly opened cases.
+///
+/// # Errors
+///
+/// When ClickHouse or PostgreSQL cannot be reached, or what is left of the job cannot be queued.
+pub async fn evaluate_real_time_with_ai(
+    deps: &ExecutorDeps,
+    project_llm: Option<&dyn ProjectLlm>,
+    job: &RealTimeJob,
+    budget: StdDuration,
+) -> Result<DetectionEvalSummary, String> {
     let clickhouse = deps
         .clickhouse
         .as_ref()
@@ -339,6 +355,7 @@ pub async fn evaluate_real_time(
     let context = RunContext {
         deps,
         clickhouse,
+        project_llm,
         encryption_secret: deps.service.encryption_secret().to_string(),
         deadline: Instant::now() + budget,
         now: Utc::now(),
