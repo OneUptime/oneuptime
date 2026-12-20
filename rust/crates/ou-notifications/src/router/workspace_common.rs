@@ -1,0 +1,949 @@
+//! Real Slack & Microsoft Teams Bot Framework inbound handlers (`#14450` Findings 2 & 7):
+//! - `/api/slack/events`: URL verification, App Home publish, uninstall and token revocation
+//!   (the installation's connections marked Not working), pin/reaction note capture, and
+//!   mention/DM replies.
+//! - `/api/slack/actions` & `/api/slack/interactive`: record transitions (ack/resolve/ongoing/
+//!   complete), modal opens (`views.open`) and submissions (`view_submission`), playbook
+//!   approvals and project switching.
+//! - `/api/slack/command`: `/oneuptime` subcommands (`incident`, `maintenance`, `oncall`, `page`,
+//!   `ask`, `help`) with typo suggestions.
+//! - `/api/slack/options-load`: dynamic Slack external-select options from PostgreSQL.
+//! - `/api/microsoft-bot/messages`: Bot Framework activity routing (`invoke`, `message`,
+//!   `installationUpdate`, `messageReaction`) after JWT verification.
+//!
+//! What a person does here is done as the OneUptime member their chat account is connected to,
+//! with what that member may do ([`crate::chat_members`]): a record is changed, a note saved,
+//! a list read or a count made through `PgService` with the member's props. An account that is
+//! not connected is asked to connect, and nothing is read out to it or changed for it.
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use chrono::Utc;
+use ou_db_pg::workspace_messaging::WorkspaceType;
+use ou_db_pg::PgService;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::chat_members::{
+    connected_projects, create_as_member, member_for_record, member_in_project,
+    member_in_workspace, read_as_member, ChatMember, ChatRecordKind, ChatRefusal, ChatWorkspace,
+    TRY_AGAIN_MESSAGE,
+};
+use crate::playbook_approval::{
+    read_press_value, slack_ticked_fields, target_field, ApprovalAnswer, ApprovalPress,
+    ApproveSomeForm, PressOutcome, PressedIn, SUBMIT_APPROVE_SOME,
+};
+use crate::remediation_approval::{
+    decode_slack_modal_metadata, parse_remediation_suggestion_id, RemediationApprovalDialog,
+    RemediationPress, RemediationPressOutcome, SUBMIT_APPROVE_REMEDIATION,
+};
+use crate::router::NotificationRouterState;
+use crate::slack::SlackClient;
+use crate::workspace_app_outcomes::{self};
+use crate::workspace_broken_state::{connections_of, mark_connections_broken, BrokenNotice};
+
+pub(super) const SLACK_SUBCOMMANDS: &[&str] =
+    &["incident", "maintenance", "oncall", "page", "ask", "help"];
+
+/// What a question asked in Slack or Microsoft Teams is answered with on a server that does
+/// not answer it with OneUptime AI yet (#15091): said outright, never a summary of the
+/// person's records in its place.
+pub const CHAT_AI_NOT_AVAILABLE: &str = "OneUptime AI does not answer questions in chat on this OneUptime server yet. Ask OneUptime AI in the OneUptime Dashboard instead.";
+
+/// What `/oneuptime page` is answered with after the policy it names: paging from Slack is not
+/// done here.
+pub(super) const PAGING_FROM_SLACK_NOT_AVAILABLE: &str =
+    "Paging from Slack is not available on this server yet: page it from OneUptime.";
+
+/// The database the handlers act on, and the service every write as a member goes through.
+pub(super) fn database_of(state: &NotificationRouterState) -> Option<(&PgPool, &PgService)> {
+    let store = state.data_store.as_deref()?;
+    Some((store.pg_pool()?, store.pg_service()?.as_ref()))
+}
+
+/// The bot token of `project_id`'s connection to `workspace_type`, else the server's own.
+pub(super) async fn bot_token_of(
+    state: &NotificationRouterState,
+    project_id: Uuid,
+    workspace_type: &str,
+) -> Option<String> {
+    if let Some(store) = &state.data_store {
+        if let Ok(Some(rec)) = store
+            .find_workspace_auth_token(&project_id.to_string(), workspace_type)
+            .await
+        {
+            return Some(rec.auth_token);
+        }
+    }
+    if workspace_type == "Slack" {
+        state.slack_bot_token.clone()
+    } else {
+        state.teams_bot_token.clone()
+    }
+}
+
+/// The bot token of the project connected to the Slack workspace/organization last, for an answer
+/// to somebody who is not a member of any project yet.
+pub(super) async fn slack_bot_token_for_workspace(
+    pool: &PgPool,
+    state: &NotificationRouterState,
+    workspace: ChatWorkspace<'_>,
+) -> Option<String> {
+    let projects = connected_projects(pool, workspace).await.ok()?;
+    match projects.first() {
+        Some(project_id) => bot_token_of(state, *project_id, "Slack").await,
+        None => None,
+    }
+}
+
+/// What a button does to a record (`WorkspaceMemberActions`): the state it moves the record
+/// into and the timeline that move is written to.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RecordMove {
+    kind: ChatRecordKind,
+    /// The project's first state, by order, the move goes to (`$1` the project).
+    state_sql: &'static str,
+    /// The record's state timeline, and its column for the state.
+    timeline: &'static str,
+    state_column: &'static str,
+    /// What the move is, after "You do not have permission to".
+    action: &'static str,
+    /// The record at the start of the answer: "Incident marked as Acknowledged."
+    subject: &'static str,
+    /// What a project without the state is answered with.
+    missing_state: &'static str,
+}
+
+const INCIDENT_ACKNOWLEDGED: &str = r#"SELECT "_id", "name" FROM "IncidentState" WHERE "projectId" = $1 AND "isAcknowledgedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#;
+const INCIDENT_RESOLVED: &str = r#"SELECT "_id", "name" FROM "IncidentState" WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#;
+const ALERT_ACKNOWLEDGED: &str = r#"SELECT "_id", "name" FROM "AlertState" WHERE "projectId" = $1 AND "isAcknowledgedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#;
+const ALERT_RESOLVED: &str = r#"SELECT "_id", "name" FROM "AlertState" WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#;
+const MAINTENANCE_ONGOING: &str = r#"SELECT "_id", "name" FROM "ScheduledMaintenanceState" WHERE "projectId" = $1 AND "isOngoingState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#;
+const MAINTENANCE_ENDED: &str = r#"SELECT "_id", "name" FROM "ScheduledMaintenanceState" WHERE "projectId" = $1 AND "isEndedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#;
+
+const INCIDENT_STATE_MISSING: &str = "Target incident state is not configured.";
+const ALERT_STATE_MISSING: &str = "Target alert state is not configured.";
+const MAINTENANCE_STATE_MISSING: &str = "Target maintenance state is not configured.";
+
+/// The record move a button's action id asks for, if it is one.
+pub(super) fn record_move(action_id: &str) -> Option<RecordMove> {
+    let incident = |state_sql, action| RecordMove {
+        kind: ChatRecordKind::Incident,
+        state_sql,
+        timeline: "IncidentStateTimeline",
+        state_column: "incidentStateId",
+        action,
+        subject: "Incident",
+        missing_state: INCIDENT_STATE_MISSING,
+    };
+    let alert = |state_sql, action| RecordMove {
+        kind: ChatRecordKind::Alert,
+        state_sql,
+        timeline: "AlertStateTimeline",
+        state_column: "alertStateId",
+        action,
+        subject: "Alert",
+        missing_state: ALERT_STATE_MISSING,
+    };
+    let incident_episode = |state_sql, action| RecordMove {
+        kind: ChatRecordKind::IncidentEpisode,
+        state_sql,
+        timeline: "IncidentEpisodeStateTimeline",
+        state_column: "incidentStateId",
+        action,
+        subject: "Incident episode",
+        missing_state: INCIDENT_STATE_MISSING,
+    };
+    let alert_episode = |state_sql, action| RecordMove {
+        kind: ChatRecordKind::AlertEpisode,
+        state_sql,
+        timeline: "AlertEpisodeStateTimeline",
+        state_column: "alertStateId",
+        action,
+        subject: "Alert episode",
+        missing_state: ALERT_STATE_MISSING,
+    };
+    let maintenance = |state_sql, action| RecordMove {
+        kind: ChatRecordKind::ScheduledMaintenance,
+        state_sql,
+        timeline: "ScheduledMaintenanceStateTimeline",
+        state_column: "scheduledMaintenanceStateId",
+        action,
+        subject: "Scheduled maintenance",
+        missing_state: MAINTENANCE_STATE_MISSING,
+    };
+    Some(match action_id {
+        "AcknowledgeIncident" => incident(INCIDENT_ACKNOWLEDGED, "acknowledge this incident"),
+        "ResolveIncident" => incident(INCIDENT_RESOLVED, "resolve this incident"),
+        "AcknowledgeAlert" => alert(ALERT_ACKNOWLEDGED, "acknowledge this alert"),
+        "ResolveAlert" => alert(ALERT_RESOLVED, "resolve this alert"),
+        "AcknowledgeIncidentEpisode" => {
+            incident_episode(INCIDENT_ACKNOWLEDGED, "acknowledge this incident episode")
+        }
+        "ResolveIncidentEpisode" => {
+            incident_episode(INCIDENT_RESOLVED, "resolve this incident episode")
+        }
+        "AcknowledgeAlertEpisode" => {
+            alert_episode(ALERT_ACKNOWLEDGED, "acknowledge this alert episode")
+        }
+        "ResolveAlertEpisode" => alert_episode(ALERT_RESOLVED, "resolve this alert episode"),
+        "MarkAsOngoing" => maintenance(
+            MAINTENANCE_ONGOING,
+            "mark this scheduled maintenance event as ongoing",
+        ),
+        "MarkAsComplete" => maintenance(
+            MAINTENANCE_ENDED,
+            "mark this scheduled maintenance event as complete",
+        ),
+        _ => return None,
+    })
+}
+
+/// What a press on a playbook step's approval came to, for the chat to show.
+pub(super) enum PlaybookPressed {
+    /// Decided: the answer says so.
+    Decided(String),
+    /// Nothing was done: the answer says why.
+    Refused(String),
+    /// Approve Some…: its form, to open.
+    Form(ApproveSomeForm),
+}
+
+/// A press of Approve, Approve Some… (its button, or its form's submission, `ticked` its boxes
+/// left ticked) or Reject on a playbook step's message, by the chat account `chat_user_id`
+/// (`SlackSecurityPlaybookApprovalActions`, `MicrosoftTeamsSecurityPlaybookApprovalActions`): a
+/// value this installation did not sign is refused before anything is read; the press is then
+/// read as the member the account is connected to in the value's project, which must be
+/// connected to this workspace, and decided by the Security product's own decision.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn press_playbook_approval(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    workspace: ChatWorkspace<'_>,
+    chat_user_id: &str,
+    action_id: &str,
+    value: &str,
+    ticked: &[String],
+    pressed_in: PressedIn,
+) -> PlaybookPressed {
+    let Some(round) = read_press_value(value, state.token_signing_key.as_deref()) else {
+        return PlaybookPressed::Refused(ApprovalAnswer::NotReadable.text());
+    };
+    let member = match member_in_project(
+        pool,
+        state.auth_resolver.as_deref(),
+        workspace,
+        round.project_id,
+        chat_user_id,
+    )
+    .await
+    {
+        Ok(member) => member,
+        Err(refusal) => return PlaybookPressed::Refused(refusal.text(workspace)),
+    };
+    let Some(presses) = state.playbook_approvals.as_deref() else {
+        return PlaybookPressed::Refused(ApprovalAnswer::CouldNotCheck.text());
+    };
+    match presses
+        .press(ApprovalPress {
+            member: &member,
+            action_id,
+            round: &round,
+            ticked,
+            pressed_in,
+        })
+        .await
+    {
+        PressOutcome::Decided(answer) => PlaybookPressed::Decided(answer),
+        PressOutcome::Refused(answer) => PlaybookPressed::Refused(answer),
+        PressOutcome::ShowForm(form) => PlaybookPressed::Form(form),
+    }
+}
+
+/// A submitted Approve Some form in Slack: the targets left ticked approved, the form closed -
+/// or kept open with why not on its first box.
+pub(super) async fn approve_some_submitted(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    workspace: ChatWorkspace<'_>,
+    slack_user_id: &str,
+    payload: &Value,
+) -> Response {
+    let value = payload
+        .pointer("/view/private_metadata")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let ticked = slack_ticked_fields(
+        payload
+            .pointer("/view/state/values")
+            .and_then(Value::as_object),
+    );
+    let pressed = press_playbook_approval(
+        state,
+        pool,
+        workspace,
+        slack_user_id,
+        SUBMIT_APPROVE_SOME,
+        value,
+        &ticked,
+        PressedIn::Slack,
+    )
+    .await;
+    match pressed {
+        PlaybookPressed::Refused(answer) => (
+            StatusCode::OK,
+            Json(json!({
+                "response_action": "errors",
+                "errors": { target_field(0): answer }
+            })),
+        )
+            .into_response(),
+        PlaybookPressed::Decided(_) | PlaybookPressed::Form(_) => {
+            (StatusCode::OK, Json(json!({ "response_action": "clear" }))).into_response()
+        }
+    }
+}
+
+/// What a press on an AI remediation fix's button came to, for Slack or Microsoft Teams to show.
+pub(super) enum RemediationPressed {
+    Answer {
+        markdown: String,
+        project_id: Option<Uuid>,
+        user_id: Option<Uuid>,
+        log_button_action: Option<&'static str>,
+        incident_id: Option<Uuid>,
+        alert_id: Option<Uuid>,
+    },
+    Dialog {
+        project_id: Uuid,
+        dialog: RemediationApprovalDialog,
+    },
+}
+
+/// Logs a Slack button press on a remediation fix into `"WorkspaceNotificationLog"`
+/// (`SlackRemediationActions.logPress`).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn log_remediation_button_press(
+    pool: &PgPool,
+    project_id: Uuid,
+    user_id: Uuid,
+    workspace_type: WorkspaceType,
+    channel_id: Option<&str>,
+    button_action: &str,
+    incident_id: Option<Uuid>,
+    alert_id: Option<Uuid>,
+) {
+    let now = Utc::now();
+    let _ = sqlx::query(
+        r#"INSERT INTO "WorkspaceNotificationLog"
+               ("_id", "createdAt", "updatedAt", "version", "projectId", "workspaceType",
+                "channelId", "userId", "actionType", "actionSummary", "status",
+                "incidentId", "alertId")
+           VALUES ($1, $2, $2, 1, $3, $4, $5, $6, 'ButtonPressed', $7, 'Success', $8, $9)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(now)
+    .bind(project_id)
+    .bind(workspace_type.as_str())
+    .bind(channel_id)
+    .bind(user_id)
+    .bind(button_action)
+    .bind(incident_id)
+    .bind(alert_id)
+    .execute(pool)
+    .await;
+}
+
+/// Handles a press of `ViewApproveRemediation`, `SubmitApproveRemediation`, or
+/// `DismissRemediation` from Slack or Microsoft Teams, verifying that the suggestion belongs to
+/// a project connected to `workspace` and resolving the acting OneUptime member.
+pub(super) async fn press_remediation_approval(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    workspace: ChatWorkspace<'_>,
+    chat_user_id: &str,
+    action_id: &str,
+    value: &str,
+) -> RemediationPressed {
+    let answer_only = |markdown: String| RemediationPressed::Answer {
+        markdown,
+        project_id: None,
+        user_id: None,
+        log_button_action: None,
+        incident_id: None,
+        alert_id: None,
+    };
+
+    let Some(suggestion_id) = parse_remediation_suggestion_id(value) else {
+        return answer_only(
+            "This button does not name a fix OneUptime knows. Open the incident or alert in OneUptime instead.".to_owned(),
+        );
+    };
+
+    let projects = match connected_projects(pool, workspace).await {
+        Ok(projects) => projects,
+        Err(refusal) => return answer_only(refusal.text(workspace)),
+    };
+    if projects.is_empty() {
+        return answer_only(ChatRefusal::NotConnected.text(workspace));
+    }
+
+    let project_id: Option<Uuid> = match sqlx::query_scalar(
+        r#"SELECT "projectId" FROM "AutoRemediationSuggestion"
+           WHERE "_id" = $1 AND "projectId" = ANY($2) AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(suggestion_id)
+    .bind(&projects)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(found) => found,
+        Err(error) => {
+            tracing::warn!(%error, "Could not read remediation fix for chat press.");
+            return answer_only(TRY_AGAIN_MESSAGE.to_owned());
+        }
+    };
+
+    let Some(project_id) = project_id else {
+        // Still ask an unconnected chat user to connect rather than leaking fix existence.
+        if member_in_workspace(
+            pool,
+            state.auth_resolver.as_deref(),
+            workspace,
+            chat_user_id,
+        )
+        .await
+        .is_err()
+        {
+            return answer_only(ChatRefusal::NotConnected.text(workspace));
+        }
+        return answer_only(
+            "This fix is no longer in OneUptime. It may have been deleted.".to_owned(),
+        );
+    };
+
+    let member = match member_in_project(
+        pool,
+        state.auth_resolver.as_deref(),
+        workspace,
+        project_id,
+        chat_user_id,
+    )
+    .await
+    {
+        Ok(member) => member,
+        Err(refusal) => return answer_only(refusal.text(workspace)),
+    };
+
+    let Some(presses) = state.remediation_approvals.as_deref() else {
+        return answer_only(TRY_AGAIN_MESSAGE.to_owned());
+    };
+
+    let workspace_type = match workspace {
+        ChatWorkspace::Slack(_) | ChatWorkspace::SlackRequest(_) => WorkspaceType::Slack,
+        ChatWorkspace::MicrosoftTeams(_) => WorkspaceType::MicrosoftTeams,
+    };
+
+    match presses
+        .press(RemediationPress {
+            member: &member,
+            action_id,
+            value,
+            workspace_type,
+        })
+        .await
+    {
+        RemediationPressOutcome::Dialog(dialog) => {
+            RemediationPressed::Dialog { project_id, dialog }
+        }
+        RemediationPressOutcome::Answer {
+            markdown,
+            log_button_action,
+            incident_id,
+            alert_id,
+            ..
+        } => RemediationPressed::Answer {
+            markdown,
+            project_id: Some(project_id),
+            user_id: Some(member.user_id),
+            log_button_action,
+            incident_id,
+            alert_id,
+        },
+    }
+}
+
+/// Handles a submitted Slack remediation approval modal (`SubmitApproveRemediation`).
+pub(super) async fn remediation_approval_submitted(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    workspace: ChatWorkspace<'_>,
+    slack_user_id: &str,
+    payload: &Value,
+    slack: &SlackClient,
+) -> Response {
+    let raw_metadata = payload
+        .pointer("/view/private_metadata")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let meta = decode_slack_modal_metadata(raw_metadata);
+    let pressed = press_remediation_approval(
+        state,
+        pool,
+        workspace,
+        slack_user_id,
+        SUBMIT_APPROVE_REMEDIATION,
+        &meta.action_value,
+    )
+    .await;
+
+    if let RemediationPressed::Answer {
+        markdown,
+        project_id,
+        user_id,
+        log_button_action,
+        incident_id,
+        alert_id,
+    } = pressed
+    {
+        if let (Some(pid), Some(uid), Some(action)) = (project_id, user_id, log_button_action) {
+            log_remediation_button_press(
+                pool,
+                pid,
+                uid,
+                WorkspaceType::Slack,
+                meta.channel_id.as_deref(),
+                action,
+                incident_id,
+                alert_id,
+            )
+            .await;
+        }
+        if let Some(channel_id) = meta.channel_id.as_deref() {
+            let bot_token = match project_id {
+                Some(pid) => bot_token_of(state, pid, "Slack").await,
+                None => slack_bot_token_for_workspace(pool, state, workspace).await,
+            };
+            if let Some(token) = bot_token {
+                let _ = slack
+                    .chat_post_ephemeral(&token, channel_id, slack_user_id, &markdown, None)
+                    .await;
+            }
+        }
+    }
+
+    (StatusCode::OK, Json(json!({ "response_action": "clear" }))).into_response()
+}
+
+/// Moves the record `record_id` as `mv` asks, as `member`: the state timeline row the
+/// dashboard's state panel creates for the same change, so it is refused where the dashboard's
+/// would be, and what follows from it - the record's current state, who is told - follows from
+/// it as from the dashboard's.
+pub(super) async fn apply_record_move(
+    pool: &PgPool,
+    service: &PgService,
+    member: &ChatMember,
+    mv: RecordMove,
+    record_id: Uuid,
+) -> Result<String, ChatRefusal> {
+    read_as_member(service, pool, member, mv.kind, record_id, &[], mv.action).await?;
+    let state: Option<(Uuid, Option<String>)> = sqlx::query_as(mv.state_sql)
+        .bind(member.project_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| {
+            tracing::warn!(error = %error, "Could not read a project's states for a chat action.");
+            ChatRefusal::Unavailable(TRY_AGAIN_MESSAGE.to_owned())
+        })?;
+    let Some((state_id, state_name)) = state else {
+        return Err(ChatRefusal::Said(mv.missing_state.to_owned()));
+    };
+    let mut data = Map::new();
+    data.insert(mv.kind.key().to_owned(), json!(record_id.to_string()));
+    data.insert(mv.state_column.to_owned(), json!(state_id.to_string()));
+    create_as_member(service, member, mv.timeline, data, Map::new(), mv.action).await?;
+    Ok(format!(
+        "{} marked as {}.",
+        mv.subject,
+        state_name.unwrap_or_default()
+    ))
+}
+
+/// What a press of `action_id` on the record `value` answers, done as the member `chat_user_id`
+/// is in the record's project; `None` for a press that is no record move.
+pub(super) async fn press_record_move(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    service: &PgService,
+    workspace: ChatWorkspace<'_>,
+    chat_user_id: &str,
+    action_id: &str,
+    value: &str,
+) -> Option<String> {
+    let mv = record_move(action_id)?;
+    let Ok(record_id) = Uuid::try_parse(value.trim()) else {
+        return Some("Invalid record ID.".to_owned());
+    };
+    let auth = state.auth_resolver.as_deref();
+    let moved = async {
+        let member = member_for_record(
+            pool,
+            auth,
+            workspace,
+            chat_user_id,
+            mv.kind,
+            record_id,
+            mv.action,
+        )
+        .await?;
+        apply_record_move(pool, service, &member, mv, record_id).await
+    }
+    .await;
+    Some(moved.unwrap_or_else(|refusal| refusal.text(workspace)))
+}
+
+/// A record whose channel a message was posted in: an incident's first, then an alert's, of
+/// the projects connected to the workspace.
+pub(super) async fn record_of_channel(
+    pool: &PgPool,
+    projects: &[Uuid],
+    channel_id: &str,
+) -> Option<(ChatRecordKind, Uuid)> {
+    if projects.is_empty() || channel_id.trim().is_empty() {
+        return None;
+    }
+    let pattern = format!("%{channel_id}%");
+    let incident: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Incident"
+           WHERE "projectId" = ANY($1) AND "deletedAt" IS NULL
+             AND "postUpdatesToWorkspaceChannels"::text LIKE $2
+           ORDER BY "updatedAt" DESC LIMIT 1"#,
+    )
+    .bind(projects)
+    .bind(&pattern)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    if let Some(id) = incident {
+        return Some((ChatRecordKind::Incident, id));
+    }
+    let alert: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Alert"
+           WHERE "projectId" = ANY($1) AND "deletedAt" IS NULL
+             AND "postUpdatesToWorkspaceChannels"::text LIKE $2
+           ORDER BY "updatedAt" DESC LIMIT 1"#,
+    )
+    .bind(projects)
+    .bind(&pattern)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    alert.map(|id| (ChatRecordKind::Alert, id))
+}
+
+/// The note a reaction saves on a record of `kind`, and what saving it is called in a refusal:
+/// a public note for a megaphone on an incident, a private one otherwise (an alert takes only
+/// private notes).
+pub(super) fn reaction_note(kind: ChatRecordKind, is_public: bool) -> (&'static str, &'static str) {
+    match (kind, is_public) {
+        (ChatRecordKind::Incident, true) => {
+            ("IncidentPublicNote", "add a public note to this incident")
+        }
+        (ChatRecordKind::Alert, _) => ("AlertInternalNote", "add a private note to this alert"),
+        _ => (
+            "IncidentInternalNote",
+            "add a private note to this incident",
+        ),
+    }
+}
+
+/// Whether the message `message_id` is saved already as a `note_table` note on the record.
+pub(super) async fn note_exists(
+    pool: &PgPool,
+    note_table: &str,
+    kind: ChatRecordKind,
+    record_id: Uuid,
+    message_id: &str,
+) -> bool {
+    let sql = match (note_table, kind) {
+        ("IncidentPublicNote", _) => {
+            r#"SELECT COUNT(*) FROM "IncidentPublicNote" WHERE "incidentId" = $1 AND "postedFromSlackMessageId" = $2 AND "deletedAt" IS NULL"#
+        }
+        ("AlertInternalNote", _) => {
+            r#"SELECT COUNT(*) FROM "AlertInternalNote" WHERE "alertId" = $1 AND "postedFromSlackMessageId" = $2 AND "deletedAt" IS NULL"#
+        }
+        _ => {
+            r#"SELECT COUNT(*) FROM "IncidentInternalNote" WHERE "incidentId" = $1 AND "postedFromSlackMessageId" = $2 AND "deletedAt" IS NULL"#
+        }
+    };
+    sqlx::query_scalar::<_, i64>(sql)
+        .bind(record_id)
+        .bind(message_id)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0)
+        > 0
+}
+
+/// Saves a message reacted to (or pinned) in a record's channel as a note on the record, by
+/// the person who reacted, as the member they are in the record's project: `text` reads the
+/// message once that member is known. `Ok(false)` when there is nothing to save: no record has
+/// this channel, the message is saved already, or it has no text. A refusal is what the person
+/// is told.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn save_reaction_note<F, Fut>(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    service: &PgService,
+    workspace: ChatWorkspace<'_>,
+    person: &str,
+    channel_id: &str,
+    message_id: &str,
+    is_public: bool,
+    text: F,
+) -> Result<bool, ChatRefusal>
+where
+    F: FnOnce(Uuid) -> Fut,
+    Fut: std::future::Future<Output = Option<String>>,
+{
+    let projects = connected_projects(pool, workspace).await?;
+    let Some((kind, record_id)) = record_of_channel(pool, &projects, channel_id).await else {
+        return Ok(false);
+    };
+    let (note_table, action) = reaction_note(kind, is_public);
+    let member = member_for_record(
+        pool,
+        state.auth_resolver.as_deref(),
+        workspace,
+        person,
+        kind,
+        record_id,
+        action,
+    )
+    .await?;
+    if note_exists(pool, note_table, kind, record_id, message_id).await {
+        return Ok(false);
+    }
+    read_as_member(service, pool, &member, kind, record_id, &[], action).await?;
+    let Some(text) = text(member.project_id)
+        .await
+        .filter(|t| !t.trim().is_empty())
+    else {
+        return Ok(false);
+    };
+    let mut data = Map::new();
+    data.insert(kind.key().to_owned(), json!(record_id.to_string()));
+    data.insert("note".to_owned(), json!(text));
+    // Which message the note came from is OneUptime's to write.
+    let mut server_set = Map::new();
+    server_set.insert("postedFromSlackMessageId".to_owned(), json!(message_id));
+    create_as_member(service, &member, note_table, data, server_set, action).await?;
+    Ok(true)
+}
+
+pub(super) fn suggest_subcommand(input: &str) -> Option<&'static str> {
+    let lower = input.to_ascii_lowercase();
+    let mut best: Option<(&'static str, usize)> = None;
+    for &cmd in SLACK_SUBCOMMANDS {
+        let dist = edit_distance(&lower, cmd);
+        if dist <= 3 && best.is_none_or(|(_, d)| dist < d) {
+            best = Some((cmd, dist));
+        }
+    }
+    best.map(|(cmd, _)| cmd)
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let mut dp = vec![vec![0usize; b_chars.len() + 1]; a_chars.len() + 1];
+    for (i, row) in dp.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in dp[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a_chars.len() {
+        for j in 1..=b_chars.len() {
+            let cost = usize::from(a_chars[i - 1] != b_chars[j - 1]);
+            dp[i][j] = (dp[i - 1][j] + 1)
+                .min(dp[i][j - 1] + 1)
+                .min(dp[i - 1][j - 1] + cost);
+        }
+    }
+    dp[a_chars.len()][b_chars.len()]
+}
+
+pub(super) fn slack_client_for_state(state: &NotificationRouterState) -> SlackClient {
+    state.slack_client.as_deref().cloned().unwrap_or_default()
+}
+
+/// The OneUptime app was uninstalled from a workspace, or its bot's token revoked
+/// (`app_uninstalled`, `tokens_revoked`): every project connected through that installation is
+/// marked as not working at once, and its owners and admins are told (`WorkspaceBrokenState`,
+/// #12939) - before an incident's post finds out. The connections, their rules and the people's
+/// own Slack accounts are kept, for connecting again. A person's own token revoked
+/// (`tokens.oauth` alone) is theirs, not the project's: nothing is marked. Slack has its 200
+/// first: the connections are marked once it is answered.
+pub(super) fn mark_installation_broken(
+    state: &NotificationRouterState,
+    payload: &Value,
+    event: &Value,
+    event_type: &str,
+) {
+    let revokes_bot_token = event
+        .pointer("/tokens/bot")
+        .and_then(Value::as_array)
+        .is_some_and(|bot| !bot.is_empty());
+    if event_type == "tokens_revoked" && !revokes_bot_token {
+        return;
+    }
+    // The installation it is about: an organization's own, or the workspace's - a workspace's
+    // installation removed leaves its organization's working.
+    let workspace = payload
+        .as_object()
+        .map(workspace_app_outcomes::slack_request_workspace)
+        .unwrap_or_default();
+    let installation_id = match workspace.enterprise_id {
+        Some(enterprise_id) if workspace.is_enterprise_install => enterprise_id,
+        _ => payload
+            .get("team_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+    };
+    if installation_id.is_empty() {
+        return;
+    }
+    let Some(store) = state.data_store.as_deref() else {
+        return;
+    };
+    let (Some(pool), Some(service)) = (store.pg_pool().cloned(), store.pg_service().cloned())
+    else {
+        return;
+    };
+    let notice = BrokenNotice {
+        mail: state
+            .broken_notice
+            .mail
+            .clone()
+            .or_else(|| state.mail_service.clone()),
+        dashboard_url: state.broken_notice.dashboard_url.clone(),
+    };
+    let reason = event_type.to_owned();
+    tokio::spawn(async move {
+        match connections_of(&pool, WorkspaceType::Slack, &installation_id).await {
+            Ok(connections) => {
+                mark_connections_broken(
+                    &pool,
+                    &service,
+                    &notice,
+                    WorkspaceType::Slack,
+                    &connections,
+                    &reason,
+                )
+                .await;
+            }
+            Err(error) => tracing::error!(
+                %installation_id,
+                event = %reason,
+                %error,
+                "Could not mark the Slack connections of an installation as not working."
+            ),
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_record_button_moves_its_own_kind_of_record() {
+        let cases = [
+            (
+                "AcknowledgeIncident",
+                ChatRecordKind::Incident,
+                "IncidentStateTimeline",
+            ),
+            (
+                "ResolveIncident",
+                ChatRecordKind::Incident,
+                "IncidentStateTimeline",
+            ),
+            (
+                "AcknowledgeAlert",
+                ChatRecordKind::Alert,
+                "AlertStateTimeline",
+            ),
+            ("ResolveAlert", ChatRecordKind::Alert, "AlertStateTimeline"),
+            (
+                "AcknowledgeIncidentEpisode",
+                ChatRecordKind::IncidentEpisode,
+                "IncidentEpisodeStateTimeline",
+            ),
+            (
+                "ResolveIncidentEpisode",
+                ChatRecordKind::IncidentEpisode,
+                "IncidentEpisodeStateTimeline",
+            ),
+            (
+                "AcknowledgeAlertEpisode",
+                ChatRecordKind::AlertEpisode,
+                "AlertEpisodeStateTimeline",
+            ),
+            (
+                "ResolveAlertEpisode",
+                ChatRecordKind::AlertEpisode,
+                "AlertEpisodeStateTimeline",
+            ),
+            (
+                "MarkAsOngoing",
+                ChatRecordKind::ScheduledMaintenance,
+                "ScheduledMaintenanceStateTimeline",
+            ),
+            (
+                "MarkAsComplete",
+                ChatRecordKind::ScheduledMaintenance,
+                "ScheduledMaintenanceStateTimeline",
+            ),
+        ];
+        for (action_id, kind, timeline) in cases {
+            let mv = record_move(action_id);
+            assert!(
+                mv.is_some_and(|mv| mv.kind == kind && mv.timeline == timeline),
+                "{action_id} moves a {} through {timeline}",
+                kind.noun()
+            );
+        }
+        assert!(record_move("ApproveSecurityPlaybookStep").is_none());
+        assert!(record_move("ShowOnCall").is_none());
+    }
+
+    #[test]
+    fn a_reaction_saves_a_public_note_only_on_an_incident() {
+        assert_eq!(
+            reaction_note(ChatRecordKind::Incident, true).0,
+            "IncidentPublicNote"
+        );
+        assert_eq!(
+            reaction_note(ChatRecordKind::Incident, false).0,
+            "IncidentInternalNote"
+        );
+        assert_eq!(
+            reaction_note(ChatRecordKind::Alert, true).0,
+            "AlertInternalNote"
+        );
+    }
+
+    #[test]
+    fn suggests_the_closest_subcommand() {
+        assert_eq!(suggest_subcommand("incdent"), Some("incident"));
+        assert_eq!(suggest_subcommand("zzzzzzzzzz"), None);
+    }
+}

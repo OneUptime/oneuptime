@@ -1,0 +1,586 @@
+//! Email send and provider webhook event handlers (`/email/send`, `/email/events/{provider}`).
+
+use super::*;
+use crate::email::{
+    verify_amazon_sns_event, verify_mailgun_event, verify_postmark_event, verify_resend_event,
+    verify_sendgrid_event,
+};
+use crate::email_service::{send_mail_of_request_body, EmailSendError};
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use chrono::Utc;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::Duration;
+
+// ============================================================================
+// Email Handlers
+// ============================================================================
+
+/// `POST /email/send` (`Notification/API/Mail.ts`): sends the email the body asks
+/// for, answering `{}` once it went, or the exception that stopped it, as
+/// `expressErrorHandler` answers one.
+pub(super) async fn handle_email_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    let body = match answers::express_body(&headers, &raw, &request_id) {
+        Ok(body) => body,
+        Err(answer) => return answer,
+    };
+    let sent = match &state.mail_service {
+        Some(service) => send_mail_of_request_body(service, &body).await,
+        None => Err(EmailSendError::Failed(
+            "The mail service is not set up.".to_string(),
+        )),
+    };
+    match sent {
+        Ok(()) => (StatusCode::OK, Json(json!({}))).into_response(),
+        Err(error) => match error.exception_code() {
+            Some(code) => answers::exception_answer(code, &error.to_string(), &request_id),
+            None => {
+                tracing::error!("An email was not sent: {error}");
+                answers::unexplained_answer(&request_id)
+            }
+        },
+    }
+}
+
+/// A secret saved to check a mail service's events with: `None` when unset or empty
+/// (Node's `EmailEventIntake.isSetUp` reads both as "not set up").
+fn saved_secret(secret: &Option<String>) -> Option<&str> {
+    secret.as_deref().filter(|value| !value.is_empty())
+}
+
+/// Process-wide cache of validated Amazon SNS signing certificates keyed by `CertURL`.
+fn sns_cert_cache() -> &'static RwLock<HashMap<String, String>> {
+    static CACHE: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// 2-day deduplication window for verified email delivery/bounce/complaint events (`#14452` F4).
+const EMAIL_EVENT_DEDUPE_TTL_SECS: i64 = 2 * 24 * 60 * 60;
+
+fn email_event_dedupe_cache() -> &'static RwLock<HashMap<String, i64>> {
+    static CACHE: OnceLock<RwLock<HashMap<String, i64>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn claim_email_event_dedupe(provider: &str, ev: &ParsedEmailEvent) -> bool {
+    if ev.message_ids.is_empty() {
+        return true;
+    }
+    let key = format!(
+        "{provider}:{:?}:{}:{}",
+        ev.kind,
+        ev.message_ids.join(","),
+        ev.recipient.as_deref().unwrap_or("")
+    );
+    let now = Utc::now().timestamp();
+    if let Ok(mut guard) = email_event_dedupe_cache().write() {
+        if guard.len() > 10_000 {
+            guard.retain(|_, seen_at| now - *seen_at < EMAIL_EVENT_DEDUPE_TTL_SECS);
+        }
+        if let Some(&seen_at) = guard.get(&key) {
+            if now - seen_at < EMAIL_EVENT_DEDUPE_TTL_SECS {
+                return false;
+            }
+        }
+        guard.insert(key, now);
+    }
+    true
+}
+
+/// Validates that an AWS SNS `SigningCertURL` points to an official AWS SNS `.pem` URL
+/// (`https://sns.<region>.amazonaws.com[.cn]/...pem`).
+pub fn is_valid_aws_sns_cert_url(raw_url: &str) -> bool {
+    if !alt_callbacks::is_valid_aws_sns_subscribe_url(raw_url) {
+        return false;
+    }
+    reqwest::Url::parse(raw_url.trim())
+        .map(|u| u.path().to_ascii_lowercase().ends_with(".pem"))
+        .unwrap_or(false)
+}
+
+async fn fetch_or_cached_sns_cert(
+    cert_url: &str,
+    preloaded: &HashMap<String, String>,
+) -> Result<String, String> {
+    if let Some(pem) = preloaded.get(cert_url) {
+        return Ok(pem.clone());
+    }
+    if let Ok(guard) = sns_cert_cache().read() {
+        if let Some(pem) = guard.get(cert_url) {
+            return Ok(pem.clone());
+        }
+    }
+    if !is_valid_aws_sns_cert_url(cert_url) {
+        return Err("certificate url is not a valid amazon sns pem url".to_owned());
+    }
+    let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|e| format!("failed to build sns cert client: {e}"))?;
+    let resp = client
+        .get(cert_url)
+        .send()
+        .await
+        .map_err(|e| format!("failed to fetch sns signing cert: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("sns signing cert returned HTTP {}", resp.status()));
+    }
+    let pem = resp
+        .text()
+        .await
+        .map_err(|e| format!("failed to read sns signing cert body: {e}"))?;
+    if !pem.contains("BEGIN CERTIFICATE") {
+        return Err("sns signing cert did not contain PEM certificate".to_owned());
+    }
+    if let Ok(mut guard) = sns_cert_cache().write() {
+        if guard.len() > 64 {
+            guard.clear();
+        }
+        guard.insert(cert_url.to_owned(), pem.clone());
+    }
+    Ok(pem)
+}
+
+async fn merge_email_event_secrets(state: &NotificationRouterState) -> EmailEventSecrets {
+    let mut merged = state.email_event_secrets.clone();
+    if let Some(store) = &state.data_store {
+        if let Ok(db) = store.load_global_email_event_secrets().await {
+            if merged
+                .sendgrid_verification_key
+                .as_deref()
+                .unwrap_or("")
+                .is_empty()
+            {
+                merged.sendgrid_verification_key = db.sendgrid_verification_key;
+            }
+            if merged
+                .mailgun_signing_key
+                .as_deref()
+                .unwrap_or("")
+                .is_empty()
+            {
+                merged.mailgun_signing_key = db.mailgun_signing_key;
+            }
+            if merged
+                .postmark_basic_username
+                .as_deref()
+                .unwrap_or("")
+                .is_empty()
+            {
+                merged.postmark_basic_username = db.postmark_basic_username;
+            }
+            if merged
+                .postmark_basic_password
+                .as_deref()
+                .unwrap_or("")
+                .is_empty()
+            {
+                merged.postmark_basic_password = db.postmark_basic_password;
+            }
+            if merged
+                .resend_webhook_secret
+                .as_deref()
+                .unwrap_or("")
+                .is_empty()
+            {
+                merged.resend_webhook_secret = db.resend_webhook_secret;
+            }
+            for arn in db.sns_allowed_topic_arns {
+                if !merged.sns_allowed_topic_arns.contains(&arn) {
+                    merged.sns_allowed_topic_arns.push(arn);
+                }
+            }
+        }
+    }
+    merged
+}
+
+struct ParsedEmailEvent {
+    kind: EmailDeliveryEventKind,
+    message_ids: Vec<String>,
+    recipient: Option<String>,
+    detail: Option<String>,
+    code: Option<String>,
+}
+
+fn parse_verified_email_events(provider: &str, body: &[u8]) -> Vec<ParsedEmailEvent> {
+    let Ok(parsed) = serde_json::from_slice::<Value>(body) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    match provider {
+        "sendgrid" => {
+            let items: Vec<&Value> = match parsed.as_array() {
+                Some(arr) => arr.iter().collect(),
+                None => vec![&parsed],
+            };
+            for ev in items {
+                let ev_type = ev
+                    .get("event")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let kind = match ev_type.as_str() {
+                    "delivered" => EmailDeliveryEventKind::Delivered,
+                    "bounce" | "dropped" | "blocked" => EmailDeliveryEventKind::Bounced,
+                    "spamreport" => EmailDeliveryEventKind::Spam,
+                    _ => continue,
+                };
+                let mut ids = Vec::new();
+                for key in ["sg_message_id", "smtp-id", "smtp_id"] {
+                    if let Some(s) = ev
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        ids.push(s.to_owned());
+                    }
+                }
+                let recipient = ev.get("email").and_then(Value::as_str).map(str::to_owned);
+                let detail = ev
+                    .get("reason")
+                    .or_else(|| ev.get("response"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let code = ev.get("status").and_then(Value::as_str).map(str::to_owned);
+                out.push(ParsedEmailEvent {
+                    kind,
+                    message_ids: ids,
+                    recipient,
+                    detail,
+                    code,
+                });
+            }
+        }
+        "mailgun" => {
+            let ev_data = parsed.get("event-data").unwrap_or(&parsed);
+            let ev_name = ev_data
+                .get("event")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let kind = match ev_name.as_str() {
+                "delivered" => Some(EmailDeliveryEventKind::Delivered),
+                "failed" | "bounced" | "rejected" => Some(EmailDeliveryEventKind::Bounced),
+                "complained" => Some(EmailDeliveryEventKind::Spam),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                let mut ids = Vec::new();
+                if let Some(s) = ev_data
+                    .pointer("/message/headers/message-id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    ids.push(s.to_owned());
+                }
+                let recipient = ev_data
+                    .get("recipient")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let detail = ev_data
+                    .pointer("/delivery-status/message")
+                    .or_else(|| ev_data.pointer("/delivery-status/description"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let code = ev_data.pointer("/delivery-status/code").and_then(|v| {
+                    v.as_i64()
+                        .map(|n| n.to_string())
+                        .or_else(|| v.as_str().map(str::to_owned))
+                });
+                out.push(ParsedEmailEvent {
+                    kind,
+                    message_ids: ids,
+                    recipient,
+                    detail,
+                    code,
+                });
+            }
+        }
+        "postmark" => {
+            let record_type = parsed
+                .get("RecordType")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let kind = match record_type.as_str() {
+                "delivery" => Some(EmailDeliveryEventKind::Delivered),
+                "bounce" => Some(EmailDeliveryEventKind::Bounced),
+                "spamcomplaint" => Some(EmailDeliveryEventKind::Spam),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                let mut ids = Vec::new();
+                if let Some(s) = parsed
+                    .get("MessageID")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    ids.push(s.to_owned());
+                }
+                let recipient = parsed
+                    .get("Recipient")
+                    .or_else(|| parsed.get("Email"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let detail = parsed
+                    .get("Description")
+                    .or_else(|| parsed.get("Details"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let code = parsed
+                    .get("TypeCode")
+                    .and_then(|v| v.as_i64().map(|n| n.to_string()));
+                out.push(ParsedEmailEvent {
+                    kind,
+                    message_ids: ids,
+                    recipient,
+                    detail,
+                    code,
+                });
+            }
+        }
+        "resend" => {
+            let ev_type = parsed
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let kind = match ev_type.as_str() {
+                "email.delivered" => Some(EmailDeliveryEventKind::Delivered),
+                "email.bounced" | "email.failed" => Some(EmailDeliveryEventKind::Bounced),
+                "email.complained" => Some(EmailDeliveryEventKind::Spam),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                let mut ids = Vec::new();
+                if let Some(s) = parsed
+                    .pointer("/data/email_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    ids.push(s.to_owned());
+                }
+                let recipient = parsed
+                    .pointer("/data/to/0")
+                    .or_else(|| parsed.pointer("/data/to"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let detail = parsed
+                    .pointer("/data/bounce/message")
+                    .or_else(|| parsed.pointer("/data/reason"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                out.push(ParsedEmailEvent {
+                    kind,
+                    message_ids: ids,
+                    recipient,
+                    detail,
+                    code: None,
+                });
+            }
+        }
+        "amazon-ses" => {
+            let inner: Value = parsed
+                .get("Message")
+                .and_then(Value::as_str)
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .unwrap_or(parsed);
+            let ev_type = inner
+                .get("eventType")
+                .or_else(|| inner.get("notificationType"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let kind = match ev_type.as_str() {
+                "delivery" => Some(EmailDeliveryEventKind::Delivered),
+                "bounce" | "reject" => Some(EmailDeliveryEventKind::Bounced),
+                "complaint" => Some(EmailDeliveryEventKind::Spam),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                let mut ids = Vec::new();
+                if let Some(s) = inner
+                    .pointer("/mail/messageId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    ids.push(s.to_owned());
+                }
+                let recipient = inner
+                    .pointer("/bounce/bouncedRecipients/0/emailAddress")
+                    .or_else(|| inner.pointer("/complaint/complainedRecipients/0/emailAddress"))
+                    .or_else(|| inner.pointer("/delivery/recipients/0"))
+                    .or_else(|| inner.pointer("/mail/destination/0"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let detail = inner
+                    .pointer("/bounce/bouncedRecipients/0/diagnosticCode")
+                    .or_else(|| inner.pointer("/bounce/bounceSubType"))
+                    .or_else(|| inner.pointer("/complaint/complaintFeedbackType"))
+                    .or_else(|| inner.pointer("/delivery/smtpResponse"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let code = inner
+                    .pointer("/bounce/bouncedRecipients/0/status")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                out.push(ParsedEmailEvent {
+                    kind,
+                    message_ids: ids,
+                    recipient,
+                    detail,
+                    code,
+                });
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// `POST /email/events/{provider}`, answered as Node's `API/EmailEvents.ts` and
+/// `Services/EmailEvents/EmailEventIntake.ts` answer it: `404` for a provider whose
+/// events the server does not read, `403` while nothing is saved to check its events
+/// with, `401` for a post not signed with what is saved, `200` once verified.
+pub(super) async fn handle_email_events(
+    State(state): State<Arc<NotificationRouterState>>,
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let secrets = merge_email_event_secrets(&state).await;
+    let not_set_up = || {
+        json_error(
+            StatusCode::FORBIDDEN,
+            "nothing is saved to check this mail service's events with",
+        )
+    };
+    let mut sns_subscribe_url: Option<String> = None;
+    let verification = match provider.as_str() {
+        "sendgrid" => {
+            let Some(key) = saved_secret(&secrets.sendgrid_verification_key) else {
+                return not_set_up();
+            };
+            let sig = header_str(&headers, "x-twilio-email-event-webhook-signature");
+            let ts = header_str(&headers, "x-twilio-email-event-webhook-timestamp");
+            verify_sendgrid_event(key, sig, ts, &String::from_utf8_lossy(&body))
+        }
+        "mailgun" => {
+            let Some(key) = saved_secret(&secrets.mailgun_signing_key) else {
+                return not_set_up();
+            };
+            let Ok(parsed) = serde_json::from_slice::<Value>(&body) else {
+                return json_error(StatusCode::BAD_REQUEST, "invalid json");
+            };
+            verify_mailgun_event(key, &parsed)
+        }
+        "postmark" => {
+            let (Some(user), Some(pass)) = (
+                saved_secret(&secrets.postmark_basic_username),
+                saved_secret(&secrets.postmark_basic_password),
+            ) else {
+                return not_set_up();
+            };
+            verify_postmark_event(user, pass, header_str(&headers, "authorization"))
+        }
+        "resend" => {
+            let Some(secret) = saved_secret(&secrets.resend_webhook_secret) else {
+                return not_set_up();
+            };
+            let id = header_str(&headers, "svix-id").unwrap_or("");
+            let ts = header_str(&headers, "svix-timestamp").unwrap_or("");
+            let sig = header_str(&headers, "svix-signature").unwrap_or("");
+            verify_resend_event(secret, id, ts, sig, &body, Utc::now().timestamp())
+        }
+        "amazon-ses" => {
+            if secrets.sns_allowed_topic_arns.is_empty() {
+                return not_set_up();
+            }
+            let Some(message) = serde_json::from_slice::<Value>(&body)
+                .ok()
+                .filter(Value::is_object)
+            else {
+                return json_error(
+                    StatusCode::UNAUTHORIZED,
+                    "the message is not signed the way Amazon SNS signs one",
+                );
+            };
+            if message.get("Type").and_then(Value::as_str) == Some("SubscriptionConfirmation") {
+                if let Some(url) = message.get("SubscribeURL").and_then(Value::as_str) {
+                    sns_subscribe_url = Some(url.to_owned());
+                }
+            }
+            let fetched_cert =
+                if let Some(cert_url) = message.get("SigningCertURL").and_then(Value::as_str) {
+                    match fetch_or_cached_sns_cert(cert_url, &secrets.sns_cert_pem_by_url).await {
+                        Ok(pem) => Some((cert_url.to_owned(), pem)),
+                        Err(_) => None,
+                    }
+                } else {
+                    None
+                };
+            verify_amazon_sns_event(&message, &secrets.sns_allowed_topic_arns, |cert_url| {
+                if let Some((ref u, ref pem)) = fetched_cert {
+                    if u == cert_url {
+                        return Ok(pem.clone());
+                    }
+                }
+                secrets
+                    .sns_cert_pem_by_url
+                    .get(cert_url)
+                    .cloned()
+                    .ok_or_else(|| "certificate not cached".to_owned())
+            })
+        }
+        _ => return json_error(StatusCode::NOT_FOUND, "unknown email event provider"),
+    };
+
+    if !verification.verified {
+        return json_error(
+            StatusCode::UNAUTHORIZED,
+            verification.message.unwrap_or_default(),
+        );
+    }
+
+    if let Some(sub_url) = sns_subscribe_url.as_deref() {
+        if alt_callbacks::is_valid_aws_sns_subscribe_url(sub_url) {
+            let _ = alt_callbacks::confirm_aws_sns_subscription(sub_url).await;
+        }
+    }
+
+    if let Some(store) = &state.data_store {
+        for ev in parse_verified_email_events(&provider, &body) {
+            if !claim_email_event_dedupe(&provider, &ev) {
+                continue;
+            }
+            let _ = store
+                .record_email_delivery_event(
+                    &provider,
+                    ev.kind,
+                    &ev.message_ids,
+                    ev.recipient.as_deref(),
+                    ev.detail.as_deref(),
+                    ev.code.as_deref(),
+                )
+                .await;
+        }
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({ "accepted": true, "provider": provider })),
+    )
+        .into_response()
+}
