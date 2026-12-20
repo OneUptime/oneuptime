@@ -52,6 +52,13 @@ struct SetupTool {
 }
 
 fn definitions() -> Vec<SetupTool> {
+    let mut tools = monitoring_and_slo_setup_tools();
+    tools.extend(paging_and_people_setup_tools());
+    tools.extend(status_page_and_diagnostic_setup_tools());
+    tools
+}
+
+fn monitoring_and_slo_setup_tools() -> Vec<SetupTool> {
     vec![
         SetupTool {
             name: "set_up_website_monitoring",
@@ -241,6 +248,11 @@ fn definitions() -> Vec<SetupTool> {
             read_only: false,
             open_world: false,
         },
+    ]
+}
+
+fn paging_and_people_setup_tools() -> Vec<SetupTool> {
+    vec![
         SetupTool {
             name: "set_up_paging",
             title: "Set Up Paging",
@@ -386,6 +398,11 @@ fn definitions() -> Vec<SetupTool> {
             read_only: false,
             open_world: false,
         },
+    ]
+}
+
+fn status_page_and_diagnostic_setup_tools() -> Vec<SetupTool> {
+    vec![
         SetupTool {
             name: "publish_status_page",
             title: "Publish Status Page",

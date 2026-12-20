@@ -1191,9 +1191,47 @@ impl Run<'_> {
         &mut self,
         parent: &DiscoveryParent,
     ) -> Result<(), sqlx::Error> {
-        let (project_id, cluster_id) = (parent.project_id, parent.id);
-        let cluster_identifier = parent.identifier.as_str();
         let cluster_label = parent_label(parent);
+        let Some((pods, headless, container_images, images_truncated, pods_truncated)) = self
+            .load_kubernetes_cluster_inventory(parent.project_id, parent.id, &cluster_label)
+            .await?
+        else {
+            return Ok(());
+        };
+
+        let seen = self
+            .upsert_kubernetes_database_groups(
+                parent,
+                &cluster_label,
+                &pods,
+                &headless,
+                &container_images,
+            )
+            .await;
+
+        // A partial view cannot tell a workload that scaled to zero from one it skipped.
+        if images_truncated || pods_truncated {
+            return Ok(());
+        }
+        self.zero_unseen_workloads(parent, &seen).await
+    }
+
+    #[allow(clippy::type_complexity)]
+    async fn load_kubernetes_cluster_inventory(
+        &self,
+        project_id: Uuid,
+        cluster_id: Uuid,
+        cluster_label: &str,
+    ) -> Result<
+        Option<(
+            Vec<KubernetesPodRow>,
+            HashMap<String, Map<String, Value>>,
+            HashMap<String, Vec<(String, String)>>,
+            bool,
+            bool,
+        )>,
+        sqlx::Error,
+    > {
         let pool = &self.deps.pool;
 
         // `loadPodInventoryState`: no pod inventory at all proves nothing.
@@ -1212,7 +1250,7 @@ impl Run<'_> {
                 .and_then(|row| row.try_get("newestSeenAt").ok().flatten()),
         );
         if pod_count == 0 {
-            return Ok(());
+            return Ok(None);
         }
 
         // `loadDatabaseImages`.
@@ -1311,13 +1349,6 @@ impl Run<'_> {
                 !js_trim(&pod.name).is_empty() && is_fresh_member(pod.timing.last_seen_at, newest)
             })
             .collect();
-        let mut pods_by_key: HashMap<String, &KubernetesPodRow> = HashMap::new();
-        for pod in &pods {
-            pods_by_key.insert(
-                pod_key(js_trim(&pod.namespace_key), js_trim(&pod.name)),
-                pod,
-            );
-        }
 
         // `loadHeadlessServiceNames`: a StatefulSet's name -> its `spec.serviceName`, by namespace.
         let mut stateful_set_names: Vec<String> = Vec::new();
@@ -1409,12 +1440,39 @@ impl Run<'_> {
             }
         }
 
+        Ok(Some((
+            pods,
+            headless,
+            container_images,
+            images_truncated,
+            pods_truncated,
+        )))
+    }
+
+    async fn upsert_kubernetes_database_groups(
+        &mut self,
+        parent: &DiscoveryParent,
+        cluster_label: &str,
+        pods: &[KubernetesPodRow],
+        headless: &HashMap<String, Map<String, Value>>,
+        container_images: &HashMap<String, Vec<(String, String)>>,
+    ) -> HashSet<String> {
+        let (project_id, cluster_id) = (parent.project_id, parent.id);
+        let cluster_identifier = parent.identifier.as_str();
+        let mut pods_by_key: HashMap<String, &KubernetesPodRow> = HashMap::new();
+        for pod in pods {
+            pods_by_key.insert(
+                pod_key(js_trim(&pod.namespace_key), js_trim(&pod.name)),
+                pod,
+            );
+        }
+
         let mut candidates: Vec<KubernetesDatabaseCandidate> = Vec::new();
         let mut poolers: Vec<KubernetesPoolerService> = Vec::new();
         let mut database_container_by_pod: HashMap<String, String> = HashMap::new();
         let no_images: Vec<(String, String)> = Vec::new();
         let no_names = Map::new();
-        for pod in &pods {
+        for pod in pods {
             let namespace = js_trim(&pod.namespace_key);
             let images = container_images
                 .get(&pod_key(namespace, js_trim(&pod.name)))
@@ -1451,7 +1509,7 @@ impl Run<'_> {
             )
         };
         let seen: HashSet<String> = all_groups.iter().map(identifier_of).collect();
-        let groups = cap_groups(all_groups, identifier_of, &cluster_label, &self.run_salt);
+        let groups = cap_groups(all_groups, identifier_of, cluster_label, &self.run_salt);
         let include_unqualified = if groups.is_empty() {
             false
         } else {
@@ -1549,12 +1607,7 @@ impl Run<'_> {
             };
             self.upsert_workload(&upsert, may_create).await;
         }
-
-        // A partial view cannot tell a workload that scaled to zero from one it skipped.
-        if images_truncated || pods_truncated {
-            return Ok(());
-        }
-        self.zero_unseen_workloads(parent, &seen).await
+        seen
     }
 
     /// `loadContainerRows`: a host's containers that are not stopped, paged by name; whether the
