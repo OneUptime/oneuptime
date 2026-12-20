@@ -23,6 +23,7 @@ ou-base-api.workspace = true
 # The payment provider Auto Recharge charges a project's SMS and call balance through.
 ou-billing.workspace = true
 ou-cache.workspace = true
+ou-config.workspace = true
 ou-db-pg.workspace = true
 ou-delivery-ledger.workspace = true
 ou-http-kit.workspace = true

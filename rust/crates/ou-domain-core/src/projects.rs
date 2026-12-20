@@ -3,6 +3,7 @@
 //! and `TeamMemberAPI`.
 
 use crate::billing_projects;
+use crate::hooks::SCIM_PUSH_GROUPS_DELETE_MEMBER_MESSAGE;
 use crate::reauthentication;
 use crate::sign_in_clearing;
 use crate::state::{
@@ -274,12 +275,14 @@ pub(crate) async fn enforce_team_minimum_member_invariant(
     Ok(())
 }
 
-/// Removes a user from all teams in `project_id`, enforcing `shouldHaveAtLeastOneMember`,
-/// and runs leave-project cleanup (`#14486` Finding 5) on PostgreSQL.
+/// Removes a user from all teams in `project_id`, enforcing SCIM Push Groups
+/// (`TeamMemberService.onBeforeDelete`) and `shouldHaveAtLeastOneMember`,
+/// and runs leave-project cleanup (`#14486` Finding 5, `#14498`) on PostgreSQL.
 pub(crate) async fn remove_user_memberships_in_project(
     state: &CoreDomainState,
     project_id: &str,
     target_user_id: &str,
+    is_root: bool,
 ) -> Result<usize, DomainError> {
     let members = state.store.list_team_members_in_project(project_id).await?;
     let matching: Vec<&TeamMemberRecord> = members
@@ -292,6 +295,29 @@ pub(crate) async fn remove_user_memberships_in_project(
         .collect();
     if matching.is_empty() {
         return Ok(0);
+    }
+    if !is_root {
+        if let (Some(pool), Ok(project_uuid)) =
+            (state.store.pg_pool(), Uuid::parse_str(project_id.trim()))
+        {
+            let push_groups_enabled: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS (
+                       SELECT 1 FROM "ProjectSCIM"
+                       WHERE "projectId" = $1
+                         AND "enablePushGroups" = true
+                         AND "deletedAt" IS NULL
+                   )"#,
+            )
+            .bind(project_uuid)
+            .fetch_one(pool)
+            .await
+            .map_err(|err| DomainError::Internal(err.to_string()))?;
+            if push_groups_enabled {
+                return Err(DomainError::BadData(
+                    SCIM_PUSH_GROUPS_DELETE_MEMBER_MESSAGE.to_string(),
+                ));
+            }
+        }
     }
     let to_remove: Vec<String> = matching.iter().map(|m| m.id.to_ascii_lowercase()).collect();
     let team_ids: Vec<String> = matching
@@ -3786,7 +3812,8 @@ async fn remove_user_from_project(
         .and_then(Value::as_str)
         .ok_or_else(|| DomainError::BadData("userId is required.".to_string()))?;
     let target_uid = parse_uuid(user_id_raw, "Invalid userId.")?;
-    let removed = remove_user_memberships_in_project(&state, &project_id, &target_uid).await?;
+    let removed =
+        remove_user_memberships_in_project(&state, &project_id, &target_uid, props.is_root).await?;
     Ok(Json(json!({
         "projectId": project_id,
         "userId": target_uid,

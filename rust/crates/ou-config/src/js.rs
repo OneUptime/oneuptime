@@ -185,6 +185,90 @@ pub fn number_to_string(value: f64) -> String {
     format!("{sign}{body}")
 }
 
+/// The longest address `Email.isValid` (`Common/Types/Email.ts`) takes
+/// (`MAX_EMAIL_ADDRESS_LENGTH`, RFC 5321).
+pub const MAX_EMAIL_ADDRESS_LENGTH: usize = 254;
+
+/// Whether `value` as-is (with no trimming) is one email address, as Node's
+/// `Email.isValid` (`ONE_EMAIL_ADDRESS`, `Common/Types/Email.ts`) reads one:
+/// an RFC 5322 dot-atom or quoted local part, `@`, and dotted labels or a
+/// bracketed literal, at most [`MAX_EMAIL_ADDRESS_LENGTH`] UTF-16 code units,
+/// all ASCII.
+pub fn is_valid_email_strict(value: &str) -> bool {
+    if value.is_empty() || utf16_len(value) > MAX_EMAIL_ADDRESS_LENGTH {
+        return false;
+    }
+    // A quoted local part may hold an "@"; the domain never does.
+    let Some((local, domain)) = value.rsplit_once('@') else {
+        return false;
+    };
+    is_email_local_part(local) && is_email_domain(domain)
+}
+
+/// Whether `raw`, trimmed with JavaScript's `String.prototype.trim` ([`trim`]),
+/// is one email address ([`is_valid_email_strict`]).
+///
+/// Unlike Rust's `str::trim`, JavaScript's `trim` removes U+FEFF (BOM) and
+/// does not remove U+0085 (NEL).
+pub fn is_valid_email(raw: &str) -> bool {
+    is_valid_email_strict(trim(raw))
+}
+
+fn is_email_local_part(local: &str) -> bool {
+    let Some(quoted) = local.strip_prefix('"') else {
+        return local.split('.').all(|atom| {
+            !atom.is_empty()
+                && atom
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+/=?^_`{|}~-".contains(&b))
+        });
+    };
+    let Some(inner) = quoted.strip_suffix('"') else {
+        return false;
+    };
+    let mut bytes = inner.bytes();
+    while let Some(b) = bytes.next() {
+        let allowed = match b {
+            b'\\' => matches!(bytes.next(), Some(0x01..=0x09 | 0x0b | 0x0c | 0x0e..=0x7f)),
+            _ => {
+                matches!(
+                    b,
+                    0x01..=0x08 | 0x0b | 0x0c | 0x0e..=0x1f | 0x21 | 0x23..=0x5b | 0x5d..=0x7f
+                )
+            }
+        };
+        if !allowed {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_email_domain(domain: &str) -> bool {
+    if let Some(literal) = domain.strip_prefix('[') {
+        return literal.strip_suffix(']').is_some_and(|inner| {
+            (1..=64).contains(&inner.len())
+                && inner
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b":._-".contains(&b))
+        });
+    }
+    domain.contains('.')
+        && domain.split('.').all(|label| {
+            label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && label
+                    .bytes()
+                    .next()
+                    .is_some_and(|b| b.is_ascii_alphanumeric())
+                && label
+                    .bytes()
+                    .last()
+                    .is_some_and(|b| b.is_ascii_alphanumeric())
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +334,46 @@ mod tests {
         // The cut falls inside the pair: its first half, written as U+FFFD.
         assert_eq!(substring("a😀b", 2), "a\u{fffd}");
         assert_eq!(substring("😀", 0), "");
+    }
+
+    #[test]
+    fn email_check_trims_exact_javascript_whitespace() {
+        // Every whitespace code point JavaScript's String.prototype.trim strips
+        // (notably U+FEFF BOM, which Rust's str::trim leaves intact).
+        for ws in [
+            '\t', '\n', '\u{b}', '\u{c}', '\r', ' ', '\u{a0}', '\u{1680}', '\u{2000}', '\u{2001}',
+            '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}',
+            '\u{2009}', '\u{200a}', '\u{2028}', '\u{2029}', '\u{202f}', '\u{205f}', '\u{3000}',
+            '\u{feff}',
+        ] {
+            let wrapped = format!("{ws}ada@example.com{ws}");
+            assert!(is_valid_email(&wrapped), "JS trim should strip {ws:?}");
+            assert!(
+                !is_valid_email_strict(&wrapped),
+                "strict check must reject {ws:?}"
+            );
+        }
+
+        // U+0085 (NEL) is whitespace to Rust's str::trim, NOT to JavaScript's
+        // String.prototype.trim — so it stays in the string and fails Email.isValid.
+        assert!("\u{85}".trim().is_empty());
+        assert!(!is_valid_email("\u{85}ada@example.com"));
+        assert!(!is_valid_email("ada@example.com\u{85}"));
+        assert!(!is_valid_email_strict("\u{85}ada@example.com"));
+
+        // U+FEFF (BOM) is NOT whitespace to Rust's str::trim, IS whitespace to JS trim.
+        assert_eq!("\u{feff}".trim(), "\u{feff}");
+        assert!(is_valid_email("\u{feff}ada@example.com\u{feff}"));
+        assert!(!is_valid_email_strict("\u{feff}ada@example.com"));
+
+        // RFC 5322 shapes & length bounds.
+        assert!(is_valid_email_strict("\"a@b\"@example.com"));
+        assert!(is_valid_email_strict("a@[IPv6:2001:db8::1]"));
+        assert!(!is_valid_email_strict("Alice <a@example.com>"));
+        assert!(!is_valid_email_strict("a@example.com, b@example.com"));
+        let max = format!("{}@example.com", "a".repeat(MAX_EMAIL_ADDRESS_LENGTH - 12));
+        assert!(is_valid_email_strict(&max));
+        let too_long = format!("{}@example.com", "a".repeat(MAX_EMAIL_ADDRESS_LENGTH - 11));
+        assert!(!is_valid_email_strict(&too_long));
     }
 }

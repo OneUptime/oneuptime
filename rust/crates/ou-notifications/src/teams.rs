@@ -1756,6 +1756,16 @@ fn card_has_image(card: &Value) -> bool {
         .is_some_and(|body| body.iter().any(|element| element["type"] == "Image"))
 }
 
+/// A Microsoft Teams team's Bot Connector details (`GET /v3/teams/{teamId}`, Node's
+/// `BotFrameworkRouting.getTeamDetails`): its Microsoft Graph group id and display name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TeamsTeamDetails {
+    /// The team's Microsoft Graph group id (`aadGroupId`).
+    pub aad_group_id: Option<String>,
+    /// The team's display name (`name`).
+    pub name: Option<String>,
+}
+
 /// The text of a Teams message body, which is HTML: every tag and comment taken out, and an
 /// unclosed one to the end (`removeHtmlMarkup`). A typed `<` stays the `&lt;` it was sent as.
 fn text_of_html(html: &str) -> String {
@@ -2114,6 +2124,61 @@ impl MicrosoftTeamsClient {
     ) -> Result<String, TeamsError> {
         self.post_activity_once(service_url, conversation_id, bot_token, card, summary)
             .await
+    }
+
+    /// Fetches team details (`aadGroupId` and `name`) from the Bot Connector
+    /// (`GET {serviceUrl}/v3/teams/{encodeURIComponent(teamId)}`, Node's
+    /// `BotFrameworkRouting.getTeamDetails`).
+    pub async fn fetch_team_details(
+        &self,
+        service_url: Option<&str>,
+        team_id: &str,
+        bot_token: &str,
+    ) -> Result<TeamsTeamDetails, TeamsError> {
+        let team_id = team_id.trim();
+        if team_id.is_empty() {
+            return Ok(TeamsTeamDetails::default());
+        }
+        let base_url = self.resolve_service_url(service_url)?;
+        let url = format!(
+            "{}/v3/teams/{}",
+            base_url.trim_end_matches('/'),
+            utf8_percent_encode(team_id, URI_COMPONENT)
+        );
+        let response = self
+            .client
+            .get(&url)
+            .bearer_auth(bot_token)
+            .send()
+            .await
+            .map_err(|error| TeamsError::Transport(error.without_url().to_string()))?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if !status.is_success() {
+            let code = parsed
+                .pointer("/error/code")
+                .or_else(|| parsed.get("code"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            return Err(TeamsError::Api {
+                status_code: status.as_u16(),
+                code,
+                message: text,
+            });
+        }
+        let field = |name: &str| {
+            parsed
+                .get(name)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        Ok(TeamsTeamDetails {
+            aad_group_id: field("aadGroupId"),
+            name: field("name"),
+        })
     }
 
     /// Deletes an activity the bot posted. One that is not there any more - somebody deleted

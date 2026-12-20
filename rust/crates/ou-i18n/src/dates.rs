@@ -6,16 +6,15 @@
 //! "2026年12月4日 午前10:15", "۴ دسامبر ۲۰۲۶، ۱۰:۱۵". The time is the reader's own wall clock
 //! already: whoever writes one reads their time zone and their clock.
 //!
-//! `data/date_formats.json` holds them, read from Node.js's Intl (the Unicode CLDR) by
-//! `Scripts/I18n/WriteServerDateFormats.js`: run it to add a language. The tests hold every
-//! shape of a date to what Intl writes (`fixtures/intl_dates.json`).
+//! `src/intl.json` holds them, read from Node.js's Intl (the Unicode CLDR) by
+//! `Scripts/I18n/ServerIntl.js` (`npm run i18n:server-intl`), shared with [`crate::intl`] and
+//! [`crate::figures`]: run it to add a language. The tests hold every shape of a date to what
+//! Intl writes (`fixtures/intl_dates.json`).
 
 use chrono::{Datelike, NaiveDateTime, Timelike};
-use serde::Deserialize;
-use std::collections::HashMap;
-use std::sync::OnceLock;
 
-use crate::to_reader_language;
+use crate::intl::{self, Day, Patterns};
+use crate::{to_reader_language, DEFAULT_LANGUAGE};
 
 /// The clock a time of day is written on (`ClockFormat`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +63,7 @@ impl DateShape {
         }
     }
 
-    /// Its pattern's name in `date_formats.json`.
+    /// Its pattern's name under `dates.shapes` in `intl.json`.
     fn name(self) -> &'static str {
         match (self.weekday, self.year, self.time) {
             (false, true, None) => "date",
@@ -83,63 +82,40 @@ impl DateShape {
     }
 }
 
-/// How one language writes a date.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DateFormats {
-    /// Its ten digits, 0 to 9.
-    digits: String,
-    /// January to December, as a date writes them.
-    months: Vec<String>,
-    /// Sunday to Saturday.
-    weekdays: Vec<String>,
-    /// The halves of a day on a 12-hour clock.
-    day_periods: Vec<String>,
-    /// Each shape's pattern: "{day}. {month} {year}, {hour}:{minute}".
-    patterns: HashMap<String, String>,
-    /// January to December in full, as they stand by a year.
-    long_months: Vec<String>,
-    /// A month in full and its year: "{month} {year}".
-    month_and_year: String,
-}
-
-fn date_formats() -> &'static HashMap<String, DateFormats> {
-    static FORMATS: OnceLock<HashMap<String, DateFormats>> = OnceLock::new();
-    FORMATS.get_or_init(|| {
-        serde_json::from_str(include_str!("../data/date_formats.json")).unwrap_or_default()
-    })
-}
-
 /// `at`, a time on the reader's own wall clock, in `language` ("de", "pt-BR"): as Intl writes it
 /// there, and in English for a language the server does not write in.
 pub fn write_date(at: NaiveDateTime, shape: DateShape, language: &str) -> String {
-    date_formats()
-        .get(to_reader_language(Some(language)))
-        .and_then(|formats| write_localized(at, shape, formats))
+    let reader = to_reader_language(Some(language));
+    if reader == DEFAULT_LANGUAGE {
+        return write_english(at, shape);
+    }
+    intl::patterns(reader)
+        .and_then(|patterns| write_localized(at, shape, patterns))
         .unwrap_or_else(|| write_english(at, shape))
 }
 
 /// The month `at` is in, in full, with its year, in `language`: "July 2026", "Juli 2026",
 /// "2026年7月" (moment's "MMMM YYYY").
 pub fn write_month(at: NaiveDateTime, language: &str) -> String {
-    date_formats()
-        .get(to_reader_language(Some(language)))
-        .and_then(|formats| {
-            let month = formats
-                .long_months
-                .get(usize::try_from(at.month0()).ok()?)?;
-            let year = in_digits(&at.year().to_string(), &formats.digits);
-            let pattern = formats.month_and_year.replace("{year}", &year);
-            Some(pattern.replace("{month}", month))
-        })
-        .unwrap_or_else(|| at.format("%B %Y").to_string())
+    let reader = to_reader_language(Some(language));
+    if reader == DEFAULT_LANGUAGE {
+        return at.format("%B %Y").to_string();
+    }
+    intl::format_month(
+        reader,
+        Day {
+            year: at.year(),
+            month: at.month(),
+            day: at.day(),
+        },
+    )
 }
 
 /// A figure the server wrote itself - a zone's offset, "GMT+08" - in the digits of `language`:
 /// Persian's own, Latin ones in every other (`writeDigitsInLocale`).
 pub fn write_digits(text: &str, language: &str) -> String {
-    match date_formats().get(to_reader_language(Some(language))) {
-        Some(formats) => in_digits(text, &formats.digits),
+    match intl::patterns(language) {
+        Some(patterns) => patterns.in_digits(text),
         None => text.to_string(),
     }
 }
@@ -162,46 +138,55 @@ fn write_english(at: NaiveDateTime, shape: DateShape) -> String {
     at.format(&format).to_string()
 }
 
-fn write_localized(at: NaiveDateTime, shape: DateShape, formats: &DateFormats) -> Option<String> {
-    let pattern = formats.patterns.get(shape.name())?;
-    let month = formats.months.get(usize::try_from(at.month0()).ok()?)?;
-    let weekday = at.weekday().num_days_from_sunday();
-    let weekday = formats.weekdays.get(usize::try_from(weekday).ok()?)?;
+fn write_localized(at: NaiveDateTime, shape: DateShape, patterns: &Patterns) -> Option<String> {
+    let pattern = patterns.dates.shapes.get(shape.name())?;
+    let month_index = usize::try_from(at.month0()).ok()?;
+    let weekday = patterns
+        .dates
+        .weekdays
+        .get(usize::try_from(at.weekday().num_days_from_sunday()).ok()?)?;
     let (is_afternoon, twelve) = at.hour12();
-    let day_period = formats.day_periods.get(usize::from(is_afternoon))?;
+    let day_period = patterns.dates.day_periods.get(usize::from(is_afternoon))?;
     let hour = match shape.time {
         Some(Clock::TwelveHour) => twelve.to_string(),
         _ => format!("{:02}", at.hour()),
     };
-    let digits = |text: String| in_digits(&text, &formats.digits);
-    Some(
-        pattern
-            .replace("{day}", &digits(at.day().to_string()))
-            .replace("{year}", &digits(at.year().to_string()))
-            .replace("{hour}", &digits(hour))
-            .replace("{minute}", &digits(format!("{:02}", at.minute())))
-            .replace("{month}", month)
-            .replace("{weekday}", weekday)
-            .replace("{dayPeriod}", day_period),
-    )
-}
 
-/// `text` with each Latin digit written as one of `digits`.
-fn in_digits(text: &str, digits: &str) -> String {
-    text.chars()
-        .map(|character| {
-            character
-                .to_digit(10)
-                .and_then(|digit| digits.chars().nth(usize::try_from(digit).ok()?))
-                .unwrap_or(character)
-        })
-        .collect()
+    let mut written = String::new();
+    let mut rest = pattern.as_str();
+    while let Some((before, after)) = rest.split_once('{') {
+        written.push_str(before);
+        let Some((field, after)) = after.split_once('}') else {
+            break;
+        };
+        rest = after;
+        match field {
+            "d" => written.push_str(&patterns.in_digits(&at.day().to_string())),
+            "dd" => written.push_str(&patterns.in_digits(&format!("{:02}", at.day()))),
+            "y" => written.push_str(&patterns.in_digits(&at.year().to_string())),
+            "hour" => written.push_str(&patterns.in_digits(&hour)),
+            "minute" => written.push_str(&patterns.in_digits(&format!("{:02}", at.minute()))),
+            "weekday" => written.push_str(weekday),
+            "dayPeriod" => written.push_str(day_period),
+            month => {
+                let list = month
+                    .strip_prefix('m')
+                    .and_then(|idx| idx.parse::<usize>().ok())?;
+                let name = patterns.dates.months.get(list)?.get(month_index)?;
+                written.push_str(name);
+            }
+        }
+    }
+    written.push_str(rest);
+    Some(written)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::SUPPORTED_LOCALES;
+    use serde::Deserialize;
+    use std::collections::HashMap;
 
     /// What Intl writes: each language's text of each date, by the shape's name, and of the
     /// month each is in.

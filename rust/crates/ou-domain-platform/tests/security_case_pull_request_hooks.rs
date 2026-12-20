@@ -350,12 +350,12 @@ async fn a_link_is_kept_with_what_its_host_said_and_is_on_the_case_s_timeline() 
         project.lines().await?,
         vec![
             (
-                "🔗 Linked the pull request [Acme/Search#482](https://github.com/Acme/Search/pull/482) as this case's fix. OneUptime follows it to its deploy.".to_string(),
+                "🔗 Linked the pull request [Acme/Search#482](https://github.com/Acme/Search/pull/482) as this case's fix. OneUptime follows it to its deploy, then checks the attack is turned away.".to_string(),
                 Some(project.ana),
                 indigo.clone(),
             ),
             (
-                "🔗 Linked the pull request [acme/platform/search#17](https://gitlab.com/acme/platform/search/-/merge_requests/17) as this case's fix. OneUptime follows it to its deploy.".to_string(),
+                "🔗 Linked the pull request [acme/platform/search#17](https://gitlab.com/acme/platform/search/-/merge_requests/17) as this case's fix. OneUptime follows it to its deploy, then checks the attack is turned away.".to_string(),
                 Some(project.ana),
                 indigo,
             ),
@@ -649,7 +649,7 @@ async fn a_link_merged_already_is_followed_to_the_deploy_that_shipped_it_at_once
         project.lines().await?,
         vec![
             (
-                "🔗 Linked the pull request [acme/search#482](https://github.com/acme/search/pull/482) as this case's fix. OneUptime follows it to its deploy.".to_string(),
+                "🔗 Linked the pull request [acme/search#482](https://github.com/acme/search/pull/482) as this case's fix. OneUptime follows it to its deploy, then checks the attack is turned away.".to_string(),
                 Some(project.ana),
                 Some("#6366f1".to_string()),
             ),
@@ -659,7 +659,7 @@ async fn a_link_merged_already_is_followed_to_the_deploy_that_shipped_it_at_once
                 Some("#22c55e".to_string()),
             ),
             (
-                "🔗 Linked the pull request [acme/platform/search#17](https://gitlab.com/acme/platform/search/-/merge_requests/17) as this case's fix. OneUptime follows it to its deploy.".to_string(),
+                "🔗 Linked the pull request [acme/platform/search#17](https://gitlab.com/acme/platform/search/-/merge_requests/17) as this case's fix. OneUptime follows it to its deploy, then checks the attack is turned away.".to_string(),
                 Some(project.ana),
                 Some("#6366f1".to_string()),
             ),

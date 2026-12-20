@@ -26,9 +26,7 @@ use crate::state::{
     PlatformDomainState, PlaybookRunStatus, PlaybookStepTarget, SecurityBlocklistFeedRecord,
 };
 use crate::telemetry_reads::service_filter_of;
-use crate::unserved::{
-    first_refusal, refusing, refusing_actions, Check, Holding, Model, Permissions, Unserved,
-};
+use crate::unserved::{first_refusal, Check, Holding, Model, Permissions, Unserved};
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
     assert_table_permission, caller_reads_in_project, PlatformError, RequestHeaders,
@@ -37,7 +35,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post, MethodFilter};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -612,27 +610,35 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-case/connections",
-            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
+            post(crate::security_case_connections::routes::post_connections),
         )
         .route(
             "/security-case/connections/telemetry",
-            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
+            post(crate::security_case_connections::routes::post_connections_telemetry),
         )
         .route(
             "/security-case/resource-security",
-            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
+            post(crate::security_case_connections::routes::post_resource_security),
         )
         .route(
             "/security-case/resource-security-scope",
-            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
+            post(crate::security_case_connections::routes::post_resource_security_scope),
         )
         .route(
             "/security-case/incident-security",
             post(crate::security_incident_security::post_incident_security),
         )
         .route(
-            "/security-case/setup/{action}",
-            refusing_actions(MethodFilter::POST, &SECURITY_SETUP_ACTIONS),
+            "/security-case/setup/status",
+            post(crate::security_setup::post_setup_status),
+        )
+        .route(
+            "/security-case/setup/turn-on-recommended",
+            post(crate::security_setup::post_turn_on_recommended),
+        )
+        .route(
+            "/security-case/setup/test",
+            post(crate::security_setup::post_setup_test),
         )
         .route(
             "/security-case/{caseId}/declare-incident",
@@ -708,8 +714,16 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         // -- SecurityCaseContextAPI --
         .route(
-            "/security-case-context/{action}",
-            refusing_actions(MethodFilter::POST, &SECURITY_CASE_CONTEXT_ACTIONS),
+            "/security-case-context/matches",
+            post(crate::security_case_context::routes::post_matches),
+        )
+        .route(
+            "/security-case-context/impact",
+            post(crate::security_case_context::routes::post_impact),
+        )
+        .route(
+            "/security-case-context/story",
+            post(crate::security_case_context::routes::post_story),
         )
         // -- SecurityCaseEvidenceAPI --
         .route(
@@ -3841,22 +3855,12 @@ pub(crate) const SECURITY_EVENT_READ: Permissions = Permissions::Of(
 const READ_EVENTS_REFUSED: &str =
     "Reading security events takes a Security role, or Project Owner or Project Admin.";
 
-/// What the security event reads are refused with here.
-const READING_EVENTS_NOT_SERVED: &str =
-    "Reading security events is not served by this OneUptime server yet.";
-
 /// A signed-in member of the project who may read security events.
-const SECURITY_EVENT_READER: &[Check] = &[
+pub(crate) const SECURITY_EVENT_READER: &[Check] = &[
     Check::SignedIn,
     Check::Member,
     Check::Permitted(SECURITY_EVENT_READ, READ_EVENTS_REFUSED),
 ];
-
-/// `SecurityCaseAPI`'s reads of the events around a case or a resource:
-/// `/entity-activity`, `/connections`, `/connections/telemetry`,
-/// `/resource-security` and `/resource-security-scope`.
-pub(crate) static READING_SECURITY_EVENTS: Unserved =
-    Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED);
 
 /// `SecurityCaseAPI`'s `/incident-security`, in Node's order and words
 /// ([`crate::security_incident_security`]); only a server without the database to read it from
@@ -3872,91 +3876,6 @@ pub(crate) static INCIDENT_SECURITY: Unserved = Unserved::thrown(
     ],
     "Reading an incident's security cases is not served by this OneUptime server yet.",
 );
-
-/// `SecurityCaseAPI`'s `/setup/*` routes.
-static SECURITY_SETUP_ACTIONS: [(&str, Unserved); 3] = [
-    (
-        "status",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::Member,
-                Check::CanRead(
-                    "SecurityCase",
-                    "Reading how security is set up takes a Security role, or Project Owner or Project Admin.",
-                ),
-            ],
-            "Reading how security is set up is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        // What it turns on is what it asks for: each part unless the body
-        // turns it off.
-        "turn-on-recommended",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::SecurityEvents),
-                Check::Member,
-                Check::CanCreateUnlessOff(
-                    "logs",
-                    "SecurityLogSource",
-                    "Turning on your logs as a security source takes Security Admin, or Project Owner or Project Admin.",
-                ),
-                Check::CanCreateUnlessOff(
-                    "detections",
-                    "DetectionRule",
-                    "Turning on detection rules takes a role that can create them.",
-                ),
-                Check::CanCreateUnlessOff(
-                    "playbook",
-                    "SecurityPlaybook",
-                    "Turning on a playbook takes a role that can create playbooks.",
-                ),
-            ],
-            "Turning on the recommended security setup is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "test",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::SecurityEvents),
-                Check::Member,
-                Check::Permitted(
-                    Permissions::Of(
-                        Model::Analytics("SecurityEventItemV1"),
-                        DatabaseRequestType::Create,
-                    ),
-                    "Running a test takes a role that can create security events.",
-                ),
-                Check::CanCreate(
-                    "DetectionRule",
-                    "Running a test takes a role that can create detection rules.",
-                ),
-                Check::CanRead("SecurityCase", "Running a test takes a role that can read cases."),
-            ],
-            "Running a security test is not served by this OneUptime server yet.",
-        ),
-    ),
-];
-
-/// `SecurityCaseContextAPI`'s `/story`, `/impact` and `/matches`.
-static SECURITY_CASE_CONTEXT_ACTIONS: [(&str, Unserved); 3] = [
-    (
-        "story",
-        Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED),
-    ),
-    (
-        "impact",
-        Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED),
-    ),
-    (
-        "matches",
-        Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED),
-    ),
-];
 
 /// `SecurityProtectedEntityAPI`'s `/automatic`.
 static AUTOMATIC_PROTECTIONS: Unserved = Unserved::thrown(
