@@ -115,7 +115,7 @@ impl Patterns {
     }
 
     /// `amount`, not negative, with `decimals` decimals and its thousands grouped.
-    fn number(&self, amount: f64, decimals: usize, pattern: &NumberPattern) -> String {
+    pub(crate) fn number(&self, amount: f64, decimals: usize, pattern: &NumberPattern) -> String {
         let (whole, fraction) = to_decimals(amount, decimals);
         let mut written = String::new();
         let grouped = whole.len() >= 3 + pattern.minimum;
