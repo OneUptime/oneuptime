@@ -83,6 +83,10 @@ const PACKET_CAPTURE_MAX_FILE_SIZE_IN_MB: i64 = 25;
 pub const GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE: &str = "Packet capture runs only on a project's own probes. This is a global probe, so its captures stay off.";
 /// Default concurrency cap for agentless probe collection work claims.
 const AGENTLESS_COLLECTION_CLAIM_CAP: i64 = 4;
+/// Concurrency cap for agentless host collection work claims (`HOST_PROBE_COLLECTION_CONCURRENCY`).
+const HOST_COLLECTION_CLAIM_CAP: i64 = 16;
+/// Batch size for pending host connection tests (`HOST_PROBE_TEST_BATCH_SIZE`).
+const HOST_TEST_BATCH_SIZE: i64 = 5;
 /// Default batch size for pending agentless connection tests.
 const AGENTLESS_TEST_BATCH_SIZE: i64 = 4;
 /// Default batch size for data security / data observability store claims.
@@ -1178,7 +1182,7 @@ impl PgProbeWorkStore {
             return Ok((Vec::new(), Vec::new()));
         };
         let col_limit =
-            (AGENTLESS_COLLECTION_CLAIM_CAP - i64::try_from(running_ids.len()).unwrap_or(0)).max(0);
+            (HOST_COLLECTION_CLAIM_CAP - i64::try_from(running_ids.len()).unwrap_or(0)).max(0);
         let mut collections = Vec::new();
         if col_limit > 0 {
             let rows = sqlx::query(
@@ -1211,10 +1215,11 @@ impl PgProbeWorkStore {
                          "updatedAt" = CURRENT_TIMESTAMP
                      FROM "due"
                      WHERE h."_id" = "due"."_id"
-                     RETURNING h."_id", h."projectId", h."name", h."collectionAddress",
+                     RETURNING h."_id", h."projectId", h."name", h."hostIdentifier", h."collectionAddress",
                                h."collectionPort", h."collectionProtocol", h."collectionUseTls",
                                h."collectionOptions", h."collectionSettingsVersion",
-                               h."hostCredentialProfileId", h."trustedIdentityFingerprint"
+                               h."hostCredentialProfileId", h."trustedIdentityFingerprint",
+                               "due"."intervalMins" AS "collectionIntervalInMinutes"
                    )
                    SELECT c.*,
                           cp."authMethod" AS "cpAuthMethod",
@@ -1246,30 +1251,68 @@ impl PgProbeWorkStore {
             for row in rows {
                 let id: Uuid = row.try_get("_id")?;
                 let project_id: Uuid = row.try_get("projectId")?;
+                let name: Option<String> = row.try_get("name")?;
+                let host_identifier: Option<String> = row.try_get("hostIdentifier")?;
+                let protocol: Option<String> = row.try_get("collectionProtocol")?;
+                let interval_mins: i32 = row.try_get("collectionIntervalInMinutes")?;
+                let auth_method: Option<String> = row.try_get("cpAuthMethod")?;
+                let username: Option<String> = row.try_get("cpUsername")?;
+                let password = self.reveal_opt(row.try_get("cpPassword")?);
+                let ssh_private_key = self.reveal_opt(row.try_get("cpSshPrivateKey")?);
+                let ssh_passphrase = self.reveal_opt(row.try_get("cpSshPassphrase")?);
+                let win_rm_domain: Option<String> = row.try_get("cpWinRmDomain")?;
+                let snmp_community = self.reveal_opt(row.try_get("cpSnmpCommunity")?);
+                let snmp_v3_security_level: Option<String> =
+                    row.try_get("cpSnmpV3SecurityLevel")?;
+                let snmp_v3_auth_protocol: Option<String> = row.try_get("cpSnmpV3AuthProtocol")?;
+                let snmp_v3_auth_key = self.reveal_opt(row.try_get("cpSnmpV3AuthKey")?);
+                let snmp_v3_priv_protocol: Option<String> = row.try_get("cpSnmpV3PrivProtocol")?;
+                let snmp_v3_priv_key = self.reveal_opt(row.try_get("cpSnmpV3PrivKey")?);
+
+                let credentials = json!({
+                    "protocol": protocol,
+                    "authMethod": auth_method,
+                    "username": username,
+                    "password": password,
+                    "sshPrivateKey": ssh_private_key,
+                    "sshPassphrase": ssh_passphrase,
+                    "winRmDomain": win_rm_domain,
+                    "snmpCommunity": snmp_community,
+                    "snmpV3SecurityLevel": snmp_v3_security_level,
+                    "snmpV3AuthProtocol": snmp_v3_auth_protocol,
+                    "snmpV3AuthKey": snmp_v3_auth_key,
+                    "snmpV3PrivProtocol": snmp_v3_priv_protocol,
+                    "snmpV3PrivKey": snmp_v3_priv_key,
+                });
+
                 collections.push(json!({
                     "id": id.to_string(),
                     "hostId": id.to_string(),
                     "projectId": project_id.to_string(),
-                    "name": row.try_get::<Option<String>, _>("name")?,
+                    "name": name,
+                    "hostName": name.unwrap_or_default(),
+                    "hostIdentifier": host_identifier,
                     "address": row.try_get::<Option<String>, _>("collectionAddress")?,
                     "port": row.try_get::<Option<i32>, _>("collectionPort")?,
-                    "protocol": row.try_get::<Option<String>, _>("collectionProtocol")?,
+                    "protocol": protocol,
                     "useTls": row.try_get::<Option<bool>, _>("collectionUseTls")?.unwrap_or(false),
+                    "collectionIntervalInMinutes": interval_mins,
                     "options": row.try_get::<Option<Value>, _>("collectionOptions")?,
                     "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?,
                     "trustedIdentityFingerprint": row.try_get::<Option<String>, _>("trustedIdentityFingerprint")?,
-                    "authMethod": row.try_get::<Option<String>, _>("cpAuthMethod")?,
-                    "username": row.try_get::<Option<String>, _>("cpUsername")?,
-                    "password": self.reveal_opt(row.try_get("cpPassword")?),
-                    "sshPrivateKey": self.reveal_opt(row.try_get("cpSshPrivateKey")?),
-                    "sshPassphrase": self.reveal_opt(row.try_get("cpSshPassphrase")?),
-                    "winRmDomain": row.try_get::<Option<String>, _>("cpWinRmDomain")?,
-                    "snmpCommunity": self.reveal_opt(row.try_get("cpSnmpCommunity")?),
-                    "snmpV3SecurityLevel": row.try_get::<Option<String>, _>("cpSnmpV3SecurityLevel")?,
-                    "snmpV3AuthProtocol": row.try_get::<Option<String>, _>("cpSnmpV3AuthProtocol")?,
-                    "snmpV3AuthKey": self.reveal_opt(row.try_get("cpSnmpV3AuthKey")?),
-                    "snmpV3PrivProtocol": row.try_get::<Option<String>, _>("cpSnmpV3PrivProtocol")?,
-                    "snmpV3PrivKey": self.reveal_opt(row.try_get("cpSnmpV3PrivKey")?),
+                    "credentials": credentials,
+                    "authMethod": auth_method,
+                    "username": username,
+                    "password": password,
+                    "sshPrivateKey": ssh_private_key,
+                    "sshPassphrase": ssh_passphrase,
+                    "winRmDomain": win_rm_domain,
+                    "snmpCommunity": snmp_community,
+                    "snmpV3SecurityLevel": snmp_v3_security_level,
+                    "snmpV3AuthProtocol": snmp_v3_auth_protocol,
+                    "snmpV3AuthKey": snmp_v3_auth_key,
+                    "snmpV3PrivProtocol": snmp_v3_priv_protocol,
+                    "snmpV3PrivKey": snmp_v3_priv_key,
                 }));
             }
         }
@@ -1332,7 +1375,7 @@ impl PgProbeWorkStore {
                ORDER BY p."createdAt" ASC"#,
         )
         .bind(probe_uuid)
-        .bind(AGENTLESS_TEST_BATCH_SIZE)
+        .bind(HOST_TEST_BATCH_SIZE)
         .fetch_all(&self.pool)
         .await?;
 
@@ -1345,6 +1388,36 @@ impl PgProbeWorkStore {
                 self.fail_host_test_without_credentials(id).await?;
                 continue;
             }
+            let protocol: Option<String> = row.try_get("protocol")?;
+            let auth_method: Option<String> = row.try_get("authMethod")?;
+            let username: Option<String> = row.try_get("username")?;
+            let password = self.reveal_opt(row.try_get("password")?);
+            let ssh_private_key = self.reveal_opt(row.try_get("sshPrivateKey")?);
+            let ssh_passphrase = self.reveal_opt(row.try_get("sshPassphrase")?);
+            let win_rm_domain: Option<String> = row.try_get("winRmDomain")?;
+            let snmp_community = self.reveal_opt(row.try_get("snmpCommunity")?);
+            let snmp_v3_security_level: Option<String> = row.try_get("snmpV3SecurityLevel")?;
+            let snmp_v3_auth_protocol: Option<String> = row.try_get("snmpV3AuthProtocol")?;
+            let snmp_v3_auth_key = self.reveal_opt(row.try_get("snmpV3AuthKey")?);
+            let snmp_v3_priv_protocol: Option<String> = row.try_get("snmpV3PrivProtocol")?;
+            let snmp_v3_priv_key = self.reveal_opt(row.try_get("snmpV3PrivKey")?);
+
+            let credentials = json!({
+                "protocol": protocol,
+                "authMethod": auth_method,
+                "username": username,
+                "password": password,
+                "sshPrivateKey": ssh_private_key,
+                "sshPassphrase": ssh_passphrase,
+                "winRmDomain": win_rm_domain,
+                "snmpCommunity": snmp_community,
+                "snmpV3SecurityLevel": snmp_v3_security_level,
+                "snmpV3AuthProtocol": snmp_v3_auth_protocol,
+                "snmpV3AuthKey": snmp_v3_auth_key,
+                "snmpV3PrivProtocol": snmp_v3_priv_protocol,
+                "snmpV3PrivKey": snmp_v3_priv_key,
+            });
+
             tests.push(json!({
                 "id": id.to_string(),
                 "hostConnectionTestId": id.to_string(),
@@ -1352,20 +1425,21 @@ impl PgProbeWorkStore {
                 "hostId": host_id.map(|u| u.to_string()),
                 "address": row.try_get::<Option<String>, _>("address")?,
                 "port": row.try_get::<Option<i32>, _>("port")?,
-                "protocol": row.try_get::<Option<String>, _>("protocol")?,
+                "protocol": protocol,
                 "useTls": row.try_get::<Option<bool>, _>("useTls")?.unwrap_or(false),
-                "authMethod": row.try_get::<Option<String>, _>("authMethod")?,
-                "username": row.try_get::<Option<String>, _>("username")?,
-                "password": self.reveal_opt(row.try_get("password")?),
-                "sshPrivateKey": self.reveal_opt(row.try_get("sshPrivateKey")?),
-                "sshPassphrase": self.reveal_opt(row.try_get("sshPassphrase")?),
-                "winRmDomain": row.try_get::<Option<String>, _>("winRmDomain")?,
-                "snmpCommunity": self.reveal_opt(row.try_get("snmpCommunity")?),
-                "snmpV3SecurityLevel": row.try_get::<Option<String>, _>("snmpV3SecurityLevel")?,
-                "snmpV3AuthProtocol": row.try_get::<Option<String>, _>("snmpV3AuthProtocol")?,
-                "snmpV3AuthKey": self.reveal_opt(row.try_get("snmpV3AuthKey")?),
-                "snmpV3PrivProtocol": row.try_get::<Option<String>, _>("snmpV3PrivProtocol")?,
-                "snmpV3PrivKey": self.reveal_opt(row.try_get("snmpV3PrivKey")?),
+                "credentials": credentials,
+                "authMethod": auth_method,
+                "username": username,
+                "password": password,
+                "sshPrivateKey": ssh_private_key,
+                "sshPassphrase": ssh_passphrase,
+                "winRmDomain": win_rm_domain,
+                "snmpCommunity": snmp_community,
+                "snmpV3SecurityLevel": snmp_v3_security_level,
+                "snmpV3AuthProtocol": snmp_v3_auth_protocol,
+                "snmpV3AuthKey": snmp_v3_auth_key,
+                "snmpV3PrivProtocol": snmp_v3_priv_protocol,
+                "snmpV3PrivKey": snmp_v3_priv_key,
                 "trustedIdentityFingerprint": row.try_get::<Option<String>, _>("trustedIdentityFingerprint")?,
             }));
         }
