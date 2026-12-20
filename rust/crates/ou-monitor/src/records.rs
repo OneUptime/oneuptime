@@ -14,6 +14,7 @@
 //! and merges the owners of the network device its step watches.
 
 use crate::criteria::stored_id;
+use crate::evaluation_summary::OnCallPageTiming;
 use crate::evidence_redaction::to_stored_check;
 use crate::grouping::{IncomingRequestRecoveries, WHOLE_MONITOR_FINGERPRINT};
 use crate::incoming_request::to_storable_json;
@@ -1411,7 +1412,21 @@ impl MonitorRecords {
             &extra_owner_teams,
             (&open_stack_rules, open_stack_notices),
         );
-        let created = self.create(kind.table(), data, misc).await?;
+        let is_absence_check = opening.check.get("onlyCheckForIncomingRequestReceivedAt")
+            == Some(&Value::Bool(true))
+            || opening.check.get("onlyCheckRequestReceivedAt") == Some(&Value::Bool(true))
+            || opening.check.get("onlyCheckForIncomingEmailReceivedAt") == Some(&Value::Bool(true));
+        let received_at = if is_absence_check {
+            None
+        } else {
+            OnCallPageTiming::monitor_data_received_at(opening.check)
+                .or_else(ou_delivery_ledger::timing::current_monitor_data_received_at)
+        };
+        let created = ou_delivery_ledger::timing::run_as_monitor_triggered(
+            received_at,
+            self.create(kind.table(), data, misc),
+        )
+        .await?;
         let id = created
             .get("_id")
             .and_then(Value::as_str)

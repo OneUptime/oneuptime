@@ -10,6 +10,7 @@
 //! policy says (Node's MonitorIngest queue: three attempts, five seconds
 //! before the second and ten before the third).
 
+use crate::evaluation_summary::OnCallPageTiming;
 use crate::evaluator::{Evaluation, EvaluationError, PgMonitorEvaluator};
 use crate::json::is_uuid;
 use crate::url_in_text::write_probe_response;
@@ -239,10 +240,13 @@ impl IngestJob for ProbeCheckJob {
             .ok_or_else(|| IngestError::Dropped(PROBE_RESPONSE_NOT_FOUND_MESSAGE.to_string()))?;
         write_probe_response(&mut check);
         bind_result_to_sender(&mut check, &sender)?;
-        let evaluation = self
-            .evaluator
-            .evaluate_probe_response(&check, Utc::now())
-            .await?;
+        let now = Utc::now();
+        OnCallPageTiming::stamp_monitor_data_received_at(
+            &mut check,
+            data.get("ingestionTimestamp"),
+            now,
+        );
+        let evaluation = self.evaluator.evaluate_probe_response(&check, now).await?;
         Ok(Some(evaluation))
     }
 }
