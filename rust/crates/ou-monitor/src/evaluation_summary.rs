@@ -9,6 +9,7 @@
 //!   so on-call paging latency metrics measure end-to-end delivery from arrival rather
 //!   than from when a worker finally picked up the job.
 
+use crate::incoming_request_stores::BYTES_PER_MEGABYTE;
 use crate::monitor_keys::PauseReason;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
@@ -133,6 +134,18 @@ pub struct MonitorEvaluationSummary {
     pub interval_in_ms: Option<u64>,
 }
 
+/// Counts of incoming requests skipped before an evaluation (`SkippedIncomingRequestsNote`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedIncomingRequestsNote {
+    pub over_limit: u64,
+    pub over_request_limit: Option<u64>,
+    pub request_limit: Option<u64>,
+    pub over_byte_limit: Option<u64>,
+    pub byte_limit: Option<u64>,
+    pub after_failures: u64,
+    pub attempts: u64,
+}
+
 impl MonitorEvaluationSummary {
     /// Creates an empty evaluation summary stamped at `evaluated_at`.
     pub fn new(evaluated_at: DateTime<Utc>) -> Self {
@@ -208,6 +221,86 @@ impl MonitorEvaluationSummary {
     /// Appends an event to `events`.
     pub fn push_event(&mut self, event: MonitorEvaluationEvent) {
         self.events.push(event);
+    }
+
+    /// Formats `requests-skipped` evaluation summary events matching Node's
+    /// `MonitorResourceUtil.describeSkippedIncomingRequests` word-for-word.
+    pub fn describe_skipped_incoming_requests(
+        skipped: &SkippedIncomingRequestsNote,
+        at: DateTime<Utc>,
+    ) -> Vec<MonitorEvaluationEvent> {
+        let mut events = Vec::new();
+        let make = |count: u64, message: String| MonitorEvaluationEvent {
+            event_type: "requests-skipped".to_string(),
+            title: format!("Requests not evaluated: {count}"),
+            message: Some(message),
+            at: Some(at),
+            related_status_id: None,
+            related_incident_id: None,
+            related_alert_id: None,
+            series_fingerprint: None,
+            not_evaluated_reason: None,
+        };
+
+        let over_limit = skipped.over_limit;
+        let over_request_limit = match (skipped.request_limit, skipped.over_request_limit) {
+            (Some(limit), Some(count)) if limit > 0 => over_limit.min(count),
+            _ => 0,
+        };
+        let over_byte_limit = match (skipped.byte_limit, skipped.over_byte_limit) {
+            (Some(limit), Some(count)) if limit > 0 => {
+                over_limit.saturating_sub(over_request_limit).min(count)
+            }
+            _ => 0,
+        };
+        let over_unnamed = over_limit
+            .saturating_sub(over_request_limit)
+            .saturating_sub(over_byte_limit);
+
+        if over_request_limit > 0 {
+            let limit = skipped.request_limit.unwrap_or(0);
+            events.push(make(
+                over_request_limit,
+                format!(
+                    "More requests were waiting to be evaluated than the {limit} this monitor keeps, so the oldest of them were skipped. An incident or alert a skipped request would have opened or resolved may be missing or still open."
+                ),
+            ));
+        }
+
+        if over_byte_limit > 0 {
+            let byte_limit = skipped.byte_limit.unwrap_or(0) as f64;
+            let mb = ((byte_limit / (BYTES_PER_MEGABYTE as f64)) * 10.0).round() / 10.0;
+            let size = if (mb - mb.trunc()).abs() < f64::EPSILON {
+                format!("{}", mb as u64)
+            } else {
+                format!("{mb:.1}")
+            };
+            events.push(make(
+                over_byte_limit,
+                format!(
+                    "The requests waiting to be evaluated took more than the {size} MB this monitor keeps, so the oldest of them were skipped. An incident or alert a skipped request would have opened or resolved may be missing or still open."
+                ),
+            ));
+        }
+
+        if over_unnamed > 0 {
+            events.push(make(
+                over_unnamed,
+                "More requests were waiting to be evaluated than this monitor keeps, so the oldest of them were skipped. An incident or alert a skipped request would have opened or resolved may be missing or still open.".to_string(),
+            ));
+        }
+
+        if skipped.after_failures > 0 {
+            events.push(make(
+                skipped.after_failures,
+                format!(
+                    "A request is skipped once evaluating it has failed {} times. An incident or alert a skipped request would have opened or resolved may be missing or still open.",
+                    skipped.attempts
+                ),
+            ));
+        }
+
+        events
     }
 
     /// Serializes into a JSON [`Value`], returning `Value::Null` only on impossible serializer error.

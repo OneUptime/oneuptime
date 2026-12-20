@@ -27,6 +27,52 @@ const PerformanceSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR",
+      type: SettingType.Integer,
+      defaultValue: "1000",
+      min: 10,
+      max: 100000,
+      helm: "incomingRequests.maxPendingRequestsPerMonitor",
+      template: {
+        value: "",
+        isNewBlock: true,
+        comment: [
+          "Incoming Request monitors whose criteria group by a payload field evaluate",
+          "every request they receive, in order: each waits in Valkey until its turn.",
+          "How many requests one monitor keeps waiting (10 to 100000, default 1000),",
+          "how many megabytes of them (1 to 512, default 16) - past either, the oldest",
+          "waiting are skipped, and the monitor's next evaluation says how many and",
+          "which limit skipped them - and how many one job evaluates before the",
+          "monitor's job is queued again behind the others (1 to 1000, default 100).",
+          "Raise the first two for senders that burst harder; lower the second for a",
+          "small Valkey. Empty uses the default; a value that is not a whole number in",
+          "its range is not used: the default is, and the app logs a warning.",
+        ],
+      },
+    },
+    {
+      name: "INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR",
+      type: SettingType.Integer,
+      defaultValue: "16",
+      min: 1,
+      max: 512,
+      helm: "incomingRequests.maxPendingMegabytesPerMonitor",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "INCOMING_REQUEST_MAX_REQUESTS_PER_JOB",
+      type: SettingType.Integer,
+      defaultValue: "100",
+      min: 1,
+      max: 1000,
+      helm: "incomingRequests.maxRequestsPerJob",
+      template: {
+        value: "",
+      },
+    },
+    {
       name: "NETWORK_DEVICE_POLL_FETCH_LIMIT",
       type: SettingType.Integer,
       defaultValue: "250",
@@ -614,6 +660,11 @@ const PerformanceSettings: SettingGroupDefinition = {
       min: 1,
     },
     {
+      name: "INCOMING_REQUEST_INGEST_COALESCE_ENABLED",
+      type: SettingType.Boolean,
+      defaultValue: "true",
+    },
+    {
       name: "INGEST_SNAPSHOT_THROTTLE_MS",
       type: SettingType.String,
     },
@@ -622,6 +673,11 @@ const PerformanceSettings: SettingGroupDefinition = {
       type: SettingType.Integer,
       defaultValue: "100",
       min: 1,
+    },
+    {
+      name: "MONITOR_SWEEP_INLINE_ONLY",
+      type: SettingType.Boolean,
+      defaultValue: "false",
     },
     {
       name: "MQTT_MAX_CONNECTIONS",

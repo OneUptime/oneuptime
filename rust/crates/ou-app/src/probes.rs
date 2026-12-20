@@ -20,6 +20,7 @@ use ou_ingest::probe_work::{self, PgProbeWorkStore};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::ProbeSchedulingMetrics;
 use ou_monitor::probe_store::PgProbeStore;
+use ou_realtime::RealtimeModelEventEmitter;
 use ou_security::{CacheRateLimitStore, ClientIpResolver, WrongComponentKeyLimit};
 use ou_telemetry::auth::TelemetryIngestionSwitch;
 use ou_telemetry::PgValkeyBudgetGate;
@@ -34,12 +35,24 @@ use crate::datastores::Datastores;
 #[derive(Debug, Clone)]
 pub struct ClickHouseInserts {
     client: ClickHouseClient,
+    realtime: Option<Arc<RealtimeModelEventEmitter>>,
 }
 
 impl ClickHouseInserts {
     /// Inserts through `client`.
     pub fn new(client: ClickHouseClient) -> Self {
-        Self { client }
+        Self {
+            client,
+            realtime: None,
+        }
+    }
+
+    /// Announces newly inserted rows of realtime-enabled analytics tables (`ExceptionItemV3`)
+    /// on `emitter` after ClickHouse acknowledges each batch (#14120).
+    #[must_use]
+    pub fn with_realtime(mut self, emitter: Option<Arc<RealtimeModelEventEmitter>>) -> Self {
+        self.realtime = emitter;
+        self
     }
 }
 
@@ -47,7 +60,11 @@ impl ClickHouseInserts {
 impl IngestBuffer for ClickHouseInserts {
     async fn append(&self, record: &WalRecord) -> Result<(), ClickHouseError> {
         let (table, rows) = (&record.table, &record.payload);
-        self.client.insert_json_each_row_bytes(table, rows).await
+        self.client.insert_json_each_row_bytes(table, rows).await?;
+        if let Some(emitter) = &self.realtime {
+            emitter.emit_analytics_creates_from_ndjson(table, rows);
+        }
+        Ok(())
     }
 
     /// Nothing waits: each batch is inserted as it is appended.

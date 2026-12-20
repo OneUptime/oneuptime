@@ -1048,6 +1048,18 @@ const SETTINGS = {
     path: ["app.telemetryConcurrency", "worker.telemetryConcurrency"],
     as: asInteger,
   },
+  INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR: {
+    path: "incomingRequests.maxPendingRequestsPerMonitor",
+    as: asInteger,
+  },
+  INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR: {
+    path: "incomingRequests.maxPendingMegabytesPerMonitor",
+    as: asInteger,
+  },
+  INCOMING_REQUEST_MAX_REQUESTS_PER_JOB: {
+    path: "incomingRequests.maxRequestsPerJob",
+    as: asInteger,
+  },
   NETWORK_DEVICE_POLL_FETCH_LIMIT: {
     path: "app.networkDevicePollFetchLimit",
     as: asInteger,
