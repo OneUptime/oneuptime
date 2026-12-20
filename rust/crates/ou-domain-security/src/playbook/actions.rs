@@ -11,18 +11,22 @@
 //! past a failure: nothing says it contained or escalated what it did not.
 
 use super::action::PlaybookAction;
-use super::engine::{Run, EVENT_PLAYBOOK_STEP};
+use super::address_blocks::{self, read_block_address_config, BlockStepRequest};
+use super::engine::{ai_name, Run, EVENT_PLAYBOOK_STEP};
 use super::lines::CaseValues as TemplateValues;
-use super::result::StepStatus;
+use super::result::{StepStatus, Target};
 use super::step::Step;
+use super::targets;
 use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::{InteractionProps, UpdateBy};
 use ou_domain_platform::security_case_values::{CaseValues, StateRow};
 use ou_domain_platform::security_data_hooks::common::{object, table};
+use ou_domain_platform::security_data_hooks::security_block_rules::Source as BlockSource;
 use ou_domain_platform::security_data_hooks::security_case::PLAYBOOK_NAME_KEY;
+use ou_domain_platform::security_protected_entities::protected_rules;
 use ou_domain_platform::security_signals::entities::{
-    merge_security_entities, read_security_entities, SecurityEntity,
+    merge_security_entities, read_security_entities, SecurityEntity, ENTITY_IP_ADDRESS,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{team_name, user_text, FEED_NOBODY_NAMED};
@@ -58,6 +62,8 @@ pub fn is_taken(action: PlaybookAction) -> bool {
             | PlaybookAction::EmailPeople
             | PlaybookAction::PostToSlack
             | PlaybookAction::PostToMicrosoftTeams
+            | PlaybookAction::BlockAddress
+            | PlaybookAction::LiftAddressBlock
             | PlaybookAction::SendWebhook
             | PlaybookAction::RunWorkflow
             | PlaybookAction::StopRun
@@ -85,6 +91,8 @@ pub struct StepContext<'a> {
     pub number: usize,
     /// The case, as it is right before the step runs.
     pub case: &'a CaseRow,
+    /// The targets chosen for the step (or passed by a one-step run / approver).
+    pub targets: Option<&'a [Target]>,
 }
 
 /// What a step did (`PlaybookStepOutcome`).
@@ -106,6 +114,8 @@ pub struct Outcome {
     pub has_written_own_line: bool,
     /// What kind of line it is.
     pub event_type: &'static str,
+    /// Updated targets with per-target outcomes.
+    pub targets: Option<Vec<Target>>,
 }
 
 impl Outcome {
@@ -119,6 +129,7 @@ impl Outcome {
             found: None,
             has_written_own_line: false,
             event_type: EVENT_PLAYBOOK_STEP,
+            targets: None,
         }
     }
 
@@ -178,6 +189,8 @@ pub struct CaseRow {
     pub description: String,
     /// What opened it.
     pub source: String,
+    /// Its grouping key (`"entity:..."`).
+    pub grouping_key: String,
     /// Its status.
     pub status_id: Option<Uuid>,
     /// Its priority.
@@ -224,7 +237,7 @@ pub async fn read_case(
     case_id: Uuid,
 ) -> Result<Option<CaseRow>, String> {
     let row = sqlx::query(
-        r#"SELECT "caseNumberWithPrefix", "title", "description", "source",
+        r#"SELECT "caseNumberWithPrefix", "title", "description", "source", "groupingKey",
                   "securityCaseStatusId", "securityCasePriorityId", "entities",
                   "detectionCount"::bigint AS "detections", "assignedToUserId", "assignedToTeamId",
                   "incidentId", "mitreTactics", "mitreTechniques", "firstDetectedAt", "lastDetectedAt"
@@ -258,6 +271,7 @@ pub async fn read_case(
             title: text("title"),
             description: text("description"),
             source: text("source"),
+            grouping_key: text("groupingKey"),
             status_id: id("securityCaseStatusId"),
             priority_id: id("securityCasePriorityId"),
             entities: merge_security_entities(&[&stored]),
@@ -295,6 +309,9 @@ pub async fn execute(context: &StepContext<'_>) -> Outcome {
         PlaybookAction::PostToSlack => context.post_to_channel(WorkspaceType::Slack).await,
         PlaybookAction::PostToMicrosoftTeams => {
             context.post_to_channel(WorkspaceType::MicrosoftTeams).await
+        }
+        PlaybookAction::BlockAddress | PlaybookAction::LiftAddressBlock => {
+            context.block_or_lift_address().await
         }
         PlaybookAction::SendWebhook => context.send_webhook().await,
         PlaybookAction::RunWorkflow => context.run_workflow().await,
@@ -576,6 +593,77 @@ impl StepContext<'_> {
         ))
     }
 
+    /// `Block Address` and `Lift Address Block` (`SecurityPlaybookActions.blockOrLiftAddress`).
+    async fn block_or_lift_address(&self) -> Result<Outcome, String> {
+        let targets = match self.targets {
+            Some(existing) => {
+                let rules = protected_rules(
+                    &self.deps.service,
+                    &self.run.project_id.to_string(),
+                    ENTITY_IP_ADDRESS,
+                )
+                .await
+                .map_err(|error| format!("Protected entities could not be read: {error}"))?;
+                targets::protect(existing.to_vec(), &rules)
+            }
+            None => {
+                targets::select_targets(
+                    self.deps,
+                    self.run.project_id,
+                    self.case,
+                    ENTITY_IP_ADDRESS,
+                )
+                .await?
+            }
+        };
+
+        if self.step.action == PlaybookAction::LiftAddressBlock {
+            let reason = if self.run.is_ai() {
+                format!("Lifted by {}, closing the case.", ai_name(self.deps).await)
+            } else {
+                format!("Lifted by playbook {}.", self.run.playbook_name)
+            };
+            return Ok(address_blocks::lift(
+                self.deps,
+                self.run.project_id,
+                targets,
+                Some(&reason),
+            )
+            .await);
+        }
+
+        let person_id = self
+            .run
+            .is_one_step
+            .then_some(self.run.triggered_by_user_id)
+            .flatten();
+        let automatic_response = if self.run.is_one_step {
+            self.run
+                .automatic_response_policy_id
+                .map(|policy_id| (policy_id, self.run.playbook_name.clone()))
+        } else {
+            None
+        };
+        let source = self.run.is_ai().then_some(BlockSource::OneUptimeAi);
+        let reason = (!self.case.title.is_empty()).then_some(self.case.title.as_str());
+
+        Ok(address_blocks::block(
+            self.deps,
+            BlockStepRequest {
+                project_id: self.run.project_id,
+                run_id: self.run.id,
+                security_case_id: self.case.id,
+                reason,
+                config: read_block_address_config(&self.step.config),
+                targets,
+                person_id,
+                automatic_response,
+                source,
+            },
+        )
+        .await)
+    }
+
     /// What a step's own text may name of the case (`getTemplateValues`).
     pub async fn template_values(&self) -> Result<TemplateValues, String> {
         let mut assignee = String::new();
@@ -643,10 +731,12 @@ mod tests {
     #[test]
     fn a_step_this_server_does_not_take_says_so_and_names_its_issue() {
         assert!(is_taken(PlaybookAction::AddCaseNote));
+        assert!(is_taken(PlaybookAction::BlockAddress));
+        assert!(is_taken(PlaybookAction::LiftAddressBlock));
         assert!(!is_taken(PlaybookAction::SuspendOktaUser));
         assert_eq!(
-            not_taken_message(PlaybookAction::BlockAddress),
-            "This OneUptime server does not take the step \"Block the address\" yet (https://github.com/OneUptime/oneuptime/issues/14511). Nothing was done."
+            not_taken_message(PlaybookAction::SuspendOktaUser),
+            "This OneUptime server does not take the step \"Suspend the user in Okta\" yet (https://github.com/OneUptime/oneuptime/issues/14511). Nothing was done."
         );
     }
 

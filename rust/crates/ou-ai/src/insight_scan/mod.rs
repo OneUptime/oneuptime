@@ -25,19 +25,28 @@
 //! Each detector runs as people's verdicts on what it filed tuned it
 //! ([`crate::adaptive_autonomy::detectors`]): to a higher bar while they keep dismissing its
 //! findings, not at all while they dismiss nearly all, and never again for a finding they dismissed
-//! again and again. A finding's fix pull request opens on its own as the product's AI rules or AI
-//! Insights' fix switch say ([`crate::code_fix::telemetry_ai_routing`],
-//! [`crate::code_fix::insight_fix_routing`]); what Node did besides with a new finding after filing
-//! it does not: a deploy regression's revert, the priority ranking before the cap and the
-//! correlation of findings into one episode.
+//! again and again. Before filing under the per-scan cap, candidate findings are ranked by
+//! business & user impact priority ([`priority_ranker`], [`impact_priority`]) and clustered into
+//! unified episodes across the same service and 1-hop Service Map neighbors ([`correlator`],
+//! [`connected_services`]) so only one coordinated triage/fix runs per episode. A finding's fix
+//! pull request opens on its own as the product's AI rules or AI Insights' fix switch say
+//! ([`crate::code_fix::telemetry_ai_routing`], [`crate::code_fix::insight_fix_routing`]), and
+//! deploy regressions trigger [`deploy_regression_responder`] (offending PR resolution,
+//! deterministic Kubernetes rollback proposals via [`change_rollback`], one-click or opt-in
+//! automatic Git revert PR creation, and privacy-safe PR regression alert comments).
 
+pub mod change_rollback;
+pub mod connected_services;
+pub mod correlator;
 pub mod data_drift;
+pub mod deploy_regression_responder;
 pub mod deploys;
 pub mod error_logs;
 pub mod exception_text;
 pub mod exceptions;
 pub mod feature_flags;
 pub mod funnel_read;
+pub mod impact_priority;
 pub mod lane_look;
 pub mod latency;
 pub mod llm_bad_answers;
@@ -51,6 +60,7 @@ pub mod looks;
 pub mod metric_drift;
 pub mod metric_insight;
 pub mod metrics;
+pub mod priority_ranker;
 pub mod product_funnel;
 pub mod profiles;
 pub mod rum_frustration;

@@ -29,10 +29,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::ValkeyCacheBackend;
 use ou_config::setup::InstallKind;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 
 use crate::health_catalogue::{catalogue, finding, format_bytes, length_of_time, HealthFinding};
@@ -143,6 +143,7 @@ pub struct Egress {
     pub error: Option<String>,
     pub holds_results: bool,
     pub held_monitor_count: u64,
+    pub checked_at: DateTime<Utc>,
 }
 
 /// One copy's report, read strictly (`ProbeReplicaDiagnostics`): what the
@@ -163,14 +164,22 @@ pub struct ReplicaDiagnostics {
     /// Whose settings in config.env set it, when Docker Compose runs it.
     pub config_env_prefix: Option<String>,
     pub helm_deployment: Option<HelmDeployment>,
+    pub monitor_slots_used: u64,
+    pub monitor_slots_total: u64,
     pub synthetic_slots_used: u64,
     pub synthetic_slots_total: u64,
     pub synthetic_waiter_count: u64,
     pub synthetic_rejected_count: u64,
+    pub device_poll_slots_used: u64,
+    pub device_poll_slots_total: u64,
     pub device_poll_saturated: bool,
+    pub monitor_batcher_queue_size: u64,
     pub monitor_batcher_dropped_count: u64,
+    pub device_batcher_queue_size: u64,
     pub device_batcher_dropped_count: u64,
     pub event_loop_max_drift_ms: u64,
+    pub rss_bytes: u64,
+    pub heap_used_bytes: u64,
     pub icmp_capable: bool,
     pub icmp_error: Option<String>,
     pub icmp_fallback_active: bool,
@@ -329,7 +338,7 @@ fn egress_of(value: Option<&Value>) -> Option<Egress> {
     let record = value?.as_object()?;
     let reachable = record.get("reachable")?.as_bool()?;
     let has_reached = record.get("hasReached")?.as_bool()?;
-    time_of(record.get("checkedAt"))?;
+    let checked_at = time_of(record.get("checkedAt"))?;
     let held = record
         .get("heldMonitorCount")
         .and_then(Value::as_f64)
@@ -342,6 +351,7 @@ fn egress_of(value: Option<&Value>) -> Option<Egress> {
         error: bounded_text(record.get("error"), MAX_ERROR_LENGTH),
         holds_results: record.get("holdsResults") == Some(&Value::Bool(true)),
         held_monitor_count: held,
+        checked_at,
     })
 }
 
@@ -381,14 +391,22 @@ pub fn parse_replica(raw: &Value, now: DateTime<Utc>) -> Option<ReplicaDiagnosti
             record.get("configEnvPrefix").and_then(Value::as_str),
         ),
         helm_deployment: helm_deployment_of(record.get("helmDeployment")),
+        monitor_slots_used: number("monitorSlotsUsed"),
+        monitor_slots_total: number("monitorSlotsTotal"),
         synthetic_slots_used: number("syntheticSlotsUsed"),
         synthetic_slots_total: number("syntheticSlotsTotal"),
         synthetic_waiter_count: number("syntheticWaiterCount"),
         synthetic_rejected_count: number("syntheticRejectedCount"),
+        device_poll_slots_used: number("devicePollSlotsUsed"),
+        device_poll_slots_total: number("devicePollSlotsTotal"),
         device_poll_saturated: is_truthy(record.get("devicePollSaturated")),
+        monitor_batcher_queue_size: number("monitorBatcherQueueSize"),
         monitor_batcher_dropped_count: number("monitorBatcherDroppedCount"),
+        device_batcher_queue_size: number("deviceBatcherQueueSize"),
         device_batcher_dropped_count: number("deviceBatcherDroppedCount"),
         event_loop_max_drift_ms: number("eventLoopMaxDriftMs"),
+        rss_bytes: number("rssBytes"),
+        heap_used_bytes: number("heapUsedBytes"),
         icmp_capable: flag("icmpCapable").unwrap_or(icmp_error.is_none()),
         icmp_fallback_active: flag("icmpFallbackActive").unwrap_or(false),
         icmp_error,
@@ -1122,6 +1140,395 @@ pub fn probe_fleet_findings(fleet: &[FleetProbe], install_kind: InstallKind) -> 
         .iter()
         .flat_map(|probe| probe_findings(probe, install_kind))
         .collect()
+}
+
+fn iso_ms(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn autoscaler_str(autoscaler: Autoscaler) -> &'static str {
+    match autoscaler {
+        Autoscaler::None => "none",
+        Autoscaler::Keda => "keda",
+        Autoscaler::Hpa => "hpa",
+    }
+}
+
+fn format_mib(bytes: u64) -> String {
+    let mib = ((bytes as f64) / (1024.0 * 1024.0)).round() as u64;
+    format!("{mib}\u{00A0}MiB")
+}
+
+/// Serializes one replica report into Node's `ProbeReplicaDiagnostics` shape.
+fn replica_to_json(replica: &ReplicaDiagnostics) -> Value {
+    let mut obj = Map::new();
+    obj.insert("instanceId".to_string(), json!(replica.instance_id));
+    obj.insert("hostname".to_string(), json!(replica.hostname));
+    obj.insert(
+        "reportedVersion".to_string(),
+        json!(replica.reported_version),
+    );
+    obj.insert("reportedAt".to_string(), json!(iso_ms(replica.reported_at)));
+    if let Some(received_at) = replica.received_at {
+        obj.insert("receivedAt".to_string(), json!(iso_ms(received_at)));
+    }
+    if let Some(skew) = replica.clock_skew_ms {
+        obj.insert("clockSkewMs".to_string(), json!(skew));
+    }
+    obj.insert("uptimeSeconds".to_string(), json!(replica.uptime_seconds));
+    obj.insert(
+        "monitoringWorkers".to_string(),
+        json!(replica.monitoring_workers),
+    );
+    obj.insert(
+        "monitorFetchLimit".to_string(),
+        json!(replica.monitor_fetch_limit),
+    );
+    obj.insert(
+        "invertedBatching".to_string(),
+        json!(replica.inverted_batching),
+    );
+    if let Some(ref prefix) = replica.config_env_prefix {
+        obj.insert("configEnvPrefix".to_string(), json!(prefix));
+    }
+    if let Some(ref helm) = replica.helm_deployment {
+        obj.insert(
+            "helmDeployment".to_string(),
+            json!({
+                "valuesPath": helm.values_path,
+                "autoscaler": autoscaler_str(helm.autoscaler),
+                "maxReplicas": helm.max_replicas,
+            }),
+        );
+    }
+    obj.insert(
+        "monitorSlotsUsed".to_string(),
+        json!(replica.monitor_slots_used),
+    );
+    obj.insert(
+        "monitorSlotsTotal".to_string(),
+        json!(replica.monitor_slots_total),
+    );
+    obj.insert(
+        "syntheticSlotsUsed".to_string(),
+        json!(replica.synthetic_slots_used),
+    );
+    obj.insert(
+        "syntheticSlotsTotal".to_string(),
+        json!(replica.synthetic_slots_total),
+    );
+    obj.insert(
+        "syntheticWaiterCount".to_string(),
+        json!(replica.synthetic_waiter_count),
+    );
+    obj.insert(
+        "syntheticRejectedCount".to_string(),
+        json!(replica.synthetic_rejected_count),
+    );
+    obj.insert(
+        "devicePollSlotsUsed".to_string(),
+        json!(replica.device_poll_slots_used),
+    );
+    obj.insert(
+        "devicePollSlotsTotal".to_string(),
+        json!(replica.device_poll_slots_total),
+    );
+    obj.insert(
+        "devicePollSaturated".to_string(),
+        json!(replica.device_poll_saturated),
+    );
+    obj.insert(
+        "monitorBatcherQueueSize".to_string(),
+        json!(replica.monitor_batcher_queue_size),
+    );
+    obj.insert(
+        "monitorBatcherDroppedCount".to_string(),
+        json!(replica.monitor_batcher_dropped_count),
+    );
+    obj.insert(
+        "deviceBatcherQueueSize".to_string(),
+        json!(replica.device_batcher_queue_size),
+    );
+    obj.insert(
+        "deviceBatcherDroppedCount".to_string(),
+        json!(replica.device_batcher_dropped_count),
+    );
+    obj.insert(
+        "eventLoopMaxDriftMs".to_string(),
+        json!(replica.event_loop_max_drift_ms),
+    );
+    obj.insert("rssBytes".to_string(), json!(replica.rss_bytes));
+    obj.insert("heapUsedBytes".to_string(), json!(replica.heap_used_bytes));
+    obj.insert("icmpCapable".to_string(), json!(replica.icmp_capable));
+    obj.insert("icmpError".to_string(), json!(replica.icmp_error));
+    obj.insert(
+        "icmpFallbackActive".to_string(),
+        json!(replica.icmp_fallback_active),
+    );
+    obj.insert(
+        "playwrightReady".to_string(),
+        json!(replica.playwright_ready),
+    );
+    obj.insert(
+        "playwrightError".to_string(),
+        json!(replica.playwright_error),
+    );
+    obj.insert(
+        "devShmFreeBytes".to_string(),
+        json!(replica.dev_shm_free_bytes),
+    );
+    if let Some(ref egress) = replica.egress {
+        obj.insert(
+            "egress".to_string(),
+            json!({
+                "reachable": egress.reachable,
+                "hasReached": egress.has_reached,
+                "lostAt": egress.lost_at.map(iso_ms),
+                "error": egress.error,
+                "holdsResults": egress.holds_results,
+                "heldMonitorCount": egress.held_monitor_count,
+                "checkedAt": iso_ms(egress.checked_at),
+            }),
+        );
+    }
+    Value::Object(obj)
+}
+
+/// Evaluates `replicas` into Node's `ProbeReplicaEvaluation` JSON shape.
+fn evaluate_to_json(replicas: &[ReplicaDiagnostics]) -> (Value, usize, usize, Map<String, Value>) {
+    let mut issues = Vec::new();
+    let mut counts: std::collections::BTreeMap<&'static str, u64> =
+        std::collections::BTreeMap::new();
+    let mut unhealthy_ids: HashSet<String> = HashSet::new();
+
+    let mut push_issue = |kind: &'static str,
+                          severity: &'static str,
+                          replica: &ReplicaDiagnostics,
+                          summary: String,
+                          recommendation: &'static str| {
+        unhealthy_ids.insert(replica.instance_id.clone());
+        *counts.entry(kind).or_insert(0) += 1;
+        issues.push(json!({
+            "kind": kind,
+            "severity": severity,
+            "instanceId": replica.instance_id,
+            "hostname": replica.hostname,
+            "summary": summary,
+            "recommendation": recommendation,
+        }));
+    };
+
+    for replica in replicas {
+        if replica.inverted_batching
+            || is_inverted_batching(replica.monitoring_workers, replica.monitor_fetch_limit)
+        {
+            push_issue(
+                "inverted_batching",
+                "warning",
+                replica,
+                format!(
+                    "Replica {} uses inverted monitor batching (PROBE_MONITORING_WORKERS={}, PROBE_MONITOR_FETCH_LIMIT={}), amplifying HTTP and Postgres claim queries.",
+                    replica.hostname, replica.monitoring_workers, replica.monitor_fetch_limit
+                ),
+                "Raise PROBE_MONITOR_FETCH_LIMIT (for example 50) and lower PROBE_MONITORING_WORKERS (for example 5-10) to keep the same throughput with far fewer claim queries.",
+            );
+        }
+
+        if !replica.icmp_capable || replica.icmp_fallback_active || replica.icmp_error.is_some() {
+            let detail = replica
+                .icmp_error
+                .as_deref()
+                .map_or_else(|| ".".to_string(), |err| format!(": {err}"));
+            let fallback_note = if replica.icmp_fallback_active {
+                " Ping monitors are currently downgraded to TCP port 80 checks."
+            } else {
+                ""
+            };
+            push_issue(
+                "icmp_unavailable",
+                "warning",
+                replica,
+                format!(
+                    "Replica {} cannot run native ICMP ping checks{detail}{fallback_note}",
+                    replica.hostname
+                ),
+                "Grant CAP_NET_RAW (or configure net.ipv4.ping_group_range) and verify iputils-ping and outbound ICMP are allowed on the probe host.",
+            );
+        }
+
+        if !replica.playwright_ready || replica.playwright_error.is_some() {
+            let detail = replica
+                .playwright_error
+                .as_deref()
+                .map_or_else(|| ".".to_string(), |err| format!(": {err}"));
+            push_issue(
+                "playwright_not_ready",
+                "warning",
+                replica,
+                format!(
+                    "Replica {} Playwright browser runtime is not ready{detail}",
+                    replica.hostname
+                ),
+                "Verify Playwright Chromium is installed under PLAYWRIGHT_BROWSERS_PATH or run the official OneUptime Probe image.",
+            );
+        }
+
+        if let Some(free) = replica
+            .dev_shm_free_bytes
+            .filter(|free| *free < MIN_DEV_SHM_FREE_BYTES)
+        {
+            push_issue(
+                "low_dev_shm",
+                "warning",
+                replica,
+                format!(
+                    "Replica {} has only {} free in /dev/shm (minimum recommended: {}), which can crash Chromium synthetic monitors.",
+                    replica.hostname,
+                    format_mib(free),
+                    format_mib(MIN_DEV_SHM_FREE_BYTES)
+                ),
+                "Increase /dev/shm to at least 256 MiB (Docker shm_size: 256m or a Kubernetes Memory-backed emptyDir volume on /dev/shm).",
+            );
+        }
+
+        if replica.synthetic_rejected_count > 0
+            || (replica.synthetic_slots_total > 0
+                && replica.synthetic_slots_used >= replica.synthetic_slots_total
+                && replica.synthetic_waiter_count > 0)
+        {
+            let severity = if replica.synthetic_rejected_count > 0 {
+                "critical"
+            } else {
+                "warning"
+            };
+            push_issue(
+                "synthetic_saturated",
+                severity,
+                replica,
+                format!(
+                    "Replica {} synthetic lane is saturated ({}/{} running, {} waiting, {} rejected).",
+                    replica.hostname,
+                    replica.synthetic_slots_used,
+                    replica.synthetic_slots_total,
+                    replica.synthetic_waiter_count,
+                    replica.synthetic_rejected_count
+                ),
+                "Give the probe more memory, or scale probe replicas. A probe without a memory limit can also raise PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY and PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE.",
+            );
+        }
+
+        if replica.device_poll_saturated {
+            push_issue(
+                "device_poll_saturated",
+                "warning",
+                replica,
+                format!(
+                    "Replica {} network-device poll slots are saturated ({}/{} in use).",
+                    replica.hostname, replica.device_poll_slots_used, replica.device_poll_slots_total
+                ),
+                "Raise PROBE_NETWORK_DEVICE_POLL_CONCURRENCY or add probe replicas to keep network-device polls on schedule.",
+            );
+        }
+
+        if replica.monitor_batcher_dropped_count > 0 || replica.device_batcher_dropped_count > 0 {
+            push_issue(
+                "batcher_drops",
+                "critical",
+                replica,
+                format!(
+                    "Replica {} dropped ingest reports (monitor drops: {}, queue: {}; device drops: {}, queue: {}).",
+                    replica.hostname,
+                    replica.monitor_batcher_dropped_count,
+                    replica.monitor_batcher_queue_size,
+                    replica.device_batcher_dropped_count,
+                    replica.device_batcher_queue_size
+                ),
+                "Check Probe-to-App connectivity, App ingest capacity, and Valkey/BullMQ queue backpressure.",
+            );
+        }
+
+        if replica.event_loop_max_drift_ms >= HIGH_EVENT_LOOP_DRIFT_MS {
+            push_issue(
+                "high_event_loop_drift",
+                "warning",
+                replica,
+                format!(
+                    "Replica {} experienced {}ms max event-loop drift, risking heartbeat and monitor timeouts.",
+                    replica.hostname, replica.event_loop_max_drift_ms
+                ),
+                "Give the probe more CPU headroom or reduce concurrent heavy checks per replica.",
+            );
+        }
+    }
+
+    let replica_count = replicas.len();
+    let unhealthy_count = unhealthy_ids.len();
+    let healthy_count = replica_count.saturating_sub(unhealthy_count);
+    let counts_map: Map<String, Value> = counts
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), json!(v)))
+        .collect();
+    let eval = json!({
+        "replicaCount": replica_count,
+        "healthyReplicaCount": healthy_count,
+        "unhealthyReplicaCount": unhealthy_count,
+        "issues": issues,
+        "issueCountsByKind": counts_map,
+    });
+    (eval, replica_count, unhealthy_count, counts_map)
+}
+
+/// Serializes `fleet` into Node's `ProbeFleetDiagnosticsSummary` JSON shape
+/// (`readProbeFleetDiagnostics` / `ProbeReplicaDiagnosticsStore.getFleetReplicaDiagnostics`).
+pub fn to_bundle_json(fleet: &[FleetProbe]) -> Value {
+    let mut probes_json = Vec::with_capacity(fleet.len());
+    let mut total_replica_count: usize = 0;
+    let mut total_unhealthy_count: usize = 0;
+    let mut total_counts: std::collections::BTreeMap<String, u64> =
+        std::collections::BTreeMap::new();
+
+    for probe in fleet {
+        let (evaluation, replica_count, unhealthy_count, counts_map) =
+            evaluate_to_json(&probe.replicas);
+        total_replica_count += replica_count;
+        total_unhealthy_count += unhealthy_count;
+        for (kind, count) in counts_map {
+            if let Some(n) = count.as_u64() {
+                *total_counts.entry(kind).or_insert(0) += n;
+            }
+        }
+        let mut entry = Map::new();
+        entry.insert("probeId".to_string(), json!(probe.probe_id));
+        entry.insert("probeName".to_string(), json!(probe.probe_name));
+        entry.insert(
+            "replicas".to_string(),
+            Value::Array(probe.replicas.iter().map(replica_to_json).collect()),
+        );
+        entry.insert("evaluation".to_string(), evaluation);
+        if let Some(disagreement) = probe.disagreement {
+            entry.insert(
+                "disagreement".to_string(),
+                json!({
+                    "checkCount": disagreement.check_count,
+                    "failedCheckCount": disagreement.failed_check_count,
+                    "monitorCount": disagreement.monitor_count,
+                    "failedPercent": disagreement.failed_percent,
+                }),
+            );
+        }
+        probes_json.push(Value::Object(entry));
+    }
+
+    let issue_counts_by_kind: Map<String, Value> = total_counts
+        .into_iter()
+        .map(|(k, v)| (k, json!(v)))
+        .collect();
+    json!({
+        "probes": probes_json,
+        "totalReplicaCount": total_replica_count,
+        "unhealthyReplicaCount": total_unhealthy_count,
+        "issueCountsByKind": issue_counts_by_kind,
+    })
 }
 
 #[cfg(test)]

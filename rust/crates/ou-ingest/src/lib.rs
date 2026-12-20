@@ -10,6 +10,7 @@
 //!   (`probe_ingest`), `ServerMonitorIngest` & `IncomingRequestIngest` (`monitor_ingest`).
 
 pub mod auth;
+pub mod aws_firehose_metrics;
 pub mod compatible;
 pub mod compatible_decoders;
 pub mod dataset_matching;

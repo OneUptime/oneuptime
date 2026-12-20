@@ -363,6 +363,91 @@ fn js_number_of(node: Option<&JsonNode>) -> f64 {
     }
 }
 
+/// The last value of `name` in an object (`JSON.parse` keeps the last duplicate key).
+fn record_field<'a>(fields: &'a [(String, JsonNode)], name: &str) -> Option<&'a JsonNode> {
+    fields
+        .iter()
+        .rfind(|(key, _)| key == name)
+        .map(|(_, value)| value)
+}
+
+/// Whether `node` is an object with top-level key `name`.
+fn record_has_key(node: &JsonNode, name: &str) -> bool {
+    matches!(node, JsonNode::Record(fields) if record_field(fields, name).is_some())
+}
+
+/// Whether a `$project` entry excludes its field (`0` or `false`).
+fn is_project_exclusion(node: &JsonNode) -> bool {
+    matches!(node, JsonNode::Bool(false))
+        || matches!(node, JsonNode::Number(value) if *value == 0.0)
+}
+
+/// Whether every field named by a `$project` stage is an exclusion (`0` or `false`), so other
+/// fields produced earlier in the pipeline pass through unchanged.
+fn is_exclusion_only_projection(fields: &[(String, JsonNode)]) -> bool {
+    let mut effective: HashMap<&str, &JsonNode> = HashMap::new();
+    for (key, value) in fields {
+        effective.insert(key.as_str(), value);
+    }
+    !effective.is_empty() && effective.values().all(|value| is_project_exclusion(value))
+}
+
+/// Whether a MongoDB aggregation pipeline produces a top-level `value` field in its output
+/// documents (#15807): its producing stage is `{"$count": "value"}`, or a `$group`, `$project`,
+/// `$addFields`, `$set`, `$replaceRoot` or `$replaceWith` that names `value` at the top of what
+/// it produces, followed only by shape-keeping stages (`$match`, `$sort`, `$limit`, `$skip`, or
+/// an `$addFields`/`$set`/exclusion-only `$project` that leaves `value` intact).
+///
+/// Node's guard (`JSON.stringify(stages).includes('"value"')`) passed any pipeline holding the
+/// string `"value"` anywhere (for example `[{"$match": {"kind": "value"}}, {"$count": "n"}]`),
+/// whose result documents have no `value` key for a MongoDB custom check to read.
+fn pipeline_produces_value(stages: &JsonNode) -> bool {
+    let JsonNode::List(stages) = stages else {
+        return false;
+    };
+    for stage in stages.iter().rev() {
+        let JsonNode::Record(fields) = stage else {
+            return false;
+        };
+        let [(op, body)] = fields.as_slice() else {
+            return false;
+        };
+        match op.as_str() {
+            "$match" | "$sort" | "$limit" | "$skip" => continue,
+            "$count" => return matches!(body, JsonNode::Text(name) if name == "value"),
+            "$group" => return record_has_key(body, "value"),
+            "$addFields" | "$set" => {
+                let JsonNode::Record(_) = body else {
+                    return false;
+                };
+                if record_has_key(body, "value") {
+                    return true;
+                }
+            }
+            "$project" => {
+                let JsonNode::Record(spec) = body else {
+                    return false;
+                };
+                match record_field(spec, "value") {
+                    Some(value) => return !is_project_exclusion(value),
+                    None if is_exclusion_only_projection(spec) => continue,
+                    None => return false,
+                }
+            }
+            "$replaceRoot" => {
+                let JsonNode::Record(spec) = body else {
+                    return false;
+                };
+                return record_field(spec, "newRoot")
+                    .is_some_and(|root| record_has_key(root, "value"));
+            }
+            "$replaceWith" => return record_has_key(body, "value"),
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// A pipeline answer, as a MongoDB custom check holds it: JSON text, read-only, naming its value
 /// (`readPipelineAnswer`).
 fn read_pipeline_answer(answer: &[(String, JsonNode)]) -> Result<String, String> {
@@ -374,13 +459,11 @@ fn read_pipeline_answer(answer: &[(String, JsonNode)]) -> Result<String, String>
     };
     check_mongo_pipeline(&text)?;
     // `JSON.stringify(stages)`: the stages as JavaScript writes them back, keys in their order.
-    let stages = json_text::parse(js_trim(&text))
-        .map(|stages| json_text::stringify(&stages))
-        .ok_or_else(|| ANSWER_NOT_A_CHECK.to_string())?;
-    if !stages.contains("\"value\"") {
+    let parsed = json_text::parse(js_trim(&text)).ok_or_else(|| ANSWER_NOT_A_CHECK.to_string())?;
+    if !pipeline_produces_value(&parsed) {
         return Err(PIPELINE_NAMES_NO_VALUE.to_string());
     }
-    Ok(stages)
+    Ok(json_text::stringify(&parsed))
 }
 
 /// Whether a query names its number value: `AS value`, in any ASCII case, bare or in its quotes

@@ -18,9 +18,10 @@ use super::aws_catalog;
 use super::health::{
     find_problems, hold_ms, is_highest_of_its_series, is_reading_key_of_type, property_paths,
     read_readings, reading_at, reading_key, readings_json, readings_stale_ms, severity,
-    with_held_readings, Readings, Severity,
+    with_held_readings, Reading, Readings, Severity,
 };
 use chrono::{DateTime, Duration, Utc};
+use ou_telemetry::cloud_stream_readings::StreamedCollectedReadings;
 use ou_telemetry::discovery::cloud_monitored::MonitoredResource;
 use ou_telemetry::otlp_codec::{decode_metrics_json, flatten_attributes, OtlpMetricData};
 use serde_json::Value;
@@ -373,6 +374,68 @@ pub async fn write(
     }
 }
 
+/// Converts settled AWS stream readings (`CloudStreamReadings.load`) into [`Collected`] entries
+/// ready to merge with a connection read's own readings.
+pub fn from_streamed(
+    streamed: HashMap<String, StreamedCollectedReadings>,
+) -> HashMap<String, Collected> {
+    streamed
+        .into_iter()
+        .map(|(identifier, entry)| {
+            let readings: Readings = entry
+                .readings
+                .into_iter()
+                .map(|(key, value)| {
+                    (
+                        key,
+                        Reading {
+                            value: value.value,
+                            time: value.time,
+                            metric: None,
+                        },
+                    )
+                })
+                .collect();
+            (
+                identifier,
+                Collected {
+                    provider: entry.provider,
+                    resource_type: entry.resource_type,
+                    readings,
+                },
+            )
+        })
+        .collect()
+}
+
+/// Two collections of readings as one, by resource (`mergeCollectedReadings`): of a reading both
+/// have, the newer timestamp wins — a read's and a stream's of one resource stand side by side.
+pub fn merge_collected_readings(
+    first: &HashMap<String, Collected>,
+    second: &HashMap<String, Collected>,
+) -> HashMap<String, Collected> {
+    let mut merged = first.clone();
+    for (identifier, entry) in second {
+        let Some(existing) = merged.get_mut(identifier) else {
+            merged.insert(identifier.clone(), entry.clone());
+            continue;
+        };
+        for (key, reading) in &entry.readings {
+            let is_newer = match existing.readings.get(key) {
+                None => true,
+                Some(known) => {
+                    ou_security::log_parsers::js::js_date_parse(&known.time)
+                        < ou_security::log_parsers::js::js_date_parse(&reading.time)
+                }
+            };
+            if is_newer {
+                existing.readings.insert(key.clone(), reading.clone());
+            }
+        }
+    }
+    merged
+}
+
 /// What a read's payloads say of each resource, written (`writeFromPayloads`).
 pub async fn write_from_payloads(
     pool: &PgPool,
@@ -389,6 +452,25 @@ pub async fn write_from_payloads(
         written_at,
     )
     .await
+}
+
+/// What a read's payloads AND a streaming AWS account's `CloudStreamReadings` say of each
+/// resource, merged and written (`mergeCollectedReadings` + `CloudResourceReadingsWriter.write`).
+pub async fn write_from_payloads_with_streamed(
+    pool: &PgPool,
+    project_id: Uuid,
+    connection_id: Uuid,
+    payloads: &[Value],
+    streamed: HashMap<String, StreamedCollectedReadings>,
+    written_at: DateTime<Utc>,
+) -> WriteResult {
+    let from_read = collect(payloads);
+    let collected = if streamed.is_empty() {
+        from_read
+    } else {
+        merge_collected_readings(&from_read, &from_streamed(streamed))
+    };
+    write(pool, project_id, connection_id, &collected, written_at).await
 }
 
 async fn try_write(

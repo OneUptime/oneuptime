@@ -204,6 +204,16 @@ const RUN_HERE: &[&str] = &[
     "query_containers",
     "search_security_events",
     "security_event_summary",
+    "query_data_security_proposals",
+    "draft_data_security_rule",
+    "scrub_data_security_finding",
+    "judge_data_security_finding",
+    "change_data_security_issue",
+    "set_data_store_owners",
+    "save_data_security_rule",
+    "respond_on_data_store",
+    "fix_data_security_issue_with_ai",
+    "decide_data_security_proposal",
 ];
 
 fn every_listing(catalog: &McpCatalog, policy: WritePolicy) -> Vec<(String, Vec<String>)> {

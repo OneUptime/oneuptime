@@ -13,6 +13,7 @@
 
 use crate::deps::HookCache;
 use crate::js;
+use crate::probe_pending_work;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::relation_id::read_consistent;
@@ -24,14 +25,10 @@ use ou_schema_ir::find_pg_table;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 
-/// Key prefix for probe pending-work monitor hints (`ProbePendingWorkHints.ts`).
-pub const PROBE_PENDING_WORK_KEY_PREFIX: &str = "probe-pending-work:";
-
-/// TTL for probe pending-work hints (5 minutes, matching `PROBE_PENDING_WORK_TTL_SECONDS`).
-pub const PROBE_PENDING_WORK_TTL: Duration = Duration::from_secs(5 * 60);
+/// Key prefix and TTL for probe pending-work hints (`ProbePendingWorkHints.ts`).
+pub use crate::probe_pending_work::{PROBE_PENDING_WORK_KEY_PREFIX, PROBE_PENDING_WORK_TTL};
 
 /// Probeable monitor types matching `MonitorTypeHelper.isProbableMonitor` in
 /// `packages/Common/Types/Monitor/MonitorType.ts`.
@@ -95,17 +92,12 @@ impl MonitorProbeHooks {
             .filter(|id| !id.is_empty())
             .collect();
         for probe_id in unique {
-            let key = format!("{PROBE_PENDING_WORK_KEY_PREFIX}{probe_id}:monitors");
-            if let Err(err) = cache
-                .set(&key, "1".to_string(), PROBE_PENDING_WORK_TTL)
-                .await
-            {
-                tracing::warn!(
-                    probe_id,
-                    error = %err,
-                    "failed to write probe pending-work monitor hint"
-                );
-            }
+            probe_pending_work::mark_pending(
+                cache,
+                &probe_id,
+                probe_pending_work::feature::MONITORS,
+            )
+            .await;
         }
     }
 }

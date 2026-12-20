@@ -29,7 +29,7 @@ use crate::paging_feed::RunFeedNews;
 use crate::policy_runs::ai_holds::{classify_ended_ai_hold, AI_HOLD_HOLDING, AI_HOLD_TIME_RAN_OUT};
 use crate::policy_runs::in_flight::{
     forget_level_in_flight, forget_started_feed, keep_level_in_flight, level_in_flight,
-    LevelInFlight,
+    read_started_feeds_pending, LevelInFlight, StartedFeedPending,
 };
 use crate::policy_runs::run_message::{refresh_on_call_policy_run_message_now, RunMessageConfig};
 use crate::state::{DomainError, ManualClock, NotificationDispatcher, OnCallStore};
@@ -297,12 +297,15 @@ pub async fn execute_pending_runs(
         let page = fetch_pending_page(deps.pool, now, after).await?;
         let fetched = page.len();
         let last_id = page.last().map(|r| r.id);
+        let run_ids: Vec<Uuid> = page.iter().map(|r| r.id).collect();
+        let pending_started_feeds = read_started_feeds_pending(deps.cache, &run_ids).await;
 
         for run in page {
             if has_passed() {
                 break;
             }
-            process_pending_run(&deps, &run, now, &mut summary).await;
+            let pending_feed = pending_started_feeds.get(&run.id);
+            process_pending_run(&deps, &run, pending_feed, now, &mut summary).await;
         }
 
         if fetched < usize::try_from(PAGE_SIZE).unwrap_or(100) {
@@ -422,10 +425,19 @@ fn run_of(row: &PgRow) -> Result<PendingRunRow, sqlx::Error> {
 async fn process_pending_run(
     deps: &ExecutePendingDeps<'_>,
     run: &PendingRunRow,
+    pending_started_feed: Option<&StartedFeedPending>,
     now: DateTime<Utc>,
     summary: &mut PendingRunsExecuted,
 ) {
     let run_id_str = run.id.to_string();
+
+    // Retry any missing "started" or "waiting" feed entry before advancing or ending the run
+    // (`ExecutePendingExecutions.workOnRun`, `#13627`). Never fails paging.
+    if let Some(pending) = pending_started_feed {
+        deps.oncall_store
+            .recover_pending_initial_feed_entry(&run_id_str, pending)
+            .await;
+    }
 
     let is_ai_held = run.ai_hold_outcome.as_deref() == Some(AI_HOLD_HOLDING);
 
@@ -683,6 +695,15 @@ async fn process_pending_run(
                     deps.oncall_store
                         .tell_run_feed(&run_id_str, RunFeedNews::ScheduledRunStarted)
                         .await;
+                    if run.last_executed_rule_id.is_none()
+                        && run.page_again_number <= 0
+                        && !run.is_test_page
+                        && run.on_call_duty_policy_id.is_some()
+                    {
+                        deps.oncall_store
+                            .recover_started_feed_entry_for_escalation(&run_id_str)
+                            .await;
+                    }
                     engine.advance_execution(&run_id_str, None, true).await
                 }
                 Ok(false) => {
@@ -732,6 +753,19 @@ async fn process_pending_run(
     };
     keep_level_in_flight(deps.cache, &run_id_str, &in_flight).await;
 
+    // A run handed over to its escalation before Level 1 ever started (e.g. after a server stop
+    // or a start failure) ensures its "started" feed entry exists before Level 1 pages
+    // (`OnCallEscalationAdvance` -> `recoverStartedFeedEntryForEscalation`, `#13627`).
+    if run.last_executed_rule_id.is_none()
+        && run.page_again_number <= 0
+        && !run.is_test_page
+        && run.on_call_duty_policy_id.is_some()
+    {
+        deps.oncall_store
+            .recover_started_feed_entry_for_escalation(&run_id_str)
+            .await;
+    }
+
     let clock = Arc::new(ManualClock::new(now));
     let engine = EscalationEngine::new(
         Arc::clone(&deps.oncall_store),
@@ -768,10 +802,10 @@ async fn finish_handled_run(
     {
         Ok(true) => {
             forget_level_in_flight(deps.cache, &run_id_str).await;
-            forget_started_feed(deps.cache, &run_id_str).await;
             deps.oncall_store
                 .tell_run_feed(&run_id_str, RunFeedNews::StatusWritten)
                 .await;
+            forget_started_feed(deps.cache, &run_id_str).await;
             let _ =
                 refresh_on_call_policy_run_message_now(deps.pool, run.id, deps.run_message_config)
                     .await;

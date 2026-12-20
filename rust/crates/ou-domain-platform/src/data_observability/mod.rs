@@ -29,6 +29,7 @@
 //! lists of [`stores`], the settings and changes of [`store_settings`], the [`overview`] and what
 //! needs someone ([`attention`]), within what the caller may read ([`read_scope`]).
 
+pub mod alert_explanation;
 pub mod alert_feedback;
 pub mod asset_facts;
 pub mod attention;
@@ -50,6 +51,7 @@ pub mod data_type_catalog;
 pub mod database_agent_state;
 pub mod database_agents;
 pub mod dataverse_tables;
+pub mod engines;
 pub mod event_monitor;
 pub mod failing_rows;
 pub mod js;
@@ -68,7 +70,9 @@ pub mod reconciliation;
 pub mod reconciliation_compare;
 pub mod reconciliation_sync;
 pub mod skipped_tables;
+pub mod spend_ingest;
 pub mod staging_comparison;
+pub mod storage_paths;
 pub mod store_routes;
 pub mod store_scanner;
 pub mod store_settings;
@@ -80,6 +84,7 @@ pub mod table_reads;
 pub mod table_usage;
 pub mod table_usage_jobs;
 pub mod table_usage_matching;
+pub mod trace_job_discovery;
 pub mod watched_tables;
 
 use crate::data_observability::metric_rows::MetricWriteError;

@@ -16,6 +16,9 @@ use super::plan::{
 };
 use super::target::{TYPE_ADDRESS, TYPE_DATABASE, TYPE_INSTANCE, TYPE_SNAPSHOT, TYPE_VOLUME};
 use super::xml::{read_children, read_tag, read_tags};
+use crate::cloud_reads::oneuptime_aws_sessions::{
+    remember as remember_aws_session, AwsRolePurpose, RememberAwsSession,
+};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{json, Value};
@@ -283,6 +286,16 @@ fn form_encode(fields: &[(&str, String)]) -> String {
 
 /// One AWS query API call's failure, with the code AWS named.
 fn classify(step: &str, status: u16, body: &str, secrets: &[&str]) -> CloudError {
+    classify_with_provider(PROVIDER_TITLE, step, status, body, secrets)
+}
+
+fn classify_with_provider(
+    provider_title: &str,
+    step: &str,
+    status: u16,
+    body: &str,
+    secrets: &[&str],
+) -> CloudError {
     let code = error_code(body);
     let message = error_message(body);
     let detail = if !message.is_empty() {
@@ -298,7 +311,7 @@ fn classify(step: &str, status: u16, body: &str, secrets: &[&str]) -> CloudError
     };
     let mut error = CloudError::from_status(
         scrub(
-            &format!("{PROVIDER_TITLE} {step} failed with HTTP {status}: {detail}"),
+            &format!("{provider_title} {step} failed with HTTP {status}: {detail}"),
             secrets,
         ),
         status,
@@ -312,6 +325,91 @@ fn classify(step: &str, status: u16, body: &str, secrets: &[&str]) -> CloudError
         error.kind = FailureKind::RateLimited;
     }
     error
+}
+
+/// One signed AWS JSON 1.1 call (such as WAFv2 `AWSWAF_20190729.*`), using the connection's
+/// access key or IAM role (with project external ID check). Returns the parsed JSON body and the
+/// credential subject (`"The role"` or `"The access key"`).
+#[allow(clippy::too_many_arguments)]
+pub async fn send_json_1_1(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    account_id: &str,
+    service: &str,
+    region: &str,
+    target: &str,
+    body: &Value,
+    step: &str,
+    provider_title: &str,
+    safe_to_repeat: bool,
+) -> Result<(Value, &'static str), CloudError> {
+    let call = sign_in(clouds, settings, region, account_id).await?;
+    let url = clouds.endpoints.aws(service, region);
+    let payload = body.to_string();
+    let secrets: Vec<&str> = std::iter::once(call.keys.secret_access_key.as_str())
+        .chain(call.keys.session_token.as_deref())
+        .collect();
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        let headers = ou_notifications::sign_aws_sigv4(
+            "POST",
+            &url,
+            region,
+            service,
+            call.keys.access_key_id.trim(),
+            &call.keys.secret_access_key,
+            call.keys.session_token.as_deref(),
+            payload.as_bytes(),
+            Utc::now(),
+        )
+        .map_err(|e| CloudError::settings(format!("The AWS request could not be signed: {e}")))?;
+        let sent = clouds
+            .http
+            .post(&url)
+            .headers(headers)
+            .header(reqwest::header::CONTENT_TYPE, "application/x-amz-json-1.1")
+            .header("X-Amz-Target", target)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .body(payload.clone())
+            .send()
+            .await;
+        let response = match sent {
+            Ok(response) => response,
+            Err(error) => {
+                if safe_to_repeat && attempt < clouds.attempts {
+                    clouds.pause(attempt).await;
+                    continue;
+                }
+                return Err(CloudError::unreachable(provider_title, step, &error));
+            }
+        };
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        if (200..300).contains(&status) {
+            let parsed = if text.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({}))
+            };
+            return Ok((parsed, call.subject));
+        }
+        let code = error_code(&text);
+        let throttled = THROTTLING_CODES.contains(&code.as_str()) || status == 429;
+        let transient =
+            TRANSIENT_CODES.contains(&code.as_str()) || matches!(status, 500 | 502 | 503 | 504);
+        if (throttled || (transient && safe_to_repeat)) && attempt < clouds.attempts {
+            clouds.pause(attempt).await;
+            continue;
+        }
+        return Err(classify_with_provider(
+            provider_title,
+            step,
+            status,
+            &text,
+            &secrets,
+        ));
+    }
 }
 
 /// A call to one AWS query API, signed with `keys`.
@@ -417,6 +515,142 @@ pub(crate) async fn read_query(
         url: Some(url),
     };
     Ok(send(clouds, &query, fields).await?)
+}
+
+/// Encodes each `/`-separated path segment with AWS's RFC-3986 unreserved set (`encodeAwsPath`).
+fn encode_aws_path(path: &str) -> String {
+    if path.is_empty() || path == "/" {
+        return "/".to_string();
+    }
+    let normalized = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    };
+    normalized
+        .split('/')
+        .map(|segment| utf8_percent_encode(segment, FORM).to_string())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Encodes sorted AWS query parameters (`encodeAwsQuery`), preserving empty values like `logging=`.
+fn encode_aws_query(query: &[(&str, &str)]) -> String {
+    let mut pairs: Vec<(String, String)> = query
+        .iter()
+        .map(|(k, v)| {
+            (
+                utf8_percent_encode(k, FORM).to_string(),
+                utf8_percent_encode(v, FORM).to_string(),
+            )
+        })
+        .collect();
+    pairs.sort();
+    pairs
+        .into_iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Reads an S3 REST endpoint (`GET`), signed with SigV4 through `settings` (Node's
+/// `sendAwsRestRequest` for `service: "s3"`): returns at most `max_body_bytes` of the response
+/// body, streaming so oversized objects never exhaust memory. Retries on AWS throttling and
+/// transient 5xx failures.
+#[allow(clippy::too_many_arguments)]
+pub async fn read_s3_rest(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    region: &str,
+    account: &str,
+    path: &str,
+    query: &[(&str, &str)],
+    max_body_bytes: usize,
+    step: &str,
+) -> Result<Vec<u8>, CloudError> {
+    let region = if region.trim().is_empty() {
+        "us-east-1"
+    } else {
+        region.trim()
+    };
+    let base = clouds.endpoints.aws("s3", region);
+    let encoded_path = encode_aws_path(path);
+    let encoded_query = encode_aws_query(query);
+    let url = if encoded_query.is_empty() {
+        format!("{}{encoded_path}", base.trim_end_matches('/'))
+    } else {
+        format!(
+            "{}{encoded_path}?{encoded_query}",
+            base.trim_end_matches('/')
+        )
+    };
+    let mut attempt = 0u32;
+    'retry: loop {
+        attempt += 1;
+        let call = sign_in(clouds, settings, region, account).await?;
+        let keys = &call.keys;
+        let secrets: Vec<&str> = std::iter::once(keys.secret_access_key.as_str())
+            .chain(keys.session_token.as_deref())
+            .collect();
+        let headers = ou_notifications::sign_aws_sigv4(
+            "GET",
+            &url,
+            region,
+            "s3",
+            keys.access_key_id.trim(),
+            &keys.secret_access_key,
+            keys.session_token.as_deref(),
+            b"",
+            Utc::now(),
+        )
+        .map_err(|e| CloudError::settings(format!("The AWS request could not be signed: {e}")))?;
+        let sent = clouds.http.get(&url).headers(headers).send().await;
+        let mut response = match sent {
+            Ok(response) => response,
+            Err(error) => {
+                if attempt < clouds.attempts {
+                    clouds.pause(attempt).await;
+                    continue 'retry;
+                }
+                return Err(CloudError::unreachable("AWS S3", step, &error));
+            }
+        };
+        let status = response.status().as_u16();
+        if (200..300).contains(&status) {
+            let mut bytes: Vec<u8> = Vec::new();
+            while bytes.len() < max_body_bytes {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => {
+                        let remaining = max_body_bytes.saturating_sub(bytes.len());
+                        let take = chunk.len().min(remaining);
+                        bytes.extend_from_slice(&chunk[..take]);
+                        if take < chunk.len() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        if attempt < clouds.attempts {
+                            clouds.pause(attempt).await;
+                            continue 'retry;
+                        }
+                        return Err(CloudError::unreachable("AWS S3", step, &error));
+                    }
+                }
+            }
+            return Ok(bytes);
+        }
+        let text = response.text().await.unwrap_or_default();
+        let code = error_code(&text);
+        let throttled = THROTTLING_CODES.contains(&code.as_str()) || status == 429;
+        let transient =
+            TRANSIENT_CODES.contains(&code.as_str()) || matches!(status, 500 | 502 | 503 | 504);
+        if (throttled || transient) && attempt < clouds.attempts {
+            clouds.pause(attempt).await;
+            continue 'retry;
+        }
+        return Err(classify(step, status, &text, &secrets));
+    }
 }
 
 /// Who a key is on AWS (Node's `AwsCallerIdentity`): its account, and its ARN.
@@ -739,6 +973,7 @@ async fn assume_role(
             Err(error) => return Err(describe_role_failure(error, true)),
         }
     }
+    let issued_at = Utc::now();
     let text = request_role_session(
         clouds,
         &server,
@@ -774,7 +1009,25 @@ async fn assume_role(
     }
     let until = DateTime::parse_from_rfc3339(&read_tag(&text, "Expiration"))
         .map(|at| at.with_timezone(&Utc))
-        .unwrap_or_else(|_| now + ChronoDuration::seconds(ROLE_SESSION_SECONDS));
+        .unwrap_or_else(|_| issued_at + ChronoDuration::seconds(ROLE_SESSION_SECONDS));
+    if !settings.connection_id.is_nil() {
+        if let Some(cache) = clouds.cache.as_deref() {
+            remember_aws_session(
+                cache,
+                RememberAwsSession {
+                    project_id: &project_id,
+                    connection_id: &settings.connection_id.to_string(),
+                    role_arn,
+                    purpose: AwsRolePurpose::CloudConnect,
+                    access_key_id: &access_key_id,
+                    issued_at_ms: issued_at.timestamp_millis(),
+                    expires_at_ms: until.timestamp_millis(),
+                },
+                Utc::now(),
+            )
+            .await;
+        }
+    }
     let keys = AwsKeys {
         access_key_id,
         secret_access_key,

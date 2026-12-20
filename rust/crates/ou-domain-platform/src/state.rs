@@ -3,6 +3,9 @@
 
 use crate::calendar_feed_cache::CalendarFeedCache;
 use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExecutor};
+use crate::maintenance_calendar::{
+    TeamMaintenanceCalendarData, TeamMaintenanceCalendarEvent, MAINTENANCE_CALENDAR_MAX_EVENTS,
+};
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
 use crate::oncall_calendar_feed::ScheduleSegments;
@@ -19,7 +22,7 @@ use crate::topology::{
 use crate::PlatformError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use ou_base_api::SubscriptionPlan;
+use ou_base_api::{AuthResolver, SubscriptionPlan};
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::{ConfigWarning, DatastoreConfig, EnvSource};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
@@ -2773,6 +2776,17 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         window_end: DateTime<Utc>,
         now: DateTime<Utc>,
     ) -> StoreResult<Vec<ScheduleSegments>>;
+    /// The project's display name, for maintenance calendar headers (`TeamMaintenanceCalendar.getProjectName`).
+    async fn read_project_name(&self, project_id: &str) -> StoreResult<Option<String>>;
+    /// The project's scheduled maintenance events overlapping `[window_start, window_end]`
+    /// with their state, called-off verdict, monitors, status pages, and labels
+    /// (`TeamMaintenanceCalendar.render`).
+    async fn read_team_maintenance_calendar(
+        &self,
+        project_id: &str,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<TeamMaintenanceCalendarData>;
 
     // -- ShortLinks ---------------------------------------------------------
     /// Looks up a short link by its 8-char `short_id`.
@@ -2961,6 +2975,8 @@ pub struct InMemoryPlatformStore {
     status_page_private_sessions: RwLock<HashMap<(String, String, String), String>>,
     status_page_notice_recipients: RwLock<HashMap<String, Vec<NoticeRecipient>>>,
     maintenances: RwLock<HashMap<(String, String), ScheduledMaintenanceRecord>>,
+    project_names: RwLock<HashMap<String, String>>,
+    team_maintenance_calendars: RwLock<HashMap<String, TeamMaintenanceCalendarData>>,
     attachment_holders: RwLock<HashMap<(AttachmentOwner, String), AttachmentHolder>>,
     files: RwLock<HashMap<String, StoredFile>>,
     forms: RwLock<HashMap<String, FormRecord>>,
@@ -3140,6 +3156,25 @@ impl InMemoryPlatformStore {
         self.maintenances
             .write()
             .insert((record.project_id.clone(), record.id.clone()), record);
+    }
+
+    /// Seeds a project's display name (used by maintenance calendar rendering in tests).
+    pub fn seed_project_name(&self, project_id: impl Into<String>, name: impl Into<String>) {
+        self.project_names
+            .write()
+            .insert(project_id.into(), name.into());
+    }
+
+    /// Seeds rich team maintenance calendar data for a project (monitors, status pages, labels,
+    /// versions, called-off flags).
+    pub fn seed_team_maintenance_calendar(
+        &self,
+        project_id: impl Into<String>,
+        data: TeamMaintenanceCalendarData,
+    ) {
+        self.team_maintenance_calendars
+            .write()
+            .insert(project_id.into(), data);
     }
 
     /// Keeps an announcement or a note with its attached files.
@@ -4221,6 +4256,95 @@ impl PlatformStore for InMemoryPlatformStore {
             .collect())
     }
 
+    async fn read_project_name(&self, project_id: &str) -> StoreResult<Option<String>> {
+        if let Some(name) = self.project_names.read().get(project_id).cloned() {
+            return Ok((!name.is_empty()).then_some(name));
+        }
+        if let Some(cal) = self.team_maintenance_calendars.read().get(project_id) {
+            if !cal.project_name.is_empty() {
+                return Ok(Some(cal.project_name.clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn read_team_maintenance_calendar(
+        &self,
+        project_id: &str,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<TeamMaintenanceCalendarData> {
+        let project_name = self
+            .read_project_name(project_id)
+            .await?
+            .unwrap_or_default();
+        if let Some(seeded) = self
+            .team_maintenance_calendars
+            .read()
+            .get(project_id)
+            .cloned()
+        {
+            let mut events: Vec<TeamMaintenanceCalendarEvent> = seeded
+                .events
+                .into_iter()
+                .filter(|ev| {
+                    let effective_end = ev.ends_at.unwrap_or(ev.starts_at);
+                    ev.starts_at <= window_end && effective_end >= window_start
+                })
+                .collect();
+            events.sort_by(|a, b| a.starts_at.cmp(&b.starts_at).then_with(|| a.id.cmp(&b.id)));
+            let is_truncated =
+                seeded.is_truncated || events.len() > MAINTENANCE_CALENDAR_MAX_EVENTS;
+            events.truncate(MAINTENANCE_CALENDAR_MAX_EVENTS);
+            return Ok(TeamMaintenanceCalendarData {
+                project_name: if seeded.project_name.is_empty() {
+                    project_name
+                } else {
+                    seeded.project_name
+                },
+                events,
+                is_truncated,
+            });
+        }
+        let status_pages = self.status_pages.read();
+        let mut events: Vec<TeamMaintenanceCalendarEvent> = self
+            .maintenances
+            .read()
+            .values()
+            .filter(|m| {
+                m.project_id == project_id && m.starts_at <= window_end && m.ends_at >= window_start
+            })
+            .map(|m| TeamMaintenanceCalendarEvent {
+                id: m.id.clone(),
+                title: m.title.clone(),
+                description: (!m.description.is_empty()).then(|| m.description.clone()),
+                starts_at: m.starts_at,
+                ends_at: Some(m.ends_at),
+                state_name: (!m.current_state_name.is_empty())
+                    .then(|| m.current_state_name.clone()),
+                is_called_off: false,
+                created_at: Some(m.updated_at),
+                updated_at: Some(m.updated_at),
+                version: Some(1),
+                monitors: Vec::new(),
+                status_pages: m
+                    .status_page_ids
+                    .iter()
+                    .filter_map(|id| status_pages.get(id).map(|sp| sp.name.clone()))
+                    .collect(),
+                labels: Vec::new(),
+            })
+            .collect();
+        events.sort_by(|a, b| a.starts_at.cmp(&b.starts_at).then_with(|| a.id.cmp(&b.id)));
+        let is_truncated = events.len() > MAINTENANCE_CALENDAR_MAX_EVENTS;
+        events.truncate(MAINTENANCE_CALENDAR_MAX_EVENTS);
+        Ok(TeamMaintenanceCalendarData {
+            project_name,
+            events,
+            is_truncated,
+        })
+    }
+
     async fn find_short_link(&self, short_id: &str) -> StoreResult<Option<ShortLinkRecord>> {
         Ok(self.short_links.read().get(short_id).cloned())
     }
@@ -4638,6 +4762,9 @@ pub struct PlatformDomainState {
     /// composed it; those routes then refuse as they did before they were
     /// served.
     pub hooked_service: Option<Arc<PgService>>,
+    /// Auth resolver used for enriching chat member props (plan & edition) when
+    /// drawing the Slack Home tab after OAuth connect.
+    pub auth_resolver: Option<Arc<dyn AuthResolver>>,
     /// What Run now applies a rule with; `None` where no server composed it, which then runs none.
     pub rule_runs: Option<Arc<dyn RuleRuns>>,
     /// Reads a calendar drawn on the maintenance calendar at once (Read now on Calendar
@@ -4646,6 +4773,10 @@ pub struct PlatformDomainState {
     /// What runs and tests the project's connections to security products; `None` where no server
     /// composed it, whose routes then refuse.
     pub security_connections: Option<Arc<SecurityConnections>>,
+    /// Starts a person's one-step `Block Address` playbook run from a case
+    /// (`ou_domain_security::playbook::run_hooks::start_one_step_run`).
+    pub one_step_block_run_starter:
+        Option<Arc<dyn crate::security_playbook_one_step::OneStepBlockRunStarter>>,
     /// The way out to the BI tools Read Now reads; `None` for the server's own, over the egress
     /// guard (`crate::data_observability::bi::server_bi_transport`).
     pub bi_transport: Option<Arc<dyn ou_security_connectors::ConnectorTransport>>,
@@ -4662,6 +4793,9 @@ pub struct PlatformDomainState {
     /// a sentence, a security case's exposure write-up); `None` on a server without OneUptime AI,
     /// where they refuse as not served.
     pub project_llm: Option<Arc<dyn ou_ai::ProjectLlm>>,
+    /// Code's task runner & repository access (`CodeTaskApiState`), used by Data Security's
+    /// Fix with AI action; `None` where no server composed it.
+    pub code_tasks: Option<Arc<ou_ai::code_task::CodeTaskApiState>>,
     /// What keeps the on-call user groups (Slack user groups, Microsoft Teams
     /// tags) in step, for the schedule page's card: the server's, with its
     /// Microsoft Teams app and its locks in Valkey; where none is set, one
@@ -4687,6 +4821,14 @@ pub struct PlatformDomainState {
     /// What the install charges for watched tables, and how a project's way to pay is read
     /// (`WatchedTableLimit`): nothing is charged where no server composed it.
     pub watched_table_billing: crate::data_observability::watched_tables::WatchedTableBilling,
+    /// Optional injectable DNS resolver for AWS load balancers in
+    /// `POST /api/security-trusted-proxies/automatic` (`None` uses the caching system resolver).
+    pub own_load_balancer_dns:
+        Option<Arc<dyn crate::security_own_load_balancers::OwnLoadBalancerDnsResolver>>,
+    /// The clouds Data Security, Cloud WAF routes, and cloud readers reach
+    /// (`ou_domain_core::cloud_savings::clouds::Clouds`): real clouds on a server,
+    /// or a local test double; `None` where none is wired.
+    pub clouds: Option<Arc<ou_domain_core::cloud_savings::clouds::Clouds>>,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -4756,20 +4898,25 @@ impl PlatformDomainState {
             workspace_cache: Arc::clone(&workspace_cache) as Arc<dyn CacheBackend>,
             workspace_lock_cache: workspace_cache,
             hooked_service: None,
+            auth_resolver: None,
             rule_runs: None,
             external_calendar_reader: None,
             security_connections: None,
+            one_step_block_run_starter: None,
             bi_transport: None,
             workspace_messaging: None,
             receiving_coverage,
             import_query_converter: None,
             project_llm: None,
+            code_tasks: None,
             workspace_user_groups: None,
             workspace_bot_posts: None,
             trial_gate: Arc::new(NothingHeldBack),
             teams_connect: crate::teams_connect::TeamsConnectApp::default(),
             slack_connect: crate::slack_connect::SlackConnectApp::default(),
             watched_table_billing: Default::default(),
+            own_load_balancer_dns: None,
+            clouds: None,
         }
     }
 
@@ -4838,6 +4985,9 @@ impl PlatformDomainState {
         state.external_calendar_reader = external_calendar_reader;
         state.teams_connect = crate::teams_connect::TeamsConnectApp::from_env(env);
         state.slack_connect = crate::slack_connect::SlackConnectApp::from_env(env);
+        state.clouds = ou_domain_core::cloud_savings::clouds::Clouds::new(Arc::new(env.clone()))
+            .ok()
+            .map(Arc::new);
         state.oauth_states_in_valkey = oauth_states.as_valkey().is_some();
         // Where the server has Valkey, every process keeps the feeds' bodies there, as Node
         // kept them in Redis; without it, this process is the whole cluster.
@@ -4938,6 +5088,21 @@ impl PlatformDomainState {
         self
     }
 
+    /// Overrides DNS resolution for AWS load balancers in automatic trusted proxies (for tests).
+    pub fn with_own_load_balancer_dns(
+        mut self,
+        dns: Arc<dyn crate::security_own_load_balancers::OwnLoadBalancerDnsResolver>,
+    ) -> Self {
+        self.own_load_balancer_dns = Some(dns);
+        self
+    }
+
+    /// Resolves project plans and edition when drawing the Slack Home tab.
+    pub fn with_auth_resolver(mut self, auth: Arc<dyn AuthResolver>) -> Self {
+        self.auth_resolver = Some(auth);
+        self
+    }
+
     /// Keeps the calendar feeds' bodies in `cache` (a test's, shared by the states it
     /// makes as a cluster's processes share Valkey).
     pub fn with_calendar_feed_cache(mut self, cache: CalendarFeedCache) -> Self {
@@ -4954,6 +5119,15 @@ impl PlatformDomainState {
     /// Runs and tests the project's connections to security products through `connections`.
     pub fn with_security_connections(mut self, connections: SecurityConnections) -> Self {
         self.security_connections = Some(Arc::new(connections));
+        self
+    }
+
+    /// Starts one-step block runs from a case through `starter`.
+    pub fn with_one_step_block_run_starter(
+        mut self,
+        starter: Arc<dyn crate::security_playbook_one_step::OneStepBlockRunStarter>,
+    ) -> Self {
+        self.one_step_block_run_starter = Some(starter);
         self
     }
 
@@ -5046,6 +5220,21 @@ impl PlatformDomainState {
     /// Attaches the project's OneUptime AI, for the routes that ask it as the person waits.
     pub fn with_project_llm(mut self, llm: Arc<dyn ou_ai::ProjectLlm>) -> Self {
         self.project_llm = Some(llm);
+        self
+    }
+
+    /// Attaches Code's task runner & repository access for Fix with AI.
+    pub fn with_code_tasks(mut self, code_tasks: Arc<ou_ai::code_task::CodeTaskApiState>) -> Self {
+        self.code_tasks = Some(code_tasks);
+        self
+    }
+
+    /// Reaches AWS / Azure / GCP through `clouds` (for server wiring or a local fake cloud in tests).
+    pub fn with_clouds(
+        mut self,
+        clouds: Arc<ou_domain_core::cloud_savings::clouds::Clouds>,
+    ) -> Self {
+        self.clouds = Some(clouds);
         self
     }
 

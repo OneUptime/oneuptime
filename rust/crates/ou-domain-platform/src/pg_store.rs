@@ -6,6 +6,7 @@
 //! import runs — read and written in the columns and shapes Node's services
 //! read and write, so either release reads what the other wrote.
 
+use crate::maintenance_calendar::TeamMaintenanceCalendarData;
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::oncall_calendar_feed::ScheduleSegments;
 use crate::security_protected_addresses::{ProtectedAddressGroup, ProtectedAddresses};
@@ -1349,6 +1350,20 @@ impl PlatformStore for PgPlatformStore {
         now: DateTime<Utc>,
     ) -> StoreResult<Vec<ScheduleSegments>> {
         self.pg_materialize_calendar_schedules(project_id, schedules, window_start, window_end, now)
+            .await
+    }
+
+    async fn read_project_name(&self, project_id: &str) -> StoreResult<Option<String>> {
+        self.pg_read_project_name(project_id).await
+    }
+
+    async fn read_team_maintenance_calendar(
+        &self,
+        project_id: &str,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<TeamMaintenanceCalendarData> {
+        self.pg_read_team_maintenance_calendar(project_id, window_start, window_end)
             .await
     }
 

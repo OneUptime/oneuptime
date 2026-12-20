@@ -29,6 +29,8 @@ const MAX_PLAINTEXT_PASSWORD_FIELDS: usize = 50;
 
 /// The kind of a content scan (`DataSecurityScanKind`).
 pub const CONTENT: &str = "Content";
+/// The kind of a telemetry scan (`DataSecurityScanKind`).
+pub const TELEMETRY: &str = "Telemetry";
 /// How a scan ended (`DataSecurityScanStatus`).
 pub const SUCCEEDED: &str = "Succeeded";
 /// It read some of what it should have.
@@ -126,6 +128,13 @@ fn finding_columns(
         ]
         .map(|(column, value)| (column.to_string(), value)),
     );
+    if let Some(sample_records) = location.sample_records.as_ref() {
+        let records = sample_records
+            .get(&found.data_type_id)
+            .cloned()
+            .unwrap_or_default();
+        columns.insert("sampleRecords".to_string(), json!(records));
+    }
     if let Some(category) = category {
         columns.insert("dataCategory".to_string(), json!(category));
     }
@@ -170,7 +179,8 @@ async fn existing_findings(
     .collect()
 }
 
-/// `writeFindings`: how many were written. One that cannot be written is logged, and the rest are.
+/// `writeFindings`: how many were written, and how many of those were newly created. One that
+/// cannot be written is logged, and the rest are.
 async fn write_findings(
     service: &PgService,
     pool: &PgPool,
@@ -178,7 +188,7 @@ async fn write_findings(
     setup: &ScanSetup,
     locations: &[LocationFindings],
     now: DateTime<Utc>,
-) -> Result<u64, String> {
+) -> Result<(u64, u64), String> {
     let mut wanted: Vec<(String, &LocationFindings, &FieldClassification)> = Vec::new();
     for location in locations {
         for classification in &location.classifications {
@@ -195,7 +205,8 @@ async fn write_findings(
         .await
         .map_err(|error| error.to_string())?;
     let findings = table("DataStoreFinding").map_err(|error| error.to_string())?;
-    let mut written = 0;
+    let mut written = 0u64;
+    let mut created = 0u64;
     for (key, location, classification) in wanted {
         let mut columns = finding_columns(location, classification, setup, now);
         let known = existing.get(&key);
@@ -213,6 +224,7 @@ async fn write_findings(
                     || known.is_some_and(|known| known.is_found_by_context)
             ),
         );
+        let is_new = known.is_none();
         let saved = match known {
             Some(known) => service
                 .update_columns_by_id_without_hooks(findings, known.id, columns)
@@ -240,14 +252,19 @@ async fn write_findings(
             }
         };
         match saved {
-            Ok(()) => written += 1,
+            Ok(()) => {
+                written += 1;
+                if is_new {
+                    created += 1;
+                }
+            }
             Err(error) => tracing::error!(
                 "DataSecurity: could not write finding {key} of store {}: {error}",
                 scan.data_store_id
             ),
         }
     }
-    Ok(written)
+    Ok((written, created))
 }
 
 /// `recordContentScan`: a scan that read the store, written down.
@@ -259,12 +276,51 @@ pub async fn record_content_scan(
     result: &ContentScanResult,
     now: DateTime<Utc>,
 ) -> Result<u64, String> {
+    let (written, _) = record_scan_with_kind(
+        service,
+        pool,
+        scan,
+        CONTENT,
+        setup.interval_in_hours,
+        setup,
+        result,
+        now,
+    )
+    .await?;
+    Ok(written)
+}
+
+/// Records a telemetry scan (`kind = "Telemetry"`, 1-hour next scan interval) and returns
+/// `(findings_written, findings_created)`.
+pub async fn record_telemetry_scan(
+    service: &PgService,
+    pool: &PgPool,
+    scan: ScanOf,
+    setup: &ScanSetup,
+    result: &ContentScanResult,
+    now: DateTime<Utc>,
+) -> Result<(u64, u64), String> {
+    record_scan_with_kind(service, pool, scan, TELEMETRY, 1, setup, result, now).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_scan_with_kind(
+    service: &PgService,
+    pool: &PgPool,
+    scan: ScanOf,
+    kind: &str,
+    interval_in_hours: i64,
+    setup: &ScanSetup,
+    result: &ContentScanResult,
+    now: DateTime<Utc>,
+) -> Result<(u64, u64), String> {
     let status = if result.is_complete {
         SUCCEEDED
     } else {
         PARTLY_SUCCEEDED
     };
-    let written = write_findings(service, pool, scan, setup, &result.locations, now).await?;
+    let (written, created) =
+        write_findings(service, pool, scan, setup, &result.locations, now).await?;
     let warnings: Vec<String> = result
         .warnings
         .iter()
@@ -277,8 +333,9 @@ pub async fn record_content_scan(
         .map(|entry| bounded(entry, 300))
         .collect();
     let whole = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
-    let row = scan_row(
+    let row = scan_row_with_kind(
         scan,
+        kind,
         status,
         now,
         [
@@ -291,24 +348,24 @@ pub async fn record_content_scan(
         ],
     );
     write_scan(service, row).await;
+    let mut state = result.next_state.clone().unwrap_or_default();
+    state.insert(
+        "plaintextPasswordFields".to_string(),
+        json!(result
+            .plaintext_password_fields
+            .iter()
+            .take(MAX_PLAINTEXT_PASSWORD_FIELDS)
+            .collect::<Vec<_>>()),
+    );
     let mut columns = Map::from_iter(
         [
             ("contentScannedAt", json!(iso(now))),
             ("contentScanStatus", json!(status)),
             (
                 "nextContentScanAt",
-                json!(iso(now + Duration::hours(setup.interval_in_hours))),
+                json!(iso(now + Duration::hours(interval_in_hours))),
             ),
-            (
-                "contentScanState",
-                json!({
-                    "plaintextPasswordFields": result
-                        .plaintext_password_fields
-                        .iter()
-                        .take(MAX_PLAINTEXT_PASSWORD_FIELDS)
-                        .collect::<Vec<_>>(),
-                }),
-            ),
+            ("contentScanState", Value::Object(state)),
             (
                 "fingerprints",
                 merged_fingerprints(pool, scan.data_store_id, result).await?,
@@ -325,7 +382,7 @@ pub async fn record_content_scan(
         .await
         .map_err(|error| error.to_string())?;
     prune_old_findings(pool, scan.data_store_id, now).await;
-    Ok(written)
+    Ok((written, created))
 }
 
 /// The store's fingerprints, those of the data types this scan found in place of the last ones.
@@ -389,12 +446,22 @@ fn scan_row<const N: usize>(
     now: DateTime<Utc>,
     read: [(&str, Value); N],
 ) -> PgRow {
+    scan_row_with_kind(scan, CONTENT, status, now, read)
+}
+
+fn scan_row_with_kind<const N: usize>(
+    scan: ScanOf,
+    kind: &str,
+    status: &str,
+    now: DateTime<Utc>,
+    read: [(&str, Value); N],
+) -> PgRow {
     let took = (now - scan.started_at).num_milliseconds().max(0);
     let mut row = Map::from_iter(
         [
             ("projectId", json!(scan.project_id.to_string())),
             ("dataStoreId", json!(scan.data_store_id.to_string())),
-            ("kind", json!(CONTENT)),
+            ("kind", json!(kind)),
             ("status", json!(status)),
             ("startedAt", json!(iso(scan.started_at))),
             ("finishedAt", json!(iso(now))),

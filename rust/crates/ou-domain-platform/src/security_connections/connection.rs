@@ -156,4 +156,9 @@ impl Connection {
         parse_json_object(self.row.get("config"), "Configuration")
             .is_ok_and(|config| config.get(key) == Some(&Value::Bool(true)))
     }
+
+    /// The connection's raw stored `blockingSettings` JSON value, if any.
+    pub fn blocking_settings_raw(&self) -> Option<&Value> {
+        self.row.get("blockingSettings")
+    }
 }

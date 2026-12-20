@@ -15,8 +15,10 @@
 //!
 //! The products themselves are `ou_security_connectors`.
 
+pub mod blocking_control;
 pub mod cases;
 pub mod connection;
+pub mod crowdsec_own_address;
 pub mod platform_health;
 pub mod poller;
 pub mod pushed;
@@ -27,7 +29,7 @@ pub mod source_alerts;
 pub mod tester;
 pub mod windows;
 
-pub use routes::{post_field_choices, post_run, post_test};
+pub use routes::{post_blocking, post_crowdsec_lift_ban, post_field_choices, post_run, post_test};
 
 use crate::security_detection::default_ssrf_policy;
 use crate::security_event_forward::send::{DestinationTransport, LiveDestinationTransport};

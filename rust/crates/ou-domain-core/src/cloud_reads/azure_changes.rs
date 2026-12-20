@@ -107,6 +107,8 @@ pub fn read_azure_activity_event(event: &Value, subscription_id: &str) -> Option
         event_id: event_id.clone(),
         operation,
         actor,
+        actor_identity: None,
+        actor_session: None,
         grants_access: None,
         changes_posture: None,
         resources: if resource_id.is_empty() {

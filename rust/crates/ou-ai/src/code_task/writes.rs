@@ -867,6 +867,49 @@ pub(crate) async fn start_for(
     repository_id: Uuid,
     message: &str,
 ) -> Result<(Uuid, String), DbError> {
+    start_for_with_links(
+        state,
+        props,
+        project_id,
+        repository_id,
+        message,
+        TurnLinks::default(),
+    )
+    .await
+}
+
+/// Like [`start_for`], linking the created task to a Data Security issue
+/// (`triggeredByDataSecurityIssueId`, Node's `DataSecurityCodeTask.requestFix`).
+pub(crate) async fn start_for_data_security_issue(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+    project_id: Uuid,
+    repository_id: Uuid,
+    issue_id: Uuid,
+    message: &str,
+) -> Result<(Uuid, String), DbError> {
+    start_for_with_links(
+        state,
+        props,
+        project_id,
+        repository_id,
+        message,
+        TurnLinks {
+            data_security_issue_id: Some(issue_id),
+            ..TurnLinks::default()
+        },
+    )
+    .await
+}
+
+async fn start_for_with_links(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+    project_id: Uuid,
+    repository_id: Uuid,
+    message: &str,
+    links: TurnLinks,
+) -> Result<(Uuid, String), DbError> {
     let repository = state
         .access(props, project_id)
         .get_readable_repository(repository_id)
@@ -884,7 +927,7 @@ pub(crate) async fn start_for(
             request: json!({ "message": message, "context": [] }),
             title: Some(&title),
             ai_insight_id: None,
-            links: TurnLinks::default(),
+            links,
         })
         .await?;
     let full_name = ou_code_host::declared_code::repository_full_name(
@@ -893,6 +936,45 @@ pub(crate) async fn start_for(
         repository.repository_name.as_deref().unwrap_or_default(),
     );
     Ok((task_id, full_name))
+}
+
+/// Starts a `FixSensitiveDataInTelemetry` code-fix run for `props` in `repository_id`
+/// (`TelemetryLeakFix.start` -> `CodeTaskAccess.getReadableRepository`, `CodeTaskGate.assertCanStart`,
+/// `SubjectCodeFixRun.enqueueSubjectCodeFixRun`): returns the queued run's id and the repository's
+/// full name.
+pub(crate) async fn enqueue_telemetry_leak_fix(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+    project_id: Uuid,
+    repository_id: Uuid,
+    task_context: Map<String, Value>,
+) -> Result<(Uuid, String), DbError> {
+    let repository = state
+        .access(props, project_id)
+        .get_readable_repository(repository_id)
+        .await?;
+    assert_can_start(state, props, project_id, &repository).await?;
+    let run_id = crate::code_fix::subject_run::enqueue(
+        state.db(),
+        state.pool(),
+        crate::code_fix::subject_run::SubjectRun {
+            project_id,
+            task_type: Some(CodeFixTaskType::FixSensitiveDataInTelemetry),
+            incident_id: None,
+            alert_id: None,
+            user_id: user_of(props),
+            task_context,
+            llm_provider_id: None,
+            code_repository_id: Some(repository.id),
+        },
+    )
+    .await?;
+    let full_name = ou_code_host::declared_code::repository_full_name(
+        repository.name.as_deref().unwrap_or_default(),
+        repository.organization_name.as_deref().unwrap_or_default(),
+        repository.repository_name.as_deref().unwrap_or_default(),
+    );
+    Ok((run_id, full_name))
 }
 
 /// A task an agent asks to start over MCP (`start_code_task`), its repository read as the

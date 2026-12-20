@@ -226,6 +226,8 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
         guard: &ThisMachine,
         encryption_secret: SECRET,
         previous_encryption_secret: None,
+        transport: None,
+        env: None,
     };
 
     // The first collection: every table and the view found, the excluded table left out.
@@ -438,7 +440,7 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
         Some("public.orders.email")
     );
 
-    // A store of a kind this server does not read says so, and is tried again later.
+    // A Snowflake store with an incomplete connection string fails with Snowflake's own error.
     assert!(collect_store(&ctx, project_id, snowflake).await?.is_none());
     let state = store_state(&pool, snowflake).await?;
     assert_eq!(
@@ -447,9 +449,13 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
             .as_deref(),
         Some("Failed")
     );
-    assert_eq!(
-        state.try_get::<Option<String>, _>("tableHealthMessage")?.as_deref(),
-        Some("OneUptime does not collect Snowflake stores on this server yet: it collects PostgreSQL, MySQL and MariaDB databases.")
+    assert!(
+        state
+            .try_get::<Option<String>, _>("tableHealthMessage")?
+            .as_deref()
+            .is_some_and(|m| m.contains("Snowflake connection")),
+        "{:?}",
+        state.try_get::<Option<String>, _>("tableHealthMessage")?
     );
     // A probe's store is its probe's.
     assert!(collect_store(&ctx, project_id, probe_store)
@@ -547,6 +553,8 @@ async fn a_store_is_collected_at_the_address_its_guard_approved_never_by_its_nam
         guard: &guard,
         encryption_secret: SECRET,
         previous_encryption_secret: None,
+        transport: None,
+        env: None,
     };
     let collected = collect_store(&ctx, project_id, store_id).await?;
     let state = store_state(&pool, store_id).await?;
@@ -592,6 +600,8 @@ async fn a_store_on_the_loopback_is_refused_and_its_password_never_said() -> Tes
         guard: &guard,
         encryption_secret: SECRET,
         previous_encryption_secret: None,
+        transport: None,
+        env: None,
     };
     assert!(collect_store(&ctx, project_id, store_id).await?.is_none());
     let state = store_state(&pool, store_id).await?;
@@ -682,6 +692,8 @@ async fn a_check_keeps_a_masked_sample_of_its_failing_rows_where_the_project_kee
         guard: &ThisMachine,
         encryption_secret: SECRET,
         previous_encryption_secret: None,
+        transport: None,
+        env: None,
     };
     collect_store(&ctx, project_id, store_id)
         .await?

@@ -5,7 +5,9 @@
 //! Whoever may change a connection may run and test it. Its credentials are read here and never
 //! returned.
 
+use super::blocking_control;
 use super::connection::Connection;
+use super::crowdsec_own_address::lift_crowdsec_ban;
 use super::run::{RunOptions, RunType};
 use super::run_executor::RunRequest;
 use super::tester::REQUEST_TIMEOUT;
@@ -35,7 +37,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// What each of the routes asks of its caller.
+/// What each of the diagnostics/run routes asks of its caller.
 static CHECKS: [Check; 4] = [
     Check::SignedIn,
     Check::ProductOn(ProductKey::SecurityEvents),
@@ -48,6 +50,38 @@ static CHECKS: [Check; 4] = [
         "Project Owners, Project Admins, and Security Admins can run connection diagnostics.",
     ),
 ];
+
+/// What `/:connectionId/crowdsec/lift-ban` asks of its caller (`LIFT_CROWDSEC_BAN_REFUSED_MESSAGE`).
+static LIFT_CROWDSEC_BAN_CHECKS: [Check; 4] = [
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::SecurityEvents),
+    Check::Member,
+    Check::Permitted(
+        Permissions::Of(
+            Model::Table("SecurityEventConnection"),
+            DatabaseRequestType::Update,
+        ),
+        "Project Owners, Project Admins and Security Admins can lift CrowdSec's bans through a connection. Ask one of them, or lift it on the CrowdSec host.",
+    ),
+];
+
+/// What `/:connectionId/blocking/:action` asks of its caller (`BLOCKING_REFUSED_MESSAGE`).
+static BLOCKING_CHECKS: [Check; 4] = [
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::SecurityEvents),
+    Check::Member,
+    Check::Permitted(
+        Permissions::Of(
+            Model::Table("SecurityEventConnection"),
+            DatabaseRequestType::Update,
+        ),
+        "Project Owners, Project Admins and Security Admins can turn blocking on and off.",
+    ),
+];
+
+/// Supported actions for `POST /security-event-connection/:connectionId/blocking/:action`
+/// (`BLOCKING_ACTIONS`).
+const BLOCKING_ACTIONS: [&str; 4] = ["check", "turn-on", "turn-off", "put-back"];
 
 const INVALID_CONNECTION_ID: &str = "A valid connection ID is required.";
 
@@ -138,8 +172,21 @@ async fn answered<'a, F>(
 where
     F: std::future::Future<Output = Result<Value, PlatformError>>,
 {
+    answered_with(&CHECKS, state, headers, params, answer).await
+}
+
+async fn answered_with<'a, F>(
+    checks: &'static [Check],
+    state: &'a PlatformDomainState,
+    headers: &'a RequestHeaders,
+    params: &HashMap<String, String>,
+    answer: impl FnOnce(Caller<'a>) -> F,
+) -> Response
+where
+    F: std::future::Future<Output = Result<Value, PlatformError>>,
+{
     let refused = first_refusal(
-        &CHECKS,
+        checks,
         Envelope::Thrown,
         state,
         headers,
@@ -158,6 +205,117 @@ where
         Ok(body) => Json(body).into_response(),
         Err(error) => error.into_response(),
     }
+}
+
+/// `POST /security-event-connection/:connectionId/crowdsec/lift-ban`: lifts CrowdSec's active
+/// non-OneUptime decisions on one of the project's own addresses through the connection's Local
+/// API (`SecurityEventConnectionAPI`).
+pub async fn post_crowdsec_lift_ban(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(params): Path<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    let body = members(&body);
+    let connection_id_raw = params.get("connectionId").cloned().unwrap_or_default();
+    answered_with(
+        &LIFT_CROWDSEC_BAN_CHECKS,
+        &state,
+        &headers,
+        &params,
+        |caller| async move {
+            let connection_id = Uuid::parse_str(&connection_id_raw)
+                .ok()
+                .filter(|_| connection_id_raw.len() == 36)
+                .ok_or_else(|| bad_data(INVALID_CONNECTION_ID))?;
+            let value = body
+                .get("value")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let security_case_id = body
+                .get("securityCaseId")
+                .and_then(Value::as_str)
+                .filter(|id| id.len() == 36)
+                .and_then(|id| Uuid::parse_str(id).ok());
+            let user_id = caller
+                .props
+                .user_id
+                .as_deref()
+                .and_then(|id| Uuid::parse_str(id).ok());
+            let ended = lift_crowdsec_ban(
+                caller.runs,
+                caller.project_id,
+                connection_id,
+                value,
+                security_case_id,
+                user_id,
+            )
+            .await?;
+            Ok(json!({ "ended": ended }))
+        },
+    )
+    .await
+}
+
+/// `POST /security-event-connection/:connectionId/blocking/:action`: turns Cloudflare blocking on
+/// or off, checks write permissions, or requests Put It Back (`SecurityEventConnectionAPI`).
+pub async fn post_blocking(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(params): Path<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    let body = members(&body);
+    let action = params.get("action").cloned().unwrap_or_default();
+    let connection_id = params.get("connectionId").cloned().unwrap_or_default();
+    answered_with(
+        &BLOCKING_CHECKS,
+        &state,
+        &headers,
+        &params,
+        |caller| async move {
+            if !BLOCKING_ACTIONS.contains(&action.as_str()) {
+                let excerpt: String = action.chars().take(40).collect();
+                return Err(bad_data(format!(
+                    "Blocking has no \"{excerpt}\": choose check, turn-on, turn-off or put-back."
+                )));
+            }
+            let connection = caller.connection(&connection_id).await?;
+            let now = Utc::now();
+            match action.as_str() {
+                "check" => {
+                    let result = blocking_control::check(caller.runs, &connection, &body).await?;
+                    Ok(json!({
+                        "isReady": result.is_ready,
+                        "checks": result.checks,
+                    }))
+                }
+                "turn-on" => {
+                    let result = blocking_control::turn_on(
+                        caller.runs,
+                        &connection,
+                        &body,
+                        caller.props,
+                        now,
+                    )
+                    .await?;
+                    Ok(json!({
+                        "isOn": result.is_ready,
+                        "checks": result.checks,
+                    }))
+                }
+                "turn-off" => {
+                    blocking_control::turn_off(caller.runs, &connection, &body, now).await?;
+                    Ok(json!({ "isOn": false }))
+                }
+                _ => {
+                    blocking_control::put_back(caller.runs, &connection, &body, now).await?;
+                    Ok(json!({ "isOn": true }))
+                }
+            }
+        },
+    )
+    .await
 }
 
 /// `POST /security-event-connection/:connectionId/run`: queues a test, a poll, a preview or an

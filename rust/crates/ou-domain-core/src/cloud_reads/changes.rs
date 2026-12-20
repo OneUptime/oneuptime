@@ -12,13 +12,16 @@
 //!   ([`ResourceIndex`]), and under the account's `CloudAccount` row.
 //! - What cannot be written is handed back ([`RecordOutcome::unwritten`]) and its claims let go,
 //!   so the lane reads that stretch again.
-//!
-//! Not ported here: Node marked a change OneUptime AI made (`CloudAiChangeAttribution`) and one
-//! made in the session OneUptime signs in to an AWS role with (`OneUptimeAwsSessions`). Without
-//! them the change is recorded as anyone's, as Node recorded it when it could not tell.
+//! - Changes made by the account's Cloud AI agent are attributed to OneUptime AI and linked to
+//!   their runner job, step, remediation suggestion, AI run, and incident or alert
+//!   ([`super::ai_change_attribution`]).
+//! - Changes made in OneUptime's own AWS role session (remembered on `AssumeRole`) are marked
+//!   `oneuptime-cloud-connection` ([`super::oneuptime_aws_sessions`]).
 
+use super::ai_change_attribution::{read_attribution, CloudAiChangeMatch};
+use super::oneuptime_aws_sessions::{find_own_changes, AwsCallerSession, OneUptimeAwsSessionKey};
 use chrono::{DateTime, Utc};
-use ou_cache::AtomicCacheBackend;
+use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_db_ch::change_events::{
     build_change_event_db_row, ParsedChangeEventEntry, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
     MAX_CHANGE_EVENT_DESCRIPTION_LENGTH, MAX_CHANGE_EVENT_TITLE_LENGTH,
@@ -61,7 +64,20 @@ pub mod attribute {
     pub const CLOUD_GRANTS_ACCESS: &str = "oneuptime.cloud.grants_access";
     pub const CLOUD_CHANGES_POSTURE: &str = "oneuptime.cloud.changes_posture";
     pub const CLOUD_ACCOUNT_RECORD_ID: &str = "oneuptime.cloud_account.id";
+    pub const MADE_BY: &str = "oneuptime.change.made_by";
+    pub const RUNNER_JOB_ID: &str = "oneuptime.runner_job.id";
+    pub const AUTO_REMEDIATION_SUGGESTION_ID: &str = "oneuptime.auto_remediation_suggestion.id";
+    pub const AI_STEP: &str = "oneuptime.ai.step";
+    pub const AI_RUN_ID: &str = "oneuptime.ai_run.id";
+    pub const INCIDENT_ID: &str = "oneuptime.incident.id";
+    pub const ALERT_ID: &str = "oneuptime.alert.id";
 }
+
+/// Value of `oneuptime.change.made_by` when OneUptime AI made the change (`ChangeEventSource.OneUptimeAi`).
+pub const MADE_BY_ONEUPTIME_AI: &str = "oneuptime-ai";
+/// Value of `oneuptime.change.made_by` when OneUptime's own AWS session made the change
+/// (`CHANGE_MADE_BY_CLOUD_CONNECTION`).
+pub const MADE_BY_CLOUD_CONNECTION: &str = "oneuptime-cloud-connection";
 
 /// Whether a change is something someone did, or the provider's own event about the account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +111,10 @@ pub struct CloudChange {
     pub operation: String,
     /// Who did it: an IAM user or role, an Azure caller, a Google principal.
     pub actor: String,
+    /// AWS: CloudTrail's `userIdentity.arn`, used to recognize the account's Cloud AI agent.
+    pub actor_identity: Option<String>,
+    /// AWS: who signed the call when it could be OneUptime's own session (`OneUptimeAwsSessions`).
+    pub actor_session: Option<AwsCallerSession>,
     /// Whether it gave someone outside access (a snapshot shared), when the log says.
     pub grants_access: Option<bool>,
     /// Whether it changed how a resource is protected (a table's encryption), when it says.
@@ -326,11 +346,23 @@ impl ResourceIndex {
     }
 }
 
-/// One change as a change event (`buildCloudChangeEntry`).
+/// One change as a change event (`buildCloudChangeEntry`), without AI or own-session attribution.
 pub fn build_entry(
     change: &CloudChange,
     resource: Option<&IndexEntry>,
     account_record_id: Option<Uuid>,
+) -> ParsedChangeEventEntry {
+    build_entry_with_attribution(change, resource, account_record_id, None, None)
+}
+
+/// One change as a change event (`buildCloudChangeEntry`), with optional OneUptime AI and
+/// OneUptime AWS session attribution.
+pub fn build_entry_with_attribution(
+    change: &CloudChange,
+    resource: Option<&IndexEntry>,
+    account_record_id: Option<Uuid>,
+    made_by_oneuptime_ai: Option<&CloudAiChangeMatch>,
+    made_in_own_session: Option<&OneUptimeAwsSessionKey>,
 ) -> ParsedChangeEventEntry {
     let subject = resource
         .map(|resource| resource.name.clone())
@@ -443,6 +475,31 @@ pub fn build_entry(
     if let Some(account) = account_record_id {
         put(attribute::CLOUD_ACCOUNT_RECORD_ID, account.to_string());
     }
+    if !health {
+        if let Some(ai_match) = made_by_oneuptime_ai {
+            put(attribute::MADE_BY, MADE_BY_ONEUPTIME_AI.to_string());
+            if let Some(job) = &ai_match.job {
+                put(attribute::RUNNER_JOB_ID, job.job_id.to_string());
+                put(attribute::AI_STEP, job.step.as_str().to_string());
+                if let Some(suggestion_id) = job.suggestion_id {
+                    put(
+                        attribute::AUTO_REMEDIATION_SUGGESTION_ID,
+                        suggestion_id.to_string(),
+                    );
+                }
+                if let Some(ai_run_id) = job.ai_run_id {
+                    put(attribute::AI_RUN_ID, ai_run_id.to_string());
+                }
+                if let Some(incident_id) = job.incident_id {
+                    put(attribute::INCIDENT_ID, incident_id.to_string());
+                } else if let Some(alert_id) = job.alert_id {
+                    put(attribute::ALERT_ID, alert_id.to_string());
+                }
+            }
+        } else if made_in_own_session.is_some() {
+            put(attribute::MADE_BY, MADE_BY_CLOUD_CONNECTION.to_string());
+        }
+    }
 
     ParsedChangeEventEntry {
         time: Some(change.time),
@@ -472,11 +529,13 @@ pub struct RecordOutcome {
     pub unwritten: Vec<String>,
 }
 
-/// Where the changes go: the shared cache that claims them, and ClickHouse.
+/// Where the changes go: the shared cache that claims them and recalls OneUptime's own AWS
+/// session keys, and ClickHouse.
 #[derive(Clone, Copy)]
 pub struct ChangeSink<'a> {
     pub pool: &'a PgPool,
     pub claims: Option<&'a dyn AtomicCacheBackend>,
+    pub cache: Option<&'a dyn CacheBackend>,
     pub clickhouse: Option<&'a ClickHouseClient>,
 }
 
@@ -484,6 +543,7 @@ impl std::fmt::Debug for ChangeSink<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChangeSink")
             .field("has_claims", &self.claims.is_some())
+            .field("has_cache", &self.cache.is_some())
             .field("has_clickhouse", &self.clickhouse.is_some())
             .finish()
     }
@@ -590,6 +650,7 @@ async fn find_account(
 /// (`buildRows`).
 async fn build_rows<'c>(
     pool: &PgPool,
+    cache: Option<&dyn CacheBackend>,
     project_id: Uuid,
     provider: &str,
     pending: &[Pending<'c>],
@@ -602,27 +663,63 @@ async fn build_rows<'c>(
         }
     }
     let mut rows = Vec::with_capacity(pending.len());
+    let project_id_text = project_id.to_string();
     for account_id in accounts {
         let index = load_index(pool, project_id, provider, account_id).await?;
         let account = find_account(pool, project_id, provider, account_id).await?;
-        for entry in pending
+        let account_pending: Vec<Pending<'c>> = pending
             .iter()
+            .copied()
             .filter(|entry| entry.change.account_id == account_id)
-        {
+            .collect();
+        let account_changes: Vec<&CloudChange> =
+            account_pending.iter().map(|entry| entry.change).collect();
+        let ai_attribution = match account {
+            Some(account_record_id) => Some(
+                read_attribution(
+                    pool,
+                    project_id,
+                    provider,
+                    account_record_id,
+                    account_id,
+                    &account_changes,
+                    &index,
+                    now,
+                )
+                .await,
+            ),
+            None => None,
+        };
+        let own_sessions = if provider == "aws" {
+            find_own_changes(cache, &project_id_text, &account_changes).await
+        } else {
+            HashMap::new()
+        };
+        for (idx, entry) in account_pending.into_iter().enumerate() {
             let resource = entry
                 .change
                 .resources
                 .iter()
                 .find_map(|touched| index.find(touched));
+            let made_by_ai = ai_attribution
+                .as_ref()
+                .and_then(|attr| attr.match_change(entry.change, resource.map(|r| r.id)));
+            let own_session = own_sessions.get(&idx);
             let row = build_change_event_db_row(
-                &build_entry(entry.change, resource, account),
-                &project_id.to_string(),
+                &build_entry_with_attribution(
+                    entry.change,
+                    resource,
+                    account,
+                    made_by_ai.as_ref(),
+                    own_session,
+                ),
+                &project_id_text,
                 None,
                 DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
                 None,
                 now,
             );
-            rows.push((*entry, row));
+            rows.push((entry, row));
         }
     }
     Ok(rows)
@@ -662,7 +759,7 @@ pub async fn record(
     };
     let built = match sink.clickhouse {
         None => Err("ClickHouse is not configured".to_string()),
-        Some(_) => build_rows(sink.pool, project_id, provider, &pending, now)
+        Some(_) => build_rows(sink.pool, sink.cache, project_id, provider, &pending, now)
             .await
             .map_err(|error| error.to_string()),
     };
@@ -786,6 +883,11 @@ pub(crate) mod json {
             event_id: text(value, "eventId"),
             operation: text(value, "operation"),
             actor: text(value, "actor"),
+            actor_identity: value
+                .get("actorIdentity")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            actor_session: None,
             grants_access: value.get("grantsAccess").and_then(Value::as_bool),
             changes_posture: value.get("changesPosture").and_then(Value::as_bool),
             resources: value
@@ -918,6 +1020,193 @@ mod tests {
         assert_eq!(change_title(" op ", "", false), "op");
         assert_eq!(change_title("op", " ", true), "Failed: op");
         assert_eq!(clamp(&"é".repeat(10), 5), "éééé…");
+        Ok(())
+    }
+
+    #[test]
+    fn attributed_entries_write_oneuptime_ai_and_own_session_attributes() -> TestResult {
+        use crate::cloud_reads::ai_change_attribution::{CloudAiChangeJob, CloudAiChangeStep};
+        use crate::cloud_reads::oneuptime_aws_sessions::AwsRolePurpose;
+
+        let job_id = Uuid::new_v4();
+        let suggestion_id = Uuid::new_v4();
+        let ai_run_id = Uuid::new_v4();
+        let incident_id = Uuid::new_v4();
+        let alert_id = Uuid::new_v4();
+        let account_row = Uuid::new_v4();
+        let service_row = Uuid::new_v4();
+
+        let change = CloudChange {
+            kind: ChangeKind::Change,
+            provider: "aws".to_string(),
+            account_id: "123456789012".to_string(),
+            region: "us-east-1".to_string(),
+            time: Utc::now(),
+            event_id: "evt-ai".to_string(),
+            operation: "ecs:UpdateService".to_string(),
+            actor: "oneuptime-ai-scale-out-1a2b3c4d".to_string(),
+            actor_identity: Some(
+                "arn:aws:sts::123456789012:assumed-role/OneUptimeAiAgentWrite/oneuptime-ai-scale-out-1a2b3c4d"
+                    .to_string(),
+            ),
+            actor_session: None,
+            grants_access: None,
+            changes_posture: None,
+            resources: vec![TouchedResource {
+                id: "arn:aws:ecs:us-east-1:123456789012:service/prod/checkout-api".to_string(),
+                resource_type: None,
+            }],
+            failed: false,
+            title: None,
+            description: None,
+        };
+        let resource = IndexEntry {
+            id: service_row,
+            name: "checkout-api".to_string(),
+        };
+        let fix_job = CloudAiChangeJob {
+            job_id,
+            step: CloudAiChangeStep::Fix,
+            from: Utc::now(),
+            to: Some(Utc::now()),
+            target_id: None,
+            target_row_id: Some(service_row),
+            suggestion_id: Some(suggestion_id),
+            ai_run_id: Some(ai_run_id),
+            incident_id: Some(incident_id),
+            alert_id: Some(alert_id),
+        };
+        let own_session = OneUptimeAwsSessionKey {
+            connection_id: Uuid::new_v4().to_string(),
+            role_arn: "arn:aws:iam::123456789012:role/OneUptimeReadOnly".to_string(),
+            purpose: AwsRolePurpose::CloudConnect,
+            issued_at_ms: 1000,
+            expires_at_ms: 2000,
+        };
+
+        // AI fix takes precedence over own session and writes incidentId (not alertId when both set).
+        let entry = build_entry_with_attribution(
+            &change,
+            Some(&resource),
+            Some(account_row),
+            Some(&CloudAiChangeMatch {
+                job: Some(fix_job.clone()),
+            }),
+            Some(&own_session),
+        );
+        assert_eq!(
+            entry.attributes.get(attribute::MADE_BY).map(String::as_str),
+            Some(MADE_BY_ONEUPTIME_AI)
+        );
+        assert_eq!(
+            entry
+                .attributes
+                .get(attribute::RUNNER_JOB_ID)
+                .map(String::as_str),
+            Some(job_id.to_string().as_str())
+        );
+        assert_eq!(
+            entry.attributes.get(attribute::AI_STEP).map(String::as_str),
+            Some("fix")
+        );
+        assert_eq!(
+            entry
+                .attributes
+                .get(attribute::AUTO_REMEDIATION_SUGGESTION_ID)
+                .map(String::as_str),
+            Some(suggestion_id.to_string().as_str())
+        );
+        assert_eq!(
+            entry
+                .attributes
+                .get(attribute::AI_RUN_ID)
+                .map(String::as_str),
+            Some(ai_run_id.to_string().as_str())
+        );
+        assert_eq!(
+            entry
+                .attributes
+                .get(attribute::INCIDENT_ID)
+                .map(String::as_str),
+            Some(incident_id.to_string().as_str())
+        );
+        assert!(!entry.attributes.contains_key(attribute::ALERT_ID));
+
+        // Alert + rollback.
+        let rollback = build_entry_with_attribution(
+            &change,
+            None,
+            Some(account_row),
+            Some(&CloudAiChangeMatch {
+                job: Some(CloudAiChangeJob {
+                    step: CloudAiChangeStep::Rollback,
+                    incident_id: None,
+                    alert_id: Some(alert_id),
+                    ..fix_job.clone()
+                }),
+            }),
+            None,
+        );
+        assert_eq!(
+            rollback
+                .attributes
+                .get(attribute::AI_STEP)
+                .map(String::as_str),
+            Some("rollback")
+        );
+        assert_eq!(
+            rollback
+                .attributes
+                .get(attribute::ALERT_ID)
+                .map(String::as_str),
+            Some(alert_id.to_string().as_str())
+        );
+        assert!(!rollback.attributes.contains_key(attribute::INCIDENT_ID));
+
+        // AI match without a job sets made_by only.
+        let no_job = build_entry_with_attribution(
+            &change,
+            None,
+            Some(account_row),
+            Some(&CloudAiChangeMatch { job: None }),
+            None,
+        );
+        assert_eq!(
+            no_job
+                .attributes
+                .get(attribute::MADE_BY)
+                .map(String::as_str),
+            Some(MADE_BY_ONEUPTIME_AI)
+        );
+        assert!(!no_job.attributes.contains_key(attribute::RUNNER_JOB_ID));
+        assert!(!no_job.attributes.contains_key(attribute::AI_STEP));
+
+        // Own AWS session sets oneuptime-cloud-connection.
+        let own = build_entry_with_attribution(
+            &change,
+            None,
+            Some(account_row),
+            None,
+            Some(&own_session),
+        );
+        assert_eq!(
+            own.attributes.get(attribute::MADE_BY).map(String::as_str),
+            Some(MADE_BY_CLOUD_CONNECTION)
+        );
+
+        // Health events never receive made_by even if passed.
+        let health = CloudChange {
+            kind: ChangeKind::Health,
+            ..change
+        };
+        let health_entry = build_entry_with_attribution(
+            &health,
+            None,
+            Some(account_row),
+            Some(&CloudAiChangeMatch { job: Some(fix_job) }),
+            Some(&own_session),
+        );
+        assert!(!health_entry.attributes.contains_key(attribute::MADE_BY));
         Ok(())
     }
 }

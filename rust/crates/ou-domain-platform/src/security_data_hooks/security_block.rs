@@ -61,6 +61,16 @@ const BLOCK_SELECT: [&str; 11] = [
 /// A block's case, under either name a write gives it.
 const CASE_KEYS: [&str; 2] = ["securityCaseId", "securityCase"];
 
+/// Internal `CreateBy.misc_data_props` flag set only by server-side Challenge This Network
+/// (`SecurityBlockService.acknowledgedNetworks`, `#10354`). Stripped from HTTP requests by
+/// `ou-base-api`'s `__` prefix guard so direct API creates of ASNs are always refused.
+pub const ACKNOWLEDGES_UNCHECKED_NETWORK_KEY: &str =
+    "__ou_security_block_acknowledges_unchecked_network";
+
+/// The automatic response policy's name, passed in `misc_data_props` on root creates so the
+/// timeline line names the policy ("The Scanners policy challenged ...").
+pub const POLICY_NAME_KEY: &str = "securityAutomaticResponsePolicyName";
+
 /// What protects a value from being blocked, as OneUptime reads it
 /// (`SecurityProtectionCheck`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,7 +202,7 @@ fn bad(message: impl Into<String>) -> DbError {
 /// Whether the caller may go past what everyone may: a person or an API key with Security
 /// Admin, Project Admin or Project Owner, or a master admin; never OneUptime's own writes,
 /// whatever they act for (`mayGoPastLimits`).
-pub(crate) fn may_go_past_limits(props: &InteractionProps, project_id: &str) -> bool {
+pub fn may_go_past_limits(props: &InteractionProps, project_id: &str) -> bool {
     if props.is_root {
         return false;
     }
@@ -202,7 +212,7 @@ pub(crate) fn may_go_past_limits(props: &InteractionProps, project_id: &str) -> 
 /// The active block of `project_id` that covers `read` where it is to be enforced, if any: one of
 /// the same value, else - for an address - the narrowest active range that holds it
 /// (`findCoveringBlock`). Read as OneUptime: a block is in force whoever asks.
-pub(crate) async fn find_covering_block_row(
+pub async fn find_covering_block_row(
     service: &PgService,
     project_id: &str,
     read: &IndicatorValue,
@@ -422,6 +432,7 @@ impl SecurityBlockHooks {
         ctx: HookContext<'_>,
         readied: &Readied,
         props: &InteractionProps,
+        acknowledges_unchecked_network: bool,
         now: DateTime<Utc>,
     ) -> Result<Option<String>, DbError> {
         let value = &readied.read.value;
@@ -429,8 +440,8 @@ impl SecurityBlockHooks {
             return Ok(Some(already_blocked_message(value, &by)));
         }
         // A network by its ASN: no list says which addresses it holds, so only a person who
-        // said they know that blocks it, and never through a create.
-        if readied.read.indicator_type == IndicatorType::Asn {
+        // said they know that blocks it, and never through a direct API create.
+        if readied.read.indicator_type == IndicatorType::Asn && !acknowledges_unchecked_network {
             return Ok(Some(asn_unchecked_message(value)));
         }
         let protection = self
@@ -467,8 +478,20 @@ impl ModelHooks for SecurityBlockHooks {
     ) -> Result<OnCreate, DbError> {
         let now = now();
         let readied = normalize(&mut create_by.data, &create_by.props, now).map_err(bad)?;
+        let acknowledges_unchecked_network = !create_by.props.is_root
+            && create_by
+                .misc_data_props
+                .get(ACKNOWLEDGES_UNCHECKED_NETWORK_KEY)
+                == Some(&Value::Bool(true))
+            && may_go_past_limits(&create_by.props, &readied.project_id);
         if let Some(refusal) = self
-            .check_targets(ctx, &readied, &create_by.props, now)
+            .check_targets(
+                ctx,
+                &readied,
+                &create_by.props,
+                acknowledges_unchecked_network,
+                now,
+            )
             .await?
         {
             return Err(bad(refusal));
@@ -530,6 +553,17 @@ impl ModelHooks for SecurityBlockHooks {
                             Some(reach),
                         )
                     });
+                let policy_name = if on_create.create_by.props.is_root {
+                    on_create
+                        .create_by
+                        .misc_data_props
+                        .get(POLICY_NAME_KEY)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                } else {
+                    None
+                };
                 let markdown = block_added_markdown(&BlockAdded {
                     value: text_of(data, "value").unwrap_or_default(),
                     indicator_type,
@@ -549,7 +583,7 @@ impl ModelHooks for SecurityBlockHooks {
                     expires_at: data.get("expiresAt").and_then(date_of),
                     reason: text_of(data, "reason"),
                     has_destinations,
-                    policy_name: None,
+                    policy_name,
                 });
                 let props = &on_create.create_by.props;
                 let line = TimelineLine {

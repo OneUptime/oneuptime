@@ -9,11 +9,12 @@ use ou_auth::store::{IdentityStore, InMemoryIdentityStore, UserRecord};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState};
 use ou_cache::{CacheError, PubSubBackend, ValkeyCacheBackend};
 use ou_db_pg::{
-    find_table, InMemoryPgExecutor, InteractionProps, PgRow, PgService, PgServiceConfig,
-    RealtimeEvent, RealtimeEventEmitter, UserPermission, UserTenantAccessPermission,
+    find_table, InMemoryPgExecutor, InteractionProps, PgExecutor, PgRow, PgService,
+    PgServiceConfig, RealtimeEvent, RealtimeEventEmitter, SqlxPgExecutor, UpdateBy, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_realtime::*;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -492,6 +493,43 @@ async fn heard_in(ws: &mut Ws, room: &str) -> Result<Value, Box<dyn std::error::
     Err(format!("nothing was heard in {room}").into())
 }
 
+/// Asserts that `ws` receives no event in `room` over a short settle window.
+async fn heard_nothing_in(ws: &mut Ws, room: &str) -> TestResult {
+    let prefix = format!("42[\"{room}\",");
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(350);
+    while let Ok(Some(frame)) = tokio::time::timeout_at(deadline, ws.next()).await {
+        if let Message::Text(text) = frame? {
+            if text.starts_with(&prefix) {
+                return Err(format!("unexpected event in {room}: {text}").into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Drains `ClusterMessage::ReadersBefore` questions sent for `project` over `rx`.
+async fn readers_before_for(
+    rx: &mut mpsc::Receiver<ClusterMessage>,
+    project: &str,
+) -> Vec<(String, Vec<String>)> {
+    let mut asked = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+    while let Ok(Some(message)) = tokio::time::timeout_at(deadline, rx.recv()).await {
+        if let ClusterMessage::ReadersBefore {
+            tenant_id,
+            model_name,
+            model_ids,
+            ..
+        } = message
+        {
+            if tenant_id.eq_ignore_ascii_case(project) {
+                asked.push((model_name, model_ids));
+            }
+        }
+    }
+    asked
+}
+
 #[tokio::test]
 async fn a_write_on_one_replica_reaches_the_pages_of_every_replica() -> TestResult {
     let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
@@ -607,4 +645,380 @@ fn edit_of(incident: &str) -> String {
         .transact()
         .encode_state_as_update_v1(&yrs::StateVector::default());
     base64::engine::general_purpose::STANDARD.encode(update)
+}
+
+/// Issue #15861 end-to-end over real PostgreSQL + real Valkey + WebSocket:
+/// - No-op scalar, read-narrowing (`isPrivate`), M2M (`labels`), and already-on switch
+///   (`isArchived`) updates emit ZERO live-update frames to open pages and send ZERO
+///   `ReadersBefore` cluster questions.
+/// - An already-on switch preserves `archivedAt`, `archivedByUserId`, and `lastModifiedByUserId`.
+/// - A DB-computed column (`UpdateBy.row_write_sql`) emits when PostgreSQL stores a changed value
+///   (public incident `isVisibleOnStatusPage: false -> true`) and stays quiet when PostgreSQL
+///   evaluates to the value already stored (public incident already `true`, or private incident
+///   staying `false`).
+/// - A real read-narrowing update (`isPrivate: false -> true`) sends `ReadersBefore` and delivers
+///   the update to the open page that could read the incident before so it drops it.
+#[tokio::test]
+async fn unchanged_updates_emit_nothing_while_real_and_db_computed_changes_emit_over_pg_and_valkey(
+) -> TestResult {
+    let Some(valkey_url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+
+    let cluster = Cluster::new();
+    let (project, member_token) = cluster.member().await?;
+    let project_uuid = Uuid::parse_str(&project)?;
+    let state_uuid = Uuid::new_v4();
+    let severity_uuid = Uuid::new_v4();
+    let label_uuid = Uuid::new_v4();
+    let owner_one = Uuid::new_v4();
+    let owner_two = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Realtime PG', $2)"#,
+    )
+    .bind(project_uuid)
+    .bind(format!("realtime-pg-{project_uuid}"))
+    .execute(&pool)
+    .await?;
+    for (uid, slug) in [(owner_one, "owner-one"), (owner_two, "owner-two")] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "slug") VALUES ($1, 1, $2, $3)"#,
+        )
+        .bind(uid)
+        .bind(format!("{slug}-{uid}@example.com"))
+        .bind(format!("{slug}-{uid}"))
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Investigating', 'investigating', '#ff0000', 1)"#,
+    )
+    .bind(state_uuid)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Critical', 'critical', '#ff0000', 1)"#,
+    )
+    .bind(severity_uuid)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+           VALUES ($1, 1, $2, 'Prod', 'prod', '#0000ff')"#,
+    )
+    .bind(label_uuid)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+
+    let executor: Arc<dyn PgExecutor> = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    let bus = RealtimeBus::with_pubsub(Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?));
+    let spy_bus =
+        RealtimeBus::with_pubsub(Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?));
+    let mut cluster_rx = spy_bus.subscribe_cluster().await?;
+
+    let service = Arc::new(PgService::new(
+        executor.clone(),
+        PgServiceConfig {
+            realtime_emitter: Some(Arc::new(RealtimeModelEventEmitter::new(&bus))),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let provider = Arc::new(PgRealtimeAuthProvider::new(RealtimeAuthSources {
+        signing_key: cluster.key.clone(),
+        identities: cluster.identities.clone(),
+        resolver: cluster.resolver.clone(),
+        service: service.clone(),
+        executor,
+    }));
+    let server = RealtimeServer::with_components(
+        provider,
+        bus,
+        Arc::new(RealtimeReaders::new()),
+        Arc::new(RealtimeSessions::new()),
+        cluster.store.clone(),
+    );
+    server.start_cluster_listeners().await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let router = server.router();
+    let serving = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let _replica_guard = Replica {
+        server,
+        service: service.clone(),
+        port,
+        serving,
+    };
+
+    let mut ws = page(port, &member_token).await?;
+    for (ack, model) in [(1, "Incident"), (2, "ServiceLevelObjective")] {
+        let answer = ask(
+            &mut ws,
+            ack,
+            client_events::LISTEN_TO_MODEL_EVENT,
+            json!({
+                "modelName": model,
+                "modelType": "Postgres",
+                "eventType": "Update",
+                "tenantId": project,
+            }),
+        )
+        .await?;
+        assert_eq!(answer, json!({ "outcome": "Joined" }));
+    }
+
+    let incident_table = find_table("Incident").ok_or("Incident")?;
+    let slo_table = find_table("ServiceLevelObjective").ok_or("ServiceLevelObjective")?;
+    let mut actor_one = InteractionProps::root();
+    actor_one.tenant_id = Some(project.clone());
+    actor_one.user_id = Some(owner_one.to_string());
+    let mut actor_two = InteractionProps::root();
+    actor_two.tenant_id = Some(project.clone());
+    actor_two.user_id = Some(owner_two.to_string());
+
+    let row_obj = |val: Value| -> Result<PgRow, Box<dyn std::error::Error>> {
+        Ok(val.as_object().cloned().ok_or("expected JSON object")?)
+    };
+
+    // Seed a public incident with one label and a private incident both hidden from status page.
+    let public_inc = service
+        .create(
+            incident_table,
+            row_obj(json!({
+                "projectId": project,
+                "title": "API latency",
+                "currentIncidentStateId": state_uuid.to_string(),
+                "incidentSeverityId": severity_uuid.to_string(),
+                "isPrivate": false,
+                "isVisibleOnStatusPage": false,
+                "labels": [label_uuid.to_string()],
+            }))?,
+            &actor_one,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let public_inc_id = Uuid::parse_str(public_inc["_id"].as_str().ok_or("public _id")?)?;
+
+    let private_inc = service
+        .create(
+            incident_table,
+            row_obj(json!({
+                "projectId": project,
+                "title": "Internal audit",
+                "currentIncidentStateId": state_uuid.to_string(),
+                "incidentSeverityId": severity_uuid.to_string(),
+                "isPrivate": true,
+                "isVisibleOnStatusPage": false,
+            }))?,
+            &actor_one,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let private_inc_id = Uuid::parse_str(private_inc["_id"].as_str().ok_or("private _id")?)?;
+
+    // Seed an SLO and archive it with actor_one so archivedAt/archivedByUserId are stamped.
+    let slo_created = service
+        .create(
+            slo_table,
+            row_obj(json!({
+                "projectId": project,
+                "name": "Checkout SLO",
+                "targetPercentage": 99.9,
+            }))?,
+            &actor_one,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let slo_id = Uuid::parse_str(slo_created["_id"].as_str().ok_or("slo _id")?)?;
+
+    let incident_room = model_room_id(&project, "Incident", ModelEventType::Update);
+    let slo_room = model_room_id(&project, "ServiceLevelObjective", ModelEventType::Update);
+
+    // Archiving transitions false -> true: emits an SLO update and stamps actor_one.
+    service
+        .update_one_by_id(
+            slo_table,
+            slo_id,
+            row_obj(json!({ "isArchived": true }))?,
+            None,
+            &actor_one,
+        )
+        .await?;
+    assert_eq!(
+        heard_in(&mut ws, &slo_room).await?,
+        json!({ "modelId": slo_id.to_string() })
+    );
+    let slo_archived = service
+        .find_one_by_id(slo_table, slo_id, None, &actor_one)
+        .await?
+        .ok_or("archived SLO")?;
+    let first_archived_at = slo_archived["archivedAt"]
+        .as_str()
+        .ok_or("archivedAt")?
+        .to_string();
+    assert_eq!(
+        slo_archived.get("archivedByUserId"),
+        Some(&json!(owner_one.to_string()))
+    );
+
+    // Drain any stray cluster messages before assertions.
+    let _ = readers_before_for(&mut cluster_rx, &project).await;
+
+    // 1. No-op scalar + read-narrowing + M2M update on public_inc -> NO event, NO ReadersBefore.
+    service
+        .update_one_by_id(
+            incident_table,
+            public_inc_id,
+            row_obj(json!({
+                "title": "API latency",
+                "isPrivate": false,
+                "labels": [label_uuid.to_string()],
+            }))?,
+            None,
+            &actor_two,
+        )
+        .await?;
+    heard_nothing_in(&mut ws, &incident_room).await?;
+    assert!(readers_before_for(&mut cluster_rx, &project)
+        .await
+        .is_empty());
+
+    // 2. Re-sending `isArchived: true` by actor_two keeps actor_one's timestamps & attribution
+    //    and emits NO SLO update.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    service
+        .update_one_by_id(
+            slo_table,
+            slo_id,
+            row_obj(json!({ "isArchived": true }))?,
+            None,
+            &actor_two,
+        )
+        .await?;
+    heard_nothing_in(&mut ws, &slo_room).await?;
+    let slo_still = service
+        .find_one_by_id(slo_table, slo_id, None, &actor_one)
+        .await?
+        .ok_or("still archived SLO")?;
+    assert_eq!(
+        slo_still.get("archivedAt").and_then(Value::as_str),
+        Some(first_archived_at.as_str())
+    );
+    assert_eq!(
+        slo_still.get("archivedByUserId"),
+        Some(&json!(owner_one.to_string()))
+    );
+    assert_eq!(
+        slo_still.get("lastModifiedByUserId"),
+        Some(&json!(owner_one.to_string()))
+    );
+
+    // 3. DB-computed column (`row_write_sql`):
+    //    (a) On public_inc (`isPrivate = false`, `isVisibleOnStatusPage = false`), PostgreSQL
+    //        computes `("isPrivate" IS NOT TRUE)` -> `true`, so the row changes and emits!
+    let mut show_public = UpdateBy::by_id(
+        public_inc_id,
+        row_obj(json!({ "isVisibleOnStatusPage": true }))?,
+        actor_one.clone(),
+    );
+    show_public.row_write_sql.insert(
+        "isVisibleOnStatusPage".to_string(),
+        "(\"isPrivate\" IS NOT TRUE)".to_string(),
+    );
+    service.update_by(incident_table, show_public).await?;
+    assert_eq!(
+        heard_in(&mut ws, &incident_room).await?,
+        json!({ "modelId": public_inc_id.to_string() })
+    );
+    let shown_row = service
+        .find_one_by_id(incident_table, public_inc_id, None, &actor_one)
+        .await?
+        .ok_or("shown public incident")?;
+    assert_eq!(shown_row.get("isVisibleOnStatusPage"), Some(&json!(true)));
+
+    //    (b) On private_inc (`isPrivate = true`, `isVisibleOnStatusPage = false`), PostgreSQL
+    //        computes `("isPrivate" IS NOT TRUE)` -> `false` (same as stored): emits NOTHING!
+    let mut try_show_private = UpdateBy::by_id(
+        private_inc_id,
+        row_obj(json!({ "isVisibleOnStatusPage": true }))?,
+        actor_one.clone(),
+    );
+    try_show_private.row_write_sql.insert(
+        "isVisibleOnStatusPage".to_string(),
+        "(\"isPrivate\" IS NOT TRUE)".to_string(),
+    );
+    service.update_by(incident_table, try_show_private).await?;
+    heard_nothing_in(&mut ws, &incident_room).await?;
+    let still_hidden = service
+        .find_one_by_id(incident_table, private_inc_id, None, &actor_one)
+        .await?
+        .ok_or("still hidden private incident")?;
+    assert_eq!(
+        still_hidden.get("isVisibleOnStatusPage"),
+        Some(&json!(false))
+    );
+
+    //    (c) DB-computed expression with empty literal `data` changing `title`: emits!
+    let mut computed_title = UpdateBy::by_id(public_inc_id, Map::new(), actor_one.clone());
+    computed_title.row_write_sql.insert(
+        "title".to_string(),
+        "\"title\" || ' (escalated)'".to_string(),
+    );
+    service.update_by(incident_table, computed_title).await?;
+    assert_eq!(
+        heard_in(&mut ws, &incident_room).await?,
+        json!({ "modelId": public_inc_id.to_string() })
+    );
+
+    // 4. Real read-narrowing update (`isPrivate: false -> true`) asks servers before the write
+    //    AND still delivers the update to the open non-owner page so it drops the record;
+    //    re-writing `isPrivate: true` afterwards asks nobody and emits nothing.
+    let _ = readers_before_for(&mut cluster_rx, &project).await;
+    service
+        .update_one_by_id(
+            incident_table,
+            public_inc_id,
+            row_obj(json!({ "isPrivate": true }))?,
+            None,
+            &actor_one,
+        )
+        .await?;
+    assert_eq!(
+        heard_in(&mut ws, &incident_room).await?,
+        json!({ "modelId": public_inc_id.to_string() })
+    );
+    let asked = readers_before_for(&mut cluster_rx, &project).await;
+    assert!(
+        asked
+            .iter()
+            .any(|(m, ids)| m == "Incident" && ids == &[public_inc_id.to_string()]),
+        "expected ReadersBefore for Incident {public_inc_id}, got {asked:?}"
+    );
+
+    service
+        .update_one_by_id(
+            incident_table,
+            public_inc_id,
+            row_obj(json!({ "isPrivate": true }))?,
+            None,
+            &actor_one,
+        )
+        .await?;
+    heard_nothing_in(&mut ws, &incident_room).await?;
+    assert!(readers_before_for(&mut cluster_rx, &project)
+        .await
+        .is_empty());
+
+    Ok(())
 }

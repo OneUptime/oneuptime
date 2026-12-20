@@ -3024,6 +3024,22 @@ impl OnCallStore for PgOnCallStore {
         }
     }
 
+    async fn recover_pending_initial_feed_entry(
+        &self,
+        run_id: &str,
+        pending: &crate::policy_runs::in_flight::StartedFeedPending,
+    ) {
+        if let (Some(feed), Some(id)) = (&self.paging_feed, uuid_of(run_id)) {
+            feed.recover_pending_initial_feed_entry(id, pending).await;
+        }
+    }
+
+    async fn recover_started_feed_entry_for_escalation(&self, run_id: &str) {
+        if let (Some(feed), Some(id)) = (&self.paging_feed, uuid_of(run_id)) {
+            feed.recover_started_feed_entry_for_escalation(id).await;
+        }
+    }
+
     /// `claimEscalationAdvance`: one statement takes the run's next step, so of two workers
     /// only one advances it.
     async fn claim_escalation_advance(

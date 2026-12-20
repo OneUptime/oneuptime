@@ -475,3 +475,428 @@ async fn a_crowdsec_test_asks_its_local_api_and_says_whether_an_alert_has_arrive
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn crowdsec_lift_ban_enforces_permissions_protections_and_deletes_decisions_on_lapi(
+) -> TestResult {
+    const LAPI: &str = "https://lapi.example.com:8080";
+    const MACHINE: &str = "oneuptime-lift";
+    const PASSWORD: &str = "secret-lift-password-1234";
+    const LIFT_REFUSED: &str = "Project Owners, Project Admins and Security Admins can lift CrowdSec's bans through a connection. Ask one of them, or lift it on the CrowdSec host.";
+
+    let server = ou_testkit::or_skip!(server().await?);
+    let user = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'lift@example.com', 'lift', 'System', NOW(), NOW())"#,
+    )
+    .bind(user)
+    .execute(&server.pool)
+    .await?;
+
+    // Protect 203.0.113.10 as one of the project's own addresses.
+    sqlx::query(
+        r#"INSERT INTO "SecurityProtectedEntity" (
+               "_id", "projectId", "entityType", "value", "description",
+               "version", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, 'IP Address', '203.0.113.10', 'Primary proxy', 1, 'System', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(server.project)
+    .execute(&server.pool)
+    .await?;
+
+    // Create a SecurityCase to verify timeline logging.
+    let status_id: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "SecurityCaseStatus" WHERE "projectId" = $1 LIMIT 1"#,
+    )
+    .bind(server.project)
+    .fetch_one(&server.pool)
+    .await?;
+    let priority_id: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "SecurityCasePriority" WHERE "projectId" = $1 LIMIT 1"#,
+    )
+    .bind(server.project)
+    .fetch_one(&server.pool)
+    .await?;
+    let case_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityCase" (
+               "_id", "version", "projectId", "title", "securityCaseStatusId",
+               "securityCasePriorityId", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Own address banned', $3, $4, 'System', NOW(), NOW())"#,
+    )
+    .bind(case_id)
+    .bind(server.project)
+    .bind(status_id)
+    .bind(priority_id)
+    .execute(&server.pool)
+    .await?;
+
+    let crowdsec_off = server
+        .connect(
+            "crowdsec",
+            json!({ "lapiUrl": LAPI, "machineId": MACHINE, "blockIndicators": false }),
+            json!({ "password": PASSWORD }),
+        )
+        .await?;
+    let crowdsec_on = server
+        .connect(
+            "crowdsec",
+            json!({ "lapiUrl": LAPI, "machineId": MACHINE, "blockIndicators": true }),
+            json!({ "password": PASSWORD }),
+        )
+        .await?;
+
+    let deleted = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let deleted_in_api = Arc::clone(&deleted);
+    let api = FakeApi::new(move |request, _| {
+        let path = request.url.strip_prefix(LAPI).unwrap_or(&request.url);
+        if path == "/v1/watchers/login" {
+            return Ok(answer(200, &json!({ "token": "lapi-jwt-tok" })));
+        }
+        if path.starts_with("/v1/alerts?") {
+            return Ok(answer(
+                200,
+                &json!([{
+                    "id": 50,
+                    "decisions": [
+                        { "id": 701, "type": "ban", "scope": "Ip", "value": "203.0.113.10", "origin": "crowdsec", "scenario": "crowdsecurity/http-probing", "duration": "3h" },
+                        { "id": 702, "type": "ban", "scope": "Ip", "value": "203.0.113.10", "origin": "cscli", "scenario": "oneuptime/blocklist", "duration": "3h" }
+                    ]
+                }]),
+            ));
+        }
+        if let Some(id) = path.strip_prefix("/v1/decisions/") {
+            deleted_in_api.lock().push(id.to_owned());
+            return Ok(answer(200, &json!({ "nbDeleted": "1" })));
+        }
+        Ok(answer(404, &json!({ "message": "unexpected" })))
+    });
+
+    let router = serve(&server, &api);
+    let (user_str, project_str) = (user.to_string(), server.project.to_string());
+    let viewer = Asking {
+        router: router.clone(),
+        headers: member_headers(&user_str, &project_str, "SecurityViewer"),
+    };
+    assert_eq!(
+        viewer
+            .refusal(
+                &format!("{crowdsec_on}/crowdsec/lift-ban"),
+                &json!({ "value": "203.0.113.10" }),
+            )
+            .await?,
+        (StatusCode::UNPROCESSABLE_ENTITY, LIFT_REFUSED.to_string())
+    );
+
+    let admin = Asking {
+        router,
+        headers: member_headers(&user_str, &project_str, "SecurityAdmin"),
+    };
+    // Invalid address, blocking-off connection, and non-own address are refused without calling LAPI.
+    assert_eq!(
+        admin
+            .refusal(
+                &format!("{crowdsec_on}/crowdsec/lift-ban"),
+                &json!({ "value": "nope" })
+            )
+            .await?,
+        bad_data("Name the address or range whose CrowdSec ban to lift, such as 203.0.113.10.")
+    );
+    let off_refusal = admin
+        .refusal(
+            &format!("{crowdsec_off}/crowdsec/lift-ban"),
+            &json!({ "value": "203.0.113.10" }),
+        )
+        .await?;
+    assert_eq!(off_refusal.0, StatusCode::BAD_REQUEST);
+    assert!(
+        off_refusal
+            .1
+            .contains("Block addresses with CrowdSec is on"),
+        "{}",
+        off_refusal.1
+    );
+    let foreign_refusal = admin
+        .refusal(
+            &format!("{crowdsec_on}/crowdsec/lift-ban"),
+            &json!({ "value": "198.51.100.77" }),
+        )
+        .await?;
+    assert_eq!(foreign_refusal.0, StatusCode::BAD_REQUEST);
+    assert!(
+        foreign_refusal
+            .1
+            .contains("your own addresses only, and 198.51.100.77 is not one of them"),
+        "{}",
+        foreign_refusal.1
+    );
+    assert!(api.requests().is_empty());
+
+    // Happy path: lifts decision 701 (skips OneUptime's 702) and writes a timeline item on the case.
+    let response = admin
+        .post(
+            &format!("{crowdsec_on}/crowdsec/lift-ban"),
+            &json!({ "value": "203.0.113.10", "securityCaseId": case_id }),
+        )
+        .await?;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.json()?, json!({ "ended": 1 }));
+    assert_eq!(*deleted.lock(), vec!["701".to_owned()]);
+
+    let feed_items = server
+        .rows(&format!(
+            r#"SELECT to_jsonb(f) FROM "SecurityCaseFeed" f WHERE "securityCaseId" = '{case_id}'"#
+        ))
+        .await?;
+    assert_eq!(feed_items.len(), 1, "{feed_items:?}");
+    assert_eq!(
+        text(&feed_items[0], "feedInfoInMarkdown"),
+        "Lifted CrowdSec's ban of `203.0.113.10` through the connection **Production**: 1 decision ended."
+    );
+    assert_eq!(
+        text(&feed_items[0], "securityCaseFeedEventType"),
+        "ResponseAction"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cloudflare_blocking_routes_check_turn_on_put_back_and_turn_off_with_reconcile_jobs(
+) -> TestResult {
+    const ACCOUNT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const ZONE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const OLD_TOKEN: &str = "cf_old_token_012345678901234567890123456";
+    const NEW_TOKEN: &str = "cf_new_token_987654321098765432109876543";
+    const BLOCKING_REFUSED: &str =
+        "Project Owners, Project Admins and Security Admins can turn blocking on and off.";
+
+    let server = ou_testkit::or_skip!(server().await?);
+    let user = Uuid::new_v4().to_string();
+    let project = server.project.to_string();
+    let other_project = add_project(&server.pool).await?.to_string();
+
+    let cf_conn = server
+        .connect(
+            "cloudflare",
+            json!({ "accountId": ACCOUNT }),
+            json!({ "apiToken": OLD_TOKEN }),
+        )
+        .await?;
+    let okta_conn = server.connect_okta().await?;
+
+    let api = FakeApi::new(move |request, _| {
+        let auth = request.header_value("Authorization").unwrap_or_default();
+        let has_write = auth == format!("Bearer {NEW_TOKEN}");
+        let path = request
+            .url
+            .strip_prefix("https://api.cloudflare.com/client/v4")
+            .unwrap_or(&request.url);
+        let method = request.method.as_str();
+        if method == "GET" && (path == "/zones" || path.starts_with("/zones?")) {
+            return Ok(answer(
+                200,
+                &json!({
+                    "success": true,
+                    "result": [{
+                        "id": ZONE,
+                        "name": "example.com",
+                        "status": "active",
+                        "account": { "id": ACCOUNT, "name": "Acme" },
+                        "plan": { "name": "Pro Website", "legacy_id": "pro" }
+                    }],
+                    "result_info": { "page": 1, "total_pages": 1 }
+                }),
+            ));
+        }
+        if method == "GET" && path == format!("/accounts/{ACCOUNT}/rules/lists") {
+            return Ok(answer(200, &json!({ "success": true, "result": [] })));
+        }
+        if method == "GET"
+            && path
+                == format!("/zones/{ZONE}/rulesets/phases/http_request_firewall_custom/entrypoint")
+        {
+            return Ok(answer(
+                404,
+                &json!({
+                    "success": false,
+                    "errors": [{ "code": 10003, "message": "not found" }]
+                }),
+            ));
+        }
+        if method == "POST" && path == format!("/accounts/{ACCOUNT}/rules/lists") {
+            return Ok(answer(
+                if has_write { 400 } else { 403 },
+                &json!({
+                    "success": false,
+                    "errors": [{ "code": 10000, "message": "probe" }]
+                }),
+            ));
+        }
+        if method == "POST" && path == format!("/zones/{ZONE}/rulesets") {
+            return Ok(answer(
+                if has_write { 400 } else { 403 },
+                &json!({
+                    "success": false,
+                    "errors": [{ "code": 10000, "message": "probe" }]
+                }),
+            ));
+        }
+        if method == "POST" && path == format!("/accounts/{ACCOUNT}/firewall/access_rules/rules") {
+            // Optional ASN access rules missing -> advisory warning only; still ready!
+            return Ok(answer(
+                403,
+                &json!({
+                    "success": false,
+                    "errors": [{ "code": 10000, "message": "Authentication error" }]
+                }),
+            ));
+        }
+        Ok(answer(
+            404,
+            &json!({ "error": format!("unexpected {method} {path}") }),
+        ))
+    });
+
+    let router = serve(&server, &api);
+    let viewer = Asking {
+        router: router.clone(),
+        headers: member_headers(&user, &project, "SecurityViewer"),
+    };
+    assert_eq!(
+        viewer
+            .refusal(&format!("{cf_conn}/blocking/check"), &json!({}))
+            .await?,
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            BLOCKING_REFUSED.to_string()
+        )
+    );
+    let other_owner = Asking {
+        router: router.clone(),
+        headers: member_headers(&user, &other_project, "ProjectOwner"),
+    };
+    assert_eq!(
+        other_owner
+            .refusal(&format!("{cf_conn}/blocking/check"), &json!({}))
+            .await?,
+        (StatusCode::UNPROCESSABLE_ENTITY, NOT_THEIRS.to_string())
+    );
+
+    let admin = Asking {
+        router,
+        headers: member_headers(&user, &project, "SecurityAdmin"),
+    };
+    // Invalid action & non-Cloudflare connection refused.
+    assert_eq!(
+        admin
+            .refusal(&format!("{cf_conn}/blocking/bogus"), &json!({}))
+            .await?,
+        bad_data("Blocking has no \"bogus\": choose check, turn-on, turn-off or put-back.")
+    );
+    assert_eq!(
+        admin
+            .refusal(&format!("{okta_conn}/blocking/check"), &json!({}))
+            .await?,
+        bad_data("Blocking addresses is available on Cloudflare connections only.")
+    );
+
+    // 1. Check with old read-only token -> isReady=false; turn-on leaves blockingSettings untouched.
+    let check_old = admin
+        .post(&format!("{cf_conn}/blocking/check"), &json!({}))
+        .await?;
+    assert_eq!(check_old.status, StatusCode::OK);
+    assert_eq!(check_old.json()?["isReady"], json!(false));
+
+    let turn_on_old = admin
+        .post(&format!("{cf_conn}/blocking/turn-on"), &json!({}))
+        .await?;
+    assert_eq!(turn_on_old.status, StatusCode::OK);
+    assert_eq!(turn_on_old.json()?["isOn"], json!(false));
+    assert!(server.connection(cf_conn).await?["blockingSettings"].is_null());
+
+    // 2. Turn on with pasted token -> ready (even with advisory ASN warning), saves token, enables
+    //    blockingSettings, and queues SecurityBlocklist:ReconcileProject!
+    let turn_on_new = admin
+        .post(
+            &format!("{cf_conn}/blocking/turn-on"),
+            &json!({
+                "zoneIds": [ZONE],
+                "secrets": { "apiToken": NEW_TOKEN }
+            }),
+        )
+        .await?;
+    assert_eq!(turn_on_new.status, StatusCode::OK);
+    let body = turn_on_new.json()?;
+    assert_eq!(body["isOn"], json!(true), "{body}");
+
+    let row = server.connection(cf_conn).await?;
+    assert_eq!(row["blockingSettings"]["isEnabled"], json!(true));
+    assert_eq!(row["blockingSettings"]["zoneIds"], json!([ZONE]));
+    assert!(row["blockingSettings"]["turnedOnAt"].as_str().is_some());
+    assert!(row["blockingSettings"]["setupRequestedAt"]
+        .as_str()
+        .is_some());
+
+    // Check that the pasted token was persisted (subsequent check without pasted secrets succeeds!).
+    let check_saved = admin
+        .post(
+            &format!("{cf_conn}/blocking/check"),
+            &json!({ "zoneIds": [ZONE] }),
+        )
+        .await?;
+    assert_eq!(check_saved.status, StatusCode::OK);
+    assert_eq!(check_saved.json()?["isReady"], json!(true));
+
+    // Verify SecurityBlocklist:ReconcileProject job was queued.
+    let jobs = server
+        .rows(r#"SELECT "payload" FROM "ou_jobs" WHERE "payload"->>'jobName' = 'SecurityBlocklist:ReconcileProject'"#)
+        .await?;
+    assert!(
+        !jobs.is_empty(),
+        "expected SecurityBlocklist:ReconcileProject job"
+    );
+
+    // 3. Put It Back records setupZoneIds and setupRequestedAt.
+    let put_back = admin
+        .post(
+            &format!("{cf_conn}/blocking/put-back"),
+            &json!({ "zoneIds": [ZONE] }),
+        )
+        .await?;
+    assert_eq!(put_back.status, StatusCode::OK);
+    assert_eq!(put_back.json()?, json!({ "isOn": true }));
+    let row = server.connection(cf_conn).await?;
+    assert_eq!(row["blockingSettings"]["setupZoneIds"], json!([ZONE]));
+
+    // 4. Turn off requires boolean removeFromCloudflare; when true, sets removalRequestedAt.
+    assert_eq!(
+        admin
+            .refusal(&format!("{cf_conn}/blocking/turn-off"), &json!({}))
+            .await?,
+        bad_data("Say whether OneUptime removes its lists and rules from Cloudflare: removeFromCloudflare must be true or false.")
+    );
+    let turn_off = admin
+        .post(
+            &format!("{cf_conn}/blocking/turn-off"),
+            &json!({ "removeFromCloudflare": true }),
+        )
+        .await?;
+    assert_eq!(turn_off.status, StatusCode::OK);
+    assert_eq!(turn_off.json()?, json!({ "isOn": false }));
+    let row = server.connection(cf_conn).await?;
+    assert_eq!(row["blockingSettings"]["isEnabled"], json!(false));
+    assert!(row["blockingSettings"]["removalRequestedAt"]
+        .as_str()
+        .is_some());
+
+    // 5. Put It Back while off is refused.
+    assert_eq!(
+        admin
+            .refusal(&format!("{cf_conn}/blocking/put-back"), &json!({}))
+            .await?,
+        bad_data("Blocking at Cloudflare is off for this connection. Turn it on to set it up.")
+    );
+    Ok(())
+}

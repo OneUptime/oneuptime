@@ -23,6 +23,9 @@ use super::change_window::{
     pause_health, window_start, LogOrder,
 };
 use super::changes::{describe_aws_health_event_type, ChangeKind, CloudChange, TouchedResource};
+use super::oneuptime_aws_sessions::{
+    could_be_oneuptime_aws_session, read_aws_caller_session_of_record,
+};
 use crate::cloud_costs::aws::{
     is_organization, organization_accounts, send_json, sts_region, JsonCall,
 };
@@ -257,6 +260,12 @@ pub fn read_aws_trail_event(event: &Value, account_id: &str, region: &str) -> Op
         return None;
     }
     let trail = parse_trail_event(event.get("CloudTrailEvent"));
+    let session = read_aws_caller_session_of_record(&trail);
+    let actor_identity = Some(read_text(
+        trail.get("userIdentity").and_then(|id| id.get("arn")),
+    ))
+    .filter(|arn| !arn.is_empty());
+    let actor_session = could_be_oneuptime_aws_session(&session).then_some(session);
     let grants_access = read_snapshot_sharing_grant(&event_source, &event_name, &trail);
     let changes_posture = read_table_update_posture(&event_source, &event_name, &trail);
     let trail_region = read_text(trail.get("awsRegion"));
@@ -273,6 +282,8 @@ pub fn read_aws_trail_event(event: &Value, account_id: &str, region: &str) -> Op
         event_id,
         operation: aws_operation_of(&event_source, &event_name),
         actor: read_text(event.get("Username")),
+        actor_identity,
+        actor_session,
         grants_access,
         changes_posture,
         resources: read_array(event.get("Resources"))
@@ -472,6 +483,8 @@ pub async fn read_aws_health_events(
                     event_id: format!("{arn}|{status}|{}", iso(time)),
                     operation: code.clone(),
                     actor: String::new(),
+                    actor_identity: None,
+                    actor_session: None,
                     grants_access: None,
                     changes_posture: None,
                     resources: Vec::new(),
@@ -781,6 +794,65 @@ mod tests {
             let read = read_aws_trail_event(&case[0], "123456789012", "eu-west-1");
             assert_eq!(or_null(read), case[1], "{}", case[0]);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn trail_event_extracts_actor_identity_and_candidate_session() -> TestResult {
+        let own_arn = "arn:aws:sts::123456789012:assumed-role/OneUptimeReadOnly/OneUptime-conn1";
+        let role_arn = "arn:aws:iam::123456789012:role/OneUptimeReadOnly";
+        let event = json!({
+            "EventId": "e-own",
+            "EventName": "ModifyDBSnapshotAttribute",
+            "EventSource": "rds.amazonaws.com",
+            "EventTime": 1797588389.0,
+            "Username": "OneUptime-conn1",
+            "Resources": [],
+            "CloudTrailEvent": json!({
+                "awsRegion": "us-east-1",
+                "userIdentity": {
+                    "type": "AssumedRole",
+                    "arn": own_arn,
+                    "accountId": "123456789012",
+                    "principalId": "AROAX:OneUptime-conn1",
+                    "accessKeyId": "ASIA2ONEUPTIMEKEY001",
+                    "sessionContext": {
+                        "sessionIssuer": { "arn": role_arn }
+                    }
+                }
+            }).to_string()
+        });
+        let change =
+            read_aws_trail_event(&event, "123456789012", "us-east-1").ok_or("expected change")?;
+        assert_eq!(change.actor_identity.as_deref(), Some(own_arn));
+        let session = change.actor_session.ok_or("expected candidate session")?;
+        assert_eq!(session.access_key_id, "ASIA2ONEUPTIMEKEY001");
+        assert_eq!(session.issuer_arn, role_arn);
+
+        // An IAM user keeps actor_identity but never actor_session.
+        let user_event = json!({
+            "EventId": "e-user",
+            "EventName": "RunInstances",
+            "EventSource": "ec2.amazonaws.com",
+            "EventTime": 1797588389.0,
+            "Username": "alice",
+            "Resources": [],
+            "CloudTrailEvent": json!({
+                "awsRegion": "us-east-1",
+                "userIdentity": {
+                    "type": "IAMUser",
+                    "arn": "arn:aws:iam::123456789012:user/alice",
+                    "accessKeyId": "AKIAALICE"
+                }
+            }).to_string()
+        });
+        let user_change = read_aws_trail_event(&user_event, "123456789012", "us-east-1")
+            .ok_or("expected user change")?;
+        assert_eq!(
+            user_change.actor_identity.as_deref(),
+            Some("arn:aws:iam::123456789012:user/alice")
+        );
+        assert!(user_change.actor_session.is_none());
         Ok(())
     }
 }
