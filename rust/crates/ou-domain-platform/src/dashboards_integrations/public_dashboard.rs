@@ -1,0 +1,1644 @@
+use super::*;
+use crate::file_response::cached_image_response;
+use crate::public_dashboard::{
+    build_public_component_summaries, build_slo_history_policy,
+    collect_dashboard_variable_attribute_keys, collect_public_dashboard_metrics_used,
+    extract_drawn_data_source_widgets, format_public_slo_record, get_drawn_view_config,
+    interpolate_dashboard_promql_variables, parse_dashboard_theme,
+    resolve_dashboard_variable_selections, sanitize_public_dashboard_view_config,
+    select_public_resource_widget, SloWidgetTarget, PUBLIC_RESOURCE_NOT_ON_DASHBOARD_MESSAGE,
+};
+use crate::public_dashboard_lists::{
+    build_policy as build_resource_list_policy, find_public_dashboard_resource, keep_to_states,
+    read_drawn_variables, read_list as read_resource_list, read_telemetry_list, resolved_state_ids,
+    ResourceListPolicy, ResourceStore, SloTarget, TelemetryStore,
+    DASHBOARD_WIDGET_SORT_REQUEST_FIELD,
+};
+use crate::request_transport::is_https_request;
+use crate::state::{
+    verify_and_upgrade_master_password, DashboardRecord, DataSourceQueryRequest,
+    PlatformDomainState,
+};
+use crate::{
+    ip_allowlist_allows, limit_password_attempts, limit_public_dashboard, PlatformError,
+    RequestHeaders,
+};
+use axum::body::Bytes;
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{header, HeaderMap, HeaderValue};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
+use ou_base_api::extract_cookie_value;
+use ou_crypto::{sign_hs256_jwt, verify_hs256_jwt};
+use ou_db_ch::{parse_datetime_value, wire_value_to_f64, ChParamType, QuerySettings, Statement};
+use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use sqlx::Row;
+use std::sync::Arc;
+use uuid::Uuid;
+
+// ============================================================================
+// Dashboard Handlers
+// ============================================================================
+
+/// `DASHBOARD_MASTER_PASSWORD_COOKIE_IDENTIFIER`.
+pub(super) const DASHBOARD_MASTER_PASSWORD_COOKIE: &str = "dashboard-master-password";
+/// `CookieName.DashboardPrivateUserToken` prefix.
+pub(super) const DASHBOARD_PRIVATE_USER_TOKEN_COOKIE_PREFIX: &str = "dashboard-private-user-token-";
+/// `JsonWebTokenPurpose.DashboardPrivateUserSession`.
+pub(super) const DASHBOARD_PRIVATE_USER_SESSION_PURPOSE: &str = "dashboard-private-user-session";
+/// `DASHBOARD_MASTER_PASSWORD_COOKIE_MAX_AGE_IN_DAYS` (7), in seconds.
+pub(super) const DASHBOARD_MASTER_PASSWORD_COOKIE_MAX_AGE_SECS: i64 = 7 * 24 * 60 * 60;
+/// `DASHBOARD_MASTER_PASSWORD_REQUIRED_MESSAGE`.
+pub(super) const DASHBOARD_MASTER_PASSWORD_REQUIRED: &str = "Master password required";
+/// `DASHBOARD_MASTER_PASSWORD_INVALID_MESSAGE`.
+pub(super) const DASHBOARD_MASTER_PASSWORD_INVALID: &str =
+    "Invalid master password. Please try again.";
+/// `DASHBOARD_SIGN_IN_REQUIRED_MESSAGE`.
+pub(super) const DASHBOARD_SIGN_IN_REQUIRED: &str = "Sign in to view this dashboard.";
+/// `PUBLIC_DASHBOARD_NOT_AVAILABLE_MESSAGE`.
+pub(super) const PUBLIC_DASHBOARD_NOT_AVAILABLE: &str = "This dashboard is not available.";
+/// `PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION`.
+pub(super) const PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION: &str =
+    "View dashboard metrics and insights.";
+/// Public image `Cache-Control` (`DASHBOARD_IMAGE_MAX_AGE_SECONDS = 300`).
+pub(super) const PUBLIC_DASHBOARD_IMAGE_CACHE_CONTROL: &str = "public, max-age=300";
+/// Private image `Cache-Control` for password/sign-in/project-scoped dashboards.
+pub(super) const PRIVATE_DASHBOARD_IMAGE_CACHE_CONTROL: &str = "private, max-age=300";
+
+/// The address of the private user signed in to this dashboard on this request
+/// (`DashboardPrivateUserSessionService.findSignedInSessionOnRequest`), `None` when no one is:
+/// the dashboard's own cookie, and the session it names read live - neither ended nor expired,
+/// its user still the dashboard's, and its sign-in still counting (`addSignInRule`): one by a
+/// single sign-on provider while that provider is on and vouches for it, one by a password
+/// while the dashboard does not require single sign-on.
+pub(super) async fn find_signed_in_dashboard_private_user_email(
+    state: &PlatformDomainState,
+    headers: &HeaderMap,
+    dash: &DashboardRecord,
+) -> Result<Option<String>, PlatformError> {
+    let cookie_name = format!("{DASHBOARD_PRIVATE_USER_TOKEN_COOKIE_PREFIX}{}", dash.id);
+    let Some(token) = extract_cookie_value(headers, &cookie_name) else {
+        return Ok(None);
+    };
+    let Ok(claims) = verify_hs256_jwt::<Value>(&token, &state.config.token_signing_key) else {
+        return Ok(None);
+    };
+    let claim = |name: &str| claims.get(name).and_then(Value::as_str);
+    let now = state.config.now();
+    let is_live = claims
+        .get("exp")
+        .and_then(Value::as_i64)
+        .is_some_and(|exp| exp > now.timestamp());
+    if claim("purpose") != Some(DASHBOARD_PRIVATE_USER_SESSION_PURPOSE)
+        || !is_live
+        || !claim("dashboardId").is_some_and(|id| id.eq_ignore_ascii_case(&dash.id))
+    {
+        return Ok(None);
+    }
+    let id = |text: Option<&str>| text.and_then(|text| Uuid::parse_str(text).ok());
+    let (Some(dash_uuid), Some(user_uuid), Some(session_uuid)) = (
+        id(Some(&dash.id)),
+        id(claim("userId")),
+        id(claim("sessionId")),
+    ) else {
+        return Ok(None);
+    };
+    if let Some(pool) = state.store.pg_pool() {
+        let email: Option<String> = sqlx::query_scalar(
+            r#"SELECT LOWER(TRIM(u."email"))
+               FROM "DashboardPrivateUserSession" s
+               INNER JOIN "DashboardPrivateUser" u
+                 ON u."_id" = s."dashboardPrivateUserId"
+               LEFT JOIN "DashboardSSO" sso
+                 ON sso."_id" = s."dashboardSsoId"
+               LEFT JOIN "DashboardOIDC" oidc
+                 ON oidc."_id" = s."dashboardOidcId"
+               WHERE s."_id" = $1
+                 AND s."dashboardId" = $2
+                 AND s."dashboardPrivateUserId" = $3
+                 AND s."deletedAt" IS NULL
+                 AND u."dashboardId" = $2
+                 AND u."deletedAt" IS NULL
+                 AND s."isRevoked" = false
+                 AND s."refreshTokenExpiresAt" > $4
+                 AND COALESCE(s."additionalInfo"->>'oneuptimePrivateUserSessionPurpose', '') <> 'login-code'
+                 AND (
+                     (NOT $5 AND s."dashboardSsoId" IS NULL AND s."dashboardOidcId" IS NULL)
+                     OR (
+                         sso."dashboardId" = s."dashboardId"
+                         AND sso."isEnabled" = true
+                         AND sso."deletedAt" IS NULL
+                         AND (sso."signInsEndedAt" IS NULL OR sso."signInsEndedAt" < s."createdAt")
+                     )
+                     OR (
+                         oidc."dashboardId" = s."dashboardId"
+                         AND oidc."isEnabled" = true
+                         AND oidc."deletedAt" IS NULL
+                         AND (oidc."signInsEndedAt" IS NULL OR oidc."signInsEndedAt" < s."createdAt")
+                     )
+                 )
+               LIMIT 1"#,
+        )
+        .bind(session_uuid)
+        .bind(dash_uuid)
+        .bind(user_uuid)
+        .bind(now)
+        .bind(dash.require_sso_for_login)
+        .fetch_optional(pool)
+        .await
+        .map_err(|err| PlatformError::Internal(err.to_string()))?;
+        return Ok(email);
+    }
+    Ok(claim("email")
+        .map(|email| email.trim().to_ascii_lowercase())
+        .filter(|email| !email.is_empty()))
+}
+
+/// What a dashboard's public link answers one visitor (`PublicDashboardAccess`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PublicDashboardAccess {
+    /// Nobody: the dashboard is shared only with its project, archived, of a blocked
+    /// project, or not there. All four read the same, a member of the project included.
+    NotFound,
+    /// Public, but its IP allow list does not name the visitor's address.
+    Forbidden(String),
+    /// Only people who sign in, and the visitor holds no live session on it.
+    SignInRequired,
+    /// Behind a password the visitor has not entered, or that was never set.
+    PasswordRequired,
+    /// The visitor may view it.
+    Granted,
+}
+
+/// Whether the link asks its visitors for the master password
+/// (`isDashboardMasterPasswordRequired`): one that asks them to sign in never does.
+pub(super) fn is_dashboard_master_password_required(dash: &DashboardRecord) -> bool {
+    dash.enable_master_password && !dash.require_sign_in
+}
+
+/// Decides what the public link answers (`PublicDashboardAccessPolicy.decide`): the visitor's
+/// address, whether they are signed in, and whether they have entered the password are asked
+/// for only where the dashboard asks for them.
+pub(super) fn decide_public_access(
+    dash: Option<&DashboardRecord>,
+    client_ip: Option<&str>,
+    is_signed_in: bool,
+    holds_password: impl FnOnce() -> bool,
+) -> PublicDashboardAccess {
+    let Some(dash) =
+        dash.filter(|dash| dash.is_public && !dash.is_archived && !dash.is_project_blocked)
+    else {
+        return PublicDashboardAccess::NotFound;
+    };
+    if !ip_allowlist_allows(&dash.ip_whitelist, client_ip) {
+        return PublicDashboardAccess::Forbidden(match client_ip {
+            Some(ip) => {
+                format!("Your IP address {ip} is blocked from accessing this dashboard.")
+            }
+            None => "Unable to verify IP address for dashboard access.".to_string(),
+        });
+    }
+    if dash.require_sign_in {
+        return if is_signed_in {
+            PublicDashboardAccess::Granted
+        } else {
+            PublicDashboardAccess::SignInRequired
+        };
+    }
+    if is_dashboard_master_password_required(dash)
+        && (dash.master_password.is_none() || !holds_password())
+    {
+        return PublicDashboardAccess::PasswordRequired;
+    }
+    PublicDashboardAccess::Granted
+}
+
+/// What the public link answers the visitor making this request (`getPublicAccess`), and the
+/// address they are signed in with, if they are.
+pub(super) async fn public_dashboard_access(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    dash: Option<&DashboardRecord>,
+) -> Result<(PublicDashboardAccess, Option<String>), PlatformError> {
+    let signed_in_as = match dash {
+        Some(dash) if dash.require_sign_in && dash.is_public && !dash.is_archived => {
+            find_signed_in_dashboard_private_user_email(state, headers, dash).await?
+        }
+        _ => None,
+    };
+    let access = decide_public_access(dash, headers.client_ip(), signed_in_as.is_some(), || {
+        dash.is_some_and(|dash| {
+            has_valid_dashboard_master_password_cookie(state, headers, &dash.id)
+        })
+    });
+    Ok((access, signed_in_as))
+}
+
+/// What the public link shows every visitor (`getPublicAccessForEveryone`): decided for one
+/// nothing is known about.
+pub(super) fn public_dashboard_access_for_everyone(
+    dash: Option<&DashboardRecord>,
+) -> PublicDashboardAccess {
+    decide_public_access(dash, None, false, || false)
+}
+
+/// Whether any cache may keep what the dashboard shows: every visitor sees it.
+pub(super) fn is_dashboard_open_to_everyone(dash: &DashboardRecord) -> bool {
+    public_dashboard_access_for_everyone(Some(dash)) == PublicDashboardAccess::Granted
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DashboardMasterPasswordClaims {
+    pub(super) dashboard_id: String,
+    #[serde(rename = "type")]
+    pub(super) kind: String,
+    pub(super) exp: i64,
+}
+
+pub(super) fn dashboard_master_password_cookie_name(dashboard_id: &str) -> String {
+    format!("{DASHBOARD_MASTER_PASSWORD_COOKIE}-{dashboard_id}")
+}
+
+pub(super) fn has_valid_dashboard_master_password_cookie(
+    state: &PlatformDomainState,
+    headers: &HeaderMap,
+    dashboard_id: &str,
+) -> bool {
+    extract_cookie_value(
+        headers,
+        &dashboard_master_password_cookie_name(dashboard_id),
+    )
+    .and_then(|token| {
+        verify_hs256_jwt::<DashboardMasterPasswordClaims>(&token, &state.config.token_signing_key)
+            .ok()
+    })
+    .is_some_and(|claims| {
+        claims.dashboard_id == dashboard_id
+            && claims.kind == DASHBOARD_MASTER_PASSWORD_COOKIE
+            && claims.exp > state.config.now().timestamp()
+    })
+}
+
+pub(super) fn dashboard_not_found() -> PlatformError {
+    PlatformError::NotFound("Dashboard not found".to_string())
+}
+
+/// The dashboard a public route names by its ID or its custom domain, `None` for an ID no
+/// dashboard has: the link's decision answers that one as it answers a private dashboard's.
+/// A domain that is no dashboard's, and what is no ID at all, are not found.
+pub(super) async fn dashboard_of_link(
+    state: &PlatformDomainState,
+    id_or_domain: &str,
+) -> Result<Option<DashboardRecord>, PlatformError> {
+    let dash = state.store.find_dashboard(id_or_domain).await?;
+    if dash.is_none() && Uuid::parse_str(id_or_domain.trim()).is_err() {
+        return Err(dashboard_not_found());
+    }
+    Ok(dash)
+}
+
+/// Resolves a dashboard for the visitor its content is sent to (`DashboardService.hasReadAccess`:
+/// `/overview`, `/view-config`, `/resource-list`, `/slo-history-aggregate`,
+/// `/attribute-values`, `/metric-types`, `/metrics-aggregate`, `/promql-query`, `/logo` and
+/// `/dark-theme-logo`): only one the link lets in, and refused with the link's reason. No
+/// OneUptime account is asked about: a dashboard that is not shared has no public link.
+pub(super) async fn resolve_dashboard_read_access(
+    state: &PlatformDomainState,
+    id_or_domain: &str,
+    headers: &RequestHeaders,
+) -> Result<DashboardRecord, PlatformError> {
+    let dash = dashboard_of_link(state, id_or_domain).await?;
+    let (access, _) = public_dashboard_access(state, headers, dash.as_ref()).await?;
+    let refused = |message: &str| Err(PlatformError::NotAuthenticated(message.to_string()));
+    match (access, dash) {
+        (PublicDashboardAccess::Granted, Some(dash)) => Ok(dash),
+        (PublicDashboardAccess::Forbidden(message), _) => Err(PlatformError::Forbidden(message)),
+        (PublicDashboardAccess::SignInRequired, _) => refused(DASHBOARD_SIGN_IN_REQUIRED),
+        (PublicDashboardAccess::PasswordRequired, _) => refused(DASHBOARD_MASTER_PASSWORD_REQUIRED),
+        (PublicDashboardAccess::NotFound | PublicDashboardAccess::Granted, _) => {
+            refused(PUBLIC_DASHBOARD_NOT_AVAILABLE)
+        }
+    }
+}
+
+pub(super) fn parse_optional_json_object(
+    body: &Bytes,
+) -> Result<Map<String, Value>, PlatformError> {
+    if body.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(Map::new());
+    }
+    let val: Value = serde_json::from_slice(body)
+        .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
+    match val {
+        Value::Object(map) => Ok(map),
+        Value::Null => Ok(Map::new()),
+        _ => Err(PlatformError::BadData(
+            "Request body must be a JSON object.".to_string(),
+        )),
+    }
+}
+
+pub(super) fn is_images_by_route_request(body: &Map<String, Value>) -> bool {
+    body.get("images").and_then(Value::as_str) == Some("routes")
+}
+
+pub(super) fn dashboard_asset_as_base64_json(dash: &DashboardRecord, key: &str) -> Value {
+    let Some(bytes) = dash.assets.get(key) else {
+        return Value::Null;
+    };
+    let file_type = dash
+        .asset_file_types
+        .get(key)
+        .map(String::as_str)
+        .unwrap_or("image/png");
+    json!({
+        "file": BASE64_STANDARD.encode(bytes),
+        "fileType": file_type,
+    })
+}
+
+pub(super) async fn dashboard_seo(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(id_or_domain): Path<String>,
+) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&id_or_domain)),
+    )
+    .await?;
+    let dash = dashboard_of_link(&state, &id_or_domain).await?;
+    let access = public_dashboard_access_for_everyone(dash.as_ref());
+    let dash = dash
+        .filter(|_| access != PublicDashboardAccess::NotFound)
+        .ok_or_else(dashboard_not_found)?;
+    let mut seo = Map::from_iter([
+        ("_id".to_string(), json!(dash.id)),
+        ("id".to_string(), json!(dash.id)),
+        ("isPublic".to_string(), json!(dash.is_public)),
+        ("title".to_string(), json!("Dashboard")),
+        (
+            "description".to_string(),
+            json!(PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION),
+        ),
+    ]);
+    // The page's head is rendered once for whoever loads it, so it says only what the link
+    // shows every visitor: behind an IP allow list nothing of the dashboard, behind a password
+    // or a sign-in what those pages show.
+    if !matches!(access, PublicDashboardAccess::Forbidden(_)) {
+        let title = [&dash.page_title, &dash.name]
+            .into_iter()
+            .find(|title| !title.trim().is_empty());
+        if let Some(title) = title {
+            seo.insert("title".to_string(), json!(title));
+        }
+        seo.insert(
+            "theme".to_string(),
+            json!(parse_dashboard_theme(dash.theme.as_deref())),
+        );
+    }
+    if access == PublicDashboardAccess::Granted {
+        let description = [&dash.page_description, &dash.description]
+            .into_iter()
+            .find(|description| !description.trim().is_empty());
+        if let Some(description) = description {
+            seo.insert("description".to_string(), json!(description));
+        }
+    }
+    Ok(Json(Value::Object(seo)))
+}
+
+pub(super) async fn dashboard_asset_inner(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    id_or_domain: &str,
+    key: &str,
+    default_content_type: &'static str,
+    require_read_access: bool,
+) -> Result<Response, PlatformError> {
+    limit_public_dashboard(
+        state,
+        headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(id_or_domain)),
+    )
+    .await?;
+    let dash = if require_read_access {
+        resolve_dashboard_read_access(state, id_or_domain, headers).await?
+    } else {
+        resolve_dashboard_favicon_access(state, id_or_domain, headers).await?
+    };
+    let bytes = dash
+        .assets
+        .get(key)
+        .cloned()
+        .ok_or_else(|| PlatformError::NotFound(format!("Dashboard asset {key} not found.")))?;
+    let cache_control = if is_dashboard_open_to_everyone(&dash) {
+        PUBLIC_DASHBOARD_IMAGE_CACHE_CONTROL
+    } else {
+        PRIVATE_DASHBOARD_IMAGE_CACHE_CONTROL
+    };
+    Ok(cached_image_response(
+        bytes,
+        dash.asset_file_types.get(key).map(String::as_str),
+        default_content_type,
+        cache_control,
+        headers,
+    ))
+}
+
+/// The dashboard whose favicon the visitor may have (`checkFaviconAccess`): its password
+/// prompt and its sign-in page show it too, but not to an address the IP allow list refuses.
+pub(super) async fn resolve_dashboard_favicon_access(
+    state: &PlatformDomainState,
+    id_or_domain: &str,
+    headers: &RequestHeaders,
+) -> Result<DashboardRecord, PlatformError> {
+    let dash = dashboard_of_link(state, id_or_domain).await?;
+    match (
+        public_dashboard_access(state, headers, dash.as_ref())
+            .await?
+            .0,
+        dash,
+    ) {
+        (PublicDashboardAccess::Forbidden(message), _) => Err(PlatformError::Forbidden(message)),
+        (PublicDashboardAccess::NotFound, _) | (_, None) => Err(PlatformError::NotAuthenticated(
+            PUBLIC_DASHBOARD_NOT_AVAILABLE.to_string(),
+        )),
+        (_, Some(dash)) => Ok(dash),
+    }
+}
+
+pub(super) async fn dashboard_favicon(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(id_or_domain): Path<String>,
+) -> Result<Response, PlatformError> {
+    dashboard_asset_inner(
+        &state,
+        &headers,
+        &id_or_domain,
+        "favicon",
+        "image/x-icon",
+        false,
+    )
+    .await
+}
+
+pub(super) async fn dashboard_logo(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(id_or_domain): Path<String>,
+) -> Result<Response, PlatformError> {
+    dashboard_asset_inner(&state, &headers, &id_or_domain, "logo", "image/png", true).await
+}
+
+pub(super) async fn dashboard_dark_logo(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(id_or_domain): Path<String>,
+) -> Result<Response, PlatformError> {
+    dashboard_asset_inner(
+        &state,
+        &headers,
+        &id_or_domain,
+        "dark-theme-logo",
+        "image/png",
+        true,
+    )
+    .await
+}
+
+pub(super) async fn dashboard_overview(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(id_or_domain): Path<String>,
+) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&id_or_domain)),
+    )
+    .await?;
+    let dash = resolve_dashboard_read_access(&state, &id_or_domain, &headers).await?;
+    let public_view_config = sanitize_public_dashboard_view_config(&dash.view_config);
+    let drawn_view_config = get_drawn_view_config(&dash.view_config);
+    let components = build_public_component_summaries(&drawn_view_config);
+    let metrics_used = collect_public_dashboard_metrics_used(&drawn_view_config);
+    let name = if dash.name.is_empty() {
+        "Dashboard"
+    } else {
+        dash.name.as_str()
+    };
+    Ok(Json(json!({
+        "_id": dash.id,
+        "name": name,
+        "description": dash.description,
+        "pageTitle": dash.page_title,
+        "pageDescription": dash.page_description,
+        "components": components,
+        "metricsUsed": metrics_used,
+        "dashboardViewConfig": public_view_config,
+    })))
+}
+
+pub(super) async fn dashboard_domain_lookup(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, PlatformError> {
+    let raw_domain = body.get("domain").and_then(Value::as_str);
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(raw_domain),
+    )
+    .await?;
+    let domain = raw_domain
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| PlatformError::BadData("domain is required.".to_string()))?;
+    let dash = dashboard_of_link(&state, domain)
+        .await?
+        .filter(|dash| {
+            public_dashboard_access_for_everyone(Some(dash)) != PublicDashboardAccess::NotFound
+        })
+        .ok_or_else(dashboard_not_found)?;
+    Ok(Json(json!({ "dashboardId": dash.id, "domain": domain })))
+}
+
+pub(super) async fn dashboard_metadata(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(dashboard_id): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
+    let req_body = parse_optional_json_object(&body)?;
+    let dash = dashboard_of_link(&state, &dashboard_id).await?;
+    let (access, signed_in_as) = public_dashboard_access(&state, &headers, dash.as_ref()).await?;
+    let dash = match (&access, dash) {
+        (PublicDashboardAccess::Forbidden(message), _) => {
+            return Err(PlatformError::Forbidden(message.clone()))
+        }
+        (PublicDashboardAccess::NotFound, _) | (_, None) => return Err(dashboard_not_found()),
+        (_, Some(dash)) => dash,
+    };
+    let is_unlocked = access == PublicDashboardAccess::Granted;
+    let is_images_by_route = is_images_by_route_request(&req_body);
+    let name = if dash.name.is_empty() {
+        "Dashboard"
+    } else {
+        dash.name.as_str()
+    };
+
+    let mut out = Map::new();
+    out.insert("_id".to_string(), Value::String(dash.id.clone()));
+    out.insert("name".to_string(), Value::String(name.to_string()));
+    out.insert("isPublicDashboard".to_string(), Value::Bool(dash.is_public));
+    out.insert(
+        "enableMasterPassword".to_string(),
+        Value::Bool(is_dashboard_master_password_required(&dash)),
+    );
+    out.insert(
+        "requireSignIn".to_string(),
+        Value::Bool(dash.require_sign_in),
+    );
+    out.insert(
+        "signedInAs".to_string(),
+        match signed_in_as {
+            Some(email) => Value::String(email),
+            None => Value::Null,
+        },
+    );
+    out.insert(
+        "pageTitle".to_string(),
+        Value::String(dash.page_title.clone()),
+    );
+    out.insert(
+        "theme".to_string(),
+        Value::String(parse_dashboard_theme(dash.theme.as_deref()).to_string()),
+    );
+    out.insert(
+        "description".to_string(),
+        Value::String(if is_unlocked {
+            dash.description.clone()
+        } else {
+            String::new()
+        }),
+    );
+    out.insert(
+        "pageDescription".to_string(),
+        Value::String(if is_unlocked {
+            dash.page_description.clone()
+        } else {
+            String::new()
+        }),
+    );
+
+    if is_images_by_route {
+        out.insert("faviconFileId".to_string(), json!(dash.favicon_file_id));
+        out.insert(
+            "logoFileId".to_string(),
+            if is_unlocked {
+                json!(dash.logo_file_id)
+            } else {
+                Value::Null
+            },
+        );
+    } else {
+        out.insert(
+            "faviconFile".to_string(),
+            dashboard_asset_as_base64_json(&dash, "favicon"),
+        );
+        out.insert(
+            "logoFile".to_string(),
+            if is_unlocked {
+                dashboard_asset_as_base64_json(&dash, "logo")
+            } else {
+                Value::Null
+            },
+        );
+    }
+
+    Ok(Json(Value::Object(out)))
+}
+
+pub(super) async fn dashboard_view_config(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(dashboard_id): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
+    let req_body = parse_optional_json_object(&body)?;
+    let dash = resolve_dashboard_read_access(&state, &dashboard_id, &headers).await?;
+    let public_view_config = sanitize_public_dashboard_view_config(&dash.view_config);
+    let is_images_by_route = is_images_by_route_request(&req_body);
+    let name = if dash.name.is_empty() {
+        "Dashboard"
+    } else {
+        dash.name.as_str()
+    };
+
+    let mut out = Map::new();
+    out.insert("_id".to_string(), Value::String(dash.id.clone()));
+    out.insert("name".to_string(), Value::String(name.to_string()));
+    out.insert(
+        "description".to_string(),
+        Value::String(dash.description.clone()),
+    );
+    out.insert(
+        "pageTitle".to_string(),
+        Value::String(dash.page_title.clone()),
+    );
+    out.insert(
+        "pageDescription".to_string(),
+        Value::String(dash.page_description.clone()),
+    );
+    out.insert("logoFileId".to_string(), json!(dash.logo_file_id));
+    out.insert(
+        "darkThemeLogoFileId".to_string(),
+        json!(dash.dark_theme_logo_file_id),
+    );
+    if !is_images_by_route {
+        out.insert(
+            "logoFile".to_string(),
+            dashboard_asset_as_base64_json(&dash, "logo"),
+        );
+        out.insert(
+            "darkThemeLogoFile".to_string(),
+            dashboard_asset_as_base64_json(&dash, "dark-theme-logo"),
+        );
+    }
+    out.insert(
+        "dashboardViewConfig".to_string(),
+        public_view_config.unwrap_or(Value::Null),
+    );
+
+    Ok(Json(Value::Object(out)))
+}
+
+pub(super) fn telemetry_type_table_and_ts_col(raw: Option<&str>) -> (&'static str, &'static str) {
+    match raw.map(str::trim) {
+        Some("Log") | Some("Logs") => ("LogItemV3", "time"),
+        Some("Trace") | Some("Span") | Some("Spans") => ("SpanItemV3", "startTime"),
+        Some("Exception") | Some("Exceptions") => ("ExceptionItemV3", "time"),
+        Some("Profile") | Some("Profiles") => ("ProfileItemV3", "startTime"),
+        _ => ("MetricItemV3", "time"),
+    }
+}
+
+pub(super) async fn dashboard_attribute_values(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(dashboard_id): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
+    let dash = resolve_dashboard_read_access(&state, &dashboard_id, &headers).await?;
+    let req_body = parse_optional_json_object(&body)?;
+    let attribute_key = req_body
+        .get("attributeKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| PlatformError::BadData("attributeKey is required.".to_string()))?;
+
+    let drawn_view_config = get_drawn_view_config(&dash.view_config);
+    let allowed_keys = collect_dashboard_variable_attribute_keys(&drawn_view_config);
+    if !allowed_keys.contains(attribute_key) {
+        return Err(PlatformError::BadData(
+            "This attribute is not part of this dashboard.".to_string(),
+        ));
+    }
+
+    let mut values: Vec<String> = Vec::new();
+    if let Some(ch) = state.store.clickhouse_client() {
+        let (table, ts_col) =
+            telemetry_type_table_and_ts_col(req_body.get("telemetryType").and_then(Value::as_str));
+        let since = state.config.now() - chrono::Duration::days(30);
+        let mut stmt = Statement::from_sql("SELECT DISTINCT attributes[");
+        stmt.push_param(ChParamType::String, attribute_key.to_string());
+        stmt.push_sql("] AS val FROM ");
+        stmt.push_identifier(ch.database());
+        stmt.push_sql(".");
+        stmt.push_identifier(table);
+        stmt.push_sql(" WHERE projectId = ");
+        stmt.push_param(ChParamType::String, dash.project_id.clone());
+        stmt.push_sql(" AND ");
+        stmt.push_identifier(ts_col);
+        stmt.push_sql(" >= ");
+        stmt.push_param(
+            ChParamType::DateTime,
+            since.format("%Y-%m-%d %H:%M:%S").to_string(),
+        );
+        stmt.push_sql(" AND mapContains(attributes, ");
+        stmt.push_param(ChParamType::String, attribute_key.to_string());
+        stmt.push_sql(") ORDER BY val ASC LIMIT 500");
+
+        match ch
+            .query_statement_json_values(&stmt, &QuerySettings::interactive())
+            .await
+        {
+            Ok(rows) => {
+                for row in rows {
+                    if let Some(v) = row
+                        .get("val")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        values.push(v.to_string());
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    dashboard_id = %dash.id,
+                    attribute_key = %attribute_key,
+                    "Failed to query ClickHouse attribute values for public dashboard."
+                );
+            }
+        }
+    }
+
+    Ok(Json(json!({ "values": values })))
+}
+
+pub(super) async fn dashboard_metric_types(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(dashboard_id): Path<String>,
+) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
+    let dash = resolve_dashboard_read_access(&state, &dashboard_id, &headers).await?;
+    let drawn_view_config = get_drawn_view_config(&dash.view_config);
+    let allowed_names = collect_public_dashboard_metrics_used(&drawn_view_config);
+    if allowed_names.is_empty() {
+        return Ok(Json(json!({ "metricTypes": [] })));
+    }
+
+    let mut metric_types: Vec<Value> = Vec::new();
+    if let (Some(pool), Ok(project_uuid)) =
+        (state.store.pg_pool(), Uuid::parse_str(&dash.project_id))
+    {
+        let rows = sqlx::query(
+            r#"SELECT "name", "unit", "isMonotonic", "aggregationTemporality"
+               FROM "MetricType"
+               WHERE "projectId" = $1
+                 AND "name" = ANY($2)
+                 AND "deletedAt" IS NULL
+               ORDER BY "name" ASC
+               LIMIT 10000"#,
+        )
+        .bind(project_uuid)
+        .bind(&allowed_names)
+        .fetch_all(pool)
+        .await
+        .map_err(|err| {
+            tracing::warn!(error = %err, "Failed to load MetricType rows for public dashboard.");
+            PlatformError::ServiceUnavailable {
+                message: "OneUptime could not reach its database. Please try again in a moment."
+                    .to_string(),
+                retry_after_secs: None,
+            }
+        })?;
+        for row in rows {
+            let name: String = row.try_get("name").unwrap_or_default();
+            let unit: Option<String> = row.try_get("unit").ok().flatten();
+            let is_monotonic: Option<bool> = row.try_get("isMonotonic").ok().flatten();
+            let aggregation_temporality: Option<String> =
+                row.try_get("aggregationTemporality").ok().flatten();
+            metric_types.push(json!({
+                "name": name,
+                "unit": unit,
+                "isMonotonic": is_monotonic,
+                "aggregationTemporality": aggregation_temporality,
+            }));
+        }
+    }
+
+    Ok(Json(json!({ "metricTypes": metric_types })))
+}
+
+pub(super) fn parse_metric_aggregation_fn(raw: Option<&str>) -> &'static str {
+    match raw.map(str::trim) {
+        Some("Sum") | Some("sum") => "sum(value)",
+        Some("Min") | Some("min") => "min(value)",
+        Some("Max") | Some("max") => "max(value)",
+        Some("Count") | Some("count") => "count()",
+        _ => "avg(value)",
+    }
+}
+
+pub(super) fn parse_metric_interval_sql(
+    start: chrono::DateTime<chrono::Utc>,
+    end: chrono::DateTime<chrono::Utc>,
+    requested: Option<&str>,
+) -> &'static str {
+    match requested.map(str::trim) {
+        Some("1m") | Some("1 Minute") => "INTERVAL 1 MINUTE",
+        Some("5m") | Some("5 Minutes") => "INTERVAL 5 MINUTE",
+        Some("15m") | Some("15 Minutes") => "INTERVAL 15 MINUTE",
+        Some("1h") | Some("1 Hour") => "INTERVAL 1 HOUR",
+        Some("1d") | Some("1 Day") => "INTERVAL 1 DAY",
+        _ => {
+            let span_secs = (end - start).num_seconds().max(60);
+            if span_secs <= 3600 {
+                "INTERVAL 1 MINUTE"
+            } else if span_secs <= 6 * 3600 {
+                "INTERVAL 5 MINUTE"
+            } else if span_secs <= 24 * 3600 {
+                "INTERVAL 15 MINUTE"
+            } else if span_secs <= 7 * 86_400 {
+                "INTERVAL 1 HOUR"
+            } else {
+                "INTERVAL 1 DAY"
+            }
+        }
+    }
+}
+
+pub(super) async fn dashboard_metrics_aggregate(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(dashboard_id): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
+    let dash = resolve_dashboard_read_access(&state, &dashboard_id, &headers).await?;
+    let req_body = parse_optional_json_object(&body)?;
+    let aggregate_by = req_body
+        .get("aggregateBy")
+        .and_then(Value::as_object)
+        .ok_or_else(|| PlatformError::BadData("aggregateBy is required.".to_string()))?;
+    let query_obj = aggregate_by
+        .get("query")
+        .and_then(Value::as_object)
+        .ok_or_else(|| PlatformError::BadData("aggregateBy.query is required.".to_string()))?;
+    let requested_name = query_obj
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| PlatformError::BadData("Metric name is required.".to_string()))?;
+
+    let drawn_view_config = get_drawn_view_config(&dash.view_config);
+    let allowed_names = collect_public_dashboard_metrics_used(&drawn_view_config);
+    if !allowed_names.iter().any(|n| n == requested_name) {
+        return Err(PlatformError::BadData(
+            "This metric is not part of this dashboard.".to_string(),
+        ));
+    }
+
+    let now = state.config.now();
+    let start_ts = aggregate_by
+        .get("startTimestamp")
+        .and_then(|v| parse_datetime_value(v).ok())
+        .unwrap_or_else(|| now - chrono::Duration::hours(1));
+    let end_ts = aggregate_by
+        .get("endTimestamp")
+        .and_then(|v| parse_datetime_value(v).ok())
+        .unwrap_or(now);
+    if start_ts >= end_ts {
+        return Err(PlatformError::BadData(
+            "startTimestamp must be before endTimestamp.".to_string(),
+        ));
+    }
+
+    let agg_fn =
+        parse_metric_aggregation_fn(aggregate_by.get("aggregationType").and_then(Value::as_str));
+    let interval_sql = parse_metric_interval_sql(
+        start_ts,
+        end_ts,
+        aggregate_by
+            .get("aggregationInterval")
+            .and_then(Value::as_str),
+    );
+
+    let mut data_points: Vec<Value> = Vec::new();
+    if let Some(ch) = state.store.clickhouse_client() {
+        let mut stmt = Statement::from_sql(format!(
+            "SELECT toStartOfInterval(time, {interval_sql}) AS timestamp, {agg_fn} AS value FROM "
+        ));
+        stmt.push_identifier(ch.database());
+        stmt.push_sql(".MetricItemV3 WHERE projectId = ");
+        stmt.push_param(ChParamType::String, dash.project_id.clone());
+        stmt.push_sql(" AND name = ");
+        stmt.push_param(ChParamType::String, requested_name.to_string());
+        stmt.push_sql(" AND time >= ");
+        stmt.push_param(
+            ChParamType::DateTime,
+            start_ts.format("%Y-%m-%d %H:%M:%S").to_string(),
+        );
+        stmt.push_sql(" AND time <= ");
+        stmt.push_param(
+            ChParamType::DateTime,
+            end_ts.format("%Y-%m-%d %H:%M:%S").to_string(),
+        );
+        if let Some(attrs) = query_obj.get("attributes").and_then(Value::as_object) {
+            for (k, v) in attrs {
+                if let Some(val_str) = v.as_str() {
+                    stmt.push_sql(" AND attributes[");
+                    stmt.push_param(ChParamType::String, k.clone());
+                    stmt.push_sql("] = ");
+                    stmt.push_param(ChParamType::String, val_str.to_string());
+                }
+            }
+        }
+        stmt.push_sql(" GROUP BY timestamp ORDER BY timestamp ASC LIMIT 10000");
+
+        match ch
+            .query_statement_json_values(&stmt, &QuerySettings::interactive())
+            .await
+        {
+            Ok(rows) => {
+                for row in &rows {
+                    let Some(ts) = row
+                        .get("timestamp")
+                        .and_then(|v| parse_datetime_value(v).ok())
+                    else {
+                        continue;
+                    };
+                    let val = row
+                        .get("value")
+                        .and_then(|v| wire_value_to_f64(v, "MetricItemV3.value").ok())
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.0);
+                    data_points.push(json!({
+                        "timestamp": ts.to_rfc3339(),
+                        "value": val,
+                    }));
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    dashboard_id = %dash.id,
+                    metric = %requested_name,
+                    "Failed to query MetricItemV3 from ClickHouse for public dashboard."
+                );
+            }
+        }
+    }
+
+    Ok(Json(json!({
+        "data": data_points,
+        "truncated": false,
+    })))
+}
+
+pub(super) async fn resolve_public_slo_target_id(
+    state: &PlatformDomainState,
+    project_id: &str,
+    target: &SloWidgetTarget,
+) -> Result<String, PlatformError> {
+    match target {
+        SloWidgetTarget::Pinned(slo_uuid) => Ok(slo_uuid.to_string()),
+        SloWidgetTarget::Selected(slo_name) => {
+            if let (Some(pool), Ok(project_uuid)) =
+                (state.store.pg_pool(), Uuid::parse_str(project_id))
+            {
+                let ids: Vec<Uuid> = sqlx::query_scalar(
+                    r#"SELECT "_id" FROM "ServiceLevelObjective"
+                       WHERE "projectId" = $1
+                         AND "name" = $2
+                         AND COALESCE("isArchived", FALSE) = FALSE
+                         AND "deletedAt" IS NULL
+                       LIMIT 2"#,
+                )
+                .bind(project_uuid)
+                .bind(slo_name)
+                .fetch_all(pool)
+                .await
+                .map_err(|err| {
+                    tracing::warn!(error = %err, "Failed to resolve public SLO widget by name.");
+                    PlatformError::ServiceUnavailable {
+                        message:
+                            "OneUptime could not reach its database. Please try again in a moment."
+                                .to_string(),
+                        retry_after_secs: None,
+                    }
+                })?;
+                if ids.len() > 1 {
+                    return Err(PlatformError::BadData(
+                        "More than one Service Level Objective has this name.".to_string(),
+                    ));
+                }
+                return ids
+                    .into_iter()
+                    .next()
+                    .map(|u| u.to_string())
+                    .ok_or_else(|| {
+                        PlatformError::NotFound(
+                            "No active Service Level Objective has this name.".to_string(),
+                        )
+                    });
+            }
+            let matches: Vec<_> = state
+                .store
+                .list_slos(project_id)
+                .await?
+                .into_iter()
+                .filter(|s| s.name == *slo_name)
+                .collect();
+            if matches.len() > 1 {
+                return Err(PlatformError::BadData(
+                    "More than one Service Level Objective has this name.".to_string(),
+                ));
+            }
+            matches.into_iter().next().map(|s| s.id).ok_or_else(|| {
+                PlatformError::NotFound(
+                    "No active Service Level Objective has this name.".to_string(),
+                )
+            })
+        }
+    }
+}
+
+pub(super) async fn dashboard_slo_history_aggregate(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(dashboard_id): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
+    let dash = resolve_dashboard_read_access(&state, &dashboard_id, &headers).await?;
+    let req_body = parse_optional_json_object(&body)?;
+    let aggregate_by = req_body
+        .get("aggregateBy")
+        .filter(|v| !v.is_null())
+        .ok_or_else(|| PlatformError::BadData("aggregateBy is required.".to_string()))?;
+
+    let drawn_view_config = get_drawn_view_config(&dash.view_config);
+    let widget =
+        select_public_resource_widget(&drawn_view_config, &["Slo"], req_body.get("componentId"))?;
+    let variables =
+        resolve_dashboard_variable_selections(&drawn_view_config, req_body.get("variables"));
+    let policy = build_slo_history_policy(widget, &variables, aggregate_by)?;
+    let slo_id = resolve_public_slo_target_id(&state, &dash.project_id, &policy.target).await?;
+
+    let mut data_points: Vec<Value> = Vec::new();
+    if let Some(ch) = state.store.clickhouse_client() {
+        let interval_sql = policy.interval.clickhouse_interval_sql();
+        let mut stmt = Statement::from_sql(format!(
+            "SELECT toStartOfInterval(bucketStart, {interval_sql}) AS timestamp, avg(val) AS value \
+             FROM (SELECT bucketStart, argMax(value, version) AS val FROM "
+        ));
+        stmt.push_identifier(ch.database());
+        stmt.push_sql(".SloHistory WHERE projectId = ");
+        stmt.push_param(ChParamType::String, dash.project_id.clone());
+        stmt.push_sql(" AND sloId = ");
+        stmt.push_param(ChParamType::String, slo_id);
+        stmt.push_sql(" AND metricName = ");
+        stmt.push_param(ChParamType::String, policy.metric_name.to_string());
+        stmt.push_sql(" AND bucketStart >= ");
+        stmt.push_param(
+            ChParamType::DateTime,
+            policy.start_date.format("%Y-%m-%d %H:%M:%S").to_string(),
+        );
+        stmt.push_sql(" AND bucketStart <= ");
+        stmt.push_param(
+            ChParamType::DateTime,
+            policy.end_date.format("%Y-%m-%d %H:%M:%S").to_string(),
+        );
+        stmt.push_sql(
+            " GROUP BY bucketStart) GROUP BY timestamp ORDER BY timestamp ASC LIMIT 10000",
+        );
+
+        match ch
+            .query_statement_json_values(&stmt, &QuerySettings::interactive())
+            .await
+        {
+            Ok(rows) => {
+                for row in &rows {
+                    let Some(ts) = row
+                        .get("timestamp")
+                        .and_then(|v| parse_datetime_value(v).ok())
+                    else {
+                        continue;
+                    };
+                    let value = row
+                        .get("value")
+                        .and_then(|v| wire_value_to_f64(v, "SloHistory.value").ok())
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.0);
+                    data_points.push(json!({
+                        "timestamp": ts.to_rfc3339(),
+                        "value": value,
+                    }));
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    dashboard_id = %dash.id,
+                    "Failed to query SloHistory from ClickHouse for public dashboard."
+                );
+            }
+        }
+    }
+
+    Ok(Json(json!({ "data": data_points })))
+}
+
+/// Public-safe PromQL execution on a dashboard (`DashboardAPI`'s `/promql-query`):
+/// accepts Node's `{ componentId, queryIndex, startDate, endDate, variables, sort }`
+/// (plus legacy `widgetId` fallback alias), runs ONLY the widget's STORED query
+/// with validated variable selections over the caller's window, and returns
+/// Node's `{ resultKind, result }` shape.
+pub(super) async fn dashboard_promql_query(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(dashboard_id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::PromQl,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
+    let dash = resolve_dashboard_read_access(&state, &dashboard_id, &headers).await?;
+
+    let component_id = body
+        .get("componentId")
+        .or_else(|| body.get("widgetId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 256)
+        .ok_or_else(|| PlatformError::BadData("componentId is required.".to_string()))?;
+
+    let query_index: usize = match body.get("queryIndex") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| {
+                PlatformError::BadData("This query is not part of this widget.".to_string())
+            })?,
+    };
+
+    let now = state.config.now();
+    let has_start = body.get("startDate").is_some_and(|v| !v.is_null());
+    let has_end = body.get("endDate").is_some_and(|v| !v.is_null());
+    let (start_date, end_date) = if has_start || has_end {
+        let start = body
+            .get("startDate")
+            .and_then(Value::as_str)
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.with_timezone(&chrono::Utc))
+            .ok_or_else(|| {
+                PlatformError::BadData(
+                    "A valid startDate and endDate are required (startDate must be before endDate)."
+                        .to_string(),
+                )
+            })?;
+        let end = body
+            .get("endDate")
+            .and_then(Value::as_str)
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.with_timezone(&chrono::Utc))
+            .ok_or_else(|| {
+                PlatformError::BadData(
+                    "A valid startDate and endDate are required (startDate must be before endDate)."
+                        .to_string(),
+                )
+            })?;
+        if start >= end {
+            return Err(PlatformError::BadData(
+                "A valid startDate and endDate are required (startDate must be before endDate)."
+                    .to_string(),
+            ));
+        }
+        (start, end)
+    } else {
+        (now - chrono::Duration::hours(1), now)
+    };
+
+    let drawn_widgets = extract_drawn_data_source_widgets(&dash.view_config);
+    let (raw_stored_query, result_kind) = if let Some(widget) = drawn_widgets
+        .iter()
+        .find(|w| w.component_id == component_id)
+    {
+        let query = widget.queries.get(query_index).ok_or_else(|| {
+            PlatformError::BadData("This query is not part of this widget.".to_string())
+        })?;
+        (query.as_str(), widget.result_kind)
+    } else if query_index == 0 {
+        let query = dash
+            .stored_promql_queries
+            .get(component_id)
+            .ok_or_else(|| {
+                PlatformError::NotFound("This widget is not part of this dashboard.".to_string())
+            })?;
+        (query.as_str(), "TimeSeries")
+    } else {
+        return Err(PlatformError::NotFound(
+            "This widget is not part of this dashboard.".to_string(),
+        ));
+    };
+
+    let drawn_view_config = get_drawn_view_config(&dash.view_config);
+    let variables =
+        resolve_dashboard_variable_selections(&drawn_view_config, body.get("variables"));
+    let interpolated = interpolate_dashboard_promql_variables(raw_stored_query, &variables)?;
+    if interpolated.chars().count() > 100_000 {
+        return Err(PlatformError::BadData(
+            "This widget's query is too long to run.".to_string(),
+        ));
+    }
+
+    let range_secs = (end_date - start_date).num_seconds().max(60) as u64;
+    let step_secs = (range_secs / 250).max(1);
+
+    let result = state
+        .data_source_executor
+        .execute_query(DataSourceQueryRequest {
+            project_id: &dash.project_id,
+            source: None,
+            query: &interpolated,
+            result_kind,
+            start_date,
+            end_date,
+            step_in_seconds: Some(step_secs),
+            service_ids: None,
+            excluded_service_ids: None,
+            series_labels: None,
+        })
+        .await
+        .map_err(PlatformError::BadData)?;
+    Ok(Json(json!({
+        "resultKind": result.result_kind,
+        "result": result.result,
+    })))
+}
+
+pub(super) async fn dashboard_master_password(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(dashboard_id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Response, PlatformError> {
+    limit_password_attempts(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::MasterPassword,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
+    let supplied = body
+        .get("password")
+        .and_then(Value::as_str)
+        .filter(|password| !password.is_empty())
+        .ok_or_else(|| PlatformError::BadData("Master password is required.".to_string()))?;
+    // The public link's answer comes first: a dashboard it answers nobody for has nothing to
+    // unlock, and a visitor its IP allow list refuses tries no password.
+    let dash = dashboard_of_link(&state, &dashboard_id).await?;
+    let (access, _) = public_dashboard_access(&state, &headers, dash.as_ref()).await?;
+    let dash = match (access, dash) {
+        (PublicDashboardAccess::Forbidden(message), _) => {
+            return Err(PlatformError::Forbidden(message))
+        }
+        (PublicDashboardAccess::NotFound, _) | (_, None) => return Err(dashboard_not_found()),
+        (_, Some(dash)) => dash,
+    };
+    let stored = dash
+        .master_password
+        .as_ref()
+        .filter(|_| is_dashboard_master_password_required(&dash))
+        .ok_or_else(|| {
+            PlatformError::BadData(
+                "Master password has not been configured for this dashboard.".to_string(),
+            )
+        })?;
+    let Some(maybe_upgraded) = verify_and_upgrade_master_password(supplied, stored, &state.config)
+    else {
+        return Err(PlatformError::BadData(
+            DASHBOARD_MASTER_PASSWORD_INVALID.to_string(),
+        ));
+    };
+    if let Some(upgraded) = maybe_upgraded {
+        if let Err(err) = state
+            .store
+            .update_dashboard_master_password(&dash.id, upgraded)
+            .await
+        {
+            tracing::warn!(
+                dashboard_id = %dash.id,
+                error = %err,
+                "Failed to persist upgraded dashboard master password hash."
+            );
+        }
+    }
+    let claims = DashboardMasterPasswordClaims {
+        dashboard_id: dash.id.clone(),
+        kind: DASHBOARD_MASTER_PASSWORD_COOKIE.to_string(),
+        exp: state.config.now().timestamp() + DASHBOARD_MASTER_PASSWORD_COOKIE_MAX_AGE_SECS,
+    };
+    let token = sign_hs256_jwt(&claims, &state.config.token_signing_key).unwrap_or_default();
+    let secure = if is_https_request(&headers, &state.config) {
+        "; Secure"
+    } else {
+        ""
+    };
+    let cookie = format!(
+        "{}={token}; Max-Age={DASHBOARD_MASTER_PASSWORD_COOKIE_MAX_AGE_SECS}; Path=/; HttpOnly; SameSite=Lax{secure}",
+        dashboard_master_password_cookie_name(&dash.id)
+    );
+    let cookie =
+        HeaderValue::from_str(&cookie).map_err(|err| PlatformError::Internal(err.to_string()))?;
+    Ok((
+        [(header::SET_COOKIE, cookie)],
+        Json(json!({ "authenticated": true, "dashboardId": dash.id })),
+    )
+        .into_response())
+}
+
+/// What one widget of a public dashboard lists, as Node served it
+/// (`DashboardAPI.servePublicResourceList`): the dashboard as the link lets the visitor in, the
+/// one widget of the resource's types the page draws under the id it asks with, and the read
+/// that widget's own settings make (`PublicDashboardResourceListPolicy`), held to the
+/// dashboard's project: from PostgreSQL, or a trace or log list's from the telemetry store.
+/// Nothing the visitor sends picks the records, the columns or the order, beside a column the
+/// widget can be sorted by, the picks of the dashboard's own variables, and the time window a
+/// trace or log list shows.
+pub(super) async fn dashboard_resource_list(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path((dashboard_id, resource_type)): Path<(String, String)>,
+    RawQuery(raw_query): RawQuery,
+    body: Bytes,
+) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
+    let Some(resource) = find_public_dashboard_resource(&resource_type) else {
+        return Err(PlatformError::BadData(format!(
+            "Unsupported dashboard resource type: {resource_type}"
+        )));
+    };
+    let dash = resolve_dashboard_read_access(&state, &dashboard_id, &headers).await?;
+    let req_body = parse_optional_json_object(&body)?;
+
+    // The widget and the variables as the public page draws them.
+    let drawn_view_config = get_drawn_view_config(&dash.view_config);
+    let widget = select_public_resource_widget(
+        &drawn_view_config,
+        resource.widgets,
+        req_body.get("componentId"),
+    )?;
+    let drawn_variables = read_drawn_variables(&drawn_view_config);
+    // Of the visitor's `query`, a trace or log list reads only the window it shows.
+    let policy = build_resource_list_policy(
+        widget,
+        &drawn_variables,
+        req_body.get("variables"),
+        req_body.get("query"),
+        req_body.get(DASHBOARD_WIDGET_SORT_REQUEST_FIELD),
+    )?;
+    if policy.resource_type != resource_type {
+        return Err(PlatformError::BadData(
+            PUBLIC_RESOURCE_NOT_ON_DASHBOARD_MESSAGE.to_string(),
+        ));
+    }
+    let (skip, limit) = read_list_page(raw_query.as_deref())?;
+
+    let rows = match (resource.store, state.store.pg_pool()) {
+        (ResourceStore::Telemetry(table_name), pg_pool) => {
+            // The project is the read's last word here too.
+            let mut query = policy.query.clone();
+            query.insert(
+                "projectId".to_string(),
+                Value::String(dash.project_id.clone()),
+            );
+            let steps = policy.read_steps(&query);
+            let store = TelemetryStore {
+                client: state.store.clickhouse_client(),
+                pg_pool,
+                encryption_secret: &state.config.encryption_secret,
+            };
+            read_telemetry_list(store, table_name, &dash.project_id, &steps, &policy).await?
+        }
+        (ResourceStore::Postgres(table_name), Some(pool)) => {
+            let service = dashboard_pg_service(pool, &state);
+            let mut query = policy.query.clone();
+            // A root read passes the incident and alert services' own privacy: a public
+            // dashboard shows public rows only, never private ones.
+            if resource_type == "incident" || resource_type == "alert" {
+                query.insert(
+                    "isPrivate".to_string(),
+                    json!({ "_type": "EqualToOrNull", "value": false }),
+                );
+            }
+            if let Some(filter) = policy.resolved_state_filter {
+                let (state_table, state_column) = match resource_type.as_str() {
+                    "incident" => ("IncidentState", "currentIncidentStateId"),
+                    _ => ("AlertState", "currentAlertStateId"),
+                };
+                let state_ids =
+                    resolved_state_ids(&service, state_table, &dash.project_id, filter).await?;
+                keep_to_states(&mut query, state_column, &state_ids);
+            }
+            // The project is the read's last word: neither the request nor a widget redirects
+            // it to another project.
+            query.insert(
+                "projectId".to_string(),
+                Value::String(dash.project_id.clone()),
+            );
+            let steps = policy.read_steps(&query);
+            read_resource_list(
+                pool,
+                &service,
+                table_name,
+                &dash.project_id,
+                &steps,
+                &policy,
+            )
+            .await?
+        }
+        (ResourceStore::Postgres(_), None) => {
+            in_memory_resource_rows(&state, &dash, &policy).await?
+        }
+    };
+
+    let count = rows.len();
+    Ok(Json(json!({
+        "data": rows,
+        "count": count,
+        "skip": skip,
+        "limit": limit,
+    })))
+}
+
+/// What `?skip=` and `?limit=` say, as a list answer repeats them (`ListData`, each read as a
+/// `PositiveNumber` reads `parseInt`'s answer): the number, `null` for none at all, and a
+/// refusal for one below zero. Absent, a list starts at 0 and holds `DEFAULT_LIMIT`.
+pub(super) fn read_list_page(raw_query: Option<&str>) -> Result<(Value, Value), PlatformError> {
+    let mut skip: Option<String> = None;
+    let mut limit: Option<String> = None;
+    for (key, value) in url::form_urlencoded::parse(raw_query.unwrap_or_default().as_bytes()) {
+        let slot = match key.as_ref() {
+            "skip" => &mut skip,
+            "limit" => &mut limit,
+            _ => continue,
+        };
+        // A parameter given twice reads as its values joined, as Express hands them.
+        match slot {
+            Some(existing) => {
+                existing.push(',');
+                existing.push_str(&value);
+            }
+            None => *slot = Some(value.into_owned()),
+        }
+    }
+    let read = |text: Option<String>, absent: u64| -> Result<Value, PlatformError> {
+        let Some(text) = text.filter(|t| !t.is_empty()) else {
+            return Ok(json!(absent));
+        };
+        match js_parse_int(&text) {
+            None => Ok(Value::Null),
+            Some(n) if n < 0 => Err(PlatformError::BadData(
+                "positiveNumber cannot be less than 0".to_string(),
+            )),
+            Some(n) => Ok(json!(n)),
+        }
+    };
+    Ok((
+        read(skip, 0)?,
+        read(limit, u64::from(ou_wire::DEFAULT_LIMIT))?,
+    ))
+}
+
+/// JavaScript's `parseInt(text, 10)`: the leading whole number, `None` for `NaN`.
+pub(super) fn js_parse_int(text: &str) -> Option<i64> {
+    ou_config::js::parse_int_i64(text)
+}
+
+/// A store without PostgreSQL (the test double) keeps the SLOs it was handed and no other
+/// record a list widget shows: it lists those SLOs as the widget names them, and nothing else.
+pub(super) async fn in_memory_resource_rows(
+    state: &PlatformDomainState,
+    dash: &DashboardRecord,
+    policy: &ResourceListPolicy,
+) -> Result<Vec<Value>, PlatformError> {
+    let limit = policy.limit as usize;
+    match (policy.resource_type, &policy.slo_target) {
+        ("slo", Some(SloTarget::Pinned(slo_id))) => Ok(state
+            .store
+            .get_slo(&dash.project_id, &slo_id.to_string())
+            .await?
+            .iter()
+            .map(format_public_slo_record)
+            .collect()),
+        ("slo", Some(SloTarget::Selected(slo_name))) => Ok(state
+            .store
+            .list_slos(&dash.project_id)
+            .await?
+            .iter()
+            .filter(|slo| slo.name == *slo_name)
+            .take(limit)
+            .map(format_public_slo_record)
+            .collect()),
+        ("slo-list", _) => Ok(state
+            .store
+            .list_slos(&dash.project_id)
+            .await?
+            .iter()
+            .take(limit)
+            .map(format_public_slo_record)
+            .collect()),
+        _ => Ok(Vec::new()),
+    }
+}
