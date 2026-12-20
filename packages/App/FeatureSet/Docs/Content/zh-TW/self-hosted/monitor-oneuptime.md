@@ -432,7 +432,7 @@ This release records the reconnections to Valkey and whether it is connected, th
 
 ### 健康檢查、日誌與錯誤
 
-This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
+This release records the answers to the status checks, the lines OneUptime logs and the log lines it sends over OTLP, and not yet the errors it met: `oneuptime.fault.count`.
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
@@ -602,8 +602,6 @@ This release records the workflow runs and components, the runbook runs and step
 | `oneuptime.mcp.tool.call.duration` | 直方圖 | `ms` | `mcp.tool.name`, `outcome` | 每一次所花的時間 |
 
 ### 登入、限制、計費與整合
-
-This release records the sign-in attempts, the requests the rate limits refused and the integrations a minute's run left due for a read, and not yet `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |

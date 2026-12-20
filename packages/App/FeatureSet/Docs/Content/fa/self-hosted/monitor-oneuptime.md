@@ -432,7 +432,7 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 
 ### بررسی‌های سلامت، لاگ‌ها و خطاها
 
-This release records the answers to the status checks and the lines OneUptime logs, and not yet the errors it met: `oneuptime.fault.count`. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
+This release records the answers to the status checks, the lines OneUptime logs and the log lines it sends over OTLP, and not yet the errors it met: `oneuptime.fault.count`.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
@@ -602,8 +602,6 @@ This release records the workflow runs and components, the runbook runs and step
 | `oneuptime.mcp.tool.call.duration` | هیستوگرام | `ms` | `mcp.tool.name`، `outcome` | هر کدام چقدر طول کشید |
 
 ### ورودها، محدودیت‌ها، صورت‌حساب و یکپارچه‌سازی‌ها
-
-This release records the sign-in attempts, the requests the rate limits refused and the integrations a minute's run left due for a read, and not yet `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |

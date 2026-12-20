@@ -1250,14 +1250,8 @@ pub mod health {
         &LOG_QUEUE_CAPACITY,
     ];
 
-    /// Those this release does not record: the errors it meets, by Node's fault domains, and
-    /// the log lines it sends over OTLP, which it does not send.
-    pub static NOT_RECORDED: [&Metric; 4] = [
-        &FAULT_COUNT,
-        &LOG_PROCESSED,
-        &LOG_QUEUE_SIZE,
-        &LOG_QUEUE_CAPACITY,
-    ];
+    /// Those this release does not record yet: the errors it meets, by Node's fault domains.
+    pub static NOT_RECORDED: [&Metric; 1] = [&FAULT_COUNT];
 
     /// A datastore `/status/...` checks (`dependency`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2028,16 +2022,9 @@ pub mod access {
         &MARKETPLACE_USAGE_REPORT_COUNT,
     ];
 
-    /// Those this release does not record yet: the license's, billing's and the marketplaces'.
-    pub static NOT_RECORDED: [&Metric; 7] = [
-        &LICENSE_SYNC_COUNT,
-        &BILLING_WEBHOOK_COUNT,
-        &BILLING_METERED_REPORT_COUNT,
-        &BILLING_METERED_REPORT_PASS_COUNT,
-        &BILLING_METERED_REPORT_PASS_DURATION,
-        &BILLING_METERED_REPORT_PASS_PROJECTS_LEFT,
-        &MARKETPLACE_USAGE_REPORT_COUNT,
-    ];
+    /// Every sign-in, rate-limit, integration-read, license, billing and marketplace metric
+    /// is recorded.
+    pub static NOT_RECORDED: [&Metric; 0] = [];
 
     /// How a sign-in attempt was made (`auth.method`, Node's `AuthMetricMethod`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3954,6 +3941,11 @@ mod tests {
                     .iter()
                     .any(|not_recorded| not_recorded.name == metric.name);
                 assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+            if access::NOT_RECORDED.is_empty() {
+                for leaves_out in ["This release", "not yet"] {
+                    assert!(!note.contains(leaves_out), "{language}: {note}");
+                }
             }
         }
     }

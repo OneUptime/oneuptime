@@ -91,7 +91,7 @@ impl SelfMonitoringDbSource {
     pub fn from_env(pool: PgPool, env: &EnvSource, listen_port: u16) -> Self {
         let secrets = KeySecrets::new(
             crate::keys::encryption_secret(env),
-            env.get_non_empty("PREVIOUS_ENCRYPTION_SECRET"),
+            env.previous_encryption_secret(),
         );
         let endpoint = self_monitoring_app_endpoint(env, listen_port);
         Self::new(pool, secrets, endpoint)
