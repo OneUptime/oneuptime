@@ -9,6 +9,7 @@ use super::target::{is_aws_region, Target, AWS, AZURE, GCP};
 use super::{azure, gcp};
 use crate::app_platforms::app_service_activity::KeptAppServiceReads;
 use chrono::{DateTime, Utc};
+use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_notifications::aws_sts::AwsStsClient;
 use parking_lot::Mutex;
@@ -114,7 +115,7 @@ fn server_sts_region(env: &EnvSource) -> &'static str {
 }
 
 /// The clouds, reached as one.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Clouds {
     pub(crate) http: reqwest::Client,
     pub(crate) endpoints: Endpoints,
@@ -125,6 +126,10 @@ pub struct Clouds {
     retry_base: Duration,
     pub(crate) aws_role_checks: RoleChecks,
     pub(crate) aws_sessions: Sessions,
+    /// The shared cache where AWS role sign-ins remember their temporary key IDs
+    /// (`OneUptimeAwsSessions`), so calls made in OneUptime's own sessions are recognized in
+    /// CloudTrail.
+    pub(crate) cache: Option<Arc<dyn CacheBackend>>,
     /// The Google token and the Entra token, kept until a minute before they end.
     pub(crate) tokens: Arc<Mutex<HashMap<String, (String, Instant)>>>,
     /// Who this OneUptime is on AWS, as STS last said.
@@ -132,6 +137,18 @@ pub struct Clouds {
     /// The App Service reads kept for a minute, and the live reads counted here while the
     /// shared cache cannot be reached.
     pub(crate) app_service_reads: Arc<Mutex<KeptAppServiceReads>>,
+}
+
+impl std::fmt::Debug for Clouds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Clouds")
+            .field("endpoints", &self.endpoints)
+            .field("aws_identity", &self.aws_identity)
+            .field("attempts", &self.attempts)
+            .field("retry_base", &self.retry_base)
+            .field("has_cache", &self.cache.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Clouds {
@@ -176,10 +193,19 @@ impl Clouds {
             retry_base,
             aws_role_checks: Arc::default(),
             aws_sessions: Arc::default(),
+            cache: None,
             tokens: Arc::default(),
             aws_server_identity: Arc::default(),
             app_service_reads: Arc::default(),
         }
+    }
+
+    /// Attaches the shared cache where AWS role sign-ins remember their temporary key IDs
+    /// (`OneUptimeAwsSessions`).
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.cache = Some(cache);
+        self
     }
 
     /// Who this OneUptime is on AWS - the identity customers' IAM roles trust - or `None`
