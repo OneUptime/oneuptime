@@ -11,7 +11,11 @@ use axum::{Json, Router};
 use bytes::Bytes;
 use flate2::read::GzDecoder;
 use flate2::{Compression, GzBuilder};
+use moka::notification::RemovalCause;
 use moka::sync::Cache as SyncCache;
+use ou_runtime::app_metrics::cache::{
+    count_cache_eviction, count_cache_lookups, CacheOutcome, CacheTier, EvictionReason,
+};
 use ou_schema_ir::{
     is_after_create_column_kept_from_updates, ChColumnDescriptor, ChTableDescriptor,
     PgColumnDescriptor, PgTableDescriptor, CH_TABLES, PG_TABLES,
@@ -2620,6 +2624,15 @@ impl OpenApiHttpState {
             spec_version,
             cache: SyncCache::builder()
                 .max_capacity(OPENAPI_SPEC_CACHE_MAX_ENTRIES)
+                .eviction_listener(|_k, _v, cause| match cause {
+                    RemovalCause::Size => {
+                        count_cache_eviction(CacheTier::MemoryLru, EvictionReason::Capacity, 1);
+                    }
+                    RemovalCause::Expired => {
+                        count_cache_eviction(CacheTier::MemoryLru, EvictionReason::Ttl, 1);
+                    }
+                    RemovalCause::Explicit | RemovalCause::Replaced => {}
+                })
                 .build(),
         }
     }
@@ -2640,8 +2653,10 @@ impl OpenApiHttpState {
             format!("{}|{}", version.as_str(), group_key)
         };
         if let Some(hit) = self.cache.get(&cache_key) {
+            count_cache_lookups(CacheTier::MemoryLru, CacheOutcome::Hit, 1);
             return Ok(hit);
         }
+        count_cache_lookups(CacheTier::MemoryLru, CacheOutcome::Miss, 1);
         let generated = generate_openapi_spec(&OpenApiBuildOptions {
             version,
             api_version: self.api_version.clone(),

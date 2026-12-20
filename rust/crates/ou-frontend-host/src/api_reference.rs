@@ -25,6 +25,8 @@ use axum::Router;
 use bytes::Bytes;
 use minijinja::{context, Environment};
 use moka::future::Cache as FutureCache;
+use ou_cache::record_moka_eviction;
+use ou_runtime::app_metrics::cache::{count_cache_lookups, CacheOutcome, CacheTier};
 use ou_schema_ir::{ch_tables, pg_tables, ChTableDescriptor, PgTableDescriptor};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -1966,6 +1968,9 @@ impl ApiReferenceEngine {
             page_cache: FutureCache::builder()
                 .max_capacity(2000)
                 .time_to_live(Duration::from_secs(600))
+                .eviction_listener(|_k, _v, cause| {
+                    record_moka_eviction(CacheTier::MemoryTtl, cause);
+                })
                 .build(),
             search_index_cache: RwLock::new(HashMap::new()),
             jinja,
@@ -2137,8 +2142,10 @@ impl ApiReferenceEngine {
         }
         let cache_key = format!("{lang}|{page}|{}", DocsSiteLinks::cache_key(links));
         if let Some(cached) = self.page_cache.get(&cache_key).await {
+            count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Hit, 1);
             return Some(cached);
         }
+        count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
 
         let dir = docs_language_direction(lang);
         let mut is_data_type_page = false;

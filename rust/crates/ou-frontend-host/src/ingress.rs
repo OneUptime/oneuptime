@@ -11,6 +11,10 @@ use bytes::Bytes;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use moka::future::Cache as FutureCache;
+use ou_cache::record_moka_eviction;
+use ou_runtime::app_metrics::cache::{
+    count_cache_eviction, count_cache_lookups, CacheOutcome, CacheTier, EvictionReason,
+};
 use parking_lot::Mutex;
 use rand::RngCore;
 use std::collections::HashMap;
@@ -889,6 +893,7 @@ pub fn parse_upstream_cache_ttl(headers: &HeaderMap) -> Option<Duration> {
 /// - Rewrites `X-Request-Id` to the current request's ID and emits `X-Cache-Status`.
 pub struct StatusPageMicroCache {
     cache: FutureCache<MicroCacheKey, CachedUpstreamResponse>,
+    max_bytes: u64,
     inflight_locks: Mutex<HashMap<MicroCacheKey, Arc<AsyncMutex<()>>>>,
 }
 
@@ -918,9 +923,13 @@ impl StatusPageMicroCache {
                 u32::try_from(v.body.len().saturating_add(256)).unwrap_or(u32::MAX)
             })
             .time_to_idle(idle_ttl)
+            .eviction_listener(|_k, _v, cause| {
+                record_moka_eviction(CacheTier::MemoryLru, cause);
+            })
             .build();
         Self {
             cache,
+            max_bytes,
             inflight_locks: Mutex::new(HashMap::new()),
         }
     }
@@ -977,6 +986,7 @@ impl StatusPageMicroCache {
         // Fast path: fresh hit
         if let Some(entry) = self.cache.get(key).await {
             if now < entry.fresh_until {
+                count_cache_lookups(CacheTier::MemoryLru, CacheOutcome::Hit, 1);
                 return MicroCacheLookup::Kept(build_cached_response(
                     entry.status,
                     entry.headers,
@@ -994,6 +1004,7 @@ impl StatusPageMicroCache {
         let existing = self.cache.get(key).await;
         if let Some(ref entry) = existing {
             if now < entry.fresh_until {
+                count_cache_lookups(CacheTier::MemoryLru, CacheOutcome::Hit, 1);
                 return MicroCacheLookup::Kept(build_cached_response(
                     entry.status,
                     entry.headers.clone(),
@@ -1004,6 +1015,7 @@ impl StatusPageMicroCache {
             }
         }
 
+        count_cache_lookups(CacheTier::MemoryLru, CacheOutcome::Miss, 1);
         MicroCacheLookup::Fetch(PendingFetch {
             bypass: false,
             existing,
@@ -1053,7 +1065,17 @@ impl StatusPageMicroCache {
                             body: body.clone(),
                             fresh_until: now + ttl,
                         };
-                        self.cache.insert(key, stored).await;
+                        let weight =
+                            u32::try_from(stored.body.len().saturating_add(256)).unwrap_or(u32::MAX);
+                        if u64::from(weight) > self.max_bytes {
+                            count_cache_eviction(
+                                CacheTier::MemoryLru,
+                                EvictionReason::Oversized,
+                                1,
+                            );
+                        } else {
+                            self.cache.insert(key, stored).await;
+                        }
                     } else if existing.is_some() {
                         // Upstream stopped permitting caching (e.g. page turned private -> no-store):
                         // evict any previously cached public copy immediately!
@@ -1265,6 +1287,7 @@ pub struct CachedStaticAsset {
 /// 512 MiB / 7d in-memory cache for immutable hashed static assets.
 pub struct StaticAssetCache {
     cache: FutureCache<String, CachedStaticAsset>,
+    max_bytes: u64,
 }
 
 impl fmt::Debug for StaticAssetCache {
@@ -1290,17 +1313,35 @@ impl StaticAssetCache {
                 u32::try_from(v.body.len().saturating_add(128)).unwrap_or(u32::MAX)
             })
             .time_to_live(ttl)
+            .eviction_listener(|_k, _v, cause| {
+                record_moka_eviction(CacheTier::MemoryTtl, cause);
+            })
             .build();
-        Self { cache }
+        Self { cache, max_bytes }
     }
 
     /// Retrieves a cached asset by key.
     pub async fn get(&self, key: &str) -> Option<CachedStaticAsset> {
-        self.cache.get(key).await
+        let hit = self.cache.get(key).await;
+        count_cache_lookups(
+            CacheTier::MemoryTtl,
+            if hit.is_some() {
+                CacheOutcome::Hit
+            } else {
+                CacheOutcome::Miss
+            },
+            1,
+        );
+        hit
     }
 
     /// Stores a 2xx static asset in the cache.
     pub async fn insert(&self, key: String, asset: CachedStaticAsset) {
+        let weight = u32::try_from(asset.body.len().saturating_add(128)).unwrap_or(u32::MAX);
+        if u64::from(weight) > self.max_bytes {
+            count_cache_eviction(CacheTier::MemoryTtl, EvictionReason::Oversized, 1);
+            return;
+        }
         self.cache.insert(key, asset).await;
     }
 }
@@ -1707,4 +1748,117 @@ pub fn gzip_bytes_level5(data: &[u8]) -> Option<Vec<u8>> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::new(5));
     encoder.write_all(data).ok()?;
     encoder.finish().ok()
+}
+
+#[cfg(test)]
+mod cache_metrics_tests {
+    use super::*;
+    use ou_runtime::app_metrics::cache::{CACHE_EVICTION_COUNT, CACHE_REQUEST_COUNT};
+
+    #[tokio::test]
+    async fn status_page_and_static_asset_caches_record_lookups_and_oversized_evictions() {
+        let micro = StatusPageMicroCache::new(512, Duration::from_secs(60));
+        let key = MicroCacheKey {
+            scheme: "https".to_string(),
+            host: "status.example.com".to_string(),
+            request_uri: "/status-page-api/overview".to_string(),
+        };
+        let now = Instant::now();
+        let lru_miss_before =
+            CACHE_REQUEST_COUNT.sum_of(&[("cache.tier", "memory_lru"), ("outcome", "miss")]);
+        let lru_hit_before =
+            CACHE_REQUEST_COUNT.sum_of(&[("cache.tier", "memory_lru"), ("outcome", "hit")]);
+        let lru_oversized_before =
+            CACHE_EVICTION_COUNT.sum_of(&[("cache.tier", "memory_lru"), ("reason", "oversized")]);
+
+        // Small cacheable response: miss, then hit.
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=60"),
+        );
+        let resp = micro
+            .get_or_fetch(key.clone(), false, "req-1", now, || {
+                let h = headers.clone();
+                async move { Ok((StatusCode::OK, h, Bytes::from_static(b"ok"))) }
+            })
+            .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            CACHE_REQUEST_COUNT.sum_of(&[("cache.tier", "memory_lru"), ("outcome", "miss")]),
+            lru_miss_before + 1.0
+        );
+
+        let resp2 = micro
+            .get_or_fetch(key, false, "req-2", now, || async {
+                Ok((StatusCode::INTERNAL_SERVER_ERROR, HeaderMap::new(), Bytes::new()))
+            })
+            .await;
+        assert_eq!(resp2.status(), StatusCode::OK);
+        assert_eq!(
+            CACHE_REQUEST_COUNT.sum_of(&[("cache.tier", "memory_lru"), ("outcome", "hit")]),
+            lru_hit_before + 1.0
+        );
+
+        // Oversized response (> 512 bytes weight) is counted under reason="oversized".
+        let big_key = MicroCacheKey {
+            scheme: "https".to_string(),
+            host: "status.example.com".to_string(),
+            request_uri: "/status-page-api/huge".to_string(),
+        };
+        let _ = micro
+            .get_or_fetch(big_key, false, "req-3", now, || {
+                let h = headers.clone();
+                async move { Ok((StatusCode::OK, h, Bytes::from(vec![b'x'; 1024]))) }
+            })
+            .await;
+        assert_eq!(
+            CACHE_EVICTION_COUNT.sum_of(&[("cache.tier", "memory_lru"), ("reason", "oversized")]),
+            lru_oversized_before + 1.0
+        );
+
+        // StaticAssetCache records memory_ttl miss, hit, and oversized rejection.
+        let assets = StaticAssetCache::new(256, Duration::from_secs(60));
+        let ttl_miss_before =
+            CACHE_REQUEST_COUNT.sum_of(&[("cache.tier", "memory_ttl"), ("outcome", "miss")]);
+        let ttl_hit_before =
+            CACHE_REQUEST_COUNT.sum_of(&[("cache.tier", "memory_ttl"), ("outcome", "hit")]);
+        let ttl_oversized_before =
+            CACHE_EVICTION_COUNT.sum_of(&[("cache.tier", "memory_ttl"), ("reason", "oversized")]);
+
+        assert!(assets.get("/a.js").await.is_none());
+        assert_eq!(
+            CACHE_REQUEST_COUNT.sum_of(&[("cache.tier", "memory_ttl"), ("outcome", "miss")]),
+            ttl_miss_before + 1.0
+        );
+        assets
+            .insert(
+                "/a.js".to_string(),
+                CachedStaticAsset {
+                    content_type: "application/javascript".to_string(),
+                    content_encoding: None,
+                    body: Bytes::from_static(b"1+1"),
+                },
+            )
+            .await;
+        assert!(assets.get("/a.js").await.is_some());
+        assert_eq!(
+            CACHE_REQUEST_COUNT.sum_of(&[("cache.tier", "memory_ttl"), ("outcome", "hit")]),
+            ttl_hit_before + 1.0
+        );
+        assets
+            .insert(
+                "/huge.js".to_string(),
+                CachedStaticAsset {
+                    content_type: "application/javascript".to_string(),
+                    content_encoding: None,
+                    body: Bytes::from(vec![b'y'; 512]),
+                },
+            )
+            .await;
+        assert_eq!(
+            CACHE_EVICTION_COUNT.sum_of(&[("cache.tier", "memory_ttl"), ("reason", "oversized")]),
+            ttl_oversized_before + 1.0
+        );
+    }
 }
