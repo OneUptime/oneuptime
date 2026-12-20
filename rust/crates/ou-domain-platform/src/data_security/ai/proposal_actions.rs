@@ -21,6 +21,13 @@ use super::approval_steps::{
     approval_step, approval_step_changed_message, approvals_needed, is_same_approver, ApprovalStep,
 };
 use super::facts::sha256_hex;
+use super::group_fix_actions::{
+    apply_fix_group_in_cloud, apply_fix_group_in_code, fix_group_in_cloud_approve_refusal,
+    fix_group_in_cloud_undo_refusal, fix_group_in_code_approve_refusal,
+    fix_group_in_code_undo_refusal, read_fix_group_in_cloud_changes,
+    read_fix_group_in_code_changes,
+};
+use super::group_timelines::on_dismissed as on_group_proposal_dismissed;
 use super::owners::actions::{
     apply_owner_rule, apply_store_owners, owner_rule_approve_refusal, owner_rule_undo_refusal,
     read_store_owner_changes, store_owners_approve_refusal, store_owners_undo_refusal,
@@ -29,15 +36,23 @@ use super::owners::actions::{
 use super::owners::proposal::OwnerRef;
 use super::plan::ChangeSafety;
 use super::proposals::stable_json_text;
+use super::scrub_action::{
+    apply_scrub_telemetry, approve_refusal as scrub_approve_refusal,
+    undo_refusal as scrub_undo_refusal, undo_scrub_telemetry,
+};
 use crate::data_security::feed::{
     DATA_STORE_FEED, GRAY_500, GREEN_500, ISSUE_FEED, RED_500, YELLOW_500,
 };
+use crate::data_security::group_fix::GroupFixDesk;
 use crate::unserved::caller_holds_any;
 use chrono::{DateTime, Utc};
+use ou_ai::code_task::CodeTaskApiState;
 use ou_database_agent::js::{is_js_uuid, utf16_prefix};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{create_feed_item, FeedItem};
+use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -126,6 +141,14 @@ pub struct Press<'a> {
     pub project_id: Uuid,
     /// Now.
     pub now: DateTime<Utc>,
+    /// Code tasks API state (for group PR proposals).
+    pub code_tasks: Option<&'a CodeTaskApiState>,
+    /// Cloud client (for group cloud proposals).
+    pub clouds: Option<&'a Clouds>,
+    /// Encryption secrets for cloud connections.
+    pub secrets: (&'a str, Option<&'a str>),
+    /// Dashboard base URL for links in timelines and PR contexts.
+    pub dashboard: &'a DashboardUrl,
 }
 
 /// A refusal in the person's words: nothing was done.
@@ -256,6 +279,9 @@ pub fn fingerprint_of(kind: &str, plan: Option<&Value>) -> String {
 enum Action {
     StoreOwners,
     OwnerRule,
+    ScrubTelemetry,
+    FixIssueGroupInCode,
+    FixIssueGroupInCloud,
 }
 
 /// `actionOf`: the action that makes a proposal's change, or the refusal of a kind this server
@@ -264,8 +290,18 @@ fn action_of(proposal: &PersonProposal) -> Result<Action, DbError> {
     match proposal.kind.as_str() {
         "SetStoreOwners" => Ok(Action::StoreOwners),
         "CreateOwnerRule" => Ok(Action::OwnerRule),
+        "ScrubTelemetry" => Ok(Action::ScrubTelemetry),
+        "FixIssueGroupInCode" => Ok(Action::FixIssueGroupInCode),
+        "FixIssueGroupInCloud" => Ok(Action::FixIssueGroupInCloud),
         _ => Err(bad(KIND_NOT_MADE_MESSAGE)),
     }
+}
+
+/// Validated pre-approval edits for actions that allow changing what is approved.
+enum ApprovedChanges {
+    Owners(Vec<OwnerRef>),
+    GroupCodeRepository(String),
+    GroupCloudIncludeStores(Vec<String>),
 }
 
 /// `attemptTransition`: moves a proposal from one of `from` to what `set` says - at its version,
@@ -416,18 +452,35 @@ pub async fn approve(press: &Press<'_>, ask: &ApproveAsk) -> Result<Value, DbErr
         props: press.props,
         user_id: &user_id,
     };
-    let mut changes: Option<Vec<OwnerRef>> = None;
+    let mut changes: Option<ApprovedChanges> = None;
     if let Some(asked) = ask.changes.as_ref().filter(|value| !value.is_null()) {
-        if action != Action::StoreOwners {
-            return Err(bad(PROPOSAL_TAKES_NO_CHANGES_MESSAGE));
-        }
-        changes = Some(read_store_owner_changes(&maker, asked).await?);
+        changes = Some(match action {
+            Action::StoreOwners => {
+                ApprovedChanges::Owners(read_store_owner_changes(&maker, asked).await?)
+            }
+            Action::FixIssueGroupInCode => {
+                ApprovedChanges::GroupCodeRepository(read_fix_group_in_code_changes(asked)?)
+            }
+            Action::FixIssueGroupInCloud => {
+                ApprovedChanges::GroupCloudIncludeStores(read_fix_group_in_cloud_changes(asked)?)
+            }
+            Action::OwnerRule | Action::ScrubTelemetry => {
+                return Err(bad(PROPOSAL_TAKES_NO_CHANGES_MESSAGE));
+            }
+        });
     }
+    let owner_changes = match &changes {
+        Some(ApprovedChanges::Owners(owners)) => Some(owners.as_slice()),
+        _ => None,
+    };
     let refusal = match action {
         Action::StoreOwners => {
-            store_owners_approve_refusal(press.props, proposal.plan.as_ref(), changes.as_deref())
+            store_owners_approve_refusal(press.props, proposal.plan.as_ref(), owner_changes)
         }
         Action::OwnerRule => owner_rule_approve_refusal(press.props, proposal.plan.as_ref()),
+        Action::ScrubTelemetry => scrub_approve_refusal(press.props, proposal.plan.as_ref()),
+        Action::FixIssueGroupInCode => fix_group_in_code_approve_refusal(press.props),
+        Action::FixIssueGroupInCloud => fix_group_in_cloud_approve_refusal(press.props),
     };
     if let Some(refusal) = refusal {
         return Err(DbError::NotAuthorized(refusal));
@@ -520,19 +573,71 @@ pub async fn approve(press: &Press<'_>, ask: &ApproveAsk) -> Result<Value, DbErr
     if claimed == 0 {
         return Err(bad(PROPOSAL_JUST_ACTED_ON_MESSAGE));
     }
-    let made = match action {
-        Action::StoreOwners => {
-            apply_store_owners(
-                &maker,
+    let group_desk = GroupFixDesk {
+        service: press.service,
+        pool: press.pool,
+        code_tasks: press.code_tasks,
+        clouds: press.clouds,
+        secrets: press.secrets,
+        dashboard: press.dashboard,
+        now,
+    };
+    let made: Result<(Value, String, Option<String>), DbError> = match action {
+        Action::StoreOwners => apply_store_owners(
+            &maker,
+            proposal.plan.as_ref(),
+            proposal.data_store_id,
+            owner_changes,
+        )
+        .await
+        .map(|m| (m.result, m.summary_markdown, None)),
+        Action::OwnerRule => apply_owner_rule(&maker, proposal.plan.as_ref())
+            .await
+            .map(|m| (m.result, m.summary_markdown, None)),
+        Action::ScrubTelemetry => apply_scrub_telemetry(
+            press.service,
+            press.pool,
+            press.project_id,
+            proposal.data_store_id,
+            proposal.plan.as_ref(),
+            press.props,
+        )
+        .await
+        .map(|m| (m.result, m.summary_markdown, m.details_markdown)),
+        Action::FixIssueGroupInCode => {
+            let repo_override = match &changes {
+                Some(ApprovedChanges::GroupCodeRepository(id)) => Some(id.as_str()),
+                _ => None,
+            };
+            apply_fix_group_in_code(
+                &group_desk,
+                press.project_id,
+                proposal.group_id,
                 proposal.plan.as_ref(),
-                proposal.data_store_id,
-                changes.as_deref(),
+                press.props,
+                repo_override,
             )
             .await
+            .map(|m| (m.result, m.summary_markdown, None))
         }
-        Action::OwnerRule => apply_owner_rule(&maker, proposal.plan.as_ref()).await,
+        Action::FixIssueGroupInCloud => {
+            let include_stores = match &changes {
+                Some(ApprovedChanges::GroupCloudIncludeStores(ids)) => ids.clone(),
+                _ => Vec::new(),
+            };
+            apply_fix_group_in_cloud(
+                &group_desk,
+                press.project_id,
+                proposal.group_id,
+                proposal.plan.as_ref(),
+                press.props,
+                include_stores,
+            )
+            .await
+            .map(|m| (m.result, m.summary_markdown, None))
+        }
     };
-    let made = match made {
+    let (made_result, summary_markdown, details_markdown) = match made {
         Ok(made) => made,
         Err(DbError::NotAuthorized(refusal)) => {
             // Refused for the person: nothing changed, and it waits again.
@@ -566,7 +671,7 @@ pub async fn approve(press: &Press<'_>, ask: &ApproveAsk) -> Result<Value, DbErr
         &[
             ("status", json!("Applied")),
             ("appliedAt", iso(Utc::now())),
-            ("result", made.result.clone()),
+            ("result", made_result.clone()),
         ],
     )
     .await?;
@@ -583,14 +688,14 @@ pub async fn approve(press: &Press<'_>, ask: &ApproveAsk) -> Result<Value, DbErr
             "**, and the change was made with this person's permissions.",
         )
     };
-    let markdown = format!("{opening} {}", made.summary_markdown);
+    let markdown = format!("{opening} {summary_markdown}");
     write_timelines(
         press,
         &proposal,
         "AiChangeMade",
         GREEN_500,
         &markdown,
-        None,
+        details_markdown.as_deref(),
         Some(&user_id),
     )
     .await;
@@ -724,9 +829,17 @@ pub async fn dismiss(
     )
     .await;
     if proposal.group_id.is_some() {
-        // A group's fix tells each issue it was for, by whom - never the reason. Its proposals are
-        // not made by this server: none of this server's has a group.
-        tracing::warn!("DataSecurity AI: dismissed proposal {} of a group's fix; its issues' timelines are not told", proposal.id);
+        on_group_proposal_dismissed(
+            press.service,
+            press.pool,
+            press.dashboard,
+            press.project_id,
+            proposal.id,
+            proposal.plan.as_ref(),
+            proposal.group_id,
+            Some(&user_id),
+        )
+        .await;
     }
     Ok(action_result(proposal.id, "Dismissed", false))
 }
@@ -743,6 +856,9 @@ pub async fn undo(press: &Press<'_>, proposal_id: &Value) -> Result<Value, DbErr
     let refusal = match action {
         Action::StoreOwners => store_owners_undo_refusal(press.props, proposal.result.as_ref()),
         Action::OwnerRule => owner_rule_undo_refusal(press.props, proposal.result.as_ref()),
+        Action::ScrubTelemetry => scrub_undo_refusal(press.props, proposal.result.as_ref()),
+        Action::FixIssueGroupInCode => Some(fix_group_in_code_undo_refusal().to_string()),
+        Action::FixIssueGroupInCloud => Some(fix_group_in_cloud_undo_refusal().to_string()),
     };
     if let Some(refusal) = refusal {
         return Err(DbError::NotAuthorized(refusal));
@@ -772,6 +888,23 @@ pub async fn undo(press: &Press<'_>, proposal_id: &Value) -> Result<Value, DbErr
     let undone = match action {
         Action::StoreOwners => undo_store_owners(&maker, proposal.result.as_ref()).await,
         Action::OwnerRule => undo_owner_rule(&maker, proposal.result.as_ref()).await,
+        Action::ScrubTelemetry => {
+            undo_scrub_telemetry(
+                press.service,
+                press.pool,
+                press.project_id,
+                proposal.plan.as_ref(),
+                proposal.result.as_ref(),
+                press.props,
+            )
+            .await
+        }
+        Action::FixIssueGroupInCode => Err(bad(
+            "A pull request is closed where it was opened: close it in Code, or on its repository.",
+        )),
+        Action::FixIssueGroupInCloud => Err(bad(
+            "Data Security does not change a cloud setting back by itself: set it back in each store's cloud console.",
+        )),
     };
     let summary = match undone {
         Ok(summary) => summary,

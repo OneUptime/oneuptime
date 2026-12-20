@@ -449,10 +449,11 @@ pub async fn start_with_auth(
     );
     ou_domain_security::register_executors(&mut executors, &deps);
     // OneUptime AI's work on Data Security's issues, asked through the project's AI.
-    ou_domain_platform::data_security::ai::executor::register_executors(
+    ou_domain_platform::data_security::ai::executor::register_executors_with_code_tasks(
         &mut executors,
         &deps,
         Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+        Some(Arc::clone(&jobs_code_tasks)),
     );
     // The pull requests people link to security cases and Data Security issues, followed on their
     // code hosts with the reader that checked them when they were linked; changes show at once.

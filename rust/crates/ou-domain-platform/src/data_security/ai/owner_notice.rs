@@ -323,6 +323,7 @@ mod tests {
                 .collect::<BTreeMap<_, _>>(),
             hidden_lines: BTreeMap::new(),
             facts: Vec::new(),
+            analyzed_at: None,
         }
     }
 
