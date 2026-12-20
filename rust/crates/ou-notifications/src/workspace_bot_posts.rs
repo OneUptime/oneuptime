@@ -813,6 +813,12 @@ fn with_mentions_only(markdown: &str, mentions: &[WorkspaceMention]) -> String {
         .join(&mention.text)
 }
 
+/// A message's blocks rendered as Slack Block Kit JSON (`buildSlackBlocks`), with no mentions.
+pub fn slack_blocks_of(blocks: &[PostBlock]) -> Vec<Value> {
+    let inputs = slack_inputs(blocks, &[]);
+    crate::slack::build_slack_blocks(&inputs, &HashMap::new(), false).blocks
+}
+
 /// A message's blocks, as the Slack builder takes them.
 fn slack_inputs(blocks: &[PostBlock], mentions: &[WorkspaceMention]) -> Vec<SlackBlockInput> {
     blocks

@@ -17,10 +17,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
-    WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage,
-    WorkspaceMessageBlocks, WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspacePostedMessage,
-    WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
+    ChannelMembersNotAdded, PlaybookApproval, PlaybookApprovalDirectMessage,
+    PlaybookApprovalEmailEvidence, PlaybookApprovalRendered, WorkspaceAccount,
+    WorkspaceChannelNameSource, WorkspaceChannelsCreated, WorkspaceEventType,
+    WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessagesOfMany,
+    WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
+    WorkspaceType, WorkspaceUpdateKind,
 };
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_http_kit::SsrfPolicy;
@@ -34,18 +36,20 @@ use uuid::Uuid;
 use crate::handlebars::is_js_space;
 use crate::playbook_approval::{
     acts_on_entities, decision_buttons, read_run_approval, undo_action_of, word_action_markdown,
-    word_evidence_markdown, word_source_markdown, word_target_markdown, word_undo_markdown,
-    ApprovalEvidence, ApprovalSigningKey, ApprovalSource, ApprovalTargetView,
-    PlaybookApprovalEvidenceReader, Progress, Standing, StoredRun, APPROVE, BUTTON_OPEN_CASE,
-    OPEN_CASE,
+    word_action_text, word_evidence_markdown, word_evidence_text, word_source_markdown,
+    word_target_markdown, word_target_text, word_undo_markdown, word_undo_text, ApprovalEvidence,
+    ApprovalSigningKey, ApprovalSource, ApprovalTargetView, PlaybookApprovalEvidenceReader,
+    Progress, Standing, StoredRun, APPROVE, BUTTON_OPEN_CASE, OPEN_CASE,
 };
-use crate::record_channels::live::{blocks_of, find};
+use crate::record_channels::live::{blocks_of, content_hash, find};
 use crate::record_channels::post::appended_blocks_drawn_in;
 use crate::record_channels::record::channels_of;
 use crate::record_channels::RecordChannels;
 use crate::slack::SlackClient;
 use crate::teams::MicrosoftTeamsClient;
-use crate::workspace_bot_posts::{PostBlock, PostButton, WorkspaceBotPosts};
+use crate::workspace_bot_posts::{
+    slack_blocks_of, teams_card_of, PostBlock, PostButton, WorkspaceBotPosts,
+};
 use crate::workspace_broken_state::BrokenNotice;
 use crate::workspace_connection::{matrix_credentials, mattermost_credentials};
 use crate::workspace_user_groups::teams::TeamsAppCredentials;
@@ -363,6 +367,8 @@ impl LiveWorkspaceMessaging {
 
         // Target lines (every target, with reason / state / protectedBy / detail / undoneBy).
         let mut target_lines = Vec::with_capacity(approval.targets.len());
+        let mut email_targets = Vec::new();
+        let mut email_left_alone = Vec::new();
         for raw_target in &approval.targets {
             let text_field = |key: &str| {
                 raw_target
@@ -399,6 +405,7 @@ impl LiveWorkspaceMessaging {
                 .and_then(Value::as_str)
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                 .map(|dt| dt.with_timezone(&Utc));
+            let is_protected = state == "Protected";
             let view = ApprovalTargetView {
                 value: text_field("value"),
                 reason: text_field("reason"),
@@ -414,6 +421,12 @@ impl LiveWorkspaceMessaging {
             let formatted =
                 word_target_markdown(&view, &|at| workspace_message_time::time(at).to_string());
             target_lines.push(format!("• {formatted}"));
+            let plain = word_target_text(&view, &|at| at.format("%Y-%m-%d %H:%M UTC").to_string());
+            if is_protected {
+                email_left_alone.push(plain);
+            } else {
+                email_targets.push(plain);
+            }
         }
 
         let action_line = word_action_markdown(&approval.action, connection_name.as_deref());
@@ -583,8 +596,11 @@ impl LiveWorkspaceMessaging {
         }
 
         let evidence_lines = word_evidence_markdown(&evidence);
+        let email_evidence = word_evidence_text(&evidence);
         let undo_action = acts_on.then(|| undo_action_of(&approval.action)).flatten();
         let undo_section = word_undo_markdown(undo_action);
+        let email_action = word_action_text(&approval.action, connection_name.as_deref());
+        let email_undo = word_undo_text(undo_action);
 
         let mut sections = vec![headline, action_section, source_section];
         if !evidence_lines.is_empty() {
@@ -611,13 +627,23 @@ impl LiveWorkspaceMessaging {
                 "Approve runs this step now, as you. Reject ends the run.".to_owned()
             }
         });
+        let notification_text = format!("Approval needed on {case_number}: {case_title}");
         Some(PlaybookApprovalMessage {
             sections,
             note,
             is_waiting,
             decisions,
             case_id: approval.round.security_case_id,
-            case_url,
+            case_url: case_url.clone(),
+            notification_text,
+            email: PlaybookApprovalEmailEvidence {
+                action: email_action,
+                targets: email_targets,
+                left_alone: email_left_alone,
+                evidence: email_evidence,
+                undo: email_undo,
+                approval_url: case_url,
+            },
         })
     }
 
@@ -1123,6 +1149,37 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
             .await
     }
 
+    async fn render_playbook_approval(
+        &self,
+        approval: &PlaybookApproval,
+    ) -> Option<PlaybookApprovalRendered> {
+        let (Ok(project_id), Ok(run_id)) = (
+            Uuid::try_parse(&approval.project_id),
+            Uuid::try_parse(&approval.run_id),
+        ) else {
+            return None;
+        };
+        let message = self
+            .playbook_approval_message(project_id, run_id, approval.step_index)
+            .await?;
+        let blocks = message.blocks();
+        let message_key = format!(
+            "{}{}",
+            playbook_approvals_key(&approval.run_id),
+            approval.step_index
+        );
+        Some(PlaybookApprovalRendered {
+            email: message.email,
+            dm: PlaybookApprovalDirectMessage {
+                slack_blocks: slack_blocks_of(&blocks),
+                teams_card: teams_card_of(&blocks),
+                notification_text: message.notification_text,
+                message_key,
+                content_hash: content_hash(&blocks),
+            },
+        })
+    }
+
     async fn refresh_playbook_approvals(&self, project_id: &str, run_id: &str) {
         let (Ok(pid), Ok(run_uuid)) = (Uuid::try_parse(project_id), Uuid::try_parse(run_id)) else {
             return;
@@ -1276,6 +1333,10 @@ struct PlaybookApprovalMessage {
     case_id: Uuid,
     /// The approval on the case in OneUptime.
     case_url: String,
+    /// Notification preview text for Slack & Teams DMs.
+    notification_text: String,
+    /// Plain-text rows for the approval email.
+    email: PlaybookApprovalEmailEvidence,
 }
 
 impl PlaybookApprovalMessage {
