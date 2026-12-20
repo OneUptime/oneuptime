@@ -23,6 +23,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
+use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::DbError;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -597,6 +598,7 @@ pub struct PgCallKeypadHandler {
     data_store: Arc<dyn NotificationDataStore>,
     replay_guard: Arc<dyn KeypadReplayGuard>,
     keypad_answers: OnCallKeypadAnswersRelay,
+    run_feed: OnCallRunFeedRelay,
 }
 
 impl fmt::Debug for PgCallKeypadHandler {
@@ -617,6 +619,7 @@ impl PgCallKeypadHandler {
             data_store,
             replay_guard,
             keypad_answers: OnCallKeypadAnswersRelay::default(),
+            run_feed: OnCallRunFeedRelay::default(),
         }
     }
 
@@ -626,6 +629,14 @@ impl PgCallKeypadHandler {
     #[must_use]
     pub fn with_keypad_answers(mut self, answers: OnCallKeypadAnswersRelay) -> Self {
         self.keypad_answers = answers;
+        self
+    }
+
+    /// Relays on-call run endings written directly by this handler into `ou-domain-incidents`'
+    /// record feed (`OnCallDutyPolicyExecutionLogService.addRunStatusToFeed`).
+    #[must_use]
+    pub fn with_run_feed(mut self, run_feed: OnCallRunFeedRelay) -> Self {
+        self.run_feed = run_feed;
         self
     }
 
@@ -734,8 +745,9 @@ impl PgCallKeypadHandler {
 
         // Canonical Node `OnCallDutyPolicyStatus::Completed` = `'Execution Completed'` (#14415).
         // Also arm `acknowledgementTimeoutStartedAt` if the policy configures an ack timeout.
+        let mut ended_exec_id: Option<Uuid> = None;
         if let Some(exec_id) = item.execution_log_id {
-            sqlx::query(
+            let ended = sqlx::query(
                 r#"
                 UPDATE "OnCallDutyPolicyExecutionLog" AS log
                 SET "status" = 'Execution Completed',
@@ -772,6 +784,9 @@ impl PgCallKeypadHandler {
             .execute(&self.pool)
             .await
             .map_err(|e| DbError::Database(e.to_string()))?;
+            if ended.rows_affected() > 0 {
+                ended_exec_id = Some(exec_id);
+            }
         }
 
         // Acknowledge the underlying Incident / Alert / IncidentEpisode / AlertEpisode (#14415 Finding 6).
@@ -787,6 +802,12 @@ impl PgCallKeypadHandler {
                     "Failed to acknowledge triggered record after on-call call keypad ack"
                 );
             }
+        }
+
+        if let Some(exec_id) = ended_exec_id {
+            self.run_feed
+                .tell_run(exec_id, OnCallRunFeedNews::StatusWritten)
+                .await;
         }
 
         Ok(true)
