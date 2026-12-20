@@ -101,6 +101,7 @@ pub mod security_log_scan;
 pub mod security_own_load_balancers;
 pub mod security_playbook_ai_fix;
 pub mod security_playbook_blocklist;
+pub mod security_playbook_containment;
 pub mod security_playbook_decision;
 pub mod security_playbook_one_step;
 pub mod security_protected_addresses;

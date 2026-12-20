@@ -12,6 +12,8 @@
 
 use super::action::PlaybookAction;
 use super::address_blocks::{self, read_block_address_config, BlockStepRequest};
+use super::containment::{self, containment_action_of};
+use super::data_store_response::{self, response_action_of};
 use super::engine::{ai_name, Run, EVENT_PLAYBOOK_STEP};
 use super::lines::CaseValues as TemplateValues;
 use super::result::{StepStatus, Target};
@@ -24,6 +26,7 @@ use ou_domain_platform::security_case_values::{CaseValues, StateRow};
 use ou_domain_platform::security_data_hooks::common::{object, table};
 use ou_domain_platform::security_data_hooks::security_block_rules::Source as BlockSource;
 use ou_domain_platform::security_data_hooks::security_case::PLAYBOOK_NAME_KEY;
+use ou_domain_platform::security_playbook_containment::{Clouds, ConnectorTransport};
 use ou_domain_platform::security_protected_entities::protected_rules;
 use ou_domain_platform::security_signals::entities::{
     merge_security_entities, read_security_entities, SecurityEntity, ENTITY_IP_ADDRESS,
@@ -35,6 +38,7 @@ use ou_model_hooks::DashboardUrl;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// What an update OneUptime AI made carries (`SECURITY_CASE_AI_ACTOR_KEY`).
@@ -68,6 +72,23 @@ pub fn is_taken(action: PlaybookAction) -> bool {
             | PlaybookAction::PostToMicrosoftTeams
             | PlaybookAction::BlockAddress
             | PlaybookAction::LiftAddressBlock
+            | PlaybookAction::SuspendOktaUser
+            | PlaybookAction::UnsuspendOktaUser
+            | PlaybookAction::EndOktaSessions
+            | PlaybookAction::ContainCrowdStrikeHost
+            | PlaybookAction::LiftCrowdStrikeContainment
+            | PlaybookAction::IsolateDefenderDevice
+            | PlaybookAction::ReleaseDefenderDevice
+            | PlaybookAction::QuarantineNeuVectorWorkload
+            | PlaybookAction::UnquarantineNeuVectorWorkload
+            | PlaybookAction::DisableEntraIdUser
+            | PlaybookAction::EnableEntraIdUser
+            | PlaybookAction::SignOutEntraIdUser
+            | PlaybookAction::SuspendGoogleWorkspaceUser
+            | PlaybookAction::UnsuspendGoogleWorkspaceUser
+            | PlaybookAction::SignOutGoogleWorkspaceUser
+            | PlaybookAction::BlockDataStorePublicAccess
+            | PlaybookAction::RevokeDataStoreSharing
             | PlaybookAction::SendWebhook
             | PlaybookAction::RunWorkflow
             | PlaybookAction::StopRun
@@ -97,6 +118,10 @@ pub struct StepContext<'a> {
     pub case: &'a CaseRow,
     /// The targets chosen for the step (or passed by a one-step run / approver).
     pub targets: Option<&'a [Target]>,
+    /// Optional HTTP transport override for external product containment steps (tests).
+    pub containment_transport: Option<Arc<dyn ConnectorTransport>>,
+    /// Optional cloud SDK override for data store response steps (tests).
+    pub clouds: Option<Arc<Clouds>>,
 }
 
 /// What a step did (`PlaybookStepOutcome`).
@@ -324,6 +349,20 @@ pub async fn execute(context: &StepContext<'_>) -> Outcome {
         }
         PlaybookAction::BlockAddress | PlaybookAction::LiftAddressBlock => {
             context.block_or_lift_address().await
+        }
+        action if containment_action_of(action).is_some() => {
+            if let Some(containment_action) = containment_action_of(action) {
+                containment::run_containment(context, containment_action).await
+            } else {
+                Err(not_taken_message(action))
+            }
+        }
+        action if response_action_of(action).is_some() => {
+            if let Some(response_action) = response_action_of(action) {
+                data_store_response::run_data_store_response_step(context, response_action).await
+            } else {
+                Err(not_taken_message(action))
+            }
         }
         PlaybookAction::SendWebhook => context.send_webhook().await,
         PlaybookAction::RunWorkflow => context.run_workflow().await,
@@ -741,15 +780,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_step_this_server_does_not_take_says_so_and_names_its_issue() {
+    fn containment_and_data_store_response_steps_are_taken() {
         assert!(is_taken(PlaybookAction::AddCaseNote));
         assert!(is_taken(PlaybookAction::BlockAddress));
         assert!(is_taken(PlaybookAction::LiftAddressBlock));
-        assert!(!is_taken(PlaybookAction::SuspendOktaUser));
-        assert_eq!(
-            not_taken_message(PlaybookAction::SuspendOktaUser),
-            "This OneUptime server does not take the step \"Suspend the user in Okta\" yet (https://github.com/OneUptime/oneuptime/issues/14511). Nothing was done."
-        );
+        assert!(is_taken(PlaybookAction::SuspendOktaUser));
+        assert!(is_taken(PlaybookAction::UnsuspendOktaUser));
+        assert!(is_taken(PlaybookAction::EndOktaSessions));
+        assert!(is_taken(PlaybookAction::ContainCrowdStrikeHost));
+        assert!(is_taken(PlaybookAction::LiftCrowdStrikeContainment));
+        assert!(is_taken(PlaybookAction::IsolateDefenderDevice));
+        assert!(is_taken(PlaybookAction::ReleaseDefenderDevice));
+        assert!(is_taken(PlaybookAction::QuarantineNeuVectorWorkload));
+        assert!(is_taken(PlaybookAction::UnquarantineNeuVectorWorkload));
+        assert!(is_taken(PlaybookAction::DisableEntraIdUser));
+        assert!(is_taken(PlaybookAction::EnableEntraIdUser));
+        assert!(is_taken(PlaybookAction::SignOutEntraIdUser));
+        assert!(is_taken(PlaybookAction::SuspendGoogleWorkspaceUser));
+        assert!(is_taken(PlaybookAction::UnsuspendGoogleWorkspaceUser));
+        assert!(is_taken(PlaybookAction::SignOutGoogleWorkspaceUser));
+        assert!(is_taken(PlaybookAction::BlockDataStorePublicAccess));
+        assert!(is_taken(PlaybookAction::RevokeDataStoreSharing));
     }
 
     #[test]
