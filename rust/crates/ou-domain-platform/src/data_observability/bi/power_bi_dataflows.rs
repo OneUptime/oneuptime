@@ -15,8 +15,6 @@
 //! hour, so one read exports at most [`MAX_DATAFLOW_EXPORTS_PER_READ`] and all reads together stay
 //! under Power BI's hourly limit, with room to spare. A definition Power BI would not give is asked
 //! for again a day later; a 429 stops the read's exports, and the rest wait for the next read.
-//!
-//! Not read by the Power BI read yet: it comes with the workspace scan that names the dataflows.
 
 use crate::data_observability::bi::matching::bi_database_source;
 use crate::data_observability::bi::power_query::{
