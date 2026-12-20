@@ -1,0 +1,600 @@
+use super::*;
+
+/// Monitor types whose payloads arrive from outside OneUptime (`SENT_FROM_OUTSIDE`).
+pub(super) fn is_sent_from_outside(monitor_type_str: &str) -> bool {
+    matches!(
+        monitor_type_str,
+        INCOMING_REQUEST | monitor_type::INCOMING_EMAIL | monitor_type::SERVER
+    )
+}
+
+/// Whether `payload` is OneUptime's own heartbeat/online re-check (`MonitorNotEvaluated.isOwnCheck`).
+pub(super) fn is_own_sweep_check(payload: &Value) -> bool {
+    payload.get("onlyCheckForIncomingRequestReceivedAt") == Some(&Value::Bool(true))
+        || payload.get("onlyCheckForIncomingEmailReceivedAt") == Some(&Value::Bool(true))
+        || payload.get("onlyCheckRequestReceivedAt") == Some(&Value::Bool(true))
+}
+
+pub(super) fn parse_payload_timestamp(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    let val = value?;
+    let text = val.get("value").unwrap_or(val).as_str()?;
+    DateTime::parse_from_rfc3339(text.trim())
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+/// Converts a consensus [`ProbeAgreementResult`] back into a [`StepVerdict`]
+/// so the evaluator acts on the agreed criteria (even if the reporting probe
+/// itself voted for a minority outcome).
+pub(super) fn build_agreed_verdict(
+    steps: &Value,
+    reporting_verdict: &StepVerdict,
+    agreement: &ProbeAgreementResult,
+) -> StepVerdict {
+    let all_criteria = criteria_of_steps(steps);
+    let lookup_criteria = |cid: &str| -> Map<String, Value> {
+        all_criteria
+            .iter()
+            .find(|c| stored_id(c.get("id")).as_deref() == Some(cid))
+            .map(|c| (*c).clone())
+            .or_else(|| {
+                reporting_verdict
+                    .first_met
+                    .as_ref()
+                    .filter(|m| m.criteria_id == cid)
+                    .map(|m| m.criteria.clone())
+            })
+            .or_else(|| {
+                reporting_verdict
+                    .status_met
+                    .as_ref()
+                    .filter(|m| m.criteria_id == cid)
+                    .map(|m| m.criteria.clone())
+            })
+            .unwrap_or_default()
+    };
+
+    let first_met = agreement.agreed_criteria_id.as_ref().map(|cid| {
+        let rc = agreement
+            .agreed_root_cause
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Multi-probe agreement met criteria.".to_string());
+        MetCriteria {
+            criteria_id: cid.clone(),
+            root_cause: rc,
+            criteria: lookup_criteria(cid),
+        }
+    });
+
+    let status_met = if agreement.status_agreement.has_agreement {
+        agreement
+            .status_agreement
+            .agreed_criteria_id
+            .as_ref()
+            .map(|scid| {
+                let src = agreement
+                    .status_agreement
+                    .agreed_root_cause
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| agreement.agreed_root_cause.clone())
+                    .unwrap_or_else(|| "Multi-probe agreement met status criteria.".to_string());
+                MetCriteria {
+                    criteria_id: scid.clone(),
+                    root_cause: src,
+                    criteria: lookup_criteria(scid),
+                }
+            })
+    } else {
+        None
+    };
+
+    let met = first_met.iter().cloned().collect();
+    StepVerdict {
+        first_met,
+        status_met,
+        met,
+        ..StepVerdict::default()
+    }
+}
+
+/// Extracts the configured destination string (URL / Hostname / IP) on `step`
+/// so stored check evidence preserves `{{monitorSecrets.*}}` templates instead
+/// of leaking resolved destination secrets.
+pub(super) fn configured_destination_of_step(step: &Map<String, Value>) -> Option<String> {
+    let dest = step.get("monitorDestination")?;
+    match dest {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::Object(obj) => obj
+            .get("value")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        _ => None,
+    }
+}
+
+pub(super) fn step_position(steps: &Value, current_step: &Map<String, Value>) -> (usize, usize) {
+    let list: Vec<&Map<String, Value>> = steps
+        .pointer("/value/monitorStepsInstanceArray")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.get("value").and_then(Value::as_object))
+        .collect();
+    let count = list.len().max(1);
+    let current_id = stored_id(current_step.get("id"));
+    let idx = current_id
+        .as_deref()
+        .and_then(|cid| {
+            list.iter()
+                .position(|s| stored_id(s.get("id")).as_deref() == Some(cid))
+        })
+        .unwrap_or(0);
+    (idx + 1, count)
+}
+
+pub(super) fn build_state_change_log(judged: &Judged<'_>) -> Value {
+    to_stored_check(
+        judged.check,
+        Some(&judged.monitor.identity.monitor_type),
+        judged.configured_destination.as_deref(),
+        judged.monitor.keep_response_content,
+        false,
+    )
+}
+
+/// Builds `RecordEvidence` (`monitorSummary`, `evaluationDetails`, `telemetryQuery`,
+/// `rolledUpSeriesFingerprints`) matching Node's `MonitorSummarySnapshotUtil` and
+/// `MonitorEvaluationDetailsUtil` schemas (`#14433`).
+pub(super) fn build_record_evidence<'a>(
+    judged: &'a Judged<'_>,
+    criteria: &Map<String, Value>,
+    summary: &MonitorEvaluationSummary,
+    rolled_up_fingerprints: Option<Vec<String>>,
+) -> RecordEvidence<'a> {
+    let monitor_summary = build_monitor_summary_snapshot(judged, summary);
+    let evaluation_details = build_evaluation_details(judged, criteria, summary);
+    let telemetry_query = extract_telemetry_query(judged.step);
+    RecordEvidence {
+        keep_response_content: judged.monitor.keep_response_content,
+        configured_destination: judged.configured_destination.as_deref(),
+        monitor_summary,
+        evaluation_details,
+        telemetry_query,
+        rolled_up_fingerprints,
+        probe_name: judged.probe_name.as_deref(),
+    }
+}
+
+pub(super) fn build_monitor_summary_snapshot(
+    judged: &Judged<'_>,
+    summary: &MonitorEvaluationSummary,
+) -> Option<Value> {
+    let mtype = judged.monitor.identity.monitor_type.as_str();
+    if mtype.is_empty() || mtype == "Manual" {
+        return None;
+    }
+    let stored_check = to_stored_check(
+        judged.check,
+        Some(mtype),
+        judged.configured_destination.as_deref(),
+        judged.monitor.keep_response_content,
+        false,
+    );
+    let mut snap = Map::new();
+    snap.insert("version".to_string(), json!(1));
+    snap.insert("source".to_string(), json!("Captured"));
+    snap.insert("monitorType".to_string(), json!(mtype));
+    snap.insert(
+        "monitorId".to_string(),
+        json!(judged.monitor_id.to_string()),
+    );
+    if let Some(name) = judged
+        .monitor
+        .identity
+        .name
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        snap.insert("monitorName".to_string(), json!(name));
+    }
+    snap.insert("capturedAt".to_string(), json!(judged.now.to_rfc3339()));
+    if let Some(pname) = judged.probe_name.as_deref().filter(|s| !s.is_empty()) {
+        snap.insert("probeName".to_string(), json!(pname));
+    }
+
+    if is_telemetry_monitor_type(mtype) {
+        let mut tel = Map::new();
+        tel.insert("monitoredAt".to_string(), json!(judged.now.to_rfc3339()));
+        for (key, title) in [
+            ("logCount", "Log Records"),
+            ("securityEventCount", "Security Events"),
+            ("llmBadAnswerCount", "Bad AI Answers"),
+            ("spanCount", "Spans"),
+            ("exceptionCount", "Exceptions"),
+            ("profileCount", "Profiles"),
+        ] {
+            if let Some(count) = judged.check.get(key).and_then(Value::as_f64) {
+                tel.insert("observedCount".to_string(), json!(count));
+                tel.insert("observedCountTitle".to_string(), json!(title));
+                break;
+            }
+        }
+        snap.insert("telemetryMonitorSummary".to_string(), Value::Object(tel));
+    } else if mtype == monitor_type::SERVER {
+        snap.insert("serverMonitorResponse".to_string(), stored_check);
+    } else if mtype == INCOMING_REQUEST {
+        snap.insert("incomingMonitorRequest".to_string(), stored_check);
+    } else if mtype == monitor_type::INCOMING_EMAIL {
+        snap.insert("incomingEmailMonitorRequest".to_string(), stored_check);
+    } else if mtype == monitor_type::PROBE_STATUS {
+        snap.insert("probeStatusMonitorResponse".to_string(), stored_check);
+    } else {
+        if let Some(pid) = stored_id(judged.check.get("probeId")) {
+            snap.insert("probeId".to_string(), json!(pid));
+        }
+        snap.insert("probeMonitorResponse".to_string(), stored_check);
+    }
+
+    snap.insert(
+        "evaluationSummary".to_string(),
+        redact_json(&summary.to_json_value()),
+    );
+    if !judged.monitor.keep_response_content
+        && matches!(mtype, "Website" | "API" | "Incoming Request")
+    {
+        snap.insert("isResponseContentOmitted".to_string(), json!(true));
+    }
+    Some(Value::Object(snap))
+}
+
+pub(super) fn build_evaluation_details(
+    judged: &Judged<'_>,
+    criteria: &Map<String, Value>,
+    summary: &MonitorEvaluationSummary,
+) -> Option<Value> {
+    let mtype = judged.monitor.identity.monitor_type.as_str();
+    if mtype.is_empty() || mtype == "Manual" {
+        return None;
+    }
+    let criteria_id = stored_id(criteria.get("id"));
+    let criteria_name = criteria
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let filter_condition = criteria
+        .get("filterCondition")
+        .and_then(Value::as_str)
+        .unwrap_or("All")
+        .to_string();
+
+    let matched_summary = criteria_id.as_deref().and_then(|cid| {
+        summary
+            .criteria_results
+            .iter()
+            .find(|cr| cr.criteria_id.as_deref() == Some(cid))
+    });
+
+    let mut filters: Vec<Value> = Vec::new();
+    if let Some(cr) = matched_summary {
+        for f in cr.filters.iter().take(20) {
+            let mut fobj = Map::new();
+            fobj.insert("checkOn".to_string(), json!(f.check_on));
+            if !f.filter_type.is_empty() {
+                fobj.insert("filterType".to_string(), json!(f.filter_type));
+            }
+            if let Some(val) = &f.value {
+                match val {
+                    Value::String(s) => {
+                        let truncated: String = redact_text(s).chars().take(300).collect();
+                        fobj.insert("value".to_string(), json!(truncated));
+                    }
+                    Value::Number(n) => {
+                        fobj.insert("value".to_string(), Value::Number(n.clone()));
+                    }
+                    _ => {}
+                }
+            }
+            fobj.insert("met".to_string(), json!(f.met));
+            let msg: String = redact_text(&f.message).chars().take(1000).collect();
+            fobj.insert("message".to_string(), json!(msg));
+            filters.push(Value::Object(fobj));
+        }
+    } else if let Some(raw_filters) = criteria.get("filters").and_then(Value::as_array) {
+        for rf in raw_filters.iter().take(20) {
+            let Some(check_on_str) = rf.get("checkOn").and_then(Value::as_str) else {
+                continue;
+            };
+            let mut fobj = Map::new();
+            fobj.insert("checkOn".to_string(), json!(check_on_str));
+            if let Some(ft) = rf.get("filterType").and_then(Value::as_str) {
+                fobj.insert("filterType".to_string(), json!(ft));
+            }
+            if let Some(v) = rf.get("value") {
+                match v {
+                    Value::String(s) => {
+                        let truncated: String = redact_text(s).chars().take(300).collect();
+                        fobj.insert("value".to_string(), json!(truncated));
+                    }
+                    Value::Number(n) => {
+                        fobj.insert("value".to_string(), Value::Number(n.clone()));
+                    }
+                    _ => {}
+                }
+            }
+            fobj.insert("met".to_string(), json!(true));
+            fobj.insert("message".to_string(), json!(format!("{check_on_str} met")));
+            filters.push(Value::Object(fobj));
+        }
+    }
+
+    if filters.is_empty() {
+        return None;
+    }
+
+    let mut details = Map::new();
+    details.insert("version".to_string(), json!(1));
+    details.insert("monitorType".to_string(), json!(mtype));
+    details.insert("evaluatedAt".to_string(), json!(judged.now.to_rfc3339()));
+    if let Some(pname) = judged.probe_name.as_deref().filter(|s| !s.is_empty()) {
+        details.insert("probeName".to_string(), json!(pname));
+    }
+    if judged.step_count > 1 {
+        details.insert("stepNumber".to_string(), json!(judged.step_number));
+        details.insert("stepCount".to_string(), json!(judged.step_count));
+    }
+    if let Some(cid) = criteria_id {
+        details.insert("criteriaId".to_string(), json!(cid));
+    }
+    if let Some(cname) = criteria_name {
+        details.insert("criteriaName".to_string(), json!(cname));
+    }
+    details.insert("filterCondition".to_string(), json!(filter_condition));
+    let total_filters = matched_summary
+        .map(|cr| cr.filters.len())
+        .or_else(|| {
+            criteria
+                .get("filters")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+        })
+        .unwrap_or(filters.len());
+    if total_filters > 20 {
+        details.insert("areFiltersTruncated".to_string(), json!(true));
+    }
+    details.insert("filters".to_string(), Value::Array(filters));
+
+    // Request block
+    let mut req = Map::new();
+    if let Some(method) = judged
+        .check
+        .get("requestHttpMethod")
+        .or_else(|| judged.step.get("requestType"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        req.insert("method".to_string(), json!(method));
+    }
+    if let Some(dest) = judged.configured_destination.as_deref() {
+        if dest.contains("://") {
+            let safe_url: String = redact_url(dest).chars().take(500).collect();
+            req.insert("url".to_string(), json!(safe_url));
+        } else {
+            let safe_dest: String = redact_text(dest).chars().take(500).collect();
+            req.insert("destination".to_string(), json!(safe_dest));
+        }
+    }
+    if let Some(port) = judged
+        .step
+        .get("monitorDestinationPort")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.get("value").and_then(Value::as_u64))
+                .or_else(|| {
+                    v.get("value")
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.parse::<u64>().ok())
+                })
+        })
+        .filter(|&p| p > 0)
+    {
+        req.insert("port".to_string(), json!(port));
+    }
+    if !req.is_empty() {
+        details.insert("request".to_string(), Value::Object(req));
+    }
+
+    // Response block
+    let mut resp = Map::new();
+    if let Some(code) = judged.check.get("responseCode").and_then(Value::as_i64) {
+        resp.insert("statusCode".to_string(), json!(code));
+    }
+    if let Some(rt) = judged.check.get("responseTimeInMs").and_then(Value::as_f64) {
+        resp.insert("responseTimeInMs".to_string(), json!(rt));
+    }
+    if let Some(online) = judged.check.get("isOnline").and_then(Value::as_bool) {
+        resp.insert("isOnline".to_string(), json!(online));
+    }
+    if let Some(timeout) = judged.check.get("isTimeout").and_then(Value::as_bool) {
+        resp.insert("isTimeout".to_string(), json!(timeout));
+    }
+    if let Some(cause) = judged
+        .check
+        .get("failureCause")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        let safe: String = redact_text(cause).chars().take(500).collect();
+        resp.insert("failureCause".to_string(), json!(safe));
+    }
+    if !resp.is_empty() {
+        details.insert("response".to_string(), Value::Object(resp));
+    }
+
+    if !judged.monitor.keep_response_content
+        && matches!(mtype, "Website" | "API" | "Incoming Request")
+    {
+        details.insert("areResponseExcerptsOff".to_string(), json!(true));
+    }
+
+    Some(Value::Object(details))
+}
+
+pub(super) fn extract_telemetry_query(step: &Map<String, Value>) -> Option<Value> {
+    for key in [
+        "logMonitor",
+        "traceMonitor",
+        "metricMonitor",
+        "exceptionMonitor",
+        "profileMonitor",
+        "securityEventMonitor",
+        "llmMonitor",
+    ] {
+        if let Some(val) = step.get(key).filter(|v| v.is_object()) {
+            return Some(json!({ key: val }));
+        }
+    }
+    None
+}
+
+/// Returns `true` when any enabled criteria on `step` configures recovery filters,
+/// so we only query `CriteriaInEffect` when needed.
+pub(super) fn step_needs_criteria_in_effect(step: &Map<String, Value>) -> bool {
+    step.get("monitorCriteria")
+        .and_then(|mc| mc.pointer("/value/monitorCriteriaInstanceArray"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|inst| inst.get("value").and_then(Value::as_object))
+        .any(|c| c.get("isEnabled") != Some(&Value::Bool(false)) && has_recovery_condition(c))
+}
+
+/// Records structured outcome events and duration onto [`MonitorEvaluationSummary`].
+pub(super) fn populate_summary_events(
+    summary: &mut MonitorEvaluationSummary,
+    evaluation: &Evaluation,
+    agreement: Option<&ProbeAgreementResult>,
+    agreement_pending: bool,
+    now: DateTime<Utc>,
+    started: Instant,
+) {
+    let empty_fps = HashMap::new();
+    populate_summary_events_with_series(
+        summary,
+        evaluation,
+        agreement,
+        agreement_pending,
+        &empty_fps,
+        now,
+        started,
+    );
+}
+
+pub(super) fn populate_summary_events_with_series(
+    summary: &mut MonitorEvaluationSummary,
+    evaluation: &Evaluation,
+    agreement: Option<&ProbeAgreementResult>,
+    agreement_pending: bool,
+    record_fingerprints: &HashMap<Uuid, String>,
+    now: DateTime<Utc>,
+    started: Instant,
+) {
+    summary.duration_in_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+
+    if let Some(ag) = agreement {
+        let (event_type, title) = if agreement_pending {
+            ("probe-agreement-pending", "Waiting for probe agreement")
+        } else {
+            ("probe-agreement-reached", "Probe agreement reached")
+        };
+        summary.push_event(MonitorEvaluationEvent {
+            event_type: event_type.to_string(),
+            title: title.to_string(),
+            message: Some(format!(
+                "{} of {} active probes agreed (required {}).",
+                ag.agreement_count, ag.total_active_probes, ag.required_count
+            )),
+            at: Some(now),
+            related_status_id: None,
+            related_incident_id: None,
+            related_alert_id: None,
+            series_fingerprint: None,
+            not_evaluated_reason: None,
+        });
+    }
+
+    if let Some(status_id) = &evaluation.status_changed_to {
+        summary.push_event(MonitorEvaluationEvent {
+            event_type: "status-changed".to_string(),
+            title: "Monitor status changed".to_string(),
+            message: evaluation.root_cause.clone(),
+            at: Some(now),
+            related_status_id: Some(status_id.clone()),
+            related_incident_id: None,
+            related_alert_id: None,
+            series_fingerprint: None,
+            not_evaluated_reason: None,
+        });
+    }
+
+    for inc_id in &evaluation.incidents_opened {
+        summary.push_event(MonitorEvaluationEvent {
+            event_type: "incident-opened".to_string(),
+            title: "Incident created".to_string(),
+            message: evaluation.root_cause.clone(),
+            at: Some(now),
+            related_status_id: None,
+            related_incident_id: Some(inc_id.to_string()),
+            related_alert_id: None,
+            series_fingerprint: record_fingerprints.get(inc_id).cloned(),
+            not_evaluated_reason: None,
+        });
+    }
+
+    for alert_id in &evaluation.alerts_opened {
+        summary.push_event(MonitorEvaluationEvent {
+            event_type: "alert-opened".to_string(),
+            title: "Alert created".to_string(),
+            message: evaluation.root_cause.clone(),
+            at: Some(now),
+            related_status_id: None,
+            related_incident_id: None,
+            related_alert_id: Some(alert_id.to_string()),
+            series_fingerprint: record_fingerprints.get(alert_id).cloned(),
+            not_evaluated_reason: None,
+        });
+    }
+
+    for inc_id in &evaluation.incidents_resolved {
+        summary.push_event(MonitorEvaluationEvent {
+            event_type: "incident-resolved".to_string(),
+            title: "Incident resolved".to_string(),
+            message: evaluation.root_cause.clone(),
+            at: Some(now),
+            related_status_id: None,
+            related_incident_id: Some(inc_id.to_string()),
+            related_alert_id: None,
+            series_fingerprint: record_fingerprints.get(inc_id).cloned(),
+            not_evaluated_reason: None,
+        });
+    }
+
+    for alert_id in &evaluation.alerts_resolved {
+        summary.push_event(MonitorEvaluationEvent {
+            event_type: "alert-resolved".to_string(),
+            title: "Alert resolved".to_string(),
+            message: evaluation.root_cause.clone(),
+            at: Some(now),
+            related_status_id: None,
+            related_incident_id: None,
+            related_alert_id: Some(alert_id.to_string()),
+            series_fingerprint: record_fingerprints.get(alert_id).cloned(),
+            not_evaluated_reason: None,
+        });
+    }
+}

@@ -1,0 +1,1320 @@
+use super::*;
+
+// ============================================================================
+// ScheduleHooks (`OnCallDutyPolicySchedule`): firstLayerUsers (#14414 F1) &
+// timezone wall-clock preservation (#14417 F5)
+// ============================================================================
+
+pub(super) const SCHEDULE_FIRST_LAYER_USERS_KEY: &str = "firstLayerUsers";
+pub(super) const SCHEDULE_FIRST_LAYER_ROTATION_KEY: &str = "firstLayerRotation";
+pub(super) const VALID_ROTATION_INTERVAL_TYPES: [&str; 5] =
+    ["Hour", "Day", "Week", "Month", "Year"];
+
+pub(super) fn default_first_layer_rotation() -> Value {
+    json!({
+        "_type": "Recurring",
+        "value": {
+            "intervalType": "Week",
+            "intervalCount": {
+                "_type": "PositiveNumber",
+                "value": 1
+            }
+        }
+    })
+}
+
+pub(super) fn read_first_layer_rotation(misc: &Map<String, Value>) -> Result<Value, DbError> {
+    let Some(raw) = misc.get(SCHEDULE_FIRST_LAYER_ROTATION_KEY) else {
+        return Ok(default_first_layer_rotation());
+    };
+    if raw.is_null() {
+        return Ok(default_first_layer_rotation());
+    }
+    let invalid = || {
+        refuse(format!(
+            "{SCHEDULE_FIRST_LAYER_ROTATION_KEY} must be a rotation: how many hours, days, weeks, months or years each turn lasts."
+        ))
+    };
+    let Some(obj) = raw.as_object() else {
+        return invalid();
+    };
+    let inner = obj.get("value").and_then(Value::as_object).unwrap_or(obj);
+    let interval_type = inner
+        .get("intervalType")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !VALID_ROTATION_INTERVAL_TYPES.contains(&interval_type) {
+        return invalid();
+    }
+    let count_val = inner.get("intervalCount");
+    let count = match count_val {
+        Some(Value::Number(n)) => n.as_i64(),
+        Some(Value::Object(m)) => m.get("value").and_then(Value::as_i64),
+        _ => None,
+    };
+    let Some(count) = count.filter(|&c| c >= 1) else {
+        return invalid();
+    };
+    Ok(json!({
+        "_type": "Recurring",
+        "value": {
+            "intervalType": interval_type,
+            "intervalCount": {
+                "_type": "PositiveNumber",
+                "value": count
+            }
+        }
+    }))
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ScheduleTimezoneChangeCarryForward {
+    pub(super) entries: Vec<(Uuid, Tz, Tz)>,
+}
+
+pub(super) struct ScheduleHooks {
+    pub(super) postgres: Option<PgPool>,
+}
+
+/// The on-call user groups that followed the schedules a delete takes away.
+#[derive(Debug, Clone)]
+pub(super) struct UserGroupsOfDeletedSchedules(Vec<Uuid>);
+
+#[async_trait]
+impl ModelHooks for ScheduleHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let _rotation = read_first_layer_rotation(&create_by.misc_data_props)?;
+        let users = read_misc_id_list(
+            &create_by.misc_data_props,
+            SCHEDULE_FIRST_LAYER_USERS_KEY,
+            "user",
+        )?;
+        if !users.is_empty() && !create_by.props.is_root && !create_by.props.is_master_admin {
+            if let Some(project_id) =
+                project_of(&create_by.data, create_by.props.tenant_id.as_deref())
+            {
+                let mut layer_placeholder = Map::new();
+                layer_placeholder.insert("projectId".to_string(), json!(project_id));
+                layer_placeholder.insert(
+                    "onCallDutyPolicyScheduleId".to_string(),
+                    json!(RULE_RBAC_PLACEHOLDER_ID),
+                );
+                layer_placeholder.insert("name".to_string(), json!("Layer 1"));
+                layer_placeholder.insert("order".to_string(), json!(1));
+                let layer_table = table("OnCallDutyPolicyScheduleLayer")?;
+                ctx.service.rbac().check_create_permission(
+                    layer_table,
+                    &layer_placeholder,
+                    &create_by.props,
+                    Vec::new(),
+                )?;
+            }
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let users = read_misc_id_list(
+            &on_create.create_by.misc_data_props,
+            SCHEDULE_FIRST_LAYER_USERS_KEY,
+            "user",
+        )
+        .unwrap_or_default();
+        if users.is_empty() {
+            return Ok(created);
+        }
+        let rotation = read_first_layer_rotation(&on_create.create_by.misc_data_props)
+            .unwrap_or_else(|_| default_first_layer_rotation());
+        let Some(schedule_id) = created.get("_id").and_then(read_id) else {
+            return Ok(created);
+        };
+        let Some(project_id) = project_of(&created, on_create.create_by.props.tenant_id.as_deref())
+        else {
+            return Ok(created);
+        };
+        let root = InteractionProps::root();
+        let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let layer_table = table("OnCallDutyPolicyScheduleLayer")?;
+        let mut layer_data = object([
+            ("projectId", json!(project_id)),
+            ("onCallDutyPolicyScheduleId", json!(schedule_id)),
+            ("name", json!("Layer 1")),
+            ("order", json!(1)),
+            ("startsAt", json!(now_iso)),
+            ("handOffTime", json!(now_iso)),
+            ("rotation", rotation),
+            (
+                "restrictionTimes",
+                json!({
+                    "_type": "RestrictionTimes",
+                    "value": {
+                        "restrictionType": "None",
+                        "dayRestrictionTimes": null,
+                        "weeklyRestrictionTimes": []
+                    }
+                }),
+            ),
+        ]);
+        if let Some(uid) = on_create.create_by.props.user_id.as_deref() {
+            layer_data.insert("createdByUserId".to_string(), json!(uid));
+        }
+        let created_layer = ctx
+            .service
+            .create(layer_table, layer_data, &root, Vec::new())
+            .await?;
+        let Some(layer_id) = created_layer.record.get("_id").and_then(read_id) else {
+            return Ok(created);
+        };
+
+        let layer_user_table = table("OnCallDutyPolicyScheduleLayerUser")?;
+        for (idx, user_id) in users.iter().enumerate() {
+            let mut lu_data = object([
+                ("projectId", json!(project_id)),
+                ("onCallDutyPolicyScheduleId", json!(schedule_id)),
+                ("onCallDutyPolicyScheduleLayerId", json!(layer_id)),
+                ("userId", json!(user_id)),
+                ("order", json!((idx + 1) as i64)),
+            ]);
+            if let Some(uid) = on_create.create_by.props.user_id.as_deref() {
+                lu_data.insert("createdByUserId".to_string(), json!(uid));
+            }
+            let _ = ctx
+                .service
+                .create(layer_user_table, lu_data, &root, Vec::new())
+                .await;
+        }
+
+        // Seed initial roster snapshot in Postgres if available.
+        if let (Some(ref pool), Ok(sched_uuid), Ok(first_uid)) = (
+            &self.postgres,
+            Uuid::parse_str(&schedule_id),
+            Uuid::parse_str(&users[0]),
+        ) {
+            let next_uid = users
+                .get(1)
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .or(Some(first_uid));
+            if let Err(err) = sqlx::query(
+                r#"UPDATE "OnCallDutyPolicySchedule"
+                   SET "currentUserIdOnRoster" = $2,
+                       "nextUserIdOnRoster" = $3,
+                       "rosterStartAt" = NOW(),
+                       "rosterRefreshDueAt" = NOW(),
+                       "updatedAt" = NOW()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(sched_uuid)
+            .bind(first_uid)
+            .bind(next_uid)
+            .execute(pool)
+            .await
+            {
+                tracing::error!(
+                    schedule_id = %sched_uuid,
+                    error = %err,
+                    "Failed updating initial schedule roster snapshot on layer create"
+                );
+            }
+        }
+        Ok(created)
+    }
+
+    /// Detects `timezone` changes before update so `on_update_success` can move every saved
+    /// layer's wall-clock times (`startsAt`, `handOffTime`, `restrictionTimes`) cleanly into
+    /// the new timezone (`#14417` Finding 5).
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let Some(new_tz_str) = update_by
+            .data
+            .get("timezone")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(OnUpdate::new(update_by));
+        };
+        let Ok(new_tz) = new_tz_str.parse::<Tz>() else {
+            return Ok(OnUpdate::new(update_by));
+        };
+
+        let select = object([("_id", json!(true)), ("timezone", json!(true))]);
+        let existing = ctx
+            .service
+            .find_by(
+                ctx.table,
+                update_by.query.clone(),
+                Some(&select),
+                None,
+                0,
+                LIMIT_PER_PROJECT,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?;
+
+        let mut entries: Vec<(Uuid, Tz, Tz)> = Vec::new();
+        for row in existing.rows {
+            let Some(id_str) = row.get("_id").and_then(read_id) else {
+                continue;
+            };
+            let Ok(sched_uuid) = Uuid::parse_str(&id_str) else {
+                continue;
+            };
+            let Some(old_tz_str) = row.get("timezone").and_then(Value::as_str).map(str::trim)
+            else {
+                continue;
+            };
+            let Ok(old_tz) = old_tz_str.parse::<Tz>() else {
+                continue;
+            };
+            if old_tz != new_tz {
+                entries.push((sched_uuid, old_tz, new_tz));
+            }
+        }
+        if entries.is_empty() {
+            return Ok(OnUpdate::new(update_by));
+        }
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(ScheduleTimezoneChangeCarryForward { entries }),
+        ))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        _updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(carried) = on_update
+            .carry_forward
+            .get::<ScheduleTimezoneChangeCarryForward>()
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let root = InteractionProps::root();
+        let layer_table = table("OnCallDutyPolicyScheduleLayer")?;
+        let select = object([
+            ("_id", json!(true)),
+            ("startsAt", json!(true)),
+            ("handOffTime", json!(true)),
+            ("restrictionTimes", json!(true)),
+        ]);
+
+        for (sched_uuid, old_tz, new_tz) in carried.entries {
+            let layers = ctx
+                .service
+                .find_by(
+                    layer_table,
+                    object([("onCallDutyPolicyScheduleId", json!(sched_uuid.to_string()))]),
+                    Some(&select),
+                    None,
+                    0,
+                    LIMIT_PER_PROJECT,
+                    &root,
+                    false,
+                )
+                .await?;
+            for layer in layers.rows {
+                let Some(layer_id) = layer
+                    .get("_id")
+                    .and_then(read_id)
+                    .and_then(|s| Uuid::parse_str(&s).ok())
+                else {
+                    continue;
+                };
+                let mut patch = Map::new();
+                if let Some(starts_at) = layer.get("startsAt").and_then(moment_of) {
+                    let moved = move_moment_to_timezone(starts_at, old_tz, new_tz);
+                    patch.insert(
+                        "startsAt".to_string(),
+                        json!(moved.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                    );
+                }
+                if let Some(handoff) = layer.get("handOffTime").and_then(moment_of) {
+                    let moved = move_moment_to_timezone(handoff, old_tz, new_tz);
+                    patch.insert(
+                        "handOffTime".to_string(),
+                        json!(moved.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                    );
+                }
+                if let Some(rt) = layer.get("restrictionTimes") {
+                    let moved_rt = move_restriction_times_json_to_timezone(rt, old_tz, new_tz);
+                    patch.insert("restrictionTimes".to_string(), moved_rt);
+                }
+                if !patch.is_empty() {
+                    if let Err(err) = ctx
+                        .service
+                        .update_one_by_id(layer_table, layer_id, patch, None, &root)
+                        .await
+                    {
+                        tracing::error!(
+                            layer_id = %layer_id,
+                            error = %err,
+                            "Failed adjusting schedule layer timezone after schedule timezone change"
+                        );
+                    }
+                }
+            }
+            if let Some(ref pool) = self.postgres {
+                if let Err(err) = sqlx::query(
+                    r#"UPDATE "OnCallDutyPolicySchedule"
+                       SET "rosterRefreshDueAt" = NOW(), "updatedAt" = NOW()
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(sched_uuid)
+                .execute(pool)
+                .await
+                {
+                    tracing::error!(
+                        schedule_id = %sched_uuid,
+                        error = %err,
+                        "Failed marking schedule rosterRefreshDueAt after timezone update"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The on-call user groups that follow the schedules being deleted:
+    /// their links cascade away with the schedules, so they are found now
+    /// (Node's onBeforeDelete `findIdsFollowingSchedules`).
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let Some(ref pool) = self.postgres else {
+            return Ok(OnDelete::new(delete_by));
+        };
+        let select = object([("_id", json!(true))]);
+        let schedules: Vec<Uuid> = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?
+            .iter()
+            .filter_map(|row| row.get("_id").and_then(read_id))
+            .filter_map(|id| Uuid::parse_str(&id).ok())
+            .collect();
+        let groups =
+            ou_notifications::workspace_user_groups::groups_following_schedules(pool, &schedules)
+                .await;
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(UserGroupsOfDeletedSchedules(groups)),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if deleted_ids.is_empty() {
+            return Ok(());
+        }
+        if let Some(ref pool) = self.postgres {
+            if let Err(err) = sqlx::query(
+                r#"UPDATE "OnCallDutyPolicyTimeLog"
+                   SET "endsAt" = NOW(), "updatedAt" = NOW()
+                   WHERE "onCallDutyPolicyScheduleId" = ANY($1)
+                     AND "endsAt" IS NULL
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(deleted_ids)
+            .execute(pool)
+            .await
+            {
+                error!(
+                    error = %err,
+                    "Failed to close open OnCallDutyPolicyTimeLog stints for deleted schedules"
+                );
+            }
+            if let Err(err) = sqlx::query(
+                r#"UPDATE "OnCallDutyPolicyScheduleCalendarFeed"
+                   SET "deletedAt" = NOW(), "updatedAt" = NOW()
+                   WHERE "onCallDutyPolicyScheduleId" = ANY($1)
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(deleted_ids)
+            .execute(pool)
+            .await
+            {
+                error!(
+                    error = %err,
+                    "Failed to soft-delete calendar feeds for deleted schedules"
+                );
+            }
+            for cascade_table in [
+                "OnCallDutyPolicyScheduleLayerUser",
+                "OnCallDutyPolicyScheduleLayer",
+                "OnCallDutyPolicyEscalationRuleSchedule",
+            ] {
+                if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(format!(
+                    r#"UPDATE "{cascade_table}"
+                       SET "deletedAt" = NOW(), "updatedAt" = NOW()
+                       WHERE "onCallDutyPolicyScheduleId" = ANY($1) AND "deletedAt" IS NULL"#
+                )))
+                .bind(deleted_ids)
+                .execute(pool)
+                .await
+                {
+                    error!(
+                        table = cascade_table,
+                        error = %err,
+                        "Failed to cascade soft-delete child rows for deleted schedules"
+                    );
+                }
+            }
+            // The on-call user groups that followed them, found before the
+            // delete took their links away, are looked at once they are gone:
+            // each keeps the people of the schedules it still follows, and one
+            // that followed only these stops being kept in step (Node's
+            // onDeleteSuccess `requestSync`).
+            if let Some(UserGroupsOfDeletedSchedules(groups)) = on_delete
+                .carry_forward
+                .take::<UserGroupsOfDeletedSchedules>(
+            ) {
+                ou_notifications::workspace_user_groups::request_sync_for_groups(pool, &groups)
+                    .await;
+            }
+            if let Err(err) = sqlx::query(
+                r#"DELETE FROM "WorkspaceUserGroupOnCallDutyPolicySchedule"
+                   WHERE "onCallDutyPolicyScheduleId" = ANY($1)"#,
+            )
+            .bind(deleted_ids)
+            .execute(pool)
+            .await
+            {
+                error!(
+                    error = %err,
+                    "Failed to unlink WorkspaceUserGroup rows for deleted schedules"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+// ============================================================================
+// HolidayCalendarHooks & HolidayHooks (#14417 Finding 4)
+// ============================================================================
+
+pub(super) const MAX_HOLIDAY_CALENDARS_PER_PROJECT: u64 = 50;
+
+#[derive(Debug, Clone)]
+pub(super) struct HolidayCalendarLinkChangeCarryForward {
+    pub(super) calendar_ids: Vec<Uuid>,
+}
+
+pub(super) struct HolidayCalendarHooks {
+    pub(super) postgres: Option<PgPool>,
+}
+
+#[async_trait]
+impl ModelHooks for HolidayCalendarHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let Some(project_id) = project_of(&create_by.data, create_by.props.tenant_id.as_deref())
+        else {
+            return refuse("projectId is required");
+        };
+        let existing = ctx
+            .service
+            .count_by(
+                ctx.table,
+                object([("projectId", json!(project_id))]),
+                None,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?;
+        if existing.count >= MAX_HOLIDAY_CALENDARS_PER_PROJECT {
+            return refuse(format!(
+                "A project can have at most {MAX_HOLIDAY_CALENDARS_PER_PROJECT} holiday calendars."
+            ));
+        }
+
+        if let Some(raw_url) = create_by
+            .data
+            .get("calendarUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let (normalized, host) = normalize_external_calendar_link(raw_url)
+                .map_err(|e| DbError::BadData(e.to_string()))?;
+            create_by
+                .data
+                .insert("calendarUrl".to_string(), json!(normalized));
+            create_by
+                .data
+                .insert("calendarHost".to_string(), json!(host));
+            create_by.data.insert(
+                "nextReadAt".to_string(),
+                json!(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
+            );
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if !update_by.data.contains_key("calendarUrl") {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let maybe_url = update_by
+            .data
+            .get("calendarUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        if let Some(raw_url) = maybe_url {
+            let (normalized, host) = normalize_external_calendar_link(&raw_url)
+                .map_err(|e| DbError::BadData(e.to_string()))?;
+            update_by
+                .data
+                .insert("calendarUrl".to_string(), json!(normalized));
+            update_by
+                .data
+                .insert("calendarHost".to_string(), json!(host));
+            update_by
+                .data
+                .insert("lastReadError".to_string(), Value::Null);
+            update_by
+                .data
+                .insert("lastReadHttpStatus".to_string(), Value::Null);
+            update_by
+                .data
+                .insert("contentDigest".to_string(), Value::Null);
+            update_by.data.insert(
+                "nextReadAt".to_string(),
+                json!(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
+            );
+        } else {
+            update_by
+                .data
+                .insert("calendarUrl".to_string(), Value::Null);
+            update_by
+                .data
+                .insert("calendarHost".to_string(), Value::Null);
+            update_by.data.insert("lastReadAt".to_string(), Value::Null);
+            update_by
+                .data
+                .insert("lastReadAttemptAt".to_string(), Value::Null);
+            update_by
+                .data
+                .insert("lastReadError".to_string(), Value::Null);
+            update_by
+                .data
+                .insert("lastReadHttpStatus".to_string(), Value::Null);
+            update_by
+                .data
+                .insert("contentDigest".to_string(), Value::Null);
+            update_by.data.insert("nextReadAt".to_string(), Value::Null);
+        }
+
+        let matched = ctx
+            .service
+            .find_by(
+                ctx.table,
+                update_by.query.clone(),
+                Some(&object([("_id", json!(true))])),
+                None,
+                0,
+                LIMIT_PER_PROJECT,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?;
+        let calendar_ids: Vec<Uuid> = matched
+            .rows
+            .iter()
+            .filter_map(|r| r.get("_id").and_then(read_id))
+            .filter_map(|s| Uuid::parse_str(&s).ok())
+            .collect();
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(HolidayCalendarLinkChangeCarryForward { calendar_ids }),
+        ))
+    }
+
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        _updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(carried) = on_update
+            .carry_forward
+            .get::<HolidayCalendarLinkChangeCarryForward>()
+            .cloned()
+        else {
+            return Ok(());
+        };
+        if let Some(ref pool) = self.postgres {
+            for cal_id in carried.calendar_ids {
+                // Only clear calendar-link-imported holidays; NEVER touch hand-typed ones!
+                if let Err(err) = sqlx::query(
+                    r#"DELETE FROM "Holiday"
+                       WHERE "holidayCalendarId" = $1 AND "isFromCalendarLink" = TRUE"#,
+                )
+                .bind(cal_id)
+                .execute(pool)
+                .await
+                {
+                    tracing::error!(
+                        calendar_id = %cal_id,
+                        error = %err,
+                        "Failed deleting calendar-link-imported holidays on calendar link change"
+                    );
+                }
+                if let Err(err) =
+                    crate::pg::mark_schedules_off_on_holiday_calendars(pool, &[cal_id]).await
+                {
+                    tracing::error!(
+                        calendar_id = %cal_id,
+                        error = %err,
+                        "Failed marking schedule rosterRefreshDueAt on holiday calendar change"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn validate_holiday_dates(starts_on: &str, ends_on: &str) -> Result<(), DbError> {
+    let start = NaiveDate::parse_from_str(starts_on.trim(), "%Y-%m-%d").map_err(|_| {
+        DbError::BadData("startsOn must be a calendar date (YYYY-MM-DD).".to_string())
+    })?;
+    let end = NaiveDate::parse_from_str(ends_on.trim(), "%Y-%m-%d").map_err(|_| {
+        DbError::BadData("endsOn must be a calendar date (YYYY-MM-DD).".to_string())
+    })?;
+    if end < start {
+        return refuse("endsOn must be on or after startsOn.");
+    }
+    let span = (end - start).num_days() + 1;
+    if span > HOLIDAY_MAX_LENGTH_IN_DAYS {
+        return refuse(format!(
+            "A holiday can last at most {HOLIDAY_MAX_LENGTH_IN_DAYS} days."
+        ));
+    }
+    Ok(())
+}
+
+pub(super) struct HolidayHooks {
+    pub(super) postgres: Option<PgPool>,
+}
+
+impl HolidayHooks {
+    pub(super) async fn notify_schedules(&self, calendar_ids: &[Uuid]) {
+        let Some(ref pool) = self.postgres else {
+            return;
+        };
+        if calendar_ids.is_empty() {
+            return;
+        }
+        // The schedules whose layers are off on these calendars (a schedule has no calendar
+        // of its own), as Node's `HolidayService.tellCalendarsChanged` finds them.
+        if let Err(err) =
+            crate::pg::mark_schedules_off_on_holiday_calendars(pool, calendar_ids).await
+        {
+            tracing::error!(
+                error = %err,
+                "Failed marking schedules rosterRefreshDueAt on holiday change"
+            );
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct HolidayCalendarIdsCarryForward {
+    pub(super) calendar_ids: Vec<Uuid>,
+}
+
+#[async_trait]
+impl ModelHooks for HolidayHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let starts_on = create_by
+            .data
+            .get("startsOn")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let ends_on = create_by
+            .data
+            .get("endsOn")
+            .and_then(Value::as_str)
+            .unwrap_or(&starts_on)
+            .trim()
+            .to_string();
+        validate_holiday_dates(&starts_on, &ends_on)?;
+        create_by
+            .data
+            .insert("startsOn".to_string(), json!(starts_on));
+        create_by.data.insert("endsOn".to_string(), json!(ends_on));
+
+        if let Some(cal_id) = create_by.data.get("holidayCalendarId").and_then(read_id) {
+            let count = ctx
+                .service
+                .count_by(
+                    ctx.table,
+                    object([("holidayCalendarId", json!(cal_id))]),
+                    None,
+                    &InteractionProps::root(),
+                    false,
+                )
+                .await?;
+            if count.count >= HOLIDAYS_PER_CALENDAR as u64 {
+                return refuse(format!(
+                    "A holiday calendar can hold at most {HOLIDAYS_PER_CALENDAR} holidays."
+                ));
+            }
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if let Some(cal_uuid) = created
+            .get("holidayCalendarId")
+            .and_then(read_id)
+            .and_then(|s| Uuid::parse_str(&s).ok())
+        {
+            self.notify_schedules(&[cal_uuid]).await;
+        }
+        Ok(created)
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let rows = ctx
+            .service
+            .find_by(
+                ctx.table,
+                update_by.query.clone(),
+                Some(&object([
+                    ("_id", json!(true)),
+                    ("holidayCalendarId", json!(true)),
+                    ("startsOn", json!(true)),
+                    ("endsOn", json!(true)),
+                    ("isFromCalendarLink", json!(true)),
+                ])),
+                None,
+                0,
+                LIMIT_PER_PROJECT,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?;
+
+        let mut calendar_ids = Vec::new();
+        for row in &rows.rows {
+            if !update_by.props.is_root && row.get("isFromCalendarLink") == Some(&Value::Bool(true))
+            {
+                return refuse(
+                    "Holidays synced from a calendar link cannot be edited directly. Update the linked calendar instead.",
+                );
+            }
+            let starts = update_by
+                .data
+                .get("startsOn")
+                .and_then(Value::as_str)
+                .or_else(|| row.get("startsOn").and_then(Value::as_str))
+                .unwrap_or("");
+            let ends = update_by
+                .data
+                .get("endsOn")
+                .and_then(Value::as_str)
+                .or_else(|| row.get("endsOn").and_then(Value::as_str))
+                .unwrap_or(starts);
+            if update_by.data.contains_key("startsOn") || update_by.data.contains_key("endsOn") {
+                validate_holiday_dates(starts, ends)?;
+            }
+            if let Some(cid) = row
+                .get("holidayCalendarId")
+                .and_then(read_id)
+                .and_then(|s| Uuid::parse_str(&s).ok())
+            {
+                calendar_ids.push(cid);
+            }
+        }
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(HolidayCalendarIdsCarryForward { calendar_ids }),
+        ))
+    }
+
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        _updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(carried) = on_update
+            .carry_forward
+            .get::<HolidayCalendarIdsCarryForward>()
+        {
+            self.notify_schedules(&carried.calendar_ids).await;
+        }
+        Ok(())
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let rows = ctx
+            .service
+            .find_by(
+                ctx.table,
+                delete_by.query.clone(),
+                Some(&object([
+                    ("_id", json!(true)),
+                    ("holidayCalendarId", json!(true)),
+                    ("isFromCalendarLink", json!(true)),
+                ])),
+                None,
+                0,
+                LIMIT_PER_PROJECT,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?;
+        let mut calendar_ids = Vec::new();
+        for row in &rows.rows {
+            if !delete_by.props.is_root && row.get("isFromCalendarLink") == Some(&Value::Bool(true))
+            {
+                return refuse(
+                    "Holidays synced from a calendar link cannot be deleted directly. Remove the calendar link or update the linked calendar instead.",
+                );
+            }
+            if let Some(cid) = row
+                .get("holidayCalendarId")
+                .and_then(read_id)
+                .and_then(|s| Uuid::parse_str(&s).ok())
+            {
+                calendar_ids.push(cid);
+            }
+        }
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(HolidayCalendarIdsCarryForward { calendar_ids }),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(carried) = on_delete
+            .carry_forward
+            .get::<HolidayCalendarIdsCarryForward>()
+        {
+            self.notify_schedules(&carried.calendar_ids).await;
+        }
+        Ok(())
+    }
+}
+
+// ============================================================================
+// EscalationRuleTargetHooks: TimeLog lifecycle + PolicyFeed (#14416 F4, #14397 F4)
+// ============================================================================
+
+/// The rows a delete of an escalation rule's people, teams or schedules removes, read before it
+/// with what their policy is told of them.
+#[derive(Debug, Clone)]
+pub(super) struct DeletedTargetsCarryForward {
+    pub(super) rows: Vec<PgRow>,
+}
+
+/// The hooks of an escalation rule's people, teams or schedules: their on-call time logs, and
+/// what their policy's feed and channels are told of them ([`rule_entries`]).
+pub(super) struct EscalationRuleTargetHooks {
+    pub(super) kind: RuleTargetKind,
+    pub(super) postgres: Option<PgPool>,
+    /// What the policy's feed is written, and its channels told, with.
+    pub(super) feeds: RecordFeeds,
+}
+
+impl EscalationRuleTargetHooks {
+    /// A row of the table, read as OneUptime with what its policy is told of it.
+    pub(super) async fn read_target(&self, ctx: HookContext<'_>, id: &str) -> Option<RuleTarget> {
+        let found = ctx
+            .service
+            .find_by(
+                ctx.table,
+                Map::from_iter([("_id".to_string(), json!(id))]),
+                Some(&rule_entries::select(self.kind, ctx.table)),
+                None,
+                0,
+                1,
+                &InteractionProps::root(),
+                false,
+            )
+            .await;
+        match found {
+            Ok(found) => found
+                .rows
+                .first()
+                .and_then(|row| RuleTarget::of(self.kind, row)),
+            Err(err) => {
+                error!(error = %err, "An escalation rule's new row could not be read for its policy's feed");
+                None
+            }
+        }
+    }
+
+    /// Opens the on-call time logs of whoever the new row pages; for a schedule, whether nobody
+    /// is on call in it now.
+    pub(super) async fn open_time_logs(
+        &self,
+        pool: &PgPool,
+        created: &PgRow,
+        (proj_id, policy_id, rule_id): (Uuid, Uuid, Uuid),
+    ) -> bool {
+        let (column, _) = self.kind.columns();
+        let Some(target_id) = created
+            .get(column)
+            .and_then(read_id)
+            .and_then(|s| Uuid::parse_str(&s).ok())
+        else {
+            return false;
+        };
+        match self.kind {
+            RuleTargetKind::User => {
+                open_policy_time_log_if_needed(
+                    pool,
+                    proj_id,
+                    policy_id,
+                    Some(rule_id),
+                    None,
+                    None,
+                    target_id,
+                )
+                .await;
+                false
+            }
+            RuleTargetKind::Team => {
+                let members: Vec<Uuid> = sqlx::query_scalar(
+                    r#"SELECT "userId" FROM "TeamMember"
+                       WHERE "projectId" = $1 AND "teamId" = $2
+                         AND "hasAcceptedInvitation" = TRUE AND "deletedAt" IS NULL"#,
+                )
+                .bind(proj_id)
+                .bind(target_id)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
+                for uid in members {
+                    open_policy_time_log_if_needed(
+                        pool,
+                        proj_id,
+                        policy_id,
+                        Some(rule_id),
+                        Some(target_id),
+                        None,
+                        uid,
+                    )
+                    .await;
+                }
+                false
+            }
+            RuleTargetKind::Schedule => {
+                let active_user: Option<Uuid> = sqlx::query_scalar(
+                    r#"SELECT "currentUserIdOnRoster" FROM "OnCallDutyPolicySchedule"
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(target_id)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten()
+                .flatten();
+                let Some(uid) = active_user else {
+                    return true;
+                };
+                open_policy_time_log_if_needed(
+                    pool,
+                    proj_id,
+                    policy_id,
+                    Some(rule_id),
+                    None,
+                    Some(target_id),
+                    uid,
+                )
+                .await;
+                false
+            }
+        }
+    }
+
+    /// Closes the on-call time logs a removed row opened.
+    pub(super) async fn close_time_logs(
+        pool: &PgPool,
+        kind: RuleTargetKind,
+        row: &PgRow,
+        (proj_id, policy_id, rule_id): (Uuid, Uuid, Uuid),
+    ) {
+        let (column, _) = kind.columns();
+        let Some(target_id) = row
+            .get(column)
+            .and_then(read_id)
+            .and_then(|s| Uuid::parse_str(&s).ok())
+        else {
+            return;
+        };
+        let (sql, what) = match kind {
+            RuleTargetKind::User => (
+                r#"UPDATE "OnCallDutyPolicyTimeLog"
+                   SET "endsAt" = NOW(), "updatedAt" = NOW()
+                   WHERE "projectId" = $1
+                     AND "onCallDutyPolicyId" = $2
+                     AND "onCallDutyPolicyEscalationRuleId" = $3
+                     AND "userId" = $4
+                     AND "endsAt" IS NULL
+                     AND "deletedAt" IS NULL"#,
+                "user",
+            ),
+            RuleTargetKind::Team => (
+                r#"UPDATE "OnCallDutyPolicyTimeLog"
+                   SET "endsAt" = NOW(), "updatedAt" = NOW()
+                   WHERE "projectId" = $1
+                     AND "onCallDutyPolicyId" = $2
+                     AND "onCallDutyPolicyEscalationRuleId" = $3
+                     AND "teamId" = $4
+                     AND "endsAt" IS NULL
+                     AND "deletedAt" IS NULL"#,
+                "team",
+            ),
+            RuleTargetKind::Schedule => (
+                r#"UPDATE "OnCallDutyPolicyTimeLog"
+                   SET "endsAt" = NOW(), "updatedAt" = NOW()
+                   WHERE "projectId" = $1
+                     AND "onCallDutyPolicyId" = $2
+                     AND "onCallDutyPolicyEscalationRuleId" = $3
+                     AND "onCallDutyPolicyScheduleId" = $4
+                     AND "endsAt" IS NULL
+                     AND "deletedAt" IS NULL"#,
+                "schedule",
+            ),
+        };
+        if let Err(err) = sqlx::query(sql)
+            .bind(proj_id)
+            .bind(policy_id)
+            .bind(rule_id)
+            .bind(target_id)
+            .execute(pool)
+            .await
+        {
+            error!(error = %err, "Failed to close time log for removed escalation {what}");
+        }
+    }
+}
+
+/// The project, policy and rule a row of an escalation rule's people, teams or schedules names.
+pub(super) fn rule_of_row(row: &PgRow) -> Option<(Uuid, Uuid, Uuid)> {
+    let id = |column: &str| {
+        row.get(column)
+            .and_then(read_id)
+            .and_then(|s| Uuid::parse_str(&s).ok())
+    };
+    Some((
+        id("projectId")?,
+        id("onCallDutyPolicyId")?,
+        id("onCallDutyPolicyEscalationRuleId")?,
+    ))
+}
+
+#[async_trait]
+impl ModelHooks for EscalationRuleTargetHooks {
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let Some(rule) = rule_of_row(&created) else {
+            return Ok(created);
+        };
+        let is_nobody_on_call = match &self.postgres {
+            Some(pool) => self.open_time_logs(pool, &created, rule).await,
+            None => false,
+        };
+        // "Added Ana to the On-Call Policy Payments escalation rule Level 1 with order 1." in
+        // its feed, and "Added @ana to on-call policy Payments." in its channels, by whoever
+        // added it.
+        let Some(id) = created.get("_id").and_then(read_id) else {
+            return Ok(created);
+        };
+        if let Some(target) = self.read_target(ctx, &id).await {
+            let author = target
+                .created_by_user_id
+                .clone()
+                .or_else(|| on_create.create_by.props.user_id.clone());
+            rule_entries::tell(
+                &self.feeds,
+                ctx.service,
+                &target,
+                RuleChange::Added { is_nobody_on_call },
+                author,
+            )
+            .await;
+        }
+        Ok(created)
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let rows = ctx
+            .service
+            .find_by(
+                ctx.table,
+                delete_by.query.clone(),
+                Some(&rule_entries::select(self.kind, ctx.table)),
+                None,
+                0,
+                LIMIT_PER_PROJECT,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?
+            .rows;
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(DeletedTargetsCarryForward { rows }),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(carried) = on_delete
+            .carry_forward
+            .get::<DeletedTargetsCarryForward>()
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let author = on_delete.delete_by.props.user_id.clone();
+        for row in &carried.rows {
+            let Some(rule) = rule_of_row(row) else {
+                continue;
+            };
+            if let Some(pool) = &self.postgres {
+                Self::close_time_logs(pool, self.kind, row, rule).await;
+            }
+            if let Some(target) = RuleTarget::of(self.kind, row) {
+                rule_entries::tell(
+                    &self.feeds,
+                    ctx.service,
+                    &target,
+                    RuleChange::Removed,
+                    author.clone(),
+                )
+                .await;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn open_policy_time_log_if_needed(
+    pool: &PgPool,
+    project_id: Uuid,
+    policy_id: Uuid,
+    rule_id: Option<Uuid>,
+    team_id: Option<Uuid>,
+    schedule_id: Option<Uuid>,
+    user_id: Uuid,
+) {
+    let exists: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM "OnCallDutyPolicyTimeLog"
+               WHERE "projectId" = $1
+                 AND "onCallDutyPolicyId" = $2
+                 AND "userId" = $3
+                 AND "endsAt" IS NULL
+                 AND "deletedAt" IS NULL
+           )"#,
+    )
+    .bind(project_id)
+    .bind(policy_id)
+    .bind(user_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false);
+    if exists {
+        return;
+    }
+    if let Err(err) = sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyTimeLog" (
+               "_id", "version", "projectId", "onCallDutyPolicyId",
+               "onCallDutyPolicyEscalationRuleId", "teamId", "onCallDutyPolicyScheduleId",
+               "userId", "startsAt", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, $3, $4, $5, $6, $7, NOW(), 'System', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(policy_id)
+    .bind(rule_id)
+    .bind(team_id)
+    .bind(schedule_id)
+    .bind(user_id)
+    .execute(pool)
+    .await
+    {
+        tracing::error!(
+            project_id = %project_id,
+            user_id = %user_id,
+            error = %err,
+            "Failed inserting OnCallDutyPolicyTimeLog entry"
+        );
+    }
+}

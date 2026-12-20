@@ -1,0 +1,1322 @@
+use super::*;
+
+pub(super) fn pg_group_err(err: sqlx::Error) -> DomainError {
+    tracing::error!(error = %err, "grouping: database error");
+    DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
+}
+
+pub(super) async fn load_pg_join_map(
+    pool: &PgPool,
+    table: &str,
+    rule_col: &str,
+    target_col: &str,
+    rule_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<Uuid>>, DomainError> {
+    if rule_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{rule_col}", "{target_col}" FROM "{table}" WHERE "{rule_col}" = ANY($1::uuid[])"#
+    )))
+    .bind(rule_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(pg_group_err)?;
+    let mut out: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for (rid, tid) in rows {
+        let entry = out.entry(rid).or_default();
+        if !entry.contains(&tid) {
+            entry.push(tid);
+        }
+    }
+    Ok(out)
+}
+
+pub(super) async fn load_pg_grouping_rules(
+    pool: &PgPool,
+    kind: EpisodeKind,
+    project_id: Uuid,
+) -> Result<Vec<PgGroupingRule>, DomainError> {
+    let rows = match kind {
+        EpisodeKind::Incident => sqlx::query(
+            r#"SELECT "_id", "name", "priority", "criteria", "matchCriteria",
+                      "incidentTitlePattern" AS "titlePattern",
+                      "incidentDescriptionPattern" AS "descriptionPattern",
+                      "monitorNamePattern", "monitorDescriptionPattern",
+                      NULL::text AS "monitorType",
+                      COALESCE("groupByMonitor", FALSE) AS "groupByMonitor",
+                      COALESCE("groupBySeverity", FALSE) AS "groupBySeverity",
+                      COALESCE("groupByIncidentTitle", FALSE) AS "groupByTitle",
+                      COALESCE("groupByIncidentLabels", FALSE) AS "groupByLabels",
+                      COALESCE("groupByMonitorLabels", FALSE) AS "groupByMonitorLabels",
+                      COALESCE("groupByConnectedServices", FALSE) AS "groupByConnectedServices",
+                      COALESCE("groupByAffectedResource", FALSE) AS "groupByAffectedResource",
+                      FALSE AS "groupBySeriesFingerprint",
+                      COALESCE("enableTimeWindow", FALSE) AS "enableTimeWindow",
+                      COALESCE("timeWindowMinutes", 60)::int AS "timeWindowMinutes",
+                      "timeWindowMinutes"::bigint AS "timeWindowMinutesStored",
+                      COALESCE("enableMinimumIncidentCount", FALSE) AS "enableMinCount",
+                      COALESCE("minimumIncidentCount", 1)::int AS "minCount",
+                      COALESCE("enableReopenWindow", FALSE) AS "enableReopenWindow",
+                      COALESCE("reopenWindowMinutes", 0)::int AS "reopenWindowMinutes",
+                      FALSE AS "enableFlapping",
+                      3::int AS "flappingThreshold",
+                      15::int AS "flappingWindow",
+                      15::int AS "flappingCooldown",
+                      "episodeTitleTemplate", "episodeDescriptionTemplate",
+                      "defaultAssignToUserId", "defaultAssignToTeamId",
+                      FALSE AS "suppressAlertNotifications",
+                      COALESCE("showEpisodeOnStatusPage", FALSE) AS "showEpisodeOnStatusPage"
+               FROM "IncidentGroupingRule"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isEnabled", TRUE) = TRUE
+               ORDER BY "priority" ASC, "_id" ASC"#,
+        )
+        .bind(project_id)
+        .fetch_all(pool)
+        .await
+        .map_err(pg_group_err)?,
+        EpisodeKind::Alert => sqlx::query(
+            r#"SELECT "_id", "name", "priority", "criteria", "matchCriteria",
+                      "alertTitlePattern" AS "titlePattern",
+                      "alertDescriptionPattern" AS "descriptionPattern",
+                      "monitorNamePattern", "monitorDescriptionPattern",
+                      "monitorType",
+                      COALESCE("groupByMonitor", FALSE) AS "groupByMonitor",
+                      COALESCE("groupBySeverity", FALSE) AS "groupBySeverity",
+                      COALESCE("groupByAlertTitle", FALSE) AS "groupByTitle",
+                      COALESCE("groupByAlertLabels", FALSE) AS "groupByLabels",
+                      COALESCE("groupByMonitorLabels", FALSE) AS "groupByMonitorLabels",
+                      COALESCE("groupByConnectedServices", FALSE) AS "groupByConnectedServices",
+                      COALESCE("groupByAffectedResource", FALSE) AS "groupByAffectedResource",
+                      COALESCE("groupBySeriesFingerprint", FALSE) AS "groupBySeriesFingerprint",
+                      COALESCE("enableTimeWindow", FALSE) AS "enableTimeWindow",
+                      COALESCE("timeWindowMinutes", 60)::int AS "timeWindowMinutes",
+                      "timeWindowMinutes"::bigint AS "timeWindowMinutesStored",
+                      COALESCE("enableMinimumAlertCount", FALSE) AS "enableMinCount",
+                      COALESCE("minimumAlertCount", 1)::int AS "minCount",
+                      COALESCE("enableReopenWindow", FALSE) AS "enableReopenWindow",
+                      COALESCE("reopenWindowMinutes", 0)::int AS "reopenWindowMinutes",
+                      COALESCE("enableFlappingDetection", FALSE) AS "enableFlapping",
+                      COALESCE("flappingAlertCountThreshold", 3)::int AS "flappingThreshold",
+                      COALESCE("flappingWindowMinutes", 15)::int AS "flappingWindow",
+                      COALESCE("flappingCooldownMinutes", 15)::int AS "flappingCooldown",
+                      "episodeTitleTemplate", "episodeDescriptionTemplate",
+                      "defaultAssignToUserId", "defaultAssignToTeamId",
+                      COALESCE("suppressAlertNotifications", FALSE) AS "suppressAlertNotifications",
+                      FALSE AS "showEpisodeOnStatusPage"
+               FROM "AlertGroupingRule"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isEnabled", TRUE) = TRUE
+               ORDER BY "priority" ASC, "_id" ASC"#,
+        )
+        .bind(project_id)
+        .fetch_all(pool)
+        .await
+        .map_err(pg_group_err)?,
+    };
+
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut rule_ids = Vec::with_capacity(rows.len());
+    for row in &rows {
+        rule_ids.push(row.try_get::<Uuid, _>("_id").map_err(pg_group_err)?);
+    }
+
+    let (
+        rule_fk,
+        sev_tbl,
+        sev_col,
+        lbl_tbl,
+        mon_tbl,
+        mlbl_tbl,
+        ep_lbl_tbl,
+        ep_user_tbl,
+        ep_team_tbl,
+        pol_tbl,
+    ) = match kind {
+        EpisodeKind::Incident => (
+            "incidentGroupingRuleId",
+            "IncidentGroupingRuleIncidentSeverity",
+            "incidentSeverityId",
+            "IncidentGroupingRuleIncidentLabel",
+            "IncidentGroupingRuleMonitor",
+            "IncidentGroupingRuleMonitorLabel",
+            "IncidentGroupingRuleEpisodeLabel",
+            "IncidentGroupingRuleEpisodeOwnerUser",
+            "IncidentGroupingRuleEpisodeOwnerTeam",
+            "IncidentGroupingRuleOnCallDutyPolicy",
+        ),
+        EpisodeKind::Alert => (
+            "alertGroupingRuleId",
+            "AlertGroupingRuleAlertSeverity",
+            "alertSeverityId",
+            "AlertGroupingRuleAlertLabel",
+            "AlertGroupingRuleMonitor",
+            "AlertGroupingRuleMonitorLabel",
+            "AlertGroupingRuleEpisodeLabel",
+            "AlertGroupingRuleEpisodeOwnerUser",
+            "AlertGroupingRuleEpisodeOwnerTeam",
+            "AlertGroupingRuleOnCallDutyPolicy",
+        ),
+    };
+
+    let sevs = load_pg_join_map(pool, sev_tbl, rule_fk, sev_col, &rule_ids).await?;
+    let lbls = load_pg_join_map(pool, lbl_tbl, rule_fk, "labelId", &rule_ids).await?;
+    let mons = load_pg_join_map(pool, mon_tbl, rule_fk, "monitorId", &rule_ids).await?;
+    let mlbls = load_pg_join_map(pool, mlbl_tbl, rule_fk, "labelId", &rule_ids).await?;
+    let ep_lbls = load_pg_join_map(pool, ep_lbl_tbl, rule_fk, "labelId", &rule_ids).await?;
+    let ep_users = load_pg_join_map(pool, ep_user_tbl, rule_fk, "userId", &rule_ids).await?;
+    let ep_teams = load_pg_join_map(pool, ep_team_tbl, rule_fk, "teamId", &rule_ids).await?;
+    let policies =
+        load_pg_join_map(pool, pol_tbl, rule_fk, "onCallDutyPolicyId", &rule_ids).await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: Uuid = row.try_get("_id").map_err(pg_group_err)?;
+        let criteria: Option<Value> = row
+            .try_get::<Option<Value>, _>("criteria")
+            .ok()
+            .flatten()
+            .or_else(|| {
+                row.try_get::<Option<Value>, _>("matchCriteria")
+                    .ok()
+                    .flatten()
+            });
+        let min_count_i32: i32 = row.try_get("minCount").unwrap_or(1);
+        let flap_thresh_i32: i32 = row.try_get("flappingThreshold").unwrap_or(3);
+        let filter = LegacyRuleFilter {
+            criteria,
+            severity_ids: sevs
+                .get(&id)
+                .map(|v| v.iter().copied().collect())
+                .unwrap_or_default(),
+            monitor_ids: mons
+                .get(&id)
+                .map(|v| v.iter().copied().collect())
+                .unwrap_or_default(),
+            label_ids: lbls
+                .get(&id)
+                .map(|v| v.iter().copied().collect())
+                .unwrap_or_default(),
+            monitor_label_ids: mlbls
+                .get(&id)
+                .map(|v| v.iter().copied().collect())
+                .unwrap_or_default(),
+            creator_team_ids: HashSet::new(),
+            owning_team_ids: HashSet::new(),
+            title_pattern: row.try_get("titlePattern").ok().flatten(),
+            description_pattern: row.try_get("descriptionPattern").ok().flatten(),
+            monitor_name_pattern: row.try_get("monitorNamePattern").ok().flatten(),
+            monitor_description_pattern: row.try_get("monitorDescriptionPattern").ok().flatten(),
+            monitor_type: row.try_get("monitorType").ok().flatten(),
+        };
+        out.push(PgGroupingRule {
+            id,
+            name: row.try_get("name").ok().flatten(),
+            filter,
+            group_by_monitor: row.try_get("groupByMonitor").unwrap_or(false),
+            group_by_severity: row.try_get("groupBySeverity").unwrap_or(false),
+            group_by_title: row.try_get("groupByTitle").unwrap_or(false),
+            group_by_labels: row.try_get("groupByLabels").unwrap_or(false),
+            group_by_monitor_labels: row.try_get("groupByMonitorLabels").unwrap_or(false),
+            group_by_connected_services: row.try_get("groupByConnectedServices").unwrap_or(false),
+            group_by_affected_resource: row.try_get("groupByAffectedResource").unwrap_or(false),
+            group_by_series_fingerprint: row.try_get("groupBySeriesFingerprint").unwrap_or(false),
+            enable_time_window: row.try_get("enableTimeWindow").unwrap_or(false),
+            time_window_minutes: i64::from(
+                row.try_get::<i32, _>("timeWindowMinutes").unwrap_or(60),
+            ),
+            time_window_minutes_stored: row.try_get("timeWindowMinutesStored").ok().flatten(),
+            enable_minimum_count: row.try_get("enableMinCount").unwrap_or(false),
+            minimum_count: usize::try_from(min_count_i32.max(1)).unwrap_or(1),
+            enable_reopen_window: row.try_get("enableReopenWindow").unwrap_or(false),
+            reopen_window_minutes: i64::from(
+                row.try_get::<i32, _>("reopenWindowMinutes").unwrap_or(0),
+            ),
+            enable_flapping_detection: row.try_get("enableFlapping").unwrap_or(false),
+            flapping_threshold: usize::try_from(flap_thresh_i32.max(1)).unwrap_or(3),
+            flapping_window_minutes: i64::from(
+                row.try_get::<i32, _>("flappingWindow").unwrap_or(15).max(1),
+            ),
+            flapping_cooldown_minutes: i64::from(
+                row.try_get::<i32, _>("flappingCooldown")
+                    .unwrap_or(15)
+                    .max(1),
+            ),
+            episode_title_template: row.try_get("episodeTitleTemplate").ok().flatten(),
+            episode_description_template: row.try_get("episodeDescriptionTemplate").ok().flatten(),
+            default_assign_to_user_id: row.try_get("defaultAssignToUserId").ok().flatten(),
+            default_assign_to_team_id: row.try_get("defaultAssignToTeamId").ok().flatten(),
+            suppress_alert_notifications: row
+                .try_get("suppressAlertNotifications")
+                .unwrap_or(false),
+            show_episode_on_status_page: row.try_get("showEpisodeOnStatusPage").unwrap_or(false),
+            episode_label_ids: ep_lbls.get(&id).cloned().unwrap_or_default(),
+            episode_owner_user_ids: ep_users.get(&id).cloned().unwrap_or_default(),
+            episode_owner_team_ids: ep_teams.get(&id).cloned().unwrap_or_default(),
+            on_call_policy_ids: policies.get(&id).cloned().unwrap_or_default(),
+        });
+    }
+    Ok(out)
+}
+
+pub(super) async fn load_pg_record_grouping_extra(
+    pool: &PgPool,
+    kind: EpisodeKind,
+    project_id: Uuid,
+    record_id: Uuid,
+) -> Result<Option<PgRecordGroupingExtra>, DomainError> {
+    match kind {
+        EpisodeKind::Incident => {
+            let row = sqlx::query(
+                r#"SELECT i."description", COALESCE(i."isPrivate", FALSE) AS "isPrivate",
+                          i."incidentSeverityId", sev."name" AS "severityName",
+                          i."seriesFingerprint"
+                   FROM "Incident" i
+                   LEFT JOIN "IncidentSeverity" sev
+                     ON sev."_id" = i."incidentSeverityId" AND sev."deletedAt" IS NULL
+                   WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL"#,
+            )
+            .bind(record_id)
+            .bind(project_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(pg_group_err)?;
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            let monitor_name: Option<String> = sqlx::query_scalar(
+                r#"SELECT m."name"
+                   FROM "IncidentMonitor" im
+                   JOIN "Monitor" m ON m."_id" = im."monitorId" AND m."deletedAt" IS NULL
+                   WHERE im."incidentId" = $1
+                   ORDER BY m."_id" ASC
+                   LIMIT 1"#,
+            )
+            .bind(record_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(pg_group_err)?;
+
+            let mut services: Vec<Uuid> = sqlx::query_scalar(
+                r#"SELECT "serviceId" FROM "IncidentService" WHERE "incidentId" = $1"#,
+            )
+            .bind(record_id)
+            .fetch_all(pool)
+            .await
+            .map_err(pg_group_err)?;
+            services.sort();
+            services.dedup();
+
+            let affected_resource_key =
+                load_affected_resource_key(pool, "Incident", "incidentId", record_id).await?;
+
+            Ok(Some(PgRecordGroupingExtra {
+                description: row.try_get("description").ok().flatten(),
+                is_private: row.try_get("isPrivate").unwrap_or(false),
+                severity_id: row.try_get("incidentSeverityId").ok().flatten(),
+                severity_name: row.try_get("severityName").ok().flatten(),
+                monitor_name,
+                series_fingerprint: row.try_get("seriesFingerprint").ok().flatten(),
+                connected_service_ids: services,
+                affected_resource_key,
+            }))
+        }
+        EpisodeKind::Alert => {
+            let row = sqlx::query(
+                r#"SELECT a."description", COALESCE(a."isPrivate", FALSE) AS "isPrivate",
+                          a."alertSeverityId", sev."name" AS "severityName",
+                          m."name" AS "monitorName", a."seriesFingerprint"
+                   FROM "Alert" a
+                   LEFT JOIN "Monitor" m
+                     ON m."_id" = a."monitorId" AND m."deletedAt" IS NULL
+                   LEFT JOIN "AlertSeverity" sev
+                     ON sev."_id" = a."alertSeverityId" AND sev."deletedAt" IS NULL
+                   WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL"#,
+            )
+            .bind(record_id)
+            .bind(project_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(pg_group_err)?;
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            let mut services: Vec<Uuid> = sqlx::query_scalar(
+                r#"SELECT "serviceId" FROM "AlertService" WHERE "alertId" = $1"#,
+            )
+            .bind(record_id)
+            .fetch_all(pool)
+            .await
+            .map_err(pg_group_err)?;
+            services.sort();
+            services.dedup();
+
+            let affected_resource_key =
+                load_affected_resource_key(pool, "Alert", "alertId", record_id).await?;
+
+            Ok(Some(PgRecordGroupingExtra {
+                description: row.try_get("description").ok().flatten(),
+                is_private: row.try_get("isPrivate").unwrap_or(false),
+                severity_id: row.try_get("alertSeverityId").ok().flatten(),
+                severity_name: row.try_get("severityName").ok().flatten(),
+                monitor_name: row.try_get("monitorName").ok().flatten(),
+                series_fingerprint: row.try_get("seriesFingerprint").ok().flatten(),
+                connected_service_ids: services,
+                affected_resource_key,
+            }))
+        }
+    }
+}
+
+pub(super) async fn load_affected_resource_key(
+    pool: &PgPool,
+    prefix: &str,
+    fk_col: &str,
+    record_id: Uuid,
+) -> Result<Option<String>, DomainError> {
+    let tables = [
+        ("host", format!("{prefix}Host"), "hostId"),
+        (
+            "kubernetes",
+            format!("{prefix}KubernetesCluster"),
+            "kubernetesClusterId",
+        ),
+        ("docker", format!("{prefix}DockerHost"), "dockerHostId"),
+        ("podman", format!("{prefix}PodmanHost"), "podmanHostId"),
+        ("service", format!("{prefix}Service"), "serviceId"),
+    ];
+    let mut parts: Vec<String> = Vec::new();
+    for (tag, join_tbl, col) in tables {
+        let mut ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "{col}" FROM "{join_tbl}" WHERE "{fk_col}" = $1"#
+        )))
+        .bind(record_id)
+        .fetch_all(pool)
+        .await
+        .map_err(pg_group_err)?;
+        if !ids.is_empty() {
+            ids.sort();
+            ids.dedup();
+            let joined: Vec<String> = ids.iter().map(|u| u.to_string()).collect();
+            parts.push(format!("{tag}:{}", joined.join(",")));
+        }
+    }
+    if parts.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(parts.join(";")))
+    }
+}
+
+/// Builds Node's `buildGroupingKey`: omits absent dimensions, separates record & monitor labels,
+/// and falls back from missing `seriesFingerprint` to `monitor`.
+pub(super) fn build_node_raw_grouping_key(
+    kind: EpisodeKind,
+    rule: &PgGroupingRule,
+    subject: &crate::rules::RuleSubject,
+    extra: &PgRecordGroupingExtra,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+
+    if rule.group_by_monitor {
+        if let Some(mon) = subject.monitors.first() {
+            parts.push(format!(
+                "monitor:{}",
+                mon.id.to_string().to_ascii_lowercase()
+            ));
+        }
+    }
+    if rule.group_by_severity {
+        if let Some(sev) = subject.severity_id {
+            parts.push(format!("severity:{}", sev.to_string().to_ascii_lowercase()));
+        }
+    }
+    if rule.group_by_title && !subject.title.trim().is_empty() {
+        parts.push(EpisodeGroupingKey::get_title_part(&subject.title));
+    }
+    if rule.group_by_labels && !subject.label_ids.is_empty() {
+        let mut labels: Vec<String> = subject
+            .label_ids
+            .iter()
+            .map(|u| u.to_string().to_ascii_lowercase())
+            .collect();
+        labels.sort();
+        labels.dedup();
+        let label_tag = match kind {
+            EpisodeKind::Incident => "incidentLabels",
+            EpisodeKind::Alert => "alertLabels",
+        };
+        parts.push(format!("{label_tag}:{}", labels.join(",")));
+    }
+    if rule.group_by_monitor_labels {
+        let mut labels: Vec<String> = subject
+            .monitors
+            .iter()
+            .flat_map(|m| m.label_ids.iter())
+            .map(|u| u.to_string().to_ascii_lowercase())
+            .collect();
+        labels.sort();
+        labels.dedup();
+        if !labels.is_empty() {
+            parts.push(format!("monitorLabels:{}", labels.join(",")));
+        }
+    }
+    if rule.group_by_connected_services && !extra.connected_service_ids.is_empty() {
+        let mut svcs: Vec<String> = extra
+            .connected_service_ids
+            .iter()
+            .map(|u| u.to_string().to_ascii_lowercase())
+            .collect();
+        svcs.sort();
+        svcs.dedup();
+        parts.push(format!("services:{}", svcs.join(",")));
+    }
+    if rule.group_by_affected_resource {
+        if let Some(ref res_key) = extra.affected_resource_key {
+            parts.push(format!("resource:{res_key}"));
+        }
+    }
+    if rule.group_by_series_fingerprint {
+        if let Some(fp) = extra
+            .series_fingerprint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(format!("series:{}", fp.to_ascii_lowercase()));
+        } else if let Some(mon) = subject.monitors.first() {
+            parts.push(format!(
+                "monitor:{}",
+                mon.id.to_string().to_ascii_lowercase()
+            ));
+        }
+    }
+
+    if parts.is_empty() {
+        format!("rule:{}", rule.id.to_string().to_ascii_lowercase())
+    } else {
+        parts.join("|")
+    }
+}
+
+/// Legacy compatibility key matching pre-Wave-4 `EpisodeGroupingEngine::build_raw_grouping_key`
+/// so existing open episodes created under that format still receive new matching records.
+pub(super) fn build_legacy_compat_grouping_key(
+    rule: &PgGroupingRule,
+    subject: &crate::rules::RuleSubject,
+    extra: &PgRecordGroupingExtra,
+) -> String {
+    let mut parts = vec![format!("rule:{}", rule.id.to_string().to_ascii_lowercase())];
+    if rule.group_by_monitor {
+        let mon = subject
+            .monitors
+            .first()
+            .map(|m| m.id.to_string().to_ascii_lowercase())
+            .unwrap_or_else(|| "none".to_string());
+        parts.push(format!("monitor:{mon}"));
+    }
+    if rule.group_by_severity {
+        let sev = subject
+            .severity_id
+            .map(|u| u.to_string().to_ascii_lowercase())
+            .unwrap_or_else(|| "none".to_string());
+        parts.push(format!("severity:{sev}"));
+    }
+    if rule.group_by_title {
+        parts.push(EpisodeGroupingKey::get_title_part(&subject.title));
+    }
+    if rule.group_by_labels {
+        let mut labels: Vec<String> = subject
+            .label_ids
+            .iter()
+            .map(|u| u.to_string().to_ascii_lowercase())
+            .collect();
+        labels.sort();
+        labels.dedup();
+        parts.push(format!("labels:{}", labels.join(",")));
+    }
+    if rule.group_by_connected_services {
+        let mut svcs: Vec<String> = extra
+            .connected_service_ids
+            .iter()
+            .map(|u| u.to_string().to_ascii_lowercase())
+            .collect();
+        svcs.sort();
+        svcs.dedup();
+        parts.push(format!("services:{}", svcs.join(",")));
+    }
+    if rule.group_by_affected_resource {
+        let res = extra
+            .affected_resource_key
+            .as_deref()
+            .unwrap_or("none")
+            .to_ascii_lowercase();
+        parts.push(format!("resource:{res}"));
+    }
+    if rule.group_by_series_fingerprint {
+        let fp = extra
+            .series_fingerprint
+            .as_deref()
+            .unwrap_or("none")
+            .to_ascii_lowercase();
+        parts.push(format!("series:{fp}"));
+    }
+    parts.join("|")
+}
+
+pub(super) async fn highest_severity_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    sev_table: &str,
+    candidates: &[Option<Uuid>],
+) -> Result<Option<Uuid>, DomainError> {
+    let ids: Vec<Uuid> = candidates.iter().copied().flatten().collect();
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id"
+           FROM "{sev_table}"
+           WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL
+           ORDER BY COALESCE("order", 1000) ASC, "createdAt" ASC
+           LIMIT 1"#
+    )))
+    .bind(&ids)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(pg_group_err)
+}
+
+/// The rule that puts records in an episode, as their member rows keep it
+/// (`IncidentEpisodeMemberAddedBy.Rule`, `matchedRuleId`), and whether the episode's owners are
+/// told of them on their own: not of the records an episode opens with
+/// (`addIncidentsGroupedByRule`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct MembersAddedBy {
+    pub(super) rule_id: Uuid,
+    pub(super) are_owners_told: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn attach_members_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    meta: PgEpisodeMeta,
+    project_id: Uuid,
+    episode_id: Uuid,
+    record_ids: &[Uuid],
+    record_severities: &[Option<Uuid>],
+    current_ep_sev: Option<Uuid>,
+    title_template: Option<&str>,
+    desc_template: Option<&str>,
+    now: DateTime<Utc>,
+    added_by: MembersAddedBy,
+) -> Result<Vec<Uuid>, DomainError> {
+    let owners_told_col = match meta.kind {
+        EpisodeKind::Incident => "isOwnerNotifiedOfIncidentAdded",
+        EpisodeKind::Alert => "isOwnerNotifiedOfAlertAdded",
+    };
+    let mut added = Vec::with_capacity(record_ids.len());
+    for &rec_id in record_ids {
+        let member_id: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{members}"
+               ("_id", "version", "projectId", "{ep_col}", "{rec_col}", "addedAt",
+                "addedBy", "matchedRuleId", "{owners_told_col}",
+                "isFirstMembership", "createdByActorType", "createdAt", "updatedAt")
+               SELECT $1, 1, $2, $3, $4, $5, 'rule', $6, $7,
+                      NOT EXISTS (
+                          SELECT 1 FROM "{members}" f
+                          WHERE f."{rec_col}" = $4 AND f."deletedAt" IS NULL
+                      ),
+                      'System', $5, $5
+               WHERE NOT EXISTS (
+                   SELECT 1 FROM "{members}" m
+                   WHERE m."{ep_col}" = $3 AND m."{rec_col}" = $4 AND m."deletedAt" IS NULL
+               )
+               RETURNING "_id""#,
+            members = meta.member_table,
+            ep_col = meta.ep_col,
+            rec_col = meta.rec_col,
+        )))
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(episode_id)
+        .bind(rec_id)
+        .bind(now)
+        .bind(added_by.rule_id)
+        .bind(added_by.are_owners_told)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(pg_group_err)?;
+        added.extend(member_id);
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{rec_table}"
+               SET "{ep_col}" = $1,
+                   "groupingWaitKey" = NULL,
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
+            rec_table = meta.rec_table,
+            ep_col = meta.ep_col,
+        )))
+        .bind(episode_id)
+        .bind(rec_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(pg_group_err)?;
+    }
+
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*)::bigint
+           FROM "{members}" m
+           JOIN "{rec_table}" r ON r."_id" = m."{rec_col}" AND r."deletedAt" IS NULL
+           WHERE m."{ep_col}" = $1 AND m."deletedAt" IS NULL"#,
+        members = meta.member_table,
+        rec_table = meta.rec_table,
+        rec_col = meta.rec_col,
+        ep_col = meta.ep_col,
+    )))
+    .bind(episode_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(pg_group_err)?;
+    let count_i32 = i32::try_from(count.max(0)).unwrap_or(i32::MAX);
+    let count_usize = usize::try_from(count.max(1)).unwrap_or(1);
+
+    let mut all_sevs: Vec<Option<Uuid>> = record_severities.to_vec();
+    all_sevs.push(current_ep_sev);
+    let best_sev = highest_severity_in_tx(tx, meta.sev_table, &all_sevs).await?;
+
+    let rendered_title = title_template
+        .filter(|s| !s.trim().is_empty())
+        .map(|tpl| {
+            let r = EpisodeTemplateVariables::render_with_count(tpl, meta.kind, count_usize);
+            EpisodeTemplateVariables::fit_episode_title(&r)
+        })
+        .filter(|s| !s.is_empty());
+    let rendered_desc = desc_template
+        .filter(|s| !s.trim().is_empty())
+        .map(|tpl| EpisodeTemplateVariables::render_with_count(tpl, meta.kind, count_usize));
+
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "{ep_table}"
+           SET "{count_col}" = $2,
+               "{last_col}" = GREATEST(COALESCE("{last_col}", $3), $3),
+               "{all_res_col}" = NULL,
+               "{sev_col}" = COALESCE($4, "{sev_col}"),
+               "title" = COALESCE($5, "title"),
+               "description" = COALESCE($6, "description"),
+               "updatedAt" = NOW(),
+               "version" = "version" + 1
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        ep_table = meta.ep_table,
+        count_col = meta.ep_count_col,
+        last_col = meta.ep_last_added_col,
+        all_res_col = meta.all_resolved_col,
+        sev_col = meta.sev_col,
+    )))
+    .bind(episode_id)
+    .bind(count_i32)
+    .bind(now)
+    .bind(best_sev)
+    .bind(rendered_title)
+    .bind(rendered_desc)
+    .execute(&mut **tx)
+    .await
+    .map_err(pg_group_err)?;
+
+    Ok(added)
+}
+
+/// An alert episode's flapping once a rule put an alert in it (Node's
+/// `evaluateAndUpdateEpisodeFlapping`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct EpisodeFlapping {
+    /// It flaps: it did already, or `flappingAlertCountThreshold` alerts joined it within
+    /// `flappingWindowMinutes`.
+    pub(super) is_flapping: bool,
+    /// It started to with this alert: how many alerts joined it within the window.
+    pub(super) entered_with: Option<i64>,
+}
+
+/// Evaluates an alert episode's flapping under the grouping lock, once the alert is in it: one
+/// flapping already stays so; one that `flappingAlertCountThreshold` alerts joined within
+/// `flappingWindowMinutes` starts to, and is marked so from now.
+pub(super) async fn evaluate_pg_alert_flapping_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    episode_id: Uuid,
+    rule: &PgGroupingRule,
+    now: DateTime<Utc>,
+) -> Result<EpisodeFlapping, DomainError> {
+    let was_flapping: bool = sqlx::query_scalar(
+        r#"SELECT COALESCE("isFlapping", FALSE) FROM "AlertEpisode" WHERE "_id" = $1"#,
+    )
+    .bind(episode_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(pg_group_err)?
+    .unwrap_or(false);
+    if was_flapping {
+        return Ok(EpisodeFlapping {
+            is_flapping: true,
+            entered_with: None,
+        });
+    }
+
+    let cutoff = now - Duration::minutes(rule.flapping_window_minutes.max(1));
+    let recent_members: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint
+           FROM "AlertEpisodeMember"
+           WHERE "alertEpisodeId" = $1
+             AND "deletedAt" IS NULL
+             AND COALESCE("addedAt", "createdAt") >= $2"#,
+    )
+    .bind(episode_id)
+    .bind(cutoff)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(pg_group_err)?;
+
+    let threshold_i64 = i64::try_from(rule.flapping_threshold.max(1)).unwrap_or(3);
+    if recent_members < threshold_i64 {
+        return Ok(EpisodeFlapping::default());
+    }
+    sqlx::query(
+        r#"UPDATE "AlertEpisode"
+           SET "isFlapping" = TRUE,
+               "flappingDetectedAt" = $2,
+               "flappingResolvedAt" = NULL,
+               "updatedAt" = NOW(),
+               "version" = "version" + 1
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(episode_id)
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .map_err(pg_group_err)?;
+    Ok(EpisodeFlapping {
+        is_flapping: true,
+        entered_with: Some(recent_members),
+    })
+}
+
+/// The entry of an alert episode that started to flap, in Node's words: how many alerts arrived
+/// how fast, and what its flapping holds back.
+pub(super) async fn tell_flapping(
+    service: &PgService,
+    project_id: Uuid,
+    episode_id: Uuid,
+    rule: &PgGroupingRule,
+    flapping: EpisodeFlapping,
+) {
+    let Some(alerts) = flapping.entered_with else {
+        return;
+    };
+    let item = AlertEpisodeFeedItem::new(
+        &episode_id.to_string(),
+        &project_id.to_string(),
+        AlertEpisodeFeedEventType::EPISODE_UPDATED,
+        format!(
+            "⚠️ **Flapping detected** — {alerts} alerts arrived within {} minutes.",
+            rule.flapping_window_minutes.max(1)
+        ),
+    )
+    .more_information(format!(
+        "Auto-resolve will wait at least **{} minutes** after all alerts resolve, and extra reopen notifications are dampened until this episode stabilizes.",
+        rule.flapping_cooldown_minutes.max(1)
+    ))
+    .display_color(YELLOW_500);
+    // A failure is logged by the writer, and fails no grouping.
+    let _ = create_alert_episode_feed_item(service, item).await;
+}
+
+pub(super) async fn copy_rule_relations_to_episode_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    kind: EpisodeKind,
+    episode_id: Uuid,
+    handed_over: &RuleHandOver,
+) -> Result<(), DomainError> {
+    let (lbl_tbl, pol_tbl, ep_col) = match kind {
+        EpisodeKind::Incident => (
+            "IncidentEpisodeLabel",
+            "IncidentEpisodeOnCallDutyPolicy",
+            "incidentEpisodeId",
+        ),
+        EpisodeKind::Alert => (
+            "AlertEpisodeLabel",
+            "AlertEpisodeOnCallDutyPolicy",
+            "alertEpisodeId",
+        ),
+    };
+
+    for &lid in &handed_over.label_ids {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{lbl_tbl}" ("{ep_col}", "labelId")
+               VALUES ($1, $2) ON CONFLICT DO NOTHING"#
+        )))
+        .bind(episode_id)
+        .bind(lid)
+        .execute(&mut **tx)
+        .await
+        .map_err(pg_group_err)?;
+    }
+
+    for &pid in &handed_over.on_call_policy_ids {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{pol_tbl}" ("{ep_col}", "onCallDutyPolicyId")
+               VALUES ($1, $2) ON CONFLICT DO NOTHING"#
+        )))
+        .bind(episode_id)
+        .bind(pid)
+        .execute(&mut **tx)
+        .await
+        .map_err(pg_group_err)?;
+    }
+
+    Ok(())
+}
+
+/// What a grouping rule gives the episode it opens beyond the row's own columns, kept to the
+/// project's own as Node kept it (`RuleRecordScope.keepRecordsInProject`,
+/// `GroupingRuleEpisodeOwners`): its episode labels and on-call policies, its Episode Owners -
+/// the people it names, and its teams that are the project's - and its default assignee, only
+/// while it names one of the project's teams and members. The default assignee is no owner.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(super) struct RuleHandOver {
+    pub(super) label_ids: Vec<Uuid>,
+    pub(super) on_call_policy_ids: Vec<Uuid>,
+    pub(super) owner_user_ids: Vec<Uuid>,
+    pub(super) owner_team_ids: Vec<Uuid>,
+    pub(super) assignee_user_id: Option<Uuid>,
+    pub(super) assignee_team_id: Option<Uuid>,
+}
+
+/// The key under which a create hands over what a grouping rule gives the episode
+/// (`GROUPING_RULE_ADDITIONS_KEY`).
+pub const GROUPING_RULE_ADDITIONS_KEY: &str = "groupingRuleAdditions";
+
+impl RuleHandOver {
+    pub(super) async fn read(
+        tx: &mut Transaction<'_, Postgres>,
+        project_id: Uuid,
+        rule: &PgGroupingRule,
+    ) -> Result<Self, DomainError> {
+        let assignee_team: Vec<Uuid> = rule.default_assign_to_team_id.into_iter().collect();
+        let assignee_team_id = ids_in_project(tx, "Team", project_id, &assignee_team)
+            .await?
+            .into_iter()
+            .next();
+        let assignee_user_id = match rule.default_assign_to_user_id {
+            Some(user_id) => {
+                let is_member: bool = sqlx::query_scalar(
+                    r#"SELECT EXISTS(
+                           SELECT 1 FROM "TeamMember"
+                           WHERE "projectId" = $1 AND "userId" = $2
+                             AND COALESCE("hasAcceptedInvitation", FALSE) = TRUE
+                             AND "deletedAt" IS NULL
+                       )"#,
+                )
+                .bind(project_id)
+                .bind(user_id)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(pg_group_err)?;
+                is_member.then_some(user_id)
+            }
+            None => None,
+        };
+        let mut owner_user_ids = Vec::new();
+        for &user_id in &rule.episode_owner_user_ids {
+            if !owner_user_ids.contains(&user_id) {
+                owner_user_ids.push(user_id);
+            }
+        }
+        Ok(Self {
+            label_ids: ids_in_project(tx, "Label", project_id, &rule.episode_label_ids).await?,
+            on_call_policy_ids: ids_in_project(
+                tx,
+                "OnCallDutyPolicy",
+                project_id,
+                &rule.on_call_policy_ids,
+            )
+            .await?,
+            owner_user_ids,
+            owner_team_ids: ids_in_project(tx, "Team", project_id, &rule.episode_owner_team_ids)
+                .await?,
+            assignee_user_id,
+            assignee_team_id,
+        })
+    }
+
+    /// What the episode's create carries for its hooks: the Episode Owners, told they were added
+    /// as any owner is (`HandedOverOwners`), and its "Episode Created by grouping rule" entry
+    /// (`GroupingRuleEpisodeAdditions`).
+    pub(super) fn misc_data_props(&self, created_entry: &CreatedByRuleEntry) -> Map<String, Value> {
+        let mut misc = Map::new();
+        if !self.owner_user_ids.is_empty() || !self.owner_team_ids.is_empty() {
+            let ids = |ids: &[Uuid]| ids.iter().map(Uuid::to_string).collect::<Vec<_>>();
+            misc.insert("ownerUsers".to_string(), json!(ids(&self.owner_user_ids)));
+            misc.insert("ownerTeams".to_string(), json!(ids(&self.owner_team_ids)));
+            misc.insert("notifyOwners".to_string(), json!(true));
+        }
+        misc.insert(
+            GROUPING_RULE_ADDITIONS_KEY.to_string(),
+            json!({
+                "createdEntry": {
+                    "feedInfoInMarkdown": created_entry.feed_info,
+                    "moreInformationInMarkdown": created_entry.more_info,
+                }
+            }),
+        );
+        misc
+    }
+}
+
+/// Those of `ids` that are live rows of `table` in the project, in their order.
+pub(super) async fn ids_in_project(
+    tx: &mut Transaction<'_, Postgres>,
+    table: &str,
+    project_id: Uuid,
+    ids: &[Uuid],
+) -> Result<Vec<Uuid>, DomainError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let found: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id" FROM "{table}"
+           WHERE "_id" = ANY($1::uuid[]) AND "projectId" = $2 AND "deletedAt" IS NULL"#
+    )))
+    .bind(ids)
+    .bind(project_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(pg_group_err)?;
+    let mut kept = Vec::new();
+    for id in ids {
+        if found.contains(id) && !kept.contains(id) {
+            kept.push(*id);
+        }
+    }
+    if kept.len() < ids.len() {
+        tracing::warn!(
+            project_id = %project_id,
+            table,
+            "a grouping rule names records that are not in its project; the episode it opens is not given them"
+        );
+    }
+    Ok(kept)
+}
+
+/// The episode's "Episode Created by grouping rule" entry (`getCreatedByRuleEntry`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CreatedByRuleEntry {
+    pub(super) feed_info: String,
+    pub(super) more_info: String,
+}
+
+/// What a private record's title reads where the new episode's feed shows its key.
+pub(super) const PRIVATE_INCIDENT_TITLE_GROUPING_KEY_PART: &str = "title:(private incident)";
+pub(super) const PRIVATE_ALERT_TITLE_GROUPING_KEY_PART: &str = "title:(private alert)";
+
+/// The rule, its grouping key, how it groups, its window and how many records open an episode:
+/// what the episode's entry says beside it, in Node's words.
+pub(super) fn created_by_rule_entry(
+    kind: EpisodeKind,
+    rule: &PgGroupingRule,
+    raw_grouping_key: &str,
+    title: &str,
+    is_private: bool,
+) -> CreatedByRuleEntry {
+    let (noun, title_part, private_title_part, opening) = match kind {
+        EpisodeKind::Incident => (
+            "Incident",
+            "Incident Title",
+            PRIVATE_INCIDENT_TITLE_GROUPING_KEY_PART,
+            "**Episode Created** by grouping rule **",
+        ),
+        EpisodeKind::Alert => (
+            "Alert",
+            "Alert Title",
+            PRIVATE_ALERT_TITLE_GROUPING_KEY_PART,
+            "🔔 **Episode Created** by grouping rule **",
+        ),
+    };
+    let labels_part = format!("{noun} Labels");
+    let mut group_by: Vec<&str> = Vec::new();
+    for (is_grouped, part) in [
+        (rule.group_by_monitor, "Monitor"),
+        (rule.group_by_severity, "Severity"),
+        (rule.group_by_title, title_part),
+        (rule.group_by_labels, labels_part.as_str()),
+        (rule.group_by_monitor_labels, "Monitor Labels"),
+        (rule.group_by_connected_services, "Connected Services"),
+        (rule.group_by_affected_resource, "Affected Resource"),
+        (
+            kind == EpisodeKind::Alert && rule.group_by_series_fingerprint,
+            "Alert Series",
+        ),
+    ] {
+        if is_grouped {
+            group_by.push(part);
+        }
+    }
+    let plural = noun.to_lowercase();
+    let grouping = if group_by.is_empty() {
+        format!("Grouping all matching {plural}s together")
+    } else {
+        format!("Grouping by: {}", group_by.join(", "))
+    };
+    // A private record's title is not the episode's to show.
+    let shown_key = if is_private && rule.group_by_title && !title.is_empty() {
+        raw_grouping_key.replace(
+            &EpisodeGroupingKey::get_title_part(title),
+            private_title_part,
+        )
+    } else {
+        raw_grouping_key.to_string()
+    };
+    let rule_name = rule
+        .name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Unnamed Rule");
+    let mut more_info = FeedMarkdown::template(
+        &["**Rule:** ", "\n\n**Grouping Key:** ", "\n\n**", "**"],
+        &[
+            MarkdownArg::Text(rule_name),
+            MarkdownArg::Text(&shown_key),
+            MarkdownArg::Text(&grouping),
+        ],
+    )
+    .into_string();
+    if rule.enable_time_window {
+        if let Some(minutes) = rule
+            .time_window_minutes_stored
+            .filter(|minutes| *minutes != 0)
+        {
+            more_info.push_str(&format!("\n\n**Time Window:** {minutes} minutes"));
+        }
+    }
+    let to_open = if rule.enable_minimum_count {
+        rule.minimum_count.max(1)
+    } else {
+        1
+    };
+    if to_open > 1 {
+        more_info.push_str(&format!(
+            "\n\n**Opened once:** {to_open} matching {plural}s were ongoing"
+        ));
+    }
+    CreatedByRuleEntry {
+        feed_info: FeedMarkdown::template(&[opening, "**"], &[MarkdownArg::Text(rule_name)])
+            .into_string(),
+        more_info,
+    }
+}
+
+/// Announces a row the engine wrote as its create would have ([`PgService::announce_create`]);
+/// a failure is logged, as Node logged a failed step of a create's chain.
+pub(super) async fn announce(service: &PgService, table_name: &str, id: Uuid, create_by: CreateBy) {
+    let Some(table) = find_table(table_name) else {
+        return;
+    };
+    if let Err(error) = service.announce_create(table, id, create_by).await {
+        tracing::error!(
+            table = table_name,
+            record_id = %id,
+            error = %error,
+            "a record the grouping engine wrote could not be announced as created"
+        );
+    }
+}
+
+/// The misc prop that tells a member's create its caller writes one entry for all the records it
+/// added at once (`EpisodeMembersBatch`).
+pub const EPISODE_MEMBERS_ADDED_TOGETHER: &str = "episodeMembersAddedTogether";
+
+/// Announces the members the engine put in an episode as their creates would have, then queues
+/// the one entry that names them all (`addIncidentsGroupedByRule`, `EpisodeMembersAddedPost`).
+pub(super) async fn announce_members(
+    service: &PgService,
+    pool: &PgPool,
+    meta: PgEpisodeMeta,
+    project_id: Uuid,
+    episode_id: Uuid,
+    member_ids: &[Uuid],
+) {
+    if member_ids.is_empty() {
+        return;
+    }
+    for &member_id in member_ids {
+        let mut create_by = CreateBy::new(PgRow::new(), InteractionProps::root());
+        create_by
+            .misc_data_props
+            .insert(EPISODE_MEMBERS_ADDED_TOGETHER.to_string(), json!(true));
+        announce(service, meta.member_table, member_id, create_by).await;
+    }
+    let record_ids: Vec<Uuid> = match sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{rec_col}" FROM "{members}"
+           WHERE "_id" = ANY($1::uuid[]) AND "projectId" = $2 AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC, "_id" ASC"#,
+        rec_col = meta.rec_col,
+        members = meta.member_table,
+    )))
+    .bind(member_ids)
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(ids) => ids,
+        Err(error) => {
+            tracing::error!(
+                episode_id = %episode_id,
+                error = %error,
+                "the records a grouping rule added to an episode could not be read for its entry"
+            );
+            return;
+        }
+    };
+    let record_ids: Vec<String> = record_ids.iter().map(Uuid::to_string).collect();
+    let member_type = match meta.kind {
+        EpisodeKind::Incident => "Incident",
+        EpisodeKind::Alert => "Alert",
+    };
+    enqueue_episode_members_added_post(
+        Some(pool),
+        &project_id.to_string(),
+        member_type,
+        &episode_id.to_string(),
+        &record_ids,
+        None,
+    )
+    .await;
+}
+
+/// What an incident episode's reopen by its grouping rule says in its state timeline (Node's
+/// `EPISODE_REOPENED_BY_NEW_INCIDENT`, which the Dashboard shows in its reader's language:
+/// `packages/Common/Utils/Monitor/StatusChangeNotes.ts`).
+pub const EPISODE_REOPENED_BY_NEW_INCIDENT: &str =
+    "Reopened because a new incident joined it within its reopen window.";
+
+/// What an alert episode's reopen by its grouping rule says (Node's `EPISODE_REOPENED_BY_NEW_ALERT`).
+pub const EPISODE_REOPENED_BY_NEW_ALERT: &str =
+    "Reopened because a new alert joined it within its reopen window.";
+
+/// The misc prop that makes a row of an episode's state timeline OneUptime's reopen of it for its
+/// grouping rule's reopen window: the one move back up the project's list of states the timeline
+/// allows, and only on OneUptime's own create (Node's `createReopen`).
+pub const GROUPING_RULE_REOPEN_KEY: &str = "isGroupingRuleReopen";
+
+/// Reopens a resolved episode its grouping rule put a record in within its reopen window, as
+/// Node's `IncidentEpisodeService.reopenEpisode` and `AlertEpisodeService.reopenEpisode` did: a row
+/// of its state timeline in the project's created state, created through `service` as OneUptime's
+/// reopen, so that the timeline's hooks run - the episode takes the state and is no longer
+/// resolved, its feed says so, its owners are told unless `notify_owners` is false, its on-call
+/// runs follow it, and its records stay where they are - then its resolved times are cleared, and
+/// an alert episode's reopen is counted. An episode already in the created state (reopened another
+/// way since the rule found it) is left as it is. A failure is logged, as Node logged a failed
+/// step of grouping a record.
+pub(super) async fn reopen_episode(
+    service: &PgService,
+    pool: &PgPool,
+    meta: PgEpisodeMeta,
+    project_id: Uuid,
+    episode_id: Uuid,
+    created_state_id: Uuid,
+    notify_owners: bool,
+) {
+    let (state_col, root_cause) = match meta.kind {
+        EpisodeKind::Incident => ("incidentStateId", EPISODE_REOPENED_BY_NEW_INCIDENT),
+        EpisodeKind::Alert => ("alertStateId", EPISODE_REOPENED_BY_NEW_ALERT),
+    };
+    let (Some(timelines), Some(episodes)) = (
+        find_table(meta.ep_timeline_table),
+        find_table(meta.ep_table),
+    ) else {
+        return;
+    };
+    let latest_state: Result<Option<Option<Uuid>>, sqlx::Error> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "{state_col}" FROM "{timeline}"
+               WHERE "{ep_col}" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
+               LIMIT 1"#,
+            timeline = meta.ep_timeline_table,
+            ep_col = meta.ep_col,
+        )))
+        .bind(episode_id)
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await;
+    let reopen_count: Result<Option<i32>, sqlx::Error> = match meta.kind {
+        EpisodeKind::Incident => Ok(None),
+        EpisodeKind::Alert => {
+            sqlx::query_scalar(
+                r#"SELECT COALESCE("reopenCount", 0) FROM "AlertEpisode" WHERE "_id" = $1"#,
+            )
+            .bind(episode_id)
+            .fetch_optional(pool)
+            .await
+        }
+    };
+    let (latest_state, reopen_count) = match (latest_state, reopen_count) {
+        (Ok(latest_state), Ok(reopen_count)) => (latest_state.flatten(), reopen_count),
+        (Err(error), _) | (_, Err(error)) => {
+            tracing::error!(
+                episode_id = %episode_id,
+                error = %error,
+                "an episode its grouping rule reopens could not be read"
+            );
+            return;
+        }
+    };
+    if latest_state == Some(created_state_id) {
+        return;
+    }
+
+    let row = PgRow::from_iter([
+        ("projectId".to_string(), json!(project_id.to_string())),
+        (meta.ep_col.to_string(), json!(episode_id.to_string())),
+        (state_col.to_string(), json!(created_state_id.to_string())),
+        ("isOwnerNotified".to_string(), json!(!notify_owners)),
+        ("rootCause".to_string(), json!(root_cause)),
+    ]);
+    let mut create_by = CreateBy::new(row, InteractionProps::root());
+    create_by
+        .misc_data_props
+        .insert(GROUPING_RULE_REOPEN_KEY.to_string(), json!(true));
+    if let Err(error) = service.create_with(timelines, create_by).await {
+        tracing::error!(
+            episode_id = %episode_id,
+            error = %error,
+            "an episode its grouping rule reopens could not be moved into its created state"
+        );
+        return;
+    }
+
+    let mut cleared = PgRow::from_iter([
+        ("resolvedAt".to_string(), Value::Null),
+        (meta.all_resolved_col.to_string(), Value::Null),
+    ]);
+    if let Some(count) = reopen_count {
+        cleared.insert("reopenCount".to_string(), json!(count.saturating_add(1)));
+    }
+    if let Err(error) = service
+        .update_one_by_id(
+            episodes,
+            episode_id,
+            cleared,
+            None,
+            &InteractionProps::root(),
+        )
+        .await
+    {
+        tracing::error!(
+            episode_id = %episode_id,
+            error = %error,
+            "the resolved times of an episode its grouping rule reopened could not be cleared"
+        );
+    }
+}
