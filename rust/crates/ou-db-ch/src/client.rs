@@ -2030,6 +2030,7 @@ impl ClickHouseClient {
         &self,
         wal: &LocalDiskWal,
         record: WalRecord,
+        on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
     ) -> Result<RecordDelivery, (WalRecord, ClickHouseError)> {
         const MAX_SPLITS_PER_RECORD: usize = 64;
 
@@ -2044,6 +2045,7 @@ impl ClickHouseClient {
         while let Some(chunk) = pending_chunks.pop_front() {
             match self.insert_wal_chunk(&table, &chunk).await {
                 Ok(()) => {
+                    on_flushed(&table, &chunk);
                     flushed_chunks += 1;
                 }
                 Err(err) if is_permanent_clickhouse_insert_error(&err) => {
@@ -2125,6 +2127,17 @@ impl ClickHouseClient {
         &self,
         wal: &LocalDiskWal,
     ) -> Result<WalFlushReport, ClickHouseError> {
+        self.flush_wal_with_observer(wal, &|_, _| {}).await
+    }
+
+    /// Like [`Self::flush_wal_detailed`], invoking `on_flushed(table, ndjson_chunk)` right
+    /// after each NDJSON chunk is accepted by ClickHouse (never for dead-lettered or failed
+    /// chunks).
+    pub async fn flush_wal_with_observer(
+        &self,
+        wal: &LocalDiskWal,
+        on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
+    ) -> Result<WalFlushReport, ClickHouseError> {
         let _flush_guard = wal.lock_flush().await;
         let segments = wal.read_sealed_segments_sync()?;
         if segments.is_empty() {
@@ -2186,7 +2199,7 @@ impl ClickHouseClient {
                             payload: batch.payload,
                         };
                         let flushing = FlushedBatch::start(&rec);
-                        let delivered = self.deliver_wal_record(wal, rec).await;
+                        let delivered = self.deliver_wal_record(wal, rec, on_flushed).await;
                         flushing.finish(&delivered);
                         match delivered {
                             Ok(RecordDelivery::Flushed) => {

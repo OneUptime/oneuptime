@@ -82,6 +82,7 @@ use ou_ingest::telemetry_writer::{
 };
 use ou_monitor::ingest_loss::{self, IngestLossLedger, STORAGE_REFUSED};
 use ou_monitor::monitor_keys::KeySecrets as MonitorKeySecrets;
+use ou_realtime::RealtimeModelEventEmitter;
 use ou_security::event_normalizer::{normalize_connection_event, SecurityEventFormat};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
@@ -90,7 +91,7 @@ use ou_telemetry::drop_filter_drops::{self, DropFilterDropRecorder, PgDropCountW
 use ou_telemetry::key_refusals::{self, KeyRefusalRecorder, PgKeyRefusalWriter};
 use ou_telemetry::scrub_rules::PgScrubRuleStore;
 use ou_telemetry::telemetry_config::TelemetryConfigVersions;
-use ou_telemetry::wal_writer::{IngestLossSink, WalHandoff};
+use ou_telemetry::wal_writer::{IngestLossSink, WalFlushObserver, WalHandoff};
 use ou_telemetry::{
     build_production_otlp_router, CacheClock, KeySecrets, PgBillingProjectAdmission,
     PgIngestionKeys, ProductionOtlpConfig, ProductionOtlpRuntime, QueueShedder,
@@ -295,6 +296,12 @@ fn build_otlp_runtime_parts(
         .service
         .wal_writer
         .set_loss_sink(Arc::new(LostToTheLedger(ledger)));
+    if let Some(emitter) = database.realtime_model_emitter() {
+        runtime
+            .service
+            .wal_writer
+            .set_flush_observer(Arc::new(RealtimeWalFlushObserver(emitter)));
+    }
     // What the projects' drop filters discard is added to each filter's row, for its page
     // (`DropFilterDropRecorder`): one recorder for the process.
     if drop_filter_drops::installed().is_none() {
@@ -311,6 +318,17 @@ struct LostToTheLedger(Arc<IngestLossLedger>);
 impl IngestLossSink for LostToTheLedger {
     fn record_storage_refused(&self, received_at: DateTime<Utc>, batches: usize) {
         self.0.record(received_at, STORAGE_REFUSED, batches);
+    }
+}
+
+/// Announces flushed analytics batches (such as `ExceptionItemV3`) on the realtime bus once
+/// ClickHouse accepts them (#14120).
+struct RealtimeWalFlushObserver(Arc<RealtimeModelEventEmitter>);
+
+impl WalFlushObserver for RealtimeWalFlushObserver {
+    fn on_flushed(&self, table: &str, ndjson_chunk: &[u8]) {
+        self.0
+            .emit_analytics_creates_from_ndjson(table, ndjson_chunk);
     }
 }
 
@@ -1073,9 +1091,10 @@ fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
     shedding.set_queue_shedder(Some(queue_shedder));
     let mut state = TelemetryState::postgres(
         key_store,
-        Arc::new(ClickHouseInserts::new(
-            context.datastores.clickhouse.clone(),
-        )),
+        Arc::new(
+            ClickHouseInserts::new(context.datastores.clickhouse.clone())
+                .with_realtime(context.database.realtime_model_emitter()),
+        ),
         context.datastores.postgres.clone(),
         context
             .datastores
@@ -1238,9 +1257,10 @@ impl WalHandoff for HandOffToReplicas {
 pub fn build_mqtt_broker(context: &Context<'_>) -> Arc<MqttBroker> {
     let mqtt_cfg = MqttTcpConfig::from_env(context.env);
     let key_store = telemetry_key_store(context);
-    let ingest_buffer = Arc::new(ClickHouseInserts::new(
-        context.datastores.clickhouse.clone(),
-    ));
+    let ingest_buffer = Arc::new(
+        ClickHouseInserts::new(context.datastores.clickhouse.clone())
+            .with_realtime(context.database.realtime_model_emitter()),
+    );
     let broker = MqttBroker::new(key_store, ingest_buffer, mqtt_cfg.max_connections);
     // Each publish is dropped while telemetry ingestion is switched off, as every route's is:
     // the OTLP service's switch, or the setting's.

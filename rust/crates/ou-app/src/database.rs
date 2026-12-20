@@ -1757,6 +1757,7 @@ pub struct AppDatabase {
     service: Arc<PgService>,
     emitters: ModelEventEmitters,
     realtime_bus: Option<RealtimeBus>,
+    realtime_model_emitter: Option<Arc<RealtimeModelEventEmitter>>,
     access_changes: AccessChangeRelay,
     permissions: PermissionRefreshRelay,
     licensing: LicensingRelay,
@@ -1887,8 +1888,9 @@ impl AppDatabase {
         }
         enterprise::register_model_hooks(module, &mut hooks)?;
         let bus = RealtimeBus::with_pubsub(datastores.pubsub_backend());
+        let realtime_model_emitter = Arc::new(RealtimeModelEventEmitter::new(&bus));
         let realtime_emitter: Arc<dyn RealtimeEventEmitter> =
-            Arc::new(RealtimeModelEventEmitter::new(&bus));
+            Arc::clone(&realtime_model_emitter) as Arc<dyn RealtimeEventEmitter>;
         let realtime_bus = Some(bus);
         let licensing = LicensingRelay::new();
         let edition_gate = Arc::new(AppEditionWriteGate::new(
@@ -2013,6 +2015,7 @@ impl AppDatabase {
             service,
             emitters,
             realtime_bus,
+            realtime_model_emitter: Some(realtime_model_emitter),
             access_changes: deps.access_changes,
             permissions: deps.permissions,
             licensing,
@@ -2087,6 +2090,12 @@ impl AppDatabase {
     /// `None` without a Valkey.
     pub fn realtime_bus(&self) -> Option<RealtimeBus> {
         self.realtime_bus.clone()
+    }
+
+    /// The shared realtime model-event emitter on [`Self::realtime_bus`], also used for
+    /// ClickHouse analytics model creates (`ExceptionItemV3`, #14120).
+    pub fn realtime_model_emitter(&self) -> Option<Arc<RealtimeModelEventEmitter>> {
+        self.realtime_model_emitter.clone()
     }
 
     /// The relay the model hooks announce the access changes they make

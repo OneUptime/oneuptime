@@ -52,7 +52,7 @@ use ou_analytics_api::telemetry_exception_ai::{
     build_telemetry_exception_ai_router, TelemetryExceptionAiState,
 };
 use ou_analytics_api::telemetry_exception_api::build_telemetry_exception_dashboard_summary_router;
-use ou_analytics_api::{analytics_router, AnalyticsApiState};
+use ou_analytics_api::{analytics_router, AnalyticsApiState, AnalyticsRealtimeEmitter};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_base_api::{
@@ -2786,6 +2786,19 @@ impl ou_ai::pipelines::AiFirstResponderHoldReleaser for DomainAiFirstResponderHo
 /// What reads the telemetry in ClickHouse, its aggregates cached in Valkey (HA mode) or
 /// `LocalCacheBackend` (single-node mode) via `SnappedWindowCache`, for the callers `resolver`
 /// tells apart.
+/// Bridges `ou-analytics-api` row creates into the shared `ou-realtime` model-event emitter
+/// so ClickHouse models with `enableRealtimeEventsOn.create` (`ExceptionItemV3`) deliver live
+/// events to dashboard subscribers (#14120).
+#[derive(Debug)]
+struct RealtimeAnalyticsEmitterAdapter(Arc<ou_realtime::RealtimeModelEventEmitter>);
+
+impl AnalyticsRealtimeEmitter for RealtimeAnalyticsEmitterAdapter {
+    fn emit_create(&self, table: &str, tenant_id: &str, record_id: &str, owner_id: Option<&str>) {
+        self.0
+            .emit_analytics_create(table, tenant_id, record_id, owner_id);
+    }
+}
+
 fn analytics_state(
     context: &Context<'_>,
     resolver: Arc<dyn AuthResolver>,
@@ -2803,6 +2816,10 @@ fn analytics_state(
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
+    let realtime_emitter = context
+        .database
+        .realtime_model_emitter()
+        .map(|emitter| Arc::new(RealtimeAnalyticsEmitterAdapter(emitter)) as Arc<dyn AnalyticsRealtimeEmitter>);
     Arc::new(
         AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
             .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()))
@@ -2815,7 +2832,8 @@ fn analytics_state(
             .with_audit_log(crate::enterprise::audit_log_recorder(
                 context.edition.module(),
                 context.datastores,
-            )),
+            ))
+            .with_realtime_emitter(realtime_emitter),
     )
 }
 

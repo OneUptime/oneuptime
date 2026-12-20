@@ -15,8 +15,9 @@ use ou_db_pg::{
 };
 use ou_realtime::*;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -1020,5 +1021,364 @@ async fn unchanged_updates_emit_nothing_while_real_and_db_computed_changes_emit_
         .await
         .is_empty());
 
+    Ok(())
+}
+
+/// Resolves `AnalyticsTableName.<Member>` values from `AnalyticsTableName.ts`.
+fn analytics_table_names() -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../packages/Common/Types/AnalyticsDatabase/AnalyticsTableName.ts");
+    let source = std::fs::read_to_string(path)?;
+    let mut map = HashMap::new();
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if let Some((lhs, rhs)) = trimmed.split_once(" = \"") {
+            let member = lhs.trim();
+            if let Some(table) = rhs.split('"').next() {
+                if !member.is_empty() && !table.is_empty() {
+                    map.insert(member.to_string(), table.to_string());
+                }
+            }
+        }
+    }
+    Ok(map)
+}
+
+/// The analytics models Node's `AnalyticsBaseModel` constructors say tell their writes,
+/// read directly from `packages/Common/Models/AnalyticsModels/*.ts`.
+fn node_analytics_realtime_models(
+) -> Result<BTreeMap<String, RealtimeEventsOn>, Box<dyn std::error::Error>> {
+    let table_names = analytics_table_names()?;
+    let models = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../packages/Common/Models/AnalyticsModels");
+    let mut found = BTreeMap::new();
+    for entry in std::fs::read_dir(models)? {
+        let path = entry?.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("ts") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path)?;
+        let Some(start) = source.find("enableRealtimeEventsOn: {") else {
+            continue;
+        };
+        let block = source[start..].split('}').next().ok_or("the flags end")?;
+        let is_on = |kind: &str| block.contains(&format!("{kind}: true"));
+        let table = if let Some(literal) = source
+            .split("tableName: \"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+        {
+            literal.to_string()
+        } else if let Some(member) = source
+            .split("tableName: AnalyticsTableName.")
+            .nth(1)
+            .and_then(|rest| rest.split([',', '\n', '\r', ' ']).next())
+        {
+            table_names
+                .get(member.trim())
+                .cloned()
+                .ok_or_else(|| format!("unknown AnalyticsTableName.{member}"))?
+        } else {
+            return Err(format!("{} names its table", path.display()).into());
+        };
+        found.insert(
+            table,
+            RealtimeEventsOn {
+                create: is_on("create"),
+                update: is_on("update"),
+                delete: is_on("delete"),
+            },
+        );
+    }
+    Ok(found)
+}
+
+#[test]
+fn analytics_models_that_tell_their_writes_are_node_s() -> TestResult {
+    let node = node_analytics_realtime_models()?;
+    let rust: BTreeMap<String, RealtimeEventsOn> = ANALYTICS_REALTIME_EVENT_MODELS
+        .iter()
+        .map(|(name, on)| (name.to_string(), *on))
+        .collect();
+    assert_eq!(rust, node);
+    for (name, on) in ANALYTICS_REALTIME_EVENT_MODELS {
+        assert_eq!(realtime_events_on(name), Some(*on));
+        assert_eq!(
+            sends_realtime_event(name, ModelEventType::Create),
+            on.create
+        );
+        assert_eq!(
+            sends_realtime_event(name, ModelEventType::Update),
+            on.update
+        );
+        assert_eq!(
+            sends_realtime_event(name, ModelEventType::Delete),
+            on.delete
+        );
+    }
+    assert!(sends_realtime_event(
+        "ExceptionItemV3",
+        ModelEventType::Create
+    ));
+    assert!(!sends_realtime_event(
+        "ExceptionItemV3",
+        ModelEventType::Update
+    ));
+    assert!(!sends_realtime_event("LogItemV3", ModelEventType::Create));
+    Ok(())
+}
+
+#[derive(Debug)]
+struct StubAnalyticsAccess {
+    scopes_by_user: HashMap<String, AnalyticsReadScope>,
+    lookups: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl AnalyticsRealtimeAccess for StubAnalyticsAccess {
+    async fn read_scope(
+        &self,
+        props: &InteractionProps,
+        _table_name: &str,
+    ) -> Result<AnalyticsReadScope, AuthProviderError> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        if props.is_master_admin || props.is_root {
+            return Ok(AnalyticsReadScope::project_wide());
+        }
+        let user_id = props
+            .user_id
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        Ok(self
+            .scopes_by_user
+            .get(&user_id)
+            .cloned()
+            .unwrap_or_else(AnalyticsReadScope::nothing))
+    }
+}
+
+#[tokio::test]
+async fn analytics_model_events_deliver_by_service_scope_without_clickhouse_reads() -> TestResult {
+    let cluster = Cluster::new();
+    let project = Uuid::new_v4().to_string();
+    cluster.resolver.add_project(ProjectAuthState {
+        project_id: project.clone(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+
+    let svc_a = Uuid::new_v4().to_string();
+    let svc_b = Uuid::new_v4().to_string();
+
+    let mut tokens = Vec::new();
+    let mut user_ids = Vec::new();
+    for _ in 0..3 {
+        let user = Uuid::new_v4().to_string();
+        cluster
+            .identities
+            .upsert_user(UserRecord {
+                id: user.clone(),
+                email: format!("{user}@example.com"),
+                name: "AnalyticsMember".to_string(),
+                timezone: None,
+                clock_format: None,
+                profile_pic_id: None,
+                password_hash: format!("unused-{}", Uuid::new_v4()),
+                password_salt: None,
+                is_password_generated: false,
+                is_email_verified: true,
+                is_blocked: false,
+                is_master_admin: false,
+                enable_two_factor_auth: false,
+                reset_password_token: None,
+                reset_password_expires_at: None,
+                magic_link_token: None,
+                magic_link_expires_at: None,
+            })
+            .await?;
+        let session = cluster
+            .identities
+            .create_session(&user, true, None, None)
+            .await?;
+        cluster.resolver.set_user_tenant_permissions(
+            &user,
+            &project,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectMember")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        let token = JsonWebToken::sign_user_login_token(
+            &cluster.key,
+            &UserSessionClaims {
+                user_id: user.clone(),
+                email: format!("{user}@example.com"),
+                name: "AnalyticsMember".to_string(),
+                timezone: None,
+                is_master_admin: false,
+                is_global_login: true,
+                session_id: session.id,
+                signed_in_at: None,
+                last_active_at: None,
+            },
+            15 * 60,
+            None,
+        )?;
+        user_ids.push(user);
+        tokens.push(token);
+    }
+
+    let mut scopes_by_user = HashMap::new();
+    scopes_by_user.insert(
+        user_ids[0].to_ascii_lowercase(),
+        AnalyticsReadScope::project_wide(),
+    );
+    scopes_by_user.insert(
+        user_ids[1].to_ascii_lowercase(),
+        AnalyticsReadScope {
+            readable_ids: Some(HashSet::from([svc_a.to_ascii_lowercase()])),
+            blocked_ids: HashSet::new(),
+        },
+    );
+    scopes_by_user.insert(
+        user_ids[2].to_ascii_lowercase(),
+        AnalyticsReadScope {
+            readable_ids: None,
+            blocked_ids: HashSet::from([svc_a.to_ascii_lowercase()]),
+        },
+    );
+    let analytics_access = Arc::new(StubAnalyticsAccess {
+        scopes_by_user,
+        lookups: AtomicUsize::new(0),
+    });
+
+    let bus = RealtimeBus::in_memory();
+    let emitter = Arc::new(RealtimeModelEventEmitter::new(&bus));
+    let service = Arc::new(PgService::new(
+        cluster.executor.clone(),
+        PgServiceConfig::default(),
+    ));
+    let provider = Arc::new(
+        PgRealtimeAuthProvider::new(RealtimeAuthSources {
+            signing_key: cluster.key.clone(),
+            identities: cluster.identities.clone(),
+            resolver: cluster.resolver.clone(),
+            service,
+            executor: cluster.executor.clone(),
+        })
+        .with_analytics_access(analytics_access.clone()),
+    );
+    let server = RealtimeServer::with_components(
+        provider,
+        bus,
+        Arc::new(RealtimeReaders::new()),
+        Arc::new(RealtimeSessions::new()),
+        cluster.store.clone(),
+    );
+    server.start_cluster_listeners().await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let router = server.router();
+    let serving = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let mut ws_wide = page(port, &tokens[0]).await?;
+    let mut ws_svc_a = page(port, &tokens[1]).await?;
+    let mut ws_blocked_a = page(port, &tokens[2]).await?;
+
+    let join_payload = json!({
+        "tenantId": project,
+        "modelName": "ExceptionItemV3",
+        "eventType": "Create",
+        "modelType": "AnalyticsDatabase"
+    });
+    for (idx, ws) in [&mut ws_wide, &mut ws_svc_a, &mut ws_blocked_a]
+        .into_iter()
+        .enumerate()
+    {
+        let ans = ask(
+            ws,
+            (idx + 1) as u64,
+            client_events::LISTEN_TO_MODEL_EVENT,
+            join_payload.clone(),
+        )
+        .await?;
+        assert_eq!(ans, json!({ "outcome": "Joined" }));
+    }
+
+    let room = model_room_id(&project, "ExceptionItemV3", ModelEventType::Create);
+
+    // Emit 3 ExceptionItemV3 creates via NDJSON (service A, service B, and unowned)
+    // plus a LogItemV3 batch (which must emit nothing).
+    let exc_a = Uuid::new_v4().to_string();
+    let exc_b = Uuid::new_v4().to_string();
+    let exc_unowned = Uuid::new_v4().to_string();
+    let ndjson = format!(
+        "{}\n{}\n{}\n",
+        json!({ "_id": exc_a, "projectId": project, "serviceId": svc_a }),
+        json!({ "_id": exc_b, "projectId": project, "serviceId": svc_b }),
+        json!({ "_id": exc_unowned, "projectId": project, "serviceId": "" }),
+    );
+    emitter.emit_analytics_creates_from_ndjson("ExceptionItemV3", ndjson.as_bytes());
+    let log_ndjson = format!(
+        "{}\n",
+        json!({ "_id": Uuid::new_v4().to_string(), "projectId": project, "serviceId": svc_a })
+    );
+    emitter.emit_analytics_creates_from_ndjson("LogItemV3", log_ndjson.as_bytes());
+
+    // Project-wide reader hears all three.
+    assert_eq!(
+        heard_in(&mut ws_wide, &room).await?,
+        json!({ "modelId": exc_a })
+    );
+    assert_eq!(
+        heard_in(&mut ws_wide, &room).await?,
+        json!({ "modelId": exc_b })
+    );
+    assert_eq!(
+        heard_in(&mut ws_wide, &room).await?,
+        json!({ "modelId": exc_unowned })
+    );
+
+    // Service-A scoped reader hears ONLY exc_a.
+    assert_eq!(
+        heard_in(&mut ws_svc_a, &room).await?,
+        json!({ "modelId": exc_a })
+    );
+    heard_nothing_in(&mut ws_svc_a, &room).await?;
+
+    // Blocked-service-A reader hears ONLY exc_b (not exc_a, and not unowned because not project-wide).
+    assert_eq!(
+        heard_in(&mut ws_blocked_a, &room).await?,
+        json!({ "modelId": exc_b })
+    );
+    heard_nothing_in(&mut ws_blocked_a, &room).await?;
+
+    // Second batch uses memoized scopes on each cached RealtimeReader without calling read_scope again.
+    let lookups_after_first = analytics_access.lookups.load(Ordering::SeqCst);
+    assert_eq!(lookups_after_first, 3);
+    let exc_a_2 = Uuid::new_v4().to_string();
+    emitter.emit_analytics_create("ExceptionItemV3", &project, &exc_a_2, Some(&svc_a));
+    assert_eq!(
+        heard_in(&mut ws_wide, &room).await?,
+        json!({ "modelId": exc_a_2 })
+    );
+    assert_eq!(
+        heard_in(&mut ws_svc_a, &room).await?,
+        json!({ "modelId": exc_a_2 })
+    );
+    heard_nothing_in(&mut ws_blocked_a, &room).await?;
+    assert_eq!(
+        analytics_access.lookups.load(Ordering::SeqCst),
+        lookups_after_first
+    );
+
+    serving.abort();
     Ok(())
 }

@@ -248,7 +248,8 @@ pub use valkey_gates::{
     RPM_RATE_TTL_SECONDS, RPM_RETRY_AFTER_JITTER_MAX_SECONDS, SHEDDING_RELEASE_SHARE,
 };
 pub use wal_writer::{
-    WalBatchWriter, WalBatcherConfig, WalBatcherStats, WalPressureSnapshot, WalWriterError,
+    WalBatchWriter, WalBatcherConfig, WalBatcherStats, WalFlushObserver, WalPressureSnapshot,
+    WalWriterError,
     DEFAULT_BATCH_FLUSH_INTERVAL, DEFAULT_BATCH_MAX_BYTES, DEFAULT_BATCH_MAX_ROWS,
     DEFAULT_DRAIN_RETRY_BASE_DELAY, DEFAULT_DRAIN_RETRY_MAX_DELAY, DEFAULT_MAX_IN_MEMORY_BYTES,
 };
