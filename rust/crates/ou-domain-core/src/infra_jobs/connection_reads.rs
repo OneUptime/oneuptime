@@ -633,7 +633,8 @@ impl CloudReading {
     pub fn of(deps: &ExecutorDeps) -> Self {
         Self {
             deps: deps.clone(),
-            clouds: Clouds::new(Arc::clone(&deps.env)),
+            clouds: Clouds::new(Arc::clone(&deps.env))
+                .map(|clouds| clouds.with_cache(Arc::clone(&deps.cache))),
             base_url: server_url(deps, ""),
         }
     }
@@ -1425,6 +1426,7 @@ async fn read_resources_connection(
     let sink = ChangeSink {
         pool,
         claims: reading.deps.claims.as_deref(),
+        cache: Some(reading.deps.cache.as_ref()),
         clickhouse: reading.deps.clickhouse.as_ref(),
     };
     let changes = match run_changes(&lane, &sink, &mut state).await {
