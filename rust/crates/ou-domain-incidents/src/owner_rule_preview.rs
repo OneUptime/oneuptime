@@ -444,7 +444,7 @@ pub async fn build_owner_rule_preview(
                 "ruleName": entry.rule_name,
                 "userIds": entry.user_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
                 "teamIds": entry.team_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
-                "creatorTeamIds": Vec::<String>::new(),
+                "creatorTeamIds": entry.creator_team_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
                 "notifiesOwners": entry.notify,
             })
         })

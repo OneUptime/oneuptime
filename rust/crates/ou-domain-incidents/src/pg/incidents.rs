@@ -1408,11 +1408,11 @@ impl IncidentsStore for PgIncidentsStore {
             r#"INSERT INTO "Incident" ("_id", "projectId", "title", "description", "slug",
                    "currentIncidentStateId", "incidentSeverityId", "incidentNumber",
                    "incidentNumberWithPrefix", "declaredAt", "rootCause", "postmortemNote",
-                   "isVisibleOnStatusPage", "statusPagesNotifiedOnCreation", "isPrivate",
-                   "version", "createdByActorType", "createdAt", "updatedAt")
+                   "isVisibleOnStatusPage", "isScopedToStatusPages", "statusPagesNotifiedOnCreation",
+                   "isPrivate", "version", "createdByActorType", "createdAt", "updatedAt")
                VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, (SELECT x."incidentSeverityId"
-                   FROM "Incident" x WHERE x."_id" = $1)), $8, $9, COALESCE($10, $16), $11, $12,
-                   $13, $14, $15, 1, '{SYSTEM}', $16, $16)
+                   FROM "Incident" x WHERE x."_id" = $1)), $8, $9, COALESCE($10, $17), $11, $12,
+                   $13, $14, $15, $16, 1, '{SYSTEM}', $17, $17)
                ON CONFLICT ("_id") DO UPDATE SET "title" = EXCLUDED."title",
                    "description" = EXCLUDED."description",
                    "currentIncidentStateId" = EXCLUDED."currentIncidentStateId",
@@ -1422,6 +1422,7 @@ impl IncidentsStore for PgIncidentsStore {
                    "declaredAt" = EXCLUDED."declaredAt", "rootCause" = EXCLUDED."rootCause",
                    "postmortemNote" = EXCLUDED."postmortemNote",
                    "isVisibleOnStatusPage" = EXCLUDED."isVisibleOnStatusPage",
+                   "isScopedToStatusPages" = EXCLUDED."isScopedToStatusPages",
                    "statusPagesNotifiedOnCreation" = EXCLUDED."statusPagesNotifiedOnCreation",
                    "isPrivate" = EXCLUDED."isPrivate", "version" = "Incident"."version" + 1,
                    "updatedAt" = now()"#
@@ -1440,6 +1441,7 @@ impl IncidentsStore for PgIncidentsStore {
         .bind(&incident.root_cause)
         .bind(&incident.postmortem_note)
         .bind(incident.is_visible_on_status_page)
+        .bind(!incident.status_page_ids.is_empty())
         .bind(json!(notified))
         .bind(incident.privacy.is_private)
         .bind(incident.created_at)
