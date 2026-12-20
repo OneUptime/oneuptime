@@ -3663,6 +3663,8 @@ dependencies = [
  "hyper-util",
  "md-5 0.10.6",
  "ou-config",
+ "ou-data-classifier",
+ "ou-database-agent",
  "ou-http-kit",
  "ou-log-redaction",
  "ou-network-events",
