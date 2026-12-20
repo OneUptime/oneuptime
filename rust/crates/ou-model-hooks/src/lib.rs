@@ -119,6 +119,7 @@ pub mod views;
 pub mod wave4_defaults_and_checks;
 pub mod workflow;
 pub mod workspace_project_auth_token;
+pub mod xcp_ng_events;
 
 pub use deps::{DashboardUrl, HookCache, ModelHookDeps};
 use ou_db_pg::{HookRegistryError, ModelHooks, PgHookRegistry};

@@ -12,6 +12,7 @@ use crate::page_links::{
     sign_page_link_token,
 };
 use crate::paging_feed::PagingFeed;
+use crate::policy_runs::in_flight::level_in_flight;
 use crate::schedule_math::HolidayDates;
 use crate::state::{
     DispatchPageOutcome, DomainError, HolidayCalendarRecord, NotificationDispatcher,
@@ -32,7 +33,8 @@ use ou_db_pg::enterprise_features::{
 use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessaging, WorkspaceRecord,
 };
-use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch};
+use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
+use ou_delivery_ledger::{CustomChannelIdentity, DeliveryChannel, DeliveryDispatch};
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfError, SsrfPolicy};
 use ou_i18n::{to_supported_language, DEFAULT_LANGUAGE};
 use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
@@ -63,6 +65,7 @@ use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::telephony_config::load_server_telephony_config_with_pool;
 use ou_notifications::voice_sms::{get_call_voice_for_language, get_spoken_call_voice, TwimlStep};
 use ou_notifications::whatsapp_templates::{build_on_call_whatsapp_page, WhatsAppTemplateId};
+use ou_runtime::app_metrics::notification::{PageStartKind, SendSchedule, TriggerType};
 use ou_workers::user_notifications::{
     record_timeline_send_result_from, ChannelDispatcher, NotificationAbout, SendResultObserver,
 };
@@ -785,6 +788,7 @@ impl LiveNotificationDispatcher {
                     destination: token,
                     extra: Some(device_type),
                     device_name,
+                    custom_channel_name: None,
                     secret: None,
                     is_critical,
                     critical_sound: sound.filter(|s| !s.trim().is_empty()),
@@ -825,6 +829,7 @@ impl LiveNotificationDispatcher {
                     destination: addr,
                     extra: None,
                     device_name: None,
+                    custom_channel_name: None,
                     secret: None,
                     is_critical: false,
                     critical_sound: None,
@@ -868,6 +873,7 @@ impl LiveNotificationDispatcher {
                     destination: slack_uid,
                     extra: None,
                     device_name: None,
+                    custom_channel_name: None,
                     secret: None,
                     is_critical: false,
                     critical_sound: None,
@@ -911,6 +917,7 @@ impl LiveNotificationDispatcher {
                     destination: teams_uid,
                     extra: None,
                     device_name: None,
+                    custom_channel_name: None,
                     secret: None,
                     is_critical: false,
                     critical_sound: None,
@@ -954,6 +961,7 @@ impl LiveNotificationDispatcher {
                     destination: mm_uid,
                     extra: None,
                     device_name: None,
+                    custom_channel_name: None,
                     secret: None,
                     is_critical: false,
                     critical_sound: None,
@@ -994,6 +1002,7 @@ impl LiveNotificationDispatcher {
                     destination: phone,
                     extra: None,
                     device_name: None,
+                    custom_channel_name: None,
                     secret: None,
                     is_critical: false,
                     critical_sound: None,
@@ -1034,6 +1043,7 @@ impl LiveNotificationDispatcher {
                     destination: phone,
                     extra: None,
                     device_name: None,
+                    custom_channel_name: None,
                     secret: None,
                     is_critical: false,
                     critical_sound: None,
@@ -1074,6 +1084,7 @@ impl LiveNotificationDispatcher {
                     destination: phone,
                     extra: None,
                     device_name: None,
+                    custom_channel_name: None,
                     secret: None,
                     is_critical: false,
                     critical_sound: None,
@@ -1117,6 +1128,7 @@ impl LiveNotificationDispatcher {
                     destination: chat_id,
                     extra: None,
                     device_name: None,
+                    custom_channel_name: None,
                     secret: None,
                     is_critical: false,
                     critical_sound: None,
@@ -1154,6 +1166,7 @@ impl LiveNotificationDispatcher {
                 destination: url,
                 extra: None,
                 device_name: None,
+                custom_channel_name: None,
                 secret: self.decrypt_secret(secret),
                 is_critical: false,
                 critical_sound: None,
@@ -1164,16 +1177,17 @@ impl LiveNotificationDispatcher {
         }
 
         // CustomNotificationChannel (enabled + pageEveryoneByDefault or referenced by a rule)
-        let custom_channels: Vec<(Uuid, Option<String>, String, bool)> = sqlx::query_as(
-            r#"SELECT "_id", "webhookUrl", "secret", "pageEveryoneByDefault"
-               FROM "CustomNotificationChannel"
-               WHERE "isEnabled" = true AND "deletedAt" IS NULL
-               ORDER BY "name" ASC, "_id" ASC"#,
+        type CustomChannelRow = (Uuid, Option<String>, Option<String>, String, bool);
+        let custom_channels: Vec<CustomChannelRow> = sqlx::query_as(
+            r#"SELECT "_id", "name", "webhookUrl", "secret", "pageEveryoneByDefault"
+                   FROM "CustomNotificationChannel"
+                   WHERE "isEnabled" = true AND "deletedAt" IS NULL
+                   ORDER BY "name" ASC, "_id" ASC"#,
         )
         .fetch_all(&self.pool)
         .await
         .map_err(db_unavailable)?;
-        for (id, url, secret, pages_everyone) in custom_channels {
+        for (id, name, url, secret, pages_everyone) in custom_channels {
             if let Some(url) = self.decrypt_secret(url) {
                 out.push(DispatchTargetMethod {
                     channel: DispatchChannel::CustomChannel,
@@ -1185,6 +1199,7 @@ impl LiveNotificationDispatcher {
                         "explicit".to_string()
                     }),
                     device_name: None,
+                    custom_channel_name: name,
                     secret: self.decrypt_secret(Some(secret)),
                     is_critical: false,
                     critical_sound: None,
@@ -1672,6 +1687,7 @@ impl LiveNotificationDispatcher {
             on_call_duty_policy_id: page.policy_id,
             on_call_duty_policy_escalation_rule_id: page.escalation_rule_id,
             user_on_call_log_timeline_id: Some(timeline_id),
+            custom_channel: target.custom_channel_identity(),
             ..NotificationAbout::default()
         };
 
@@ -2651,6 +2667,7 @@ impl LiveNotificationDispatcher {
             push_level_override.as_deref(),
             message,
             repeat_number,
+            false,
         )
         .await
     }
@@ -2666,8 +2683,10 @@ impl LiveNotificationDispatcher {
         push_level_override: Option<&str>,
         message: &str,
         repeat_number: u32,
+        is_level_delivery: bool,
     ) -> Result<bool, DomainError> {
         let timeline_id = Uuid::new_v4();
+        let timeline_id_str = timeline_id.to_string();
         let method_col = target.channel.timeline_column();
         let initial_msg = target
             .channel
@@ -2707,6 +2726,20 @@ impl LiveNotificationDispatcher {
         .execute(&self.pool)
         .await
         .map_err(db_unavailable)?;
+        let (initial_page_start, initial_scheduled_send) = self
+            .resolve_initial_notification_timing(page, is_level_delivery)
+            .await;
+        let stored_in_cache = if let Some(cache) = self.cache.as_deref() {
+            if let Some(ps) = initial_page_start {
+                timing::store_page_start_of(cache, &timeline_id_str, ps).await
+            } else if let Some(ss) = initial_scheduled_send {
+                timing::store_due_time_of(cache, &timeline_id_str, ss).await
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         if let Some(feed) = &self.paging_feed {
             feed.notifications_created(&[timeline_id]).await;
         }
@@ -2738,7 +2771,115 @@ impl LiveNotificationDispatcher {
             feed.notification_status_written(timeline_id, final_status, Some(&before))
                 .await;
         }
+        if succeeded {
+            self.record_accepted_notification_timing(
+                page,
+                target,
+                &timeline_id_str,
+                stored_in_cache,
+                initial_page_start,
+                initial_scheduled_send,
+                Utc::now(),
+            )
+            .await;
+        } else if stored_in_cache {
+            if let Some(cache) = self.cache.as_deref() {
+                let _ = timing::take_page_start_of(cache, &timeline_id_str).await;
+                let _ = timing::take_due_time_of(cache, &timeline_id_str).await;
+            }
+        }
         Ok(succeeded)
+    }
+
+    /// Resolves the page start or scheduled send moment active as this notification is created:
+    /// task-local timing first, then (for level deliveries only) the run's `LevelInFlight` entry
+    /// in Valkey.
+    async fn resolve_initial_notification_timing(
+        &self,
+        page: &LoadedPageRow,
+        is_level_delivery: bool,
+    ) -> (Option<PageStartMoment>, Option<ScheduledSendMoment>) {
+        if let Some(ps) = timing::current_page_start() {
+            return (Some(ps), None);
+        }
+        if let Some(ss) = timing::current_scheduled_send() {
+            return (None, Some(ss));
+        }
+        if is_level_delivery {
+            if let Some(cache) = self.cache.as_deref() {
+                if let Some(level) =
+                    level_in_flight(cache, &page.execution_log_id.to_string()).await
+                {
+                    if let Some(ps) = level.page_start.and_then(|s| {
+                        Some(PageStartMoment {
+                            started_at: s.started_at,
+                            start: PageStartKind::parse(&s.start)?,
+                        })
+                    }) {
+                        return (Some(ps), None);
+                    }
+                    if let Some(ss) = level.scheduled_send.and_then(|s| {
+                        Some(ScheduledSendMoment {
+                            due_at: s.due_at,
+                            schedule: SendSchedule::parse(&s.schedule)?,
+                        })
+                    }) {
+                        return (None, Some(ss));
+                    }
+                }
+            }
+        }
+        (None, None)
+    }
+
+    /// Records `notification.time_to_send` or `notification.send.lag` once an on-call notification
+    /// is accepted by its provider (`UserOnCallLogTimelineService.recordTimeToSend`).
+    ///
+    /// When the moment was stored in Valkey before delivery (`stored_in_cache == true`), it is
+    /// ONLY taken atomically from Valkey: if `None` comes back, `NotificationHooks` already took
+    /// and recorded it when `PgEmailStore` / `PgService` wrote `status = 'Sent'`, so we must not
+    /// double-record. When no cache was available (or the store failed), we fall back to the
+    /// resolved in-memory moment.
+    #[allow(clippy::too_many_arguments)]
+    async fn record_accepted_notification_timing(
+        &self,
+        page: &LoadedPageRow,
+        target: &DispatchTargetMethod,
+        timeline_id_str: &str,
+        stored_in_cache: bool,
+        initial_page_start: Option<PageStartMoment>,
+        initial_scheduled_send: Option<ScheduledSendMoment>,
+        sent_at: DateTime<Utc>,
+    ) {
+        let (page_start, scheduled_send) = if stored_in_cache {
+            if let Some(cache) = self.cache.as_deref() {
+                let ps = timing::take_page_start_of(cache, timeline_id_str).await;
+                let ss = if ps.is_none() {
+                    timing::take_due_time_of(cache, timeline_id_str).await
+                } else {
+                    None
+                };
+                (ps, ss)
+            } else {
+                (None, None)
+            }
+        } else {
+            (initial_page_start, initial_scheduled_send)
+        };
+        let channel = target.channel.delivery_channel();
+        let trigger_type = page.trigger_type();
+        let custom_channel = target.custom_channel_identity();
+        if let Some(ps) = page_start {
+            timing::record_time_to_send(
+                channel,
+                ps,
+                trigger_type,
+                custom_channel.as_ref(),
+                sent_at,
+            );
+        } else if let Some(ss) = scheduled_send {
+            timing::record_send_lag(channel, ss, trigger_type, custom_channel.as_ref(), sent_at);
+        }
     }
 
     /// Marks the run's line that paged the person as sent, once its page went out - only
@@ -3259,6 +3400,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
                     push_level.as_deref(),
                     message,
                     0,
+                    true,
                 )
                 .await?;
         }
@@ -3639,6 +3781,22 @@ impl DispatchChannel {
         }
     }
 
+    pub(crate) const fn delivery_channel(self) -> DeliveryChannel {
+        match self {
+            Self::Email => DeliveryChannel::Email,
+            Self::Sms => DeliveryChannel::Sms,
+            Self::Call => DeliveryChannel::Call,
+            Self::Push => DeliveryChannel::Push,
+            Self::WhatsApp => DeliveryChannel::WhatsApp,
+            Self::Telegram => DeliveryChannel::Telegram,
+            Self::Slack => DeliveryChannel::Slack,
+            Self::MicrosoftTeams => DeliveryChannel::MicrosoftTeams,
+            Self::Mattermost => DeliveryChannel::Mattermost,
+            Self::Webhook => DeliveryChannel::Webhook,
+            Self::CustomChannel => DeliveryChannel::CustomChannel,
+        }
+    }
+
     pub(crate) fn sending_message(self, destination: &str, repeat_number: u32) -> String {
         match self {
             Self::Email => format!("Sending email to {destination}."),
@@ -3667,12 +3825,25 @@ pub(crate) struct DispatchTargetMethod {
     pub(crate) destination: String,
     pub(crate) extra: Option<String>,
     pub(crate) device_name: Option<String>,
+    pub(crate) custom_channel_name: Option<String>,
     pub(crate) secret: Option<String>,
     pub(crate) is_critical: bool,
     pub(crate) critical_sound: Option<String>,
     pub(crate) critical_volume: Option<u8>,
     pub(crate) is_verified: bool,
     pub(crate) added_by_admin: bool,
+}
+
+impl DispatchTargetMethod {
+    pub(crate) fn custom_channel_identity(&self) -> Option<CustomChannelIdentity> {
+        if self.channel != DispatchChannel::CustomChannel {
+            return None;
+        }
+        CustomChannelIdentity::of(
+            self.method_id.to_string(),
+            self.custom_channel_name.as_deref(),
+        )
+    }
 }
 
 pub(crate) struct LoadedPageRow {
@@ -3690,6 +3861,22 @@ pub(crate) struct LoadedPageRow {
     pub(crate) alert_episode_id: Option<Uuid>,
     pub(crate) is_test_page: bool,
     pub(crate) test_page_severity_id: Option<Uuid>,
+}
+
+impl LoadedPageRow {
+    pub(crate) fn trigger_type(&self) -> Option<TriggerType> {
+        if self.incident_id.is_some() {
+            Some(TriggerType::Incident)
+        } else if self.alert_id.is_some() {
+            Some(TriggerType::Alert)
+        } else if self.incident_episode_id.is_some() {
+            Some(TriggerType::IncidentEpisode)
+        } else if self.alert_episode_id.is_some() {
+            Some(TriggerType::AlertEpisode)
+        } else {
+            None
+        }
+    }
 }
 
 struct PageContent {

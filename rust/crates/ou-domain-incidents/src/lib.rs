@@ -47,6 +47,7 @@ pub mod sla_breach_notice;
 pub mod sla_note_reminder;
 pub mod state;
 pub mod state_timeline;
+pub mod subscriber_audience;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod twilio;

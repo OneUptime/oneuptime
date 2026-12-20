@@ -1,7 +1,9 @@
 //! Ask AI's setup actions as MCP tools (Node's `SetupTools.ts`, #7241, #10041): the outcomes a
 //! person sets up in OneUptime, one call each, rather than one table at a time - a website
 //! monitor with the website guided setup's criteria, another kind of monitor, a service's
-//! recommended monitor, an SLO, and a status page with monitors on it.
+//! recommended monitor, an SLO, a Setup Health fix, who is paged, people added to a policy the
+//! project has, people invited to the project, the person's own How to Reach Me, a status page
+//! with monitors on it, monitors put on a status page, and who is told when a monitor goes down.
 //!
 //! They build no record here. Each call is sent to `POST /api/setup-actions/run` as the caller
 //! (`ou_ai::setup_actions::runner`), which runs Ask AI's own action for it - the same prepare, the
@@ -10,14 +12,10 @@
 //! agent's, and each says what it makes, since an MCP client has no approval card: the client
 //! asks the person before a tool that is not read-only, by itself.
 //!
-//! Setting things up acts as the person who signed in (OAuth): the monitor is theirs, as in Ask
-//! AI. A project API key is not a person, so it is refused, before any request, in the words the
-//! route says too.
-//!
-//! Node's other setup tools - `apply_setup_health_fix`, `set_up_paging`,
-//! `add_to_on_call_policy`, `invite_people`, `set_how_to_reach_me`,
-//! `add_monitors_to_status_page` and `who_is_told` - wait for their actions to be ported to this
-//! server (`TOOLS_NOT_OFFERED_YET`, #15674).
+//! Setting things up acts as the person who signed in (OAuth): the monitor is theirs and a policy
+//! pages them, as in Ask AI. A project API key is not a person, so it is refused the write setup
+//! actions before any request, in the words the route says too; `who_is_told` only reads, and
+//! answers a key too.
 
 use serde_json::{json, Map, Value};
 
@@ -33,7 +31,7 @@ use crate::telemetry_tools::credential_headers;
 /// The route that runs them (`/api` + `SETUP_ACTION_RUN_ROUTE`).
 pub const SETUP_ACTION_RUN_PATH: &str = "/api/setup-actions/run";
 
-/// The sentence each write ends with: who it acts as.
+/// The sentence most write setup tools end with: who they act as.
 const AS_THE_PERSON: &str =
     "Acts as the person signed in (OAuth), with their permissions; an API key cannot.";
 
@@ -47,7 +45,9 @@ struct SetupTool {
     title: &'static str,
     description: String,
     input_schema: Value,
-    /// What it makes is published, or points OneUptime at an address outside it: open-world.
+    /// True only for `who_is_told`, which is read-only and answers API keys too.
+    read_only: bool,
+    /// What it makes is published, mails outside the project, or points OneUptime at an external address.
     open_world: bool,
 }
 
@@ -76,6 +76,7 @@ fn definitions() -> Vec<SetupTool> {
                 "required": ["address"],
                 "additionalProperties": false,
             }),
+            read_only: false,
             open_world: true,
         },
         SetupTool {
@@ -137,6 +138,7 @@ fn definitions() -> Vec<SetupTool> {
                 "required": ["kind"],
                 "additionalProperties": false,
             }),
+            read_only: false,
             open_world: true,
         },
         SetupTool {
@@ -156,6 +158,7 @@ fn definitions() -> Vec<SetupTool> {
                 "required": ["service", "monitor"],
                 "additionalProperties": false,
             }),
+            read_only: false,
             open_world: false,
         },
         SetupTool {
@@ -197,6 +200,190 @@ fn definitions() -> Vec<SetupTool> {
                 },
                 "additionalProperties": false,
             }),
+            read_only: false,
+            open_world: false,
+        },
+        SetupTool {
+            name: "apply_setup_health_fix",
+            title: "Apply Setup Health Fix",
+            description: format!("Apply a Setup Health fix: turn_on_channel enables project SMS, Call, WhatsApp, or Telegram notifications; create_on_call_rule creates an Incident/Alert On-Call Rule for a policy. A second identical call is refused when already enabled or covered. {AS_THE_PERSON}"),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "fix": {
+                        "type": "string",
+                        "enum": ["turn_on_channel", "create_on_call_rule"],
+                        "description": "Fix kind.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "enum": ["sms", "call", "whatsapp", "telegram"],
+                        "description": "Channel to enable (turn_on_channel).",
+                    },
+                    "policy": {
+                        "type": "string",
+                        "description": "Active on-call policy name (create_on_call_rule).",
+                    },
+                    "target": {
+                        "type": "string",
+                        "enum": ["incident", "alert", "both"],
+                        "description": "Rule target (default both).",
+                    },
+                    "monitors": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Monitor names to scope the rule.",
+                    },
+                },
+                "required": ["fix"],
+                "additionalProperties": false,
+            }),
+            read_only: false,
+            open_world: false,
+        },
+        SetupTool {
+            name: "set_up_paging",
+            title: "Set Up Paging",
+            description: format!("Set up who is paged in a project that pages nobody yet, as the on-call guided setup does: the policy \"Default on-call policy\" paging the person (unless includeMe is false), alsoPage and teams, with on-call rules that run it for every new incident and alert. escalateTo and escalateToTeams are paged next after afterMinutes; repeatTimes starts it over. A project with on-call policies or rules is refused. For reachMeBy, details say what the person must still add. {AS_THE_PERSON}"),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "includeMe": {
+                        "type": "boolean",
+                        "description": "Page the person signed in. Defaults to true.",
+                    },
+                    "alsoPage": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Members to page, by name or email.",
+                    },
+                    "teams": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Teams to page, by name.",
+                    },
+                    "escalateTo": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Members paged next, by name or email.",
+                    },
+                    "escalateToTeams": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Teams paged next, by name.",
+                    },
+                    "afterMinutes": {
+                        "type": "number",
+                        "description": "Minutes to wait for an acknowledgement, 1 to 1440. Defaults to 30.",
+                    },
+                    "repeatTimes": {
+                        "type": "number",
+                        "description": "Times to start over, 1 to 10.",
+                    },
+                    "reachMeBy": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": ["sms", "call", "push", "email"] },
+                        "description": "How the person asked to be reached.",
+                    },
+                },
+                "additionalProperties": false,
+            }),
+            read_only: false,
+            open_world: false,
+        },
+        SetupTool {
+            name: "add_to_on_call_policy",
+            title: "Add To On-Call Policy",
+            description: format!("Add members and teams to an on-call policy the project has, as the on-call guided setup's \"Who else is on call?\" does: to one of its levels (level 1, paged at once, by default), or as a new level after its last, paged when nobody acknowledges within afterMinutes, which then sets how long the level before it waits. Someone a level pages already is left as they are: a second identical call adds nobody and makes no second level. Someone invited to the project who has not joined yet is added by the address they were invited at: they are paged once they join, and nothing reaches them before. In a project that pages nobody yet, use set_up_paging. {AS_THE_PERSON}"),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "policy": {
+                        "type": "string",
+                        "description": "The policy, by name. Leave it out only when the project has one.",
+                    },
+                    "alsoPage": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Members to add, by name or email, and people invited who have not joined yet, by the address they were invited at.",
+                    },
+                    "teams": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Teams to add, by name.",
+                    },
+                    "includeMe": {
+                        "type": "boolean",
+                        "description": "Add the person signed in too. Defaults to false.",
+                    },
+                    "level": {
+                        "type": "number",
+                        "description": "The level to add to: 1, the first, by default. One past the last makes a new level.",
+                    },
+                    "afterMinutes": {
+                        "type": "number",
+                        "description": "For a new level: minutes the level before waits for an acknowledgement, 1 to 1440. Defaults to 30.",
+                    },
+                },
+                "additionalProperties": false,
+            }),
+            read_only: false,
+            open_world: false,
+        },
+        SetupTool {
+            name: "invite_people",
+            title: "Invite People",
+            description: format!("Invite people to the project by email, as Invite User on the Users page does: each joins the project's members team and is sent an email, in the name of the person signed in, inviting them to accept. An address in the project already, invited or a member, is not invited again: a second identical call sends no email. Up to 25 addresses a call. Someone invited is paged only once they join; add_to_on_call_policy adds them to a policy by their address before that. {AS_THE_PERSON}"),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "emails": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "The email addresses to invite.",
+                    },
+                },
+                "required": ["emails"],
+                "additionalProperties": false,
+            }),
+            read_only: false,
+            open_world: true,
+        },
+        SetupTool {
+            name: "set_how_to_reach_me",
+            title: "Set How To Reach Me",
+            description: "Set how pages reach the person signed in, as their How to Reach Me ladder: a step for each way and wait, for every incident and alert at every severity. It replaces how pages reach them now; steps on their custom channels are kept. Each way reaches their own methods of it that a page reaches: the verified ones and, only on a self-hosted server set to page them before they are verified (never on OneUptime Cloud), an SMS or call number an admin added that they have not verified yet, which the result names. A way with none is left out, and details say where to verify one. It never adds a phone number or the app. A ladder that reaches them this way already is left as it is. Only the person signed in (OAuth) sets their own; an API key has nobody to set it for.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "description": "In order: [{ by: 'sms', afterMinutes: 0 }, { by: 'call', afterMinutes: 5 }] is 'text me, then call me after five minutes'.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "by": {
+                                    "type": "string",
+                                    "enum": [
+                                        "sms", "call", "push", "email", "whatsapp",
+                                        "telegram", "slack", "microsoft_teams", "mattermost",
+                                        "webhook"
+                                    ],
+                                },
+                                "afterMinutes": {
+                                    "type": "number",
+                                    "description": "Minutes after the page starts, 0 to 1440. Defaults to 0, at once.",
+                                },
+                            },
+                            "required": ["by"],
+                            "additionalProperties": false,
+                        },
+                    },
+                },
+                "required": ["steps"],
+                "additionalProperties": false,
+            }),
+            read_only: false,
             open_world: false,
         },
         SetupTool {
@@ -216,18 +403,67 @@ fn definitions() -> Vec<SetupTool> {
                 "required": ["monitors"],
                 "additionalProperties": false,
             }),
+            read_only: false,
             open_world: true,
+        },
+        SetupTool {
+            name: "add_monitors_to_status_page",
+            title: "Add Monitors To Status Page",
+            description: format!("Put monitors on a status page the project has, as its Add Multiple Monitors does: each is shown on the public page after the ones it shows; one shown already is left as it is. {AS_THE_PERSON}"),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "statusPage": {
+                        "type": "string",
+                        "description": "The status page, by name.",
+                    },
+                    "monitors": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Monitors, by name or address.",
+                    },
+                },
+                "required": ["statusPage", "monitors"],
+                "additionalProperties": false,
+            }),
+            read_only: false,
+            open_world: true,
+        },
+        SetupTool {
+            name: "who_is_told",
+            title: "Who Is Told",
+            description: "Who is told when a monitor goes down, and where that breaks: what each criteria opens, who it emails, the policies it pages, who they reach now and how, or why someone can't be paged. Read-only.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "monitor": {
+                        "type": "string",
+                        "description": "The monitor, by name, address or id.",
+                    },
+                },
+                "required": ["monitor"],
+                "additionalProperties": false,
+            }),
+            read_only: true,
+            open_world: false,
         },
     ]
 }
 
-/// The setup tools this server runs, by name.
-pub const SETUP_TOOL_NAMES: [&str; 5] = [
+/// The setup tools this server runs, by name (`SETUP_TOOL_DEFINITIONS`).
+pub const SETUP_TOOL_NAMES: [&str; 12] = [
     "set_up_website_monitoring",
     "set_up_monitor",
     "set_up_service_monitor",
     "set_up_slo",
+    "apply_setup_health_fix",
+    "set_up_paging",
+    "add_to_on_call_policy",
+    "invite_people",
+    "set_how_to_reach_me",
     "publish_status_page",
+    "add_monitors_to_status_page",
+    "who_is_told",
 ];
 
 /// Whether this module runs the tool `name`.
@@ -235,8 +471,20 @@ pub fn is_setup_tool(name: &str) -> bool {
     SETUP_TOOL_NAMES.contains(&name)
 }
 
-/// The tools, as Node lists them (`generateWorkflowTools`): writes, open-world when what they
-/// make is published or checks an address outside OneUptime.
+/// Whether `name` is one of this module's mutating setup tools (every setup tool except
+/// read-only `who_is_told`).
+pub fn is_mutating_setup_tool(name: &str) -> bool {
+    is_setup_tool(name) && !is_read_only_setup_tool(name)
+}
+
+/// Whether the setup tool `name` is read-only (`who_is_told`).
+fn is_read_only_setup_tool(name: &str) -> bool {
+    name == "who_is_told"
+}
+
+/// The tools, as Node lists them (`generateSetupTools`): writes for setup mutations, read-only
+/// for `who_is_told`, open-world when what they make is published, emails outside the project,
+/// or checks an address outside OneUptime.
 pub fn setup_tool_descriptors() -> Vec<McpToolDescriptor> {
     definitions()
         .into_iter()
@@ -246,12 +494,16 @@ pub fn setup_tool_descriptors() -> Vec<McpToolDescriptor> {
             input_schema: tool.input_schema,
             annotations: ToolAnnotations {
                 title: tool.title.to_owned(),
-                read_only_hint: false,
-                destructive_hint: true,
-                idempotent_hint: false,
+                read_only_hint: tool.read_only,
+                destructive_hint: !tool.read_only,
+                idempotent_hint: tool.read_only,
                 open_world_hint: tool.open_world,
             },
-            access: McpToolAccess::Write,
+            access: if tool.read_only {
+                McpToolAccess::Read
+            } else {
+                McpToolAccess::Write
+            },
             operation: McpOperation::Custom,
             table_name: None,
             crud_api_path: None,
@@ -322,9 +574,9 @@ async fn handle_setup_tool(
     name: &str,
     arguments: &Map<String, Value>,
 ) -> Result<Value, McpToolFailure> {
-    // Each of them makes something, as a person: a project API key is told so before anything
-    // (`getApiKeyRefusal`), in the words the route says too.
-    if !ctx.is_oauth {
+    // Write setup tools act as a signed-in person: a project API key is refused before any
+    // request (`getApiKeyRefusal`), in the words the route says too. `who_is_told` is read-only.
+    if !is_read_only_setup_tool(name) && !ctx.is_oauth {
         return Err(api_key_refusal(name).into());
     }
     let headers = credential_headers(ctx)?;
@@ -397,9 +649,19 @@ mod tests {
         let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
         assert_eq!(names, SETUP_TOOL_NAMES);
         for tool in &tools {
-            assert_eq!(tool.access, McpToolAccess::Write, "{}", tool.name);
-            assert!(tool.is_mutating(), "{}", tool.name);
-            assert!(tool.description.ends_with(AS_THE_PERSON), "{}", tool.name);
+            if tool.name == "who_is_told" {
+                assert_eq!(tool.access, McpToolAccess::Read);
+                assert!(!tool.is_mutating());
+                assert!(tool.annotations.read_only_hint);
+                assert!(!tool.annotations.destructive_hint);
+                assert!(tool.annotations.idempotent_hint);
+            } else {
+                assert_eq!(tool.access, McpToolAccess::Write, "{}", tool.name);
+                assert!(tool.is_mutating(), "{}", tool.name);
+                if tool.name != "set_how_to_reach_me" {
+                    assert!(tool.description.ends_with(AS_THE_PERSON), "{}", tool.name);
+                }
+            }
             assert_eq!(tool.input_schema["additionalProperties"], json!(false));
         }
         let open_world: Vec<&str> = tools
@@ -412,7 +674,9 @@ mod tests {
             [
                 "set_up_website_monitoring",
                 "set_up_monitor",
-                "publish_status_page"
+                "invite_people",
+                "publish_status_page",
+                "add_monitors_to_status_page",
             ]
         );
     }

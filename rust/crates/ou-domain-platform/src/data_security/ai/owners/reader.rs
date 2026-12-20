@@ -8,12 +8,10 @@
 //! - its cloud tags (`DataStore.cloudTags`);
 //! - the services seen using it in traces (`DataStoreAccess` rows of a service), and the service
 //!   whose telemetry it is (`DataStore.serviceId`) - each with its owners;
+//! - the code owners of the file that declares the store, in a repository connected to Code
+//!   ([`read_code_owners`], cached per repository in [`CodeOwnersFileCache`]);
 //! - who changed it, as the cloud's change log names them (the last 90 days of `ChangeEventV1`);
 //! - the person who added it to OneUptime, when a person did.
-//!
-//! Node also read the code owners of the file that declares the store, in a repository connected
-//! to Code; this server does not yet (`DataSecurity:ProposeProjectStoreOwners` in
-//! `ou_workers::not_ported`).
 //!
 //! The project's people, teams and who of them can read data stores are read once for a run
 //! ([`read_directory`]), and so is who changed each store the run reads: one read of the change
@@ -22,21 +20,32 @@
 //! no evidence. Read as OneUptime, with the project scoped explicitly.
 
 use super::evidence::{
-    ChangeFact, Directory, Facts, Person, ReadGrant, ServiceFact, Team, MAX_OWNER_SERVICES,
+    ChangeFact, CodeFact, Directory, Facts, Person, ReadGrant, ServiceFact, Team,
+    MAX_OWNER_SERVICES,
 };
 use super::proposal::read_cloud_tags;
 use crate::data_security::ai::dossier::jsonb_entries;
 use crate::data_security::ai::input::{is_valid_uuid, StoreRecord};
+use crate::data_security::grouping::{managed_as_code, Tags};
 use chrono::{DateTime, Duration, SecondsFormat, TimeZone, Utc};
+use ou_ai::code_task::CodeTaskApiState;
+use ou_code_host::code_owners::{code_owners_of_path, CodeOwnersFile};
+use ou_code_host::declared_code::{
+    best as get_best, is_declared_code_path, is_path_named_after, read_declared_code,
+    repository_full_name, DeclaredCodeOwnerReason, DeclaredResource,
+};
 use ou_database_agent::js::{js_number, js_trim, utf16_prefix};
 use ou_db_ch::{
     format_clickhouse_datetime64, to_array_text, ChParamType, ClickHouseClient, QuerySettings,
     Statement,
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sqlx::{PgPool, Row as _};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
+
+/// Per-run cache of each repository's parsed CODEOWNERS file (`CodeOwnersFileCache`).
+pub type CodeOwnersFileCache = HashMap<Uuid, Option<(String, CodeOwnersFile)>>;
 
 /// How far back the change log is read for who changed a store (`OWNER_CHANGE_LOOKBACK_IN_DAYS`).
 pub const OWNER_CHANGE_LOOKBACK_IN_DAYS: i64 = 90;
@@ -461,16 +470,118 @@ pub async fn read_services(
     Ok((facts, used_by.len()))
 }
 
+/// `readCodeOwners`: the code owners of the file that declares the store, in a repository
+/// connected to Code. Returns empty when the store has no IaC tags, no matching repository/file,
+/// or no CODEOWNERS match for that file. Never fails.
+pub async fn read_code_owners(
+    code_tasks: Option<&CodeTaskApiState>,
+    project_id: Uuid,
+    store: &OwnerStore,
+    tags: &[(String, String)],
+    cache: &mut CodeOwnersFileCache,
+) -> Vec<CodeFact> {
+    let Some(code_tasks) = code_tasks else {
+        return Vec::new();
+    };
+    let mut tags_map = Tags::new();
+    let mut json_tags = Map::new();
+    for (k, v) in tags {
+        tags_map.insert(k.clone(), v.clone());
+        json_tags.insert(k.clone(), Value::String(v.clone()));
+    }
+    let Some(declared) = read_declared_code(managed_as_code(&tags_map).as_deref()) else {
+        return Vec::new();
+    };
+    let name = store.name();
+    let resource = DeclaredResource {
+        name,
+        tags: &json_tags,
+        additional_names: &[],
+    };
+    let candidates = match code_tasks
+        .declared_code_candidates(project_id, &declared, resource)
+        .await
+    {
+        Ok(candidates) => candidates,
+        Err(error) => {
+            tracing::debug!(
+                %project_id,
+                store_id = %store.id,
+                %error,
+                "DataSecurity owners: could not find repositories declaring store"
+            );
+            return Vec::new();
+        }
+    };
+    let Some(best) = get_best(&candidates) else {
+        return Vec::new();
+    };
+    let Ok(repo_id) = Uuid::parse_str(&best.repository.id) else {
+        return Vec::new();
+    };
+
+    let mut file_path = best.matched_paths.first().cloned();
+    // A tag names the repository: its file is the one named after the store or its stack.
+    if file_path.is_none() && best.reason == DeclaredCodeOwnerReason::NamedByTag {
+        if let Ok(Some(paths)) = code_tasks
+            .read_repository_tree_as_root(project_id, repo_id)
+            .await
+        {
+            let stack_name = declared.stack_name.as_deref().unwrap_or("");
+            file_path = paths.into_iter().find(|path| {
+                is_declared_code_path(path, declared.kind)
+                    && [stack_name, name]
+                        .iter()
+                        .any(|r| !r.is_empty() && is_path_named_after(path, r))
+            });
+        }
+    }
+    let Some(file_path) = file_path else {
+        return Vec::new();
+    };
+
+    if let std::collections::hash_map::Entry::Vacant(entry) = cache.entry(repo_id) {
+        let parsed = code_tasks
+            .read_code_owners_of_repository(project_id, repo_id)
+            .await;
+        entry.insert(parsed);
+    }
+    let Some(Some((code_owners_path, code_owners_file))) = cache.get(&repo_id) else {
+        return Vec::new();
+    };
+    let owners: Vec<String> = code_owners_of_path(code_owners_file, &file_path)
+        .into_iter()
+        .map(ToString::to_string)
+        .collect();
+    if owners.is_empty() {
+        return Vec::new();
+    }
+    vec![CodeFact {
+        repository_name: repository_full_name(
+            &best.repository.name,
+            &best.repository.organization_name,
+            &best.repository.repository_name,
+        ),
+        file_path,
+        code_owners_path: code_owners_path.clone(),
+        owners,
+    }]
+}
+
 /// `readFacts`: everything that points to the store's owners, each source read apart. Who changed
 /// it comes from the run's read of many stores when it made one for this store (`changes`), else
 /// from a read of its own.
+#[allow(clippy::too_many_arguments)]
 pub async fn read_facts(
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
+    code_tasks: Option<&CodeTaskApiState>,
     project_id: Uuid,
     store: &OwnerStore,
     changes: Option<Vec<ChangeFact>>,
+    code_owners_cache: &mut CodeOwnersFileCache,
 ) -> Facts {
+    let cloud_tags = read_cloud_tags(store.cloud_tags.as_ref());
     let (services, services_using_it) = match read_services(pool, project_id, store).await {
         Ok(read) => read,
         Err(error) => {
@@ -481,6 +592,14 @@ pub async fn read_facts(
             (Vec::new(), 0)
         }
     };
+    let code_owners = read_code_owners(
+        code_tasks,
+        project_id,
+        store,
+        &cloud_tags,
+        code_owners_cache,
+    )
+    .await;
     let changes = match changes {
         Some(changes) => changes,
         None => read_changes_of_stores(clickhouse, project_id, std::slice::from_ref(store))
@@ -489,9 +608,10 @@ pub async fn read_facts(
             .unwrap_or_default(),
     };
     Facts {
-        cloud_tags: read_cloud_tags(store.cloud_tags.as_ref()),
+        cloud_tags,
         services,
         services_using_it,
+        code_owners,
         changes,
         added_by_user_id: store
             .created_by_user_id

@@ -126,7 +126,7 @@ fn partition_id(text: &str) -> Option<&str> {
 
 /// The day a daily partition (`20261112`) holds, at its midnight, in
 /// milliseconds; `None` for any other partition (`getClickhousePartitionDayStart`).
-fn day_start_ms(partition_id: &str) -> Option<i64> {
+pub(crate) fn day_start_ms(partition_id: &str) -> Option<i64> {
     if partition_id.len() != 8 || !partition_id.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }

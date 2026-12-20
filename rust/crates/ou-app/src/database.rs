@@ -23,7 +23,7 @@
 //! ([`replica_router`]), in Valkey when there is one, so that the writes of
 //! every process count. Every other read goes to the primary.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -46,15 +46,15 @@ use ou_config::EnvSource;
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{
-    find_table, AccessChangeRelay, CreateBy, DbError, HookContext, HookRegistryError,
-    InteractionProps, MarkingRealtimeEmitter, ModelEventEmitters, ModelHooks, OnCreate, OnUpdate,
-    PermissionRefreshRelay, PgExecutor, PgHookRegistry, PgRow, PgService, PgServiceConfig,
-    RbacEngine, ReadReplicaRouter, RealtimeEventEmitter, SqlxPgExecutor, UpdateBy,
+    find_table, AccessChangeRelay, CarryForward, CreateBy, DbError, FailedStatement, HookContext,
+    HookRegistryError, InteractionProps, MarkingRealtimeEmitter, ModelEventEmitters, ModelHooks,
+    OnCreate, OnUpdate, PermissionRefreshRelay, PgExecutor, PgHookRegistry, PgRow, PgService,
+    PgServiceConfig, RbacEngine, ReadReplicaRouter, RealtimeEventEmitter, SqlxPgExecutor, UpdateBy,
     WorkflowTriggerEmitter, WorkspaceMessagingRelay,
 };
 use ou_domain_core::hooks::ProjectBillingConfig;
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
-use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
+use ou_domain_core::network_alert_policy_engine::{ActiveMonitorLimitGuard, MonitorPlanCheck};
 use ou_domain_core::network_parity::register_network_hooks_with_plans;
 use ou_domain_incidents::call_transcripts::{CallTranscripts, CallTranscriptsRelay};
 use ou_domain_incidents::policy_runs::schedule_roster::{
@@ -62,6 +62,11 @@ use ou_domain_incidents::policy_runs::schedule_roster::{
 };
 use ou_domain_incidents::policy_runs::undelivered_level::{
     UndeliveredLevels, UndeliveredLevelsRelay,
+};
+use ou_domain_platform::data_security::fix_not_applied_notice::ChannelDispatcherFixEmailSender;
+use ou_domain_platform::data_security::fix_verification::LiveDataSecurityFixVerifier;
+use ou_domain_platform::data_security::linked_fixes::{
+    DataSecurityLinkedFixStarterRelay, DataSecurityLinkedFixes,
 };
 use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploysRelay;
 use ou_model_hooks::{
@@ -78,12 +83,14 @@ use ou_telemetry::validation::{
     MetricPipelineRuleValidationCandidate, ScrubRuleValidationCandidate,
 };
 use ou_telemetry::{CacheClock, IngestionKeyError, PgBillingProjectAdmission, SystemClock};
+use ou_workers::user_notifications::ChannelDispatcher;
 use ou_workers::{PgQueueBackend, WorkerQueueBackend};
 use ou_workflow::hooks::{ClusterKeySource, WorkflowHookDeps, WorkflowServiceNotice};
 use ou_workflow::{PgRunQueue, PgWorkflowTriggerEmitter};
 use parking_lot::RwLock;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use crate::datastores::Datastores;
 use crate::enterprise::{self, EnterpriseModule};
@@ -489,16 +496,27 @@ impl ModelHooks for TelemetryIngestionKeyPaygHooks {
     }
 }
 
-/// Pay-as-you-go `402 PaymentRequired` CRUD gate on active (non-`Manual`) `Monitor`
-/// rows (`MonitorService.onBeforeCreate` / `onBeforeUpdate`).
+/// Pay-as-you-go `402 PaymentRequired`, unpaid subscription, and active-monitor plan limit CRUD
+/// gates on active (non-`Manual`) `Monitor` rows (`MonitorService.onBeforeCreate` /
+/// `getCreateLimit` / `onBeforeUpdate` / `assertRoomForMonitorsMadeActive`).
 #[derive(Debug, Clone)]
 struct MonitorPaygHooks {
     admission: Arc<PgBillingProjectAdmission>,
+    monitor_plans: MonitorPlanCheck,
 }
 
 impl MonitorPaygHooks {
-    fn new(admission: Arc<PgBillingProjectAdmission>) -> Self {
-        Self { admission }
+    fn new(admission: Arc<PgBillingProjectAdmission>, monitor_plans: MonitorPlanCheck) -> Self {
+        Self {
+            admission,
+            monitor_plans,
+        }
+    }
+
+    fn parse_project_uuid(pid: &str) -> Result<Uuid, DbError> {
+        Uuid::parse_str(pid.trim()).map_err(|_| {
+            DbError::BadData("Invalid project ID: a project's ID is a UUID.".to_string())
+        })
     }
 }
 
@@ -506,7 +524,7 @@ impl MonitorPaygHooks {
 impl ModelHooks for MonitorPaygHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         if !create_by.props.ignore_hooks {
@@ -523,10 +541,87 @@ impl ModelHooks for MonitorPaygHooks {
                         .require_live(&pid)
                         .await
                         .map_err(ingestion_key_error_to_db_error)?;
+                    if let Some(pool) = ctx.service.primary_pool() {
+                        let project_uuid = Self::parse_project_uuid(&pid)?;
+                        self.monitor_plans
+                            .assert_create_allowed(pool, project_uuid)
+                            .await?;
+                    }
                 }
             }
         }
         Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        if on_create.create_by.props.ignore_hooks {
+            return Ok(());
+        }
+        let is_manual = on_create
+            .create_by
+            .data
+            .get("monitorType")
+            .and_then(Value::as_str)
+            == Some("Manual");
+        if is_manual {
+            return Ok(());
+        }
+        let Some(pid) = on_create
+            .create_by
+            .props
+            .normalized_tenant_id()
+            .or_else(|| {
+                on_create
+                    .create_by
+                    .data
+                    .get("projectId")
+                    .and_then(ou_db_pg::relation_id::read)
+            })
+        else {
+            return Ok(());
+        };
+        let Some(pool) = ctx.service.primary_pool() else {
+            return Ok(());
+        };
+        let project_uuid = Self::parse_project_uuid(&pid)?;
+        if let Some(guard) = self
+            .monitor_plans
+            .lock_and_assert_room(pool, project_uuid, 1)
+            .await?
+        {
+            on_create.carry_forward = CarryForward::new(guard);
+        }
+        Ok(())
+    }
+
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if let Some(guard) = on_create.carry_forward.take::<ActiveMonitorLimitGuard>() {
+            guard.release().await;
+        }
+        Ok(created)
+    }
+
+    async fn on_create_error(
+        &self,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        on_create: Option<&mut OnCreate>,
+        _statement: FailedStatement,
+    ) {
+        if let Some(guard) =
+            on_create.and_then(|carry| carry.carry_forward.take::<ActiveMonitorLimitGuard>())
+        {
+            guard.release().await;
+        }
     }
 
     async fn on_before_update(
@@ -534,6 +629,7 @@ impl ModelHooks for MonitorPaygHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        let mut guards: Vec<ActiveMonitorLimitGuard> = Vec::new();
         if !update_by.props.ignore_hooks {
             let explicit_type: Option<String> = update_by
                 .data
@@ -559,10 +655,10 @@ impl ModelHooks for MonitorPaygHooks {
                     .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                     .await?;
                 let mut checked_projects: HashSet<String> = HashSet::new();
+                let mut made_active_by_project: BTreeMap<Uuid, usize> = BTreeMap::new();
                 for row in &rows {
-                    let effective_type = explicit_type
-                        .as_deref()
-                        .or_else(|| row.get("monitorType").and_then(Value::as_str));
+                    let stored_type = row.get("monitorType").and_then(Value::as_str);
+                    let effective_type = explicit_type.as_deref().or(stored_type);
                     if effective_type == Some("Manual") {
                         continue;
                     }
@@ -578,10 +674,74 @@ impl ModelHooks for MonitorPaygHooks {
                             .await
                             .map_err(ingestion_key_error_to_db_error)?;
                     }
+                    if sets_non_manual_type && stored_type == Some("Manual") {
+                        let project_uuid = Self::parse_project_uuid(&project_id)?;
+                        *made_active_by_project.entry(project_uuid).or_insert(0) += 1;
+                    }
+                }
+                if !made_active_by_project.is_empty() {
+                    if let Some(pool) = ctx.service.primary_pool() {
+                        for (project_uuid, adding) in made_active_by_project {
+                            match self
+                                .monitor_plans
+                                .lock_and_assert_room(pool, project_uuid, adding)
+                                .await
+                            {
+                                Ok(Some(guard)) => guards.push(guard),
+                                Ok(None) => {}
+                                Err(err) => {
+                                    for guard in guards {
+                                        guard.release().await;
+                                    }
+                                    return Err(err);
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-        Ok(OnUpdate::new(update_by))
+        if guards.is_empty() {
+            Ok(OnUpdate::new(update_by))
+        } else {
+            Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(guards),
+            ))
+        }
+    }
+
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        _updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(guards) = on_update
+            .carry_forward
+            .take::<Vec<ActiveMonitorLimitGuard>>()
+        {
+            for guard in guards {
+                guard.release().await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn on_update_error(
+        &self,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        on_update: Option<&mut OnUpdate>,
+        _statement: FailedStatement,
+    ) {
+        if let Some(guards) =
+            on_update.and_then(|carry| carry.carry_forward.take::<Vec<ActiveMonitorLimitGuard>>())
+        {
+            for guard in guards {
+                guard.release().await;
+            }
+        }
     }
 }
 
@@ -1279,6 +1439,8 @@ struct HookRelays {
     linked_pull_requests: LinkedPullRequestsRelay,
     /// What finds the deploy that shipped a pull request linked to a security case.
     linked_fix_deploys: ShippedLinkDeploysRelay,
+    /// What starts following a pull request linked to a Data Security issue once it is kept.
+    data_security_linked_fixes: DataSecurityLinkedFixStarterRelay,
     /// What answers a key pressed on another telephony provider's call (the notification
     /// stores ask it; the incidents domain fills it).
     keypad_answers: ou_notifications::on_call_answers::OnCallKeypadAnswersRelay,
@@ -1377,6 +1539,9 @@ fn register_model_hooks_inner(
         // One linked merged already is followed to its deploy at once, through the finder the
         // server fills once its database service is built.
         .with_linked_fix_deploys(Arc::new(relays.linked_fix_deploys.clone()))
+        // A pull request linked to a Data Security issue starts following immediately: leak
+        // baseline taken at once, already-merged fix checked at once.
+        .with_data_security_linked_fixes(Arc::new(relays.data_security_linked_fixes.clone()))
         .with_encryption_secrets(encryption_secret, previous_encryption_secret);
     // A block is held to everything the project protects, OneUptime Cloud's probes among it.
     if let Some(pool) = deps.postgres.clone() {
@@ -1431,6 +1596,59 @@ pub(crate) fn linked_fix_deploys(
         Some(app) => verifier.with_github_app(Arc::new(app)),
         None => verifier,
     }
+}
+
+/// Live Data Security fix verifier (`TelemetryLeak` and `StoreConfiguration` checks, linked fixes,
+/// hourly leak re-watch, and `DataSecurityFixNotAppliedNotice` emails).
+pub(crate) fn data_security_fix_verifier(
+    env: &EnvSource,
+    service: &Arc<PgService>,
+    datastores: &Datastores,
+    realtime: &Arc<dyn RealtimeEventEmitter>,
+    public_base_url: &str,
+) -> Arc<LiveDataSecurityFixVerifier> {
+    let cache = datastores.cache_backend();
+    let mail = Arc::new(crate::mail::mail_service_from_parts(
+        env,
+        Arc::clone(service),
+        Some(Arc::clone(&cache)),
+        public_base_url,
+    ));
+    let dispatcher = ChannelDispatcher::new(
+        datastores.postgres.clone(),
+        Some(mail),
+        env,
+        crate::billing_enabled(env),
+        public_base_url,
+    )
+    .with_cache(cache);
+    Arc::new(
+        LiveDataSecurityFixVerifier::new(datastores.postgres.clone(), DashboardUrl::from_env(env))
+            .with_email_sender(Arc::new(ChannelDispatcherFixEmailSender::new(dispatcher)))
+            .with_realtime(Arc::clone(realtime)),
+    )
+}
+
+/// Follower and starter for pull requests linked to Data Security issues
+/// (`DataSecurityLinkedFixes`): takes telemetry-leak baselines on link, checks already-merged
+/// links immediately, and follows open links on their code hosts every 15 minutes.
+pub(crate) fn data_security_linked_fixes(
+    env: &EnvSource,
+    service: &Arc<PgService>,
+    datastores: &Datastores,
+    realtime: &Arc<dyn RealtimeEventEmitter>,
+    public_base_url: &str,
+) -> DataSecurityLinkedFixes {
+    let ds_verifier =
+        data_security_fix_verifier(env, service, datastores, realtime, public_base_url);
+    let verifier = linked_fix_deploys(env, service, datastores).with_data_security(ds_verifier);
+    DataSecurityLinkedFixes::new(
+        datastores.postgres.clone(),
+        Arc::clone(service),
+        Arc::new(verifier),
+    )
+    .with_reader(Arc::new(linked_pull_request_reader(env, service)))
+    .with_realtime(Arc::clone(realtime))
 }
 
 /// What reads a pull request linked to a security case (`LinkedPullRequestReader`): GitHub's as
@@ -1628,13 +1846,14 @@ impl AppDatabase {
             ),
             ..HookRelays::default()
         };
+        let monitor_plans = MonitorPlanCheck::from_env(env, billing_enabled);
         register_model_hooks_inner(
             &mut hooks,
             &deps,
             &workflow,
             project_billing,
             (&encryption_secret, previous_encryption_secret.clone()),
-            MonitorPlanCheck::from_env(env, billing_enabled),
+            monitor_plans.clone(),
             &relays,
         )?;
         // What a trial without a card is held back from (`ou_db_pg::trial_features`):
@@ -1660,7 +1879,7 @@ impl AppDatabase {
             )?;
             hooks.register_additional(
                 "Monitor",
-                Arc::new(MonitorPaygHooks::new(Arc::clone(&admission))),
+                Arc::new(MonitorPaygHooks::new(Arc::clone(&admission), monitor_plans)),
             )?;
             payg_admission = Some(Arc::clone(&admission));
             trial_gate = admission as Arc<dyn TrialFeatureGate>;
@@ -1749,12 +1968,30 @@ impl AppDatabase {
             .unwrap_or_else(|| "localhost".to_string());
         let public_base_url = format!("{http_protocol}://{host}");
         let approval_signing_key = ApprovalSigningKey::default();
+        let approval_protected = Arc::new(
+            ou_domain_platform::security_protected_addresses::ProtectedAddresses::new(
+                datastores.postgres.clone(),
+                relays.ip_whitelist.clone(),
+                ou_http_kit::ssrf::SsrfPolicy::default(),
+            )
+            .with_oneuptime_hosts(
+                relays.oneuptime_hosts.0.clone(),
+                relays.oneuptime_hosts.1.clone(),
+            ),
+        );
+        let approval_evidence = Arc::new(
+            ou_domain_platform::security_playbook_decision::PlatformPlaybookApprovalEvidenceReader::new(
+                Some(datastores.clickhouse.clone()),
+                approval_protected,
+            ),
+        );
         let live_workspace_messaging = LiveWorkspaceMessaging::new(
             datastores.postgres.clone(),
             Arc::clone(&service),
-            public_base_url,
+            public_base_url.clone(),
         )
-        .with_approval_signing_key(approval_signing_key.clone());
+        .with_approval_signing_key(approval_signing_key.clone())
+        .with_playbook_approval_evidence(approval_evidence);
         workspace_messaging.fill(Arc::new(live_workspace_messaging));
         relays
             .linked_pull_requests
@@ -1762,6 +1999,15 @@ impl AppDatabase {
         relays
             .linked_fix_deploys
             .fill(Arc::new(linked_fix_deploys(env, &service, datastores)));
+        relays
+            .data_security_linked_fixes
+            .fill(Arc::new(data_security_linked_fixes(
+                env,
+                &service,
+                datastores,
+                &emitters.realtime,
+                &public_base_url,
+            )));
         Ok(Self {
             config,
             service,

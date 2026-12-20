@@ -22,12 +22,13 @@ use super::proposal::{
     list_owner_names, owners_key, store_owner_rule_facts, Candidate, Evidence, EvidenceSource,
     OwnerKind, OwnerRef, OwnersPlan, Unmatched,
 };
-use super::reader::{read_facts, OwnerStore};
+use super::reader::{read_facts, CodeOwnersFileCache, OwnerStore};
 use crate::data_security::ai::call::{ask, picked_provider, CallRequest, Feature};
 use crate::data_security::ai::facts::sha256_hex;
 use crate::data_security::ai::input::DataTypeNamer;
 use crate::data_security::ai::proposals::{PlanOutcome, PlannedChange};
 use crate::data_security::ai::strict_answer::read_strict_answer;
+use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::run_queue::{INSUFFICIENT_AI_BALANCE, PROJECT_DAILY_LIMIT_REACHED, PROVIDER_MISSING};
 use ou_ai::ProjectLlm;
 use ou_database_agent::js::utf16_prefix;
@@ -400,6 +401,8 @@ pub struct Planner<'a> {
     pub deps: &'a ExecutorDeps,
     /// The project's AI.
     pub llm: &'a dyn ProjectLlm,
+    /// Code host readers for CODEOWNERS of files declaring stores, when available.
+    pub code_tasks: Option<&'a CodeTaskApiState>,
     /// The project.
     pub project_id: Uuid,
     /// Its people and teams.
@@ -419,6 +422,7 @@ impl Planner<'_> {
         store: &OwnerStore,
         is_sensitive: bool,
         changes: Option<Vec<ChangeFact>>,
+        code_owners_cache: &mut CodeOwnersFileCache,
     ) -> Result<PlanOutcome, String> {
         let project_id = self.project_id;
         let failed = |error: sqlx::Error| error.to_string();
@@ -431,9 +435,11 @@ impl Planner<'_> {
         let facts = read_facts(
             &self.deps.pool,
             self.deps.clickhouse.as_ref(),
+            self.code_tasks,
             project_id,
             store,
             changes,
+            code_owners_cache,
         )
         .await;
         let found = assemble(&facts, self.directory, &store.label_ids);

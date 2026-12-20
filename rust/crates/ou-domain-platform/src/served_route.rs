@@ -14,6 +14,8 @@ use axum::body::Bytes;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
+use ou_ai::code_task::CodeTaskApiState;
+use ou_ai::ProjectLlm;
 use ou_base_api::router::route_error_answer;
 use ou_database_agent::js::is_js_uuid;
 use ou_db_ch::ClickHouseClient;
@@ -57,6 +59,10 @@ pub(crate) struct Call {
     pub(crate) dashboard: DashboardUrl,
     /// The clouds this server reaches (for reading S3 server access logs, etc.).
     pub(crate) clouds: Option<Arc<Clouds>>,
+    /// Code tasks API state (for Code PR tasks, repo ranking, declared code lookup).
+    pub(crate) code_tasks: Option<Arc<CodeTaskApiState>>,
+    /// Project LLM client (for Explain with AI and other AI routes).
+    pub(crate) project_llm: Option<Arc<dyn ProjectLlm>>,
 }
 
 impl Call {
@@ -113,6 +119,8 @@ impl Call {
                 state.config.host.trim(),
             ),
             clouds: state.clouds.clone(),
+            code_tasks: state.code_tasks.clone(),
+            project_llm: state.project_llm.clone(),
         })
     }
 
@@ -212,3 +220,39 @@ macro_rules! route {
     };
 }
 pub(crate) use route;
+
+/// A route that asks OneUptime AI (`state.project_llm`): refuses as not served when the server has
+/// no LLM configured, after running the same caller checks first.
+macro_rules! ai_route {
+    ($(#[$doc:meta])* $name:ident, $guard:expr, |$call:ident, $llm:ident| $work:block) => {
+        $(#[$doc])*
+        async fn $name(
+            ::axum::extract::State(state): ::axum::extract::State<
+                ::std::sync::Arc<$crate::state::PlatformDomainState>,
+            >,
+            headers: $crate::RequestHeaders,
+            ::axum::extract::Path(params): ::axum::extract::Path<
+                ::std::collections::HashMap<String, String>,
+            >,
+            body: ::axum::body::Bytes,
+        ) -> ::axum::response::Response {
+            static GUARD: $crate::unserved::Unserved = $guard;
+            let begun =
+                $crate::served_route::Call::begin(&GUARD, &state, &headers, &params, &body).await;
+            let $call = match begun {
+                Ok(call) => call,
+                Err(refused) => return refused,
+            };
+            let Some($llm) = state.project_llm.clone() else {
+                return GUARD
+                    .answer_with_state(&state, &headers, &params, &$call.body)
+                    .await;
+            };
+            $crate::served_route::answer(
+                async { $work }.await,
+                $crate::service_map_details::request_id_of(&headers),
+            )
+        }
+    };
+}
+pub(crate) use ai_route;

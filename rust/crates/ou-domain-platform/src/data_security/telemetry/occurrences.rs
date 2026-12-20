@@ -653,7 +653,9 @@ pub struct OccurrenceStatementInput<'a> {
     pub reads_service_version: bool,
 }
 
-fn append_record_version(statement: &mut Statement, source: TelemetrySampleSource) {
+/// Appends the ClickHouse expression reading a telemetry record's service/app version
+/// (`appendRecordVersion`).
+pub fn append_record_version(statement: &mut Statement, source: TelemetrySampleSource) {
     if source == TelemetrySampleSource::RumSessions {
         statement.push_sql(SESSION_APP_VERSION_COLUMN);
         return;

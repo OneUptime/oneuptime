@@ -14,6 +14,7 @@
 //! and merges the owners of the network device its step watches.
 
 use crate::criteria::stored_id;
+use crate::evaluation_summary::OnCallPageTiming;
 use crate::evidence_redaction::to_stored_check;
 use crate::grouping::{IncomingRequestRecoveries, WHOLE_MONITOR_FINGERPRINT};
 use crate::incoming_request::to_storable_json;
@@ -25,13 +26,15 @@ use crate::record_text::{
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use data_encoding::HEXLOWER;
 use ou_config::{ConfigWarning, EnvSource};
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
 use ou_domain_core::openstack_notice_writer::{
-    describe_series, prepare_for_incident_in, IncidentOnAPart,
+    describe_series_with_clickhouse, prepare_for_incident_in, IncidentOnAPart,
 };
 use ou_domain_core::openstack_reach::openstack_scoped_rules::{self, ScopedRulesMatch};
 use ou_domain_core::openstack_reach::AlertContext;
+use ou_markdown::OPENSTACK_REACH_HEADING;
 use ou_workers::monitor_resources::{
     configured_resources, device_id_for_monitor, linked_resources, series_resources,
     ResolvedResources, ResourceKind,
@@ -695,6 +698,7 @@ fn open_record(row: &sqlx::postgres::PgRow) -> Result<OpenRecord, sqlx::Error> {
 pub struct MonitorRecords {
     pool: PgPool,
     service: Arc<PgService>,
+    clickhouse: Option<ClickHouseClient>,
     incidents_disabled: bool,
     alerts_disabled: bool,
     run_feed: OnCallRunFeedRelay,
@@ -724,10 +728,18 @@ impl MonitorRecords {
         Self {
             pool,
             service,
+            clickhouse: None,
             incidents_disabled,
             alerts_disabled,
             run_feed: OnCallRunFeedRelay::default(),
         }
+    }
+
+    /// Reads ClickHouse metrics for OpenStack alert context (busiest instances on a hypervisor).
+    #[must_use]
+    pub fn with_clickhouse(mut self, clickhouse: ClickHouseClient) -> Self {
+        self.clickhouse = Some(clickhouse);
+        self
     }
 
     /// Relays on-call run starts written by the take-over path into `ou-domain-incidents`'
@@ -1346,14 +1358,30 @@ impl MonitorRecords {
             .ids(ResourceKind::OpenStackCloud)
             .first()
             .and_then(|id| Uuid::parse_str(id).ok());
-        let open_stack_series = describe_series(
+        let open_stack_series = describe_series_with_clickhouse(
             &self.pool,
+            self.clickhouse.as_ref(),
             project_id,
             open_stack_cloud,
             series_labels,
             opening.resources.monitor_steps(),
         )
         .await;
+        if let Some(lines) = open_stack_series
+            .as_ref()
+            .map(AlertContext::to_markdown)
+            .filter(|lines| !lines.is_empty())
+        {
+            let combined = if description.text.is_empty() {
+                format!("{OPENSTACK_REACH_HEADING}\n\n{lines}")
+            } else {
+                format!(
+                    "{}\n\n{OPENSTACK_REACH_HEADING}\n\n{lines}",
+                    description.text
+                )
+            };
+            data.insert("description".to_string(), json!(combined));
+        }
         let reached = open_stack_series
             .as_ref()
             .map(AlertContext::projects_reached)
@@ -1411,7 +1439,21 @@ impl MonitorRecords {
             &extra_owner_teams,
             (&open_stack_rules, open_stack_notices),
         );
-        let created = self.create(kind.table(), data, misc).await?;
+        let is_absence_check = opening.check.get("onlyCheckForIncomingRequestReceivedAt")
+            == Some(&Value::Bool(true))
+            || opening.check.get("onlyCheckRequestReceivedAt") == Some(&Value::Bool(true))
+            || opening.check.get("onlyCheckForIncomingEmailReceivedAt") == Some(&Value::Bool(true));
+        let received_at = if is_absence_check {
+            None
+        } else {
+            OnCallPageTiming::monitor_data_received_at(opening.check)
+                .or_else(ou_delivery_ledger::timing::current_monitor_data_received_at)
+        };
+        let created = ou_delivery_ledger::timing::run_as_monitor_triggered(
+            received_at,
+            self.create(kind.table(), data, misc),
+        )
+        .await?;
         let id = created
             .get("_id")
             .and_then(Value::as_str)

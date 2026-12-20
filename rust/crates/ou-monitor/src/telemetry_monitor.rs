@@ -3042,6 +3042,7 @@ impl IngestJob for IncomingEmailIngestJob {
                 Value::String(found.project_id.to_string()),
             );
         }
+        let now = Utc::now();
         if let Some(reason) = found.pause_reason {
             self.evaluator
                 .record_not_evaluated(
@@ -3051,16 +3052,24 @@ impl IngestJob for IncomingEmailIngestJob {
                     found.keep_response_content,
                     &payload,
                     reason,
-                    Utc::now(),
+                    now,
                 )
                 .await;
             return Ok(None);
         }
-        settle(
+        let received_at = parse_optional_timestamp(
+            data.get("ingestionTimestamp")
+                .or_else(|| data.get("receivedAt"))
+                .or_else(|| payload.get("receivedAt")),
+        );
+        let eval_res = OnCallPageTiming::run_with_check_received_at(
+            received_at,
+            now,
             self.evaluator
-                .evaluate_incoming_email(&payload, presented, Utc::now())
-                .await,
+                .evaluate_incoming_email(&payload, presented, now),
         )
+        .await;
+        settle(eval_res)
     }
 }
 

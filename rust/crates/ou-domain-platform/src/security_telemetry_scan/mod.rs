@@ -17,8 +17,6 @@
 //! (`crate::threat_intel::enricher`) before it is stored, and a window's traffic with an address
 //! a feed knows is a finding of its own.
 //!
-//! Not here yet: following a request into its trace, naming what a Hash scrub rule hid (the
-//! vaults) and what the project's ingestion budgets refused.
 //! Cloud audit logs are read as a cloud account's logs are collected, not by this scan.
 
 pub mod probes;
@@ -26,9 +24,11 @@ pub mod rows;
 pub mod statements;
 pub mod traces;
 
-use crate::security_arrivals::{
-    iso, keep_refused_telemetry, read_page_end, ArrivalPlace, PartialWindow,
+use crate::refused_telemetry::{
+    observe_refused_telemetry, REFUSED_TELEMETRY_OBSERVATION_RESULT_KEY,
+    REFUSED_TELEMETRY_RESULT_KEY,
 };
+use crate::security_arrivals::{iso, read_page_end, ArrivalPlace, PartialWindow};
 use crate::security_event_dedupe::{
     find_existing_event_uids, lookup_of, DedupeSource, LookupOptions, TimeRange,
 };
@@ -601,7 +601,14 @@ impl Store<'_> {
         window: &TelemetryScanWindow,
     ) -> Result<Vec<NormalizedEvent>, String> {
         let mut events = if self.kind == SecurityTelemetrySourceKind::Traces {
-            traces::prepare_events(self.clickhouse, self.project_id, &mut self.sites, events).await
+            traces::prepare_events(
+                self.deps,
+                self.clickhouse,
+                self.project_id,
+                &mut self.sites,
+                events,
+            )
+            .await
         } else {
             events
         };
@@ -831,7 +838,23 @@ async fn scan_source(
     }
     partial.write(&mut result);
     if kind == SecurityTelemetrySourceKind::Traces {
-        keep_refused_telemetry(previous, &mut result);
+        let refused = observe_refused_telemetry(
+            &deps.pool,
+            deps.valkey.as_deref(),
+            source.project_id,
+            "Traces",
+            Some(previous),
+            now,
+        )
+        .await;
+        result.insert(
+            REFUSED_TELEMETRY_RESULT_KEY.to_string(),
+            json!(refused.refusals),
+        );
+        result.insert(
+            REFUSED_TELEMETRY_OBSERVATION_RESULT_KEY.to_string(),
+            json!(refused.observation),
+        );
     }
     sqlx::query(
         r#"UPDATE "SecurityTelemetrySource"

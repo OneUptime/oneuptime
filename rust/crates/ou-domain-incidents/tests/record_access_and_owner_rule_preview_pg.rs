@@ -1725,3 +1725,1015 @@ async fn an_owner_rule_preview_is_refused_in_nodes_words() -> TestResult {
     );
     Ok(())
 }
+
+/// Regression test for `#14771`:
+/// - Creator's Teams (`IncidentOwnerRuleCreatorTeam` / `AlertOwnerRuleCreatorTeam`) add the
+///   listed teams the creator is an accepted member of, and never gate rule matching;
+/// - Owning Teams (`IncidentOwnerRuleOwningTeam`) control who may edit the rule, never matching;
+/// - Preview fills `creatorTeamIds` and matches the owners written when creating the event;
+/// - Inherited owners share one `inheritNotify` decision across all matched inheriting rules.
+#[tokio::test]
+async fn owner_rules_add_creator_teams_ignore_owning_teams_and_share_inherit_notify() -> TestResult
+{
+    let Some((_database, w)) = world().await? else {
+        return Ok(());
+    };
+    w.set_permissions(vec![grant("ProjectOwner", w.team_a, "Team A")]);
+
+    // `w.reader` is an accepted member of `w.team_a` and `w.team_b`.
+    // Add `team_pending` (unaccepted invitation) and `team_other` (non-member).
+    let team_pending = Uuid::new_v4();
+    let team_other = Uuid::new_v4();
+    for (team, name) in [(team_pending, "Team Pending"), (team_other, "Team Other")] {
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $1::text, NOW(), NOW())"#,
+        )
+        .bind(team)
+        .bind(w.project)
+        .bind(name)
+        .execute(&w.pool)
+        .await?;
+    }
+    exec(
+        &w.pool,
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+               "hasAcceptedInvitation", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), 1, $1, $2, $3, FALSE, NOW(), NOW())"#,
+        &[w.project, team_pending, w.reader],
+    )
+    .await?;
+
+    // Rule 1: lists Creator's Teams [team_a, team_pending, team_other] AND Owning Teams [team_other].
+    // Owning Teams must NOT prevent matching; Creator's Teams must add only `team_a`.
+    let creator_rule = Rule::new("IncidentOwnerRule", "Creator team rule", 30)
+        .insert(&w)
+        .await?;
+    for tid in [w.team_a, team_pending, team_other] {
+        join(
+            &w,
+            "IncidentOwnerRuleCreatorTeam",
+            "incidentOwnerRuleId",
+            creator_rule,
+            "teamId",
+            tid,
+        )
+        .await?;
+    }
+    exec(
+        &w.pool,
+        r#"INSERT INTO "IncidentOwnerRuleOwningTeam" ("_id", "version", "projectId", "incidentOwnerRuleId", "teamId", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), 1, $1, $2, $3, NOW(), NOW())"#,
+        &[w.project, creator_rule, team_other],
+    )
+    .await?;
+
+    // Rule 2: lists Creator's Teams [team_other] (creator is NOT a member) + owner user `w.holder`.
+    // Must STILL match (Creator's Teams never gates matching) and add `w.holder` with empty creatorTeamIds.
+    let non_member_creator_rule = Rule::new(
+        "IncidentOwnerRule",
+        "Named plus non-member creator team",
+        20,
+    )
+    .insert(&w)
+    .await?;
+    join(
+        &w,
+        "IncidentOwnerRuleCreatorTeam",
+        "incidentOwnerRuleId",
+        non_member_creator_rule,
+        "teamId",
+        team_other,
+    )
+    .await?;
+    join(
+        &w,
+        "IncidentOwnerRuleOwnerUser",
+        "incidentOwnerRuleId",
+        non_member_creator_rule,
+        "userId",
+        w.holder,
+    )
+    .await?;
+
+    // Preview for `w.reader` fills `creatorTeamIds` and `teamIds`, ignoring Owning Teams.
+    let (status, _, body) = w
+        .preview(
+            "/incident",
+            json!({
+                "title": "Checkout degraded",
+                "severityId": w.severity.to_string(),
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "rules": [
+            {
+                "ruleId": creator_rule.to_string(),
+                "ruleName": "Creator team rule",
+                "userIds": [],
+                "teamIds": [w.team_a.to_string()],
+                "creatorTeamIds": [w.team_a.to_string()],
+                "notifiesOwners": true,
+            },
+            {
+                "ruleId": non_member_creator_rule.to_string(),
+                "ruleName": "Named plus non-member creator team",
+                "userIds": [w.holder.to_string()],
+                "teamIds": [],
+                "creatorTeamIds": [],
+                "notifiesOwners": true,
+            },
+        ]})
+    );
+
+    // Creating an incident as `w.reader` writes the exact same owners that preview reported.
+    let reader_props = InteractionProps {
+        user_id: Some(w.reader.to_string()),
+        tenant_id: Some(w.project.to_string()),
+        ..InteractionProps::root()
+    };
+    let created = w
+        .service
+        .create_with(
+            find_table("Incident").ok_or("Incident")?,
+            CreateBy::new(
+                object(json!({
+                    "projectId": w.project.to_string(),
+                    "title": "Checkout degraded",
+                    "incidentSeverityId": w.severity.to_string(),
+                })),
+                reader_props.clone(),
+            ),
+        )
+        .await?
+        .record;
+    let inc_id = Uuid::parse_str(created["_id"].as_str().ok_or("_id")?)?;
+    let inc_teams: Vec<(Uuid, bool)> = sqlx::query_as(
+        r#"SELECT "teamId", "isOwnerNotified" FROM "IncidentOwnerTeam"
+           WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(inc_teams, vec![(w.team_a, false)]);
+    let inc_users: Vec<(Uuid, bool)> = sqlx::query_as(
+        r#"SELECT "userId", "isOwnerNotified" FROM "IncidentOwnerUser"
+           WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(inc_users, vec![(w.holder, false)]);
+
+    // Creating an incident with no creator (e.g., monitor/API key): Rule 1 adds no creator team,
+    // Rule 2 still matches and adds `w.holder`.
+    let created_no_creator = w
+        .service
+        .create_with(
+            find_table("Incident").ok_or("Incident")?,
+            CreateBy::new(
+                object(json!({
+                    "projectId": w.project.to_string(),
+                    "title": "System incident",
+                    "incidentSeverityId": w.severity.to_string(),
+                })),
+                InteractionProps::root(),
+            ),
+        )
+        .await?
+        .record;
+    let inc_no_creator_id = Uuid::parse_str(created_no_creator["_id"].as_str().ok_or("_id")?)?;
+    let no_creator_teams: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "teamId" FROM "IncidentOwnerTeam"
+           WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_no_creator_id)
+    .fetch_all(&w.pool)
+    .await?;
+    assert!(no_creator_teams.is_empty());
+    let no_creator_users: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "userId" FROM "IncidentOwnerUser"
+           WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_no_creator_id)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(no_creator_users, vec![w.holder]);
+
+    // Alert owner rule Creator's Teams works identically in preview and on create.
+    let alert_state_id = Uuid::new_v4();
+    let alert_sev_id = Uuid::new_v4();
+    exec(
+        &w.pool,
+        r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color",
+               "order", "isCreatedState", "isAcknowledgedState", "isResolvedState", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Triggered', '#000000', 1, TRUE, FALSE, FALSE, NOW(), NOW())"#,
+        &[alert_state_id, w.project],
+    )
+    .await?;
+    exec(
+        &w.pool,
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color",
+               "order", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Critical', $1::text, '#000000', 1, NOW(), NOW())"#,
+        &[alert_sev_id, w.project],
+    )
+    .await?;
+    let alert_creator_rule = Rule::new("AlertOwnerRule", "Alert creator team rule", 15)
+        .insert(&w)
+        .await?;
+    for tid in [w.team_b, team_other] {
+        join(
+            &w,
+            "AlertOwnerRuleCreatorTeam",
+            "alertOwnerRuleId",
+            alert_creator_rule,
+            "teamId",
+            tid,
+        )
+        .await?;
+    }
+    let (status, _, alert_preview) = w
+        .preview(
+            "/alert",
+            json!({ "title": "Disk full", "severityId": alert_sev_id.to_string() }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{alert_preview}");
+    assert_eq!(
+        alert_preview,
+        json!({ "rules": [{
+            "ruleId": alert_creator_rule.to_string(),
+            "ruleName": "Alert creator team rule",
+            "userIds": [],
+            "teamIds": [w.team_b.to_string()],
+            "creatorTeamIds": [w.team_b.to_string()],
+            "notifiesOwners": true,
+        }]})
+    );
+    let created_alert = w
+        .service
+        .create_with(
+            find_table("Alert").ok_or("Alert")?,
+            CreateBy::new(
+                object(json!({
+                    "projectId": w.project.to_string(),
+                    "title": "Disk full",
+                    "alertSeverityId": alert_sev_id.to_string(),
+                })),
+                reader_props,
+            ),
+        )
+        .await?
+        .record;
+    let alert_id = Uuid::parse_str(created_alert["_id"].as_str().ok_or("_id")?)?;
+    let alert_teams: Vec<(Uuid, bool)> = sqlx::query_as(
+        r#"SELECT "teamId", "isOwnerNotified" FROM "AlertOwnerTeam"
+           WHERE "alertId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(alert_id)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(alert_teams, vec![(w.team_b, false)]);
+
+    // Single `inheritNotify` across all matched inheriting rules:
+    // disable earlier incident rules, then add Rule A (inherits monitors, notify=true) and
+    // Rule B (inherits services, notify=false). Both inherited owners must be notified (`isOwnerNotified = false`).
+    sqlx::query(r#"UPDATE "IncidentOwnerRule" SET "isEnabled" = FALSE WHERE "projectId" = $1"#)
+        .bind(w.project)
+        .execute(&w.pool)
+        .await?;
+    let monitor = w.monitor_owned_by(w.holder).await?;
+    let service_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "serviceColor", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Billing API', $1::text, '#000000', NOW(), NOW())"#,
+    )
+    .bind(service_id)
+    .bind(w.project)
+    .execute(&w.pool)
+    .await?;
+    exec(
+        &w.pool,
+        r#"INSERT INTO "ServiceOwnerUser" ("_id", "version", "projectId", "serviceId", "userId",
+               "isOwnerNotified", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), 1, $1, $2, $3, FALSE, NOW(), NOW())"#,
+        &[w.project, service_id, w.next_holder],
+    )
+    .await?;
+    let _inh_mon_rule = Rule {
+        inherits_monitor_owners: true,
+        notify_owners: true,
+        ..Rule::new("IncidentOwnerRule", "Inherit monitors loud", 10)
+    }
+    .insert(&w)
+    .await?;
+    let inh_svc_rule = Rule {
+        notify_owners: false,
+        ..Rule::new("IncidentOwnerRule", "Inherit services quiet", 5)
+    }
+    .insert(&w)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "IncidentOwnerRule" SET "inheritOwnersFromServices" = TRUE WHERE "_id" = $1"#,
+    )
+    .bind(inh_svc_rule)
+    .execute(&w.pool)
+    .await?;
+
+    let inh_inc = w
+        .service
+        .create_with(
+            find_table("Incident").ok_or("Incident")?,
+            CreateBy::new(
+                object(json!({
+                    "projectId": w.project.to_string(),
+                    "title": "Inherited notify check",
+                    "incidentSeverityId": w.severity.to_string(),
+                    "monitors": [{ "_id": monitor.to_string() }],
+                    "services": [{ "_id": service_id.to_string() }],
+                })),
+                InteractionProps::root(),
+            ),
+        )
+        .await?
+        .record;
+    let inh_inc_id = Uuid::parse_str(inh_inc["_id"].as_str().ok_or("_id")?)?;
+    let mut inh_users: Vec<(Uuid, bool)> = sqlx::query_as(
+        r#"SELECT "userId", "isOwnerNotified" FROM "IncidentOwnerUser"
+           WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inh_inc_id)
+    .fetch_all(&w.pool)
+    .await?;
+    inh_users.sort();
+    let mut expected_inh = vec![(w.holder, false), (w.next_holder, false)];
+    expected_inh.sort();
+    assert_eq!(
+        inh_users, expected_inh,
+        "inherited owners from both sources must be notified when any matched inheriting rule notifies"
+    );
+    Ok(())
+}
+
+/// Regression test for `#15467`: `POST /incident/subscriber-audience` against PostgreSQL + full
+/// label-scoped `PgService` permissions, covering:
+/// - full Node `IncidentSubscriberAudienceResult` shape (including all 5 channels: email, sms,
+///   slack, microsoftTeams, webhook);
+/// - monitor group reach (`MonitorGroupResource` -> `StatusPageResource.monitorGroupId`);
+/// - subscriber restrictions (`limitSubscribersToPrivateUsers` + `allowedSubscriberEmailDomains`);
+/// - scoped vs unscoped incidents and all 5 exclusion reasons (`OutsideIncidentScope`,
+///   `OnlyShowsScopedIncidents`, `HidesIncidents`, `NotificationsOff`, `AlreadyNotified`);
+/// - `selectedStatusPagesNotListingMonitors` (both with monitors and with zero monitors);
+/// - `isHiddenFromStatusPages` for hidden / private incidents;
+/// - label-scoped status page readability (`hiddenStatusPageCount`, omitting unreadable excluded
+///   and non-listing pages);
+/// - archived pages excluded altogether.
+#[tokio::test]
+async fn subscriber_audience_matches_node_shape_scope_restrictions_and_label_readability(
+) -> TestResult {
+    let Some((_database, w)) = world().await? else {
+        return Ok(());
+    };
+    w.set_permissions(vec![grant("ProjectOwner", w.team_a, "Team A")]);
+
+    let monitor = w.monitor_owned_by(w.holder).await?;
+    let monitor_group = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorGroup" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Core Group', $1::text, NOW(), NOW())"#,
+    )
+    .bind(monitor_group)
+    .bind(w.project)
+    .execute(&w.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorGroupResource" ("_id", "version", "projectId", "monitorGroupId", "monitorId", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), 1, $1, $2, $3, NOW(), NOW())"#,
+    )
+    .bind(w.project)
+    .bind(monitor_group)
+    .bind(monitor)
+    .execute(&w.pool)
+    .await?;
+
+    // Helper to create a StatusPage with specific flags + optional label.
+    let insert_page = |name: &'static str,
+                       send_notif: bool,
+                       show_incidents: bool,
+                       only_scoped: bool,
+                       archived: bool,
+                       limit_private: bool,
+                       allowed_domains: Option<&'static str>,
+                       label: Option<Uuid>| {
+        let pool = w.pool.clone();
+        let project = w.project;
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "StatusPage" (
+                       "_id", "version", "projectId", "name", "slug",
+                       "sendSubscriberNotifications", "showIncidentsOnStatusPage",
+                       "onlyShowScopedIncidents", "isArchived",
+                       "limitSubscribersToPrivateUsers", "allowedSubscriberEmailDomains",
+                       "createdAt", "updatedAt"
+                   )
+                   VALUES ($1, 1, $2, $3, $1::text, $4, $5, $6, $7, $8, $9, NOW(), NOW())"#,
+            )
+            .bind(id)
+            .bind(project)
+            .bind(name)
+            .bind(send_notif)
+            .bind(show_incidents)
+            .bind(only_scoped)
+            .bind(archived)
+            .bind(limit_private)
+            .bind(allowed_domains)
+            .execute(&pool)
+            .await?;
+            if let Some(label_id) = label {
+                sqlx::query(
+                    r#"INSERT INTO "StatusPageLabel" ("statusPageId", "labelId") VALUES ($1, $2)"#,
+                )
+                .bind(id)
+                .bind(label_id)
+                .execute(&pool)
+                .await?;
+            }
+            Ok::<Uuid, sqlx::Error>(id)
+        }
+    };
+
+    // Pages:
+    // - sp_payments: direct monitor, Payments label, allowed domains = "acme.com", all 5 channels
+    // - sp_group_search: monitor via MonitorGroup, Search label (hidden from Payments-only reader)
+    // - sp_quiet: direct monitor, sendSubscriberNotifications = false (Payments label)
+    // - sp_hides: direct monitor, showIncidentsOnStatusPage = false (Payments label)
+    // - sp_only_scoped: direct monitor, onlyShowScopedIncidents = true (Payments label)
+    // - sp_private_only: direct monitor, limitSubscribersToPrivateUsers = true (Payments label)
+    // - sp_unlinked_a & sp_unlinked_b: NOT listing monitor (Payments & Search labels)
+    // - sp_archived: direct monitor, isArchived = true
+    let sp_payments = insert_page(
+        "Site 2 Payments",
+        true,
+        true,
+        false,
+        false,
+        false,
+        Some("acme.com"),
+        Some(w.payments),
+    )
+    .await?;
+    let sp_group_search = insert_page(
+        "Site 10 Search",
+        true,
+        true,
+        false,
+        false,
+        false,
+        None,
+        Some(w.search),
+    )
+    .await?;
+    let sp_quiet = insert_page(
+        "Site 3 Quiet",
+        false,
+        true,
+        false,
+        false,
+        false,
+        None,
+        Some(w.payments),
+    )
+    .await?;
+    let sp_hides = insert_page(
+        "Site 4 Hides",
+        true,
+        false,
+        false,
+        false,
+        false,
+        None,
+        Some(w.payments),
+    )
+    .await?;
+    let sp_only_scoped = insert_page(
+        "Site 5 Scoped Only",
+        true,
+        true,
+        true,
+        false,
+        false,
+        None,
+        Some(w.payments),
+    )
+    .await?;
+    let sp_private_only = insert_page(
+        "Site 6 Private Subscribers",
+        true,
+        true,
+        false,
+        false,
+        true,
+        None,
+        Some(w.payments),
+    )
+    .await?;
+    let sp_unlinked_a = insert_page(
+        "Site 1 Unlinked",
+        true,
+        true,
+        false,
+        false,
+        false,
+        None,
+        Some(w.payments),
+    )
+    .await?;
+    let sp_unlinked_b = insert_page(
+        "Site 9 Unlinked Secret",
+        true,
+        true,
+        false,
+        false,
+        false,
+        None,
+        Some(w.search),
+    )
+    .await?;
+    let sp_archived = insert_page(
+        "Site 7 Archived",
+        true,
+        true,
+        false,
+        true,
+        false,
+        None,
+        Some(w.payments),
+    )
+    .await?;
+
+    // Link direct monitor resources and one monitor-group resource.
+    for sp in [
+        sp_payments,
+        sp_quiet,
+        sp_hides,
+        sp_only_scoped,
+        sp_private_only,
+        sp_archived,
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "StatusPageResource" (
+                   "_id", "version", "projectId", "statusPageId", "monitorId",
+                   "displayName", "order", "createdAt", "updatedAt"
+               )
+               VALUES (gen_random_uuid(), 1, $1, $2, $3, 'API', 1, NOW(), NOW())"#,
+        )
+        .bind(w.project)
+        .bind(sp)
+        .bind(monitor)
+        .execute(&w.pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "StatusPageResource" (
+               "_id", "version", "projectId", "statusPageId", "monitorGroupId",
+               "displayName", "order", "createdAt", "updatedAt"
+           )
+           VALUES (gen_random_uuid(), 1, $1, $2, $3, 'Core Group', 1, NOW(), NOW())"#,
+    )
+    .bind(w.project)
+    .bind(sp_group_search)
+    .bind(monitor_group)
+    .execute(&w.pool)
+    .await?;
+
+    // Seed subscribers on sp_payments (testing all 5 channels + allowed domain + unconfirmed + unsubscribed).
+    let insert_sub = |sp: Uuid,
+                      email: Option<&'static str>,
+                      phone: Option<&'static str>,
+                      slack: Option<&'static str>,
+                      teams: Option<&'static str>,
+                      webhook: Option<&'static str>,
+                      confirmed: bool,
+                      unsubscribed: bool| {
+        let pool = w.pool.clone();
+        let project = w.project;
+        async move {
+            sqlx::query(
+                r#"INSERT INTO "StatusPageSubscriber" (
+                       "_id", "version", "projectId", "statusPageId",
+                       "subscriberEmail", "subscriberPhone",
+                       "slackIncomingWebhookUrl", "microsoftTeamsIncomingWebhookUrl",
+                       "subscriberWebhook",
+                       "isSubscriptionConfirmed", "isUnsubscribed",
+                       "createdAt", "updatedAt"
+                   )
+                   VALUES (gen_random_uuid(), 1, $1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), NOW())"#,
+            )
+            .bind(project)
+            .bind(sp)
+            .bind(email)
+            .bind(phone)
+            .bind(slack)
+            .bind(teams)
+            .bind(webhook)
+            .bind(confirmed)
+            .bind(unsubscribed)
+            .execute(&pool)
+            .await?;
+            Ok::<(), sqlx::Error>(())
+        }
+    };
+    // Allowed domain matches acme.com & subdomain eu.acme.com; blocks other.org!
+    insert_sub(
+        sp_payments,
+        Some("alice@acme.com"),
+        None,
+        None,
+        None,
+        None,
+        true,
+        false,
+    )
+    .await?;
+    insert_sub(
+        sp_payments,
+        Some("bob@eu.acme.com"),
+        None,
+        None,
+        None,
+        None,
+        true,
+        false,
+    )
+    .await?;
+    insert_sub(
+        sp_payments,
+        Some("blocked@other.org"),
+        None,
+        None,
+        None,
+        None,
+        true,
+        false,
+    )
+    .await?;
+    insert_sub(
+        sp_payments,
+        Some("unconfirmed@acme.com"),
+        None,
+        None,
+        None,
+        None,
+        false,
+        false,
+    )
+    .await?;
+    insert_sub(
+        sp_payments,
+        Some("unsub@acme.com"),
+        None,
+        None,
+        None,
+        None,
+        true,
+        true,
+    )
+    .await?;
+    insert_sub(
+        sp_payments,
+        None,
+        Some("+14155550101"),
+        None,
+        None,
+        None,
+        true,
+        false,
+    )
+    .await?;
+    insert_sub(
+        sp_payments,
+        None,
+        None,
+        Some("https://hooks.slack.com/services/T/B/X"),
+        None,
+        None,
+        true,
+        false,
+    )
+    .await?;
+    insert_sub(
+        sp_payments,
+        None,
+        None,
+        None,
+        Some("https://outlook.office.com/webhook/T"),
+        None,
+        true,
+        false,
+    )
+    .await?;
+    insert_sub(
+        sp_payments,
+        None,
+        None,
+        None,
+        None,
+        Some("https://example.com/hook"),
+        true,
+        false,
+    )
+    .await?;
+    insert_sub(
+        sp_group_search,
+        Some("search@example.com"),
+        None,
+        None,
+        None,
+        None,
+        true,
+        false,
+    )
+    .await?;
+
+    // Private-user-only page: only private user's email counts; outsider email and SMS are skipped!
+    sqlx::query(
+        r#"INSERT INTO "StatusPagePrivateUser" (
+               "_id", "version", "projectId", "statusPageId", "email", "createdAt", "updatedAt"
+           )
+           VALUES (gen_random_uuid(), 1, $1, $2, 'vip@acme.com', NOW(), NOW())"#,
+    )
+    .bind(w.project)
+    .bind(sp_private_only)
+    .execute(&w.pool)
+    .await?;
+    insert_sub(
+        sp_private_only,
+        Some("VIP@acme.com"),
+        None,
+        None,
+        None,
+        None,
+        true,
+        false,
+    )
+    .await?;
+    insert_sub(
+        sp_private_only,
+        Some("stranger@acme.com"),
+        None,
+        None,
+        None,
+        None,
+        true,
+        false,
+    )
+    .await?;
+    insert_sub(
+        sp_private_only,
+        None,
+        Some("+14155550199"),
+        None,
+        None,
+        None,
+        true,
+        false,
+    )
+    .await?;
+
+    // 1. Unscoped draft with monitor:
+    //    - notified: sp_payments (2 email, 1 sms, 1 slack, 1 teams, 1 webhook),
+    //                sp_private_only (1 email, 0 sms),
+    //                sp_group_search (1 email, via MonitorGroup!)
+    //    - excluded: sp_quiet (NotificationsOff), sp_hides (HidesIncidents),
+    //                sp_only_scoped (OnlyShowsScopedIncidents)
+    //    - sp_archived omitted completely.
+    let (status, headers, unscoped) = w
+        .send(
+            Method::POST,
+            "/incident/subscriber-audience",
+            &w.headers(),
+            Some(json!({ "monitorIds": [monitor.to_string()], "statusPageIds": [] })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{unscoped}");
+    assert_eq!(
+        headers.get("cache-control").and_then(|v| v.to_str().ok()),
+        Some("no-store, no-cache, must-revalidate, private")
+    );
+    assert_eq!(
+        unscoped,
+        json!({
+            "hasMonitors": true,
+            "isScoped": false,
+            "isHiddenFromStatusPages": false,
+            "statusPages": [
+                {
+                    "statusPageId": sp_payments.to_string(),
+                    "name": "Site 2 Payments",
+                    "subscriberCounts": { "email": 2, "sms": 1, "slack": 1, "microsoftTeams": 1, "webhook": 1 }
+                },
+                {
+                    "statusPageId": sp_private_only.to_string(),
+                    "name": "Site 6 Private Subscribers",
+                    "subscriberCounts": { "email": 1, "sms": 0, "slack": 0, "microsoftTeams": 0, "webhook": 0 }
+                },
+                {
+                    "statusPageId": sp_group_search.to_string(),
+                    "name": "Site 10 Search",
+                    "subscriberCounts": { "email": 1, "sms": 0, "slack": 0, "microsoftTeams": 0, "webhook": 0 }
+                }
+            ],
+            "hiddenStatusPageCount": 0,
+            "excludedStatusPages": [
+                { "statusPageId": sp_quiet.to_string(), "name": "Site 3 Quiet", "reason": "NotificationsOff" },
+                { "statusPageId": sp_hides.to_string(), "name": "Site 4 Hides", "reason": "HidesIncidents" },
+                { "statusPageId": sp_only_scoped.to_string(), "name": "Site 5 Scoped Only", "reason": "OnlyShowsScopedIncidents" }
+            ],
+            "selectedStatusPagesNotListingMonitors": []
+        })
+    );
+
+    // 2. Scoped saved incident (private -> isHiddenFromStatusPages = true), scoped to:
+    //    sp_payments (already notified), sp_only_scoped (now IN scope!), sp_group_search,
+    //    sp_unlinked_a, sp_unlinked_b.
+    //    sp_quiet, sp_hides, sp_private_only are OutsideIncidentScope!
+    let inc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" (
+               "_id", "version", "projectId", "title", "slug",
+               "currentIncidentStateId", "incidentSeverityId",
+               "incidentNumber", "incidentNumberWithPrefix",
+               "isVisibleOnStatusPage", "isPrivate", "isScopedToStatusPages",
+               "statusPagesNotifiedOnCreation",
+               "createdAt", "updatedAt"
+           )
+           VALUES ($1, 1, $2, 'Scoped Incident', $1::text, $3, $4, 42, 'INC-42',
+                   TRUE, TRUE, TRUE, $5, NOW(), NOW())"#,
+    )
+    .bind(inc_id)
+    .bind(w.project)
+    .bind(w.state_id)
+    .bind(w.severity)
+    .bind(json!([sp_payments.to_string()]))
+    .execute(&w.pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+        .bind(inc_id)
+        .bind(monitor)
+        .execute(&w.pool)
+        .await?;
+    for sp in [
+        sp_payments,
+        sp_only_scoped,
+        sp_group_search,
+        sp_unlinked_a,
+        sp_unlinked_b,
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "IncidentStatusPage" ("incidentId", "statusPageId") VALUES ($1, $2)"#,
+        )
+        .bind(inc_id)
+        .bind(sp)
+        .execute(&w.pool)
+        .await?;
+    }
+
+    let (status, _, retry_owner) = w
+        .send(
+            Method::POST,
+            "/incident/subscriber-audience",
+            &w.headers(),
+            Some(json!({
+                "incidentId": inc_id.to_string(),
+                "excludeStatusPagesNotifiedOnCreation": true
+            })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{retry_owner}");
+    assert_eq!(
+        retry_owner,
+        json!({
+            "hasMonitors": true,
+            "isScoped": true,
+            "isHiddenFromStatusPages": true,
+            "statusPages": [
+                {
+                    "statusPageId": sp_only_scoped.to_string(),
+                    "name": "Site 5 Scoped Only",
+                    "subscriberCounts": { "email": 0, "sms": 0, "slack": 0, "microsoftTeams": 0, "webhook": 0 }
+                },
+                {
+                    "statusPageId": sp_group_search.to_string(),
+                    "name": "Site 10 Search",
+                    "subscriberCounts": { "email": 1, "sms": 0, "slack": 0, "microsoftTeams": 0, "webhook": 0 }
+                }
+            ],
+            "hiddenStatusPageCount": 0,
+            "excludedStatusPages": [
+                { "statusPageId": sp_payments.to_string(), "name": "Site 2 Payments", "reason": "AlreadyNotified" },
+                { "statusPageId": sp_quiet.to_string(), "name": "Site 3 Quiet", "reason": "OutsideIncidentScope" },
+                { "statusPageId": sp_hides.to_string(), "name": "Site 4 Hides", "reason": "OutsideIncidentScope" },
+                { "statusPageId": sp_private_only.to_string(), "name": "Site 6 Private Subscribers", "reason": "OutsideIncidentScope" }
+            ],
+            "selectedStatusPagesNotListingMonitors": [
+                { "statusPageId": sp_unlinked_a.to_string(), "name": "Site 1 Unlinked" },
+                { "statusPageId": sp_unlinked_b.to_string(), "name": "Site 9 Unlinked Secret" }
+            ]
+        })
+    );
+
+    // 3. Label-scoped caller: holds CreateIncidentPublicNote + ReadProjectIncident + owner of the
+    //    private incident, and ReadProjectStatusPage ONLY on the Payments label (NOT Search).
+    //    - sp_group_search (Search label) is NOT named in statusPages -> hiddenStatusPageCount == 1!
+    //    - sp_unlinked_b (Search label) is omitted from selectedStatusPagesNotListingMonitors!
+    sqlx::query(
+        r#"INSERT INTO "IncidentOwnerUser" (
+               "_id", "version", "projectId", "incidentId", "userId",
+               "isOwnerNotified", "createdAt", "updatedAt"
+           )
+           VALUES (gen_random_uuid(), 1, $1, $2, $3, TRUE, NOW(), NOW())"#,
+    )
+    .bind(w.project)
+    .bind(inc_id)
+    .bind(w.reader)
+    .execute(&w.pool)
+    .await?;
+    w.set_permissions(vec![
+        grant("CreateIncidentPublicNote", w.team_a, "Team A"),
+        grant("ReadProjectIncident", w.team_a, "Team A"),
+        UserPermission::allow("ReadProjectStatusPage")
+            .with_team(w.team_a.to_string(), Some("Team A"))
+            .with_labels(vec![w.payments.to_string()]),
+    ]);
+
+    let (status, _, label_scoped) = w
+        .send(
+            Method::POST,
+            "/incident/subscriber-audience",
+            &w.headers(),
+            Some(json!({
+                "incidentId": inc_id.to_string(),
+                "excludeStatusPagesNotifiedOnCreation": true
+            })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{label_scoped}");
+    assert_eq!(label_scoped["hiddenStatusPageCount"], 1);
+    assert_eq!(
+        label_scoped["statusPages"],
+        json!([{
+            "statusPageId": sp_only_scoped.to_string(),
+            "name": "Site 5 Scoped Only",
+            "subscriberCounts": { "email": 0, "sms": 0, "slack": 0, "microsoftTeams": 0, "webhook": 0 }
+        }])
+    );
+    assert_eq!(
+        label_scoped["selectedStatusPagesNotListingMonitors"],
+        json!([{
+            "statusPageId": sp_unlinked_a.to_string(),
+            "name": "Site 1 Unlinked"
+        }])
+    );
+
+    // A standalone notice reaches picked pages, exposing only readable names and counts.
+    let (status, _, no_monitors) = w
+        .send(
+            Method::POST,
+            "/incident/subscriber-audience",
+            &w.headers(),
+            Some(json!({
+                "monitorIds": [],
+                "statusPageIds": [sp_payments.to_string(), sp_unlinked_a.to_string(), sp_unlinked_b.to_string()]
+            })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{no_monitors}");
+    assert_eq!(
+        no_monitors,
+        json!({
+            "hasMonitors": false,
+            "isScoped": true,
+            "isHiddenFromStatusPages": false,
+            "statusPages": [
+                {
+                    "statusPageId": sp_unlinked_a.to_string(), "name": "Site 1 Unlinked",
+                    "subscriberCounts": { "email": 0, "sms": 0, "slack": 0, "microsoftTeams": 0, "webhook": 0 }
+                },
+                {
+                    "statusPageId": sp_payments.to_string(), "name": "Site 2 Payments",
+                    "subscriberCounts": { "email": 2, "sms": 1, "slack": 1, "microsoftTeams": 1, "webhook": 1 }
+                }
+            ],
+            "hiddenStatusPageCount": 1,
+            "excludedStatusPages": [],
+            "selectedStatusPagesNotListingMonitors": []
+        })
+    );
+
+    Ok(())
+}

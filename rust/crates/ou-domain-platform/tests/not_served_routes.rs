@@ -1218,9 +1218,10 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
     }
 
     // An action none of Node's routes is: a path Node does not serve. Every Data Observability
-    // action is served, so a path of none of them is the app's to answer as Node's 404.
+    // and `/api/data-store/:id/*` action is served, so a path of none of them is the app's to
+    // answer as Node's 404.
     for uri in [
-        format!("/api/data-store/{id}/everything"),
+        format!("/api/data-security-issue/{id}/everything"),
         "/api/security-case/setup/everything".to_string(),
     ] {
         assert_eq!(

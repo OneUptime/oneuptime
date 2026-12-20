@@ -72,8 +72,6 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 
 ## 메트릭
 
-This release records the records that call for notifications, the messages handed to providers, how long each provider took and how the providers said they ended, and not yet `notification.time_to_send` and `notification.send.lag`: the panels and objectives that read those stay empty.
-
 | 메트릭 | 유형 | 단위 | 답하는 질문 |
 | --- | --- | --- | --- |
 | `notification.trigger.count` | 카운터 | `1` | 알림을 필요로 한 레코드의 수 |

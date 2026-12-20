@@ -312,6 +312,9 @@ pub struct NotificationAbout {
     /// through the project's default config. Node's `SmsService` was handed the page's config
     /// or none (`ProjectCallSMSConfig.isProjectDefault`: "This does not affect status pages").
     pub is_to_status_page_subscriber: bool,
+    /// Custom notification channel identity (`notification.custom_channel.id` and `.name`) for
+    /// custom-channel pages and notifications.
+    pub custom_channel: Option<CustomChannelIdentity>,
 }
 
 impl NotificationAbout {
@@ -750,15 +753,21 @@ impl ChannelDispatcher {
     }
 
     /// What OneUptime Health > Delivery is told of one message about `about` on `channel`
-    /// (`startDispatch`): an on-call page's notification when it has one, for its project.
+    /// (`startDispatch`): an on-call page's notification when it has one, for its project, and
+    /// which custom channel took it when `channel` is [`DeliveryChannel::CustomChannel`].
     fn start_delivery(
         &self,
         channel: DeliveryChannel,
         about: &NotificationAbout,
     ) -> DeliveryDispatch {
-        DeliveryDispatch::start(channel)
+        let dispatch = DeliveryDispatch::start(channel)
             .on_call_page(about.user_on_call_log_timeline_id.is_some())
-            .for_project(about.project_id)
+            .for_project(about.project_id);
+        if channel == DeliveryChannel::CustomChannel {
+            dispatch.to_custom_channel(about.custom_channel.clone())
+        } else {
+            dispatch
+        }
     }
 
     /// Writes the send result and tells the observer.

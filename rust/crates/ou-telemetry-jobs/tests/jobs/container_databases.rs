@@ -19,6 +19,12 @@ use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use std::fmt;
+use std::sync::{Arc, Mutex};
+use tracing::field::{Field, Visit};
+use tracing::instrument::WithSubscriber;
+use tracing::span::{Attributes, Id, Record};
+use tracing::{Event, Metadata, Subscriber};
 use uuid::Uuid;
 
 /// The project the expected entity keys were computed for.
@@ -861,5 +867,395 @@ async fn a_workload_takes_over_the_endpoints_of_the_workload_that_went_away() ->
         .find(|(id, _)| *id == gone)
         .ok_or("the Deployment's database")?;
     assert_eq!(old.1.instance_count, Some(0));
+    Ok(())
+}
+
+/// Captures formatted `tracing` messages emitted on the test's thread without pulling in
+/// `tracing_subscriber`.
+#[derive(Clone, Default)]
+struct CapturedLogs {
+    lines: Arc<Mutex<Vec<String>>>,
+}
+
+struct MessageVisitor(String);
+
+impl Visit for MessageVisitor {
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        }
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "message" {
+            self.0 = value.to_string();
+        }
+    }
+}
+
+impl Subscriber for CapturedLogs {
+    fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &Id, _values: &Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
+
+    fn event(&self, event: &Event<'_>) {
+        let mut visitor = MessageVisitor(String::new());
+        event.record(&mut visitor);
+        if !visitor.0.is_empty() {
+            if let Ok(mut lines) = self.lines.lock() {
+                lines.push(visitor.0);
+            }
+        }
+    }
+
+    fn enter(&self, _span: &Id) {}
+
+    fn exit(&self, _span: &Id) {}
+}
+
+impl CapturedLogs {
+    fn snapshot(&self) -> Vec<String> {
+        self.lines
+            .lock()
+            .map(|lines| lines.clone())
+            .unwrap_or_default()
+    }
+}
+
+fn valkey_pod_spec() -> Value {
+    json!({
+        "containers": [{
+            "name": "valkey",
+            "image": "valkey/valkey:8.0",
+            "ports": [{ "containerPort": 6379 }]
+        }]
+    })
+}
+
+/// #15825: `adopt_same_workload_of_engine_family` logs the re-key message only when its guarded
+/// `UPDATE` actually changed a row (`rows_affected() > 0`), never when another run won the row.
+#[tokio::test]
+async fn rekeying_an_engine_family_workload_logs_only_when_the_guarded_write_changed_a_row(
+) -> TestResult {
+    // 1. Uncontested re-key: the guarded UPDATE changes the row and logs once.
+    {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project = seed_project(&pool).await?;
+        let cluster = seed_parent(
+            &pool,
+            project,
+            "KubernetesCluster",
+            "clusterIdentifier",
+            "Production",
+            "prod-k8s",
+        )
+        .await?;
+        let server_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "DatabaseServer" ("_id", "createdAt", "updatedAt", "version", "projectId", name, slug,
+                   "databaseIdentifier", "workloadIdentifier", "dbSystem", "discoverySource",
+                   "workloadKind", "workloadName", "kubernetesNamespace", "kubernetesClusterId",
+                   "instanceCount", "lastSeenAt", "workloadLastSeenAt", "isArchived")
+               VALUES ($1, NOW() - INTERVAL '30 days', NOW(), 1, $2, 'Valkey cache/sessions', 'valkey-cache-sessions',
+                       'valkey|kubernetes:prod-k8s/cache/statefulset/sessions',
+                       'valkey|kubernetes:prod-k8s/cache/statefulset/sessions', 'valkey', 'kubernetes',
+                       'StatefulSet', 'sessions', 'cache', $3, 1, NOW() - INTERVAL '2 hours',
+                       NOW() - INTERVAL '2 hours', false)"#,
+        )
+        .bind(server_id)
+        .bind(project)
+        .bind(cluster)
+        .execute(&pool)
+        .await?;
+        seed_pod(
+            &pool,
+            project,
+            cluster,
+            "cache",
+            "sessions-0",
+            json!({ "items": [{ "kind": "StatefulSet", "name": "sessions" }] }),
+            valkey_pod_spec(),
+            serving(60),
+            120,
+        )
+        .await?;
+        let logs = CapturedLogs::default();
+        let d = deps(&pool);
+
+        run(&d).with_subscriber(logs.clone()).await?;
+
+        let rekey_lines: Vec<String> = logs
+            .snapshot()
+            .into_iter()
+            .filter(|line| line.contains("the same workload under an engine of the same family"))
+            .collect();
+        assert_eq!(
+            rekey_lines.len(),
+            1,
+            "expected 1 re-key log: {rekey_lines:?}"
+        );
+        assert!(rekey_lines[0].contains("redis|kubernetes:prod-k8s/cache/statefulset/sessions"));
+        let updated_id: Option<String> = sqlx::query_scalar(
+            r#"SELECT "workloadIdentifier" FROM "DatabaseServer" WHERE _id = $1"#,
+        )
+        .bind(server_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            updated_id.as_deref(),
+            Some("redis|kubernetes:prod-k8s/cache/statefulset/sessions")
+        );
+    }
+
+    // 2. Contended re-key (guarded UPDATE affects 0 rows): must NOT log the re-key message.
+    {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project = seed_project(&pool).await?;
+        let cluster = seed_parent(
+            &pool,
+            project,
+            "KubernetesCluster",
+            "clusterIdentifier",
+            "Production",
+            "prod-k8s",
+        )
+        .await?;
+        let server_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "DatabaseServer" ("_id", "createdAt", "updatedAt", "version", "projectId", name, slug,
+                   "databaseIdentifier", "workloadIdentifier", "dbSystem", "discoverySource",
+                   "workloadKind", "workloadName", "kubernetesNamespace", "kubernetesClusterId",
+                   "instanceCount", "lastSeenAt", "workloadLastSeenAt", "isArchived")
+               VALUES ($1, NOW() - INTERVAL '30 days', NOW(), 1, $2, 'Valkey cache/sessions', 'valkey-cache-sessions',
+                       'valkey|kubernetes:prod-k8s/cache/statefulset/sessions',
+                       'valkey|kubernetes:prod-k8s/cache/statefulset/sessions', 'valkey', 'kubernetes',
+                       'StatefulSet', 'sessions', 'cache', $3, 1, NOW() - INTERVAL '2 hours',
+                       NOW() - INTERVAL '2 hours', false)"#,
+        )
+        .bind(server_id)
+        .bind(project)
+        .bind(cluster)
+        .execute(&pool)
+        .await?;
+        // Simulate another concurrent run winning the re-key between SELECT and UPDATE so the
+        // guarded UPDATE returns Ok with rows_affected() == 0.
+        sqlx::query(
+            r#"CREATE FUNCTION skip_rekey_update() RETURNS trigger AS $$
+               BEGIN
+                   IF OLD."workloadIdentifier" = 'valkey|kubernetes:prod-k8s/cache/statefulset/sessions'
+                      AND NEW."workloadIdentifier" = 'redis|kubernetes:prod-k8s/cache/statefulset/sessions' THEN
+                       RETURN NULL;
+                   END IF;
+                   RETURN NEW;
+               END;
+               $$ LANGUAGE plpgsql"#,
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"CREATE TRIGGER skip_rekey_update_trigger
+               BEFORE UPDATE ON "DatabaseServer"
+               FOR EACH ROW EXECUTE FUNCTION skip_rekey_update()"#,
+        )
+        .execute(&pool)
+        .await?;
+        seed_pod(
+            &pool,
+            project,
+            cluster,
+            "cache",
+            "sessions-0",
+            json!({ "items": [{ "kind": "StatefulSet", "name": "sessions" }] }),
+            valkey_pod_spec(),
+            serving(60),
+            120,
+        )
+        .await?;
+        let logs = CapturedLogs::default();
+        let d = deps(&pool);
+
+        run(&d).with_subscriber(logs.clone()).await?;
+
+        let rekey_lines: Vec<String> = logs
+            .snapshot()
+            .into_iter()
+            .filter(|line| line.contains("the same workload under an engine of the same family"))
+            .collect();
+        assert!(
+            rekey_lines.is_empty(),
+            "must not log re-key when guarded UPDATE matched 0 rows: {rekey_lines:?}"
+        );
+    }
+
+    Ok(())
+}
+
+/// #15825: `zero_unseen_workloads` counts a workload as scaled to zero only when its guarded
+/// `UPDATE` actually changed a row (`rows_affected() > 0`), never when a concurrent run won.
+#[tokio::test]
+async fn zeroing_an_unseen_workload_counts_scaled_to_zero_only_when_the_guarded_write_changed_a_row(
+) -> TestResult {
+    // 1. Uncontested zeroing: instanceCount becomes 0 and summary logs "1 scaled to zero".
+    {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project = seed_project(&pool).await?;
+        let cluster = seed_parent(
+            &pool,
+            project,
+            "KubernetesCluster",
+            "clusterIdentifier",
+            "Production",
+            "prod-k8s",
+        )
+        .await?;
+        let gone = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "DatabaseServer" ("_id", "createdAt", "updatedAt", "version", "projectId", name, slug,
+                   "databaseIdentifier", "workloadIdentifier", "dbSystem", "discoverySource",
+                   "workloadKind", "workloadName", "kubernetesNamespace", "kubernetesClusterId",
+                   "instanceCount", "lastSeenAt", "workloadLastSeenAt", "isArchived")
+               VALUES ($1, NOW() - INTERVAL '30 days', NOW(), 1, $2, 'PostgreSQL data/pg', 'postgresql-data-pg',
+                       'postgresql|kubernetes:prod-k8s/data/statefulset/pg',
+                       'postgresql|kubernetes:prod-k8s/data/statefulset/pg', 'postgresql', 'kubernetes',
+                       'StatefulSet', 'pg', 'data', $3, 2, NOW() - INTERVAL '1 hour',
+                       NOW() - INTERVAL '1 hour', false)"#,
+        )
+        .bind(gone)
+        .bind(project)
+        .bind(cluster)
+        .execute(&pool)
+        .await?;
+        // A live unrelated pod proves the cluster's agent is still reporting inventory.
+        seed_pod(
+            &pool,
+            project,
+            cluster,
+            "web",
+            "proxy-0",
+            json!({ "items": [{ "kind": "ReplicaSet", "name": "proxy-abc" }] }),
+            json!({ "containers": [{ "name": "proxy", "image": "nginx:1.27" }] }),
+            serving(60),
+            120,
+        )
+        .await?;
+
+        let logs = CapturedLogs::default();
+        let d = deps(&pool);
+
+        run(&d).with_subscriber(logs.clone()).await?;
+
+        let count: Option<i32> =
+            sqlx::query_scalar(r#"SELECT "instanceCount" FROM "DatabaseServer" WHERE _id = $1"#)
+                .bind(gone)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(count, Some(0));
+        let summary_lines: Vec<String> = logs
+            .snapshot()
+            .into_iter()
+            .filter(|line| line.contains("1 scaled to zero"))
+            .collect();
+        assert_eq!(
+            summary_lines.len(),
+            1,
+            "expected '1 scaled to zero' summary when guarded UPDATE succeeded: {:?}",
+            logs.snapshot()
+        );
+    }
+
+    // 2. Contended zeroing (guarded UPDATE affects 0 rows): instanceCount untouched, not counted.
+    {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project = seed_project(&pool).await?;
+        let cluster = seed_parent(
+            &pool,
+            project,
+            "KubernetesCluster",
+            "clusterIdentifier",
+            "Production",
+            "prod-k8s",
+        )
+        .await?;
+        let gone = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "DatabaseServer" ("_id", "createdAt", "updatedAt", "version", "projectId", name, slug,
+                   "databaseIdentifier", "workloadIdentifier", "dbSystem", "discoverySource",
+                   "workloadKind", "workloadName", "kubernetesNamespace", "kubernetesClusterId",
+                   "instanceCount", "lastSeenAt", "workloadLastSeenAt", "isArchived")
+               VALUES ($1, NOW() - INTERVAL '30 days', NOW(), 1, $2, 'PostgreSQL data/pg', 'postgresql-data-pg',
+                       'postgresql|kubernetes:prod-k8s/data/statefulset/pg',
+                       'postgresql|kubernetes:prod-k8s/data/statefulset/pg', 'postgresql', 'kubernetes',
+                       'StatefulSet', 'pg', 'data', $3, 2, NOW() - INTERVAL '1 hour',
+                       NOW() - INTERVAL '1 hour', false)"#,
+        )
+        .bind(gone)
+        .bind(project)
+        .bind(cluster)
+        .execute(&pool)
+        .await?;
+        // Simulate another run updating instanceCount between SELECT and UPDATE so the guarded
+        // UPDATE returns Ok with rows_affected() == 0.
+        sqlx::query(
+            r#"CREATE FUNCTION skip_zero_update() RETURNS trigger AS $$
+               BEGIN
+                   IF NEW."instanceCount" = 0 AND OLD."instanceCount" = 2 THEN
+                       RETURN NULL;
+                   END IF;
+                   RETURN NEW;
+               END;
+               $$ LANGUAGE plpgsql"#,
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"CREATE TRIGGER skip_zero_update_trigger
+               BEFORE UPDATE ON "DatabaseServer"
+               FOR EACH ROW EXECUTE FUNCTION skip_zero_update()"#,
+        )
+        .execute(&pool)
+        .await?;
+        seed_pod(
+            &pool,
+            project,
+            cluster,
+            "web",
+            "proxy-0",
+            json!({ "items": [{ "kind": "ReplicaSet", "name": "proxy-abc" }] }),
+            json!({ "containers": [{ "name": "proxy", "image": "nginx:1.27" }] }),
+            serving(60),
+            120,
+        )
+        .await?;
+
+        let logs = CapturedLogs::default();
+        let d = deps(&pool);
+
+        run(&d).with_subscriber(logs.clone()).await?;
+
+        let count: Option<i32> =
+            sqlx::query_scalar(r#"SELECT "instanceCount" FROM "DatabaseServer" WHERE _id = $1"#)
+                .bind(gone)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(count, Some(2));
+        let summary_lines: Vec<String> = logs
+            .snapshot()
+            .into_iter()
+            .filter(|line| line.contains("scaled to zero"))
+            .collect();
+        assert!(
+            summary_lines.is_empty(),
+            "must not count or log scaled to zero when guarded UPDATE matched 0 rows: {summary_lines:?}"
+        );
+    }
+
     Ok(())
 }

@@ -118,7 +118,8 @@ fn server_sts_region(env: &EnvSource) -> &'static str {
 #[derive(Clone)]
 pub struct Clouds {
     pub(crate) http: reqwest::Client,
-    pub(crate) endpoints: Endpoints,
+    /// Where each cloud API is reached (real hosts in production, or a local test base URL).
+    pub endpoints: Endpoints,
     aws_identity: AwsIdentity,
     /// How many times a call is sent, at most, when its cloud fails for now.
     pub(crate) attempts: u32,

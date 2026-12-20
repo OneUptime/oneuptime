@@ -58,7 +58,7 @@ pub(crate) struct Frame {
 
 /// A frame's file as a path relative to its repository, or none when it is a library's or
 /// the runtime's (`normalizeCandidatePath`).
-pub(crate) fn normalize_path(raw: &str) -> Option<String> {
+pub fn normalize_path(raw: &str) -> Option<String> {
     let path = raw.trim().replace('\\', "/");
     // `<anonymous>`, `<frozen importlib._bootstrap>` and friends are not files.
     if path.contains(['<', '>']) {

@@ -145,6 +145,11 @@ impl RepositoryReaders {
         self
     }
 
+    /// The database service the repositories are read through.
+    pub fn service(&self) -> &Arc<PgService> {
+        &self.db
+    }
+
     /// The GitHub App GitHub's repositories are read through, when this server has one.
     pub(crate) fn github_app(&self) -> Option<&Arc<GitHubApp>> {
         self.github_app.as_ref()

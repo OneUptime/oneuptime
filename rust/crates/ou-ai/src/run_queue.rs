@@ -235,7 +235,8 @@ const QUEUED_RUN_TYPES: [&str; 4] = [
 
 /// Sends a queued run to the workers (`sendToWorkers`): one whose job is still waiting is not
 /// sent twice, and a run is claimed by one worker however often it is sent.
-pub(crate) async fn send_to_workers(
+/// Enqueues an `AIInvestigation` job for an already-created `AIRun` row.
+pub async fn send_to_workers(
     pool: &PgPool,
     run_id: Uuid,
     project_id: Uuid,
@@ -266,7 +267,8 @@ pub async fn hand_off_settled_investigation(
 ) -> Option<RuleEvaluationOutcome> {
     let run = async {
         let row = sqlx::query(
-            r#"SELECT "projectId", "triggeredByIncidentId", "triggeredByAlertId" FROM "AIRun"
+            r#"SELECT "projectId", "triggeredByIncidentId", "triggeredByAlertId", "coveredAlertIds"
+                 FROM "AIRun"
                 WHERE "_id" = $1 AND "runType" = 'Investigation' AND "deletedAt" IS NULL
                   AND "followUpForAlertId" IS NULL AND COALESCE("ruleWaitMinutes", 0) <= 0"#,
         )
@@ -278,20 +280,39 @@ pub async fn hand_off_settled_investigation(
                 row.try_get::<Uuid, _>("projectId")?,
                 row.try_get::<Option<Uuid>, _>("triggeredByIncidentId")?,
                 row.try_get::<Option<Uuid>, _>("triggeredByAlertId")?,
+                row.try_get::<Option<serde_json::Value>, _>("coveredAlertIds")?,
             ))
         })
         .transpose()
     };
-    let asked = match run.await {
-        Ok(Some((project_id, Some(incident), _))) => {
-            evaluate_rules_for_incident(pool, project_id, incident).await
-        }
-        Ok(Some((project_id, None, Some(alert)))) => {
-            evaluate_rules_for_alert(pool, project_id, alert).await
+    let (asked, covered_handoff) = match run.await {
+        Ok(Some((project_id, Some(incident), _, _))) => (
+            evaluate_rules_for_incident(pool, project_id, incident).await,
+            None,
+        ),
+        Ok(Some((project_id, None, Some(alert), covered_val))) => {
+            let primary = evaluate_rules_for_alert(pool, project_id, alert).await;
+            let covered_ids =
+                crate::investigation_coverage::parse_covered_alert_ids(covered_val.as_ref());
+            (primary, Some((project_id, alert, covered_ids)))
         }
         Ok(_) => return None,
-        Err(error) => Err(error.to_string()),
+        Err(error) => (Err(error.to_string()), None),
     };
+    if let Some((project_id, primary_alert_id, covered_ids)) = covered_handoff {
+        for covered_alert_id in covered_ids {
+            if covered_alert_id == primary_alert_id {
+                continue;
+            }
+            if let Err(error) = evaluate_rules_for_alert(pool, project_id, covered_alert_id).await {
+                tracing::error!(
+                    %run_id,
+                    %covered_alert_id,
+                    "AI: could not ask the rules that fix a covered alert: {error}"
+                );
+            }
+        }
+    }
     asked
         .map_err(|error| {
             tracing::error!(%run_id, "AI: could not ask the rules that fix what was investigated: {error}");

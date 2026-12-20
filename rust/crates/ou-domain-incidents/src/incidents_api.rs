@@ -59,8 +59,11 @@ use uuid::Uuid;
 
 /// Maximum IDs per batch episode member add (`MAX_EPISODE_MEMBERS_PER_ADD`).
 pub const MAX_EPISODE_MEMBERS_PER_ADD: usize = 100;
-/// Maximum IDs accepted on `POST /incident/subscriber-audience`.
-pub const MAX_SUBSCRIBER_AUDIENCE_IDS: usize = 100;
+pub use crate::subscriber_audience::MAX_SUBSCRIBER_AUDIENCE_IDS;
+use crate::subscriber_audience::{
+    build_subscriber_audience, parse_subscriber_audience_request, SUBSCRIBER_AUDIENCE_PERMISSIONS,
+    SUBSCRIBER_AUDIENCE_REFUSAL,
+};
 /// Maximum accepted root cause length from a video call suggestion (`50,000`).
 pub const MAX_ACCEPTED_ROOT_CAUSE_LENGTH: usize = 50_000;
 /// Valid AI log kinds (`INCIDENT_ALERT_AI_LOG_KINDS`).
@@ -122,21 +125,6 @@ pub const AI_OUTCOMES_PART_OUTCOMES: &[(&str, &[&str])] = &[
 /// Maximum `skip` value accepted by `POST /ai-activity/outcomes/records`
 /// (`AI_OUTCOMES_SCAN_LIMIT`).
 pub const AI_OUTCOMES_SCAN_LIMIT: u64 = 5000;
-
-/// Who may see an incident's subscriber audience
-/// (`IncidentSubscriberAudienceBuilder.PERMISSIONS`).
-const SUBSCRIBER_AUDIENCE_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "IncidentAdmin",
-    "IncidentMember",
-    "CreateProjectIncident",
-    "EditProjectIncident",
-    "CreateIncidentPublicNote",
-];
-/// Node's refusal of a caller who holds none of `SUBSCRIBER_AUDIENCE_PERMISSIONS`.
-const SUBSCRIBER_AUDIENCE_REFUSAL: &str = "You do not have permission to see who this incident's status page notifications would reach. You need one of these permissions: Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Create Incident, Edit Incident, Create Incident Public Note.";
 
 /// Mounts all Wave 3 custom HTTP routes (paths relative to `/api`).
 pub fn router(state: Arc<IncidentsDomainState>) -> Router {
@@ -504,7 +492,7 @@ fn read_body_id(value: Option<&Value>, what: &str) -> Result<String, DomainError
 
 /// The text of an ID as `IncidentAPI.parseObjectID` reads one: a string, or a serialized
 /// `ObjectID` (`{"_type": "ObjectID", "value": ...}`). Any other value is no ID.
-fn id_text(value: &Value) -> Option<&str> {
+pub(crate) fn id_text(value: &Value) -> Option<&str> {
     if let Some(text) = value.as_str() {
         return Some(text);
     }
@@ -514,7 +502,7 @@ fn id_text(value: &Value) -> Option<&str> {
     value.get("value").and_then(Value::as_str)
 }
 
-fn parse_uuid_list(
+pub(crate) fn parse_uuid_list(
     val: Option<&Value>,
     field_name: &str,
     max: usize,
@@ -1046,145 +1034,9 @@ async fn get_subscriber_audience(
         ));
     }
 
-    let has_incident_id = body_map.get("incidentId").is_some_and(|v| !v.is_null());
-    let has_draft = body_map.get("monitorIds").is_some_and(|v| !v.is_null())
-        || body_map.get("statusPageIds").is_some_and(|v| !v.is_null());
-
-    if has_incident_id && has_draft {
-        return Err(DomainError::BadData(
-            "Send either incidentId, or monitorIds and statusPageIds - not both.".to_string(),
-        ));
-    }
-    if !has_incident_id && !has_draft {
-        return Err(DomainError::BadData(
-            "Send incidentId, or monitorIds and statusPageIds.".to_string(),
-        ));
-    }
-
-    let pages = state.incidents_store.list_status_pages(&project_id).await?;
-    let mut target_status_page_ids: HashSet<String> = HashSet::new();
-    let mut excluded_page_ids: HashSet<String> = HashSet::new();
-    let (has_monitors, is_scoped, is_hidden_from_status_pages);
-
-    if has_incident_id {
-        let raw_id = body_map
-            .get("incidentId")
-            .and_then(id_text)
-            .ok_or_else(|| DomainError::BadData("incidentId must be a valid ID.".to_string()))?;
-        let inc_id = parse_uuid(raw_id, "incidentId must be a valid ID.")?;
-        let incident = state
-            .incidents_store
-            .get_incident(&inc_id)
-            .await?
-            .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
-            .ok_or_else(|| DomainError::NotFound("Incident not found".to_string()))?;
-        // Read with the caller's props in Node: a private incident they may not see is not found.
-        let teams = caller_teams(&state, &props, &project_id).await;
-        if !can_access_related_record(&incident.privacy, &project_id, &props, &teams) {
-            return Err(DomainError::NotFound("Incident not found".to_string()));
-        }
-        has_monitors = !incident.monitor_ids.is_empty();
-        is_scoped = !incident.status_page_ids.is_empty();
-        is_hidden_from_status_pages =
-            incident.privacy.is_private || !incident.is_visible_on_status_page;
-        for sp_id in &incident.status_page_ids {
-            target_status_page_ids.insert(sp_id.to_lowercase());
-        }
-        for mon_id in &incident.monitor_ids {
-            if let Some(mon) = state.incidents_store.get_monitor(mon_id).await? {
-                for sp_id in &mon.status_page_ids {
-                    target_status_page_ids.insert(sp_id.to_lowercase());
-                }
-            }
-        }
-        if body_map
-            .get("excludeStatusPagesNotifiedOnCreation")
-            .and_then(Value::as_bool)
-            == Some(true)
-        {
-            for sp_id in &incident.status_pages_notified_on_creation {
-                excluded_page_ids.insert(sp_id.to_lowercase());
-            }
-        }
-    } else {
-        let monitor_ids = parse_uuid_list(
-            body_map.get("monitorIds"),
-            "monitorIds",
-            MAX_SUBSCRIBER_AUDIENCE_IDS,
-        )?;
-        let status_page_ids = parse_uuid_list(
-            body_map.get("statusPageIds"),
-            "statusPageIds",
-            MAX_SUBSCRIBER_AUDIENCE_IDS,
-        )?;
-        has_monitors = !monitor_ids.is_empty();
-        is_scoped = !status_page_ids.is_empty();
-        is_hidden_from_status_pages = false;
-        // `IncidentSubscriberAudienceBuilder.assertBelongToProject`: every monitor and every
-        // status page of a draft has to be one of the project's.
-        for mon_id in monitor_ids {
-            let mon = state
-                .incidents_store
-                .get_monitor(&mon_id)
-                .await?
-                .filter(|m| m.project_id.eq_ignore_ascii_case(&project_id))
-                .ok_or_else(|| {
-                    DomainError::BadData(
-                        "One or more of these monitors were not found in this project.".to_string(),
-                    )
-                })?;
-            for sp_id in mon.status_page_ids {
-                target_status_page_ids.insert(sp_id.to_lowercase());
-            }
-        }
-        if !status_page_ids
-            .iter()
-            .all(|id| pages.iter().any(|page| page.id.eq_ignore_ascii_case(id)))
-        {
-            return Err(DomainError::BadData(
-                "One or more of these status pages were not found in this project.".to_string(),
-            ));
-        }
-        target_status_page_ids.extend(status_page_ids);
-    }
-
-    let mut email_count = 0usize;
-    let mut sms_count = 0usize;
-    let mut webhook_count = 0usize;
-    let mut matched_pages = Vec::new();
-
-    for page in pages {
-        let pid = page.id.to_lowercase();
-        if target_status_page_ids.contains(&pid) && !excluded_page_ids.contains(&pid) {
-            if page.enable_notifications {
-                email_count += page.email_subscriber_count;
-                sms_count += page.sms_subscriber_count;
-                webhook_count += page.webhook_subscriber_count;
-            }
-            matched_pages.push(json!({
-                "statusPageId": page.id,
-                "name": page.name,
-                "enableNotifications": page.enable_notifications,
-                "subscriberCount": page.email_subscriber_count + page.sms_subscriber_count + page.webhook_subscriber_count,
-                "subscriberCounts": {
-                    "email": if page.enable_notifications { page.email_subscriber_count } else { 0 },
-                    "sms": if page.enable_notifications { page.sms_subscriber_count } else { 0 },
-                    "webhook": if page.enable_notifications { page.webhook_subscriber_count } else { 0 },
-                },
-            }));
-        }
-    }
-
-    Ok(json_no_cache(&json!({
-        "hasMonitors": has_monitors,
-        "isScoped": is_scoped,
-        "isHiddenFromStatusPages": is_hidden_from_status_pages,
-        "totalSubscribers": email_count + sms_count + webhook_count,
-        "emailSubscribers": email_count,
-        "smsSubscribers": sms_count,
-        "webhookSubscribers": webhook_count,
-        "statusPages": matched_pages,
-    })))
+    let request = parse_subscriber_audience_request(&body_map)?;
+    let audience = build_subscriber_audience(&state, &project_id, &props, request).await?;
+    Ok(json_no_cache(&json!(audience)))
 }
 
 async fn get_incident_public_note_reach(

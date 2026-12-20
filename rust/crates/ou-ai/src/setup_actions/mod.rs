@@ -20,8 +20,12 @@
 //! `create_workflow` ([`workflow`]).
 
 pub mod cards;
+pub mod health_fix;
+pub mod invite;
+pub mod ladder;
 pub mod monitor;
 pub mod monitor_records;
+pub mod paging;
 pub mod plan_limits;
 pub mod reads;
 pub mod runner;
@@ -291,12 +295,18 @@ pub trait SetupAction: Send + Sync + std::fmt::Debug {
 
 /// The actions Ask AI makes on this server, in the toolbox's order: the setup actions, then
 /// `create_workflow`.
-pub static ACTIONS: [&dyn SetupAction; 6] = [
+pub static ACTIONS: [&dyn SetupAction; 12] = [
+    &invite::InvitePeople,
+    &paging::SetUpPaging,
+    &paging::AddToOnCallPolicy,
+    &health_fix::ApplySetupHealthFix,
+    &ladder::SetHowToReachMe,
     &website::SetUpWebsiteMonitoring,
     &monitor::SetUpMonitor,
     &service_monitor::SetUpServiceMonitor,
     &slo::SetUpSlo,
     &status_page::PublishStatusPage,
+    &status_page::AddMonitorsToStatusPage,
     &workflow::CreateWorkflow,
 ];
 
@@ -341,11 +351,27 @@ pub fn arguments_the_schema_takes(
         .collect()
 }
 
+/// The permissions any of which lets one read `table` (`getReadPermissions`).
+pub fn read_permissions(table: &str) -> Vec<&'static str> {
+    find_table(table)
+        .map(|descriptor| ModelPermissions::for_table(descriptor).names(DatabaseRequestType::Read))
+        .unwrap_or_default()
+}
+
 /// The permissions any of which lets one create `table` (`getCreatePermissions`).
 pub fn create_permissions(table: &str) -> Vec<&'static str> {
     find_table(table)
         .map(|descriptor| {
             ModelPermissions::for_table(descriptor).names(DatabaseRequestType::Create)
+        })
+        .unwrap_or_default()
+}
+
+/// The permissions any of which lets one update `table` (`getUpdatePermissions`).
+pub fn update_permissions(table: &str) -> Vec<&'static str> {
+    find_table(table)
+        .map(|descriptor| {
+            ModelPermissions::for_table(descriptor).names(DatabaseRequestType::Update)
         })
         .unwrap_or_default()
 }
@@ -372,7 +398,7 @@ pub(crate) fn holds_any_of(held: &HeldPermissions, group: &[&str]) -> bool {
 }
 
 /// Whether the request is for this project alone (`isContextScopedToOneProject`).
-fn is_scoped_to_project(ctx: &SetupActionContext) -> bool {
+pub(crate) fn is_scoped_to_project(ctx: &SetupActionContext) -> bool {
     if ctx.props.is_root || ctx.props.is_master_admin {
         return true;
     }
@@ -400,7 +426,7 @@ fn permission_titles(permissions: &[&str]) -> String {
 
 /// What the model is told when the person may not use the action, and why
 /// (`describePermissionRefusal`, `getPermissionRefusal`).
-fn permission_refusal(
+pub(crate) fn permission_refusal(
     name: &str,
     held: &HeldPermissions,
     groups: &[Vec<&'static str>],
@@ -585,6 +611,17 @@ pub(crate) fn arg_string<'a>(args: &'a Map<String, Value>, key: &str) -> Option<
         .filter(|text| !text.is_empty())
 }
 
+/// A list of string arguments (`ToolArgs.getStringArray`).
+pub(crate) fn arg_string_array(args: &Map<String, Value>, key: &str) -> Option<Vec<String>> {
+    let items = args.get(key)?.as_array()?;
+    Some(
+        items
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+    )
+}
+
 /// A boolean argument, from `true`/`false` or their text (`ToolArgs.getBoolean`).
 pub(crate) fn arg_bool(args: &Map<String, Value>, key: &str) -> Option<bool> {
     match args.get(key) {
@@ -674,14 +711,34 @@ mod tests {
     fn a_plan_runs_who_is_paged_then_what_is_checked_then_where_it_is_shown() {
         let calls = vec![
             "create_incident",
+            "add_monitors_to_status_page",
+            "publish_status_page",
+            "set_up_slo",
+            "set_up_service_monitor",
+            "set_up_monitor",
             "set_up_website_monitoring",
+            "set_how_to_reach_me",
+            "apply_setup_health_fix",
+            "add_to_on_call_policy",
+            "set_up_paging",
+            "invite_people",
             "query_monitors",
         ];
         let ordered = order_for_run(calls, |name| name);
         assert_eq!(
             ordered,
             vec![
+                "invite_people",
+                "set_up_paging",
+                "add_to_on_call_policy",
+                "apply_setup_health_fix",
+                "set_how_to_reach_me",
                 "set_up_website_monitoring",
+                "set_up_monitor",
+                "set_up_service_monitor",
+                "set_up_slo",
+                "publish_status_page",
+                "add_monitors_to_status_page",
                 "create_incident",
                 "query_monitors"
             ]

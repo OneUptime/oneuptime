@@ -17,7 +17,7 @@
 //! ([`super::aws_inventory`]), an Azure connection's subscriptions ([`super::azure_inventory`])
 //! and a Google Cloud connection's projects ([`super::gcp_inventory`]).
 
-use super::aws_changes;
+use super::aws_changes::{self, CloudAuditRecord};
 use super::aws_inventory;
 use super::azure_changes;
 use super::azure_inventory;
@@ -30,9 +30,11 @@ use super::resource_sync::{sync_inventory, SyncResult};
 use crate::cloud_costs::records::ReadBudget;
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
+use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use serde_json::{Map, Value};
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -289,6 +291,50 @@ pub const CLOUD_CHANGES_MAX_DURATION: Duration = Duration::from_secs(90);
 pub const CHANGES_NOT_SAVED_WARNING: &str =
     "Some changes could not be saved this time: they are read again on the next read.";
 
+/// `AUDIT_RECORDS_NOT_SAVED_WARNING`.
+pub const AUDIT_RECORDS_NOT_SAVED_WARNING: &str =
+    "The audit logs could not be kept as security events this time: they are read again on the next read.";
+
+/// What a read asks its audit sink to store (`CloudAuditSecurityEvents.store`).
+#[derive(Debug, Clone)]
+pub struct StoreAuditRecords {
+    /// The project owning the connection and telemetry source.
+    pub project_id: Uuid,
+    /// `"aws"`, `"azure"`, or `"gcp"`.
+    pub provider: String,
+    /// The cloud connection that brought the records in.
+    pub connection_id: Option<Uuid>,
+    /// The project's enabled `cloud-audit` `SecurityTelemetrySource` ID.
+    pub source_id: Uuid,
+    /// The raw audit records collected during the change read.
+    pub records: Vec<CloudAuditRecord>,
+    /// When the events are stored (stamped on the rows so scheduled rules see them).
+    pub now: DateTime<Utc>,
+}
+
+/// What storing a read's audit records found (`CloudAuditStoreOutcome`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CloudAuditStoreOutcome {
+    /// Records the read brought in.
+    pub records_read: usize,
+    /// Security events stored (the rest were not security events or already stored).
+    pub events_found: usize,
+    /// Stored events counted by `SecurityLogFormat` value.
+    pub by_format: BTreeMap<String, usize>,
+}
+
+/// Where a cloud account's audit records go while the project's Cloud audit logs are on
+/// (`CloudAuditSecurityEvents`, implemented by `ou-domain-platform`).
+#[async_trait]
+pub trait CloudAuditSink: Send + Sync + std::fmt::Debug {
+    /// Returns the ID of the project's enabled `cloud-audit` `SecurityTelemetrySource`, or `None`
+    /// when turned off or unreadable.
+    async fn find_enabled_source(&self, project_id: Uuid) -> Option<Uuid>;
+
+    /// Stores a read's audit records as security events and updates the source's scan status.
+    async fn store(&self, request: StoreAuditRecords) -> Result<CloudAuditStoreOutcome, String>;
+}
+
 /// What the changes lane did (`CloudChangesLaneOutcome`).
 #[derive(Debug, Default)]
 pub struct ChangesLaneOutcome {
@@ -296,15 +342,29 @@ pub struct ChangesLaneOutcome {
     pub warnings: Vec<String>,
     /// The change events written.
     pub recorded: usize,
+    /// Security events stored from the cloud account's audit records, when Cloud audit logs were on.
+    pub security_events_stored: Option<usize>,
 }
 
 /// `runChanges`: what changed in the connection's accounts since the last read, kept as change
-/// events. The reader moves the state's cursors on as it reads; when what it brought in cannot
-/// all be written, or the read fails part way, the cursors go back and the next read reads that
-/// stretch again. Only a refused credential is the lane's error.
+/// events.
 pub async fn run_changes(
     ask: &LaneAsk<'_>,
     sink: &ChangeSink<'_>,
+    state: &mut Map<String, Value>,
+) -> Result<ChangesLaneOutcome, CloudError> {
+    run_changes_with_audit(ask, sink, None, state).await
+}
+
+/// `runChanges` with optional Cloud Audit Logs sink (`CloudAuditSecurityEvents`): when the
+/// project's `cloud-audit` source is enabled, keeps raw audit records during the change read and
+/// stores them as security events after the change events. When storing fails, the change window
+/// cursors go back while written change IDs remain remembered so the next read reads the same
+/// stretch again without duplicating change events.
+pub async fn run_changes_with_audit(
+    ask: &LaneAsk<'_>,
+    sink: &ChangeSink<'_>,
+    audit: Option<&dyn CloudAuditSink>,
     state: &mut Map<String, Value>,
 ) -> Result<ChangesLaneOutcome, CloudError> {
     let Some(duration) = lane_duration(CLOUD_CHANGES_MAX_DURATION, ask.deadline, Instant::now())
@@ -313,12 +373,46 @@ pub async fn run_changes(
     };
     let budget = ReadBudget::new(CLOUD_CHANGES_MAX_REQUESTS, duration);
     let snapshot = snapshot_window(state);
+    // Security Events' Cloud audit logs: whether this read keeps its records.
+    let audit_source = match audit {
+        Some(audit) => audit.find_enabled_source(ask.project_id).await,
+        None => None,
+    };
+    let keep_audit_records = audit_source.is_some();
     let read = match ask.provider {
-        "aws" => aws_changes::read_changes(ask.clouds, ask.settings, state, ask.now, &budget).await,
-        "azure" => {
-            azure_changes::read_changes(ask.clouds, ask.settings, state, ask.now, &budget).await
+        "aws" => {
+            aws_changes::read_changes(
+                ask.clouds,
+                ask.settings,
+                state,
+                ask.now,
+                &budget,
+                keep_audit_records,
+            )
+            .await
         }
-        "gcp" => gcp_changes::read_changes(ask.clouds, ask.settings, state, ask.now, &budget).await,
+        "azure" => {
+            azure_changes::read_changes(
+                ask.clouds,
+                ask.settings,
+                state,
+                ask.now,
+                &budget,
+                keep_audit_records,
+            )
+            .await
+        }
+        "gcp" => {
+            gcp_changes::read_changes(
+                ask.clouds,
+                ask.settings,
+                state,
+                ask.now,
+                &budget,
+                keep_audit_records,
+            )
+            .await
+        }
         _ => return Ok(ChangesLaneOutcome::default()),
     };
     let result = match read {
@@ -333,6 +427,7 @@ pub async fn run_changes(
                 ran: true,
                 warnings: vec![format!("Could not read what changed: {}", error.message)],
                 recorded: 0,
+                security_events_stored: None,
             });
         }
     };
@@ -342,10 +437,36 @@ pub async fn run_changes(
         restore_window(state, &snapshot, Some(&outcome.unwritten));
         warnings.push(CHANGES_NOT_SAVED_WARNING.to_string());
     }
+    let mut security_events_stored = None;
+    if let (Some(audit), Some(source_id)) = (audit, audit_source) {
+        match audit
+            .store(StoreAuditRecords {
+                project_id: ask.project_id,
+                provider: ask.provider.to_string(),
+                connection_id: Some(ask.connection_id),
+                source_id,
+                records: result.audit_records,
+                // Stamped as they are stored, so a scheduled rule reads them.
+                now: Utc::now(),
+            })
+            .await
+        {
+            Ok(stored) => {
+                security_events_stored = Some(stored.events_found);
+            }
+            Err(error) => {
+                // Read the same stretch again: the changes written stay seen and are not written
+                // twice, and the records already stored are found stored.
+                restore_window(state, &snapshot, Some(&[]));
+                warnings.push(format!("{AUDIT_RECORDS_NOT_SAVED_WARNING} {error}"));
+            }
+        }
+    }
     forget_stale_places(state, ask.now);
     Ok(ChangesLaneOutcome {
         ran: true,
         warnings,
         recorded: outcome.recorded,
+        security_events_stored,
     })
 }

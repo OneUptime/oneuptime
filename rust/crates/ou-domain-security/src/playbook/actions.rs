@@ -1,17 +1,21 @@
 //! What each step of a playbook does (`SecurityPlaybookActions.ts`). Every step acts as OneUptime
 //! itself on the case's own project: each record it names is looked up within that project.
 //!
-//! This server takes the steps that change the case - assign it, set its priority or status, add
-//! a note, labels or tasks - those that look into it ([`super::investigate`]: threat intel, entity
-//! activity), the ones that escalate it ([`super::escalate`]: a page, an incident), a status page
-//! announcement ([`super::respond`]), the steps that tell
-//! people ([`super::notify`]: email, Slack and Microsoft Teams), those that hand the case on
-//! ([`super::automate`]: a webhook, a workflow), and the Stop step ([`super::engine`]). Any other
-//! step fails, saying this server does not take it yet, and stops the run unless it carries on
-//! past a failure: nothing says it contained or escalated what it did not.
+//! This server takes every action in [`PlaybookAction::ALL`]: changing the case (assign, priority,
+//! status, note, labels, tasks), investigating it ([`super::investigate`]: threat intel, entity
+//! activity, preserve evidence), escalating it ([`super::escalate`]: page on-call with OneUptime
+//! AI hold, declare an incident linked to named infrastructure), responding ([`super::respond`]:
+//! status page announcement, runbook, Fix with AI), telling people ([`super::notify`]: email,
+//! notify data store owners, Slack, Microsoft Teams), containing and undoing
+//! ([`super::address_blocks`]: blocklist; [`super::containment`]: Okta, CrowdStrike, Microsoft
+//! Defender, NeuVector, Microsoft Entra ID, Google Workspace; [`super::data_store_response`]:
+//! cloud data store public access & sharing), handing the case on ([`super::automate`]: webhook,
+//! workflow), and Stop ([`super::engine`]).
 
 use super::action::PlaybookAction;
 use super::address_blocks::{self, read_block_address_config, BlockStepRequest};
+use super::containment::{self, containment_action_of};
+use super::data_store_response::{self, response_action_of};
 use super::engine::{ai_name, Run, EVENT_PLAYBOOK_STEP};
 use super::lines::CaseValues as TemplateValues;
 use super::result::{StepStatus, Target};
@@ -24,6 +28,7 @@ use ou_domain_platform::security_case_values::{CaseValues, StateRow};
 use ou_domain_platform::security_data_hooks::common::{object, table};
 use ou_domain_platform::security_data_hooks::security_block_rules::Source as BlockSource;
 use ou_domain_platform::security_data_hooks::security_case::PLAYBOOK_NAME_KEY;
+use ou_domain_platform::security_playbook_containment::{Clouds, ConnectorTransport};
 use ou_domain_platform::security_protected_entities::protected_rules;
 use ou_domain_platform::security_signals::entities::{
     merge_security_entities, read_security_entities, SecurityEntity, ENTITY_IP_ADDRESS,
@@ -35,6 +40,7 @@ use ou_model_hooks::DashboardUrl;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// What an update OneUptime AI made carries (`SECURITY_CASE_AI_ACTOR_KEY`).
@@ -59,11 +65,32 @@ pub fn is_taken(action: PlaybookAction) -> bool {
             | PlaybookAction::PageOnCall
             | PlaybookAction::DeclareIncident
             | PlaybookAction::PostStatusPageAnnouncement
+            | PlaybookAction::RunRunbook
+            | PlaybookAction::PreserveEvidence
+            | PlaybookAction::FixWithAi
             | PlaybookAction::EmailPeople
+            | PlaybookAction::NotifyDataStoreOwners
             | PlaybookAction::PostToSlack
             | PlaybookAction::PostToMicrosoftTeams
             | PlaybookAction::BlockAddress
             | PlaybookAction::LiftAddressBlock
+            | PlaybookAction::SuspendOktaUser
+            | PlaybookAction::UnsuspendOktaUser
+            | PlaybookAction::EndOktaSessions
+            | PlaybookAction::ContainCrowdStrikeHost
+            | PlaybookAction::LiftCrowdStrikeContainment
+            | PlaybookAction::IsolateDefenderDevice
+            | PlaybookAction::ReleaseDefenderDevice
+            | PlaybookAction::QuarantineNeuVectorWorkload
+            | PlaybookAction::UnquarantineNeuVectorWorkload
+            | PlaybookAction::DisableEntraIdUser
+            | PlaybookAction::EnableEntraIdUser
+            | PlaybookAction::SignOutEntraIdUser
+            | PlaybookAction::SuspendGoogleWorkspaceUser
+            | PlaybookAction::UnsuspendGoogleWorkspaceUser
+            | PlaybookAction::SignOutGoogleWorkspaceUser
+            | PlaybookAction::BlockDataStorePublicAccess
+            | PlaybookAction::RevokeDataStoreSharing
             | PlaybookAction::SendWebhook
             | PlaybookAction::RunWorkflow
             | PlaybookAction::StopRun
@@ -93,6 +120,10 @@ pub struct StepContext<'a> {
     pub case: &'a CaseRow,
     /// The targets chosen for the step (or passed by a one-step run / approver).
     pub targets: Option<&'a [Target]>,
+    /// Optional HTTP transport override for external product containment steps (tests).
+    pub containment_transport: Option<Arc<dyn ConnectorTransport>>,
+    /// Optional cloud SDK override for data store response steps (tests).
+    pub clouds: Option<Arc<Clouds>>,
 }
 
 /// What a step did (`PlaybookStepOutcome`).
@@ -213,6 +244,8 @@ pub struct CaseRow {
     pub first_detected_at: Option<DateTime<Utc>>,
     /// When its last detection was.
     pub last_detected_at: Option<DateTime<Utc>>,
+    /// When the case was created.
+    pub created_at: Option<DateTime<Utc>>,
 }
 
 /// The texts of a stored list.
@@ -240,7 +273,8 @@ pub async fn read_case(
         r#"SELECT "caseNumberWithPrefix", "title", "description", "source", "groupingKey",
                   "securityCaseStatusId", "securityCasePriorityId", "entities",
                   "detectionCount"::bigint AS "detections", "assignedToUserId", "assignedToTeamId",
-                  "incidentId", "mitreTactics", "mitreTechniques", "firstDetectedAt", "lastDetectedAt"
+                  "incidentId", "mitreTactics", "mitreTechniques", "firstDetectedAt", "lastDetectedAt",
+                  "createdAt"
            FROM "SecurityCase" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
     .bind(case_id)
@@ -287,6 +321,7 @@ pub async fn read_case(
             mitre_techniques: texts_of(json("mitreTechniques")),
             first_detected_at: date("firstDetectedAt"),
             last_detected_at: date("lastDetectedAt"),
+            created_at: date("createdAt"),
         }
     }))
 }
@@ -305,13 +340,31 @@ pub async fn execute(context: &StepContext<'_>) -> Outcome {
         PlaybookAction::PageOnCall => context.page_on_call().await,
         PlaybookAction::DeclareIncident => context.declare_incident().await,
         PlaybookAction::PostStatusPageAnnouncement => context.post_status_page_announcement().await,
+        PlaybookAction::RunRunbook => context.run_runbook().await,
+        PlaybookAction::PreserveEvidence => context.preserve_evidence().await,
+        PlaybookAction::FixWithAi => context.fix_with_ai().await,
         PlaybookAction::EmailPeople => context.email_people().await,
+        PlaybookAction::NotifyDataStoreOwners => context.notify_data_store_owners().await,
         PlaybookAction::PostToSlack => context.post_to_channel(WorkspaceType::Slack).await,
         PlaybookAction::PostToMicrosoftTeams => {
             context.post_to_channel(WorkspaceType::MicrosoftTeams).await
         }
         PlaybookAction::BlockAddress | PlaybookAction::LiftAddressBlock => {
             context.block_or_lift_address().await
+        }
+        action if containment_action_of(action).is_some() => {
+            if let Some(containment_action) = containment_action_of(action) {
+                containment::run_containment(context, containment_action).await
+            } else {
+                Err(not_taken_message(action))
+            }
+        }
+        action if response_action_of(action).is_some() => {
+            if let Some(response_action) = response_action_of(action) {
+                data_store_response::run_data_store_response_step(context, response_action).await
+            } else {
+                Err(not_taken_message(action))
+            }
         }
         PlaybookAction::SendWebhook => context.send_webhook().await,
         PlaybookAction::RunWorkflow => context.run_workflow().await,
@@ -729,15 +782,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_step_this_server_does_not_take_says_so_and_names_its_issue() {
-        assert!(is_taken(PlaybookAction::AddCaseNote));
-        assert!(is_taken(PlaybookAction::BlockAddress));
-        assert!(is_taken(PlaybookAction::LiftAddressBlock));
-        assert!(!is_taken(PlaybookAction::SuspendOktaUser));
-        assert_eq!(
-            not_taken_message(PlaybookAction::SuspendOktaUser),
-            "This OneUptime server does not take the step \"Suspend the user in Okta\" yet (https://github.com/OneUptime/oneuptime/issues/14511). Nothing was done."
-        );
+    fn every_playbook_action_is_taken() {
+        for action in PlaybookAction::ALL {
+            assert!(is_taken(*action), "{action:?} should be taken");
+        }
     }
 
     #[test]

@@ -223,7 +223,11 @@ impl World {
     }
 
     /// Claims the queued run `run_id` as the queue's worker does, and works it.
-    async fn work(&self, run_id: Uuid, model: &Arc<ScriptedModel>) -> TestResult<String> {
+    pub(crate) async fn work(
+        &self,
+        run_id: Uuid,
+        model: &Arc<ScriptedModel>,
+    ) -> TestResult<String> {
         self.work_reaching(run_id, model, None).await
     }
 
@@ -329,7 +333,15 @@ async fn a_rule_that_leaves_the_fix_to_oneuptime_ai_proposes_the_runbook_it_pick
 
     let decided =
         evaluate_rules_for_incident(&world.pool, world.project_id, world.incident_id).await?;
-    assert_eq!(reasons(&decided.entries), ["RuleAiPickingRunbook"]);
+    assert_eq!(
+        reasons(&decided.entries),
+        [
+            "ClusterNoneLinked",
+            "ResourceNoneLinked",
+            "RuleMatchedAiFixAsks",
+            "RuleAiPickingRunbook"
+        ]
+    );
     let fix_id = world.only_fix().await?;
     let fix = world.fix(fix_id).await?;
     assert_eq!(fix["status"], json!("Planning"));
@@ -722,7 +734,14 @@ async fn with_no_rule_oneuptime_ai_proposes_one_of_the_runbooks_every_reader_may
     .await?;
 
     let decided = evaluate_rules_for_alert(&world.pool, world.project_id, world.alert_id).await?;
-    assert_eq!(reasons(&decided.entries), ["AiPickingRunbook"]);
+    assert_eq!(
+        reasons(&decided.entries),
+        [
+            "ClusterNoneLinked",
+            "ResourceNoneLinked",
+            "AiPickingRunbook"
+        ]
+    );
     let fix_id: Uuid =
         sqlx::query_scalar(r#"SELECT "_id" FROM "AutoRemediationSuggestion" WHERE "alertId" = $1"#)
             .bind(world.alert_id)
@@ -747,7 +766,10 @@ async fn with_no_rule_oneuptime_ai_proposes_one_of_the_runbooks_every_reader_may
 
     // Asked again, the record gets no second pick from any runbook.
     let again = evaluate_rules_for_alert(&world.pool, world.project_id, world.alert_id).await?;
-    assert_eq!(reasons(&again.entries), ["NoRulesConfigured"]);
+    assert_eq!(
+        reasons(&again.entries),
+        ["ClusterNoneLinked", "ResourceNoneLinked"]
+    );
     Ok(())
 }
 
@@ -879,7 +901,15 @@ async fn a_rule_without_an_llm_provider_or_runbooks_starts_no_pick() -> TestResu
         .await?;
     let decided =
         evaluate_rules_for_incident(&world.pool, world.project_id, world.incident_id).await?;
-    assert_eq!(reasons(&decided.entries), ["RuleSkippedNoLlmProvider"]);
+    assert_eq!(
+        reasons(&decided.entries),
+        [
+            "ClusterNoneLinked",
+            "ResourceNoneLinked",
+            "RuleMatchedAiFix",
+            "RuleSkippedNoLlmProvider"
+        ]
+    );
     let made: i64 = sqlx::query_scalar(
         r#"SELECT (SELECT COUNT(*) FROM "AutoRemediationSuggestion") + (SELECT COUNT(*) FROM "AIRun") + (SELECT COUNT(*) FROM "RunbookExecution")"#,
     )
@@ -887,8 +917,8 @@ async fn a_rule_without_an_llm_provider_or_runbooks_starts_no_pick() -> TestResu
     .await?;
     assert_eq!(made, 0);
 
-    // A rule whose runbooks are all turned off has nothing to pick, and says its AI run did not
-    // start: the rest of its fix is not made on this server yet.
+    // A rule whose runbooks are all turned off has nothing to pick, and with no linked clusters
+    // or resources nothing is started.
     let world = ou_testkit::or_skip!(World::new().await?);
     world.llm_provider().await?;
     let off = world.described_runbook("Old steps", "Off.", false).await?;
@@ -897,7 +927,14 @@ async fn a_rule_without_an_llm_provider_or_runbooks_starts_no_pick() -> TestResu
         .await?;
     let decided =
         evaluate_rules_for_incident(&world.pool, world.project_id, world.incident_id).await?;
-    assert_eq!(reasons(&decided.entries), ["RuleAiRunNotStarted"]);
+    assert_eq!(
+        reasons(&decided.entries),
+        [
+            "ClusterNoneLinked",
+            "ResourceNoneLinked",
+            "RuleMatchedAiFix"
+        ]
+    );
     let made: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AutoRemediationSuggestion""#)
         .fetch_one(&world.pool)
         .await?;

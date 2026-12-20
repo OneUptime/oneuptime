@@ -29,6 +29,7 @@ use ou_model_hooks::packet_capture::{
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_store::PgProbeStore;
 use ou_monitor::server_process_watch::WatchedProcesses;
+use ou_telemetry::auth::TelemetryIngestionSwitch;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::error::Error;
@@ -1013,6 +1014,8 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         sa_work["collections"][0]["storageArrayConnectionId"],
         sa_id.to_string()
     );
+    assert_eq!(sa_work["collections"][0]["connectionName"], "ontap-1");
+    assert_eq!(sa_work["collections"][0]["collectionIntervalInMinutes"], 5);
     assert_eq!(sa_work["collections"][0]["password"], "sa-secret-9");
 
     // 5. OpenStack Cloud + OpenStack Cloud Checks (API + Lifecycle)
@@ -1020,8 +1023,9 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     sqlx::query(
         r#"INSERT INTO "OpenStackCloud"
              ("_id", "version", "projectId", "name", "slug", "collectionProbeId", "collectionMethod",
-              "authUrl", "credentialKind", "applicationCredentialId", "credentialSecret")
-           VALUES ($1, 1, $2, 'os-prod', $3, $4, 'Probe', 'https://keystone.internal:5000/v3', 'ApplicationCredential', 'app-1', $5)"#,
+              "authUrl", "credentialKind", "applicationCredentialId", "credentialSecret",
+              "collectionIntervalInMinutes")
+           VALUES ($1, 1, $2, 'os-prod', $3, $4, 'Probe', 'https://keystone.internal:5000/v3', 'ApplicationCredential', 'app-1', $5, 3)"#,
     )
     .bind(os_id)
     .bind(project_id)
@@ -1041,9 +1045,19 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         os_work["collections"][0]["openStackCloudId"],
         os_id.to_string()
     );
+    assert_eq!(os_work["collections"][0]["cloudName"], "os-prod");
+    assert_eq!(os_work["collections"][0]["collectionIntervalInMinutes"], 3);
     assert_eq!(
         os_work["collections"][0]["credentialSecret"],
         "os-cred-secret"
+    );
+    assert_eq!(
+        os_work["collections"][0]["credential"],
+        json!({
+            "kind": "applicationCredential",
+            "id": "app-1",
+            "secret": "os-cred-secret",
+        })
     );
 
     let chk_id = Uuid::new_v4();
@@ -1051,8 +1065,8 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         r#"INSERT INTO "OpenStackCloudCheck"
              ("_id", "version", "projectId", "probeId", "openStackCloudId",
               "isApiCheckEnabled", "isLifecycleCheckEnabled", "authUrl", "credentialKind",
-              "credentialSecret", "osProfilerKey")
-           VALUES ($1, 1, $2, $3, $4, true, true, 'https://keystone.internal:5000/v3', 'ApplicationCredential', $5, $6)"#,
+              "applicationCredentialId", "credentialSecret", "lifecycleProjectName", "osProfilerKey")
+           VALUES ($1, 1, $2, $3, $4, true, true, 'https://keystone.internal:5000/v3', 'ApplicationCredential', 'chk-app-1', $5, 'canary-check', $6)"#,
     )
     .bind(chk_id)
     .bind(project_id)
@@ -1062,6 +1076,22 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     .bind(ou_crypto::encrypt("profiler-hmac-key", &test_secret()))
     .execute(&pool)
     .await?;
+    // First, verify runningApiCheckIds and runningLifecycleCheckIds exclude by check `_id`.
+    let (st_excl, chk_excl) = post_json(
+        &router,
+        "/probe/openstack/checks/work",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "runningApiCheckIds": [chk_id.to_string()],
+            "runningLifecycleCheckIds": [chk_id.to_string()],
+        }),
+    )
+    .await?;
+    assert_eq!(st_excl, StatusCode::OK);
+    assert_eq!(chk_excl["apiChecks"], json!([]));
+    assert_eq!(chk_excl["lifecycleChecks"], json!([]));
+
     let (st, chk_work) = post_json(
         &router,
         "/probe/openstack/checks/work",
@@ -1069,7 +1099,35 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        chk_work["apiChecks"][0]["openStackCloudCheckId"],
+        chk_id.to_string()
+    );
+    assert_eq!(chk_work["apiChecks"][0]["cloudName"], "os-prod");
     assert_eq!(chk_work["apiChecks"][0]["credentialSecret"], "chk-secret");
+    assert_eq!(
+        chk_work["apiChecks"][0]["credential"],
+        json!({
+            "kind": "applicationCredential",
+            "id": "chk-app-1",
+            "secret": "chk-secret",
+        })
+    );
+    assert_eq!(
+        chk_work["lifecycleChecks"][0]["openStackCloudCheckId"],
+        chk_id.to_string()
+    );
+    assert_eq!(chk_work["lifecycleChecks"][0]["cloudName"], "os-prod");
+    assert_eq!(
+        chk_work["lifecycleChecks"][0]["expectedProjectName"],
+        "canary-check"
+    );
+    assert_eq!(
+        chk_work["lifecycleChecks"][0]["checkKey"]
+            .as_str()
+            .map(str::len),
+        Some(12)
+    );
     assert_eq!(
         chk_work["lifecycleChecks"][0]["osProfilerKey"],
         "profiler-hmac-key"
@@ -2362,6 +2420,224 @@ async fn data_security_work_claim_enriches_settings_custom_types_shadow_drafts_a
     assert_eq!(stores[0]["dataStoreId"], es_store_id.to_string());
     assert_eq!(stores[0]["engine"], "search");
     assert_eq!(stores[0]["shadowDataTypes"], json!([]));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn xcp_ng_work_attaches_events_state_and_respects_ingestion_switch() -> TestResult {
+    let Some((_db, pool, state, _jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let project_id = insert_project(&pool).await?;
+    let probe_key = "xcp-events-work-key";
+    let probe_id = insert_probe(&pool, Some(project_id), probe_key, false).await?;
+
+    let xo_with_token = Uuid::new_v4();
+    let xo_without_token = Uuid::new_v4();
+    let xapi_conn = Uuid::new_v4();
+
+    // 1. XO connection WITH apiToken -> must get `events` with pools, watermarks, openMessageIds, checkPatches.
+    sqlx::query(
+        r#"INSERT INTO "XcpNgConnection"
+             ("_id", "version", "projectId", "name", "collectionProbeId",
+              "address", "connectionType", "openMetricsSecret", "apiToken", "isApiTokenSet",
+              "collectionIntervalInMinutes")
+           VALUES ($1, 1, $2, 'xo-events', $3, 'https://xo.internal', 'XenOrchestra', $4, $5, true, 5)"#,
+    )
+    .bind(xo_with_token)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(ou_crypto::encrypt("om-secret-1", &test_secret()))
+    .bind(ou_crypto::encrypt("xo-token-1", &test_secret()))
+    .execute(&pool)
+    .await?;
+
+    // 2. XO connection WITHOUT apiToken -> must omit `events`.
+    sqlx::query(
+        r#"INSERT INTO "XcpNgConnection"
+             ("_id", "version", "projectId", "name", "collectionProbeId",
+              "address", "connectionType", "openMetricsSecret", "isApiTokenSet",
+              "collectionIntervalInMinutes")
+           VALUES ($1, 1, $2, 'xo-metrics-only', $3, 'https://xo2.internal', 'XenOrchestra', $4, false, 5)"#,
+    )
+    .bind(xo_without_token)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(ou_crypto::encrypt("om-secret-2", &test_secret()))
+    .execute(&pool)
+    .await?;
+
+    // 3. XAPI connection -> must get `events` (for openMessageIds / messageWatermark).
+    sqlx::query(
+        r#"INSERT INTO "XcpNgConnection"
+             ("_id", "version", "projectId", "name", "collectionProbeId",
+              "address", "connectionType", "username", "password", "isPasswordSet",
+              "collectionIntervalInMinutes")
+           VALUES ($1, 1, $2, 'xapi-events', $3, 'https://xapi.internal', 'Xapi', 'ro', $4, true, 5)"#,
+    )
+    .bind(xapi_conn)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(ou_crypto::encrypt("xapi-pass-1", &test_secret()))
+    .execute(&pool)
+    .await?;
+
+    // Seed two probe pools for `xo_with_token` (one fresh patchesCheckedAt, one > 6h stale),
+    // one agent-collected pool (must NOT appear), and one probe pool for `xapi_conn` (fresh).
+    let fresh_checked_at = Utc::now() - chrono::Duration::hours(1);
+    let stale_checked_at = Utc::now() - chrono::Duration::hours(7);
+    let xo_pool_a_state = json!({
+        "messageWatermark": {
+            "readUntil": "2026-04-17T09:00:00.000Z",
+            "uuidsAtReadUntil": ["msg-seen-1"]
+        },
+        "openMessages": [
+            { "id": "msg-open-1", "name": "ALARM", "alert": "other_alarm", "objectType": "host", "objectUuid": "h1", "objectName": "node-1", "raisedAt": "2026-04-17T08:50:00.000Z" }
+        ],
+        "backupWatermark": {
+            "readSince": 1_776_416_000_000_i64,
+            "deliveredRunIds": ["run-1"],
+            "trackedRuns": []
+        }
+    });
+    sqlx::query(
+        r#"INSERT INTO "XcpNgPool"
+             ("_id", "version", "projectId", "name", "slug", "poolIdentifier",
+              "collectionMethod", "xcpNgConnectionId", "eventState", "patchesCheckedAt")
+           VALUES ($1, 1, $2, 'Prod A', 'prod-a', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'Probe', $3, $4, $5),
+                  ($6, 1, $2, 'Prod B', 'prod-b', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'Probe', $3, NULL, $7),
+                  ($8, 1, $2, 'Agent Pool', 'agent-pool', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'Agent', $3, NULL, NULL),
+                  ($9, 1, $2, 'XAPI Pool', 'xapi-pool', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'Probe', $10, $11, $5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(xo_with_token)
+    .bind(&xo_pool_a_state)
+    .bind(fresh_checked_at)
+    .bind(Uuid::new_v4())
+    .bind(stale_checked_at)
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(xapi_conn)
+    .bind(json!({
+        "openMessages": [
+            { "id": "xapi-open-1", "name": "HOST_SYNC_DATA_FAILED", "alert": "other_alarm", "objectType": "host", "objectUuid": "h2", "objectName": "node-2", "raisedAt": "2026-04-17T08:00:00.000Z" }
+        ]
+    }))
+    .execute(&pool)
+    .await?;
+
+    let (st, work) = post_json(
+        &router,
+        "/probe/xcp-ng/work",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let cols = work["collections"]
+        .as_array()
+        .ok_or("expected collections array")?;
+    assert_eq!(cols.len(), 3);
+
+    let find_col = |id: Uuid| -> Option<&Value> {
+        let target = id.to_string();
+        cols.iter().find(|c| c["xcpNgConnectionId"] == target)
+    };
+
+    // XO WITH apiToken has `events` with the 2 Probe pools (excluding the Agent pool),
+    // message watermark, openMessageIds, backupWatermark, and checkPatches=true (Prod B > 6h).
+    let xo_job = find_col(xo_with_token).ok_or("missing xo_with_token job")?;
+    let xo_events = &xo_job["events"];
+    assert!(
+        xo_events.is_object(),
+        "expected events on XO+token: {xo_job}"
+    );
+    assert_eq!(xo_events["checkPatches"], json!(true));
+    assert_eq!(
+        xo_events["backupWatermark"]["readSince"],
+        json!(1_776_416_000_000_i64)
+    );
+    assert_eq!(
+        xo_events["backupWatermark"]["deliveredRunIds"],
+        json!(["run-1"])
+    );
+    let xo_pools = xo_events["pools"]
+        .as_array()
+        .ok_or("expected xo events pools")?;
+    assert_eq!(
+        xo_pools.len(),
+        2,
+        "Agent pool must be excluded: {xo_events}"
+    );
+    let pool_a = xo_pools
+        .iter()
+        .find(|p| p["poolId"] == "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        .ok_or("missing pool A")?;
+    assert_eq!(pool_a["openMessageIds"], json!(["msg-open-1"]));
+    assert_eq!(
+        pool_a["messageWatermark"]["readUntil"],
+        json!("2026-04-17T09:00:00.000Z")
+    );
+
+    // XO WITHOUT apiToken omits `events`.
+    let xo_no_tok = find_col(xo_without_token).ok_or("missing xo_without_token job")?;
+    assert!(
+        xo_no_tok.get("events").is_none(),
+        "XO without apiToken must not attach events: {xo_no_tok}"
+    );
+
+    // XAPI has `events` with openMessageIds and checkPatches=false (fresh patchesCheckedAt).
+    let xapi_job = find_col(xapi_conn).ok_or("missing xapi_conn job")?;
+    let xapi_events = &xapi_job["events"];
+    assert!(
+        xapi_events.is_object(),
+        "expected events on XAPI: {xapi_job}"
+    );
+    assert_eq!(xapi_events["checkPatches"], json!(false));
+    assert_eq!(
+        xapi_events["pools"][0]["openMessageIds"],
+        json!(["xapi-open-1"])
+    );
+
+    // 4. When DISABLE_TELEMETRY_INGESTION is switched on, collections are [] while tests still claim.
+    sqlx::query(
+        r#"UPDATE "XcpNgConnection" SET "nextCollectionAt" = now() - interval '10 minutes'
+           WHERE "_id" = $1"#,
+    )
+    .bind(xo_with_token)
+    .execute(&pool)
+    .await?;
+    let test_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "XcpNgConnectionTest"
+             ("_id", "version", "projectId", "xcpNgConnectionId", "probeId",
+              "address", "connectionType", "status")
+           VALUES ($1, 1, $2, $3, $4, 'https://xo.internal', 'XenOrchestra', 'Pending')"#,
+    )
+    .bind(test_id)
+    .bind(project_id)
+    .bind(xo_with_token)
+    .bind(probe_id)
+    .execute(&pool)
+    .await?;
+
+    let disabled_router = probe_ingest::router(
+        state.with_ingestion_switch(Arc::new(TelemetryIngestionSwitch::new(true))),
+    );
+    let (st, disabled_work) = post_json(
+        &disabled_router,
+        "/probe/xcp-ng/work",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(disabled_work["collections"], json!([]));
+    let tests = disabled_work["tests"]
+        .as_array()
+        .ok_or("expected tests array")?;
+    assert_eq!(tests.len(), 1);
+    assert_eq!(tests[0]["xcpNgConnectionTestId"], test_id.to_string());
 
     Ok(())
 }

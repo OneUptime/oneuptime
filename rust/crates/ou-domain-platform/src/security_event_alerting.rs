@@ -2,14 +2,15 @@
 //! opens them for the detection rules and the threat-intel matcher: one open record per match's
 //! fingerprint (`seriesFingerprint`), so a still-firing rule updates nothing and a resolved one
 //! opens a fresh record. Each record is created through its table's hooks, so its number, its
-//! on-call policies, its owners and its workspace channels are as any alert's or incident's.
-//!
-//! Not here yet: linking the record to the services, hosts and other records the match's
-//! entities name (Node's `readMatchAffectedResources`, which reads the project's security
-//! connections): a record is linked to nothing it does not name itself.
+//! on-call policies, its owners and its workspace channels are as any alert's or incident's, and
+//! linked to the exact OneUptime resources (`Host`, `DockerHost`, `PodmanHost`,
+//! `KubernetesCluster`, `OpenStackCloud`, `NetworkDevice`, `CloudResource`, `Service`) its
+//! entities and event log sources name ([`crate::security_entity_links::read_match_affected_resources`]).
 
 use crate::security_data_hooks::common::{id_of, table};
+use crate::security_entity_links::{read_match_affected_resources, EventConnectionWindow};
 use crate::security_signals::entities::SecurityEntity;
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{CreateBy, InteractionProps, PgRow, PgService};
 use ou_model_hooks::state_order;
 use serde_json::{json, Map, Value};
@@ -168,13 +169,44 @@ pub async fn open_deduped_records(
     matches: &[AlertableMatch],
     log_label: &str,
 ) -> u64 {
-    open_deduped_records_with_outcomes(
+    open_deduped_records_with_links(
         service,
         pool,
+        None,
         kind,
         project_id,
         severity_id,
         matches,
+        None,
+        log_label,
+    )
+    .await
+}
+
+/// [`open_deduped_records_with_outcomes_and_links`], for a caller that only counts: how many it
+/// opened, linking each new alert or incident to the exact records its entities and event log
+/// sources name in `event_window`.
+#[allow(clippy::too_many_arguments)]
+pub async fn open_deduped_records_with_links(
+    service: &PgService,
+    pool: &PgPool,
+    clickhouse: Option<&ClickHouseClient>,
+    kind: SecurityRecordKind,
+    project_id: Uuid,
+    severity_id: Uuid,
+    matches: &[AlertableMatch],
+    event_window: Option<EventConnectionWindow>,
+    log_label: &str,
+) -> u64 {
+    open_deduped_records_with_outcomes_and_links(
+        service,
+        pool,
+        clickhouse,
+        kind,
+        project_id,
+        severity_id,
+        matches,
+        event_window,
         log_label,
     )
     .await
@@ -194,6 +226,35 @@ pub async fn open_deduped_records_with_outcomes(
     project_id: Uuid,
     severity_id: Uuid,
     matches: &[AlertableMatch],
+    log_label: &str,
+) -> Vec<OpenRecord> {
+    open_deduped_records_with_outcomes_and_links(
+        service,
+        pool,
+        None,
+        kind,
+        project_id,
+        severity_id,
+        matches,
+        None,
+        log_label,
+    )
+    .await
+}
+
+/// Opens deduped alerts or incidents and links each newly opened record to its match's
+/// `affected_resources` plus every exact OneUptime resource named by its `entities` and
+/// event log sources in `event_window`.
+#[allow(clippy::too_many_arguments)]
+pub async fn open_deduped_records_with_outcomes_and_links(
+    service: &PgService,
+    pool: &PgPool,
+    clickhouse: Option<&ClickHouseClient>,
+    kind: SecurityRecordKind,
+    project_id: Uuid,
+    severity_id: Uuid,
+    matches: &[AlertableMatch],
+    event_window: Option<EventConnectionWindow>,
     log_label: &str,
 ) -> Vec<OpenRecord> {
     if matches.is_empty() {
@@ -253,8 +314,16 @@ pub async fn open_deduped_records_with_outcomes(
             });
             continue;
         }
-        // What the match is about, under the record's own relations; its own columns win.
-        let mut data: PgRow = m.affected_resources.clone();
+        // Read only for a match that opens a record: an already-open record keeps its links.
+        let mut data: PgRow = read_match_affected_resources(
+            pool,
+            clickhouse,
+            project_id,
+            &m.affected_resources,
+            &m.entities,
+            event_window,
+        )
+        .await;
         data.insert("projectId".into(), json!(project_id.to_string()));
         data.insert("title".into(), json!(m.title));
         data.insert("description".into(), json!(m.description));

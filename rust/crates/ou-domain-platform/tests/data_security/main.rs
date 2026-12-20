@@ -3,11 +3,13 @@
 //! release's schema (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`).
 
 mod ai;
+mod ai_docs_types;
 mod discovery;
 mod evaluation;
 mod group_naming;
 mod grouping;
 mod owners;
+mod partial_jobs_live;
 mod production_review;
 mod registry;
 mod rules;

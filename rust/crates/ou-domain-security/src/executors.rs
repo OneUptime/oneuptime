@@ -5,9 +5,10 @@
 //! (`SecurityAutomaticResponse:Decide`).
 
 use crate::automatic_response::run_decision;
-use crate::playbook::engine::{execute_run, recover_runs, RECOVER_RUNS_JOB, RUN_PLAYBOOK_JOB};
+use crate::playbook::engine::{execute_run_with, recover_runs, RECOVER_RUNS_JOB, RUN_PLAYBOOK_JOB};
 use async_trait::async_trait;
 use ou_domain_platform::security_automatic_response::decide::DECIDE_JOB;
+use ou_domain_platform::security_playbook_containment::{Clouds, ConnectorTransport};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
@@ -21,7 +22,7 @@ pub const NO_RUN_MESSAGE: &str = "A valid security playbook run ID is required."
 /// Registers the jobs, over those of the same name registered before.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     let executor: Arc<dyn DomainJobExecutor> =
-        Arc::new(SecurityResponseExecutor { deps: deps.clone() });
+        Arc::new(SecurityResponseExecutor::new(deps.clone()));
     for job in [RUN_PLAYBOOK_JOB, RECOVER_RUNS_JOB, DECIDE_JOB] {
         registry.register_job(job, Arc::clone(&executor));
     }
@@ -40,12 +41,32 @@ fn run_of(ctx: &WorkerJobContext) -> Result<Uuid, HandlerError> {
 #[derive(Debug)]
 pub struct SecurityResponseExecutor {
     deps: ExecutorDeps,
+    containment_transport: Option<Arc<dyn ConnectorTransport>>,
+    clouds: Option<Arc<Clouds>>,
 }
 
 impl SecurityResponseExecutor {
     /// The jobs, over `deps`.
     pub fn new(deps: ExecutorDeps) -> Self {
-        Self { deps }
+        Self {
+            deps,
+            containment_transport: None,
+            clouds: None,
+        }
+    }
+
+    /// Overrides the HTTP transport used by external product containment steps (for tests).
+    #[must_use]
+    pub fn with_containment_transport(mut self, transport: Arc<dyn ConnectorTransport>) -> Self {
+        self.containment_transport = Some(transport);
+        self
+    }
+
+    /// Overrides the cloud SDK clients used by data store response steps (for tests).
+    #[must_use]
+    pub fn with_clouds(mut self, clouds: Arc<Clouds>) -> Self {
+        self.clouds = Some(clouds);
+        self
     }
 }
 
@@ -59,9 +80,14 @@ impl DomainJobExecutor for SecurityResponseExecutor {
         match spec.name {
             RUN_PLAYBOOK_JOB => {
                 let run_id = run_of(ctx)?;
-                execute_run(&self.deps, run_id)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                execute_run_with(
+                    &self.deps,
+                    run_id,
+                    self.containment_transport.clone(),
+                    self.clouds.clone(),
+                )
+                .await
+                .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
                     records_processed: 1,
                     summary: format!("Took playbook run {run_id} as far as it goes"),

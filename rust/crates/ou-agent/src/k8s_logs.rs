@@ -23,7 +23,7 @@ use crate::framework::{AgentError, AgentResult, Collector, CollectorContext};
 use crate::otlp::ExportFailure;
 use crate::severity::{
     derive_severity, parse_min_severity, should_drop_by_min_severity, DerivedSeverity,
-    LogStreamKind, MultilineRecombiner, DEFAULT_RECOMBINE_MAX_BYTES,
+    LogStreamKind, MultilineRecombiner, DEFAULT_RECOMBINE_MAX_BYTES, SEVERITY_INFERRED_ATTR,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -658,13 +658,20 @@ pub fn build_k8s_otlp_logs_payload(
             }
             (attrs, Vec::new())
         });
+        let mut record_attrs = vec![kv("log.iostream", entry.stream.as_str())];
+        if !severity.parsed {
+            record_attrs.push(json!({
+                "key": SEVERITY_INFERRED_ATTR,
+                "value": { "boolValue": true },
+            }));
+        }
         records.push(json!({
             "timeUnixNano": entry.timestamp_nanos,
             "observedTimeUnixNano": entry.timestamp_nanos,
             "severityNumber": severity.number,
             "severityText": severity.text,
             "body": { "stringValue": entry.body },
-            "attributes": [kv("log.iostream", entry.stream.as_str())],
+            "attributes": record_attrs,
         }));
     }
 

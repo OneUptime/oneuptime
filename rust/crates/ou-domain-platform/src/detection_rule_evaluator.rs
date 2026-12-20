@@ -31,8 +31,6 @@
 //!
 //! A rule that runs in real time is judged as its events arrive, by the same judgement
 //! ([`real_time`]).
-//!
-//! Not here yet: linking alerts and incidents to the records their entities name.
 
 pub mod real_time;
 
@@ -44,14 +42,15 @@ use crate::detection_rule_exceptions::{
     and_restrictions, exceptions_filter, load_exceptions_for_project, DetectionRuleException,
 };
 use crate::security_case_ingest::{
-    record_detections, SecurityDetectionSignal, SOURCE_DETECTION_RULE,
+    record_detections_with_ai, SecurityDetectionSignal, SOURCE_DETECTION_RULE,
 };
+use crate::security_entity_links::EventConnectionWindow;
 use crate::security_entity_risk::recorder::{EntityRisk, RiskFinding};
 use crate::security_entity_risk::score::{
     risk_points_for_severity, Observation as RiskObservation,
 };
 use crate::security_event_alerting::{
-    open_deduped_records, resolve_severity_id, AlertableMatch, SecurityRecordKind,
+    open_deduped_records_with_links, resolve_severity_id, AlertableMatch, SecurityRecordKind,
 };
 use crate::security_event_rows::{
     insert_security_event_rows, project_retention_days, retention_date,
@@ -74,6 +73,7 @@ use crate::sigma_clickhouse::{
 };
 use crate::sigma_correlations::{Correlation, CorrelationRead, TEMPORAL_CANDIDATE_LIMIT};
 use chrono::{DateTime, Duration, TimeZone, Utc};
+use ou_ai::ProjectLlm;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ClickHouseClient, Statement};
 use ou_security::sigma::rule_set::describe_timespan;
@@ -505,6 +505,7 @@ impl RuleDefinition {
 struct RunContext<'a> {
     deps: &'a ExecutorDeps,
     clickhouse: &'a ClickHouseClient,
+    project_llm: Option<&'a dyn ProjectLlm>,
     encryption_secret: String,
     deadline: Instant,
     /// The moment the run judges at.
@@ -578,6 +579,21 @@ pub async fn evaluate_due_detection_rules(
     now: DateTime<Utc>,
     budget: StdDuration,
 ) -> Result<DetectionEvalSummary, String> {
+    evaluate_due_detection_rules_with_ai(deps, None, now, budget).await
+}
+
+/// Evaluates the due scheduled rules of every project, using `project_llm` to gate automatic
+/// OneUptime AI triage on newly opened cases.
+///
+/// # Errors
+///
+/// When the due rules cannot be read, or ClickHouse is not reachable.
+pub async fn evaluate_due_detection_rules_with_ai(
+    deps: &ExecutorDeps,
+    project_llm: Option<&dyn ProjectLlm>,
+    now: DateTime<Utc>,
+    budget: StdDuration,
+) -> Result<DetectionEvalSummary, String> {
     let clickhouse = deps
         .clickhouse
         .as_ref()
@@ -605,6 +621,7 @@ pub async fn evaluate_due_detection_rules(
     let context = RunContext {
         deps,
         clickhouse,
+        project_llm,
         encryption_secret: deps.service.encryption_secret().to_string(),
         deadline: Instant::now() + budget,
         now,
@@ -1602,13 +1619,18 @@ async fn judge(
                 tracing::warn!(project_id = %rule.project_id, rule_id = %rule.id, ?kind, "DetectionRuleEvaluator: the project has no severities of this kind; none is opened");
                 continue;
             };
-            let created = open_deduped_records(
+            let created = open_deduped_records_with_links(
                 &context.deps.service,
                 &context.deps.pool,
+                Some(context.clickhouse),
                 kind,
                 rule.project_id,
                 severity_id,
                 &matches,
+                Some(EventConnectionWindow {
+                    start: covered_from,
+                    end: covered_until,
+                }),
                 &label,
             )
             .await;
@@ -1699,7 +1721,7 @@ async fn judge(
                 read.firing.as_ref(),
             ));
         }
-        let ingested = record_detections(context.deps, signals).await;
+        let ingested = record_detections_with_ai(context.deps, context.project_llm, signals).await;
         judgement.cases_opened = ingested.cases_opened;
     }
 

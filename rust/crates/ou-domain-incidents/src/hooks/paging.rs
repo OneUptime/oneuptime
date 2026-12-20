@@ -16,14 +16,17 @@ use crate::paging_feed::PagingFeedDeps;
 use crate::policy_runs::run_message::{RunMessageConfig, RunMessageRefresher};
 use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use async_trait::async_trait;
+use chrono::Utc;
 use ou_cache::CacheBackend;
 use ou_db_pg::{
     CarryForward, DbError, HookContext, HookRegistryError, ModelHooks, OnCreate, OnUpdate,
     PgHookRegistry, PgRow, PgService, UpdateBy,
 };
+use ou_delivery_ledger::{timing, CustomChannelIdentity, DeliveryChannel};
 use ou_model_hooks::DashboardUrl;
+use ou_runtime::app_metrics::notification::TriggerType;
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -246,6 +249,11 @@ impl ModelHooks for NotificationHooks {
         created: PgRow,
     ) -> Result<PgRow, DbError> {
         if let (Some(deps), Some(id)) = (self.feed.deps(ctx.service), created_id(&created)) {
+            if let Some(cache) = deps.cache {
+                let id_str = id.to_string();
+                timing::remember_page_start_of(cache, &id_str).await;
+                timing::remember_due_time_of(cache, &id_str).await;
+            }
             notifications_created(deps, &[id]).await;
         }
         Ok(created)
@@ -301,6 +309,11 @@ impl ModelHooks for NotificationHooks {
             .unwrap_or_default();
         let status = status.to_string();
         notifications_status_written(deps, updated_ids, &status, &before).await;
+        if status == "Sent" {
+            if let Some(cache) = deps.cache {
+                record_sent_notifications_timing(deps.pool, cache, updated_ids).await;
+            }
+        }
         if status == "Error" {
             let pages: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT DISTINCT "userNotificationLogId" FROM "UserOnCallLogTimeline"
@@ -314,5 +327,150 @@ impl ModelHooks for NotificationHooks {
             self.undelivered_levels.check_in_background(pages);
         }
         Ok(())
+    }
+}
+
+/// Records `notification.time_to_send` or `notification.send.lag` for CRUD-updated
+/// `UserOnCallLogTimeline` rows just written as `"Sent"` whose page start or scheduled due time
+/// was kept in Valkey (`UserOnCallLogTimelineService.recordTimeToSend`). Best-effort, never fails.
+async fn record_sent_notifications_timing(
+    pool: &PgPool,
+    cache: &dyn CacheBackend,
+    updated_ids: &[Uuid],
+) {
+    for &id in updated_ids {
+        let id_str = id.to_string();
+        let page_start = timing::take_page_start_of(cache, &id_str).await;
+        let scheduled_send = if page_start.is_none() {
+            timing::take_due_time_of(cache, &id_str).await
+        } else {
+            None
+        };
+        if page_start.is_none() && scheduled_send.is_none() {
+            continue;
+        }
+        let sent_at = Utc::now();
+        let row = match sqlx::query(
+            r#"SELECT t."status",
+                      t."triggeredByIncidentId", t."triggeredByAlertId",
+                      t."triggeredByIncidentEpisodeId", t."triggeredByAlertEpisodeId",
+                      t."userEmailId", t."userSmsId", t."userCallId", t."userPushId",
+                      t."userWhatsAppId", t."userTelegramId", t."userSlackId",
+                      t."userMicrosoftTeamsId", t."userMattermostId",
+                      t."userWebhookId", t."customNotificationChannelId",
+                      cc."name" AS custom_channel_name
+               FROM "UserOnCallLogTimeline" t
+               LEFT JOIN "CustomNotificationChannel" cc
+                 ON cc."_id" = t."customNotificationChannelId" AND cc."deletedAt" IS NULL
+               WHERE t."_id" = $1 AND t."deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        {
+            Ok(Some(row)) => row,
+            Ok(None) => continue,
+            Err(err) => {
+                tracing::debug!(
+                    error = %err,
+                    timeline_id = %id,
+                    "Could not read UserOnCallLogTimeline for notification timing"
+                );
+                continue;
+            }
+        };
+        if row
+            .try_get::<Option<String>, _>("status")
+            .ok()
+            .flatten()
+            .as_deref()
+            != Some("Sent")
+        {
+            continue;
+        }
+        let channels = [
+            ("userEmailId", DeliveryChannel::Email),
+            ("userSmsId", DeliveryChannel::Sms),
+            ("userCallId", DeliveryChannel::Call),
+            ("userPushId", DeliveryChannel::Push),
+            ("userWhatsAppId", DeliveryChannel::WhatsApp),
+            ("userTelegramId", DeliveryChannel::Telegram),
+            ("userSlackId", DeliveryChannel::Slack),
+            ("userMicrosoftTeamsId", DeliveryChannel::MicrosoftTeams),
+            ("userMattermostId", DeliveryChannel::Mattermost),
+            ("userWebhookId", DeliveryChannel::Webhook),
+            (
+                "customNotificationChannelId",
+                DeliveryChannel::CustomChannel,
+            ),
+        ];
+        let matched: Vec<DeliveryChannel> = channels
+            .iter()
+            .filter_map(|(col, ch)| {
+                row.try_get::<Option<Uuid>, _>(*col)
+                    .ok()
+                    .flatten()
+                    .map(|_| *ch)
+            })
+            .collect();
+        if matched.len() != 1 {
+            continue;
+        }
+        let channel = matched[0];
+        let trigger_type = if row
+            .try_get::<Option<Uuid>, _>("triggeredByIncidentId")
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            Some(TriggerType::Incident)
+        } else if row
+            .try_get::<Option<Uuid>, _>("triggeredByAlertId")
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            Some(TriggerType::Alert)
+        } else if row
+            .try_get::<Option<Uuid>, _>("triggeredByIncidentEpisodeId")
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            Some(TriggerType::IncidentEpisode)
+        } else if row
+            .try_get::<Option<Uuid>, _>("triggeredByAlertEpisodeId")
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            Some(TriggerType::AlertEpisode)
+        } else {
+            None
+        };
+        let custom_channel = if channel == DeliveryChannel::CustomChannel {
+            let cid = row
+                .try_get::<Option<Uuid>, _>("customNotificationChannelId")
+                .ok()
+                .flatten();
+            let cname = row
+                .try_get::<Option<String>, _>("custom_channel_name")
+                .ok()
+                .flatten();
+            cid.and_then(|u| CustomChannelIdentity::of(u.to_string(), cname.as_deref()))
+        } else {
+            None
+        };
+        if let Some(ps) = page_start {
+            timing::record_time_to_send(
+                channel,
+                ps,
+                trigger_type,
+                custom_channel.as_ref(),
+                sent_at,
+            );
+        } else if let Some(ss) = scheduled_send {
+            timing::record_send_lag(channel, ss, trigger_type, custom_channel.as_ref(), sent_at);
+        }
     }
 }

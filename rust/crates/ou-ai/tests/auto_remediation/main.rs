@@ -6,6 +6,7 @@
 
 mod approval;
 mod autonomy;
+mod command_rounds;
 mod commands;
 mod fix_card;
 mod lasting_fix;

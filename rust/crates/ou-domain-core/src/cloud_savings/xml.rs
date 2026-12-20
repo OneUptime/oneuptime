@@ -187,6 +187,14 @@ pub fn read_children(xml: &str, tag: &str) -> Vec<String> {
     values
 }
 
+/// The first `<tag>` element directly inside `xml`, or `""` when absent (`readXmlChild`).
+pub fn read_child(xml: &str, tag: &str) -> String {
+    read_children(xml, tag)
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

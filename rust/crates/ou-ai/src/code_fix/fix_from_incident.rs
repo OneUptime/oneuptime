@@ -280,6 +280,7 @@ pub async fn create_fix_task(fixes: &SuggestedFixes, asked: FixAsked<'_>) -> Res
             task_context,
             llm_provider_id: None,
             code_repository_id: Some(code_repository_id),
+            ..SubjectRun::default()
         },
     )
     .await
@@ -1038,6 +1039,7 @@ async fn auto_enqueue(
             task_context,
             llm_provider_id: decision.llm_provider_id,
             code_repository_id,
+            ..SubjectRun::default()
         },
     )
     .await?;

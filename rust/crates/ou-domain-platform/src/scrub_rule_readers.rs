@@ -35,7 +35,7 @@ use crate::RequestHeaders;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{InteractionProps, PgService};
 use ou_security::log_parsers::client_address_trust::{
     CLIENT_ADDRESS_FORWARDED_CLIENT_KEYS, CLIENT_ADDRESS_FORWARDED_FOR_KEYS,
     CLIENT_ADDRESS_FORWARDED_KEYS, CLIENT_ADDRESS_PEER_KEYS,
@@ -799,6 +799,20 @@ pub async fn find_scrub_rule_readers_with_known_keys(
     rule: ScrubRuleReading,
     known_keys: &[String],
 ) -> Value {
+    let service = dashboard_pg_service(pool, state);
+    find_scrub_rule_readers_with_service(&service, pool, props, project_id, rule, known_keys).await
+}
+
+/// Like [`find_scrub_rule_readers_with_known_keys`], using a `PgService` directly (for background
+/// workers such as `DataSecurity:AiEvaluateIssue` that do not hold a `PlatformDomainState`).
+pub async fn find_scrub_rule_readers_with_service(
+    service: &PgService,
+    pool: &PgPool,
+    props: &InteractionProps,
+    project_id: &str,
+    rule: ScrubRuleReading,
+    known_keys: &[String],
+) -> Value {
     let project = Uuid::try_parse(project_id).ok();
     let mut keys_holding: HashSet<String> = HashSet::new();
     let data_type_id = compile_scrub_rule_reading(rule.clone(), &keys_holding).data_type_id;
@@ -820,7 +834,6 @@ pub async fn find_scrub_rule_readers_with_known_keys(
     }
     let signal = rule.signal;
     let compiled = compile_scrub_rule_reading(rule, &keys_holding);
-    let service = dashboard_pg_service(pool, state);
     let reads = |reference: &FieldReference| does_scrub_rule_take_from(&compiled, reference);
     let question = ReaderQuestion::Field(&reads);
     let sources = async {
@@ -830,11 +843,11 @@ pub async fn find_scrub_rule_readers_with_known_keys(
         }
     };
     let (monitors, dashboards, saved_views, recording_rules, slos, sources) = tokio::join!(
-        monitor_readers(&service, props, project_id, question),
-        dashboard_readers(&service, props, project_id, question),
-        saved_view_readers(&service, props, project_id, question),
-        recording_rule_readers(&service, props, project_id, question),
-        slo_readers(pool, &service, props, project_id, question),
+        monitor_readers(service, props, project_id, question),
+        dashboard_readers(service, props, project_id, question),
+        saved_view_readers(service, props, project_id, question),
+        recording_rule_readers(service, props, project_id, question),
+        slo_readers(pool, service, props, project_id, question),
         sources,
     );
     let is_checked = sources.is_some();

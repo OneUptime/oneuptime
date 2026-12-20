@@ -16,8 +16,10 @@
 //! to approve it - saying so, and stops the run unless the step carries on past a failure.
 
 use super::action::PlaybookAction;
-use super::actions::{self, StepContext};
+use super::actions::{self, said, StepContext};
 use super::condition::why_skipped;
+use super::containment::containment_entity_type;
+use super::escalate::{self, HoldDecision};
 use super::lines::{self, StepName};
 use super::one_step::{is_one_step_run, TRIGGER_ONEUPTIME_AI};
 use super::result::{clamp_text, read_results, results_to_json, RunStatus, StepResult, StepStatus};
@@ -25,16 +27,20 @@ use super::step::{parse_steps, Step};
 use super::targets;
 use chrono::{SecondsFormat, Utc};
 use ou_db_pg::InteractionProps;
+use ou_domain_platform::security_case_ai_hold::{carry_on_waiting_runs, AiHoldOutcome};
 use ou_domain_platform::security_data_hooks::common::{enqueue, table, worker_job};
 use ou_domain_platform::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
 };
 use ou_domain_platform::security_data_hooks::security_case_step_checks::request_check;
+use ou_domain_platform::security_playbook_containment::{Clouds, ConnectorTransport};
+use ou_domain_platform::security_playbook_decision::nudge_ai_look_now;
 use ou_domain_platform::security_signals::entities::ENTITY_IP_ADDRESS;
 use ou_markdown::{FeedMarkdown, MarkdownText};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -184,6 +190,8 @@ struct Progress<'a> {
     run_id: Uuid,
     results: Vec<StepResult>,
     threat_intel_matched: bool,
+    containment_transport: Option<Arc<dyn ConnectorTransport>>,
+    clouds: Option<Arc<Clouds>>,
 }
 
 impl Progress<'_> {
@@ -249,10 +257,25 @@ impl Ending {
 /// When its status cannot be read or written. A step that fails ends the run as failed, and says
 /// why on it.
 pub async fn execute_run(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
+    execute_run_with(deps, run_id, None, None).await
+}
+
+/// Runs the queued run `run_id` with optional test overrides for external
+/// containment product HTTP transport and cloud SDK clients.
+///
+/// # Errors
+///
+/// When its status cannot be read or written.
+pub async fn execute_run_with(
+    deps: &ExecutorDeps,
+    run_id: Uuid,
+    containment_transport: Option<Arc<dyn ConnectorTransport>>,
+    clouds: Option<Arc<Clouds>>,
+) -> Result<(), String> {
     if !move_run(&deps.pool, run_id, RunStatus::Queued, RunStatus::Running).await? {
         return Ok(());
     }
-    if let Err(error) = run_steps(deps, run_id).await {
+    if let Err(error) = run_steps(deps, run_id, containment_transport, clouds).await {
         tracing::error!("SecurityPlaybookEngine: run {run_id} failed: {error}");
         let error = if error.is_empty() {
             "The run stopped on an unexpected error.".to_string()
@@ -294,6 +317,11 @@ async fn finish(
     if finished.rows_affected() == 0 {
         return Ok(false);
     }
+    if let Some(run) = run {
+        if run.is_ai() {
+            nudge_ai_look_now(&deps.pool, run.project_id, run.case_id).await;
+        }
+    }
     if let (Some(run), Some((line, details))) = (run, ending.line) {
         let color = if ending.status == RunStatus::Succeeded {
             GREEN_500
@@ -325,7 +353,12 @@ async fn is_running(pool: &PgPool, run_id: Uuid) -> Result<bool, String> {
     Ok(status.as_deref() == Some(RunStatus::Running.as_str()))
 }
 
-async fn run_steps(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
+async fn run_steps(
+    deps: &ExecutorDeps,
+    run_id: Uuid,
+    containment_transport: Option<Arc<dyn ConnectorTransport>>,
+    clouds: Option<Arc<Clouds>>,
+) -> Result<(), String> {
     let row = sqlx::query(
         r#"UPDATE "SecurityPlaybookRun" SET "startedAt" = COALESCE("startedAt", NOW())
            WHERE "_id" = $1 AND "deletedAt" IS NULL
@@ -367,6 +400,8 @@ async fn run_steps(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
         run_id,
         results: read_results(json("stepResults").as_ref(), &steps),
         threat_intel_matched: row.try_get("threatIntelMatched").ok().flatten() == Some(true),
+        containment_transport,
+        clouds,
     };
     for index in usize::try_from(next.unwrap_or(0).max(0)).unwrap_or(0)..steps.len() {
         // A person's Cancel takes effect between steps.
@@ -433,11 +468,40 @@ async fn take_step(
         stop_run(run, steps.len(), index, step, progress).await?;
         return Ok(Next::Stop);
     }
-    // For taken steps that act on security entities (currently Block/Lift Address), choose the
-    // targets ahead of approval so an approver sees them — and skip if nothing is proposed.
+    // A Page On-Call step while OneUptime AI responds first to the case (#10353):
+    // a run that started on its own waits in Waiting for OneUptime AI until the hold ends,
+    // then pages, or skips if nobody had to be alerted or a person took the case.
+    if step.action == PlaybookAction::PageOnCall {
+        match escalate::read_hold_decision(progress.deps, run).await? {
+            HoldDecision::Page => {}
+            HoldDecision::Wait => {
+                wait_for_oneuptime_ai(run, name, index, progress).await?;
+                return Ok(Next::Stop);
+            }
+            HoldDecision::Skip(outcome) => {
+                let ai = ai_name(progress.deps).await;
+                let message = escalate::page_skipped_message(&outcome, &ai);
+                progress.skip(index, &message).await?;
+                run.record(
+                    progress.deps,
+                    Entry {
+                        line: lines::playbook_step(name, &said(&["", ""], &[&message])),
+                        details: None,
+                        event_type: EVENT_PLAYBOOK_STEP,
+                        color: INDIGO_500,
+                    },
+                )
+                .await;
+                return Ok(Next::Step);
+            }
+        }
+    }
+    // For steps that act on security entities (Block/Lift Address and external containment/undo),
+    // choose the targets ahead of approval so an approver sees them — and skip if nothing is
+    // proposed.
     let entity_type = match step.action {
         PlaybookAction::BlockAddress | PlaybookAction::LiftAddressBlock => Some(ENTITY_IP_ADDRESS),
-        _ => None,
+        other => containment_entity_type(other),
     };
     if let Some(entity_type) = entity_type {
         if progress.results[index].targets.is_none() {
@@ -548,6 +612,63 @@ async fn wait_for_approval(
     Ok(())
 }
 
+/// Leaves the run waiting in `Waiting for OneUptime AI` while OneUptime AI responds first to its
+/// case (`SecurityPlaybookEngine.waitForOneUptimeAi`). If the hold ended between checking it and
+/// pausing the run, carries waiting runs on immediately so no run is ever stranded.
+async fn wait_for_oneuptime_ai(
+    run: &Run,
+    name: StepName<'_>,
+    index: usize,
+    progress: &mut Progress<'_>,
+) -> Result<(), String> {
+    let deps = progress.deps;
+    progress.results[index].status = StepStatus::WaitingForOneUptimeAi;
+    progress.save(index).await?;
+    let is_waiting = move_run(
+        &deps.pool,
+        run.id,
+        RunStatus::Running,
+        RunStatus::WaitingForOneUptimeAi,
+    )
+    .await?;
+    if !is_waiting {
+        return Ok(());
+    }
+    let ai = ai_name(deps).await;
+    let summary = said(
+        &[
+            "waits while ",
+            " responds first. It pages if people are alerted, and is skipped if nobody has to be.",
+        ],
+        &[&ai],
+    );
+    run.record(
+        deps,
+        Entry {
+            line: lines::playbook_step(name, &summary),
+            details: None,
+            event_type: EVENT_PLAYBOOK_STEP,
+            color: INDIGO_500,
+        },
+    )
+    .await;
+    let outcome: Option<String> = sqlx::query_scalar(
+        r#"SELECT "aiHoldOutcome" FROM "SecurityCase"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(run.case_id)
+    .bind(run.project_id)
+    .fetch_optional(&deps.pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten();
+    if outcome.as_deref() != Some(AiHoldOutcome::Holding.as_str()) {
+        carry_on_waiting_runs(&deps.pool, run.project_id, run.case_id).await;
+    }
+    Ok(())
+}
+
 /// Ends the run at a Stop step, the steps after it skipped (`stopRun`).
 async fn stop_run(
     run: &Run,
@@ -604,6 +725,8 @@ async fn run_step(
         number: name.number,
         case: &case,
         targets: step_targets.as_deref(),
+        containment_transport: progress.containment_transport.clone(),
+        clouds: progress.clouds.clone(),
     };
     let outcome = actions::execute(&context).await;
     progress.threat_intel_matched |= outcome.threat_intel_matched;

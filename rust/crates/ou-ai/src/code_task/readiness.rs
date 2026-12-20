@@ -370,10 +370,10 @@ struct ResolvedRepository {
 /// A repository AI can work in, as resolution reads it (`ResolvableRepository`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvableRepository {
-    pub(crate) id: Uuid,
-    pub(crate) name: String,
-    pub(crate) organization_name: String,
-    pub(crate) repository_name: String,
+    pub id: Uuid,
+    pub name: String,
+    pub organization_name: String,
+    pub repository_name: String,
 }
 
 impl CodeFixReadiness {
@@ -1169,7 +1169,7 @@ pub struct RepositoryResolution {
 
 /// [`resolve_by_name`], with the method and the evidence: the name a unique repository matched
 /// the service by, or that it is the only one.
-pub(crate) fn resolve_by_name_with_evidence(
+pub fn resolve_by_name_with_evidence(
     service_name: Option<&str>,
     repositories: &[ResolvableRepository],
 ) -> Option<RepositoryResolution> {

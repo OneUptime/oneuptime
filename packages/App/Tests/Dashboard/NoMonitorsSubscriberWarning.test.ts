@@ -516,7 +516,7 @@ describe("status page scope guidance under the picker", () => {
     );
   });
 
-  test("the Rust server reads statusPageIds for status-page audience scoping", () => {
+  test("the server names every picked page when the incident is on no monitor", () => {
     // The route useSubscriberAudience posts the picked pages to.
     const incidentsApi: string = fs.readFileSync(
       path.join(
@@ -532,9 +532,28 @@ describe("status page scope guidance under the picker", () => {
     );
 
     expect(incidentsApi).toContain('"/incident/subscriber-audience",');
-    expect(incidentsApi).toContain('body_map.get("statusPageIds"),');
-    expect(incidentsApi).toContain(
-      "target_status_page_ids.extend(status_page_ids);",
+    expect(incidentsApi).toContain("build_subscriber_audience(");
+
+    const subscriberAudience: string = fs
+      .readFileSync(
+        path.join(
+          PACKAGES,
+          "..",
+          "rust",
+          "crates",
+          "ou-domain-incidents",
+          "src",
+          "subscriber_audience.rs",
+        ),
+        "utf8",
+      )
+      .replace(/\s+/g, " ");
+
+    expect(subscriberAudience).toContain(
+      "let selected_not_listing_monitor_ids: Vec<String> = inputs .scoped_status_page_ids .iter() .filter(|id| !reached_ids.contains(*id)) .cloned() .collect();",
+    );
+    expect(subscriberAudience).not.toContain(
+      "if inputs.has_monitors { inputs.scoped_status_page_ids",
     );
   });
 });

@@ -28,6 +28,7 @@ use crate::security_connections::SecurityConnections;
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::ProjectLlm;
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_security_connectors::redaction::short_error_text;
@@ -37,6 +38,7 @@ use ou_workers::ExecutorDeps;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
@@ -44,8 +46,12 @@ use uuid::Uuid;
 // 1. Detection Rules Engine (#14474 Finding 1)
 // ============================================================================
 
-pub use crate::detection_rule_evaluator::real_time::evaluate_real_time;
-pub use crate::detection_rule_evaluator::{evaluate_due_detection_rules, DetectionEvalSummary};
+pub use crate::detection_rule_evaluator::real_time::{
+    evaluate_real_time, evaluate_real_time_with_ai,
+};
+pub use crate::detection_rule_evaluator::{
+    evaluate_due_detection_rules, evaluate_due_detection_rules_with_ai, DetectionEvalSummary,
+};
 
 // ============================================================================
 // 2. Connected security products (`crate::security_connections`), the log and telemetry scans
@@ -327,15 +333,34 @@ fn payload_uuid(ctx: &WorkerJobContext, key: &str) -> Option<Uuid> {
 
 /// `DomainJobExecutor` for SIEM Detection, Threat Intel, Hunts, Watchlists,
 /// Entity Risk, Security Cases ops, and Firewall Feed health (`#14474`, `#14475`).
-#[derive(Debug)]
 pub struct SecurityDetectionAndOpsExecutor {
     deps: ExecutorDeps,
+    project_llm: Option<Arc<dyn ProjectLlm>>,
+}
+
+impl std::fmt::Debug for SecurityDetectionAndOpsExecutor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecurityDetectionAndOpsExecutor")
+            .field("deps", &self.deps)
+            .field("has_project_llm", &self.project_llm.is_some())
+            .finish()
+    }
 }
 
 impl SecurityDetectionAndOpsExecutor {
     /// Creates a new SIEM detection and security-case ops executor.
     pub fn new(deps: ExecutorDeps) -> Self {
-        Self { deps }
+        Self {
+            deps,
+            project_llm: None,
+        }
+    }
+
+    /// Attaches the project AI service used to gate automatic security case triage.
+    #[must_use]
+    pub fn with_project_llm(mut self, project_llm: Arc<dyn ProjectLlm>) -> Self {
+        self.project_llm = Some(project_llm);
+        self
     }
 }
 
@@ -358,9 +383,14 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                     .remaining_ms(now)
                     .map_or(StdDuration::from_secs(9 * 60), StdDuration::from_millis)
                     .saturating_sub(StdDuration::from_secs(60));
-                let s = evaluate_due_detection_rules(&self.deps, now, budget)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                let s = evaluate_due_detection_rules_with_ai(
+                    &self.deps,
+                    self.project_llm.as_deref(),
+                    now,
+                    budget,
+                )
+                .await
+                .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
                     records_processed: s.rules_evaluated,
                     summary: format!(
@@ -384,9 +414,14 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                     .deadline
                     .remaining_ms(now)
                     .map_or(StdDuration::from_secs(4 * 60), StdDuration::from_millis);
-                let s = evaluate_real_time(&self.deps, &job, budget)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                let s = evaluate_real_time_with_ai(
+                    &self.deps,
+                    self.project_llm.as_deref(),
+                    &job,
+                    budget,
+                )
+                .await
+                .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
                     records_processed: s.detections_created,
                     summary: format!(
@@ -637,12 +672,16 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityCases:ReviewAiHolds" => {
-                let n = review_expired_ai_holds(&self.deps.pool, now)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                let n = crate::security_case_ai_hold::review_holds(
+                    &self.deps.pool,
+                    &self.deps.service,
+                    now,
+                )
+                .await
+                .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
                     records_processed: n,
-                    summary: format!("Released {n} expired AI hold(s) with outcome TimeRanOut"),
+                    summary: format!("Reviewed active AI holds and ended {n} hold(s)"),
                 })
             }
             "SecurityCases:WorkCasesWithAi" => {

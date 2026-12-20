@@ -3,10 +3,20 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::code_fix::pull_request_opener::CodeHosts;
+use ou_ai::code_task::CodeTaskApiState;
+use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::store::pg::PgAiStore;
+use ou_ai::usage::AiUsage;
 use ou_ai::ProjectLlm;
+use ou_base_api::InMemoryAuthResolver;
 use ou_cache::LocalCacheBackend;
+use ou_code_host::hosts::http::CodeHostTransport;
 use ou_config::EnvSource;
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_incidents::hooks::IncidentsHookDeps;
 use ou_domain_platform::data_security::ai::executor::DataSecurityAiExecutor;
 use ou_domain_platform::data_security::executor::DataSecurityExecutor;
@@ -117,6 +127,8 @@ impl Harness {
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig {
                 hooks,
+                encryption_secret: ou_domain_platform::state::PlatformConfig::default()
+                    .encryption_secret,
                 ..PgServiceConfig::default()
             },
         ));
@@ -232,6 +244,73 @@ impl Harness {
             .execute(spec, &ctx)
             .await?
             .summary)
+    }
+
+    /// Wires a live ClickHouse client into the worker's `ExecutorDeps`.
+    pub fn with_clickhouse(mut self, clickhouse: ClickHouseClient) -> Self {
+        self.deps = self.deps.with_clickhouse(clickhouse);
+        self
+    }
+
+    /// Builds a `CodeTaskApiState` wired with `transport` for local mock code hosts.
+    pub fn code_tasks(
+        &self,
+        transport: Option<Arc<dyn CodeHostTransport>>,
+    ) -> Arc<CodeTaskApiState> {
+        let service = Arc::clone(&self.deps.service);
+        let ai_store = Arc::new(PgAiStore::new(self.pool.clone(), Arc::clone(&service)));
+        let usage = AiUsage::new(
+            ai_store.clone(),
+            ai_store.clone(),
+            ai_store.clone(),
+            AiDailyUsageCounter::without_valkey(),
+            false,
+        );
+        let billing = AiBilling::new(
+            ai_store.clone(),
+            RechargeGuard::without_valkey(),
+            false,
+            None,
+        );
+        let mut state = CodeTaskApiState::new(
+            Arc::new(InMemoryAuthResolver::default()),
+            Arc::clone(&service),
+            self.pool.clone(),
+            ai_store.clone(),
+            ai_store,
+            usage,
+            billing,
+        );
+        if let Some(transport) = transport {
+            state = state.with_code_hosts(CodeHosts::new(service, transport));
+        }
+        Arc::new(state)
+    }
+
+    /// Runs OneUptime AI's job `name` with optional `code_tasks` and `clouds`.
+    pub async fn ai_job_with(
+        &self,
+        name: &str,
+        data: Value,
+        llm: Arc<dyn ProjectLlm>,
+        code_tasks: Option<Arc<CodeTaskApiState>>,
+        clouds: Option<Arc<Clouds>>,
+    ) -> TestResult<String> {
+        let spec = find_job_spec(name, false).ok_or_else(|| format!("no job {name}"))?;
+        let ctx = WorkerJobContext::new(
+            name,
+            QueueName::Worker,
+            json!({ "jobName": name, "data": data }),
+            JobDeadline::with_timeout(Duration::from_secs(60)),
+        );
+        let mut exec = DataSecurityAiExecutor::new(self.deps.clone(), llm);
+        if let Some(ct) = code_tasks {
+            exec = exec.with_code_tasks(ct);
+        }
+        if let Some(clouds) = clouds {
+            exec = exec.with_clouds(clouds);
+        }
+        Ok(exec.execute(spec, &ctx).await?.summary)
     }
 
     /// Runs OneUptime AI's job `name` as the worker does, with `data`, asking `llm`.
