@@ -42,6 +42,8 @@ pub(crate) async fn proposal_action(
     let press = Press {
         service: &call.service,
         pool: &call.pool,
+        clickhouse: call.clickhouse.as_ref(),
+        code_tasks: state.code_tasks.as_deref(),
         props: &call.props,
         project_id: call.project_id,
         now: call.now,

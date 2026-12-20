@@ -853,22 +853,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         .merge(crate::data_security::routes::routes())
         .merge(crate::data_security::response::routes::router())
         .route(
-            "/data-security/audit-evidence/{action}",
-            refusing_actions(MethodFilter::POST, &AUDIT_EVIDENCE_ACTIONS),
-        )
-        .route(
-            "/data-security/{action}",
-            refusing_actions(MethodFilter::POST, &DATA_SECURITY_ACTIONS),
-        )
-        .route(
-            "/data-store/{id}/impact-assessment/{action}",
-            refusing_actions(MethodFilter::POST, &IMPACT_ASSESSMENT_ACTIONS),
-        )
-        .route(
-            "/data-store/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DATA_STORE_ACTIONS),
-        )
-        .route(
             "/data-store-finding/{id}/occurrences",
             post(crate::data_security::telemetry::routes::finding_occurrences),
         )
@@ -904,10 +888,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         .route(
             "/data-security-actions/run",
             post(crate::data_security::actions::route::post_run_data_security_action),
-        )
-        .route(
-            "/data-security-custom-data-type/draft-with-ai",
-            refusing(MethodFilter::POST, &DESCRIBE_DATA_TYPE),
         )
         // -- DataSourceAPI --
         .route("/data-source/test", post(data_source_test))
@@ -3886,7 +3866,7 @@ pub(crate) const DS_READ_ISSUES: Unserved = data_security_route!(
 );
 
 /// `DATA_SECURITY_ISSUE_PERMISSIONS`: who works the issues.
-const DS_WORK_ISSUES: Unserved = data_security_route!(
+pub(crate) const DS_WORK_ISSUES: Unserved = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -3937,23 +3917,6 @@ pub(crate) const DS_AI_PROPOSAL: Unserved = data_security_route!(
     "SecurityViewer",
     "ReadDataSecurityAiProposal",
 );
-
-/// `/data-security/:action`.
-static DATA_SECURITY_ACTIONS: [(&str, Unserved); 1] = [("audit-evidence", DS_READ_ISSUES)];
-
-/// `/data-security/audit-evidence/:action`.
-static AUDIT_EVIDENCE_ACTIONS: [(&str, Unserved); 2] =
-    [("draft", DS_WORK_ISSUES), ("edit", DS_WORK_ISSUES)];
-
-/// `/data-store/:id/impact-assessment/:action`.
-static IMPACT_ASSESSMENT_ACTIONS: [(&str, Unserved); 2] =
-    [("draft", DS_OPERATE), ("edit", DS_OPERATE)];
-
-/// `/data-store/:id/:action`.
-static DATA_STORE_ACTIONS: [(&str, Unserved); 2] = [
-    ("draft-record", DS_OPERATE),
-    ("impact-assessment", DS_READ_ISSUES),
-];
 
 /// `fix-with-ai` on a Data Security issue: starts a task in Code too.
 const DS_FIX_WITH_AI: Unserved = Unserved::thrown(
@@ -4074,7 +4037,7 @@ pub(crate) static DATA_SECURITY_ACTION_RUN: Unserved = Unserved::thrown(
 );
 
 /// `DataSecurityCustomDataTypeAPI`'s draft.
-static DESCRIBE_DATA_TYPE: Unserved = Unserved::thrown(
+pub(crate) const DESCRIBE_DATA_TYPE: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
         Check::ProductOn(ProductKey::DataSecurity),

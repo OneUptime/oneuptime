@@ -22,10 +22,34 @@ pub const PROPOSE_STORE_OWNERS_SCHEDULE: &str = "DataSecurity:ProposeStoreOwners
 pub const PROPOSE_STORE_OWNERS_JOB: &str = "DataSecurity:ProposeProjectStoreOwners";
 /// Has OneUptime AI propose the owner rules one project's proposed owners share.
 pub const PROPOSE_OWNER_RULES_JOB: &str = "DataSecurity:ProposeOwnerRules";
+/// Queues record drafting for each project with automatic Data Security AI on, every day.
+pub const DRAFT_RECORDS_SCHEDULE: &str = "DataSecurity:DraftRecordsOfProcessing";
+/// Has OneUptime AI draft the records of processing of one project's stores.
+pub const DRAFT_RECORDS_JOB: &str = "DataSecurity:DraftRecords";
+/// Hourly schedule that queues custom data type discovery for projects with proving types.
+pub const DECIDE_DATA_TYPES_SCHEDULE: &str = "DataSecurity:DecideDataTypes";
+/// Has OneUptime AI discover and prove custom data types for one project.
+pub const DISCOVER_DATA_TYPES_JOB: &str = "DataSecurity:DiscoverDataTypes";
+/// Has OneUptime AI suggest data types for one store's unplaced fields.
+pub const SUGGEST_FIELD_TYPES_JOB: &str = "DataSecurity:SuggestFieldTypes";
+/// Has OneUptime AI judge one store's undecided findings.
+pub const JUDGE_FINDINGS_JOB: &str = "DataSecurity:JudgeFindings";
+/// Proposes scan tuning (turn off noisy data types, add scan exclusions) for one project.
+pub const TUNE_SCANS_JOB: &str = "DataSecurity:TuneScans";
+/// Proposes telemetry leak code fixes for one project's services and RUM applications.
+pub const PROPOSE_TELEMETRY_FIXES_JOB: &str = "DataSecurity:ProposeTelemetryFixes";
 
 /// How long the owner rules wait after a store's owners are proposed (`OWNER_RULES_DELAY_IN_MS`):
 /// many are proposed at once, and one look over all of them finds the rules they share.
 pub const OWNER_RULES_DELAY: Duration = Duration::from_secs(3 * 60);
+/// Delay before proposing scan tuning (`TUNE_SCANS_DELAY_IN_MS`).
+pub const SCAN_TUNING_DELAY: Duration = Duration::from_secs(3 * 60);
+/// Delay before judging a store's findings (`JUDGE_FINDINGS_DELAY_IN_MS`).
+pub const JUDGE_FINDINGS_DELAY: Duration = Duration::from_secs(2 * 60);
+/// Delay before discovering custom data types (`DATA_TYPE_DISCOVERY_DELAY_IN_MS`).
+pub const DATA_TYPE_DISCOVERY_DELAY: Duration = Duration::from_secs(10 * 60);
+/// Delay before proposing telemetry leak fixes (`TELEMETRY_FIXES_DELAY_IN_MS`).
+pub const TELEMETRY_FIXES_DELAY: Duration = Duration::from_secs(2 * 60);
 
 /// The most projects one statement of the schedule's list returns
 /// (`DISCOVERY_PROJECTS_PAGE_SIZE`).
@@ -95,6 +119,96 @@ pub async fn queue_owner_rule_proposals(pool: &PgPool, project_id: Uuid) -> bool
         json!({ "projectId": project_id.to_string() }),
         OWNER_RULES_DELAY,
         &format!("OneUptime AI's owner rules for project {project_id}"),
+    )
+    .await
+}
+
+/// `queueDataSecurityRecordDrafts`: has OneUptime AI draft the record of processing of a
+/// project's stores with personal data.
+pub async fn queue_record_drafting(pool: &PgPool, project_id: Uuid) -> bool {
+    queue(
+        pool,
+        DRAFT_RECORDS_JOB,
+        format!("data-security-record-drafts-{project_id}"),
+        json!({ "projectId": project_id.to_string() }),
+        Duration::ZERO,
+        &format!("OneUptime AI's record of processing drafts for project {project_id}"),
+    )
+    .await
+}
+
+/// `queueDataTypeDiscovery`: has OneUptime AI find a project's own data types in the fields its
+/// scans could not place, and decides the drafts being proven.
+pub async fn queue_data_type_discovery(pool: &PgPool, project_id: Uuid) -> bool {
+    queue(
+        pool,
+        DISCOVER_DATA_TYPES_JOB,
+        format!("data-security-data-types-{project_id}"),
+        json!({ "projectId": project_id.to_string() }),
+        DATA_TYPE_DISCOVERY_DELAY,
+        &format!("OneUptime AI's data types for project {project_id}"),
+    )
+    .await
+}
+
+/// `queueDataSecurityFieldSuggestions`: asks OneUptime AI which data type each field a store's
+/// last content scan could not place holds.
+pub async fn queue_field_suggestions(pool: &PgPool, project_id: Uuid, data_store_id: Uuid) -> bool {
+    queue(
+        pool,
+        SUGGEST_FIELD_TYPES_JOB,
+        format!("data-security-suggest-{data_store_id}"),
+        json!({
+            "projectId": project_id.to_string(),
+            "dataStoreId": data_store_id.to_string(),
+        }),
+        Duration::ZERO,
+        &format!("the field suggestions of store {data_store_id}"),
+    )
+    .await
+}
+
+/// `queueDataSecurityFindingVerdicts`: has OneUptime AI give its verdict on the findings of one
+/// store that wait for a person.
+pub async fn queue_finding_verdicts(pool: &PgPool, project_id: Uuid, data_store_id: Uuid) -> bool {
+    queue(
+        pool,
+        JUDGE_FINDINGS_JOB,
+        format!("data-security-judge-{data_store_id}"),
+        json!({
+            "projectId": project_id.to_string(),
+            "dataStoreId": data_store_id.to_string(),
+        }),
+        JUDGE_FINDINGS_DELAY,
+        &format!("OneUptime AI's verdicts on the findings of store {data_store_id}"),
+    )
+    .await
+}
+
+/// `queueDataSecurityScanTuning`: has OneUptime AI propose what the project's decisions say of
+/// its scans.
+pub async fn queue_scan_tuning(pool: &PgPool, project_id: Uuid) -> bool {
+    queue(
+        pool,
+        TUNE_SCANS_JOB,
+        format!("data-security-tune-scans-{project_id}"),
+        json!({ "projectId": project_id.to_string() }),
+        SCAN_TUNING_DELAY,
+        &format!("OneUptime AI's tuning of the scans of project {project_id}"),
+    )
+    .await
+}
+
+/// `queueTelemetryLeakFixProposals`: has OneUptime AI propose each service's telemetry fix in its
+/// code.
+pub async fn queue_telemetry_fixes(pool: &PgPool, project_id: Uuid) -> bool {
+    queue(
+        pool,
+        PROPOSE_TELEMETRY_FIXES_JOB,
+        format!("data-security-telemetry-fixes-{project_id}"),
+        json!({ "projectId": project_id.to_string() }),
+        TELEMETRY_FIXES_DELAY,
+        &format!("OneUptime AI's telemetry fixes for project {project_id}"),
     )
     .await
 }

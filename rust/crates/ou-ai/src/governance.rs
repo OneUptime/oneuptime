@@ -90,6 +90,15 @@ pub const AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE: &str =
 /// request.
 pub const AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_REQUEST_FEATURE: &str =
     "AI Data Security Exposure Assessment Request";
+/// Interactive (non-autonomous) Data Security record of processing draft requested by a person.
+pub const AI_DATA_SECURITY_RECORD_DRAFT_REQUEST_FEATURE: &str =
+    "AI Data Security Record Draft Request";
+/// Interactive (non-autonomous) Data Security impact assessment draft requested by a person.
+pub const AI_DATA_SECURITY_IMPACT_ASSESSMENT_FEATURE: &str = "AI Data Security Impact Assessment";
+/// Interactive (non-autonomous) Data Security audit evidence draft requested by a person.
+pub const AI_DATA_SECURITY_AUDIT_EVIDENCE_FEATURE: &str = "AI Data Security Audit Evidence";
+/// Interactive (non-autonomous) Data Security custom data type drafted from a sentence.
+pub const AI_DATA_SECURITY_DATA_TYPE_DESCRIBE_FEATURE: &str = "AI Data Security Data Type Describe";
 /// Interactive (non-autonomous) Data Security rule drafted from a sentence (`RuleFromSentence`).
 pub const AI_DATA_SECURITY_RULE_DRAFT_FEATURE: &str = "AI Data Security Rule Draft";
 /// Interactive (non-autonomous) incident call summary feature label.

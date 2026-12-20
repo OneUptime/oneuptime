@@ -3,6 +3,8 @@
 //! `Server/Utils/DataSecurity/Telemetry/*` at `9d77202ce4e`).
 
 pub mod excerpt;
+pub mod leak_locator;
+pub mod leak_template;
 pub mod metric_drop;
 pub mod occurrences;
 pub mod routes;

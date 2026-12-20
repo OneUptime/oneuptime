@@ -949,6 +949,25 @@ pub(crate) async fn enqueue_telemetry_leak_fix(
     repository_id: Uuid,
     task_context: Map<String, Value>,
 ) -> Result<(Uuid, String), DbError> {
+    enqueue_telemetry_leak_fix_with_provider(
+        state,
+        props,
+        project_id,
+        repository_id,
+        task_context,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn enqueue_telemetry_leak_fix_with_provider(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+    project_id: Uuid,
+    repository_id: Uuid,
+    task_context: Map<String, Value>,
+    llm_provider_id: Option<Uuid>,
+) -> Result<(Uuid, String), DbError> {
     let repository = state
         .access(props, project_id)
         .get_readable_repository(repository_id)
@@ -964,7 +983,7 @@ pub(crate) async fn enqueue_telemetry_leak_fix(
             alert_id: None,
             user_id: user_of(props),
             task_context,
-            llm_provider_id: None,
+            llm_provider_id,
             code_repository_id: Some(repository.id),
         },
     )

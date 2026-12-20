@@ -138,6 +138,34 @@ pub fn project_language_of(member_languages: &[String]) -> String {
         )
 }
 
+/// `UserLanguage.getLanguage`: the language a person picked for their account, else English.
+pub async fn user_language(pool: &PgPool, user_id: &str) -> String {
+    let Ok(user_id) = Uuid::parse_str(user_id) else {
+        return DEFAULT_LANGUAGE.to_string();
+    };
+    let language: Result<Option<Option<String>>, sqlx::Error> = sqlx::query_scalar(
+        r#"SELECT "language" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await;
+    language
+        .ok()
+        .flatten()
+        .flatten()
+        .and_then(|language| ou_i18n::to_supported_language(language.trim()))
+        .unwrap_or(DEFAULT_LANGUAGE)
+        .to_string()
+}
+
+/// The language of the person who asked, else the project's.
+pub async fn language_of_caller(pool: &PgPool, project_id: Uuid, user_id: Option<&str>) -> String {
+    match user_id {
+        Some(user_id) => user_language(pool, user_id).await,
+        None => project_language(pool, project_id).await,
+    }
+}
+
 /// `ProjectLanguage.getLanguage`: the language a project's people read in - the one more than
 /// half of its members picked for their account, else English. A read that fails is English.
 pub async fn project_language(pool: &PgPool, project_id: Uuid) -> String {

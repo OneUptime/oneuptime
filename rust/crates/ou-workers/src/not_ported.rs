@@ -103,55 +103,15 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Analyzes each new or reopened issue, proposes owners for a store with none and records what each kind of work did, but proposes no scrub rules for a telemetry issue, weighs no code owners of the file that declares a store when it proposes its owners, and the analysis names no code that declares the store, all of which Node did.",
     ),
-    not_run(
-        "DataSecurity:DecideDataTypes",
-        14516,
-        "Queued custom data type discovery for projects with types to prove; nothing here discovers them.",
-    ),
-    not_run(
-        "DataSecurity:DiscoverDataTypes",
-        14516,
-        "Had OneUptime AI discover a project's custom data types; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:DraftRecords",
-        14516,
-        "Had OneUptime AI draft a project's records of processing; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:DraftRecordsOfProcessing",
-        14516,
-        "Queued record drafting for projects with automatic AI on; nothing here drafts them.",
-    ),
     partial(
         "DataSecurity:GroupIssues",
         14516,
         "Groups a project's issues by what made their stores and has OneUptime AI name each open group; Node also looked for the code that declares them, and proposed each group's fix with OneUptime AI.",
     ),
-    not_run(
-        "DataSecurity:JudgeFindings",
-        14516,
-        "Had OneUptime AI judge a store's findings; nothing here does.",
-    ),
     partial(
         "DataSecurity:ProposeProjectStoreOwners",
         14516,
         "Has OneUptime AI propose owners for a project's stores that have none from their cloud tags, the services that use them, who changed them and who added them; Node also weighed the code owners of the file that declares each store, in a repository connected to Code.",
-    ),
-    not_run(
-        "DataSecurity:ProposeTelemetryFixes",
-        14516,
-        "Had OneUptime AI propose fixes for sensitive data found in telemetry; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:SuggestFieldTypes",
-        14516,
-        "Had OneUptime AI suggest field types for a store; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:TuneScans",
-        14516,
-        "Had OneUptime AI propose scan tuning for a project; nothing here does.",
     ),
     partial(
         "DetectionRules:EvaluateDetectionRules",

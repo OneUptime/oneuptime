@@ -67,8 +67,8 @@ pub use round_two::AutomaticRoundTwo;
 mod routes;
 pub(crate) mod runner;
 mod runners;
-mod source_links;
-pub(crate) mod stack_repository;
+pub mod source_links;
+pub mod stack_repository;
 pub mod task_list;
 pub mod telemetry;
 pub mod telemetry_ai;
@@ -416,7 +416,8 @@ impl CodeTaskApiState {
     }
 
     /// The Dashboard's address a task's links start with, when it is known.
-    pub(crate) fn dashboard_url(&self) -> Option<&str> {
+    /// The Dashboard base URL, when configured (`DASHBOARD_URL`).
+    pub fn dashboard_url(&self) -> Option<&str> {
         self.dashboard_url.as_deref()
     }
 
@@ -684,6 +685,73 @@ impl CodeTaskApiState {
     ) -> Result<(Uuid, String), DbError> {
         writes::enqueue_telemetry_leak_fix(self, props, project_id, repository_id, task_context)
             .await
+    }
+
+    /// Same as [`Self::enqueue_telemetry_leak_fix`], passing an optional rule-selected LLM provider.
+    pub async fn enqueue_telemetry_leak_fix_with_provider(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        repository_id: Uuid,
+        task_context: Map<String, Value>,
+        llm_provider_id: Option<Uuid>,
+    ) -> Result<(Uuid, String), DbError> {
+        writes::enqueue_telemetry_leak_fix_with_provider(
+            self,
+            props,
+            project_id,
+            repository_id,
+            task_context,
+            llm_provider_id,
+        )
+        .await
+    }
+
+    /// Resolvable repositories of `project_id` (`CodeRepositoryService.getResolvableRepositories`).
+    pub async fn resolvable_repositories(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Vec<readiness::ResolvableRepository>, DbError> {
+        self.telemetry_scope()
+            .resolvable_repositories(project_id)
+            .await
+    }
+
+    /// Main-branch file paths of each given repository (`getRepositoryTreePaths`).
+    pub async fn read_main_branch_trees(
+        &self,
+        project_id: Uuid,
+        repositories: &[readiness::ResolvableRepository],
+    ) -> HashMap<Uuid, Vec<String>> {
+        match readiness::read_main_branch_trees(&self.db, &self.readers, project_id, repositories)
+            .await
+        {
+            Ok(Some(main_trees)) => main_trees
+                .trees
+                .into_iter()
+                .map(|(id, tree)| (id, (*tree).clone()))
+                .collect(),
+            _ => HashMap::new(),
+        }
+    }
+
+    /// The folder Production Review keeps for `service_id` in `repository_id`, if known.
+    pub async fn service_folder_in_repository(
+        &self,
+        project_id: Uuid,
+        repository_id: Uuid,
+        service_id: Uuid,
+    ) -> Option<String> {
+        let scope = crate::production_review::scope::ProductionReviewScope::new(Arc::new(
+            self.telemetry_scope(),
+        ));
+        let services = scope.get(project_id, repository_id).await.ok()?;
+        services
+            .services
+            .into_iter()
+            .find(|service| service.id == service_id)
+            .and_then(|service| service.path_in_repository)
+            .filter(|path| !path.is_empty())
     }
 
     /// Reads the state of a Data Security issue's Code task for `props`

@@ -15,13 +15,18 @@
 
 use super::decision::{DecisionEntry, DecisionReason};
 use super::facts::sha256_hex;
+use super::finding_verdicts::apply_confirm_findings;
 use super::jobs::queue_owner_rule_proposals;
+use super::owners::actions::Maker;
 use super::plan::{AskReason, ChangeSafety, ProposalKind, WithoutAskingVerdict, WorkDecision};
+use super::telemetry_fixes::apply_telemetry_leak_fix;
 use crate::data_security::ai::analysis::PURPLE_500;
-use crate::data_security::feed::{DATA_STORE_FEED, ISSUE_FEED};
+use crate::data_security::feed::{DATA_STORE_FEED, GREEN_500, ISSUE_FEED, RED_500};
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::code_task::CodeTaskApiState;
 use ou_database_agent::js::utf16_prefix;
-use ou_db_pg::{find_table, InteractionProps};
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::{find_table, DbError, InteractionProps};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable};
 use ou_workers::executors::support::ExecutorDeps;
@@ -248,16 +253,20 @@ async fn write_timelines(
     deps: &ExecutorDeps,
     proposal: &Proposal<'_>,
     proposal_id: &str,
+    event_type: &str,
+    color: &str,
     markdown: &str,
+    more_information: Option<&str>,
 ) {
-    let line = |feed: FeedTable, record_id: Uuid, event_type: &str| FeedItem {
+    let line = |feed: FeedTable, record_id: Uuid| FeedItem {
         record_id: record_id.to_string(),
         project_id: proposal.project_id.to_string(),
         event_type: event_type.to_string(),
         feed_info_in_markdown: markdown.to_string(),
-        more_information_in_markdown: Some(proposal.change.change_markdown.clone())
-            .filter(|more| !more.is_empty()),
-        display_color: Some(PURPLE_500.to_string()),
+        more_information_in_markdown: more_information
+            .filter(|more| !more.is_empty())
+            .map(str::to_string),
+        display_color: Some(color.to_string()),
         extra: if feed.table == ISSUE_FEED.table && !proposal_id.is_empty() {
             // The entry's Undo, Approve or Dismiss reads the proposal by it.
             Map::from_iter([("dataSecurityAiProposalId".to_string(), json!(proposal_id))])
@@ -267,26 +276,43 @@ async fn write_timelines(
         ..FeedItem::default()
     };
     if let Some(issue) = proposal.issue {
-        create_feed_item(
-            &deps.service,
-            ISSUE_FEED,
-            line(ISSUE_FEED, issue.id, "AiProposed"),
-        )
-        .await;
+        create_feed_item(&deps.service, ISSUE_FEED, line(ISSUE_FEED, issue.id)).await;
     }
     if let Some(store) = proposal.data_store_id {
-        create_feed_item(
-            &deps.service,
-            DATA_STORE_FEED,
-            line(DATA_STORE_FEED, store, "AiProposed"),
-        )
-        .await;
+        create_feed_item(&deps.service, DATA_STORE_FEED, line(DATA_STORE_FEED, store)).await;
+    }
+}
+
+fn error_message_of(error: &DbError) -> String {
+    let message = match error {
+        DbError::BadData(message)
+        | DbError::NotFound(message)
+        | DbError::NotAuthorized(message)
+        | DbError::Database(message) => message.clone(),
+        other => other.to_string(),
+    };
+    let message = utf16_prefix(&message, 500).to_string();
+    if message.is_empty() {
+        "The change could not be made.".to_string()
+    } else {
+        message
     }
 }
 
 /// `DataSecurityAiProposals.propose`: a change an action planned, recorded as a proposal. What
 /// happened is the entry Why AI did not act reads.
 pub async fn propose(deps: &ExecutorDeps, proposal: Proposal<'_>) -> Result<DecisionEntry, String> {
+    propose_with_code_tasks(deps, deps.clickhouse.as_ref(), None, proposal).await
+}
+
+/// `DataSecurityAiProposals.propose`, carrying `clickhouse` and `code_tasks` for actions that open
+/// pull requests without asking when the project's AI rules allow.
+pub async fn propose_with_code_tasks(
+    deps: &ExecutorDeps,
+    clickhouse: Option<&ClickHouseClient>,
+    code_tasks: Option<&CodeTaskApiState>,
+    proposal: Proposal<'_>,
+) -> Result<DecisionEntry, String> {
     let kind = proposal.kind;
     let entry = |reason: DecisionReason, proposal_id: Option<String>| {
         let mut entry = DecisionEntry::new(
@@ -441,8 +467,24 @@ pub async fn propose(deps: &ExecutorDeps, proposal: Proposal<'_>) -> Result<Deci
     }
 
     if proposal.verdict.run_without_asking {
-        // No change this server proposes may be made without asking (each changes who is told),
-        // and none is made here: it waits for a person, as every other one does.
+        if let Ok(proposal_uuid) = Uuid::parse_str(&proposal_id) {
+            if matches!(
+                kind,
+                ProposalKind::ConfirmFindings | ProposalKind::FixTelemetryLeaksInCode
+            ) {
+                return make_without_asking(
+                    deps,
+                    clickhouse,
+                    code_tasks,
+                    &proposal,
+                    proposal_uuid,
+                    &title,
+                    entry,
+                )
+                .await;
+            }
+        }
+        // A change that always asks waits for a person even if a caller passes run_without_asking.
         tracing::error!("DataSecurity AI: proposal {proposal_id} of a change that always asks was let run without asking; it waits for a person instead");
     }
     let markdown = FeedMarkdown::template(
@@ -452,10 +494,166 @@ pub async fn propose(deps: &ExecutorDeps, proposal: Proposal<'_>) -> Result<Deci
         ],
         &[MarkdownArg::Text(&title)],
     );
-    write_timelines(deps, &proposal, &proposal_id, markdown.as_str()).await;
+    write_timelines(
+        deps,
+        &proposal,
+        &proposal_id,
+        "AiProposed",
+        PURPLE_500,
+        markdown.as_str(),
+        Some(proposal.change.change_markdown.as_str()),
+    )
+    .await;
     let mut proposed = entry(DecisionReason::Proposed, Some(proposal_id));
     proposed.ask_reason = ask_reason;
     Ok(proposed)
+}
+
+/// `DataSecurityAiProposals.makeWithoutAsking`: claims the proposal from `Proposed`, runs its
+/// action as OneUptime (`isRoot: true`), records `AppliedWithoutAsking` or `Failed`, and writes
+/// timelines.
+async fn make_without_asking<F>(
+    deps: &ExecutorDeps,
+    clickhouse: Option<&ClickHouseClient>,
+    code_tasks: Option<&CodeTaskApiState>,
+    proposal: &Proposal<'_>,
+    proposal_uuid: Uuid,
+    title: &str,
+    entry: F,
+) -> Result<DecisionEntry, String>
+where
+    F: Fn(DecisionReason, Option<String>) -> DecisionEntry,
+{
+    let proposal_id = proposal_uuid.to_string();
+    let claimed = sqlx::query(
+        r#"UPDATE "DataSecurityAiProposal"
+           SET "status" = 'Approved', "approvedAt" = $2, "version" = "version" + 1, "updatedAt" = now()
+           WHERE "_id" = $1 AND "status" = 'Proposed' AND "deletedAt" IS NULL"#,
+    )
+    .bind(proposal_uuid)
+    .bind(Utc::now())
+    .execute(&deps.pool)
+    .await
+    .map_err(|error| error.to_string())?
+    .rows_affected();
+    if claimed == 0 {
+        return Ok(entry(DecisionReason::Proposed, Some(proposal_id)));
+    }
+
+    let root = InteractionProps::root();
+    let maker = Maker {
+        service: &deps.service,
+        pool: &deps.pool,
+        project_id: proposal.project_id,
+        props: &root,
+        user_id: "",
+    };
+    let applied = match proposal.kind {
+        ProposalKind::ConfirmFindings => {
+            apply_confirm_findings(&maker, Some(&proposal.change.plan), proposal.now).await
+        }
+        ProposalKind::FixTelemetryLeaksInCode => {
+            apply_telemetry_leak_fix(
+                &maker,
+                clickhouse,
+                code_tasks,
+                Some(&proposal.change.plan),
+                None,
+                proposal.now,
+            )
+            .await
+        }
+        _ => return Ok(entry(DecisionReason::Proposed, Some(proposal_id))),
+    };
+
+    match applied {
+        Ok(made) => {
+            sqlx::query(
+                r#"UPDATE "DataSecurityAiProposal"
+                   SET "status" = 'AppliedWithoutAsking', "appliedAt" = $2, "result" = $3,
+                       "version" = "version" + 1, "updatedAt" = now()
+                   WHERE "_id" = $1 AND "status" = 'Approved' AND "deletedAt" IS NULL"#,
+            )
+            .bind(proposal_uuid)
+            .bind(Utc::now())
+            .bind(&made.result)
+            .execute(&deps.pool)
+            .await
+            .map_err(|error| error.to_string())?;
+
+            let opening = FeedMarkdown::template(
+                &[
+                    "OneUptime AI made this change without asking, as the project's AI rules allow: **",
+                    "**.",
+                ],
+                &[MarkdownArg::Text(title)],
+            );
+            let markdown = format!(
+                "{} {} Undo it here, or from Data Security > AI.",
+                opening.as_str(),
+                made.summary_markdown
+            );
+            write_timelines(
+                deps,
+                proposal,
+                &proposal_id,
+                "AiChangeMade",
+                GREEN_500,
+                &markdown,
+                None,
+            )
+            .await;
+
+            Ok(entry(
+                DecisionReason::AppliedWithoutAsking,
+                Some(proposal_id),
+            ))
+        }
+        Err(error) => {
+            let message = error_message_of(&error);
+            tracing::error!(
+                "DataSecurity AI: could not make proposal {proposal_id} of project {}: {message}",
+                proposal.project_id
+            );
+            if let Err(record_err) = sqlx::query(
+                r#"UPDATE "DataSecurityAiProposal"
+                   SET "status" = 'Failed', "failedAt" = $2, "failureMessage" = $3,
+                       "version" = "version" + 1, "updatedAt" = now()
+                   WHERE "_id" = $1 AND "status" = 'Approved' AND "deletedAt" IS NULL"#,
+            )
+            .bind(proposal_uuid)
+            .bind(Utc::now())
+            .bind(&message)
+            .execute(&deps.pool)
+            .await
+            {
+                tracing::error!(
+                    "DataSecurity AI: could not record that proposal {proposal_id} failed: {record_err}"
+                );
+            }
+            let markdown = FeedMarkdown::template(
+                &[
+                    "The change OneUptime AI proposed could not be made, and nothing changed: ",
+                    "",
+                ],
+                &[MarkdownArg::Text(&message)],
+            );
+            write_timelines(
+                deps,
+                proposal,
+                &proposal_id,
+                "AiChangeFailed",
+                RED_500,
+                markdown.as_str(),
+                None,
+            )
+            .await;
+
+            let mut failed = entry(DecisionReason::ApplyFailed, Some(proposal_id));
+            failed.detail = Some("apply-failed".to_string());
+            Ok(failed)
+        }
+    }
 }
 
 #[cfg(test)]

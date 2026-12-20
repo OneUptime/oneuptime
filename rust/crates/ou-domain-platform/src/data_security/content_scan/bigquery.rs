@@ -10,6 +10,10 @@ use ou_data_classifier::field_collector::{FieldCollector, FieldCollectorLimits};
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::json::JsonValue;
+use ou_data_classifier::shadow_count::{count_shadow_field, ShadowCounts};
+use ou_data_classifier::unplaced_fields::{
+    describe_unplaced_field, UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN,
+};
 use ou_data_classifier::FieldValue;
 use ou_domain_core::cloud_savings::cloud::{ConnectionSettings, FailureKind, URI_COMPONENT};
 use ou_domain_core::cloud_savings::clouds::Clouds;
@@ -304,6 +308,8 @@ pub async fn sample_bigquery_dataset(
 
     let mut fingerprints = FingerprintAccumulator::new(&setup.fingerprint_key);
     let mut high_confidence: HashMap<String, Vec<String>> = HashMap::new();
+    let mut unplaced_fields: Vec<UnplacedField> = Vec::new();
+    let mut shadow_counts = ShadowCounts::new();
 
     for table_id in &table_ids {
         let table_url = format!(
@@ -406,8 +412,20 @@ pub async fn sample_bigquery_dataset(
         result.rows_read += rows.len() as u64;
         result.read_log.push(table_id.clone());
 
+        let neighbour_names_owned: Vec<String> = fields
+            .iter()
+            .map(|col| format!("{table_id}.{}", col.name))
+            .collect();
+        let neighbour_refs: Vec<&str> = neighbour_names_owned.iter().map(String::as_str).collect();
         for field in collector.fields() {
             let path_str = field.path.to_string();
+            let qualified = format!("{table_id}.{path_str}");
+            count_shadow_field(
+                &mut shadow_counts,
+                &setup.shadow_detectors,
+                &qualified,
+                &field.values,
+            );
             let classifications = classify_field(&path_str, &field.values, &setup.scanner);
             if !classifications.is_empty() {
                 for classification in &classifications {
@@ -426,13 +444,27 @@ pub async fn sample_bigquery_dataset(
                     }
                 }
                 result.locations.push(LocationFindings {
-                    location: format!("{table_id}.{}", field.path),
+                    location: qualified,
                     location_kind: DataStoreLocationKind::Column,
                     classifications,
                     sample_records: None,
                 });
+            } else if unplaced_fields.len() < MAX_UNPLACED_FIELDS_PER_SCAN {
+                if let Some(unplaced) = describe_unplaced_field(
+                    &qualified,
+                    &field.values,
+                    &neighbour_refs,
+                    DataStoreLocationKind::Column.as_str(),
+                ) {
+                    unplaced_fields.push(unplaced);
+                }
             }
         }
+    }
+
+    result.unplaced_fields = unplaced_fields;
+    if !setup.shadow_detectors.is_empty() {
+        result.shadow_counts = shadow_counts;
     }
 
     if more_tables {

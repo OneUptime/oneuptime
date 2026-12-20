@@ -16,27 +16,49 @@
 
 use super::input::{is_valid_uuid, Prompt};
 use ou_ai::governance::{
-    AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
-    AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_REQUEST_FEATURE, AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE,
+    AI_DATA_SECURITY_AUDIT_EVIDENCE_FEATURE, AI_DATA_SECURITY_DATA_TYPE_DESCRIBE_FEATURE,
+    AI_DATA_SECURITY_DATA_TYPE_DRAFT_FEATURE, AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
+    AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_REQUEST_FEATURE,
+    AI_DATA_SECURITY_FIELD_SUGGESTION_FEATURE, AI_DATA_SECURITY_FINDING_VERDICTS_FEATURE,
+    AI_DATA_SECURITY_IMPACT_ASSESSMENT_FEATURE, AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE,
     AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE, AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE,
-    AI_DATA_SECURITY_RULE_DRAFT_FEATURE, AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
+    AI_DATA_SECURITY_RECORD_DRAFT_FEATURE, AI_DATA_SECURITY_RECORD_DRAFT_REQUEST_FEATURE,
+    AI_DATA_SECURITY_RULE_DRAFT_FEATURE, AI_DATA_SECURITY_SCRUB_RULES_FEATURE,
+    AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
 };
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_db_pg::DbError;
 use uuid::Uuid;
 
-/// A Data Security feature that calls a model itself (`DataSecurityAiFeature`, the ones this
-/// server runs).
+/// A Data Security feature that calls a model itself (`DataSecurityAiFeature`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Feature {
+    /// Suggesting data types for unplaced fields of a store (`SuggestFieldTypes`).
+    SuggestFieldTypes,
+    /// Judging a store's undecided findings (`JudgeFindings`).
+    JudgeFindings,
     /// OneUptime AI's analysis of an issue that opened (`AnalyzeIssue`).
     AnalyzeIssue,
     /// Who owns a store that has no owners (`ProposeStoreOwners`).
     ProposeStoreOwners,
     /// A group of issues one mistake made, named (`NameIssueGroup`).
     NameIssueGroup,
+    /// Writing scrub rules for a telemetry issue (`WriteScrubRules`).
+    WriteScrubRules,
     /// OneUptime AI's read of a pull request's Sensitive data section (`ReviewPullRequests`).
     ReviewPullRequests,
+    /// A store's record of processing drafted on its own (`DraftRecord`).
+    DraftRecord,
+    /// A store's record of processing drafted when a person asks (`DraftRecordOnRequest`).
+    DraftRecordOnRequest,
+    /// A store's data protection impact assessment drafted when a person asks (`DraftImpactAssessment`).
+    DraftImpactAssessment,
+    /// A framework's audit evidence drafted when a person asks (`DraftAuditEvidence`).
+    DraftAuditEvidence,
+    /// Discovering a project's own custom data types (`DraftDataTypes`).
+    DraftDataTypes,
+    /// Describing a custom data type from a sentence (`DescribeDataType`).
+    DescribeDataType,
     /// An exposure's assessment written up on its own, as Data Security opens a case for a
     /// Critical exposure (`DraftExposureAssessment`).
     DraftExposureAssessment,
@@ -50,10 +72,19 @@ impl Feature {
     /// The AI Logs label its calls are filed under (`DATA_SECURITY_AI_CALL_LABELS`).
     pub const fn label(self) -> &'static str {
         match self {
+            Self::SuggestFieldTypes => AI_DATA_SECURITY_FIELD_SUGGESTION_FEATURE,
+            Self::JudgeFindings => AI_DATA_SECURITY_FINDING_VERDICTS_FEATURE,
             Self::AnalyzeIssue => AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE,
             Self::ProposeStoreOwners => AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
             Self::NameIssueGroup => AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE,
+            Self::WriteScrubRules => AI_DATA_SECURITY_SCRUB_RULES_FEATURE,
             Self::ReviewPullRequests => AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE,
+            Self::DraftRecord => AI_DATA_SECURITY_RECORD_DRAFT_FEATURE,
+            Self::DraftRecordOnRequest => AI_DATA_SECURITY_RECORD_DRAFT_REQUEST_FEATURE,
+            Self::DraftImpactAssessment => AI_DATA_SECURITY_IMPACT_ASSESSMENT_FEATURE,
+            Self::DraftAuditEvidence => AI_DATA_SECURITY_AUDIT_EVIDENCE_FEATURE,
+            Self::DraftDataTypes => AI_DATA_SECURITY_DATA_TYPE_DRAFT_FEATURE,
+            Self::DescribeDataType => AI_DATA_SECURITY_DATA_TYPE_DESCRIBE_FEATURE,
             Self::DraftExposureAssessment => AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
             Self::DraftExposureAssessmentOnRequest => {
                 AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_REQUEST_FEATURE
@@ -66,12 +97,20 @@ impl Feature {
     /// (`DATA_SECURITY_FAST_MODEL_FEATURES`).
     pub const fn uses_fast_model(self) -> bool {
         match self {
-            Self::AnalyzeIssue
+            Self::SuggestFieldTypes | Self::ProposeStoreOwners | Self::NameIssueGroup => true,
+            Self::JudgeFindings
+            | Self::AnalyzeIssue
+            | Self::WriteScrubRules
             | Self::ReviewPullRequests
+            | Self::DraftRecord
+            | Self::DraftRecordOnRequest
+            | Self::DraftImpactAssessment
+            | Self::DraftAuditEvidence
+            | Self::DraftDataTypes
+            | Self::DescribeDataType
             | Self::DraftExposureAssessment
             | Self::DraftExposureAssessmentOnRequest
             | Self::DraftRuleFromSentence => false,
-            Self::ProposeStoreOwners | Self::NameIssueGroup => true,
         }
     }
 }

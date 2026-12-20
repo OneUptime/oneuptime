@@ -1,6 +1,7 @@
 //! One store's content scan, and the schedule that queues them (`claimDueStores` and `scanStore`
 //! of Node's `DataSecurityRunner.ts`, at `9d77202ce4e`).
 
+use super::super::data_type_proving::get_shadow_detectors_for_store;
 use super::super::jobs::{queue_evaluation, queue_store_scan};
 use super::super::kinds::{kind, kind_info, provider};
 use super::bigquery::{parse_bigquery_target, sample_bigquery_dataset};
@@ -411,7 +412,7 @@ pub async fn scan_store(
     else {
         return Ok(ScanOutcome::NotScanned);
     };
-    let setup = scan_setup(ctx.pool, project_id, ctx.secrets.0, scan.started_at)
+    let mut setup = scan_setup(ctx.pool, project_id, ctx.secrets.0, scan.started_at)
         .await
         .map_err(failed)?;
     if !ctx
@@ -426,6 +427,9 @@ pub async fn scan_store(
         record_failed_scan(ctx.service, scan, SKIPPED, &why, Some(next), now).await;
         return Ok(ScanOutcome::NotRead(why));
     }
+    setup.shadow_detectors =
+        get_shadow_detectors_for_store(ctx.pool, project_id, data_store_id, &setup.allowed_values)
+            .await;
     let sampled = sample_store(ctx, project_id, &store, &setup).await;
     if !is_scannable().await.map_err(failed)? {
         return Ok(ScanOutcome::NotScanned);
