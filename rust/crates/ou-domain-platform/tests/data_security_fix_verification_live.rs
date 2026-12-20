@@ -296,6 +296,7 @@ async fn insert_log_rows(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn insert_scrub_value_count(
     ch: &ClickHouseClient,
     project_id: Uuid,

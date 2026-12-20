@@ -263,7 +263,7 @@ pub fn build_bad_answer_window_statement(
     operation_name: Option<&str>,
     version: Option<&str>,
 ) -> Statement {
-    let mut statement = Statement::from_sql(&format!(
+    let mut statement = Statement::from_sql(format!(
         "SELECT count() AS callCount, \
          countIf({IS_BAD_ANSWER_SQL}) AS badAnswerCount, \
          quantileTDigest(0.99)(toFloat64(durationUnixNano)) / 1000000 AS p99LatencyMs, \
@@ -302,7 +302,7 @@ pub fn build_tool_loop_turns_statement(
     model: Option<&str>,
     version: Option<&str>,
 ) -> Statement {
-    let mut statement = Statement::from_sql(&format!(
+    let mut statement = Statement::from_sql(format!(
         "SELECT count() AS conversationCount, \
          sum(turnCount) AS callCount, \
          avg(turnCount) AS avgTurnsPerConversation, \
@@ -349,7 +349,7 @@ pub fn build_tool_loop_conversations_statement(
 ) -> Statement {
     let raw_args_sql = first_attribute_sql(&TOOL_CALL_ARGUMENTS_ATTRIBUTE_KEYS);
     let max_calls = LLM_TOOL_LOOP_MAX_CALLS_PER_CONVERSATION;
-    let mut statement = Statement::from_sql(&format!(
+    let mut statement = Statement::from_sql(format!(
         "SELECT conversationKey, \
          groupArray({max_calls})(toolName) AS toolNames, \
          groupArray({max_calls})(signatureHash) AS signatureHashes, \
@@ -404,7 +404,7 @@ pub fn build_cost_regression_window_statement(
         service_ids: &service_ids,
         excluded_service_ids: &[],
     };
-    let mut statement = Statement::from_sql(&format!(
+    let mut statement = Statement::from_sql(format!(
         "SELECT countIf(isCountedCall) AS callCount, \
          uniqIf(conversationKey, isCountedCall) AS conversationCount, \
          sum(countedCost) AS totalCostUsd, \
