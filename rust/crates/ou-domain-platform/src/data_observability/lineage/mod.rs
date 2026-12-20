@@ -8,6 +8,11 @@
 //! ([`readable`]). A caller whose grants narrow nothing reads the whole project, as OneUptime
 //! does. A table's open alerts are counted with the privacy of the drawing's reader.
 
+/// Lineage source for view definitions (`DataAssetLineageSource.ViewDefinition`).
+pub const VIEW_DEFINITION_SOURCE: &str = "View Definition";
+/// Lineage source for database query history (`DataAssetLineageSource.QueryHistory`).
+pub const QUERY_HISTORY_SOURCE: &str = "Query History";
+
 pub mod alert;
 pub mod answer;
 pub mod columns;

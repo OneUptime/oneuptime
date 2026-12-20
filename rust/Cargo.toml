@@ -114,6 +114,7 @@ flate2 = "1"
 fred = { version = "10", default-features = false, features = ["enable-rustls", "i-keys", "i-pubsub", "i-scripts"] }
 futures = "0.3"
 hex = "0.4"
+hickory-resolver = "0.26"
 hmac = "0.12"
 http = "1"
 http-body-util = "0.1"
@@ -132,7 +133,9 @@ maxminddb = "0.33"
 md-5 = "0.10"
 minijinja = { version = "2", features = ["builtins", "json", "loop_controls", "macros", "urlencode"] }
 moka = { version = "0.12", features = ["future"] }
+mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls", "dns-resolver"] }
 object_store = { version = "0.11", features = ["aws", "gcp", "azure"] }
+oracledb = { version = "26.0.0-beta.7", features = ["chrono"] }
 parking_lot = "0.12"
 percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

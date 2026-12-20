@@ -206,6 +206,8 @@ pub async fn collect_store_with_deps(
         guard: &guard,
         encryption_secret: deps.service.encryption_secret(),
         previous_encryption_secret: previous_secret.as_deref(),
+        transport: Some(job_bi_transport(deps)),
+        env: Some(&deps.env),
     };
     collect_store(&ctx, project_id, store_id).await
 }

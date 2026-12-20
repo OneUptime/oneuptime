@@ -159,6 +159,9 @@ fn snapshot(tables: Vec<CollectedTable>) -> TableHealthSnapshot {
         seconds_since_stats_reset: None,
         lineage: None,
         is_view_lineage_complete: false,
+        spend: None,
+        skipped_tables: None,
+        unwatched_tables: None,
     }
 }
 
