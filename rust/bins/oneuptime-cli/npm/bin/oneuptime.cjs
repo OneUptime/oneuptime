@@ -9,6 +9,7 @@ const { spawn } = require("child_process");
 const {
   SUPPORTED_PLATFORMS_TEXT,
   binaryFileName,
+  findPlatformPackageBinary,
 } = require("../lib/platform.cjs");
 const { installBinary } = require("../lib/install.cjs");
 
@@ -79,7 +80,20 @@ async function main() {
     process.env.ONEUPTIME_CLI_BINARY_PATH &&
     process.env.ONEUPTIME_CLI_BINARY_PATH.trim()
       ? process.env.ONEUPTIME_CLI_BINARY_PATH.trim()
-      : path.join(packageDir, "vendor", binaryFileName(process.platform));
+      : null;
+
+  if (!binaryPath) {
+    const packaged = findPlatformPackageBinary({ packageDir });
+    if (packaged) {
+      binaryPath = packaged.binaryPath;
+    } else {
+      binaryPath = path.join(
+        packageDir,
+        "vendor",
+        binaryFileName(process.platform),
+      );
+    }
+  }
 
   if (!fs.existsSync(binaryPath)) {
     const installed = await installBinary({ packageDir });
