@@ -23,17 +23,14 @@ const IMAGE_LINK_LABEL_MAX_LENGTH: usize = 80;
 const IMAGE_LINK_FALLBACK_LABEL: &str = "image";
 const IMAGE_ADDRESS_SCAN_MAX_LENGTH: usize = 2048;
 
-/// Whether JavaScript reads `ch` as white space: what `\s` matches and
-/// `String.prototype.trim` removes (ECMAScript's WhiteSpace and
-/// LineTerminator). That is Unicode's White_Space less NEXT LINE (U+0085),
-/// plus the byte order mark (U+FEFF) - not what `char::is_whitespace` reads.
+/// Whether JavaScript reads `ch` as white space (`ou_config::js::is_whitespace`).
 fn is_js_whitespace(ch: char) -> bool {
-    ch == '\u{FEFF}' || (ch.is_whitespace() && ch != '\u{85}')
+    ou_config::js::is_whitespace(ch)
 }
 
-/// `text` without the white space around it, as JavaScript's `trim()` has it.
+/// `text` without the white space around it, as JavaScript's `trim()` has it (`ou_config::js::trim`).
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_whitespace)
+    ou_config::js::trim(text)
 }
 
 /// Whether `text` holds a line terminator JavaScript's `.` does not match -
@@ -45,29 +42,7 @@ fn holds_js_line_terminator(text: &str) -> bool {
 
 /// Escapes the five HTML characters (`&`, `<`, `>`, `"`, `'`) in linear time.
 pub fn safe_html_escape(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut pending = 0;
-
-    for (i, &b) in bytes.iter().enumerate() {
-        let replacement = match b {
-            b'&' => "&amp;",
-            b'<' => "&lt;",
-            b'>' => "&gt;",
-            b'"' => "&quot;",
-            b'\'' => "&#39;",
-            _ => continue,
-        };
-        out.push_str(&text[pending..i]);
-        out.push_str(replacement);
-        pending = i + 1;
-    }
-
-    if pending == 0 {
-        return text.to_owned();
-    }
-    out.push_str(&text[pending..]);
-    out
+    ou_config::escape::escape_html(text)
 }
 
 /// Compile-time distinct wrapper for HTML already produced safely by OneUptime.

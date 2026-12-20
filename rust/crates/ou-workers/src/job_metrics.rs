@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use chrono::Utc;
 use ou_jobs::ClaimedJob;
+use ou_runtime::app_metrics::health::{self, FaultClass};
 use ou_runtime::app_metrics::worker::{self, Outcome};
 
 use crate::cron::HandlerError;
@@ -79,6 +80,13 @@ impl Drop for CountedJob {
         worker::JOB_COUNT.add(1.0, &run);
         worker::JOB_DURATION.record(self.started.elapsed().as_secs_f64() * 1000.0, &run);
         worker::JOB_ACTIVE.add(-1.0, &job);
+        match outcome {
+            Outcome::Failure => health::record_fault(FaultClass::CodeFault, "WorkerJobError"),
+            Outcome::Timeout => {
+                health::record_fault(FaultClass::Infrastructure, "TimeoutException")
+            }
+            Outcome::Success | Outcome::Delayed => {}
+        }
     }
 }
 
@@ -104,4 +112,5 @@ pub(crate) fn count_worker_error(queue: QueueName) {
             ("messaging.destination.name", queue.as_str()),
         ],
     );
+    health::record_fault(FaultClass::Infrastructure, "WorkerQueueError");
 }

@@ -235,7 +235,7 @@ fn plural(count: i64, singular: &str, several: &str) -> String {
 
 /// Whether JavaScript's `\s` matches `c`.
 fn is_js_space(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+    ou_config::js::is_whitespace(c)
 }
 
 /// The bodies of the certificate blocks a PEM text holds, as the regular

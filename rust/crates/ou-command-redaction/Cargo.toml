@@ -15,6 +15,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+ou-config.workspace = true
 fancy-regex.workspace = true
 ou-resource-policy.workspace = true
 

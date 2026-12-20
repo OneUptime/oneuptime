@@ -1886,6 +1886,33 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         Arc::clone(&mail),
         context.config.base_url(),
     );
+    // OneUptime AI in Slack (`/oneuptime ask`, `@mention`, DM) and Microsoft Teams (`#15091`):
+    // read-only observability tools, project AI context, external read-only MCP servers, and
+    // per-run limits capped at the chat app's 25-minute window.
+    let chat_ai_core = build_ai_core(context);
+    let chat_ai_ch = ai_clickhouse_query_client(env, &context.datastores.clickhouse);
+    let chat_ai_tools: Arc<dyn ou_ai::ObservabilityToolExecutor> =
+        Arc::new(ou_ai::ProjectScopedToolExecutor::new(
+            context.datastores.postgres.clone(),
+            chat_ai_ch.clone(),
+        ));
+    let chat_ai_run_limits: Arc<dyn ou_ai::run_limits::AiRunLimitsSource> = Arc::new(
+        ou_ai::run_limits::PgAiRunLimitsReader::new(context.datastores.postgres.clone())
+            .with_dashboard_url(Some(chat_ai_core.dashboard_url.clone())),
+    );
+    let chat_ai_mcp = external_mcp_access(env, context.datastores, context.database);
+    let chat_ai_answerer = Arc::new(
+        ou_ai::chat_ops::LiveChatAiAnswerer::new(
+            Arc::clone(&chat_ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
+            chat_ai_tools,
+            context.datastores.postgres.clone(),
+            context.database.service(),
+            chat_ai_ch.is_some(),
+            chat_ai_run_limits,
+        )
+        .with_external_mcp(Some(chat_ai_mcp))
+        .with_dashboard_url(Some(chat_ai_core.dashboard_url)),
+    );
     let state = NotificationRouterState {
         mail_service: Some(mail),
         user_emails: Some(Arc::new(PgUserEmails::new(context.database.service()))),
@@ -1941,6 +1968,7 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
                 None,
             ),
         )),
+        chat_ai: Some(chat_ai_answerer),
         email_event_secrets: context.email_event_secrets.clone(),
         alt_callback_secrets,
         client_ip_resolver: ClientIpResolver::from_env(env),
@@ -2098,9 +2126,10 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     let crud = BaseApiConfig {
         // The API's counts, and the pages and records of the tables that only grow, from the
         // read replica where they may be (#14692).
-        executor: Arc::new(SqlxPgExecutor::new(
+        executor: Arc::new(SqlxPgExecutor::with_waiters(
             context.datastores.postgres.clone(),
             context.datastores.read_replica.clone(),
+            context.datastores.postgres_waiters.clone(),
         )),
         auth_resolver: Arc::clone(&resolver),
         service_config: context.database.config(),
@@ -3206,7 +3235,7 @@ async fn load_email_event_secrets(
             if trimmed.is_empty() {
                 return None;
             }
-            if trimmed.starts_with("U2FsdGVkX1") {
+            if trimmed.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
                 decrypt_with_rotation(trimmed, &secret, previous.as_deref())
                     .ok()
                     .map(|d| d.trim().to_string())

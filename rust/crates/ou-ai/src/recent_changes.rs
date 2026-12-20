@@ -143,7 +143,7 @@ pub struct ChangeFields {
 
 /// JavaScript's `String.prototype.trim`.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(crate::llm::is_js_white_space)
+    ou_config::js::trim(text)
 }
 
 /// The value of the first of `keys` the attributes hold one for (`firstValue`): a text,

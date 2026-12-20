@@ -7,7 +7,7 @@ pub type Attributes = BTreeMap<String, String>;
 
 /// JavaScript's white space (`String.prototype.trim`).
 fn is_js_space(c: char) -> bool {
-    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+    ou_config::js::is_whitespace(c)
 }
 
 /// `String.prototype.trim`.

@@ -25,7 +25,6 @@ use http_body_util::BodyExt;
 use ou_wire::ExceptionCode;
 use rand::RngCore;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 
@@ -78,29 +77,11 @@ const INVALID_PROOF: &str = "Invalid proof.";
 
 const TOO_LARGE: &str = "What was sent is larger than the 50 MB OneUptime takes in one request.";
 
-/// SHA-256's block, the length an HMAC key is padded to.
-const SHA256_BLOCK_LENGTH: usize = 64;
-
 /// The hex signature of `nonce` (`CustomDomainServerReadiness.sign`):
-/// HMAC-SHA256 (RFC 2104) under the proofs' derived key, which is shorter
-/// than a block and so is padded, not hashed.
+/// HMAC-SHA256 (RFC 2104) under the proofs' derived key.
 fn sign(token_signing_key: &str, nonce: &str) -> String {
     let key = ou_crypto::derive_purpose_key(token_signing_key, PROOF_KEY_LABEL);
-    let mut inner_pad = [0x36u8; SHA256_BLOCK_LENGTH];
-    let mut outer_pad = [0x5cu8; SHA256_BLOCK_LENGTH];
-    for (i, byte) in key.iter().enumerate() {
-        inner_pad[i] ^= byte;
-        outer_pad[i] ^= byte;
-    }
-    let inner = Sha256::new()
-        .chain_update(inner_pad)
-        .chain_update(format!("custom-domain-readiness:{nonce}"))
-        .finalize();
-    let outer = Sha256::new()
-        .chain_update(outer_pad)
-        .chain_update(inner)
-        .finalize();
-    hex::encode(outer)
+    ou_crypto::hmac_sha256_hex(&key, format!("custom-domain-readiness:{nonce}").as_bytes())
 }
 
 /// A new proof, made at `now` (`createProof`).

@@ -23,20 +23,7 @@ pub struct JsStr<'a>(&'a [u16]);
 /// Whether a code unit is white space to JavaScript's `trim` and `\s`: WhiteSpace and
 /// LineTerminator.
 pub fn is_js_white_space(unit: u16) -> bool {
-    matches!(
-        unit,
-        0x09..=0x0d
-            | 0x20
-            | 0xa0
-            | 0x1680
-            | 0x2000..=0x200a
-            | 0x2028
-            | 0x2029
-            | 0x202f
-            | 0x205f
-            | 0x3000
-            | 0xfeff
-    )
+    ou_config::js::is_whitespace_utf16(unit)
 }
 
 fn is_high_surrogate(unit: u16) -> bool {

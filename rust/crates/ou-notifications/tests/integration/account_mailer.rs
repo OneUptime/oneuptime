@@ -1,0 +1,919 @@
+//! `NotificationAccountMailer`: renders all 11 `AccountMailKind` variants with
+//! Node's Handlebars templates and delivers them through `MailService`, logging
+//! failures without leaking credential links.
+use crate::email_support::{accept_all, smtp_server};
+use crate::logs_support::Logs;
+use async_trait::async_trait;
+use ou_auth::account_mail::{
+    AccountMail, AccountMailError, AccountMailKind, AccountMailer, AccountSecurityEvent,
+    AccountSecurityMail, ExtendedAccountMail, ExtendedAccountMailKind, SsoSignInProjectLink,
+    StatusPageEmailDelivery,
+};
+use ou_auth::message_limits::MessageLimits;
+use ou_auth::passkeys::InMemoryChallengeStore;
+use ou_auth::private_user_invitations::IdentityPrivateUserInvitations;
+use ou_auth::request_origin::RequestOriginEmailVars;
+use ou_auth::store::{
+    InMemoryIdentityStore, PrivateResourceConfig, PrivateResourceDetails, PrivateResourceKind,
+};
+use ou_cache::LocalCacheBackend;
+use ou_db_pg::private_user_invitations::{
+    InvitationDecision, PrivateUserInvitation, PrivateUserInvitations, PrivateUserResource,
+};
+use ou_db_pg::{DbError, PgRow};
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_log::EmailLogRow;
+use ou_notifications::email_service::{
+    EmailSendError, MailService, MailTransports, ProviderMailTransports,
+};
+use ou_notifications::email_settings::{
+    EmailServer, EmailServerType, SendGridConfig, ServerEmailEnvironmentReading,
+    ServerEmailSettings,
+};
+use ou_notifications::email_store::EmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::notification_records::NotificationRecords;
+use ou_notifications::smtp_egress::EgressPolicy;
+use ou_notifications::NotificationAccountMailer;
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[derive(Debug, Default)]
+struct StubEmailStore {
+    settings: Option<ServerEmailSettings>,
+    server_logs: Mutex<Vec<PgRow>>,
+    project_smtp_configs: Mutex<HashMap<String, PgRow>>,
+}
+
+#[async_trait]
+impl NotificationRecords for StubEmailStore {
+    async fn is_project_blocked(&self, _project_id: &str) -> Result<bool, DbError> {
+        Ok(false)
+    }
+
+    async fn record_send_result(
+        &self,
+        _user_on_call_log_timeline_id: &str,
+        _is_sent: bool,
+        _status_message: &str,
+    ) -> Result<bool, DbError> {
+        Ok(false)
+    }
+}
+
+#[async_trait]
+impl EmailStore for StubEmailStore {
+    async fn saved_server_email_settings(&self) -> Result<Option<ServerEmailSettings>, DbError> {
+        Ok(self.settings.clone())
+    }
+
+    async fn create_email_log(&self, _row: &EmailLogRow) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn create_server_email_log(&self, row: PgRow) -> Result<(), DbError> {
+        self.server_logs.lock().push(row);
+        Ok(())
+    }
+
+    async fn project_smtp_config(&self, id: &str) -> Result<Option<PgRow>, DbError> {
+        Ok(self.project_smtp_configs.lock().get(id).cloned())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RecordingTransport {
+    sent: Arc<Mutex<Vec<EmailMessage>>>,
+    fail_with: Option<String>,
+}
+
+#[async_trait]
+impl MailTransport for RecordingTransport {
+    fn provider_name(&self) -> &'static str {
+        "test"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        if let Some(reason) = &self.fail_with {
+            return Err(EmailError::Provider {
+                provider: "test".to_string(),
+                status_code: Some(500),
+                message: reason.clone(),
+                is_retryable: false,
+                retry_after_secs: None,
+                refused_inline_images: false,
+            });
+        }
+        self.sent.lock().push(message.clone());
+        Ok(Some("msg-1".to_string()))
+    }
+}
+
+#[derive(Debug)]
+struct StubTransports {
+    sent: Arc<Mutex<Vec<EmailMessage>>>,
+    fail_with: Option<String>,
+}
+
+#[async_trait]
+impl MailTransports for StubTransports {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(RecordingTransport {
+            sent: Arc::clone(&self.sent),
+            fail_with: self.fail_with.clone(),
+        }))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(RecordingTransport {
+            sent: Arc::clone(&self.sent),
+            fail_with: self.fail_with.clone(),
+        })
+    }
+}
+
+fn sendgrid_settings() -> ServerEmailSettings {
+    ServerEmailSettings {
+        email_server_type: Some(EmailServerType::Sendgrid.as_str().to_string()),
+        sendgrid_api_key: Some(concat!("SG.test-", "fake-key").to_string()),
+        sendgrid_from_email: Some("noreply@oneuptime.test".to_string()),
+        sendgrid_from_name: Some("OneUptime".to_string()),
+        ..ServerEmailSettings::default()
+    }
+}
+
+#[tokio::test]
+async fn every_account_mail_kind_renders_and_sends_through_mail_service() -> TestResult {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::new(StubEmailStore {
+        settings: Some(sendgrid_settings()),
+        server_logs: Mutex::new(Vec::new()),
+        project_smtp_configs: Mutex::new(HashMap::new()),
+    });
+    let transports = Arc::new(StubTransports {
+        sent: Arc::clone(&sent),
+        fail_with: None,
+    });
+    let service = MailService::new(
+        store,
+        transports,
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    );
+    let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test/");
+
+    let cases = [
+        (
+            AccountMailKind::ConfirmProjectSsoSignIn,
+            "Confirm single sign-on for your OneUptime account",
+            Some("https://oneuptime.test/identity/sso-confirm/tok-sso"),
+            "tok-sso",
+        ),
+        (
+            AccountMailKind::ForgotPassword,
+            "Password Reset Request for OneUptime",
+            Some("https://oneuptime.test/accounts/reset-password/tok-reset"),
+            "tok-reset",
+        ),
+        (
+            AccountMailKind::SetPassword,
+            "Set your password for OneUptime",
+            Some("https://oneuptime.test/accounts/reset-password/tok-set"),
+            "tok-set",
+        ),
+        (
+            AccountMailKind::MagicLink,
+            "Sign in to OneUptime",
+            Some("https://oneuptime.test/accounts/magic-link-login/tok-magic"),
+            "tok-magic",
+        ),
+        (
+            AccountMailKind::SignUpWelcome,
+            "Please verify email.",
+            Some("https://oneuptime.test/accounts/verify-email/tok-verify"),
+            "tok-verify",
+        ),
+        (
+            AccountMailKind::AccountAlreadyExists,
+            "You already have a OneUptime account",
+            Some("https://oneuptime.test/accounts/login"),
+            "/accounts/forgot-password",
+        ),
+        (
+            AccountMailKind::CompleteRegistration,
+            "Finish setting up your OneUptime account",
+            Some("https://oneuptime.test/accounts/register?token=tok-reg"),
+            "tok-reg",
+        ),
+        (
+            AccountMailKind::EmailVerified,
+            "Email verified",
+            None,
+            "verified",
+        ),
+        (
+            AccountMailKind::StatusPageForgotPassword,
+            "Password Reset Request for Acme Status",
+            Some("https://status.acme.test/reset-password/tok-sp-reset"),
+            "Acme Status",
+        ),
+        (
+            AccountMailKind::StatusPageMagicLink,
+            "Sign in to Acme Status",
+            Some("https://status.acme.test/magic-link-login/tok-sp-magic"),
+            "Acme Status",
+        ),
+        (
+            AccountMailKind::PrivateUserForgotPassword,
+            "Password Reset Request for Ops Dashboard",
+            Some("https://oneuptime.test/public-dashboard/reset/tok-priv"),
+            "Ops Dashboard",
+        ),
+    ];
+
+    for (kind, subject, link, expected_fragment) in cases {
+        mailer
+            .send(AccountMail {
+                kind,
+                to: "alice@example.com".to_string(),
+                subject: subject.to_string(),
+                link: link.map(str::to_string),
+            })
+            .await;
+        let messages = sent.lock();
+        let last = messages.last().ok_or("expected email to be sent")?;
+        assert_eq!(last.to, "alice@example.com", "{kind:?}");
+        assert_eq!(last.subject, subject, "{kind:?}");
+        assert!(
+            last.html.contains(expected_fragment),
+            "{kind:?}: expected {expected_fragment:?} in html:\n{}",
+            last.html
+        );
+    }
+
+    assert_eq!(sent.lock().len(), 11);
+    Ok(())
+}
+
+#[tokio::test]
+async fn delivery_failures_are_logged_without_leaking_the_credential_link() -> TestResult {
+    let logs = Logs::capture();
+    let secret_token = "super-secret-reset-link-token-987654";
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::new(StubEmailStore {
+        settings: None,
+        server_logs: Mutex::new(Vec::new()),
+        project_smtp_configs: Mutex::new(HashMap::new()),
+    });
+    let transports = Arc::new(StubTransports {
+        sent: Arc::clone(&sent),
+        fail_with: Some("smtp down".to_string()),
+    });
+    let service = MailService::new(
+        store,
+        transports,
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    );
+    let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test");
+
+    mailer
+        .send(AccountMail {
+            kind: AccountMailKind::ForgotPassword,
+            to: "bob@example.com".to_string(),
+            subject: "Reset password".to_string(),
+            link: Some(format!(
+                "https://oneuptime.test/accounts/reset-password/{secret_token}"
+            )),
+        })
+        .await;
+
+    assert!(sent.lock().is_empty());
+    let lines = logs.lines();
+    assert!(lines
+        .iter()
+        .any(|line| line.contains("Failed to deliver account email")));
+    assert!(
+        lines.iter().all(|line| !line.contains(secret_token)),
+        "credential token leaked into logs"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn try_send_and_is_email_configured_report_configuration_and_failures() -> TestResult {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let unconfigured_store = Arc::new(StubEmailStore::default());
+    let unconfigured_service = MailService::new(
+        unconfigured_store,
+        Arc::new(StubTransports {
+            sent: Arc::clone(&sent),
+            fail_with: None,
+        }),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    );
+    let unconfigured_mailer =
+        NotificationAccountMailer::new(unconfigured_service, "https://oneuptime.test");
+    assert_eq!(unconfigured_mailer.is_email_configured().await, Some(false));
+    let err = unconfigured_mailer
+        .try_send(AccountMail {
+            kind: AccountMailKind::ForgotPassword,
+            to: "alice@example.com".to_string(),
+            subject: "Reset password".to_string(),
+            link: Some("https://oneuptime.test/reset/secret-1".to_string()),
+        })
+        .await;
+    assert_eq!(err, Err(AccountMailError::NotConfigured));
+
+    let configured_store: Arc<dyn EmailStore> = Arc::new(StubEmailStore {
+        settings: Some(sendgrid_settings()),
+        ..StubEmailStore::default()
+    });
+    let failing_service = MailService::new(
+        Arc::clone(&configured_store),
+        Arc::new(StubTransports {
+            sent: Arc::clone(&sent),
+            fail_with: Some("upstream 500".to_string()),
+        }),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    );
+    let failing_mailer = NotificationAccountMailer::new(failing_service, "https://oneuptime.test");
+    assert_eq!(failing_mailer.is_email_configured().await, Some(true));
+    let delivery_err = failing_mailer
+        .try_send(AccountMail {
+            kind: AccountMailKind::ForgotPassword,
+            to: "alice@example.com".to_string(),
+            subject: "Reset password".to_string(),
+            link: Some("https://oneuptime.test/reset/secret-2".to_string()),
+        })
+        .await;
+    assert!(matches!(
+        delivery_err,
+        Err(AccountMailError::DeliveryFailed(ref msg)) if msg.contains("upstream 500")
+    ));
+
+    let ok_service = MailService::new(
+        configured_store,
+        Arc::new(StubTransports {
+            sent: Arc::clone(&sent),
+            fail_with: None,
+        }),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    );
+    let ok_mailer = NotificationAccountMailer::new(ok_service, "https://oneuptime.test");
+    assert_eq!(
+        ok_mailer
+            .try_send(AccountMail {
+                kind: AccountMailKind::MagicLink,
+                to: "alice@example.com".to_string(),
+                subject: "Sign in to OneUptime".to_string(),
+                link: Some("https://oneuptime.test/magic/ok-tok".to_string()),
+            })
+            .await,
+        Ok(())
+    );
+    assert_eq!(sent.lock().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links() -> TestResult {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::new(StubEmailStore {
+        settings: Some(sendgrid_settings()),
+        ..StubEmailStore::default()
+    });
+    let mut smtp_row = Map::<String, Value>::new();
+    smtp_row.insert("_id".to_string(), json!("smtp-cfg-1"));
+    smtp_row.insert("projectId".to_string(), json!("proj-1"));
+    smtp_row.insert("transportType".to_string(), json!("SendGrid"));
+    smtp_row.insert("sendgridApiKey".to_string(), json!("SG.custom-project-key"));
+    smtp_row.insert("fromEmail".to_string(), json!("status@acme.test"));
+    smtp_row.insert("fromName".to_string(), json!("Acme Status Team"));
+    store
+        .project_smtp_configs
+        .lock()
+        .insert("smtp-cfg-1".to_string(), smtp_row);
+
+    let service = MailService::new(
+        store,
+        Arc::new(StubTransports {
+            sent: Arc::clone(&sent),
+            fail_with: None,
+        }),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    );
+    let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test");
+
+    let origin = RequestOriginEmailVars {
+        requested_at: "Dec 15, 2026, 1:00 AM UTC".to_string(),
+        request_ip_address: "203.0.113.42".to_string(),
+        request_location: "Austin, Texas, US".to_string(),
+        request_device: "Chrome 130 on macOS".to_string(),
+    };
+
+    let sp_delivery = StatusPageEmailDelivery {
+        status_page_id: "sp-1".to_string(),
+        logo_url: Some("https://status.acme.test/status-page-api/logo/sp-1".to_string()),
+        smtp_config_id: Some("smtp-cfg-1".to_string()),
+    };
+
+    let cases = [
+        (
+            ExtendedAccountMail {
+                kind: ExtendedAccountMailKind::StatusPagePasswordChanged,
+                to: "alice@example.com".to_string(),
+                subject: "Password Changed.".to_string(),
+                link: None,
+                home_url: Some("https://status.acme.test".to_string()),
+                resource_name: Some("Acme Status".to_string()),
+                project_id: Some("proj-1".to_string()),
+                origin: Some(origin.clone()),
+                status_page_delivery: Some(sp_delivery.clone()),
+                sso_projects: Vec::new(),
+                has_more_sso_projects: false,
+            },
+            "status@acme.test",
+            vec!["Acme Status", "203.0.113.42", "status-page-api/logo/sp-1"],
+        ),
+        (
+            ExtendedAccountMail {
+                kind: ExtendedAccountMailKind::PrivateUserPasswordChanged,
+                to: "alice@example.com".to_string(),
+                subject: "Password Changed.".to_string(),
+                link: None,
+                home_url: Some("https://oneuptime.test/dash/1".to_string()),
+                resource_name: Some("Ops Dashboard".to_string()),
+                project_id: Some("proj-1".to_string()),
+                origin: Some(origin.clone()),
+                status_page_delivery: None,
+                sso_projects: Vec::new(),
+                has_more_sso_projects: false,
+            },
+            "noreply@oneuptime.test",
+            vec!["Ops Dashboard", "Chrome 130 on macOS"],
+        ),
+        (
+            ExtendedAccountMail {
+                kind: ExtendedAccountMailKind::StatusPageForgotPassword,
+                to: "alice@example.com".to_string(),
+                subject: "Password Reset Request for Acme Status".to_string(),
+                link: Some("https://status.acme.test/reset-password/tok-1".to_string()),
+                home_url: Some("https://status.acme.test".to_string()),
+                resource_name: Some("Acme Status".to_string()),
+                project_id: Some("proj-1".to_string()),
+                origin: Some(origin.clone()),
+                status_page_delivery: Some(sp_delivery.clone()),
+                sso_projects: Vec::new(),
+                has_more_sso_projects: false,
+            },
+            "status@acme.test",
+            vec!["tok-1", "Austin, Texas, US", "status-page-api/logo/sp-1"],
+        ),
+        (
+            ExtendedAccountMail {
+                kind: ExtendedAccountMailKind::StatusPageMagicLink,
+                to: "alice@example.com".to_string(),
+                subject: "Sign in to Acme Status".to_string(),
+                link: Some("https://status.acme.test/magic-link-login/tok-2".to_string()),
+                home_url: Some("https://status.acme.test".to_string()),
+                resource_name: Some("Acme Status".to_string()),
+                project_id: Some("proj-1".to_string()),
+                origin: Some(origin.clone()),
+                status_page_delivery: Some(sp_delivery),
+                sso_projects: Vec::new(),
+                has_more_sso_projects: false,
+            },
+            "status@acme.test",
+            vec!["tok-2", "15 minutes", "status-page-api/logo/sp-1"],
+        ),
+        (
+            ExtendedAccountMail {
+                kind: ExtendedAccountMailKind::PrivateUserForgotPassword,
+                to: "alice@example.com".to_string(),
+                subject: "Password Reset Request for Ops Form".to_string(),
+                link: Some("https://oneuptime.test/form/1?resetPasswordToken=tok-3".to_string()),
+                home_url: Some("https://oneuptime.test/form/1".to_string()),
+                resource_name: Some("Ops Form".to_string()),
+                project_id: Some("proj-1".to_string()),
+                origin: Some(origin.clone()),
+                status_page_delivery: None,
+                sso_projects: Vec::new(),
+                has_more_sso_projects: false,
+            },
+            "noreply@oneuptime.test",
+            vec!["tok-3", "Ops Form", "203.0.113.42"],
+        ),
+        // A private user the team adds to a status page: the page's welcome, from its SMTP
+        // server, with its logo and the link that sets the first password.
+        (
+            ExtendedAccountMail {
+                kind: ExtendedAccountMailKind::StatusPageInvitation,
+                to: "ana@example.com".to_string(),
+                subject: "You have been invited to Acme Status".to_string(),
+                link: Some("https://status.acme.test/reset-password/tok-invite-1".to_string()),
+                home_url: Some("https://status.acme.test".to_string()),
+                resource_name: Some("Acme Status".to_string()),
+                project_id: Some("proj-1".to_string()),
+                origin: None,
+                status_page_delivery: Some(StatusPageEmailDelivery {
+                    status_page_id: "sp-1".to_string(),
+                    logo_url: Some(
+                        "https://status.acme.test/status-page-api/logo/sp-1".to_string(),
+                    ),
+                    smtp_config_id: Some("smtp-cfg-1".to_string()),
+                }),
+                sso_projects: Vec::new(),
+                has_more_sso_projects: false,
+            },
+            "status@acme.test",
+            vec![
+                "https://status.acme.test/reset-password/tok-invite-1",
+                "You have been invited to status page - Acme Status",
+                "status-page-api/logo/sp-1",
+            ],
+        ),
+        // And to a dashboard or a form: the private user's invitation.
+        (
+            ExtendedAccountMail {
+                kind: ExtendedAccountMailKind::PrivateUserInvitation,
+                to: "ana@example.com".to_string(),
+                subject: "You have been invited to Ops Board".to_string(),
+                link: Some(
+                    "https://oneuptime.test/public-dashboard/d-1/reset-password/tok-invite-2"
+                        .to_string(),
+                ),
+                home_url: Some("https://oneuptime.test/public-dashboard/d-1".to_string()),
+                resource_name: Some("Ops Board".to_string()),
+                project_id: Some("proj-1".to_string()),
+                origin: None,
+                status_page_delivery: None,
+                sso_projects: Vec::new(),
+                has_more_sso_projects: false,
+            },
+            "noreply@oneuptime.test",
+            vec![
+                "https://oneuptime.test/public-dashboard/d-1/reset-password/tok-invite-2",
+                "You have been invited to Ops Board",
+                "Choose a Password",
+            ],
+        ),
+        (
+            ExtendedAccountMail {
+                kind: ExtendedAccountMailKind::SsoSignInLinks,
+                to: "alice@example.com".to_string(),
+                subject: "Your OneUptime SSO sign-in links".to_string(),
+                link: None,
+                home_url: None,
+                resource_name: None,
+                project_id: None,
+                origin: Some(origin),
+                status_page_delivery: None,
+                sso_projects: vec![
+                    SsoSignInProjectLink {
+                        project_name: "Core Platform".to_string(),
+                        sign_in_url: "https://oneuptime.test/accounts/sso/proj-core".to_string(),
+                    },
+                    SsoSignInProjectLink {
+                        project_name: "Payments".to_string(),
+                        sign_in_url: "https://oneuptime.test/accounts/sso/proj-pay".to_string(),
+                    },
+                ],
+                has_more_sso_projects: false,
+            },
+            "noreply@oneuptime.test",
+            vec![
+                "Core Platform",
+                "https://oneuptime.test/accounts/sso/proj-core",
+                "Payments",
+                "203.0.113.42",
+            ],
+        ),
+    ];
+
+    for (mail, expected_from, fragments) in cases {
+        let kind = mail.kind;
+        mailer.send_extended(mail).await;
+        let messages = sent.lock();
+        let last = messages.last().ok_or("expected extended email")?;
+        assert_eq!(last.from_email, expected_from, "{kind:?}");
+        for frag in fragments {
+            assert!(
+                last.html.contains(frag),
+                "{kind:?}: expected {frag:?} in html:\n{}",
+                last.html
+            );
+        }
+    }
+    assert_eq!(sent.lock().len(), 8);
+    Ok(())
+}
+
+/// What an account's owner is told was done with their account: each email says what, when, from
+/// where and on which device, and leads to where they can act on it.
+#[tokio::test]
+async fn owners_are_told_what_was_done_with_their_account() -> TestResult {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::new(StubEmailStore {
+        settings: Some(sendgrid_settings()),
+        ..StubEmailStore::default()
+    });
+    let service = MailService::new(
+        store,
+        Arc::new(StubTransports {
+            sent: Arc::clone(&sent),
+            fail_with: None,
+        }),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    );
+    let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test/");
+    let origin = RequestOriginEmailVars {
+        requested_at: "Dec 15, 2026, 1:00 AM UTC".to_string(),
+        request_ip_address: "203.0.113.42".to_string(),
+        request_location: "Austin, Texas, US".to_string(),
+        request_device: "Chrome 130 on macOS".to_string(),
+    };
+    let reset = "https://oneuptime.test/accounts/forgot-password";
+    let two_factor = "https://oneuptime.test/dashboard/user-profile/two-factor-auth";
+    let wrong = |is_link_sign_in| AccountSecurityEvent::WrongTwoFactorCodes {
+        in_a_row: 5,
+        is_link_sign_in,
+    };
+    let used = |remaining| AccountSecurityEvent::BackupCodeUsed { remaining };
+    let wrong_subject = "Wrong two factor codes were entered for your OneUptime account";
+    let used_subject = "A backup code was used to sign in to your OneUptime account";
+    let cases = [
+        (
+            wrong(false),
+            wrong_subject,
+            "Someone entered the password",
+            reset,
+        ),
+        (
+            wrong(true),
+            wrong_subject,
+            "someone can read your email",
+            reset,
+        ),
+        (
+            used(9),
+            used_subject,
+            "You can see how many backup codes",
+            two_factor,
+        ),
+        (
+            used(2),
+            used_subject,
+            "You are running low on backup codes",
+            two_factor,
+        ),
+        (
+            used(0),
+            used_subject,
+            "That was your last backup code",
+            two_factor,
+        ),
+        (
+            AccountSecurityEvent::BackupCodesCreated { count: 10 },
+            "Backup codes were created for your OneUptime account",
+            "Codes issued:",
+            two_factor,
+        ),
+    ];
+    for (event, subject, words, page) in cases {
+        let mail = AccountSecurityMail {
+            to: "ada@example.com".to_string(),
+            event,
+            origin: origin.clone(),
+        };
+        mailer.send_security(mail).await;
+        let messages = sent.lock();
+        let last = messages.last().ok_or("no email")?;
+        assert_eq!(last.subject, subject, "{event:?}");
+        let shown = [
+            words,
+            page,
+            "Dec 15, 2026, 1:00 AM UTC",
+            "203.0.113.42",
+            "Austin, Texas, US",
+            "Chrome 130 on macOS",
+        ];
+        for words in shown {
+            assert!(
+                last.html.contains(words),
+                "{event:?} {words}: {}",
+                last.html
+            );
+        }
+    }
+    assert_eq!(sent.lock().len(), 6);
+
+    // A link somebody asked for says where they asked from.
+    let link = "https://oneuptime.test/accounts/reset-password/tok-reset";
+    let mail = AccountMail {
+        kind: AccountMailKind::ForgotPassword,
+        to: "ada@example.com".to_string(),
+        subject: "Password Reset Request for OneUptime".to_string(),
+        link: Some(link.to_string()),
+    };
+    mailer.send_asked_from(mail, origin).await;
+    let messages = sent.lock();
+    let last = messages.last().ok_or("no email")?;
+    for words in [link, "203.0.113.42", "Chrome 130 on macOS"] {
+        assert!(last.html.contains(words), "{words}: {}", last.html);
+    }
+    Ok(())
+}
+
+/// The text of a quoted-printable message as it was written: soft line breaks joined, each
+/// `=XX` its byte.
+fn quoted_printable_decoded(lines: &[String]) -> String {
+    let joined = lines.join("\n").replace("=\n", "");
+    let bytes = joined.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = bytes
+            .get(index + 1..index + 3)
+            .and_then(|pair| std::str::from_utf8(pair).ok())
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        match (bytes[index], hex) {
+            (b'=', Some(byte)) => {
+                decoded.push(byte);
+                index += 3;
+            }
+            (byte, _) => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// A private user the team adds to a status page, a dashboard or a form is sent Node's
+/// invitation, and a mail server is handed it: to their address, under Node's subject, from
+/// Node's template for the resource (`StatusPageWelcomeEmail`, `PrivateUserInvitation`), with
+/// the link that sets their first password on the resource's own address.
+#[tokio::test]
+async fn a_private_users_invitation_reaches_the_mail_server_for_each_kind_of_resource() -> TestResult
+{
+    let (port, lines) = smtp_server("220 mock ESMTP\r\n", accept_all).await?;
+    let store = Arc::new(StubEmailStore {
+        settings: Some(ServerEmailSettings {
+            email_server_type: Some("Custom SMTP".to_string()),
+            smtp_host: Some("127.0.0.1".to_string()),
+            smtp_port: Some(port),
+            is_smtp_secure: Some(false),
+            smtp_from_email: Some("noreply@oneuptime.test".to_string()),
+            smtp_from_name: Some("OneUptime".to_string()),
+            ..ServerEmailSettings::default()
+        }),
+        ..StubEmailStore::default()
+    });
+    let service = MailService::new(
+        store,
+        Arc::new(ProviderMailTransports::new(
+            Arc::new(LocalCacheBackend::new(16)),
+            EgressPolicy::new(true),
+        )),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    );
+    let mailer = Arc::new(NotificationAccountMailer::new(
+        service,
+        "https://oneuptime.test/",
+    ));
+    let identity = Arc::new(InMemoryIdentityStore::new());
+    let resources = [
+        (
+            PrivateUserResource::StatusPage,
+            PrivateResourceKind::StatusPage,
+            "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            "https://status.acme.test",
+            "Acme Status",
+        ),
+        (
+            PrivateUserResource::Dashboard,
+            PrivateResourceKind::Dashboard,
+            "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e",
+            "https://oneuptime.test/public-dashboard/1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e",
+            "Ops Dashboard",
+        ),
+        (
+            PrivateUserResource::Form,
+            PrivateResourceKind::Form,
+            "2c3d4e5f-6a7b-4c8d-ae9f-1a2b3c4d5e6f",
+            "https://forms.acme.test/",
+            "Access Request",
+        ),
+    ];
+    for (_, kind, resource_id, public_url, name) in resources {
+        identity.seed_private_resource_details(PrivateResourceDetails {
+            config: PrivateResourceConfig {
+                kind,
+                resource_id: resource_id.to_string(),
+                project_id: "project-1".to_string(),
+                require_sign_in: true,
+                allow_password_sign_in: true,
+                allow_magic_link_sign_in: false,
+                public_url: public_url.to_string(),
+                name: name.to_string(),
+            },
+            is_archived: false,
+            has_master_password: false,
+            ip_allowlist: Vec::new(),
+            logo_url: None,
+            smtp_config_id: None,
+        });
+    }
+    let invitations = IdentityPrivateUserInvitations::new(
+        identity,
+        Arc::new(InMemoryChallengeStore::new()),
+        mailer,
+        Arc::new(MessageLimits::default()),
+    );
+
+    // Each with its subject, its link, and its template's own words: the status page's
+    // StatusPageWelcomeEmail button, the PrivateUserInvitation's.
+    let expected = [
+        (
+            "You have been invited to Acme Status",
+            "https://status.acme.test/reset-password/tok-status",
+            "tok-status",
+            "Set up my account",
+        ),
+        (
+            "You have been invited to Ops Dashboard",
+            "https://oneuptime.test/public-dashboard/1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e/reset-password/tok-dashboard",
+            "tok-dashboard",
+            "Choose a Password",
+        ),
+        (
+            "You have been invited to Access Request",
+            "https://forms.acme.test/?resetPasswordToken=tok-form",
+            "tok-form",
+            "Choose a Password",
+        ),
+    ];
+    for ((resource, _, resource_id, _, name), (subject, link, token, template_words)) in
+        resources.into_iter().zip(expected)
+    {
+        let decided = invitations
+            .decide(resource, "project-1", resource_id, "ada@example.com")
+            .await?;
+        assert!(
+            matches!(decided, InvitationDecision::Send(_)),
+            "{resource:?}"
+        );
+        let before = lines.lock().len();
+        invitations
+            .send(PrivateUserInvitation {
+                kind: resource,
+                resource_id: resource_id.to_string(),
+                email: "ada@example.com".to_string(),
+                token: token.to_string(),
+            })
+            .await;
+        let session: Vec<String> = lines.lock()[before..].to_vec();
+        assert!(
+            session
+                .iter()
+                .any(|line| line == "RCPT TO:<ada@example.com>"),
+            "{resource:?}: {session:?}"
+        );
+        assert!(
+            session
+                .iter()
+                .any(|line| line == &format!("Subject: {subject}")),
+            "{resource:?}: {session:?}"
+        );
+        let text = quoted_printable_decoded(&session);
+        for words in [link, template_words, name] {
+            assert!(text.contains(words), "{resource:?} {words:?}: {text}");
+        }
+    }
+    Ok(())
+}

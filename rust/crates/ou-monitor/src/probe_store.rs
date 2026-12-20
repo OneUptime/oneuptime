@@ -242,12 +242,8 @@ fn js_number(value: &Value) -> Option<f64> {
         Value::Number(number) => number.as_f64(),
         Value::Bool(flag) => Some(if *flag { 1.0 } else { 0.0 }),
         Value::String(text) => {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                Some(0.0)
-            } else {
-                trimmed.parse::<f64>().ok()
-            }
+            let parsed = ou_config::js::number(text);
+            (!parsed.is_nan()).then_some(parsed)
         }
         _ => None,
     }
@@ -2076,5 +2072,31 @@ mod tests {
             Some(never_alive.id)
         );
         assert_eq!(pick_probe_to_take_over(&[own_key, unreadable], "k"), None);
+    }
+
+    #[test]
+    fn read_synthetic_limit_follows_js_number_and_rejects_rust_inf_nan() {
+        assert_eq!(read_synthetic_limit(Some(&serde_json::json!(4))), Some(4));
+        assert_eq!(
+            read_synthetic_limit(Some(&serde_json::json!("\u{feff} 7.9 \u{feff}"))),
+            Some(7)
+        );
+        assert_eq!(
+            read_synthetic_limit(Some(&serde_json::json!("0x10"))),
+            Some(16)
+        );
+        assert_eq!(read_synthetic_limit(Some(&serde_json::json!(""))), None);
+        assert_eq!(read_synthetic_limit(Some(&serde_json::json!("inf"))), None);
+        assert_eq!(read_synthetic_limit(Some(&serde_json::json!("-inf"))), None);
+        assert_eq!(read_synthetic_limit(Some(&serde_json::json!("NaN"))), None);
+        assert_eq!(read_synthetic_limit(Some(&serde_json::json!("nan"))), None);
+        assert_eq!(
+            read_synthetic_limit(Some(&serde_json::json!("Infinity"))),
+            None
+        );
+        assert_eq!(
+            read_synthetic_limit(Some(&serde_json::json!("\u{85}5"))),
+            None
+        );
     }
 }
