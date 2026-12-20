@@ -14,19 +14,23 @@
 //!   delete is refused, so no WAF keeps blocking the project's addresses after OneUptime stopped
 //!   keeping them true.
 //!
-//! An Azure WAF or Cloud Armor policy is added in Node only once its cloud says the connection
-//! may write it (`SecurityBlockCloudWafs.checkAccess`); this server does not ask those clouds yet,
-//! so such a policy is refused saying so - as Node turns nothing on when it cannot tell.
+//! An Azure WAF or Cloud Armor policy is added only once its cloud says the connection may write
+//! it (`crate::security_cloud_waf::service::check_access`); a check that cannot tell turns nothing
+//! on either.
 
 use super::common::{id_of, object, select, table, text_of, SecurityDataHookDeps};
 use super::security_blocklist_jobs::queue_reconcile;
+use crate::security_cloud_waf::service::{check_access, CloudWafContext};
 use async_trait::async_trait;
+use ou_config::EnvSource;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
 };
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_security::log_parsers::js::{js_len, js_prefix, js_trim};
 use serde_json::{json, Value};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// `CloudProvider.AWS`.
@@ -104,9 +108,10 @@ pub mod messages {
     pub fn client_address(name: &str) -> String {
         format!("{name} cannot read the client's address there. Pick one of the addresses the list offers for it.")
     }
-    /// An Azure WAF or Cloud Armor policy, whose access this server cannot ask its cloud about
-    /// (Node's words when it could not ask, with why).
-    pub const ACCESS_NOT_ASKED: &str = "OneUptime could not ask your cloud what the connection may do, so it turned nothing on: this OneUptime server does not ask Azure or Google Cloud yet whether a connection may write a WAF policy.";
+    /// Missing permission on an Azure WAF or Cloud Armor policy (`SECURITY_BLOCK_CLOUD_WAF_MESSAGES.noAccess`).
+    pub fn no_access(name: &str, permission: &str) -> String {
+        format!("The connection may not write {name} yet: it has no {permission} there. Run the lines the Add WAF dialog shows for it in your cloud's shell, then add it again.")
+    }
 }
 
 fn bad_data(message: impl Into<String>) -> DbError {
@@ -124,6 +129,18 @@ pub enum WafKind {
     AzureFrontDoor,
     /// A Google Cloud Armor security policy.
     CloudArmor,
+}
+
+impl WafKind {
+    /// Wire enum value (`SecurityBlockCloudWafKind`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AwsWebAcl => "awsWebAcl",
+            Self::AzureApplicationGateway => "azureApplicationGateway",
+            Self::AzureFrontDoor => "azureFrontDoor",
+            Self::CloudArmor => "cloudArmor",
+        }
+    }
 }
 
 /// `getSecurityBlockCloudWafClientAddresses`: the client addresses a WAF of a kind reads, the
@@ -458,11 +475,40 @@ pub struct ResolvedWaf {
     pub cloud_armor_policy_type: Option<String>,
 }
 
+/// Why an inventory row cannot be used as a Cloud WAF (`readInventoryWaf`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InventoryWafError {
+    /// Cloud Armor network edge policy (carries policy name for localized `refusalReason`).
+    NetworkPolicy {
+        /// Policy name.
+        name: String,
+        /// Rendered English refusal message.
+        message: String,
+    },
+    /// Any other refusal message.
+    Other(String),
+}
+
+impl From<InventoryWafError> for DbError {
+    fn from(value: InventoryWafError) -> Self {
+        value.into_db_error()
+    }
+}
+
+impl InventoryWafError {
+    /// Converts into `DbError::BadData`.
+    pub fn into_db_error(self) -> DbError {
+        match self {
+            Self::NetworkPolicy { message, .. } | Self::Other(message) => bad_data(message),
+        }
+    }
+}
+
 /// `readInventoryWaf`: a row of the inventory as the WAF it is - an AWS WAF web ACL (its ARN
 /// built from what the inventory listed), an Application Gateway or Front Door WAF policy (its
 /// resource id), a Cloud Armor backend or edge security policy (its project, place and name) -
 /// or why it is not one OneUptime enforces the blocklist in. `cloud_connection_id` is left empty.
-fn read_inventory_waf(resource: &PgRow) -> Result<ResolvedWaf, DbError> {
+pub fn read_inventory_waf(resource: &PgRow) -> Result<ResolvedWaf, InventoryWafError> {
     let properties = resource.get("cloudProperties").and_then(Value::as_object);
     let property = |key: &str| properties.and_then(|properties| properties.get(key));
     let resource_name = text_of(resource, "name").unwrap_or_default();
@@ -494,7 +540,7 @@ fn read_inventory_waf(resource: &PgRow) -> Result<ResolvedWaf, DbError> {
             property("Id"),
         )
         .ok_or_else(|| {
-            bad_data(messages::not_listed(if name.is_empty() {
+            InventoryWafError::Other(messages::not_listed(if name.is_empty() {
                 resource_name
             } else {
                 name
@@ -504,7 +550,7 @@ fn read_inventory_waf(resource: &PgRow) -> Result<ResolvedWaf, DbError> {
     }
     if provider == Some(AZURE) && azure_waf_policy_kind(resource_type).is_some() {
         let policy = parse_azure_waf_policy_id(provider_id)
-            .ok_or_else(|| bad_data(messages::NOT_A_WEB_ACL))?;
+            .ok_or_else(|| InventoryWafError::Other(messages::NOT_A_WEB_ACL.to_string()))?;
         let name = if resource_name.is_empty() {
             policy.name.as_str()
         } else {
@@ -527,14 +573,18 @@ fn read_inventory_waf(resource: &PgRow) -> Result<ResolvedWaf, DbError> {
             .and_then(Value::as_str)
             .unwrap_or(CLOUD_ARMOR_BACKEND)
             .to_string();
-        let policy = policy.ok_or_else(|| bad_data(messages::NOT_A_WEB_ACL))?;
+        let policy =
+            policy.ok_or_else(|| InventoryWafError::Other(messages::NOT_A_WEB_ACL.to_string()))?;
         let name = if resource_name.is_empty() {
             policy.name.as_str()
         } else {
             resource_name
         };
         if policy_type == CLOUD_ARMOR_NETWORK {
-            return Err(bad_data(messages::network_policy(name)));
+            return Err(InventoryWafError::NetworkPolicy {
+                name: name.to_string(),
+                message: messages::network_policy(name),
+            });
         }
         let region = policy
             .region
@@ -544,7 +594,7 @@ fn read_inventory_waf(resource: &PgRow) -> Result<ResolvedWaf, DbError> {
         waf.cloud_armor_policy_type = Some(policy_type);
         return Ok(waf);
     }
-    Err(bad_data(messages::NOT_A_WEB_ACL))
+    Err(InventoryWafError::Other(messages::NOT_A_WEB_ACL.to_string()))
 }
 
 /// `getWafBlocklistSettingTitle`: the connection's setting that lets it block addresses, as its
@@ -604,7 +654,7 @@ pub async fn resolve_waf(
         .next()
         .filter(|resource| resource.get("isArchived") != Some(&Value::Bool(true)))
         .ok_or_else(|| bad_data(messages::NOT_A_WEB_ACL))?;
-    let mut waf = read_inventory_waf(&resource)?;
+    let mut waf = read_inventory_waf(&resource).map_err(InventoryWafError::into_db_error)?;
     let connection = match id_of(&resource, "cloudConnectionId") {
         Some(connection_id) => ctx
             .service
@@ -717,9 +767,45 @@ impl ModelHooks for SecurityBlockCloudWafHooks {
             return Err(bad_data(messages::client_address(&waf.name)));
         }
         // An Azure WAF or Cloud Armor policy is added only once its cloud says the connection
-        // may write it.
+        // may write it (#10348, #10349): asked of the cloud, writing nothing.
         if waf.cloud_provider != AWS {
-            return Err(bad_data(messages::ACCESS_NOT_ASKED));
+            let pool = self.deps.postgres.as_ref().ok_or_else(|| {
+                bad_data(
+                    "OneUptime could not ask your cloud what the connection may do, so it turned nothing on: database is unavailable. Try again in a minute.",
+                )
+            })?;
+            let project_uuid = Uuid::parse_str(&project_id)
+                .map_err(|_| bad_data(messages::PICK_WEB_ACL))?;
+            let resource_uuid = Uuid::parse_str(&cloud_resource_id)
+                .map_err(|_| bad_data(messages::PICK_WEB_ACL))?;
+            let clouds = match &self.deps.clouds {
+                Some(c) => Arc::clone(c),
+                None => Arc::new(
+                    Clouds::new(Arc::new(EnvSource::from_process_env().unwrap_or_default()))
+                        .map_err(|err| {
+                        bad_data(format!(
+                            "OneUptime could not ask your cloud what the connection may do, so it turned nothing on: {err} Try again in a minute."
+                        ))
+                    })?,
+                ),
+            };
+            let access_ctx = CloudWafContext {
+                pool,
+                cache: self.deps.cache.as_deref(),
+                lock_cache: None,
+                clouds,
+                encryption_secret: &self.deps.encryption_secret,
+                previous_encryption_secret: self.deps.previous_encryption_secret.as_deref(),
+            };
+            let access = check_access(&access_ctx, project_uuid, resource_uuid)
+                .await
+                .map_err(|err| bad_data(err.message()))?;
+            if let Some(missing) = access.checks.iter().find(|c| !c.is_granted) {
+                return Err(bad_data(messages::no_access(
+                    &waf.name,
+                    &missing.permission,
+                )));
+            }
         }
         relation_id::stamp(data, &RESOURCE_KEYS, Some(&cloud_resource_id));
         data.entry("projectId".to_string())
@@ -1059,7 +1145,7 @@ mod tests {
         );
         assert!(matches!(
             read_inventory_waf(&row(json!({ "name": "db", "cloudProvider": "gcp", "cloudResourceType": "sqladmin.googleapis.com/Instance" }))),
-            Err(DbError::BadData(message)) if message == messages::NOT_A_WEB_ACL
+            Err(InventoryWafError::Other(message)) if message == messages::NOT_A_WEB_ACL
         ));
         let long = "w".repeat(120);
         let named = read_inventory_waf(&row(json!({

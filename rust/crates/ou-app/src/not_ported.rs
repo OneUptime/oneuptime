@@ -117,17 +117,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Cloud WAFs are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-block-cloud-waf/:cloudWafId/check",
-            "POST /api/security-block-cloud-waf/:cloudWafId/put-back",
-            "POST /api/security-block-cloud-waf/:cloudWafId/remove",
-            "POST /api/security-block-cloud-waf/candidates",
-            "POST /api/security-block-cloud-waf/check-access",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Data Observability is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/data-observability/alerts/:id/explanation",
@@ -272,13 +261,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14511,
         missing: "Ran the Rule Library's rules a ready policy acts on in real time once it was turned into its trial run or on, adding those the project had not got; here the project's rules stay as it left them.",
-    },
-    NotPortedHook {
-        table: "SecurityBlockCloudWaf",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14524,
-        missing: "Added an Azure WAF or Cloud Armor policy once its cloud said the connection may write it; here such a policy is refused, saying OneUptime could not ask its cloud.",
     },
     NotPortedHook {
         table: "SecurityCasePullRequest",

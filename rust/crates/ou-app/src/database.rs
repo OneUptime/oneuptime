@@ -1301,7 +1301,7 @@ fn register_model_hooks_inner(
     let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled)
         .with_encryption_secret(encryption_secret)
         .with_workspace_messaging(deps.workspace_messaging.clone())
-        .with_previous_encryption_secret(previous_encryption_secret)
+        .with_previous_encryption_secret(previous_encryption_secret.clone())
         .with_dashboard_url(deps.dashboard_url.clone())
         .with_project_llm(relays.project_llm.clone())
         .with_schedule_change_teller(relays.schedule_change_teller.clone())
@@ -1369,7 +1369,8 @@ fn register_model_hooks_inner(
         .with_linked_pull_requests(Arc::new(relays.linked_pull_requests.clone()))
         // One linked merged already is followed to its deploy at once, through the finder the
         // server fills once its database service is built.
-        .with_linked_fix_deploys(Arc::new(relays.linked_fix_deploys.clone()));
+        .with_linked_fix_deploys(Arc::new(relays.linked_fix_deploys.clone()))
+        .with_encryption_secrets(encryption_secret, previous_encryption_secret);
     // A block is held to everything the project protects, OneUptime Cloud's probes among it.
     if let Some(pool) = deps.postgres.clone() {
         security_data_deps = security_data_deps.with_protected_addresses(Arc::new(

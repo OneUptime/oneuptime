@@ -225,6 +225,119 @@ pub(crate) async fn sign_in_for(
     Ok(token)
 }
 
+/// One signed Azure Resource Manager request (`GET`/`PUT`/`POST`/`PATCH`/`DELETE`) using the
+/// connection's app credentials, with optional `If-Match` header. Retries transient `429`/`5xx`
+/// responses, never retries `412` (so callers re-read ETags cleanly).
+pub async fn arm_request(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    method: Method,
+    path_and_query: &str,
+    body: Option<&Value>,
+    if_match: Option<&str>,
+    step: &str,
+) -> Result<Value, CloudError> {
+    if !is_tenant(&settings.config_text("tenantId")) {
+        return Err(CloudError::settings(
+            "Directory (tenant) ID must be a GUID or a verified domain such as contoso.onmicrosoft.com.",
+        ));
+    }
+    if !is_guid(&settings.config_text("clientId")) {
+        return Err(CloudError::settings(
+            "Application (client) ID must be a GUID.",
+        ));
+    }
+    let secret = settings.secret_text("clientSecret");
+    if secret.is_empty() {
+        return Err(CloudError::settings("Client secret is required."));
+    }
+    let cloud = {
+        let value = settings.config_text("cloud").to_lowercase();
+        if value.is_empty() {
+            "public".to_string()
+        } else {
+            value
+        }
+    };
+    if cloud != "public" && cloud != "usgov" {
+        return Err(CloudError::settings(format!(
+            "Cloud must be \"public\" or \"usgov\"; received \"{cloud}\"."
+        )));
+    }
+    let us_government = cloud == "usgov";
+    let token = sign_in(clouds, settings, us_government).await?;
+    let url = format!(
+        "{}{path_and_query}",
+        clouds.endpoints.azure_management(us_government)
+    );
+    let payload = body.map(Value::to_string);
+    let secrets: [&str; 2] = [&secret, &token];
+    let safe_to_repeat = method == Method::GET || if_match.is_some();
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        let mut req = clouds
+            .http
+            .request(method.clone(), &url)
+            .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(reqwest::header::ACCEPT, "application/json");
+        if let Some(etag) = if_match.filter(|e| !e.trim().is_empty()) {
+            req = req.header(reqwest::header::IF_MATCH, etag);
+        }
+        if let Some(payload) = &payload {
+            req = req
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(payload.clone());
+        }
+        let sent = req.send().await;
+        let response = match sent {
+            Ok(response) => response,
+            Err(error) => {
+                if safe_to_repeat && attempt < clouds.attempts {
+                    clouds.pause(attempt).await;
+                    continue;
+                }
+                return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error));
+            }
+        };
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        if (200..300).contains(&status) {
+            let parsed = if text.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({}))
+            };
+            return Ok(parsed);
+        }
+        if status != 412
+            && (status == 429 || (matches!(status, 500 | 502 | 503 | 504) && safe_to_repeat))
+            && attempt < clouds.attempts
+        {
+            clouds.pause(attempt).await;
+            continue;
+        }
+        let detail = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(Value::as_str)
+                    .map(|m| m.trim().to_string())
+            })
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| text.chars().take(500).collect());
+        return Err(CloudError::from_status(
+            scrub(
+                &format!("{PROVIDER_TITLE} {step} failed with HTTP {status}: {detail}"),
+                &secrets,
+            ),
+            status,
+            scrub(&text, &secrets),
+        ));
+    }
+}
+
 async fn open(
     clouds: &Clouds,
     settings: &ConnectionSettings,

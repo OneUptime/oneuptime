@@ -772,15 +772,23 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-block-cloud-waf/candidates",
-            refusing(MethodFilter::POST, &CLOUD_WAF),
+            post(crate::security_cloud_waf::routes::post_candidates),
         )
         .route(
             "/security-block-cloud-waf/check-access",
-            refusing(MethodFilter::POST, &CLOUD_WAF),
+            post(crate::security_cloud_waf::routes::post_check_access),
         )
         .route(
-            "/security-block-cloud-waf/{cloudWafId}/{action}",
-            refusing_actions(MethodFilter::POST, &CLOUD_WAF_ACTIONS),
+            "/security-block-cloud-waf/{cloudWafId}/check",
+            post(crate::security_cloud_waf::routes::post_check),
+        )
+        .route(
+            "/security-block-cloud-waf/{cloudWafId}/put-back",
+            post(crate::security_cloud_waf::routes::post_put_back),
+        )
+        .route(
+            "/security-block-cloud-waf/{cloudWafId}/remove",
+            post(crate::security_cloud_waf::routes::post_remove),
         )
         .route(
             "/security-event-connection/test",
@@ -3679,28 +3687,6 @@ static ATTACK_CAMPAIGN_ACTIONS: [(&str, Unserved); 5] = [
     ("network-check", CAMPAIGN_BLOCKER),
     ("network-challenge", CAMPAIGN_BLOCKER),
     ("of-case-address", CAMPAIGN_BLOCKER),
-];
-
-/// `SecurityBlockCloudWafAPI`'s routes, each of which may change where the
-/// blocklist is enforced.
-static CLOUD_WAF: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanCreate(
-            "SecurityBlockCloudWaf",
-            "Adding, checking and removing a WAF takes a role that can change where the blocklist is enforced: Project Owner, Project Admin or Security Admin.",
-        ),
-    ],
-    "Cloud WAFs are not served by this OneUptime server yet.",
-);
-
-/// A WAF's own actions.
-static CLOUD_WAF_ACTIONS: [(&str, Unserved); 3] = [
-    ("check", CLOUD_WAF),
-    ("put-back", CLOUD_WAF),
-    ("remove", CLOUD_WAF),
 ];
 
 /// Who may update a security event connection.

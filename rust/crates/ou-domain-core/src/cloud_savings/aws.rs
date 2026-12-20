@@ -283,6 +283,16 @@ fn form_encode(fields: &[(&str, String)]) -> String {
 
 /// One AWS query API call's failure, with the code AWS named.
 fn classify(step: &str, status: u16, body: &str, secrets: &[&str]) -> CloudError {
+    classify_with_provider(PROVIDER_TITLE, step, status, body, secrets)
+}
+
+fn classify_with_provider(
+    provider_title: &str,
+    step: &str,
+    status: u16,
+    body: &str,
+    secrets: &[&str],
+) -> CloudError {
     let code = error_code(body);
     let message = error_message(body);
     let detail = if !message.is_empty() {
@@ -298,7 +308,7 @@ fn classify(step: &str, status: u16, body: &str, secrets: &[&str]) -> CloudError
     };
     let mut error = CloudError::from_status(
         scrub(
-            &format!("{PROVIDER_TITLE} {step} failed with HTTP {status}: {detail}"),
+            &format!("{provider_title} {step} failed with HTTP {status}: {detail}"),
             secrets,
         ),
         status,
@@ -312,6 +322,94 @@ fn classify(step: &str, status: u16, body: &str, secrets: &[&str]) -> CloudError
         error.kind = FailureKind::RateLimited;
     }
     error
+}
+
+/// One signed AWS JSON 1.1 call (such as WAFv2 `AWSWAF_20190729.*`), using the connection's
+/// access key or IAM role (with project external ID check). Returns the parsed JSON body and the
+/// credential subject (`"The role"` or `"The access key"`).
+#[allow(clippy::too_many_arguments)]
+pub async fn send_json_1_1(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    account_id: &str,
+    service: &str,
+    region: &str,
+    target: &str,
+    body: &Value,
+    step: &str,
+    provider_title: &str,
+    safe_to_repeat: bool,
+) -> Result<(Value, &'static str), CloudError> {
+    let call = sign_in(clouds, settings, region, account_id).await?;
+    let url = clouds.endpoints.aws(service, region);
+    let payload = body.to_string();
+    let secrets: Vec<&str> = std::iter::once(call.keys.secret_access_key.as_str())
+        .chain(call.keys.session_token.as_deref())
+        .collect();
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        let headers = ou_notifications::sign_aws_sigv4(
+            "POST",
+            &url,
+            region,
+            service,
+            call.keys.access_key_id.trim(),
+            &call.keys.secret_access_key,
+            call.keys.session_token.as_deref(),
+            payload.as_bytes(),
+            Utc::now(),
+        )
+        .map_err(|e| CloudError::settings(format!("The AWS request could not be signed: {e}")))?;
+        let sent = clouds
+            .http
+            .post(&url)
+            .headers(headers)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-amz-json-1.1",
+            )
+            .header("X-Amz-Target", target)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .body(payload.clone())
+            .send()
+            .await;
+        let response = match sent {
+            Ok(response) => response,
+            Err(error) => {
+                if safe_to_repeat && attempt < clouds.attempts {
+                    clouds.pause(attempt).await;
+                    continue;
+                }
+                return Err(CloudError::unreachable(provider_title, step, &error));
+            }
+        };
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        if (200..300).contains(&status) {
+            let parsed = if text.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({}))
+            };
+            return Ok((parsed, call.subject));
+        }
+        let code = error_code(&text);
+        let throttled = THROTTLING_CODES.contains(&code.as_str()) || status == 429;
+        let transient =
+            TRANSIENT_CODES.contains(&code.as_str()) || matches!(status, 500 | 502 | 503 | 504);
+        if (throttled || (transient && safe_to_repeat)) && attempt < clouds.attempts {
+            clouds.pause(attempt).await;
+            continue;
+        }
+        return Err(classify_with_provider(
+            provider_title,
+            step,
+            status,
+            &text,
+            &secrets,
+        ));
+    }
 }
 
 /// A call to one AWS query API, signed with `keys`.

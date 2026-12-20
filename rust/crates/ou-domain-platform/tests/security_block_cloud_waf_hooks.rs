@@ -5,21 +5,34 @@
 //! reads it; a change of that address queues the blocklist's reconcile, and a person's plain
 //! delete is refused. Node's `SecurityBlockCloudWafService` is the reference.
 
+use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+use axum::extract::State;
+use axum::http::{StatusCode, Uri};
+use axum::response::IntoResponse;
+use axum::Router;
+use base64::Engine as _;
+use ou_crypto::encrypt;
 use ou_db_pg::{
     DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
+use ou_domain_core::cloud_savings::aws::AwsKeys;
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_platform::security_data_hooks::security_block_cloud_waf::{
     messages, SecurityBlockCloudWafHooks,
 };
 use ou_domain_platform::security_data_hooks::SecurityDataHookDeps;
 use ou_jobs::PgJobQueue;
 use ou_schema_ir::PgTableDescriptor;
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
+
+const HOOKS_TEST_SECRET: &str = "cloud-waf-hooks-test-encryption-secret-0123456";
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -28,19 +41,25 @@ const OTHER_ACL_ID: &str = "a1b2c3d4-0000-4000-8000-000000000002";
 const SUBSCRIPTION: &str = "0F3A8B2C-1D4E-4F5A-9B6C-7D8E9F0A1B2C";
 
 fn service(pool: &PgPool) -> TestResult<PgService> {
+    service_with_clouds(pool, None)
+}
+
+fn service_with_clouds(pool: &PgPool, clouds: Option<Arc<Clouds>>) -> TestResult<PgService> {
+    let mut deps = SecurityDataHookDeps::new(Some(pool.clone()), None)
+        .with_encryption_secrets(HOOKS_TEST_SECRET, None);
+    if let Some(c) = clouds {
+        deps = deps.with_clouds(c);
+    }
     let mut hooks = PgHookRegistry::new();
     hooks.register(
         "SecurityBlockCloudWaf",
-        Arc::new(SecurityBlockCloudWafHooks::new(SecurityDataHookDeps::new(
-            Some(pool.clone()),
-            None,
-        ))),
+        Arc::new(SecurityBlockCloudWafHooks::new(deps)),
     )?;
     Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             hooks,
-            encryption_secret: "cloud-waf-hooks-test-encryption-secret-0123456".to_string(),
+            encryption_secret: HOOKS_TEST_SECRET.to_string(),
             ..PgServiceConfig::default()
         },
     ))
@@ -354,13 +373,300 @@ async fn a_waf_is_picked_from_the_inventory_and_written_as_the_inventory_names_i
             on(dev_policy),
             messages::turn_on_policy_blocking("Azure dev", "Block addresses in Azure WAF"),
         ),
-        (on(front_door), messages::ACCESS_NOT_ASKED.to_string()),
         (on(network_policy), messages::network_policy("net-policy")),
     ] {
         assert_eq!(refusal(create(data.clone()).await), words, "{data}");
     }
+    // Azure policy whose connection has no credentials refuses saying OneUptime could not ask.
+    let azure_unconfigured = refusal(create(on(front_door)).await);
+    assert!(
+        azure_unconfigured.starts_with(
+            "OneUptime could not ask your cloud what the connection may do, so it turned nothing on:"
+        ),
+        "unexpected Azure unconfigured refusal: {azure_unconfigured}"
+    );
     assert_eq!(count(&pool, project).await?, 1);
     assert_eq!(reconciles_queued(&pool, project).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn azure_and_gcp_create_hooks_ask_their_clouds_and_refuse_missing_permissions() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+
+    #[derive(Default)]
+    struct MockAccessState {
+        azure_grant_write: Mutex<bool>,
+        gcp_grant_write: Mutex<bool>,
+    }
+
+    let mock_state = Arc::new(MockAccessState::default());
+    let app = Router::new()
+        .fallback(
+            |State(st): State<Arc<MockAccessState>>, uri: Uri| async move {
+                let path = uri.path();
+                if path.starts_with("/azure-login/") {
+                    return (
+                        StatusCode::OK,
+                        axum::Json(json!({ "access_token": "az-tok", "expires_in": 3600 })),
+                    )
+                        .into_response();
+                }
+                if path.contains("Microsoft.Authorization/permissions") {
+                    let actions = if *st.azure_grant_write.lock() {
+                        json!([
+                            "Microsoft.Network/FrontDoorWebApplicationFirewallPolicies/read",
+                            "Microsoft.Network/FrontDoorWebApplicationFirewallPolicies/write"
+                        ])
+                    } else {
+                        json!(["Microsoft.Network/FrontDoorWebApplicationFirewallPolicies/read"])
+                    };
+                    return (
+                        StatusCode::OK,
+                        axum::Json(json!({ "value": [{ "actions": actions, "notActions": [] }] })),
+                    )
+                        .into_response();
+                }
+                if path == "/gcp-token" {
+                    return (
+                        StatusCode::OK,
+                        axum::Json(json!({ "access_token": "gcp-tok", "expires_in": 3600 })),
+                    )
+                        .into_response();
+                }
+                if path.starts_with("/gcp/projects/acme-prod") && !path.contains("securityPolicies")
+                {
+                    return (
+                        StatusCode::OK,
+                        axum::Json(json!({ "name": "acme-prod", "cloudArmorTier": "CA_STANDARD" })),
+                    )
+                        .into_response();
+                }
+                if path.contains("/securityPolicies/edge-armor") {
+                    return (
+                        StatusCode::OK,
+                        axum::Json(json!({ "name": "edge-armor", "type": "CLOUD_ARMOR", "rules": [] })),
+                    )
+                        .into_response();
+                }
+                if path.contains(":testIamPermissions") {
+                    let perms = if *st.gcp_grant_write.lock() {
+                        json!([
+                            "compute.securityPolicies.get",
+                            "compute.securityPolicies.update",
+                            "compute.globalOperations.get",
+                            "compute.projects.get"
+                        ])
+                    } else {
+                        json!([
+                            "compute.securityPolicies.get",
+                            "compute.globalOperations.get",
+                            "compute.projects.get"
+                        ])
+                    };
+                    return (StatusCode::OK, axum::Json(json!({ "permissions": perms })))
+                        .into_response();
+                }
+                (StatusCode::NOT_FOUND, axum::Json(json!({ "path": path }))).into_response()
+            },
+        )
+        .with_state(Arc::clone(&mock_state));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://{addr}");
+    let clouds = Arc::new(
+        Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "AKIAIOSFODNN7EXAMPLE".to_string(),
+                secret_access_key: "secret".to_string(),
+                session_token: None,
+            },
+        )
+        .map_err(|e| format!("clouds: {e}"))?,
+    );
+
+    // Seed Azure connection with encrypted clientSecret.
+    let azure_conn = Uuid::new_v4();
+    let az_secrets = encrypt(
+        &json!({ "clientSecret": "az-secret" }).to_string(),
+        HOOKS_TEST_SECRET,
+    );
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "secrets", "config")
+           VALUES ($1, 1, $2, 'Prod Azure', 'azure', $3, $4)"#,
+    )
+    .bind(azure_conn)
+    .bind(project)
+    .bind(&az_secrets)
+    .bind(json!({
+        "wafBlocklist": "rule",
+        "tenantId": "11111111-1111-4111-8111-111111111111",
+        "clientId": "22222222-2222-4222-8222-222222222222",
+    }))
+    .execute(&pool)
+    .await?;
+
+    // Seed GCP connection with real generated RSA private key PEM.
+    let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+    let der = AsDer::<Pkcs8V1Der>::as_der(&key)?;
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        base64::engine::general_purpose::STANDARD.encode(der.as_ref())
+    );
+    let gcp_sa = json!({
+        "client_email": "oneuptime@acme-prod.iam.gserviceaccount.com",
+        "private_key": pem,
+        "token_uri": "https://oauth2.googleapis.com/token",
+    })
+    .to_string();
+    let gcp_secrets = encrypt(
+        &json!({ "serviceAccountJson": gcp_sa }).to_string(),
+        HOOKS_TEST_SECRET,
+    );
+    let gcp_conn = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "secrets", "config")
+           VALUES ($1, 1, $2, 'Prod GCP', 'gcp', $3, $4)"#,
+    )
+    .bind(gcp_conn)
+    .bind(project)
+    .bind(&gcp_secrets)
+    .bind(json!({ "wafBlocklist": "rule" }))
+    .execute(&pool)
+    .await?;
+
+    let az_policy_id = format!(
+        "/subscriptions/{SUBSCRIPTION}/resourcegroups/edge/providers/microsoft.network/frontdoorwebapplicationfirewallpolicies/frontdoorwaf"
+    );
+    let az_resource = seed_resource(
+        &pool,
+        project,
+        Resource {
+            name: "frontdoorwaf",
+            provider: "azure",
+            resource_type: "microsoft.network/frontdoorwebapplicationfirewallpolicies",
+            region: "global",
+            properties: json!({}),
+            provider_id: &az_policy_id,
+            connection: Some(azure_conn),
+            archived: false,
+        },
+    )
+    .await?;
+    let gcp_resource = seed_resource(
+        &pool,
+        project,
+        Resource {
+            name: "edge-armor",
+            provider: "gcp",
+            resource_type: "compute.googleapis.com/SecurityPolicy",
+            region: "global",
+            properties: json!({ "type": "CLOUD_ARMOR" }),
+            provider_id: "//compute.googleapis.com/projects/acme-prod/global/securityPolicies/edge-armor",
+            connection: Some(gcp_conn),
+            archived: false,
+        },
+    )
+    .await?;
+
+    let service = service_with_clouds(&pool, Some(clouds))?;
+    let table = wafs()?;
+    let admin = security_admin(project);
+
+    // 1. Azure missing write permission -> refused with exact message, nothing saved.
+    assert_eq!(
+        refusal(
+            service
+                .create(
+                    table,
+                    record(json!({
+                        "projectId": project.to_string(),
+                        "cloudResourceId": az_resource.to_string(),
+                        "clientAddress": "ForwardedClient",
+                    })),
+                    &admin,
+                    Vec::new(),
+                )
+                .await
+        ),
+        messages::no_access(
+            "frontdoorwaf",
+            "Microsoft.Network/FrontDoorWebApplicationFirewallPolicies/write"
+        )
+    );
+    assert_eq!(count(&pool, project).await?, 0);
+
+    // 2. Azure write permission granted -> row created, reconcile queued.
+    *mock_state.azure_grant_write.lock() = true;
+    let created_az = id_of(
+        &service
+            .create(
+                table,
+                record(json!({
+                    "projectId": project.to_string(),
+                    "cloudResourceId": az_resource.to_string(),
+                    "clientAddress": "ForwardedClient",
+                })),
+                &admin,
+                Vec::new(),
+            )
+            .await?,
+    )?;
+    let az_stored = stored(&pool, created_az).await?;
+    assert_eq!(az_stored.1.as_deref(), Some("azure"));
+    assert_eq!(az_stored.5.as_deref(), Some("ForwardedClient"));
+    assert_eq!(az_stored.6.as_deref(), Some("Checking"));
+
+    // 3. GCP missing compute.securityPolicies.update -> refused with exact message.
+    assert_eq!(
+        refusal(
+            service
+                .create(
+                    table,
+                    record(json!({
+                        "projectId": project.to_string(),
+                        "cloudResourceId": gcp_resource.to_string(),
+                        "clientAddress": "UserIp",
+                    })),
+                    &admin,
+                    Vec::new(),
+                )
+                .await
+        ),
+        messages::no_access("edge-armor", "compute.securityPolicies.update")
+    );
+    assert_eq!(count(&pool, project).await?, 1);
+
+    // 4. GCP permissions granted -> row created.
+    *mock_state.gcp_grant_write.lock() = true;
+    let created_gcp = id_of(
+        &service
+            .create(
+                table,
+                record(json!({
+                    "projectId": project.to_string(),
+                    "cloudResourceId": gcp_resource.to_string(),
+                    "clientAddress": "UserIp",
+                })),
+                &admin,
+                Vec::new(),
+            )
+            .await?,
+    )?;
+    let gcp_stored = stored(&pool, created_gcp).await?;
+    assert_eq!(gcp_stored.1.as_deref(), Some("gcp"));
+    assert_eq!(gcp_stored.5.as_deref(), Some("UserIp"));
+    assert_eq!(gcp_stored.6.as_deref(), Some("Checking"));
+    assert_eq!(count(&pool, project).await?, 2);
+    assert_eq!(reconciles_queued(&pool, project).await?, 1);
+
+    server.abort();
     Ok(())
 }
 

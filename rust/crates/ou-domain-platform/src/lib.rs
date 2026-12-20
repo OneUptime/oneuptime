@@ -73,6 +73,7 @@ pub mod security_case_notifications;
 pub mod security_case_pull_request_follower;
 pub mod security_case_targets;
 pub mod security_case_values;
+pub mod security_cloud_waf;
 pub mod security_connections;
 pub mod security_data;
 pub mod security_data_hooks;

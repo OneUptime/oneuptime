@@ -837,19 +837,6 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
         ));
     }
-    for uri in [
-        "/api/security-block-cloud-waf/candidates".to_string(),
-        "/api/security-block-cloud-waf/check-access".to_string(),
-        format!("/api/security-block-cloud-waf/{id}/check"),
-        format!("/api/security-block-cloud-waf/{id}/put-back"),
-        format!("/api/security-block-cloud-waf/{id}/remove"),
-    ] {
-        routes.push(for_principals(
-            &uri,
-            "Adding, checking and removing a WAF takes a role that can change where the blocklist is enforced: Project Owner, Project Admin or Security Admin.",
-            "Cloud WAFs are not served by this OneUptime server yet.",
-        ));
-    }
     for (uri, by_key) in [
         ("/api/data-observability/overview", false),
         ("/api/data-observability/issues", false),
