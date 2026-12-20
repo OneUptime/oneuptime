@@ -749,6 +749,63 @@ fn tags_relations_secrets_required_and_m2m_match_terraform_parser_contract() -> 
             .as_array()
             .is_some_and(|arr| arr.iter().any(|v| v == "drop"))
     );
+    // Columns with only a DB @Column({ default }) (`default_on_create == false`) must NOT emit
+    // an OpenAPI `default`, matching Node's `ModelSchema.ts` (which only reads `@TableColumn`
+    // defaults). Otherwise a required column like `LogDropFilter.action` would be both `required`
+    // and `default`, which Terraform Plugin Framework rejects during GetProviderSchema.
+    for (schema_name, prop_name) in [
+        ("LogDropFilterCreateSchema", "action"),
+        ("TraceDropFilterCreateSchema", "action"),
+        ("WorkspaceNotificationSummaryCreateSchema", "isEnabled"),
+        (
+            "WorkspaceNotificationSummaryCreateSchema",
+            "numberOfDaysOfData",
+        ),
+        ("InventoryItemRelationshipCreateSchema", "source"),
+    ] {
+        let reqs = schemas[schema_name]["required"]
+            .as_array()
+            .ok_or(schema_name)?;
+        assert!(
+            reqs.iter().any(|v| v.as_str() == Some(prop_name)),
+            "{schema_name}.required must include {prop_name}"
+        );
+        assert!(
+            schemas[schema_name]["properties"][prop_name]
+                .get("default")
+                .is_none(),
+            "{schema_name}.properties.{prop_name} must not emit default when required on create"
+        );
+    }
+    // Optional DB-only-default columns (`default_on_create == false`) also omit OpenAPI `default`.
+    assert!(
+        schemas["AlertStateCreateSchema"]["properties"]["isAcknowledgedState"]
+            .get("default")
+            .is_none(),
+        "AlertStateCreateSchema.properties.isAcknowledgedState has only a DB default, not a @TableColumn default"
+    );
+    // Global invariant: no CreateSchema property may be both required and carry an OpenAPI default.
+    if let Some(schemas_map) = schemas.as_object() {
+        for (schema_name, schema_val) in schemas_map {
+            if !schema_name.ends_with("CreateSchema") {
+                continue;
+            }
+            let Some(reqs) = schema_val.get("required").and_then(Value::as_array) else {
+                continue;
+            };
+            let Some(props) = schema_val.get("properties").and_then(Value::as_object) else {
+                continue;
+            };
+            for req_field in reqs.iter().filter_map(Value::as_str) {
+                if let Some(prop) = props.get(req_field) {
+                    assert!(
+                        prop.get("default").is_none(),
+                        "{schema_name}.{req_field} is both in `required` and carries `default`: {prop}"
+                    );
+                }
+            }
+        }
+    }
     assert!(
         schemas["CloudConnectionCreateSchema"]["properties"]["provider"]["enum"]
             .as_array()
