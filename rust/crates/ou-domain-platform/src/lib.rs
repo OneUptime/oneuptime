@@ -64,6 +64,7 @@ mod security_block_check;
 pub mod security_block_destinations;
 mod security_block_reads;
 pub mod security_blocklist_feed_health;
+pub mod security_blocklist_reconciler;
 pub mod security_campaign_containment;
 mod security_case_entity_activity;
 mod security_case_event_evidence;

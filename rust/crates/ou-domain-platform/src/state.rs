@@ -4840,10 +4840,9 @@ impl PlatformDomainState {
         state.external_calendar_reader = external_calendar_reader;
         state.teams_connect = crate::teams_connect::TeamsConnectApp::from_env(env);
         state.slack_connect = crate::slack_connect::SlackConnectApp::from_env(env);
-        state.clouds =
-            ou_domain_core::cloud_savings::clouds::Clouds::new(Arc::new(env.clone()))
-                .ok()
-                .map(Arc::new);
+        state.clouds = ou_domain_core::cloud_savings::clouds::Clouds::new(Arc::new(env.clone()))
+            .ok()
+            .map(Arc::new);
         state.oauth_states_in_valkey = oauth_states.as_valkey().is_some();
         // Where the server has Valkey, every process keeps the feeds' bodies there, as Node
         // kept them in Redis; without it, this process is the whole cluster.

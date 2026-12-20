@@ -136,7 +136,6 @@ pub async fn post_candidates(
 }
 
 async fn post_candidates_inner(pool: &PgPool, project_id: Uuid) -> Result<Response, PlatformError> {
-
     let conn_rows = sqlx::query(
         r#"SELECT "_id", "name", "provider", "config"
            FROM "CloudConnection"
@@ -314,7 +313,8 @@ async fn post_candidates_inner(pool: &PgPool, project_id: Uuid) -> Result<Respon
             cloud_properties.get("Scope").and_then(Value::as_str) == Some("CLOUDFRONT");
         let addrs = client_addresses(
             waf.as_ref().map(|w| w.kind),
-            waf.as_ref().and_then(|w| w.cloud_armor_policy_type.as_deref()),
+            waf.as_ref()
+                .and_then(|w| w.cloud_armor_policy_type.as_deref()),
         );
         let is_picked = waf
             .as_ref()

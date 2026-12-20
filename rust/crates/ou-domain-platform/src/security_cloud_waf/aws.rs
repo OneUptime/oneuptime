@@ -67,7 +67,12 @@ pub fn aws_waf_error_code(error: &CloudError) -> String {
         .and_then(Value::as_str)
         .unwrap_or("");
     let after_hash = raw.rsplit('#').next().unwrap_or(raw);
-    after_hash.split(':').next().unwrap_or(after_hash).trim().to_string()
+    after_hash
+        .split(':')
+        .next()
+        .unwrap_or(after_hash)
+        .trim()
+        .to_string()
 }
 
 fn is_aws_waf_error(error: &CloudError, code: &str) -> bool {
@@ -289,8 +294,16 @@ impl AwsWafBlocklistGroup {
     }
 
     /// Shared lock key for every web ACL in this account, scope, and region (`getLockKey`).
-    pub fn lock_key(project_id: &str, account_id: &str, region: &str, scope: AwsWafScope) -> String {
-        format!("AwsWaf:{project_id}:{account_id}:{}:{region}", scope.as_str())
+    pub fn lock_key(
+        project_id: &str,
+        account_id: &str,
+        region: &str,
+        scope: AwsWafScope,
+    ) -> String {
+        format!(
+            "AwsWaf:{project_id}:{account_id}:{}:{region}",
+            scope.as_str()
+        )
     }
 
     /// Looks up a set spec by key (`"block-ipv4"`, ...).
@@ -308,10 +321,7 @@ impl AwsWafBlocklistGroup {
 
     /// Full-set error message (`fullReason`).
     pub fn full_reason(spec: &AwsWafBlocklistSetSpec) -> String {
-        format!(
-            "the AWS WAF IP set {} is full (10,000)",
-            spec.name
-        )
+        format!("the AWS WAF IP set {} is full (10,000)", spec.name)
     }
 
     async fn space_write(&mut self, operation: &str) {
@@ -367,7 +377,10 @@ impl AwsWafBlocklistGroup {
     }
 
     /// Lists all IP sets in the scope & region and caches summaries of OneUptime's sets (`listSets`).
-    pub async fn list_sets(&mut self, force: bool) -> Result<HashMap<String, AwsWafIpSetSummary>, CloudError> {
+    pub async fn list_sets(
+        &mut self,
+        force: bool,
+    ) -> Result<HashMap<String, AwsWafIpSetSummary>, CloudError> {
         if !force {
             if let Some(cached) = &self.summaries {
                 return Ok(cached.clone());
@@ -871,10 +884,11 @@ impl AwsWafBlocklistGroup {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let enforcement =
-            super::types::find_aws_waf_enforcement(&rules, &refs, client_address);
-        let set_arns: HashMap<String, String> =
-            refs.into_iter().map(|r| (r.key.to_string(), r.arn)).collect();
+        let enforcement = super::types::find_aws_waf_enforcement(&rules, &refs, client_address);
+        let set_arns: HashMap<String, String> = refs
+            .into_iter()
+            .map(|r| (r.key.to_string(), r.arn))
+            .collect();
         let (block_priority, challenge_priority) = self.priorities_for_rules(&rules);
         let missing: Vec<&AwsWafBlocklistSetSpec> = self
             .specs

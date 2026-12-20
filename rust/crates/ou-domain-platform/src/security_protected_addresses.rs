@@ -329,7 +329,7 @@ impl AddressProtection {
 
     /// The same, told to someone who may not read the record that holds it: only that the
     /// address is the project's own.
-    fn withheld(&self) -> Self {
+    pub(crate) fn withheld(&self) -> Self {
         Self {
             source: self.source,
             protected_value: self.protected_value.clone(),
@@ -367,7 +367,7 @@ impl AddressProtection {
     }
 
     /// The sentence that says what protects it (`getSecurityProtectionSentence`).
-    fn sentence(&self) -> &'static str {
+    pub(crate) fn sentence(&self) -> &'static str {
         if self.source.is_record_source() && self.name.is_empty() {
             return if parse(&self.protected_value).is_some() {
                 OWN_ADDRESS
@@ -414,7 +414,7 @@ pub fn describe_protection(value: &str, protection: &AddressProtection) -> Strin
 /// (`getSecurityProtectionLead`): a range that holds a protected address, an address inside a
 /// protected range, a domain that would block a protected one under it, or a domain or a URL
 /// under a protected domain.
-fn protection_lead(value: &str, protected_value: &str) -> Option<&'static str> {
+pub(crate) fn protection_lead(value: &str, protected_value: &str) -> Option<&'static str> {
     if let (Some(value), Some(protected)) = (parse(value), parse(protected_value)) {
         if value.prefix_length == protected.prefix_length && contains_block(&value, &protected) {
             return None;

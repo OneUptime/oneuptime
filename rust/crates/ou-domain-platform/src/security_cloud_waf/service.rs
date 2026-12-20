@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// Lock namespace shared with the blocklist reconciler (`SECURITY_BLOCKLIST_LOCK_NAMESPACE`).
-pub const SECURITY_BLOCKLIST_LOCK_NAMESPACE: &str = "security-blocklist";
+pub const SECURITY_BLOCKLIST_LOCK_NAMESPACE: &str = "SecurityBlocklistReconciler";
 /// Lock TTL (`SECURITY_BLOCKLIST_LOCK_TIMEOUT_IN_MS`).
 pub const SECURITY_BLOCKLIST_LOCK_TIMEOUT: Duration = Duration::from_secs(180);
 /// Wait timeout for Cloud WAF routes (`CLOUD_WAF_LOCK_WAIT_IN_MS`).
@@ -215,9 +215,7 @@ where
                 tokio::time::sleep(retry_step).await;
             }
             Err(err) => {
-                tracing::warn!(
-                    "SecurityBlockCloudWafs: could not take the lock of {key}. {err}"
-                );
+                tracing::warn!("SecurityBlockCloudWafs: could not take the lock of {key}. {err}");
                 break;
             }
         }
@@ -392,6 +390,7 @@ pub async fn load_connection(
 }
 
 /// Persists updated Cloud WAF status, message, reason, and `ruleDetails` (`recordCloudWafState`).
+#[allow(clippy::too_many_arguments)]
 pub async fn record_cloud_waf_state(
     pool: &PgPool,
     row: &mut CloudWafRow,
@@ -612,9 +611,10 @@ pub async fn check(
 
     match row.cloud_provider.as_str() {
         "aws" => {
-            let web_acl = parse_aws_waf_arn(&row.waf_id)
-                .ok_or_else(|| CloudWafServiceError::BadData(unreadable))?;
-            let conn = load_connection(ctx, project_id, row.cloud_connection_id, &missing_conn).await?;
+            let web_acl =
+                parse_aws_waf_arn(&row.waf_id).ok_or(CloudWafServiceError::BadData(unreadable))?;
+            let conn =
+                load_connection(ctx, project_id, row.cloud_connection_id, &missing_conn).await?;
             let adds_rule = does_waf_blocklist_add_rule(conn.config.as_ref());
             let lock_key = AwsWafBlocklistGroup::lock_key(
                 &project_id.to_string(),
@@ -631,11 +631,8 @@ pub async fn check(
                 web_acl.scope,
             );
             let client_address = row.client_address;
-            let state: AwsWafRuleState = with_lock(
-                ctx.lock_cache,
-                ctx.clouds.is_local(),
-                &lock_key,
-                || async {
+            let state: AwsWafRuleState =
+                with_lock(ctx.lock_cache, ctx.clouds.is_local(), &lock_key, || async {
                     let res = if adds_rule {
                         group.ensure_rules(&web_acl, client_address).await
                     } else {
@@ -663,9 +660,8 @@ pub async fn check(
                             sampled_metric_names: HashMap::new(),
                         },
                     })
-                },
-            )
-            .await?;
+                })
+                .await?;
             let details = rule_details_json(&state, &group.rule_names, adds_rule);
             record_cloud_waf_state(
                 ctx.pool,
@@ -681,8 +677,9 @@ pub async fn check(
         }
         "azure" => {
             let policy = parse_azure_waf_policy_id(&row.waf_id)
-                .ok_or_else(|| CloudWafServiceError::BadData(unreadable))?;
-            let conn = load_connection(ctx, project_id, row.cloud_connection_id, &missing_conn).await?;
+                .ok_or(CloudWafServiceError::BadData(unreadable))?;
+            let conn =
+                load_connection(ctx, project_id, row.cloud_connection_id, &missing_conn).await?;
             let lock_key = azure_waf_lock_key(project_id, &policy);
             let mut keeper =
                 build_azure_keeper(Arc::clone(&ctx.clouds), &row, policy, conn.settings);
@@ -707,8 +704,9 @@ pub async fn check(
         }
         "gcp" => {
             let policy = parse_cloud_armor_policy_id(&row.waf_id)
-                .ok_or_else(|| CloudWafServiceError::BadData(unreadable))?;
-            let conn = load_connection(ctx, project_id, row.cloud_connection_id, &missing_conn).await?;
+                .ok_or(CloudWafServiceError::BadData(unreadable))?;
+            let conn =
+                load_connection(ctx, project_id, row.cloud_connection_id, &missing_conn).await?;
             let lock_key = cloud_armor_lock_key(project_id, &policy);
             let mut keeper =
                 build_cloud_armor_keeper(Arc::clone(&ctx.clouds), &row, policy, conn.settings);
@@ -747,18 +745,27 @@ pub async fn put_back(
     };
     let missing_conn = format!(
         "The cloud connection of {} is gone.",
-        if row.name.is_empty() { "this WAF" } else { row.name.as_str() }
+        if row.name.is_empty() {
+            "this WAF"
+        } else {
+            row.name.as_str()
+        }
     );
     let unreadable = format!(
         "OneUptime cannot read {}: pick it again from the list.",
-        if row.name.is_empty() { "this WAF" } else { row.name.as_str() }
+        if row.name.is_empty() {
+            "this WAF"
+        } else {
+            row.name.as_str()
+        }
     );
 
     let destination_key = match row.cloud_provider.as_str() {
         "azure" => {
             let policy = parse_azure_waf_policy_id(&row.waf_id)
-                .ok_or_else(|| CloudWafServiceError::BadData(unreadable))?;
-            let conn = load_connection(ctx, project_id, row.cloud_connection_id, &missing_conn).await?;
+                .ok_or(CloudWafServiceError::BadData(unreadable))?;
+            let conn =
+                load_connection(ctx, project_id, row.cloud_connection_id, &missing_conn).await?;
             let lock_key = azure_waf_lock_key(project_id, &policy);
             let mut keeper =
                 build_azure_keeper(Arc::clone(&ctx.clouds), &row, policy, conn.settings);
@@ -779,8 +786,9 @@ pub async fn put_back(
         }
         "gcp" => {
             let policy = parse_cloud_armor_policy_id(&row.waf_id)
-                .ok_or_else(|| CloudWafServiceError::BadData(unreadable))?;
-            let conn = load_connection(ctx, project_id, row.cloud_connection_id, &missing_conn).await?;
+                .ok_or(CloudWafServiceError::BadData(unreadable))?;
+            let conn =
+                load_connection(ctx, project_id, row.cloud_connection_id, &missing_conn).await?;
             let lock_key = cloud_armor_lock_key(project_id, &policy);
             let mut keeper =
                 build_cloud_armor_keeper(Arc::clone(&ctx.clouds), &row, policy, conn.settings);
@@ -896,10 +904,9 @@ pub async fn remove(
                     .unwrap_or_default()
             } else {
                 let policy = parse_azure_waf_policy_id(&row.waf_id)
-                    .ok_or_else(|| CloudWafServiceError::BadData(unreadable))?;
-                let conn =
-                    load_connection(ctx, project_id, row.cloud_connection_id, &missing_conn)
-                        .await?;
+                    .ok_or(CloudWafServiceError::BadData(unreadable))?;
+                let conn = load_connection(ctx, project_id, row.cloud_connection_id, &missing_conn)
+                    .await?;
                 let lock_key = azure_waf_lock_key(project_id, &policy);
                 let mut keeper =
                     build_azure_keeper(Arc::clone(&ctx.clouds), &row, policy, conn.settings);
@@ -925,7 +932,9 @@ pub async fn remove(
                 .as_ref()
                 .is_some_and(|d| d.mode == CloudArmorMode::AddressGroups);
             let is_groups_in_use = match (is_groups, &policy_opt) {
-                (true, Some(policy)) => is_gcp_groups_in_use_elsewhere(ctx.pool, &row, policy).await?,
+                (true, Some(policy)) => {
+                    is_gcp_groups_in_use_elsewhere(ctx.pool, &row, policy).await?
+                }
                 _ => false,
             };
             if keep_in_cloud {
@@ -962,11 +971,9 @@ pub async fn remove(
                 }
                 left
             } else {
-                let policy =
-                    policy_opt.ok_or_else(|| CloudWafServiceError::BadData(unreadable))?;
-                let conn =
-                    load_connection(ctx, project_id, row.cloud_connection_id, &missing_conn)
-                        .await?;
+                let policy = policy_opt.ok_or(CloudWafServiceError::BadData(unreadable))?;
+                let conn = load_connection(ctx, project_id, row.cloud_connection_id, &missing_conn)
+                    .await?;
                 let lock_key = cloud_armor_lock_key(project_id, &policy);
                 let mut keeper =
                     build_cloud_armor_keeper(Arc::clone(&ctx.clouds), &row, policy, conn.settings);
@@ -996,8 +1003,8 @@ pub async fn remove(
             }
         }
         _ => {
-            let web_acl = parse_aws_waf_arn(&row.waf_id)
-                .ok_or_else(|| CloudWafServiceError::BadData(unreadable))?;
+            let web_acl =
+                parse_aws_waf_arn(&row.waf_id).ok_or(CloudWafServiceError::BadData(unreadable))?;
             let conn =
                 load_connection(ctx, project_id, row.cloud_connection_id, &missing_conn).await?;
             let adds_rule = does_waf_blocklist_add_rule(conn.config.as_ref());

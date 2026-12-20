@@ -594,7 +594,9 @@ pub fn read_inventory_waf(resource: &PgRow) -> Result<ResolvedWaf, InventoryWafE
         waf.cloud_armor_policy_type = Some(policy_type);
         return Ok(waf);
     }
-    Err(InventoryWafError::Other(messages::NOT_A_WEB_ACL.to_string()))
+    Err(InventoryWafError::Other(
+        messages::NOT_A_WEB_ACL.to_string(),
+    ))
 }
 
 /// `getWafBlocklistSettingTitle`: the connection's setting that lets it block addresses, as its
@@ -774,8 +776,8 @@ impl ModelHooks for SecurityBlockCloudWafHooks {
                     "OneUptime could not ask your cloud what the connection may do, so it turned nothing on: database is unavailable. Try again in a minute.",
                 )
             })?;
-            let project_uuid = Uuid::parse_str(&project_id)
-                .map_err(|_| bad_data(messages::PICK_WEB_ACL))?;
+            let project_uuid =
+                Uuid::parse_str(&project_id).map_err(|_| bad_data(messages::PICK_WEB_ACL))?;
             let resource_uuid = Uuid::parse_str(&cloud_resource_id)
                 .map_err(|_| bad_data(messages::PICK_WEB_ACL))?;
             let clouds = match &self.deps.clouds {

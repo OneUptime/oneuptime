@@ -311,7 +311,9 @@ impl AzureWafPolicyBlocklist {
             .own
             .iter()
             .filter_map(|r| match r.state {
-                AzureWafOwnRuleState::TurnedOff => Some((r.name.clone(), AzureWafRuleDrift::TurnedOff)),
+                AzureWafOwnRuleState::TurnedOff => {
+                    Some((r.name.clone(), AzureWafRuleDrift::TurnedOff))
+                }
                 AzureWafOwnRuleState::Changed => Some((r.name.clone(), AzureWafRuleDrift::Changed)),
                 _ => None,
             })
@@ -337,7 +339,10 @@ impl AzureWafPolicyBlocklist {
         }
     }
 
-    fn policy_not_in_force(&self, analysis: &AzureWafPolicyAnalysis) -> Option<SecurityBlockReason> {
+    fn policy_not_in_force(
+        &self,
+        analysis: &AzureWafPolicyAnalysis,
+    ) -> Option<SecurityBlockReason> {
         let f = &analysis.facts;
         let policy = self.policy_name();
         let resource_state = f.resource_state.to_lowercase();
@@ -642,7 +647,8 @@ impl AzureWafPolicyBlocklist {
     ) -> Result<(), CloudError> {
         let body = build_azure_waf_policy_write(self.kind(), &read.policy, custom_rules.to_vec());
         let path = self.policy_path();
-        let etag = (!read.analysis.facts.etag.is_empty()).then_some(read.analysis.facts.etag.as_str());
+        let etag =
+            (!read.analysis.facts.etag.is_empty()).then_some(read.analysis.facts.etag.as_str());
         self.clouds
             .azure_arm_request(
                 &self.settings,
@@ -850,7 +856,10 @@ impl AzureWafPolicyBlocklist {
             return Ok(false);
         }
         let (_added, removed) = self.change(&[], &[]).await;
-        if let Some(reason) = removed.into_iter().find_map(|r| (!r.is_done).then_some(r.reason).flatten()) {
+        if let Some(reason) = removed
+            .into_iter()
+            .find_map(|r| (!r.is_done).then_some(r.reason).flatten())
+        {
             return Err(AzureWafError::new(reason));
         }
         Ok(true)
@@ -924,10 +933,8 @@ impl AzureWafPolicyBlocklist {
                 });
             }
 
-            let kept: Vec<CloudWafValueSlot> = slots
-                .into_iter()
-                .filter(|s| !s.values.is_empty())
-                .collect();
+            let kept: Vec<CloudWafValueSlot> =
+                slots.into_iter().filter(|s| !s.values.is_empty()).collect();
 
             if restore.is_empty() && still_deleted.len() == analysis.deleted.len() {
                 self.is_waiting_for_priority = !still_deleted.is_empty();

@@ -581,12 +581,12 @@ fn parse_azure_resource_id(resource_id: &str) -> Option<ParsedAzureResourceId> {
     let providers_index = providers_index?;
     let namespace = segments.get(providers_index + 1).copied().unwrap_or("");
     let type_and_names = segments.get(providers_index + 2..)?;
-    if namespace.is_empty() || type_and_names.len() < 2 || type_and_names.len() % 2 != 0 {
+    if namespace.is_empty() || type_and_names.len() < 2 || !type_and_names.len().is_multiple_of(2) {
         return None;
     }
     let mut types = Vec::with_capacity(type_and_names.len() / 2);
     let mut names = Vec::with_capacity(type_and_names.len() / 2);
-    for pair in type_and_names.chunks_exact(2) {
+    for pair in type_and_names.as_chunks::<2>().0 {
         types.push(pair[0]);
         names.push(pair[1]);
     }
@@ -1662,7 +1662,7 @@ pub async fn read_own_load_balancers(
             }))
             .await;
 
-        for ((row, reading), item_resolutions) in batch.iter().zip(resolutions.into_iter()) {
+        for ((row, reading), item_resolutions) in batch.iter().zip(resolutions) {
             let mut resolved = Vec::new();
             for res in item_resolutions {
                 is_complete &= res.is_resolved;
@@ -1924,7 +1924,7 @@ mod tests {
             where_name: "prod-gcp".into(),
             ..CloudResourceRecord::default()
         };
-        let gfe = read_google_front_ends(&[gcp_alb.clone()], false);
+        let gfe = read_google_front_ends(std::slice::from_ref(&gcp_alb), false);
         assert!(gfe
             .is_some_and(|g| g.is_trusted && g.brought_by.len() == 1 && g.withheld_by.is_empty()));
 

@@ -187,12 +187,7 @@ impl CloudArmorApi {
     async fn add_rule(&self, policy: &CloudArmorPolicyRef, rule: &Value) -> Result<(), ApiError> {
         let url = format!("{}/addRule", self.policy_url(policy));
         let op = self
-            .request(
-                Method::POST,
-                &url,
-                Some(rule),
-                "security policy rule add",
-            )
+            .request(Method::POST, &url, Some(rule), "security policy rule add")
             .await?;
         self.wait_compute_op(policy, op).await
     }
@@ -222,12 +217,7 @@ impl CloudArmorApi {
     ) -> Result<(), ApiError> {
         let url = format!("{}/removeRule?priority={priority}", self.policy_url(policy));
         let op = self
-            .request(
-                Method::POST,
-                &url,
-                None,
-                "security policy rule removal",
-            )
+            .request(Method::POST, &url, None, "security policy rule removal")
             .await?;
         self.wait_compute_op(policy, op).await
     }
@@ -357,12 +347,7 @@ impl CloudArmorApi {
             "items": [],
         });
         let op = self
-            .request(
-                Method::POST,
-                &url,
-                Some(&body),
-                "address group creation",
-            )
+            .request(Method::POST, &url, Some(&body), "address group creation")
             .await?;
         self.wait_network_security_op(op).await
     }
@@ -386,12 +371,7 @@ impl CloudArmorApi {
         };
         let url = format!("{}:{verb}", self.group_url(project, location, Some(name)));
         let op = self
-            .request(
-                Method::POST,
-                &url,
-                Some(&json!({ "items": items })),
-                step,
-            )
+            .request(Method::POST, &url, Some(&json!({ "items": items })), step)
             .await?;
         self.wait_network_security_op(op).await
     }
@@ -650,7 +630,8 @@ impl CloudArmorPolicyBlocklist {
                 std::iter::empty::<(&str, f64)>(),
             );
         }
-        let perms = cloud_armor_required_permissions(self.policy.region.as_deref(), Some(self.mode()));
+        let perms =
+            cloud_armor_required_permissions(self.policy.region.as_deref(), Some(self.mode()));
         match error.status() {
             Some(403) => cloud_waf_reason(
                 if is_write {
@@ -856,8 +837,16 @@ impl CloudArmorPolicyBlocklist {
         let names = self.group_names();
         let mut out = Vec::with_capacity(2);
         for (name, family, default_cap) in [
-            (names.ipv4, AddressFamily::V4, CLOUD_ARMOR_IPV4_GROUP_CAPACITY),
-            (names.ipv6, AddressFamily::V6, CLOUD_ARMOR_IPV6_GROUP_CAPACITY),
+            (
+                names.ipv4,
+                AddressFamily::V4,
+                CLOUD_ARMOR_IPV4_GROUP_CAPACITY,
+            ),
+            (
+                names.ipv6,
+                AddressFamily::V6,
+                CLOUD_ARMOR_IPV6_GROUP_CAPACITY,
+            ),
         ] {
             let group = self
                 .api
@@ -899,23 +888,26 @@ impl CloudArmorPolicyBlocklist {
 
     /// Current `CloudArmorRuleDetails` merged with latest policy facts (`getDetails`).
     pub fn details(&self) -> CloudArmorRuleDetails {
-        let base = self.record.clone().unwrap_or_else(|| CloudArmorRuleDetails {
-            mode: CloudArmorMode::Rules,
-            policy_type: self
-                .cached
-                .as_ref()
-                .map_or_else(|| "CLOUD_ARMOR".to_string(), |r| r.policy_type.clone()),
-            attribute: self.expected_attribute().to_string(),
-            rules: Vec::new(),
-            group_rule_priority: None,
-            groups: None,
-            next_index: 1,
-            drift: Vec::new(),
-            free_priorities: Vec::new(),
-            is_waiting_for_priority: false,
-            user_ip_headers: Vec::new(),
-            tier: String::new(),
-        });
+        let base = self
+            .record
+            .clone()
+            .unwrap_or_else(|| CloudArmorRuleDetails {
+                mode: CloudArmorMode::Rules,
+                policy_type: self
+                    .cached
+                    .as_ref()
+                    .map_or_else(|| "CLOUD_ARMOR".to_string(), |r| r.policy_type.clone()),
+                attribute: self.expected_attribute().to_string(),
+                rules: Vec::new(),
+                group_rule_priority: None,
+                groups: None,
+                next_index: 1,
+                drift: Vec::new(),
+                free_priorities: Vec::new(),
+                is_waiting_for_priority: false,
+                user_ip_headers: Vec::new(),
+                tier: String::new(),
+            });
         let Some(read) = &self.cached else {
             return CloudArmorRuleDetails {
                 is_waiting_for_priority: self.is_waiting_for_priority,
@@ -926,7 +918,9 @@ impl CloudArmorPolicyBlocklist {
             .own
             .iter()
             .filter_map(|r| match r.state {
-                OwnRuleState::TurnedOff => Some((r.priority, r.index, CloudArmorRuleDrift::TurnedOff)),
+                OwnRuleState::TurnedOff => {
+                    Some((r.priority, r.index, CloudArmorRuleDrift::TurnedOff))
+                }
                 OwnRuleState::Changed => Some((r.priority, r.index, CloudArmorRuleDrift::Changed)),
                 _ => None,
             })
@@ -1023,10 +1017,8 @@ impl CloudArmorPolicyBlocklist {
         let read = self.read(force).await?;
         let mut held = Vec::new();
         let mut drift: Option<SecurityBlockReason> = None;
-        let capacity;
-        let is_stuck;
 
-        if self.mode() == CloudArmorMode::AddressGroups {
+        let (capacity, is_stuck) = if self.mode() == CloudArmorMode::AddressGroups {
             let groups = self.read_groups(force).await?;
             let rule_reason = match &read.group_rule {
                 Some(gr) => match gr.state {
@@ -1066,8 +1058,10 @@ impl CloudArmorPolicyBlocklist {
                     });
                 }
             }
-            capacity = cap;
-            is_stuck = read.group_rule.is_none() && read.free_priorities.is_empty();
+            (
+                cap,
+                read.group_rule.is_none() && read.free_priorities.is_empty(),
+            )
         } else {
             for rule in &read.own {
                 let rule_drift = match rule.state {
@@ -1105,9 +1099,11 @@ impl CloudArmorPolicyBlocklist {
                 .free_priorities
                 .len()
                 .min(CLOUD_ARMOR_MAX_ONEUPTIME_RULES.saturating_sub(own_rules));
-            capacity = CLOUD_ARMOR_ADDRESSES_PER_RULE * (own_rules + addable);
-            is_stuck = own_rules == 0 && read.free_priorities.is_empty();
-        }
+            (
+                CLOUD_ARMOR_ADDRESSES_PER_RULE * (own_rules + addable),
+                own_rules == 0 && read.free_priorities.is_empty(),
+            )
+        };
 
         let (status, reason) = if let Some(r) = drift {
             (CloudWafStatus::Drifted, Some(r))
@@ -1148,11 +1144,8 @@ impl CloudArmorPolicyBlocklist {
                 .get_project_tier(&self.policy.project)
                 .await
                 .map_err(|e| CloudArmorError::new(self.explain_failure(&e, false)))?;
-            let mode = choose_cloud_armor_mode(
-                &tier,
-                &read.policy_type,
-                self.policy.region.as_deref(),
-            );
+            let mode =
+                choose_cloud_armor_mode(&tier, &read.policy_type, self.policy.region.as_deref());
             self.record = Some(CloudArmorRuleDetails {
                 mode,
                 policy_type: read.policy_type.clone(),
@@ -1176,7 +1169,10 @@ impl CloudArmorPolicyBlocklist {
         self.read_state(true).await
     }
 
-    async fn ensure_groups_and_rule(&mut self, is_putting_back: bool) -> Result<(), CloudArmorError> {
+    async fn ensure_groups_and_rule(
+        &mut self,
+        is_putting_back: bool,
+    ) -> Result<(), CloudArmorError> {
         let groups = self.read_groups(false).await?;
         let names = self.group_names();
 
@@ -1230,12 +1226,13 @@ impl CloudArmorPolicyBlocklist {
         self.write_group_rule(priority, false).await
     }
 
-    async fn write_group_rule(&mut self, priority: i64, is_patch: bool) -> Result<(), CloudArmorError> {
-        let rule = build_cloud_armor_group_rule(
-            priority,
-            &self.project_suffix,
-            self.expected_attribute(),
-        );
+    async fn write_group_rule(
+        &mut self,
+        priority: i64,
+        is_patch: bool,
+    ) -> Result<(), CloudArmorError> {
+        let rule =
+            build_cloud_armor_group_rule(priority, &self.project_suffix, self.expected_attribute());
         let res = if is_patch {
             self.api.patch_rule(&self.policy, priority, &rule).await
         } else {
@@ -1657,9 +1654,10 @@ impl CloudArmorPolicyBlocklist {
         d.attribute = if failed.is_empty() {
             self.expected_attribute().to_string()
         } else {
-            self.record
-                .as_ref()
-                .map_or_else(|| self.expected_attribute().to_string(), |r| r.attribute.clone())
+            self.record.as_ref().map_or_else(
+                || self.expected_attribute().to_string(),
+                |r| r.attribute.clone(),
+            )
         };
         d.rules = next_rules;
         d.next_index = next_index;
@@ -1855,8 +1853,11 @@ impl CloudArmorPolicyBlocklist {
     /// Removes all of OneUptime's rules from the policy (`removeAll`).
     pub async fn remove_all(&mut self) -> Result<(), CloudArmorError> {
         let read = self.read(true).await?;
-        let mut items: Vec<(i64, Option<i64>)> =
-            read.own.iter().map(|r| (r.priority, Some(r.index))).collect();
+        let mut items: Vec<(i64, Option<i64>)> = read
+            .own
+            .iter()
+            .map(|r| (r.priority, Some(r.index)))
+            .collect();
         if let Some(gr) = &read.group_rule {
             items.push((gr.priority, None));
         }

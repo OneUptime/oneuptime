@@ -103,7 +103,8 @@ async fn fake_clouds_handler(
             "AWSWAF_20190729.CreateIPSet" => {
                 let name = json_body["Name"].as_str().unwrap_or("").to_string();
                 let id = Uuid::new_v4().to_string();
-                let arn = format!("arn:aws:wafv2:us-east-1:111111111111:regional/ipset/{name}/{id}");
+                let arn =
+                    format!("arn:aws:wafv2:us-east-1:111111111111:regional/ipset/{name}/{id}");
                 let set = json!({
                     "Name": name,
                     "Id": id,
@@ -302,7 +303,10 @@ async fn fake_clouds_handler(
     }
     if path.ends_with("/securityPolicies/edge-armor/addRule") {
         st.gcp_rules.lock().push(json_body);
-        return reply(StatusCode::OK, json!({ "name": "op-add", "status": "DONE" }));
+        return reply(
+            StatusCode::OK,
+            json!({ "name": "op-add", "status": "DONE" }),
+        );
     }
     if path.ends_with("/securityPolicies/edge-armor/patchRule") {
         let prio: i64 = query
@@ -316,7 +320,10 @@ async fn fake_clouds_handler(
         {
             *existing = json_body;
         }
-        return reply(StatusCode::OK, json!({ "name": "op-patch", "status": "DONE" }));
+        return reply(
+            StatusCode::OK,
+            json!({ "name": "op-patch", "status": "DONE" }),
+        );
     }
     if path.ends_with("/securityPolicies/edge-armor/removeRule") {
         let prio: i64 = query
@@ -326,7 +333,10 @@ async fn fake_clouds_handler(
         st.gcp_rules
             .lock()
             .retain(|r| r["priority"].as_i64() != Some(prio));
-        return reply(StatusCode::OK, json!({ "name": "op-del", "status": "DONE" }));
+        return reply(
+            StatusCode::OK,
+            json!({ "name": "op-del", "status": "DONE" }),
+        );
     }
     if path.starts_with("/gcp-network-security/projects/acme-prod/locations/global/addressGroups") {
         let tail = path
@@ -345,7 +355,10 @@ async fn fake_clouds_handler(
                     "items": [],
                 }),
             );
-            return reply(StatusCode::OK, json!({ "name": "op-mk-group", "done": true }));
+            return reply(
+                StatusCode::OK,
+                json!({ "name": "op-mk-group", "done": true }),
+            );
         }
         let name = tail.trim_start_matches('/').to_string();
         if method == Method::GET {
@@ -360,7 +373,10 @@ async fn fake_clouds_handler(
         }
         if method == Method::DELETE {
             st.gcp_groups.lock().remove(&name);
-            return reply(StatusCode::OK, json!({ "name": "op-rm-group", "done": true }));
+            return reply(
+                StatusCode::OK,
+                json!({ "name": "op-rm-group", "done": true }),
+            );
         }
     }
 
@@ -884,7 +900,10 @@ async fn cloud_waf_routes_cover_candidates_access_check_put_back_remove_and_rbac
     .bind(enf_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(enf_row.try_get::<Option<i32>, _>("failedAttempts")?, Some(0));
+    assert_eq!(
+        enf_row.try_get::<Option<i32>, _>("failedAttempts")?,
+        Some(0)
+    );
     assert!(enf_row
         .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("retryAt")?
         .is_none());
@@ -990,7 +1009,9 @@ async fn cloud_waf_routes_cover_candidates_access_check_put_back_remove_and_rbac
     // Verify helper description format matches Node.
     assert_eq!(
         cloud_armor_rule_description(&suffix, 1),
-        format!("OneUptime blocklist {suffix} #1. Managed by OneUptime: changes here are replaced.")
+        format!(
+            "OneUptime blocklist {suffix} #1. Managed by OneUptime: changes here are replaced."
+        )
     );
 
     server.abort();

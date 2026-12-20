@@ -206,7 +206,10 @@ async fn sign_in_with_scope(
     key: &Key,
     scope: &str,
 ) -> Result<String, CloudError> {
-    let cache_key = format!("gcp|{}|{}|{scope}", settings.connection_id, key.client_email);
+    let cache_key = format!(
+        "gcp|{}|{}|{scope}",
+        settings.connection_id, key.client_email
+    );
     if let Some(token) = clouds.kept_token(&cache_key) {
         return Ok(token);
     }

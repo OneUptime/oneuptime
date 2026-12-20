@@ -365,10 +365,7 @@ pub async fn send_json_1_1(
             .http
             .post(&url)
             .headers(headers)
-            .header(
-                reqwest::header::CONTENT_TYPE,
-                "application/x-amz-json-1.1",
-            )
+            .header(reqwest::header::CONTENT_TYPE, "application/x-amz-json-1.1")
             .header("X-Amz-Target", target)
             .header(reqwest::header::ACCEPT, "application/json")
             .body(payload.clone())

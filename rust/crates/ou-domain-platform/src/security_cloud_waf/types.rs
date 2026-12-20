@@ -176,7 +176,11 @@ impl SecurityBlockReason {
     }
 
     /// Wraps a failure reason with the destination name (`frameSecurityBlockFailure`).
-    pub fn frame_failure(frame_template: &str, destination: &str, error: Option<Self>) -> Option<Self> {
+    pub fn frame_failure(
+        frame_template: &str,
+        destination: &str,
+        error: Option<Self>,
+    ) -> Option<Self> {
         error.map(|part| {
             Self::with_values(frame_template, [("destination", destination)])
                 .with_parts([("error", part)])
@@ -306,7 +310,7 @@ pub fn format_en_number(value: f64) -> String {
             out.push('-');
         }
         for (idx, ch) in digits.chars().enumerate() {
-            if idx > 0 && (digits.len() - idx) % 3 == 0 {
+            if idx > 0 && (digits.len() - idx).is_multiple_of(3) {
                 out.push(',');
             }
             out.push(ch);
@@ -1034,7 +1038,10 @@ fn aws_rule_ip_set_refs(rule: &Value) -> Vec<&Map<String, Value>> {
         .collect()
 }
 
-fn aws_ref_reads_client_address(reference: &Map<String, Value>, client_address: ClientAddress) -> bool {
+fn aws_ref_reads_client_address(
+    reference: &Map<String, Value>,
+    client_address: ClientAddress,
+) -> bool {
     let header = client_address.aws_header();
     let config = reference
         .get("IPSetForwardedIPConfig")
@@ -1195,7 +1202,9 @@ fn is_aws_waf_rule_current(rule: &Value, wanted: &Value) -> bool {
         == Some(true)
         && vis.and_then(|v| v.get("CloudWatchMetricsEnabled"))
             == wanted_vis.and_then(|v| v.get("CloudWatchMetricsEnabled"))
-        && vis.and_then(|v| v.get("MetricName")).and_then(Value::as_str)
+        && vis
+            .and_then(|v| v.get("MetricName"))
+            .and_then(Value::as_str)
             == wanted_vis
                 .and_then(|v| v.get("MetricName"))
                 .and_then(Value::as_str)
@@ -1337,10 +1346,17 @@ pub fn plan_aws_waf_rules(
         };
     };
 
-    for (spec, prio) in missing.into_iter().zip(free.into_iter()) {
+    for (spec, prio) in missing.into_iter().zip(free) {
         let (action, name, v4, v6) = spec;
         priorities.insert(action.as_str().to_string(), prio);
-        result.push(build_aws_waf_rule(name, *action, prio, v4, v6, client_address));
+        result.push(build_aws_waf_rule(
+            name,
+            *action,
+            prio,
+            v4,
+            v6,
+            client_address,
+        ));
     }
 
     AwsWafRulePlan::Placed {
@@ -1618,7 +1634,7 @@ impl AzureWafRuleDrift {
     }
 
     /// Parses a wire string.
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "turnedOff" => Some(Self::TurnedOff),
             "changed" => Some(Self::Changed),
@@ -1710,7 +1726,7 @@ impl AzureWafRuleDetails {
                 arr.iter()
                     .filter_map(|entry| {
                         let d = entry.as_object()?;
-                        let kind = AzureWafRuleDrift::from_str(d.get("drift")?.as_str()?)?;
+                        let kind = AzureWafRuleDrift::parse(d.get("drift")?.as_str()?)?;
                         let name = d
                             .get("name")
                             .and_then(Value::as_str)
@@ -1723,13 +1739,12 @@ impl AzureWafRuleDetails {
             })
             .unwrap_or_default();
         let policy = obj.get("policy").and_then(Value::as_object);
-        let match_variable = if obj.get("matchVariable").and_then(Value::as_str)
-            == Some("RemoteAddr")
-        {
-            "RemoteAddr".to_string()
-        } else {
-            "SocketAddr".to_string()
-        };
+        let match_variable =
+            if obj.get("matchVariable").and_then(Value::as_str) == Some("RemoteAddr") {
+                "RemoteAddr".to_string()
+            } else {
+                "SocketAddr".to_string()
+            };
         Some(Self {
             kind,
             match_variable,
@@ -1968,7 +1983,10 @@ pub fn analyze_azure_waf_policy(
     let facts = AzureWafPolicyFacts {
         custom_rules: custom_rules.clone(),
         is_enabled: if is_gateway {
-            settings.and_then(|s| s.get("state")).and_then(Value::as_str) != Some("Disabled")
+            settings
+                .and_then(|s| s.get("state"))
+                .and_then(Value::as_str)
+                != Some("Disabled")
         } else {
             settings
                 .and_then(|s| s.get("enabledState"))
@@ -2173,8 +2191,8 @@ pub fn analyze_azure_waf_policy(
         .filter(|r| r.get("action").and_then(Value::as_str).map(str::trim) == Some("Allow"))
         .filter_map(|r| r.get("priority").and_then(Value::as_i64))
         .min();
-    let max_rules = AZURE_WAF_MAX_ONEUPTIME_RULES
-        .min(AZURE_WAF_MAX_CUSTOM_RULES.saturating_sub(others.len()));
+    let max_rules =
+        AZURE_WAF_MAX_ONEUPTIME_RULES.min(AZURE_WAF_MAX_CUSTOM_RULES.saturating_sub(others.len()));
     let free = free_priorities(
         &used_priorities,
         pass_priority,
@@ -2275,10 +2293,7 @@ pub fn build_azure_waf_policy_write(
 
 /// Wildcard matcher for Azure RBAC action strings (linear-time, case-insensitive)
 /// (`isAzureActionPermitted`).
-pub fn is_azure_action_permitted(
-    action: &str,
-    permissions: &[(Vec<String>, Vec<String>)],
-) -> bool {
+pub fn is_azure_action_permitted(action: &str, permissions: &[(Vec<String>, Vec<String>)]) -> bool {
     let action_lower = action.to_ascii_lowercase();
     permissions.iter().any(|(actions, not_actions)| {
         actions
@@ -2454,10 +2469,7 @@ fn is_gcp_region(r: &str) -> bool {
 pub fn parse_cloud_armor_policy_id(value: &str) -> Option<CloudArmorPolicyRef> {
     let text = js_trim(value);
     let start = text.find("projects/")?;
-    let segments: Vec<&str> = text[start..]
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .collect();
+    let segments: Vec<&str> = text[start..].split('/').filter(|s| !s.is_empty()).collect();
     let (project, region, name) = match segments.as_slice() {
         ["projects", project, "global", "securityPolicies", name] => (*project, None, *name),
         ["projects", project, "regions", region, "securityPolicies", name] => {
@@ -2514,7 +2526,9 @@ impl CloudArmorGroupNames {
 
 /// Description for a Cloud Armor rules-mode rule (`getCloudArmorRuleDescription`).
 pub fn cloud_armor_rule_description(suffix: &str, index: i64) -> String {
-    format!("OneUptime blocklist {suffix} #{index}. Managed by OneUptime: changes here are replaced.")
+    format!(
+        "OneUptime blocklist {suffix} #{index}. Managed by OneUptime: changes here are replaced."
+    )
 }
 
 /// Description for a Cloud Armor address-groups-mode rule (`getCloudArmorGroupRuleDescription`).
@@ -2689,7 +2703,10 @@ pub fn read_cloud_armor_rule(rule: &Value) -> CloudArmorRuleRead {
     let mut values = Vec::new();
     let mut attribute: Option<String> = None;
 
-    if m.and_then(|m| m.get("versionedExpr")).and_then(Value::as_str) == Some("SRC_IPS_V1") {
+    if m.and_then(|m| m.get("versionedExpr"))
+        .and_then(Value::as_str)
+        == Some("SRC_IPS_V1")
+    {
         attribute = Some("origin.ip".to_string());
         if let Some(ranges) = m
             .and_then(|m| m.get("config"))
@@ -2709,9 +2726,7 @@ pub fn read_cloud_armor_rule(rule: &Value) -> CloudArmorRuleRead {
             let parsed = parse_in_ip_range_term(term);
             let read = parsed.and_then(|(_, r)| read_value(r));
             match (parsed, read) {
-                (Some((attr, _)), Some(read))
-                    if attribute.as_deref().is_none_or(|a| a == attr) =>
-                {
+                (Some((attr, _)), Some(read)) if attribute.as_deref().is_none_or(|a| a == attr) => {
                     attribute = Some(attr.to_string());
                     values.push(read.value);
                 }
@@ -2756,7 +2771,10 @@ pub fn cloud_armor_pass_priority(rules: &[Value]) -> Option<i64> {
                 .unwrap_or("")
                 .trim();
             !is_any_oneuptime_cloud_armor_rule(desc)
-                && matches!(action, "allow" | "throttle" | "rate_based_ban" | "fairshare")
+                && matches!(
+                    action,
+                    "allow" | "throttle" | "rate_based_ban" | "fairshare"
+                )
         })
         .filter_map(|r| r.get("priority").and_then(Value::as_i64))
         .min()
@@ -2934,7 +2952,7 @@ impl CloudArmorRuleDetails {
                         Some((
                             d.get("priority")?.as_i64()?,
                             d.get("index")?.as_i64()?,
-                            CloudArmorRuleDrift::from_str(d.get("drift")?.as_str()?)?,
+                            CloudArmorRuleDrift::parse(d.get("drift")?.as_str()?)?,
                         ))
                     })
                     .collect()
@@ -3112,7 +3130,10 @@ mod tests {
         let parsed = read_cloud_armor_rule(&basic);
         assert_eq!(parsed.attribute.as_deref(), Some("origin.ip"));
         assert_eq!(parsed.values, vec!["203.0.113.7", "203.0.114.0/24"]);
-        assert_eq!(read_cloud_armor_rule_index(&parsed.description, "1a2b3c4d"), Some(1));
+        assert_eq!(
+            read_cloud_armor_rule_index(&parsed.description, "1a2b3c4d"),
+            Some(1)
+        );
 
         let user_ip = build_cloud_armor_rule(
             11,

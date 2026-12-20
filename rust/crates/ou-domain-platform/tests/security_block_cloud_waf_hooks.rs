@@ -391,7 +391,8 @@ async fn a_waf_is_picked_from_the_inventory_and_written_as_the_inventory_names_i
 }
 
 #[tokio::test]
-async fn azure_and_gcp_create_hooks_ask_their_clouds_and_refuse_missing_permissions() -> TestResult {
+async fn azure_and_gcp_create_hooks_ask_their_clouds_and_refuse_missing_permissions() -> TestResult
+{
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project = seed_project(&pool).await?;
 
@@ -446,7 +447,9 @@ async fn azure_and_gcp_create_hooks_ask_their_clouds_and_refuse_missing_permissi
                 if path.contains("/securityPolicies/edge-armor") {
                     return (
                         StatusCode::OK,
-                        axum::Json(json!({ "name": "edge-armor", "type": "CLOUD_ARMOR", "rules": [] })),
+                        axum::Json(
+                            json!({ "name": "edge-armor", "type": "CLOUD_ARMOR", "rules": [] }),
+                        ),
                     )
                         .into_response();
                 }
@@ -568,7 +571,8 @@ async fn azure_and_gcp_create_hooks_ask_their_clouds_and_refuse_missing_permissi
             resource_type: "compute.googleapis.com/SecurityPolicy",
             region: "global",
             properties: json!({ "type": "CLOUD_ARMOR" }),
-            provider_id: "//compute.googleapis.com/projects/acme-prod/global/securityPolicies/edge-armor",
+            provider_id:
+                "//compute.googleapis.com/projects/acme-prod/global/securityPolicies/edge-armor",
             connection: Some(gcp_conn),
             archived: false,
         },
