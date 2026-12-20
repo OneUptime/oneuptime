@@ -40,6 +40,7 @@ ou-http-kit.workspace = true
 ou-jobs.workspace = true
 ou-log-redaction.workspace = true
 ou-notifications.workspace = true
+ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
 ou-telemetry-jobs.workspace = true

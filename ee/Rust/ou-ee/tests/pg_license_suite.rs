@@ -1631,7 +1631,8 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
         .route(
             "/fail",
             post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
-        );
+        )
+        .route("/empty", post(|| async { Json(json!({})) }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let srv_handle = tokio::spawn(async move {
@@ -1647,10 +1648,34 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
         ("HOST", "selfhosted.example"),
         ("APP_VERSION", "18.7.0"),
     ]);
+    let ok_before =
+        ou_runtime::app_metrics::access::LICENSE_SYNC_COUNT.sum_of(&[("outcome", "success")]);
     let out = run_report_user_count(&client_store, &client_provider, &ok_env, now).await?;
     assert!(out.reported);
     assert_eq!(out.aggregated_user_count, Some(7));
+    assert_eq!(
+        ou_runtime::app_metrics::access::LICENSE_SYNC_COUNT.sum_of(&[("outcome", "success")]),
+        ok_before + 1.0
+    );
 
+    let empty_before =
+        ou_runtime::app_metrics::access::LICENSE_SYNC_COUNT.sum_of(&[("outcome", "empty")]);
+    let empty_env = EnvSource::from_pairs([
+        (
+            "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+            format!("http://{addr}/empty").as_str(),
+        ),
+        ("ENVIRONMENT", "test"),
+    ]);
+    let empty_out = run_report_user_count(&client_store, &client_provider, &empty_env, now).await?;
+    assert!(empty_out.reported);
+    assert_eq!(
+        ou_runtime::app_metrics::access::LICENSE_SYNC_COUNT.sum_of(&[("outcome", "empty")]),
+        empty_before + 1.0
+    );
+
+    let err_before =
+        ou_runtime::app_metrics::access::LICENSE_SYNC_COUNT.sum_of(&[("outcome", "error")]);
     let fail_env = EnvSource::from_pairs([
         (
             "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
@@ -1662,6 +1687,10 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
         run_report_user_count(&client_store, &client_provider, &fail_env, now)
             .await
             .is_err()
+    );
+    assert_eq!(
+        ou_runtime::app_metrics::access::LICENSE_SYNC_COUNT.sum_of(&[("outcome", "error")]),
+        err_before + 1.0
     );
 
     // Offline-token-only installation (no license key) -> no-op.

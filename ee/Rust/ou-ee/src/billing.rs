@@ -11,6 +11,7 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
 use ou_domain_core::saas_analytics::PaidInvoiceInfo;
+use ou_runtime::app_metrics::access::{count_billing_webhook, BillingWebhookOutcome};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -1003,7 +1004,7 @@ async fn billing_webhook_handler(
         tracing::error!("A Stripe webhook was refused: not signed by Stripe, or not an event.");
         return unexplained(&headers);
     };
-    match event.event_type.as_str() {
+    let outcome = match event.event_type.as_str() {
         "payment_method.attached"
         | "payment_method.detached"
         | "customer.subscription.updated"
@@ -1014,9 +1015,11 @@ async fn billing_webhook_handler(
                 .handled_events
                 .write()
                 .push(format!("{}:{}", event.event_type, event.id));
+            BillingWebhookOutcome::Processed
         }
-        _ => {}
-    }
+        _ => BillingWebhookOutcome::Ignored,
+    };
+    count_billing_webhook(&event.event_type, outcome);
     (
         StatusCode::OK,
         Json(serde_json::json!({ "received": true })),
