@@ -19,9 +19,12 @@
 //!    improvement adds arrives ([`telemetry_fix`]); a log problem's lines ([`log_fix`]); a
 //!    metric problem's data points ([`metric_fix`]); a right-sizing's cost, against its
 //!    workload's OOMKills, CPU throttling and p99 ([`cost_fix`]); a frontend UX problem's
-//!    frustration per session, Web Vital p75 or funnel step conversion ([`rum_ux_fix`]). A fix
-//!    whose target passed while the service got worse is regressed
-//!    ([`super::side_effect_guard`]).
+//!    frustration per session, Web Vital p75 or funnel step conversion ([`rum_ux_fix`]); an AI
+//!    app's LLM bad-answer rate, tool loops or cost/tokens against its p99 latency guardrail
+//!    ([`llm_quality_fix`]); and Data Security telemetry-leak and store-configuration fixes (both
+//!    OneUptime AI's fixes and pull requests people link to Data Security issues) through
+//!    [`DataSecurityFixVerifier`]. A fix whose target passed while the service got worse is
+//!    regressed ([`super::side_effect_guard`]).
 //! 3. Verified, regressed or unverifiable is final. A verified exception fix resolves the
 //!    exception and a regressed one reopens it, and the insight that asked for the fix is
 //!    resolved or put back in front of people. The merged pull request is told the verdict - as
@@ -33,16 +36,12 @@
 //!
 //! Each fix is checked on its own: one failing call or read never stops the others, and a fix
 //! that could not be checked, or that a run had no time left for, is checked again next time.
-//!
-//! Not ported yet (the job's entry in `ou_workers::not_ported`): the checks of the other
-//! recipes (an AI app's LLM quality, a telemetry leak and a store's configuration) - a fix Node
-//! watched with one of them is left as it is, never decided here; and the pull requests people
-//! link to Data Security issues as their fixes.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use chrono::{DateTime, Duration, Timelike, Utc};
 use ou_code_host::github::app::commit_compare::{CommitComparison, CommitReadToken};
 use ou_code_host::github::app::GitHubApp;
@@ -87,6 +86,7 @@ use crate::AiError;
 
 mod after_verdict;
 mod cost_fix;
+mod llm_quality_fix;
 mod log_fix;
 mod metric_fix;
 mod performance;
@@ -97,6 +97,11 @@ mod telemetry_fix;
 
 pub use after_verdict::{demotion_record, VerdictCommentResult, VERDICT_COMMENT_DEDUPE_NAMESPACE};
 pub use cost_fix::{read_cost_fix_context, CostFixContext, CostOptimizationFixBaseline};
+pub use llm_quality_fix::{
+    build_bad_answer_window_statement, build_cost_regression_window_statement,
+    build_tool_loop_conversations_statement, build_tool_loop_turns_statement,
+    LlmQualityFixBaseline, LlmQualityWatchTarget,
+};
 pub use log_fix::LogPatternFixBaseline;
 pub use metric_fix::MetricHealthFixBaseline;
 pub use performance::PerformanceFixBaseline;
@@ -248,12 +253,17 @@ pub struct FixRepository {
 }
 
 /// A merged fix the production checks follow: one OneUptime AI opened
-/// (`AIAgentTaskPullRequest`).
+/// (`AIAgentTaskPullRequest`) or a pull request a person linked to a Data Security issue
+/// (`DataSecurityIssuePullRequest`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FollowedFix {
     pub id: Uuid,
     pub project_id: Uuid,
     pub ai_run_id: Option<Uuid>,
+    /// Set for a pull request linked to a Data Security issue (`DataSecurityIssuePullRequest`).
+    pub data_security_issue_id: Option<Uuid>,
+    /// The person who linked a `DataSecurityIssuePullRequest` (stands where an AI fix's asker does).
+    pub created_by_user_id: Option<Uuid>,
     pub code_repository_id: Option<Uuid>,
     pub created_at: Option<DateTime<Utc>>,
     pub merge_commit_sha: Option<String>,
@@ -271,9 +281,18 @@ pub struct FollowedFix {
     pub repo_organization_name: Option<String>,
     pub repo_name: Option<String>,
     pub repository: Option<FixRepository>,
+    /// Whether this check wrote a column shown on a Data Security issue's page (so the page is
+    /// announced once the check finishes).
+    pub linked_fix_shown_written: bool,
 }
 
 impl FollowedFix {
+    /// Whether this fix is a pull request linked to a Data Security issue
+    /// (`DataSecurityIssuePullRequest`, Node's `isLinkedFix`).
+    pub fn is_linked_data_security_fix(&self) -> bool {
+        self.data_security_issue_id.is_some()
+    }
+
     /// When the fix merged: the host's time, else when its watch started (`mergedAtOf`).
     pub fn merged_at_of(&self, now: DateTime<Utc>) -> DateTime<Utc> {
         self.merged_at
@@ -308,12 +327,51 @@ impl FollowedFix {
     }
 
     /// The section `key` of what its check measured before the merge, when it reads as `T`.
-    fn baseline<T: for<'de> Deserialize<'de>>(&self, key: &str) -> Option<T> {
+    pub fn baseline<T: for<'de> Deserialize<'de>>(&self, key: &str) -> Option<T> {
         self.production_baseline
             .get(key)
             .filter(|section| section.is_object())
             .and_then(|section| serde_json::from_value(section.clone()).ok())
     }
+}
+
+/// Data Security production verification hooks (`TelemetryLeakFixWatch`,
+/// `StoreConfigurationFixWatch`, `DataSecurityLinkedFixes`, `DataSecurityLinkedFixLive`)
+/// supplied by `ou-domain-platform` so `ou-ai` has no crate cycle on Data Security.
+#[async_trait]
+pub trait DataSecurityFixVerifier: Send + Sync + std::fmt::Debug {
+    /// Reads merged `DataSecurityIssuePullRequest` rows not decided yet
+    /// (`DataSecurityLinkedFixes.readToVerify`).
+    async fn read_linked_fixes_to_verify(&self) -> Result<Vec<FollowedFix>, AiError>;
+
+    /// Verifies a `TelemetryLeak` fix (`TelemetryLeakFixWatch.verify`).
+    async fn verify_telemetry_leak(
+        &self,
+        verifier: &FixProductionVerifier,
+        fix: &mut FollowedFix,
+        run: &mut VerifierRun,
+    ) -> Result<(), AiError>;
+
+    /// Verifies a `StoreConfiguration` fix (`StoreConfigurationFixWatch.verify`).
+    async fn verify_store_configuration(
+        &self,
+        verifier: &FixProductionVerifier,
+        fix: &mut FollowedFix,
+        run: &mut VerifierRun,
+    ) -> Result<(), AiError>;
+
+    /// Hourly regression watch over verified telemetry-leak fixes
+    /// (`TelemetryLeakFixWatch.watchVerifiedFixes`).
+    async fn watch_verified_telemetry_leaks(
+        &self,
+        verifier: &FixProductionVerifier,
+        run: &mut VerifierRun,
+        started: std::time::Instant,
+        out_of_time: &(dyn Fn() -> bool + Sync),
+    );
+
+    /// Announces a linked Data Security fix change on realtime (`DataSecurityLinkedFixLive.announce`).
+    async fn announce_linked_fix(&self, fix: &FollowedFix);
 }
 
 /// A failing operation's spans before the merge (`OperationFailureFixBaseline`).
@@ -441,7 +499,7 @@ impl ShippedFix {
     }
 
     /// "version 2.3.2", "commit 1a2b3c4": the same words on every check (`deployLabelOf`).
-    fn label(&self) -> String {
+    pub fn label(&self) -> String {
         describe_deploy(
             self.deployed_version.as_deref(),
             self.deployed_commit_sha.as_deref(),
@@ -603,6 +661,8 @@ pub struct FixProductionVerifier {
         Arc<crate::code_task::CodeTaskApiState>,
         Arc<dyn crate::ProjectLlm>,
     )>,
+    /// Data Security telemetry-leak and store-configuration verification (`ou-domain-platform`).
+    data_security: Option<Arc<dyn DataSecurityFixVerifier>>,
 }
 
 impl std::fmt::Debug for FixProductionVerifier {
@@ -632,9 +692,20 @@ WHERE pr."deletedAt" IS NULL
 ORDER BY pr."productionStatusAt" ASC, pr."_id" ASC
 LIMIT $1"#;
 
-/// A verdict written: its status and summary, the status's time when it moved, and the deploy
-/// that shipped the fix when this check found it.
+/// A verdict written on an AI pull request (`AIAgentTaskPullRequest`).
 const SETTLE_SQL: &str = r#"UPDATE "AIAgentTaskPullRequest"
+SET "productionStatus" = $2,
+    "productionSummary" = $3,
+    "productionStatusAt" = COALESCE($4, "productionStatusAt"),
+    "deployedAt" = COALESCE($5, "deployedAt"),
+    "deployedVersion" = COALESCE($6, "deployedVersion"),
+    "deployedCommitSha" = COALESCE($7, "deployedCommitSha"),
+    "version" = "version" + 1,
+    "updatedAt" = now()
+WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
+
+/// A verdict written on a linked Data Security pull request (`DataSecurityIssuePullRequest`).
+const SETTLE_LINKED_FIX_SQL: &str = r#"UPDATE "DataSecurityIssuePullRequest"
 SET "productionStatus" = $2,
     "productionSummary" = $3,
     "productionStatusAt" = COALESCE($4, "productionStatusAt"),
@@ -647,6 +718,11 @@ WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
 
 /// What a check measured before the merge, kept for every later check.
 const SAVE_BASELINE_SQL: &str = r#"UPDATE "AIAgentTaskPullRequest"
+SET "productionBaseline" = $2, "version" = "version" + 1, "updatedAt" = now()
+WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
+
+/// Baseline written on a linked Data Security pull request (`DataSecurityIssuePullRequest`).
+const SAVE_LINKED_FIX_BASELINE_SQL: &str = r#"UPDATE "DataSecurityIssuePullRequest"
 SET "productionBaseline" = $2, "version" = "version" + 1, "updatedAt" = now()
 WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
 
@@ -682,6 +758,8 @@ fn followed_fix_of(row: &sqlx::postgres::PgRow) -> Result<FollowedFix, sqlx::Err
         id: row.try_get("_id")?,
         project_id: row.try_get("projectId")?,
         ai_run_id: row.try_get("aiRunId")?,
+        data_security_issue_id: None,
+        created_by_user_id: None,
         code_repository_id: row.try_get("codeRepositoryId")?,
         created_at: row.try_get("createdAt")?,
         merge_commit_sha: text_column(row, "mergeCommitSha"),
@@ -702,6 +780,7 @@ fn followed_fix_of(row: &sqlx::postgres::PgRow) -> Result<FollowedFix, sqlx::Err
         repo_organization_name: text_column(row, "repoOrganizationName"),
         repo_name: text_column(row, "repoName"),
         repository,
+        linked_fix_shown_written: false,
     })
 }
 
@@ -735,7 +814,30 @@ impl FixProductionVerifier {
             atomic_cache: None,
             dashboard_url: None,
             round_two: None,
+            data_security: None,
         }
+    }
+
+    /// Attaches Data Security telemetry-leak and store-configuration verification
+    /// (`TelemetryLeakFixWatch`, `StoreConfigurationFixWatch`, `DataSecurityLinkedFixes`).
+    pub fn with_data_security(mut self, data_security: Arc<dyn DataSecurityFixVerifier>) -> Self {
+        self.data_security = Some(data_security);
+        self
+    }
+
+    /// Primary PostgreSQL pool.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// PostgreSQL service (with model hooks).
+    pub fn db(&self) -> &Arc<PgService> {
+        &self.db
+    }
+
+    /// ClickHouse client.
+    pub fn clickhouse(&self) -> &ClickHouseClient {
+        &self.clickhouse
     }
 
     /// A regressed fix gets its second round on its own - in a project that opted in for its
@@ -826,17 +928,34 @@ impl FixProductionVerifier {
 
     /// Checks every merged fix that is not decided yet (`verifyAll`), within
     /// [`RUN_TIME_BUDGET`] and while `out_of_time` says there is time. Fails only when the
-    /// fixes cannot be read.
+    /// AI fixes cannot be read.
     pub async fn verify_all(
         &self,
         out_of_time: &(dyn Fn() -> bool + Sync),
     ) -> Result<VerifyReport, AiError> {
         let started = std::time::Instant::now();
         let mut run = VerifierRun::new(Utc::now());
-        let fixes = self.read_fixes_to_verify().await.map_err(|error| {
+        let mut fixes = self.read_fixes_to_verify().await.map_err(|error| {
             tracing::error!("Fix verification: could not read the merged fixes to check: {error}");
             error
         })?;
+        if let Some(ds) = &self.data_security {
+            match ds.read_linked_fixes_to_verify().await {
+                Ok(linked) => {
+                    fixes.extend(linked);
+                    fixes.sort_by_key(|fix| {
+                        fix.production_status_at
+                            .map(|at| at.timestamp_millis())
+                            .unwrap_or(0)
+                    });
+                }
+                Err(error) => {
+                    tracing::error!(
+                        "Fix verification: could not read linked Data Security fixes to check: {error}"
+                    );
+                }
+            }
+        }
         let mut report = VerifyReport {
             due: fixes.len(),
             ..VerifyReport::default()
@@ -850,7 +969,7 @@ impl FixProductionVerifier {
                 report.stopped_at_deadline = true;
                 break;
             }
-            match self.verify_fix(&mut fix, &mut run).await {
+            match self.verify_fix_and_announce(&mut fix, &mut run).await {
                 Ok(Checked::Checked) => report.checked += 1,
                 Ok(Checked::NotCheckedHere) => report.not_checked_here += 1,
                 Err(error) => {
@@ -862,7 +981,43 @@ impl FixProductionVerifier {
                 }
             }
         }
+        if !report.stopped_at_deadline
+            && started.elapsed() < RUN_TIME_BUDGET
+            && !out_of_time()
+            && is_first_check_of_the_hour(run.now)
+        {
+            if let Some(ds) = &self.data_security {
+                ds.watch_verified_telemetry_leaks(self, &mut run, started, out_of_time)
+                    .await;
+            }
+        }
         Ok(report)
+    }
+
+    /// Runs a single fix's check and announces any linked Data Security fix change once done
+    /// (`FixProductionVerifier.verifyFix`, used by both `verify_all` and `DataSecurityLinkedFixes`).
+    pub async fn verify_one(
+        &self,
+        fix: &mut FollowedFix,
+        run: &mut VerifierRun,
+    ) -> Result<(), AiError> {
+        let _ = self.verify_fix_and_announce(fix, run).await?;
+        Ok(())
+    }
+
+    async fn verify_fix_and_announce(
+        &self,
+        fix: &mut FollowedFix,
+        run: &mut VerifierRun,
+    ) -> Result<Checked, AiError> {
+        fix.linked_fix_shown_written = false;
+        let result = self.verify_fix(fix, run).await;
+        if fix.is_linked_data_security_fix() && fix.linked_fix_shown_written {
+            if let Some(ds) = &self.data_security {
+                ds.announce_linked_fix(fix).await;
+            }
+        }
+        result
     }
 
     /// One fix's check, by what its recipe is watched for (`verifyFix`).
@@ -914,14 +1069,24 @@ impl FixProductionVerifier {
                 self.verify_rum_ux_fix(fix, run).await?;
                 Ok(Checked::Checked)
             }
-            Some(check) => {
-                tracing::debug!(
-                    "Fix verification: fix pull request {} is watched with the {} check, which this server does not run yet; it is left as it is.",
-                    fix.id,
-                    check.as_str()
-                );
-                Ok(Checked::NotCheckedHere)
+            Some(FixProductionCheck::LlmQuality) => {
+                self.verify_llm_quality_fix(fix, run).await?;
+                Ok(Checked::Checked)
             }
+            Some(FixProductionCheck::TelemetryLeak) => match &self.data_security {
+                Some(ds) => {
+                    ds.verify_telemetry_leak(self, fix, run).await?;
+                    Ok(Checked::Checked)
+                }
+                None => Ok(Checked::NotCheckedHere),
+            },
+            Some(FixProductionCheck::StoreConfiguration) => match &self.data_security {
+                Some(ds) => {
+                    ds.verify_store_configuration(self, fix, run).await?;
+                    Ok(Checked::Checked)
+                }
+                None => Ok(Checked::NotCheckedHere),
+            },
             None => {
                 // A check a newer server wrote: left for that server.
                 tracing::debug!(
@@ -1750,7 +1915,7 @@ impl FixProductionVerifier {
     /// The version to read a deployed fix's telemetry by: the deploy's, once the service's own
     /// telemetry names it - else none, and the fix is read from the rollout grace on
     /// (`versionToRead`).
-    async fn version_to_read(
+    pub async fn version_to_read(
         &self,
         project_id: Uuid,
         service_id: Option<Uuid>,
@@ -1776,7 +1941,7 @@ impl FixProductionVerifier {
     /// A read a check depends on, that may fail (`readOrSettle`): while there is time left the
     /// failure fails the check, which is tried again next time; once the time to tell is over,
     /// the fix is settled unverifiable instead of being retried for good.
-    async fn read_or_settle<T>(
+    pub async fn read_or_settle<T>(
         &self,
         fix: &mut FollowedFix,
         run: &mut VerifierRun,
@@ -2220,7 +2385,7 @@ impl FixProductionVerifier {
 
     /// What the check measured before the merge, kept for every later check (`saveBaseline`):
     /// the sections a check's own never replaces are kept beside it; any other is not.
-    async fn save_baseline(
+    pub async fn save_baseline(
         &self,
         fix: &mut FollowedFix,
         section: &str,
@@ -2237,13 +2402,54 @@ impl FixProductionVerifier {
             })
             .collect();
         baseline.insert(section.to_string(), value);
-        sqlx::query(SAVE_BASELINE_SQL)
+        let statement = if fix.is_linked_data_security_fix() {
+            SAVE_LINKED_FIX_BASELINE_SQL
+        } else {
+            SAVE_BASELINE_SQL
+        };
+        sqlx::query(statement)
             .bind(fix.id)
             .bind(Value::Object(baseline.clone()))
             .execute(&self.pool)
             .await
             .map_err(database_error)?;
         fix.production_baseline = baseline;
+        Ok(())
+    }
+
+    /// Writes `productionStatus`, `productionStatusAt`, and `productionSummary` directly on a
+    /// linked Data Security fix (`FixProductionVerifier.writeFix`, used when a telemetry leak
+    /// baseline is unreadable on link creation).
+    pub async fn write_linked_fix_verdict(
+        &self,
+        fix: &mut FollowedFix,
+        status: FixProductionStatus,
+        summary: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), AiError> {
+        let verdict = fit_verdict(FixProductionVerdict::new(status, summary));
+        let statement = if fix.is_linked_data_security_fix() {
+            SETTLE_LINKED_FIX_SQL
+        } else {
+            SETTLE_SQL
+        };
+        sqlx::query(statement)
+            .bind(fix.id)
+            .bind(verdict.status.as_str())
+            .bind(&verdict.summary)
+            .bind(Some(at))
+            .bind(None::<DateTime<Utc>>)
+            .bind(None::<String>)
+            .bind(None::<String>)
+            .execute(&self.pool)
+            .await
+            .map_err(database_error)?;
+        fix.production_status = Some(verdict.status.as_str().to_string());
+        fix.production_summary = Some(verdict.summary);
+        fix.production_status_at = Some(at);
+        if fix.is_linked_data_security_fix() {
+            fix.linked_fix_shown_written = true;
+        }
         Ok(())
     }
 
@@ -2267,7 +2473,12 @@ impl FixProductionVerifier {
         {
             return Ok(());
         }
-        sqlx::query(SETTLE_SQL)
+        let statement = if fix.is_linked_data_security_fix() {
+            SETTLE_LINKED_FIX_SQL
+        } else {
+            SETTLE_SQL
+        };
+        sqlx::query(statement)
             .bind(fix.id)
             .bind(verdict.status.as_str())
             .bind(&verdict.summary)
@@ -2303,6 +2514,10 @@ impl FixProductionVerifier {
             {
                 fix.deployed_commit_sha = Some(sha);
             }
+        }
+        if fix.is_linked_data_security_fix() {
+            fix.linked_fix_shown_written = true;
+            return Ok(());
         }
         let is_newly_decided = status_changed
             && matches!(
@@ -2501,7 +2716,7 @@ impl FixProductionVerifier {
 /// Where the deployed fix's telemetry starts (`sinceDeployWindowStart`): the deploy, when it is
 /// read by its version; else the end of the rollout grace, so old pods still draining do not
 /// count.
-fn since_deploy_window_start(shipped: &ShippedFix, version: Option<&str>) -> DateTime<Utc> {
+pub fn since_deploy_window_start(shipped: &ShippedFix, version: Option<&str>) -> DateTime<Utc> {
     if version.is_some() {
         shipped.deployed_at
     } else {
