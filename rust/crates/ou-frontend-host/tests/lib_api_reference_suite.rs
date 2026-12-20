@@ -21,8 +21,10 @@ use ou_frontend_host::build_ingress_router;
 use ou_frontend_host::ingress::EdgeRateLimiter;
 use ou_frontend_host::ingress::{redact_referer, resolve_forwarded_proto};
 use ou_frontend_host::{FrontendHostServer, FrontendHostState, IngressConfig};
+use ou_schema_ir::{find_pg_table, pg_fields_required_on_create};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::io::Read;
 use std::net::IpAddr;
@@ -1820,5 +1822,189 @@ async fn monitor_reference_has_fields_permissions_valid_create_example_and_mount
         assert_eq!(font.status(), StatusCode::OK);
     }
 
+    Ok(())
+}
+
+/// Extracts the sorted set of field names that carry the `Required` pill badge inside the rendered
+/// `<section id="fields">` table of an API reference HTML page.
+fn extract_required_badges_from_html(html: &str) -> Result<BTreeSet<String>, String> {
+    let fields_start = html
+        .find("<section id=\"fields\">")
+        .ok_or_else(|| "missing <section id=\"fields\">".to_string())?;
+    let fields_html = &html[fields_start..];
+    let fields_end = fields_html
+        .find("</section>")
+        .ok_or_else(|| "missing </section> for fields".to_string())?;
+    let table_html = &fields_html[..fields_end];
+
+    let mut badged = BTreeSet::new();
+    for row in table_html.split("<tr>\n<td><code>").skip(1) {
+        let Some(name_end) = row.find("</code>") else {
+            continue;
+        };
+        let field_name = &row[..name_end];
+        let first_cell_end = row.find("</td>").unwrap_or(row.len());
+        let first_cell = &row[..first_cell_end];
+        if first_cell.contains("<span class=\"ref-pill ref-pill--req\">Required</span>") {
+            badged.insert(field_name.to_string());
+        }
+    }
+    Ok(badged)
+}
+
+/// Every documented API reference page badges a field `Required` — and includes it in its create
+/// example — strictly by Node's `ModelSchema` / `pg_fields_required_on_create` rule (#14646).
+#[tokio::test]
+async fn api_reference_required_badges_and_create_examples_match_create_schema_on_every_model(
+) -> TestResult {
+    let engine = reference(false);
+
+    // 1. Targeted regressions from #14646 and Node's RequiredOnCreateBadges.test.ts.
+    let detection_html = engine
+        .render_page_html("en", "detection-rule", None)
+        .await
+        .ok_or("detection-rule page")?;
+    let detection_badges = extract_required_badges_from_html(&detection_html)?;
+    assert!(detection_badges.contains("name"));
+    assert!(!detection_badges.contains("isEnabled"));
+
+    let monitor_html = engine
+        .render_page_html("en", "monitor", None)
+        .await
+        .ok_or("monitor page")?;
+    let monitor_badges = extract_required_badges_from_html(&monitor_html)?;
+    assert!(monitor_badges.contains("name"));
+    assert!(monitor_badges.contains("monitorType"));
+    for omitted in [
+        "_id",
+        "projectId",
+        "slug",
+        "isArchived",
+        "disableActiveMonitoring",
+        "currentMonitorStatusId",
+    ] {
+        assert!(
+            !monitor_badges.contains(omitted),
+            "Monitor API reference must not badge {omitted} Required"
+        );
+    }
+
+    // DB @Column default without @TableColumn default (`default_on_create == false`) -> Required.
+    let drop_filter_html = engine
+        .render_page_html("en", "log-drop-filter", None)
+        .await
+        .ok_or("log-drop-filter page")?;
+    assert!(extract_required_badges_from_html(&drop_filter_html)?.contains("action"));
+
+    let pr_path = pascal_case_to_dashes("AIAgentTaskPullRequest");
+    let pr_html = engine
+        .render_page_html("en", &pr_path, None)
+        .await
+        .ok_or("AIAgentTaskPullRequest page")?;
+    assert!(extract_required_badges_from_html(&pr_html)?.contains("pullRequestState"));
+
+    // JSON / File columns are z.any() in Node's ModelSchema -> NOT badged Required.
+    let saved_view_html = engine
+        .render_page_html("en", "log-saved-view", None)
+        .await
+        .ok_or("log-saved-view page")?;
+    let saved_view_badges = extract_required_badges_from_html(&saved_view_html)?;
+    assert!(saved_view_badges.contains("name"));
+    assert!(!saved_view_badges.contains("columns"));
+    assert!(!saved_view_badges.contains("query"));
+
+    let file_html = engine
+        .render_page_html("en", "file", None)
+        .await
+        .ok_or("file page")?;
+    assert!(!extract_required_badges_from_html(&file_html)?.contains("file"));
+
+    // Required M2M relations appear in Model Fields with Required badge and in create examples.
+    let group_html = engine
+        .render_page_html("en", "workspace-user-group", None)
+        .await
+        .ok_or("workspace-user-group page")?;
+    assert!(extract_required_badges_from_html(&group_html)?.contains("onCallDutyPolicySchedules"));
+
+    let link_rule_html = engine
+        .render_page_html("en", "network-device-link-rule", None)
+        .await
+        .ok_or("network-device-link-rule page")?;
+    let link_rule_badges = extract_required_badges_from_html(&link_rule_html)?;
+    assert!(link_rule_badges.contains("childDeviceLabels"));
+    assert!(link_rule_badges.contains("parentDeviceLabels"));
+
+    // Required secret (StatusPageSCIM.bearerToken) is badged Required and sent on create,
+    // but never selected or echoed in response examples.
+    let scim_path = pascal_case_to_dashes("StatusPageSCIM");
+    let scim_res = engine
+        .catalog
+        .find_resource(&scim_path)
+        .ok_or("StatusPageSCIM resource")?;
+    let scim_ex = generate_model_code_examples(scim_res, ORIGIN);
+    let scim_create: serde_json::Value = serde_json::from_str(&scim_ex.create_request_json)?;
+    let scim_list: serde_json::Value = serde_json::from_str(&scim_ex.list_request_json)?;
+    assert!(scim_create["data"].get("bearerToken").is_some());
+    assert!(scim_list["select"].get("bearerToken").is_none());
+
+    // 2. Exhaustive verification across EVERY documented resource in the catalog.
+    let mut checked_pg = 0usize;
+    let mut checked_ch = 0usize;
+    for res in &engine.catalog.resources {
+        let html = engine
+            .render_page_html("en", &res.path, None)
+            .await
+            .ok_or_else(|| format!("missing page for {}", res.path))?;
+        let badged = extract_required_badges_from_html(&html)?;
+
+        if res.is_analytics {
+            checked_ch += 1;
+            assert!(
+                badged.is_empty(),
+                "read-only ClickHouse resource {} must not badge fields Required: {badged:?}",
+                res.table_name
+            );
+            continue;
+        }
+
+        let pg = find_pg_table(&res.table_name)
+            .ok_or_else(|| format!("missing PG table {}", res.table_name))?;
+        let expected: BTreeSet<String> = pg_fields_required_on_create(pg)
+            .into_iter()
+            .map(ToString::to_string)
+            .collect();
+
+        assert_eq!(
+            badged, expected,
+            "API reference Required badges mismatch for {}",
+            res.table_name
+        );
+
+        if !expected.is_empty() {
+            let ex = generate_model_code_examples(res, ORIGIN);
+            let create_body: serde_json::Value = serde_json::from_str(&ex.create_request_json)?;
+            let data = create_body["data"]
+                .as_object()
+                .ok_or_else(|| format!("missing data object for {}", res.table_name))?;
+            for req_field in &expected {
+                assert!(
+                    data.contains_key(req_field),
+                    "{} create example missing required field `{req_field}` (data keys: {:?})",
+                    res.table_name,
+                    data.keys().collect::<Vec<_>>()
+                );
+            }
+        }
+        checked_pg += 1;
+    }
+
+    assert!(
+        checked_pg >= 500,
+        "expected >= 500 PG resources, got {checked_pg}"
+    );
+    assert!(
+        checked_ch >= 10,
+        "expected >= 10 CH resources, got {checked_ch}"
+    );
     Ok(())
 }
