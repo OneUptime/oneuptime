@@ -22,7 +22,6 @@ chrono.workspace = true
 futures.workspace = true
 hex.workspace = true
 hickory-resolver.workspace = true
-hmac.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 md-5.workspace = true
@@ -87,6 +86,7 @@ uuid.workspace = true
 yaml-rust2.workspace = true
 
 [dev-dependencies]
+hmac.workspace = true
 # What a test seeds and reads to see that a resource it makes took its project's rules.
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 ou-cache.workspace = true

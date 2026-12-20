@@ -20,11 +20,8 @@ doc = false
 async-trait.workspace = true
 chrono.workspace = true
 ou-ai = { version = "18.8.0", path = "../ou-ai" }
-ou-command-redaction.workspace = true
 ou-config.workspace = true
 ou-data-classifier.workspace = true
-ou-database-agent.workspace = true
-ou-db-pg.workspace = true
 ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform" }
 ou-frontend-host = { version = "18.8.0", path = "../ou-frontend-host" }
 ou-http-kit.workspace = true
@@ -37,8 +34,6 @@ serde_json.workspace = true
 sqlx.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
-tracing.workspace = true
-tracing-subscriber.workspace = true
 unicode-normalization.workspace = true
 url.workspace = true
 uuid.workspace = true

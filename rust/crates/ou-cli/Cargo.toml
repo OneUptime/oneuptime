@@ -12,7 +12,6 @@ workspace = true
 chrono.workspace = true
 clap.workspace = true
 flate2.workspace = true
-http.workspace = true
 ou-config.workspace = true
 ou-dsym.workspace = true
 ou-ops.workspace = true
