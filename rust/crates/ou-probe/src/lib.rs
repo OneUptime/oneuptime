@@ -28,6 +28,7 @@ pub mod recent_problems;
 pub(crate) mod registration;
 pub mod self_telemetry;
 pub mod server_busy;
+pub mod storage_array;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod trusted_ca;
