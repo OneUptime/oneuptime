@@ -28,28 +28,17 @@ use ou_config::EnvSource;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
 
+use crate::enterprise_license::EnterpriseLicenseFeaturesFacts;
+use crate::support_bundle_probes;
 use crate::AdminState;
 
-/// The issue that tracks the sections this server does not fill yet.
+/// The issue that tracked the sections ported in #15899.
 pub const NOT_COLLECTED_ISSUE: u32 = 15899;
 
-/// The sections Node's bundle held that this server does not fill yet: each
-/// says so ([`not_collected_yet`]).
-pub const NOT_COLLECTED_SECTIONS: &[&str] = &[
-    "clickhouse",
-    "clickhouseDiagnostics",
-    "clickhouseTelemetryIngestion",
-    "components",
-    "globalProbesBehind",
-    "logs",
-    "postgres",
-    "postgresClusterHealth",
-    "postgresDiagnostics",
-    "postgresSessionDiagnostics",
-    "probeFleetDiagnostics",
-    "queueDiagnostics",
-    "tlsCertificates",
-];
+/// The sections Node's bundle held that this server does not fill yet:
+/// empty now that every section listed on OneUptime Health > Support Bundle
+/// is collected (#15899).
+pub const NOT_COLLECTED_SECTIONS: &[&str] = &[];
 
 /// What a section this server does not fill yet holds: that it is not
 /// collected, and the issue that tracks its port.
@@ -758,11 +747,8 @@ async fn instance(state: &AdminState) -> Value {
     })
 }
 
-/// The license's status and dates, never its key, token or company
-/// (`getSupportBundleLicense`): what this server reads of it
-/// ([`crate::enterprise_license::LicenseSource`]) - its status and dates -
-/// and whether OneUptime Health is available; what it does not read
-/// (#15899) is null.
+/// The license's status, verification, grace reason, dates, limits and
+/// covered features, never its key, token or company (`getSupportBundleLicense`).
 async fn license(state: &AdminState) -> Value {
     let facts = match &state.license {
         Some(source) => source.license().await,
@@ -771,15 +757,20 @@ async fn license(state: &AdminState) -> Value {
     let Some(facts) = facts else {
         return json!({ "status": "unknown" });
     };
+    let features = match facts.features {
+        Some(EnterpriseLicenseFeaturesFacts::All) => json!("all"),
+        Some(EnterpriseLicenseFeaturesFacts::Listed(list)) => json!(list),
+        None => Value::Null,
+    };
     json!({
         "status": facts.status,
-        "verification": null,
-        "graceReason": null,
+        "verification": facts.verification,
+        "graceReason": facts.grace_reason,
         "expiresAt": facts.expires_at.map(iso),
         "graceEndsAt": facts.grace_ends_at.map(iso),
-        "isEvaluation": null,
-        "userLimit": null,
-        "features": null,
+        "isEvaluation": facts.is_evaluation,
+        "userLimit": facts.user_limit,
+        "features": features,
         "instanceHealthAvailable": state
             .enterprise_features
             .feature_availability("instance-health")
@@ -1404,6 +1395,87 @@ fn probe_work_refusals_section(state: &AdminState, now: DateTime<Utc>) -> Sectio
     Box::pin(probe_work_refusals(state, now))
 }
 
+fn postgres_schema_section(state: &AdminState) -> Section<'_> {
+    Box::pin(support_bundle_probes::postgres_schema(
+        state.postgres_pool(),
+    ))
+}
+
+fn clickhouse_schema_section(state: &AdminState) -> Section<'_> {
+    let default_db = state
+        .config_snapshot()
+        .bundle
+        .config
+        .get("CLICKHOUSE_DATABASE")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("oneuptime");
+    Box::pin(support_bundle_probes::clickhouse_schema(
+        state.clickhouse_client().map(std::sync::Arc::as_ref),
+        default_db,
+    ))
+}
+
+fn components_section(state: &AdminState, now: DateTime<Utc>) -> Section<'_> {
+    Box::pin(support_bundle_probes::components(state, now))
+}
+
+fn queue_diagnostics_section(state: &AdminState) -> Section<'_> {
+    Box::pin(support_bundle_probes::queue_diagnostics(
+        state.postgres_pool(),
+    ))
+}
+
+fn logs_section(state: &AdminState, now: DateTime<Utc>) -> Section<'_> {
+    Box::pin(support_bundle_probes::diagnostic_logs(state, now))
+}
+
+fn postgres_diagnostics_section(state: &AdminState) -> Section<'_> {
+    Box::pin(support_bundle_probes::postgres_diagnostics(
+        state.postgres_pool(),
+    ))
+}
+
+fn postgres_cluster_health_section(state: &AdminState) -> Section<'_> {
+    Box::pin(support_bundle_probes::postgres_cluster_health(
+        state.postgres_pool(),
+    ))
+}
+
+fn postgres_session_diagnostics_section(state: &AdminState, now: DateTime<Utc>) -> Section<'_> {
+    Box::pin(support_bundle_probes::postgres_session_diagnostics(
+        state, now,
+    ))
+}
+
+fn clickhouse_diagnostics_section(state: &AdminState) -> Section<'_> {
+    Box::pin(support_bundle_probes::clickhouse_diagnostics(
+        state.clickhouse_client().map(std::sync::Arc::as_ref),
+        &state.health_settings().clickhouse_cluster,
+    ))
+}
+
+fn clickhouse_telemetry_ingestion_section(state: &AdminState) -> Section<'_> {
+    Box::pin(support_bundle_probes::clickhouse_telemetry_ingestion(
+        state.clickhouse_client().map(std::sync::Arc::as_ref),
+        &state.health_settings().clickhouse_cluster,
+    ))
+}
+
+fn probe_fleet_diagnostics_section(state: &AdminState, now: DateTime<Utc>) -> Section<'_> {
+    Box::pin(support_bundle_probes::probe_fleet_diagnostics(state, now))
+}
+
+fn global_probes_behind_section(state: &AdminState, now: DateTime<Utc>) -> Section<'_> {
+    Box::pin(support_bundle_probes::global_probes_behind_section(
+        state, now,
+    ))
+}
+
+fn tls_certificates_section(state: &AdminState, now: DateTime<Utc>) -> Section<'_> {
+    Box::pin(support_bundle_probes::tls_certificates_summary(state, now))
+}
+
 /// The bundle (`answerSupportBundle`): every section Node's held, each read
 /// at once and on its own; the network check and the address check are not
 /// run, only what they last found is read.
@@ -1434,6 +1506,37 @@ pub async fn build(state: &AdminState) -> Value {
         ("instance", instance_section(state)),
         ("twilioCallbacks", twilio_callbacks_section(state, now)),
         ("probeWorkRefusals", probe_work_refusals_section(state, now)),
+        ("postgres", postgres_schema_section(state)),
+        ("clickhouse", clickhouse_schema_section(state)),
+        ("components", components_section(state, now)),
+        ("queueDiagnostics", queue_diagnostics_section(state)),
+        ("logs", logs_section(state, now)),
+        ("postgresDiagnostics", postgres_diagnostics_section(state)),
+        (
+            "postgresClusterHealth",
+            postgres_cluster_health_section(state),
+        ),
+        (
+            "postgresSessionDiagnostics",
+            postgres_session_diagnostics_section(state, now),
+        ),
+        (
+            "clickhouseDiagnostics",
+            clickhouse_diagnostics_section(state),
+        ),
+        (
+            "clickhouseTelemetryIngestion",
+            clickhouse_telemetry_ingestion_section(state),
+        ),
+        (
+            "probeFleetDiagnostics",
+            probe_fleet_diagnostics_section(state, now),
+        ),
+        (
+            "globalProbesBehind",
+            global_probes_behind_section(state, now),
+        ),
+        ("tlsCertificates", tls_certificates_section(state, now)),
     ];
     let (names, sections): (Vec<&str>, Vec<Section<'_>>) = read.into_iter().unzip();
     let answers = futures::future::join_all(sections).await;

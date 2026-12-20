@@ -463,6 +463,22 @@ impl Endpoints {
             None => "https://cloudresourcemanager.googleapis.com/v3".to_string(),
         }
     }
+
+    /// Resource Manager's API (v1), where `projects:testIamPermissions` is asked.
+    pub fn gcp_resource_manager_v1(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-resource-manager-v1"),
+            None => "https://cloudresourcemanager.googleapis.com/v1".to_string(),
+        }
+    }
+
+    /// Network Security's API (v1), where Cloud Armor Enterprise address groups live.
+    pub fn gcp_network_security(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-network-security"),
+            None => "https://networksecurity.googleapis.com/v1".to_string(),
+        }
+    }
 }
 
 /// What JavaScript's `encodeURIComponent` leaves as it is: letters, digits and `-_.!~*'()` -

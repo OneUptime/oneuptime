@@ -9,6 +9,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_cache::CacheBackend;
 use ou_code_host::linked_pull_requests::LinkedPullRequestStates;
 use ou_db_pg::{DbError, HeldPermissions, InteractionProps, PgRow, UserType};
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_model_hooks::DashboardUrl;
@@ -47,6 +48,12 @@ pub struct SecurityDataHookDeps {
     /// (`DataSecurityLinkedFixes.startFollowing`): takes a leak's baseline at once and checks an
     /// already-merged fix immediately.
     pub data_security_linked_fixes: Option<Arc<dyn DataSecurityLinkedFixStarter>>,
+    /// Cloud API client (`AWS`, `Azure`, `GCP`) for Cloud WAF access checks in model hooks.
+    pub clouds: Option<Arc<Clouds>>,
+    /// Primary `ENCRYPTION_SECRET` for decrypting `CloudConnection.secrets`.
+    pub encryption_secret: String,
+    /// Optional previous `ENCRYPTION_SECRET_PREVIOUS`.
+    pub previous_encryption_secret: Option<String>,
 }
 
 impl SecurityDataHookDeps {
@@ -68,6 +75,9 @@ impl SecurityDataHookDeps {
             linked_pull_requests: None,
             linked_fix_deploys: None,
             data_security_linked_fixes: None,
+            clouds: None,
+            encryption_secret: String::new(),
+            previous_encryption_secret: None,
         }
     }
 
@@ -105,6 +115,23 @@ impl SecurityDataHookDeps {
         starter: Arc<dyn DataSecurityLinkedFixStarter>,
     ) -> Self {
         self.data_security_linked_fixes = Some(starter);
+        self
+    }
+
+    /// The same, calling AWS / Azure / Google Cloud APIs with `clouds`.
+    pub fn with_clouds(mut self, clouds: Arc<Clouds>) -> Self {
+        self.clouds = Some(clouds);
+        self
+    }
+
+    /// The same, decrypting cloud connection secrets with `encryption_secret` (and optional previous secret).
+    pub fn with_encryption_secrets(
+        mut self,
+        encryption_secret: impl Into<String>,
+        previous_encryption_secret: Option<String>,
+    ) -> Self {
+        self.encryption_secret = encryption_secret.into();
+        self.previous_encryption_secret = previous_encryption_secret;
         self
     }
 }

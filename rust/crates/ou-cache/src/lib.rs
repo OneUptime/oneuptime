@@ -1311,12 +1311,103 @@ impl ValkeyCacheBackend {
     /// The `server` section of the server's `INFO`, as it answers it: which
     /// server it is, and its release.
     pub async fn server_info(&self) -> Result<String, CacheError> {
-        self.info_of(vec!["server".to_string()]).await
+        self.info_section("server").await
+    }
+
+    /// One named section of the server's `INFO` (`stats`, `errorstats`, `server`, ...).
+    pub async fn info_section(&self, section: &str) -> Result<String, CacheError> {
+        self.info_of(vec![section.to_string()]).await
     }
 
     /// The server's `INFO`, its default sections, as it answers it.
     pub async fn info(&self) -> Result<String, CacheError> {
         self.info_of(Vec::new()).await
+    }
+
+    /// Reads one parameter via `CONFIG GET <param>`, returning `None` if absent.
+    pub async fn config_get(&self, param: &str) -> Result<Option<String>, CacheError> {
+        let reply: fred::types::Value = self
+            .client
+            .custom(
+                fred::types::CustomCommand::new_static(
+                    "CONFIG",
+                    fred::types::ClusterHash::Random,
+                    false,
+                ),
+                vec!["GET", param],
+            )
+            .await?;
+        let values = reply.into_array();
+        Ok(values.get(1).and_then(valkey_reply_to_string))
+    }
+
+    /// Reads up to `count` recent slow commands via `SLOWLOG GET <count>`.
+    pub async fn slowlog_get(&self, count: usize) -> Result<Vec<ValkeySlowlogEntry>, CacheError> {
+        let reply: fred::types::Value = self
+            .client
+            .custom(
+                fred::types::CustomCommand::new_static(
+                    "SLOWLOG",
+                    fred::types::ClusterHash::Random,
+                    false,
+                ),
+                vec!["GET".to_string(), count.to_string()],
+            )
+            .await?;
+        let entries = reply
+            .into_array()
+            .into_iter()
+            .filter_map(parse_slowlog_entry)
+            .collect();
+        Ok(entries)
+    }
+
+    /// Reads up to `count` entries in reverse order from a stream (`XREVRANGE key end start COUNT count`).
+    pub async fn xrevrange(
+        &self,
+        key: &str,
+        end: &str,
+        start: &str,
+        count: usize,
+    ) -> Result<Vec<(String, Vec<(String, String)>)>, CacheError> {
+        let reply: fred::types::Value = self
+            .client
+            .custom(
+                fred::types::CustomCommand::new_static(
+                    "XREVRANGE",
+                    fred::types::ClusterHash::FirstKey,
+                    false,
+                ),
+                vec![
+                    key.to_string(),
+                    end.to_string(),
+                    start.to_string(),
+                    "COUNT".to_string(),
+                    count.to_string(),
+                ],
+            )
+            .await?;
+        let mut out = Vec::new();
+        for item in reply.into_array() {
+            let mut parts = item.into_array().into_iter();
+            let Some(id) = parts.next().as_ref().and_then(valkey_reply_to_string) else {
+                continue;
+            };
+            let Some(fields_val) = parts.next() else {
+                continue;
+            };
+            let raw_fields = fields_val.into_array();
+            let mut pairs = Vec::with_capacity(raw_fields.len() / 2);
+            let mut iter = raw_fields.into_iter();
+            while let (Some(k), Some(v)) = (iter.next(), iter.next()) {
+                if let (Some(k), Some(v)) = (valkey_reply_to_string(&k), valkey_reply_to_string(&v))
+                {
+                    pairs.push((k, v));
+                }
+            }
+            out.push((id, pairs));
+        }
+        Ok(out)
     }
 
     async fn info_of(&self, sections: Vec<String>) -> Result<String, CacheError> {
@@ -1348,6 +1439,69 @@ impl ValkeyCacheBackend {
             .await?;
         Ok(seconds * 1000 + microseconds / 1000)
     }
+}
+
+/// One entry returned by Valkey's `SLOWLOG GET`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValkeySlowlogEntry {
+    /// Entry identifier.
+    pub id: i64,
+    /// Unix timestamp in seconds when the command was processed.
+    pub timestamp_secs: i64,
+    /// Execution time in microseconds.
+    pub duration_us: i64,
+    /// Command and arguments as strings.
+    pub args: Vec<String>,
+    /// Client address (`host:port`), if reported by the server.
+    pub client: Option<String>,
+}
+
+fn valkey_reply_to_string(value: &fred::types::Value) -> Option<String> {
+    match value {
+        fred::types::Value::String(text) => Some(text.to_string()),
+        fred::types::Value::Bytes(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        fred::types::Value::Integer(n) => Some(n.to_string()),
+        fred::types::Value::Double(f) => Some(f.to_string()),
+        fred::types::Value::Boolean(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn valkey_reply_to_i64(value: &fred::types::Value) -> Option<i64> {
+    match value {
+        fred::types::Value::Integer(n) => Some(*n),
+        fred::types::Value::String(text) => text.trim().parse().ok(),
+        fred::types::Value::Bytes(bytes) => std::str::from_utf8(bytes).ok()?.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn parse_slowlog_entry(entry: fred::types::Value) -> Option<ValkeySlowlogEntry> {
+    let fields = entry.into_array();
+    let id = fields.first().and_then(valkey_reply_to_i64)?;
+    let timestamp_secs = fields.get(1).and_then(valkey_reply_to_i64)?;
+    let duration_us = fields.get(2).and_then(valkey_reply_to_i64)?;
+    let args = fields
+        .get(3)
+        .map(|val| {
+            val.clone()
+                .into_array()
+                .into_iter()
+                .filter_map(|arg| valkey_reply_to_string(&arg))
+                .collect()
+        })
+        .unwrap_or_default();
+    let client = fields
+        .get(4)
+        .and_then(valkey_reply_to_string)
+        .filter(|c| !c.is_empty());
+    Some(ValkeySlowlogEntry {
+        id,
+        timestamp_secs,
+        duration_us,
+        args,
+        client,
+    })
 }
 
 /// `HGETALL KEYS[1]`, as a flat list of fields and values.

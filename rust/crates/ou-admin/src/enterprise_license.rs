@@ -30,16 +30,37 @@ pub const ENTERPRISE_LICENSE_EXPIRY_WARN_DAYS: i64 = 14;
 
 const MS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
 
-/// What OneUptime Health reads of the license
-/// (`InstallationHealthEnterpriseLicense`).
+/// What an Enterprise license covers (`EnterpriseLicenseFeatures`): every
+/// enterprise feature (`"all"`), or the features it lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnterpriseLicenseFeaturesFacts {
+    /// `"all"`.
+    All,
+    /// The `EnterpriseFeature` names listed by the license.
+    Listed(Vec<String>),
+}
+
+/// What OneUptime Health and the support bundle read of the license
+/// (`InstallationHealthEnterpriseLicense`, `getSupportBundleLicense`).
+/// Never holds the license key, raw token, or company name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnterpriseLicenseFacts {
     /// `missing`, `valid`, `grace`, `expired` or `invalid`.
     pub status: String,
+    /// `verified`, `unverified` or `none`.
+    pub verification: Option<String>,
+    /// `expired` or `unlicensed` while in grace.
+    pub grace_reason: Option<String>,
     /// When it expires.
     pub expires_at: Option<DateTime<Utc>>,
     /// When its grace period, or the installation's trial, ends.
     pub grace_ends_at: Option<DateTime<Utc>>,
+    /// Whether it is an evaluation license.
+    pub is_evaluation: Option<bool>,
+    /// How many users it allows; `None` for unlimited or unknown.
+    pub user_limit: Option<u64>,
+    /// What enterprise features it covers.
+    pub features: Option<EnterpriseLicenseFeaturesFacts>,
 }
 
 impl EnterpriseLicenseFacts {
@@ -143,6 +164,7 @@ mod tests {
             status: status.to_string(),
             expires_at: expires_in.map(|left| now() + left),
             grace_ends_at: grace_in.map(|left| now() + left),
+            ..EnterpriseLicenseFacts::default()
         }
     }
 

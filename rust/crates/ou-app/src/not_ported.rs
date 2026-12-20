@@ -105,29 +105,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Attack campaigns are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-event/attack-campaigns",
-            "POST /api/security-event/attack-campaigns/block",
-            "POST /api/security-event/attack-campaigns/block-check",
-            "POST /api/security-event/attack-campaigns/network-challenge",
-            "POST /api/security-event/attack-campaigns/network-check",
-            "POST /api/security-event/attack-campaigns/of-case-address",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Cloud WAFs are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-block-cloud-waf/:cloudWafId/check",
-            "POST /api/security-block-cloud-waf/:cloudWafId/put-back",
-            "POST /api/security-block-cloud-waf/:cloudWafId/remove",
-            "POST /api/security-block-cloud-waf/candidates",
-            "POST /api/security-block-cloud-waf/check-access",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Data Security is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/data-security-custom-data-type/draft-with-ai",
@@ -159,20 +136,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Drafting a detection rule with OneUptime AI is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/detection-rule/draft-with-ai",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Finding your trusted proxies is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-trusted-proxies/automatic",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Reading how security is set up is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/setup/status",
@@ -196,13 +159,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Responding to a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/start",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Running a rule on past events is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/detection-rule/retrohunt",
         ],
         issue: 14511,
     },
@@ -232,20 +188,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
 /// The tables whose Node service did something on a create, update, delete
 /// or read that this server does not do, wholly or in part, sorted by table.
 pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
-    NotPortedHook {
-        table: "SecurityAutomaticResponsePolicy",
-        when: &[When::Update],
-        gap: Gap::Partial,
-        issue: 14511,
-        missing: "Ran the Rule Library's rules a ready policy acts on in real time once it was turned into its trial run or on, adding those the project had not got; here the project's rules stay as it left them.",
-    },
-    NotPortedHook {
-        table: "SecurityBlockCloudWaf",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14524,
-        missing: "Added an Azure WAF or Cloud Armor policy once its cloud said the connection may write it; here such a policy is refused, saying OneUptime could not ask its cloud.",
-    },
     NotPortedHook {
         table: "SecurityCasePullRequest",
         when: &[When::Create],
