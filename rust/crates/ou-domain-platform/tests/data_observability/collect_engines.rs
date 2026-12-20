@@ -1004,6 +1004,7 @@ async fn clickhouse_collects_with_readonly_fallback_and_against_real_local_click
     let srv = ch_db_handle.server();
     let ch_db = ch_db_handle.database().to_string();
     let mut cfg = ClickHouseConfig::new(&srv.base_url);
+    cfg.database = "default".to_string();
     cfg.username = srv.username.clone();
     cfg.password = srv.password.clone();
     let ch_client = ClickHouseClient::new(cfg)?;

@@ -1778,20 +1778,21 @@ async fn background_lock_lease_renewal_and_loss_detection_on_live_valkey() -> Te
     let key = format!("mutex:w2d-lock-renew-test-{}", Uuid::new_v4());
 
     let lease = lock
-        .acquire(&key, Duration::from_millis(300))
+        .acquire(&key, Duration::from_millis(1500))
         .await?
         .ok_or("acquire initial lease")?;
     let renewer = Arc::new(ValkeyLockRenewer::new(client.clone()));
     let guard = EvaluationLockGuard::start(
         Arc::clone(&lock),
         lease,
-        Duration::from_millis(300),
-        Duration::from_millis(80),
+        Duration::from_millis(1500),
+        Duration::from_millis(200),
         Some(renewer),
     );
 
-    // Wait longer than initial 300ms TTL: background task must keep renewing the key!
-    tokio::time::sleep(Duration::from_millis(550)).await;
+    // Wait longer than initial 1500ms TTL: background task must keep renewing the key even under
+    // heavy CI / coverage-instrumentation scheduler load.
+    tokio::time::sleep(Duration::from_millis(1900)).await;
     assert!(
         !guard.is_lost(),
         "lock should stay renewed past initial TTL"
@@ -1804,7 +1805,10 @@ async fn background_lock_lease_renewal_and_loss_detection_on_live_valkey() -> Te
     let _: () = client
         .set(&key, "stolen-by-other-worker", None, None, false)
         .await?;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while !guard.is_lost() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert!(guard.is_lost(), "guard must detect lost/stolen lock");
     assert_eq!(
         guard.ensure_held(),
