@@ -693,6 +693,85 @@ async fn the_shedder_writes_what_it_refuses_where_oneuptime_health_reads_it() ->
     Ok(())
 }
 
+/// Regression for #15815: when the `ou_jobs` backlog query fails while Valkey
+/// still answers (`INFO memory` or a connected Valkey with no memory line),
+/// previously refused projects stay refused until `stale_after` elapses.
+#[tokio::test]
+async fn failed_ou_jobs_read_keeps_refused_project_until_snapshot_is_stale() -> TestResult {
+    use ou_admin::telemetry_refusals::{TelemetryIngestRefusalsFleet, TelemetryRefusalsKeys};
+
+    for memory_limit in [85_u64, 0_u64] {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let valkey = ou_testkit::or_skip!(valkey_backend().await?);
+        let pg_jobs = PgJobQueue::new(pool.clone());
+        pg_jobs.ensure_schema().await?;
+        let project = Uuid::new_v4().to_string();
+        for i in 0..3 {
+            let mut job = EnqueueJob::new(
+                "Telemetry",
+                json!({ "projectId": project, "signal": "logs" }),
+            );
+            job.idempotency_key = Some(format!("logs-{project}-batch-{i}"));
+            pg_jobs.enqueue(&job).await?;
+        }
+        let keys =
+            TelemetryRefusalsKeys::prefixed(&format!("ou-telemetry-test:{}:", Uuid::new_v4()));
+        let fleet = Arc::new(
+            TelemetryIngestRefusalsFleet::new(Arc::clone(&valkey))
+                .with_keys(keys.clone())
+                .with_process_name("app-0:1"),
+        );
+        let shedder = ValkeyQueueShedder::new(
+            Some(pool.clone()),
+            Some(valkey.client().clone()),
+            QueueShedderSettings {
+                project_queue_limit: 3,
+                valkey_memory_limit_percent: memory_limit,
+                stale_after: Duration::from_millis(250),
+                ..QueueShedderSettings::default()
+            },
+        )
+        .with_refusals_fleet(Arc::clone(&fleet));
+
+        // 1. Initial refresh succeeds and refuses the flooding project.
+        shedder.refresh().await;
+        let refusal = shedder
+            .check_shed(&project, BudgetSignal::Logs)
+            .ok_or("expected project to be refused after initial backlog read")?;
+        assert_eq!(refusal.scope, BudgetScope::QueueBacklogged);
+
+        // 2. Make the `ou_jobs` query fail while Valkey still answers.
+        sqlx::query(r#"DROP TABLE "ou_jobs""#)
+            .execute(&pool)
+            .await?;
+        shedder.refresh().await;
+
+        // While the backlog snapshot is still within `stale_after`, the project stays refused
+        // and OneUptime Health still sees the refusal.
+        let kept = shedder
+            .check_shed(&project, BudgetSignal::Logs)
+            .ok_or("project must stay refused while backlog read is failing and not yet stale")?;
+        assert_eq!(kept.scope, BudgetScope::QueueBacklogged);
+        let written = fleet.read_snapshots().await?;
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].write.projects.len(), 1);
+        assert_eq!(written[0].write.projects[0].project_id, project);
+
+        // 3. Once `stale_after` elapses with `ou_jobs` still failing, shedding fails open
+        // and a subsequent refresh withdraws the stale refusal from OneUptime Health.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            shedder.check_shed(&project, BudgetSignal::Logs).is_none(),
+            "stale backlog snapshot must fail open"
+        );
+        shedder.refresh().await;
+        assert!(fleet.read_snapshots().await?.is_empty());
+
+        let _: i64 = valkey.client().del(&keys.index).await?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn pg_billing_project_admission_enforces_payg_rules() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
