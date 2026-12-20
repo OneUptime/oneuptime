@@ -783,13 +783,8 @@ async fn perform_change_plan(
         .await
         .map_err(|e| DomainError::Internal(e.to_string()))?;
 
-        projects_served_again::resume(
-            pool,
-            state.cache.as_deref(),
-            &[pid],
-            served_before.as_ref(),
-        )
-        .await;
+        projects_served_again::resume(pool, state.cache.as_deref(), &[pid], served_before.as_ref())
+            .await;
     } else {
         project.payment_provider_plan_id = Some(payment_provider_plan_id.to_string());
         project.plan = new_plan_type;

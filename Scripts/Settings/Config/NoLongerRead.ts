@@ -204,31 +204,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT",
-      why: "OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP",
-      why: "OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT",
-      why: "OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP",
-      why: "OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP",
-      why: "OneUptime limits the text messages status page sign-ups and management links send with the limits of the sign-ups and management links, and has no separate limit for text messages yet (#14689).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "PUBSUB_BATCH_MAX_PENDING_MIB",
       why: "OneUptime writes each Pub/Sub push to its telemetry writer as it arrives, and answers 503 when the writer is full, so no pushes wait in a batch.",
       lastShippedIn: "18.7.0",

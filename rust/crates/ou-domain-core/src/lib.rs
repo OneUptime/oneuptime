@@ -56,6 +56,8 @@ pub mod openstack_notices;
 pub mod openstack_reach;
 pub mod pg_store;
 pub mod probe_capacity_health;
+pub use ou_auth::message_limits;
+pub use ou_auth::AuthError as MessageLimitError;
 pub use ou_model_hooks::probe_pending_work;
 pub mod probe_valkey;
 pub mod probe_work_hooks;
@@ -184,6 +186,14 @@ pub enum DomainError {
     /// HTTP 429 Too Many Requests.
     #[error("{0}")]
     TooManyRequests(String),
+    /// HTTP 429 Too Many Requests carrying a `Retry-After` delay in whole seconds.
+    #[error("{message}")]
+    TooManyRequestsWithRetryAfter {
+        /// Human-readable refusal message.
+        message: String,
+        /// Whole seconds until the rate-limit window rolls.
+        retry_after_secs: u64,
+    },
     /// HTTP 500 Internal Server Error.
     #[error("{0}")]
     Internal(String),
@@ -209,7 +219,9 @@ impl DomainError {
             Self::SsoRequired(_) => ExceptionCode::SsoAuthorizationException,
             Self::Conflict(_) => ExceptionCode::ConflictException,
             Self::NotAuthorized(_) => ExceptionCode::NotAuthorizedException,
-            Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
+            Self::TooManyRequests(_) | Self::TooManyRequestsWithRetryAfter { .. } => {
+                ExceptionCode::TooManyRequestsException
+            }
             Self::Internal(_) => ExceptionCode::ServerException,
             Self::ServiceUnavailable(_) => ExceptionCode::ServiceUnavailableException,
             Self::QueryTimeout(_) => ExceptionCode::QueryTimeoutException,
@@ -224,10 +236,15 @@ impl DomainError {
 }
 
 impl IntoResponse for DomainError {
-    /// `{"message": ...}` with the error's status, and a refusal's details
-    /// beside the message. No error here carries a retry delay, so no answer
-    /// has a `Retry-After` header.
+    /// `{"message": ...}` with the error's status, a refusal's details beside
+    /// the message, and `Retry-After` when a rate limit carries one.
     fn into_response(self) -> Response {
+        let retry_after_secs = match &self {
+            Self::TooManyRequestsWithRetryAfter {
+                retry_after_secs, ..
+            } => Some((*retry_after_secs).max(1)),
+            _ => None,
+        };
         let details = match &self {
             Self::Refused { details, .. } => Some(details),
             _ => None,
@@ -241,7 +258,37 @@ impl IntoResponse for DomainError {
             None,
         );
         let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        if let Some(secs) = retry_after_secs {
+            return (
+                status,
+                [(header::RETRY_AFTER, HeaderValue::from(secs))],
+                Json(Value::Object(wire.body)),
+            )
+                .into_response();
+        }
         (status, Json(Value::Object(wire.body))).into_response()
+    }
+}
+
+/// Converts an `ou_auth::AuthError` (such as a `MessageLimits` refusal) into a
+/// [`DomainError`], preserving HTTP status and `Retry-After`.
+pub(crate) fn domain_error_from_auth(err: ou_auth::AuthError) -> DomainError {
+    match err {
+        ou_auth::AuthError::Thrown {
+            error,
+            retry_after_seconds,
+        } => match (*error, retry_after_seconds) {
+            (ou_auth::AuthError::TooManyRequests(message), Some(retry_after_secs)) => {
+                DomainError::TooManyRequestsWithRetryAfter {
+                    message,
+                    retry_after_secs,
+                }
+            }
+            (other, _) => domain_error_from_auth(other),
+        },
+        ou_auth::AuthError::TooManyRequests(message) => DomainError::TooManyRequests(message),
+        ou_auth::AuthError::ServiceUnavailable(message) => DomainError::ServiceUnavailable(message),
+        other => DomainError::BadData(other.to_string()),
     }
 }
 

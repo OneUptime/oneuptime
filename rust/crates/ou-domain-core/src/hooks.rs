@@ -24,6 +24,8 @@ use ou_auth::default_notification_settings::seed_default_notification_settings_v
 use ou_auth::invitation_sso_sign_in::{
     sign_expiring_invitation_token, INVITATION_SSO_SIGN_IN_EXPIRY_DAYS,
 };
+use ou_auth::message_limits::{InvitationPermit, MessageLimits};
+use ou_auth::AuthError;
 use ou_billing::{
     BillingError, BillingProvider, BillingService, BillingSettings, MeteredPlanPrice,
     MeteredPlanReportOptions, NewCustomer, ProductType, ServerMeteredPlan, SubscribeToPlan,
@@ -36,9 +38,9 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::relation_id;
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CarryForward, CreateBy, DbError,
-    DeleteBy, FindBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate,
-    OnDelete, OnFind, OnUpdate, PermissionRefreshRelay, PermissionRefresher, PgHookRegistry, PgRow,
-    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
+    DeleteBy, FailedStatement, FindBy, HookContext, HookRegistryError, InteractionProps,
+    ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PermissionRefreshRelay, PermissionRefresher,
+    PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
 };
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_senders::{send_team_member_invitation, TeamInvitationEmail};
@@ -220,6 +222,25 @@ pub fn register_model_hooks_with_billing(
     access_changes: AccessChangeRelay,
     billing: ProjectBillingConfig,
 ) -> Result<(), HookRegistryError> {
+    register_model_hooks_with_billing_and_limits(
+        registry,
+        permissions,
+        access_changes,
+        billing,
+        None,
+    )
+}
+
+/// Same as [`register_model_hooks_with_billing`], also wiring `message_limits`
+/// so `TeamMember` creates enforce Node's per-project and global invitation
+/// rate limits (`PublicMessageRateLimit.assertTeamMaySend`).
+pub fn register_model_hooks_with_billing_and_limits(
+    registry: &mut PgHookRegistry,
+    permissions: PermissionRefreshRelay,
+    access_changes: AccessChangeRelay,
+    billing: ProjectBillingConfig,
+    message_limits: Option<Arc<MessageLimits>>,
+) -> Result<(), HookRegistryError> {
     registry.register("File", Arc::new(FileHooks::from_process_env()))?;
     registry.register(
         "Project",
@@ -236,10 +257,11 @@ pub fn register_model_hooks_with_billing(
     )?;
     registry.register_additional("MonitorTemplate", Arc::new(MonitorTemplateHooks))?;
     registry.register_additional("User", Arc::new(AccountEmailHooks::default()))?;
-    registry.register(
-        "TeamMember",
-        Arc::new(TeamMemberHooks::default().with_permissions(permissions.clone())),
-    )?;
+    let mut team_member_hooks = TeamMemberHooks::default().with_permissions(permissions.clone());
+    if let Some(limits) = message_limits {
+        team_member_hooks = team_member_hooks.with_message_limits(limits);
+    }
+    registry.register("TeamMember", Arc::new(team_member_hooks))?;
     registry.register(
         "TeamPermission",
         Arc::new(TeamPermissionHooks::new(permissions)),
@@ -2138,6 +2160,7 @@ pub struct TeamMemberHooks {
     billing_enabled: Option<bool>,
     permissions: PermissionRefreshRelay,
     mail_service: Option<Arc<MailService>>,
+    message_limits: Option<Arc<MessageLimits>>,
 }
 
 impl TeamMemberHooks {
@@ -2147,6 +2170,7 @@ impl TeamMemberHooks {
             billing_enabled: Some(billing_enabled),
             permissions: PermissionRefreshRelay::new(),
             mail_service: None,
+            message_limits: None,
         }
     }
 
@@ -2162,6 +2186,26 @@ impl TeamMemberHooks {
     pub fn with_mail_service(mut self, mail_service: Arc<MailService>) -> Self {
         self.mail_service = Some(mail_service);
         self
+    }
+
+    /// Enforces Node's per-project and global invitation limits (`assertTeamMaySend`)
+    /// before creating a pending membership that will email an invitee.
+    pub fn with_message_limits(mut self, message_limits: Arc<MessageLimits>) -> Self {
+        self.message_limits = Some(message_limits);
+        self
+    }
+}
+
+struct TeamMemberCreateCarry {
+    permit: Option<InvitationPermit>,
+}
+
+fn invitation_limit_refusal(error: AuthError) -> DbError {
+    match error {
+        AuthError::Thrown { error, .. } => invitation_limit_refusal(*error),
+        AuthError::TooManyRequests(message) => DbError::TooManyRequests(message),
+        AuthError::ServiceUnavailable(message) => DbError::ServiceUnavailable(message),
+        other => DbError::BadData(other.to_string()),
     }
 }
 
@@ -2477,6 +2521,7 @@ impl ModelHooks for TeamMemberHooks {
 
         // Look up existing user by email BEFORE seat-limit checks (so refused invites
         // never leave an orphan User row behind, matching `TeamMemberService.onBeforeCreate`).
+        let mut invitation_address = invited_email.clone();
         if target_user_id.is_none() {
             if let Some(ref email) = invited_email {
                 if let Some(user_table) = find_table("User") {
@@ -2502,6 +2547,24 @@ impl ModelHooks for TeamMemberHooks {
                         .next()
                     {
                         target_user_id = user_row.get("_id").and_then(ou_db_pg::relation_id::read);
+                    }
+                }
+            }
+        } else if invitation_address.is_none() {
+            // A person picked by id is counted by their account's address, the same way.
+            if let (Some(uid_str), Some(user_table)) =
+                (target_user_id.as_deref(), find_table("User"))
+            {
+                if let Ok(uid) = Uuid::parse_str(uid_str) {
+                    let mut uselect = Map::new();
+                    uselect.insert("email".to_string(), Value::Bool(true));
+                    if let Ok(Some(user_row)) = ctx
+                        .service
+                        .find_one_by_id(user_table, uid, Some(&uselect), &InteractionProps::root())
+                        .await
+                    {
+                        invitation_address = extract_wrapped_text(user_row.get("email"))
+                            .map(|e| e.to_ascii_lowercase());
                     }
                 }
             }
@@ -2607,61 +2670,7 @@ impl ModelHooks for TeamMemberHooks {
             }
         }
 
-        // Create a placeholder User account if invited by email and no account exists yet.
-        if target_user_id.is_none() {
-            if let Some(ref email) = invited_email {
-                if let Some(user_table) = find_table("User") {
-                    let mut user_data = Map::new();
-                    user_data.insert("email".to_string(), Value::String(email.clone()));
-                    user_data.insert("isEmailVerified".to_string(), Value::Bool(false));
-                    user_data.insert("isMasterAdmin".to_string(), Value::Bool(false));
-                    if let Some(ref name) = invited_name {
-                        user_data.insert("name".to_string(), Value::String(name.clone()));
-                    }
-                    let slug_base: String = invited_name
-                        .as_deref()
-                        .unwrap_or_else(|| email.split('@').next().unwrap_or("user"))
-                        .chars()
-                        .map(|c| {
-                            if c.is_ascii_alphanumeric() {
-                                c.to_ascii_lowercase()
-                            } else {
-                                '-'
-                            }
-                        })
-                        .collect::<String>()
-                        .trim_matches('-')
-                        .to_string();
-                    let rand_suffix = Uuid::new_v4().simple().to_string();
-                    let slug = if slug_base.is_empty() {
-                        format!("user-{}", &rand_suffix[..10])
-                    } else {
-                        format!("{slug_base}-{}", &rand_suffix[..10])
-                    };
-                    user_data.insert("slug".to_string(), Value::String(slug));
-                    let created_user = ctx
-                        .service
-                        .create_with(
-                            user_table,
-                            CreateBy::new(user_data, InteractionProps::root()),
-                        )
-                        .await?
-                        .record;
-                    target_user_id = created_user
-                        .get("_id")
-                        .and_then(ou_db_pg::relation_id::read);
-                }
-            }
-        }
-
-        if let Some(ref uid) = target_user_id {
-            create_by
-                .data
-                .insert("userId".to_string(), Value::String(uid.clone()));
-            create_by.data.remove("user");
-        }
-
-        // Reject duplicate (userId, teamId) membership.
+        // Reject duplicate (userId, teamId) membership BEFORE counting or creating a user.
         if let (Some(ref uid), Some(ref tid)) = (&target_user_id, &team_id) {
             let mut dup_q = Map::new();
             dup_q.insert("userId".to_string(), Value::String(uid.clone()));
@@ -2726,6 +2735,91 @@ impl ModelHooks for TeamMemberHooks {
             }
         }
 
+        // Count the invitation BEFORE creating a placeholder User row, so a refused
+        // invitation leaves no orphan account behind (`TeamMemberService.onBeforeCreate`).
+        let will_be_accepted =
+            create_by.data.get("hasAcceptedInvitation") == Some(&Value::Bool(true));
+        let invitation_permit = if !will_be_accepted && may_send_invitation_email(&create_by) {
+            if let (Some(ref limits), Some(ref pid), Some(ref addr)) =
+                (&self.message_limits, &project_id, &invitation_address)
+            {
+                Some(
+                    limits
+                        .assert_project_may_invite(pid, addr)
+                        .await
+                        .map_err(invitation_limit_refusal)?,
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        // Create a placeholder User account if invited by email and no account exists yet.
+        if target_user_id.is_none() {
+            if let Some(ref email) = invited_email {
+                if let Some(user_table) = find_table("User") {
+                    let mut user_data = Map::new();
+                    user_data.insert("email".to_string(), Value::String(email.clone()));
+                    user_data.insert("isEmailVerified".to_string(), Value::Bool(false));
+                    user_data.insert("isMasterAdmin".to_string(), Value::Bool(false));
+                    if let Some(ref name) = invited_name {
+                        user_data.insert("name".to_string(), Value::String(name.clone()));
+                    }
+                    let slug_base: String = invited_name
+                        .as_deref()
+                        .unwrap_or_else(|| email.split('@').next().unwrap_or("user"))
+                        .chars()
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() {
+                                c.to_ascii_lowercase()
+                            } else {
+                                '-'
+                            }
+                        })
+                        .collect::<String>()
+                        .trim_matches('-')
+                        .to_string();
+                    let rand_suffix = Uuid::new_v4().simple().to_string();
+                    let slug = if slug_base.is_empty() {
+                        format!("user-{}", &rand_suffix[..10])
+                    } else {
+                        format!("{slug_base}-{}", &rand_suffix[..10])
+                    };
+                    user_data.insert("slug".to_string(), Value::String(slug));
+                    let created_user = match ctx
+                        .service
+                        .create_with(
+                            user_table,
+                            CreateBy::new(user_data, InteractionProps::root()),
+                        )
+                        .await
+                    {
+                        Ok(result) => result.record,
+                        Err(err) => {
+                            if let (Some(ref limits), Some(permit)) =
+                                (&self.message_limits, invitation_permit)
+                            {
+                                limits.give_back_invitation(permit).await;
+                            }
+                            return Err(err);
+                        }
+                    };
+                    target_user_id = created_user
+                        .get("_id")
+                        .and_then(ou_db_pg::relation_id::read);
+                }
+            }
+        }
+
+        if let Some(ref uid) = target_user_id {
+            create_by
+                .data
+                .insert("userId".to_string(), Value::String(uid.clone()));
+            create_by.data.remove("user");
+        }
+
         if create_by.data.get("hasAcceptedInvitation") == Some(&Value::Bool(true))
             && create_by
                 .data
@@ -2738,7 +2832,32 @@ impl ModelHooks for TeamMemberHooks {
             );
         }
 
-        Ok(OnCreate::new(create_by))
+        match invitation_permit {
+            Some(permit) => Ok(OnCreate::with_carry_forward(
+                create_by,
+                CarryForward::new(TeamMemberCreateCarry {
+                    permit: Some(permit),
+                }),
+            )),
+            None => Ok(OnCreate::new(create_by)),
+        }
+    }
+
+    async fn on_create_error(
+        &self,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        on_create: Option<&mut OnCreate>,
+        _statement: FailedStatement,
+    ) {
+        if let Some(ref limits) = self.message_limits {
+            if let Some(permit) = on_create
+                .and_then(|c| c.carry_forward.take::<TeamMemberCreateCarry>())
+                .and_then(|carry| carry.permit)
+            {
+                limits.give_back_invitation(permit).await;
+            }
+        }
     }
 
     async fn on_create_success(
@@ -2747,11 +2866,23 @@ impl ModelHooks for TeamMemberHooks {
         on_create: &mut OnCreate,
         mut created: PgRow,
     ) -> Result<PgRow, DbError> {
+        let invitation_permit = on_create
+            .carry_forward
+            .take::<TeamMemberCreateCarry>()
+            .and_then(|carry| carry.permit);
         let project_id = created
             .get("projectId")
             .and_then(ou_db_pg::relation_id::read);
         let user_id = created.get("userId").and_then(ou_db_pg::relation_id::read);
         let is_accepted = created.get("hasAcceptedInvitation") == Some(&Value::Bool(true));
+
+        if (is_accepted || !may_send_invitation_email(&on_create.create_by))
+            && self.message_limits.is_some()
+        {
+            if let (Some(ref limits), Some(permit)) = (&self.message_limits, invitation_permit) {
+                limits.give_back_invitation(permit).await;
+            }
+        }
 
         if let (Some(ref project_id), Some(ref user_id)) = (&project_id, &user_id) {
             if let Err(err) = self

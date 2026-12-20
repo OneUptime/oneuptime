@@ -525,8 +525,12 @@ På Kubernetes vises en innstilling som er satt ulikt for ulike deler av OneUpti
 | `PUBLIC_DASHBOARD_RATE_LIMIT_PER_DASHBOARD_PER_WINDOW` |  | a whole number, 1 or more | `600` |  | npm start / helm upgrade |
 | `PUBLIC_DASHBOARD_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `1800` |  | npm start / helm upgrade |
 | `PUBLIC_DASHBOARD_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `60` |  | npm start / helm upgrade |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | The invitations to private status pages, dashboards and forms every project together may send one address in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). Past it, an invitation is answered that it cannot be sent now. | a whole number, 1 or more | `50` |  | npm start / helm upgrade |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | The invitations to its private status pages, dashboards and forms one project may send one address in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT` | The Enterprise license page links one email address may be sent in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). | a whole number, 1 or more | `5` |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP` | The requests for Enterprise license page links one client address may make in PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS (a quarter of an hour). | a whole number, 1 or more | `20` |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT` | The form follow-up invitations one email address may be sent in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP` | The people one client address may add to form follow-up requests in PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS (a quarter of an hour). | a whole number, 1 or more | `60` |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | The invitations to teams, private status pages, dashboards and forms every project together may send one address in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). Past it, an invitation is answered that it cannot be sent now. | a whole number, 1 or more | `50` |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | The invitations to its teams, private status pages, dashboards and forms one project may send one address in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_MAGIC_LINKS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_MAGIC_LINKS_PER_IP` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
@@ -546,6 +550,7 @@ På Kubernetes vises en innstilling som er satt ulikt for ulike deler av OneUpti
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_IP` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` | The status page sign-ups of one contact in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` | The status page sign-ups one client address may make in PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS (a quarter of an hour). | a whole number, 1 or more | `60` |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | The text messages one client address may cause status page sign-ups and management link requests to send in PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS (a quarter of an hour). | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` |  | text |  |  | npm start / helm upgrade |
 | `STATUS_PAGE_MASTER_PASSWORD_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `45` |  | npm start / helm upgrade |
 | `STATUS_PAGE_MASTER_PASSWORD_RATE_LIMIT_PER_STATUS_PAGE_PER_WINDOW` |  | a whole number, 1 or more | `15` |  | npm start / helm upgrade |
@@ -1144,11 +1149,6 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `OPENTELEMETRY_TRACE_PROPAGATION_HOSTS` | OneUptime's server sends no traces of its own, so there are no trace headers to propagate. |  | 18.7.0 |
 | `OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL` | OneUptime records the deployment reports self-hosted installations send, and does not forward them to this address yet (#14695). | `openSourceDeployment.webhookUrl` | 18.7.0 |
 | `PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS` | OneUptime does not time the requests probes send yet, so it logs no slow ones (#14693). |  | 18.7.0 |
-| `PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT` | OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689). |  | 18.7.0 |
-| `PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP` | OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689). |  | 18.7.0 |
-| `PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT` | OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689). |  | 18.7.0 |
-| `PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP` | OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689). |  | 18.7.0 |
-| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | OneUptime limits the text messages status page sign-ups and management links send with the limits of the sign-ups and management links, and has no separate limit for text messages yet (#14689). |  | 18.7.0 |
 | `PUBSUB_BATCH_MAX_PENDING_MIB` | OneUptime writes each Pub/Sub push to its telemetry writer as it arrives, and answers 503 when the writer is full, so no pushes wait in a batch. |  | 18.7.0 |
 | `RECORDING_RULE_CONCURRENCY` | OneUptime computes recording rules one at a time, and does not compute several at once yet (#14693). |  | 18.7.0 |
 | `RECORD_CREATED_FOLLOW_UP_IN_QUEUE` | OneUptime always queues a new record's follow-up steps in PostgreSQL, so there is nothing to switch. |  | 18.7.0 |

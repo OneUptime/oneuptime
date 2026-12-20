@@ -78,9 +78,8 @@ pub fn mail_service_from_parts_with_features(
     }
     let cache: Arc<dyn CacheBackend> =
         cache.unwrap_or_else(|| Arc::new(LocalCacheBackend::new(LOCAL_OAUTH_CACHE_CAPACITY)));
-    let store = Arc::new(
-        PgEmailStore::new(pg_service).with_enterprise_features(enterprise_features),
-    );
+    let store =
+        Arc::new(PgEmailStore::new(pg_service).with_enterprise_features(enterprise_features));
     let transports = Arc::new(ProviderMailTransports::new(
         cache,
         EgressPolicy::new(block_private),

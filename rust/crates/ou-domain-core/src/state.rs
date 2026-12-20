@@ -18,6 +18,7 @@ use crate::welcome_checklist::apply_welcome_checklist_mutation;
 use crate::DomainError;
 use async_trait::async_trait;
 use ou_auth::account_mail::{AccountMailer, InMemoryAccountMailer, UndeliveredAccountMailer};
+use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore, InMemoryChallengeStore};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
@@ -6824,6 +6825,9 @@ pub struct CoreDomainState {
     /// How many codes a person may try, and ask for, for their notification methods
     /// (Node's `VerificationCodeRateLimit`): per method, per person and per client address.
     pub verification_rate_limit: Arc<VerificationCodeRateLimit>,
+    /// Public & team message rate limits (Node's `PublicMessageRateLimit`), including
+    /// per-project and global team invitation caps (`assert_project_may_invite`).
+    pub message_limits: Arc<MessageLimits>,
     /// How a request's client address is read (`TRUSTED_PROXY_HOPS`).
     pub client_ip: ClientIpResolver,
     /// The clouds a savings change is made in, and this OneUptime's own AWS identity
@@ -6901,6 +6905,11 @@ impl CoreDomainState {
             verification_rate_limit: Arc::new(VerificationCodeRateLimit::new(
                 Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
                 VerificationCodeRateLimitConfig::default(),
+            )),
+            message_limits: Arc::new(MessageLimits::new(
+                Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
+                MessageLimitConfig::default(),
+                ClientIpResolver::default(),
             )),
             client_ip: ClientIpResolver::default(),
             clouds: None,
@@ -7067,6 +7076,11 @@ impl CoreDomainState {
             verification_rate_limit: Arc::new(VerificationCodeRateLimit::new(
                 Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
                 VerificationCodeRateLimitConfig::from_env(env),
+            )),
+            message_limits: Arc::new(MessageLimits::new(
+                Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
+                MessageLimitConfig::from_env(env),
+                ClientIpResolver::from_env(env),
             )),
             client_ip: ClientIpResolver::from_env(env),
             monitor_locks: cache,

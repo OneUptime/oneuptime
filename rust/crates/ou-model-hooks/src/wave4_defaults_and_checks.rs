@@ -829,7 +829,10 @@ async fn assert_custom_channel_name_is_free(
             .get("_id")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty());
-        let taken_by = ctx.service.taken_by(ctx.table, holder_id, false, props).await;
+        let taken_by = ctx
+            .service
+            .taken_by(ctx.table, holder_id, false, props)
+            .await;
         return Err(DbError::NameTaken {
             message: format!(
                 "A custom channel named {name} already exists. Give this one another name, so people can tell them apart."

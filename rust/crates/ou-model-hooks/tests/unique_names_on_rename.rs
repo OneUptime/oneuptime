@@ -401,9 +401,7 @@ async fn a_custom_role_name_is_unique_in_its_project_with_holder() -> TestResult
                 })
             );
         }
-        other => {
-            return Err(format!("expected NameTaken with holder id, got {other:?}").into())
-        }
+        other => return Err(format!("expected NameTaken with holder id, got {other:?}").into()),
     }
     let no_read = InteractionProps::for_user(USER, Some(PROJECT));
     assert_eq!(
@@ -613,7 +611,11 @@ async fn a_custom_notification_channel_name_is_unique_with_holder() -> TestResul
     let onto_taken = service
         .update_by(
             channels,
-            UpdateBy::by_id(b_uuid, row(json!({ "name": "PAGER BRIDGE" })), admin.clone()),
+            UpdateBy::by_id(
+                b_uuid,
+                row(json!({ "name": "PAGER BRIDGE" })),
+                admin.clone(),
+            ),
         )
         .await;
     assert_eq!(

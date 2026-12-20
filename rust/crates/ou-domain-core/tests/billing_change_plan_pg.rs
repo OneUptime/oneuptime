@@ -25,9 +25,7 @@ use ou_billing::{
     SubscriptionStatusPage,
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_pg::{
-    PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
-};
+use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::billing_projects::NO_USAGE_SUBSCRIPTION_MESSAGE;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::probe_pending_work::{self, ProbePendingWork};
@@ -295,7 +293,10 @@ struct Harness {
 }
 
 impl Harness {
-    async fn new(pool: PgPool, stripe: Arc<FakeStripe>) -> Result<Self, Box<dyn std::error::Error>> {
+    async fn new(
+        pool: PgPool,
+        stripe: Arc<FakeStripe>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         for (uid, email) in [
             (USER_ID, "owner@acme.test"),
             (USER_2, "u2@acme.test"),
@@ -333,8 +334,10 @@ impl Harness {
             exp: None,
         })?;
 
-        let mut cfg = CoreDomainConfig::default();
-        cfg.billing_enabled = true;
+        let cfg = CoreDomainConfig {
+            billing_enabled: true,
+            ..CoreDomainConfig::default()
+        };
         let store = Arc::new(PgCoreStore::new(pool.clone()));
         let mut state = CoreDomainState::with_in_memory_providers(
             cfg,
@@ -355,6 +358,7 @@ impl Harness {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn seed_project(
         &self,
         name: &str,
@@ -550,7 +554,10 @@ async fn card_plan_change_refuses_missing_usage_subscription_and_matches_node_se
     assert_eq!(call.subscription_id, "sub_flat_2");
     assert_eq!(call.metered_subscription_id.as_deref(), Some("sub_met_2"));
     assert_eq!(call.plan_name, "Scale");
-    assert_eq!(call.quantity, 2, "stored positive seats must win over member count");
+    assert_eq!(
+        call.quantity, 2,
+        "stored positive seats must win over member count"
+    );
     assert!(!call.is_yearly);
     assert_eq!(call.end_trial_at, None);
     assert!(call.require_payment_method);
@@ -560,7 +567,10 @@ async fn card_plan_change_refuses_missing_usage_subscription_and_matches_node_se
     .bind(seated_proj)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(row.try_get::<Option<i32>, _>("paymentProviderSubscriptionSeats")?, Some(2));
+    assert_eq!(
+        row.try_get::<Option<i32>, _>("paymentProviderSubscriptionSeats")?,
+        Some(2)
+    );
     assert_eq!(
         row.try_get::<Option<DateTime<Utc>>, _>("trialEndsAt")?,
         None,
@@ -698,9 +708,24 @@ async fn card_plan_change_refuses_missing_usage_subscription_and_matches_node_se
     let mp_disabled = Uuid::new_v4();
     let mp_later = Uuid::new_v4();
     for (mp_id, probe_id, enabled, next_ping) in [
-        (mp_due, probe_active, true, now + ChronoDuration::minutes(12)),
-        (mp_disabled, probe_disabled, false, now + ChronoDuration::minutes(12)),
-        (mp_later, probe_later, true, now + ChronoDuration::minutes(60)),
+        (
+            mp_due,
+            probe_active,
+            true,
+            now + ChronoDuration::minutes(12),
+        ),
+        (
+            mp_disabled,
+            probe_disabled,
+            false,
+            now + ChronoDuration::minutes(12),
+        ),
+        (
+            mp_later,
+            probe_later,
+            true,
+            now + ChronoDuration::minutes(60),
+        ),
     ] {
         sqlx::query(
             r#"INSERT INTO "MonitorProbe" ("_id", "version", "projectId", "probeId", "monitorId", "isEnabled", "nextPingAt")
@@ -773,27 +798,39 @@ async fn card_plan_change_refuses_missing_usage_subscription_and_matches_node_se
     .fetch_one(&pool)
     .await?;
     assert_eq!(
-        proj_row.try_get::<Option<String>, _>("paymentProviderPlanId")?.as_deref(),
+        proj_row
+            .try_get::<Option<String>, _>("paymentProviderPlanId")?
+            .as_deref(),
         Some("price_scale_y")
     );
     assert_eq!(
-        proj_row.try_get::<Option<String>, _>("planName")?.as_deref(),
+        proj_row
+            .try_get::<Option<String>, _>("planName")?
+            .as_deref(),
         Some("Scale")
     );
     assert_eq!(
-        proj_row.try_get::<Option<String>, _>("paymentProviderSubscriptionId")?.as_deref(),
+        proj_row
+            .try_get::<Option<String>, _>("paymentProviderSubscriptionId")?
+            .as_deref(),
         Some("sub_new_flat")
     );
     assert_eq!(
-        proj_row.try_get::<Option<String>, _>("paymentProviderMeteredSubscriptionId")?.as_deref(),
+        proj_row
+            .try_get::<Option<String>, _>("paymentProviderMeteredSubscriptionId")?
+            .as_deref(),
         Some("sub_new_met")
     );
     assert_eq!(
-        proj_row.try_get::<Option<String>, _>("paymentProviderSubscriptionStatus")?.as_deref(),
+        proj_row
+            .try_get::<Option<String>, _>("paymentProviderSubscriptionStatus")?
+            .as_deref(),
         Some("active")
     );
     assert_eq!(
-        proj_row.try_get::<Option<String>, _>("paymentProviderMeteredSubscriptionStatus")?.as_deref(),
+        proj_row
+            .try_get::<Option<String>, _>("paymentProviderMeteredSubscriptionStatus")?
+            .as_deref(),
         Some("active")
     );
     let closed_trial = proj_row
@@ -811,7 +848,10 @@ async fn card_plan_change_refuses_missing_usage_subscription_and_matches_node_se
             .bind(mp_due)
             .fetch_one(&pool)
             .await?;
-    assert!(due_ping <= after, "set-aside enabled MonitorProbe must be due now: {due_ping}");
+    assert!(
+        due_ping <= after,
+        "set-aside enabled MonitorProbe must be due now: {due_ping}"
+    );
 
     let disabled_ping: DateTime<Utc> =
         sqlx::query_scalar(r#"SELECT "nextPingAt" FROM "MonitorProbe" WHERE "_id" = $1"#)
@@ -848,7 +888,10 @@ async fn card_plan_change_refuses_missing_usage_subscription_and_matches_node_se
     .await?;
     let content_scan: DateTime<Utc> = store_row.try_get("nextContentScanAt")?;
     let health_coll: DateTime<Utc> = store_row.try_get("nextTableHealthCollectionAt")?;
-    assert!(content_scan <= after, "set-aside DataStore content scan must be due now");
+    assert!(
+        content_scan <= after,
+        "set-aside DataStore content scan must be due now"
+    );
     assert!(
         health_coll > now + ChronoDuration::minutes(80),
         "DataStore column scheduled >21m ahead must keep its time"
@@ -861,7 +904,10 @@ async fn card_plan_change_refuses_missing_usage_subscription_and_matches_node_se
         .await?
         .ok_or("expected pending-work hint for probe_active")?;
     let hint = ProbePendingWork::from_json_str(&raw_hint).ok_or("invalid hint json")?;
-    assert_eq!(hint.flags.get(probe_pending_work::feature::MONITORS), Some(&true));
+    assert_eq!(
+        hint.flags.get(probe_pending_work::feature::MONITORS),
+        Some(&true)
+    );
     assert_eq!(
         hint.flags.get(probe_pending_work::feature::NETWORK_DEVICES),
         Some(&true)
@@ -871,7 +917,8 @@ async fn card_plan_change_refuses_missing_usage_subscription_and_matches_node_se
         Some(&true)
     );
     assert_eq!(
-        hint.flags.get(probe_pending_work::feature::DATA_OBSERVABILITY),
+        hint.flags
+            .get(probe_pending_work::feature::DATA_OBSERVABILITY),
         Some(&true)
     );
     assert!(h
@@ -927,11 +974,15 @@ async fn card_plan_change_refuses_missing_usage_subscription_and_matches_node_se
     .fetch_one(&pool)
     .await?;
     assert_eq!(
-        proj_row2.try_get::<Option<String>, _>("paymentProviderSubscriptionStatus")?.as_deref(),
+        proj_row2
+            .try_get::<Option<String>, _>("paymentProviderSubscriptionStatus")?
+            .as_deref(),
         Some("trialing")
     );
     assert_eq!(
-        proj_row2.try_get::<Option<String>, _>("paymentProviderMeteredSubscriptionStatus")?.as_deref(),
+        proj_row2
+            .try_get::<Option<String>, _>("paymentProviderMeteredSubscriptionStatus")?
+            .as_deref(),
         Some("active"),
         "unread metered status must leave previous value intact"
     );

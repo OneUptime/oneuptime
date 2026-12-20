@@ -11,8 +11,8 @@ use crate::state::{
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_master_admin,
-    assert_permitted_in_project, assert_tenant_scoped, authenticate, holds_any_of, no_cache_json,
-    no_store_json, parse_json_object, parse_uuid, DomainError,
+    assert_permitted_in_project, assert_tenant_scoped, authenticate, domain_error_from_auth,
+    holds_any_of, no_cache_json, no_store_json, parse_json_object, parse_uuid, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -3426,18 +3426,6 @@ async fn resend_invitation(
         ));
     }
 
-    let Some(pool) = state.store.pg_pool() else {
-        // In-memory unit tests without a live PG/mail configuration preserve the legacy
-        // local state update.
-        member.invitation_email_sent = true;
-        state.store.upsert_team_member(member.clone()).await?;
-        return Ok(Json(json!({
-            "teamMemberId": member.id,
-            "email": member.email,
-            "sent": true,
-        })));
-    };
-
     let user = match member.user_id.as_deref() {
         Some(uid) if !uid.trim().is_empty() => state.store.get_user(uid).await?,
         _ => None,
@@ -3450,23 +3438,62 @@ async fn resend_invitation(
             .unwrap_or_default()
     };
 
+    // Enforce Node's per-project and global invitation limits (`assertTeamMaySend`)
+    // before sending or marking the resend sent.
+    let invitation_permit = if to_email.is_empty() {
+        None
+    } else {
+        Some(
+            state
+                .message_limits
+                .assert_project_may_invite(&project_id, &to_email)
+                .await
+                .map_err(domain_error_from_auth)?,
+        )
+    };
+
+    let Some(pool) = state.store.pg_pool() else {
+        // In-memory unit tests without a live PG/mail configuration preserve the legacy
+        // local state update.
+        member.invitation_email_sent = true;
+        if let Err(err) = state.store.upsert_team_member(member.clone()).await {
+            if let Some(permit) = invitation_permit {
+                state.message_limits.give_back_invitation(permit).await;
+            }
+            return Err(err);
+        }
+        return Ok(Json(json!({
+            "teamMemberId": member.id,
+            "email": member.email,
+            "sent": true,
+        })));
+    };
+
     let sent = if to_email.is_empty() {
         false
     } else {
-        let project_name = state
-            .store
-            .get_project(&project_id)
-            .await?
-            .map(|p| p.name)
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| "OneUptime".to_string());
+        let project_name = match state.store.get_project(&project_id).await {
+            Ok(project) => project
+                .map(|p| p.name)
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| "OneUptime".to_string()),
+            Err(err) => {
+                if let Some(permit) = invitation_permit {
+                    state.message_limits.give_back_invitation(permit).await;
+                }
+                return Err(err);
+            }
+        };
         let invited_by_name = match props.user_id.as_deref() {
-            Some(uid) if !uid.trim().is_empty() => state
-                .store
-                .get_user(uid)
-                .await?
-                .map(|u| u.name)
-                .filter(|n| !n.trim().is_empty()),
+            Some(uid) if !uid.trim().is_empty() => match state.store.get_user(uid).await {
+                Ok(inviter) => inviter.map(|u| u.name).filter(|n| !n.trim().is_empty()),
+                Err(err) => {
+                    if let Some(permit) = invitation_permit {
+                        state.message_limits.give_back_invitation(permit).await;
+                    }
+                    return Err(err);
+                }
+            },
             _ => None,
         };
         let home_url = format!(
@@ -3486,10 +3513,16 @@ async fn resend_invitation(
             let expires_at_ms = now_ms
                 .saturating_add(INVITATION_SSO_SIGN_IN_EXPIRY_DAYS.saturating_mul(86_400_000));
             if let Some(ref uid) = member.user_id {
-                state
+                if let Err(err) = state
                     .store
                     .save_registration_token(uid, &to_email, &token, expires_at_ms)
-                    .await?;
+                    .await
+                {
+                    if let Some(permit) = invitation_permit {
+                        state.message_limits.give_back_invitation(permit).await;
+                    }
+                    return Err(err);
+                }
             }
             let expires_at_unix = expires_at_ms / 1_000;
             let signing_key =
