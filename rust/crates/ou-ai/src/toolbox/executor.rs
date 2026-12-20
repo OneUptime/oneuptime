@@ -1,0 +1,823 @@
+//! Live PostgreSQL + ClickHouse `PgClickHouseToolExecutor` and dispatcher.
+
+use super::*;
+use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
+use crate::telemetry_read_scope::TelemetryScope;
+use async_trait::async_trait;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+// ============================================================================
+// Live PostgreSQL + ClickHouse Tool Executor
+// ============================================================================
+
+/// Caller permission & scoping context passed into [`PgClickHouseToolExecutor`].
+#[derive(Debug, Clone)]
+pub struct ToolCallerContext {
+    /// Scoped project UUID.
+    pub project_id: Uuid,
+    /// Optional signed-in user UUID (absent for autonomous runs).
+    pub user_id: Option<Uuid>,
+    /// Optional active `AIRun` UUID for run-only tools (`run_kubectl`, `run_infrastructure_command`).
+    pub ai_run_id: Option<Uuid>,
+    /// Whether mutating tools may execute (`false` in autonomous investigations).
+    pub allow_mutations: bool,
+    /// Optional user-permitted label IDs (empty = unrestricted in project).
+    pub allowed_label_ids: Vec<Uuid>,
+    /// The incident or alert a run reports on, when everyone who may read it reads the report:
+    /// the other private incidents and alerts of the project are then left out.
+    pub shared_report_of: Option<Uuid>,
+}
+
+/// What the tools that set things up create records with (Node's toolbox created them through
+/// each model's service): the app's own service, so every hook of a create runs, as `props` -
+/// the person the tool acts for, or the AI run.
+#[derive(Clone)]
+pub struct ToolRecordWriter {
+    /// The app's service, its create hooks registered.
+    pub service: Arc<ou_db_pg::PgService>,
+    /// Who creates: the person, or the run pinned to the project.
+    pub props: ou_db_pg::InteractionProps,
+}
+
+/// The service is the app's and the props a person's: only who creates is printed.
+impl std::fmt::Debug for ToolRecordWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolRecordWriter")
+            .field("user_id", &self.props.user_id)
+            .field("tenant_id", &self.props.tenant_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a tool that sets something up answers on a server that gave it nothing to create with.
+pub const TOOL_CREATES_NOT_WIRED_MESSAGE: &str =
+    "OneUptime AI cannot create records here: this tool was given no service to create them through.";
+
+/// Real production [`ObservabilityToolExecutor`] executing all 113 OneUptime AI tools
+/// against PostgreSQL, ClickHouse, and AI agent `RunnerJob` queues with a 45-second
+/// per-tool timeout (`#14463` Finding 4).
+#[derive(Debug, Clone)]
+pub struct PgClickHouseToolExecutor {
+    pub(super) pool: PgPool,
+    pub(super) clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+    pub(super) caller: ToolCallerContext,
+    pub(super) timeout: Duration,
+    /// What the tools that set things up create records with.
+    pub(super) writer: Option<ToolRecordWriter>,
+    /// The resources whose telemetry the person the tools run for may read, by telemetry
+    /// table; none for a run that reads the whole project's.
+    pub(super) telemetry_scopes: Option<BTreeMap<String, TelemetryScope>>,
+    /// What reads a cloud account live, when not the one the server installed.
+    pub(super) cloud_live_reader: Option<Arc<dyn crate::cloud_live_read::CloudLiveReader>>,
+    /// What reads the incidents domain (Setup Health), when not the one the server installed.
+    pub(super) incidents_tool_reader:
+        Option<Arc<dyn crate::incidents_tool_reads::IncidentsToolReader>>,
+    /// What reads connected code repositories, when not the ones the server installed.
+    pub(super) code_readers: Option<Arc<crate::code_task::RepositoryReaders>>,
+    /// When executing on behalf of a viewer, authorizes parent infrastructure resource lookups
+    /// through `PgService` under the viewer's `InteractionProps`.
+    pub(super) viewer_resource_access:
+        Option<(Arc<ou_db_pg::PgService>, ou_db_pg::InteractionProps)>,
+    /// The live reads this run made: commands of its own, counted against its quota.
+    pub(super) live_reads: Arc<std::sync::atomic::AtomicI64>,
+    /// Whether the spans of the company AI tools' services (their people's chats with Claude
+    /// Enterprise or Microsoft 365 Copilot) are read too: only for someone who may read them,
+    /// a project's owners and admins (`LlmConversationPrivacy`). Left out otherwise, and always
+    /// for a run as OneUptime, whose findings others read (`restrictSystemScope`).
+    pub(super) reads_company_ai_chats: bool,
+    /// Relays on-call policy runs created by `page_on_call_policy` into the record's feed.
+    pub(super) run_feed: OnCallRunFeedRelay,
+}
+
+/// Why a read of spans is not run: which services' chats it must leave out could not be read,
+/// and a read that cannot leave them out reads nothing (Node's lookup fails closed).
+pub const COMPANY_AI_CHATS_NOT_LEFT_OUT_MESSAGE: &str =
+    "These spans could not be read without the company AI tools' chats, so nothing was read.";
+
+/// The only telemetry table the company AI tools' chats are kept in.
+pub(super) const SPANS_TABLE: &str = "SpanItemV3";
+
+/// Why a telemetry query held to someone's resources is not run: it reads a table whose scope
+/// was not worked out, or is not of the shape the scope is written into.
+pub const TELEMETRY_NOT_HELD_MESSAGE: &str =
+    "This telemetry could not be read only from the resources you may read, so nothing was read.";
+
+impl PgClickHouseToolExecutor {
+    /// Creates a live executor backed by PostgreSQL and an optional ClickHouse query client.
+    pub fn new(
+        pool: PgPool,
+        clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+        caller: ToolCallerContext,
+    ) -> Self {
+        Self {
+            pool,
+            clickhouse,
+            caller,
+            timeout: TOOL_EXECUTION_TIMEOUT,
+            writer: None,
+            telemetry_scopes: None,
+            cloud_live_reader: None,
+            incidents_tool_reader: None,
+            code_readers: None,
+            viewer_resource_access: None,
+            live_reads: Arc::default(),
+            reads_company_ai_chats: false,
+            run_feed: OnCallRunFeedRelay::default(),
+        }
+    }
+
+    /// Relays on-call policy runs created by `page_on_call_policy` into `ou-domain-incidents`'
+    /// record feed (`OnCallDutyPolicyExecutionLogService.onCreateSuccess`).
+    #[must_use]
+    pub fn with_run_feed(mut self, run_feed: OnCallRunFeedRelay) -> Self {
+        self.run_feed = run_feed;
+        self
+    }
+
+    /// Reads the company AI tools' chats too: for someone who may read them
+    /// ([`crate::telemetry_read_scope::reads_company_ai_chats`]).
+    #[must_use]
+    pub fn reading_company_ai_chats(mut self) -> Self {
+        self.reads_company_ai_chats = true;
+        self
+    }
+
+    /// `sql`, the project's company AI tools' services left out when it reads spans and the
+    /// tools may not read those chats (`LlmConversationPrivacy`): beside the project's
+    /// condition, as a scope goes. A read of spans of any other shape is refused.
+    pub(super) async fn without_company_ai_chats(&self, sql: String) -> Result<String, String> {
+        if self.reads_company_ai_chats || !sql.contains(SPANS_TABLE) {
+            return Ok(sql);
+        }
+        let refused = || COMPANY_AI_CHATS_NOT_LEFT_OUT_MESSAGE.to_string();
+        let project = format!("projectId = '{}'", self.caller.project_id);
+        if ch_table_of(&sql).as_deref() != Some(SPANS_TABLE)
+            || sql.matches(project.as_str()).count() != 1
+        {
+            return Err(refused());
+        }
+        let restricted =
+            crate::insight_scan::restricted_service_ids(&self.pool, self.caller.project_id)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(%error, "the company AI tools' services were not read");
+                    refused()
+                })?;
+        if restricted.is_empty() {
+            return Ok(sql);
+        }
+        let mut left_out: Vec<String> = restricted
+            .iter()
+            .map(|id| format!("'{}'", ch_escape(&id.to_lowercase())))
+            .collect();
+        left_out.sort();
+        Ok(sql.replacen(
+            project.as_str(),
+            &format!(
+                "{project} AND primaryEntityId NOT IN ({})",
+                left_out.join(", ")
+            ),
+            1,
+        ))
+    }
+
+    /// Reads telemetry only from the resources `scopes` lets the person the tools run for read,
+    /// table by table (Node's `ToolArgs.scopeServiceIds`): a query of a table `scopes` does not
+    /// name is not run.
+    #[must_use]
+    pub fn with_telemetry_scopes(mut self, scopes: BTreeMap<String, TelemetryScope>) -> Self {
+        self.telemetry_scopes = Some(scopes);
+        self
+    }
+
+    /// `sql`, held to the resources whose telemetry the tools may read: its table's scope goes
+    /// beside its project's condition, the one place every telemetry query names its project.
+    /// A query whose table has no scope, or that is not of that shape, is refused.
+    pub(super) fn scoped_ch_sql(&self, sql: &str) -> Result<String, String> {
+        let Some(scopes) = &self.telemetry_scopes else {
+            return Ok(sql.to_string());
+        };
+        let not_held = || TELEMETRY_NOT_HELD_MESSAGE.to_string();
+        let table = ch_table_of(sql).ok_or_else(not_held)?;
+        let scope = scopes.get(&table).ok_or_else(not_held)?;
+        if scope.is_project_wide() {
+            return Ok(sql.to_string());
+        }
+        let project = format!("projectId = '{}'", self.caller.project_id);
+        if sql.matches(project.as_str()).count() != 1 {
+            return Err(not_held());
+        }
+        let mut held = vec![project.clone()];
+        held.extend(scope.conditions());
+        Ok(sql.replacen(project.as_str(), &held.join(" AND "), 1))
+    }
+
+    /// Reads cloud accounts live through `reader` rather than the server's.
+    #[must_use]
+    pub fn with_cloud_live_reader(
+        mut self,
+        reader: Arc<dyn crate::cloud_live_read::CloudLiveReader>,
+    ) -> Self {
+        self.cloud_live_reader = Some(reader);
+        self
+    }
+
+    /// Reads the incidents domain (Setup Health) through `reader` rather than the server's.
+    #[must_use]
+    pub fn with_incidents_tool_reader(
+        mut self,
+        reader: Arc<dyn crate::incidents_tool_reads::IncidentsToolReader>,
+    ) -> Self {
+        self.incidents_tool_reader = Some(reader);
+        self
+    }
+
+    /// Reads connected code repositories through `readers` rather than the server's.
+    #[must_use]
+    pub fn with_code_readers(mut self, readers: Arc<crate::code_task::RepositoryReaders>) -> Self {
+        self.code_readers = Some(readers);
+        self
+    }
+
+    /// Authorizes parent infrastructure resource reads for `query_resource_telemetry` as `props`.
+    #[must_use]
+    pub fn with_viewer_resource_access(
+        mut self,
+        service: Arc<ou_db_pg::PgService>,
+        props: ou_db_pg::InteractionProps,
+    ) -> Self {
+        self.viewer_resource_access = Some((service, props));
+        self
+    }
+
+    /// Creates the records the setup tools make through the app's `service`, as `props`, so
+    /// every hook of a create runs (Node created them through each model's service).
+    #[must_use]
+    pub fn with_record_writer(
+        mut self,
+        service: Arc<ou_db_pg::PgService>,
+        props: ou_db_pg::InteractionProps,
+    ) -> Self {
+        self.writer = Some(ToolRecordWriter { service, props });
+        self
+    }
+
+    /// Overrides the per-tool execution timeout (default 45 seconds).
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    async fn dispatch(
+        &self,
+        tool_name: &str,
+        args: &Value,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let write_set: HashSet<&str> = ALL_AI_WRITE_TOOL_NAMES.iter().copied().collect();
+        if write_set.contains(tool_name) && !self.caller.allow_mutations {
+            return Err(format!(
+                "Tool '{tool_name}' requires interactive user approval and cannot execute in read-only mode."
+            ));
+        }
+
+        if let Some(outcome) = self.dispatch_pg_read_tool(tool_name, args).await {
+            return outcome;
+        }
+        if let Some(outcome) = self.dispatch_clickhouse_read_tool(tool_name, args).await {
+            return outcome;
+        }
+        if let Some(outcome) = self.dispatch_run_only_tool(tool_name, args).await {
+            return outcome;
+        }
+        if let Some(outcome) = self.dispatch_write_tool(tool_name, args).await {
+            return outcome;
+        }
+        if write_set.contains(tool_name) {
+            return Ok(json_outcome(
+                json!({
+                    "status": "approval_required",
+                    "tool": tool_name,
+                    "projectId": self.caller.project_id.to_string(),
+                    "arguments": args,
+                    "message": format!("Action '{tool_name}' validated and ready for confirmed execution.")
+                }),
+                1,
+            ));
+        }
+        Err(format!("Unknown AI tool '{tool_name}'."))
+    }
+
+    async fn dispatch_pg_read_tool(
+        &self,
+        tool_name: &str,
+        args: &Value,
+    ) -> Option<Result<ToolExecutionOutcome, String>> {
+        Some(match tool_name {
+            "lookup_context" => self.tool_lookup_context(args).await,
+            "query_incidents" | "search_incidents" => self.tool_query_incidents(args).await,
+            "get_incident_timeline" => self.tool_incident_timeline(args).await,
+            "query_alerts" | "search_alerts" => self.tool_query_alerts(args).await,
+            "get_alert_timeline" => self.tool_alert_timeline(args).await,
+            "query_monitors" => self.tool_query_monitors(args).await,
+            "query_slos" => self.tool_query_slos(args).await,
+            "top_exceptions" => self.tool_top_exceptions(args).await,
+            "query_telemetry_resources" => self.tool_query_telemetry_resources(args).await,
+            "query_ai_insights" => self.tool_query_ai_insights(args).await,
+            "get_ai_investigation" => self.tool_get_ai_investigation(args).await,
+            "query_rum_applications" => {
+                self.tool_simple_table_query(
+                    "RumApplication",
+                    &["_id", "name", "slug", "description"],
+                    args,
+                )
+                .await
+            }
+            "query_cloud_accounts" => {
+                self.tool_simple_table_query(
+                    "CloudAccount",
+                    &["_id", "name", "provider", "accountIdentifier"],
+                    args,
+                )
+                .await
+            }
+            "query_cloud_resource" => {
+                self.tool_simple_table_query(
+                    "CloudResource",
+                    &["_id", "name", "resourceType", "provider", "region"],
+                    args,
+                )
+                .await
+            }
+            "query_scheduled_maintenance" => {
+                self.tool_simple_table_query(
+                    "ScheduledMaintenance",
+                    &["_id", "title", "description", "startsAt", "endsAt"],
+                    args,
+                )
+                .await
+            }
+            "query_on_call_policies" => {
+                self.tool_simple_table_query(
+                    "OnCallDutyPolicy",
+                    &["_id", "name", "description"],
+                    args,
+                )
+                .await
+            }
+            "get_on_call_status" => {
+                self.tool_simple_table_query(
+                    "OnCallDutyPolicySchedule",
+                    &["_id", "name", "description"],
+                    args,
+                )
+                .await
+            }
+            "query_on_call_pages" => {
+                self.tool_simple_table_query(
+                    "OnCallDutyPolicyExecutionLog",
+                    &[
+                        "_id",
+                        "status",
+                        "statusMessage",
+                        "aiHoldOutcome",
+                        "createdAt",
+                    ],
+                    args,
+                )
+                .await
+            }
+            "query_status_pages" => {
+                self.tool_simple_table_query(
+                    "StatusPage",
+                    &["_id", "name", "slug", "pageTitle"],
+                    args,
+                )
+                .await
+            }
+            "query_status_page_announcements" => {
+                self.tool_simple_table_query(
+                    "StatusPageAnnouncement",
+                    &["_id", "title", "description", "showAnnouncementAt"],
+                    args,
+                )
+                .await
+            }
+            "query_runbooks" => {
+                self.tool_simple_table_query(
+                    "Runbook",
+                    &["_id", "name", "description", "isEnabled"],
+                    args,
+                )
+                .await
+            }
+            "query_workflows" => {
+                self.tool_simple_table_query(
+                    "Workflow",
+                    &["_id", "name", "description", "isEnabled"],
+                    args,
+                )
+                .await
+            }
+            "query_probes" => self.tool_query_probes(args).await,
+            "query_teams" => {
+                self.tool_simple_table_query("Team", &["_id", "name", "description"], args)
+                    .await
+            }
+            "who_is_told" | "get_setup_health" => self.tool_incidents_read(tool_name, args).await,
+            "query_security_cases" => {
+                self.tool_simple_table_query(
+                    "SecurityCase",
+                    &["_id", "title", "status", "severity", "createdAt"],
+                    args,
+                )
+                .await
+            }
+            "query_security_playbooks" => {
+                self.tool_simple_table_query(
+                    "SecurityPlaybook",
+                    &["_id", "name", "description", "isEnabled"],
+                    args,
+                )
+                .await
+            }
+            "query_data_stores" => {
+                self.tool_simple_table_query(
+                    "DataStore",
+                    &["_id", "name", "provider", "sensitivity", "exposure"],
+                    args,
+                )
+                .await
+            }
+            "query_data_security_issues" => {
+                self.tool_simple_table_query(
+                    "DataSecurityIssue",
+                    &["_id", "title", "status", "severity", "checkId"],
+                    args,
+                )
+                .await
+            }
+            "query_data_store_access" => {
+                self.tool_simple_table_query(
+                    "DataStoreAccess",
+                    &["_id", "principal", "principalType", "accessLevel"],
+                    args,
+                )
+                .await
+            }
+            "query_data_security_proposals" => {
+                self.tool_simple_table_query(
+                    "DataSecurityAiProposal",
+                    &["_id", "title", "status", "proposalType"],
+                    args,
+                )
+                .await
+            }
+            "get_data_table_freshness" | "get_data_table_lineage" => {
+                self.tool_data_observability(tool_name, args).await
+            }
+            "list_code_repositories" => {
+                self.tool_simple_table_query(
+                    "CodeRepository",
+                    &[
+                        "_id",
+                        "name",
+                        "repositoryHostedAt",
+                        "organizationName",
+                        "repositoryName",
+                        "mainBranchName",
+                    ],
+                    args,
+                )
+                .await
+            }
+            "find_code_for_exception" | "search_code" | "read_code_file" => {
+                self.tool_code_read(tool_name, args).await
+            }
+            "find_workflow_components" => self.tool_find_workflow_components(args).await,
+            "check_workflow_draft" => Ok(Self::tool_check_workflow_draft(args)),
+            "draft_data_security_rule" => self.tool_draft_data_security_rule(args),
+            "search_docs" | "read_docs" | "find_dashboard_page" => {
+                self.tool_help_navigation(tool_name, args)
+            }
+            _ => return None,
+        })
+    }
+
+    async fn dispatch_clickhouse_read_tool(
+        &self,
+        tool_name: &str,
+        args: &Value,
+    ) -> Option<Result<ToolExecutionOutcome, String>> {
+        Some(match tool_name {
+            "search_logs" => self.tool_ch_search_logs(args).await,
+            "log_histogram" => self.tool_ch_log_histogram(args).await,
+            "query_metrics" => self.tool_ch_query_metrics(args).await,
+            "baseline_anomaly" => self.tool_ch_baseline_anomaly(args).await,
+            "query_traces" => self.tool_ch_query_traces(args).await,
+            "get_trace" => self.tool_ch_get_trace(args).await,
+            "recent_changes" => self.tool_recent_changes(args).await,
+            "get_change_details" => self.tool_ch_get_change_details(args).await,
+            "query_resource_telemetry" => self.tool_ch_resource_telemetry(args).await,
+            "query_rum_web_vitals" => self.tool_ch_rum_web_vitals(args).await,
+            "query_containers" => self.tool_ch_containers(args).await,
+            "query_network_transceivers" => self.tool_ch_network_transceivers(args).await,
+            "query_feature_flag_impact" => self.tool_ch_feature_flag_impact(args).await,
+            "get_profile_hotspots" | "compare_profiles" | "get_profile_function" => {
+                self.tool_ch_profiles(tool_name, args).await
+            }
+            "search_security_events" | "security_event_summary" | "security_entity_activity" => {
+                self.tool_ch_security_events(tool_name, args).await
+            }
+            "lookup_threat_intel" => self.tool_ch_threat_intel(args).await,
+            _ => return None,
+        })
+    }
+
+    async fn dispatch_run_only_tool(
+        &self,
+        tool_name: &str,
+        args: &Value,
+    ) -> Option<Result<ToolExecutionOutcome, String>> {
+        Some(match tool_name {
+            "list_command_targets" => self.tool_list_command_targets().await,
+            "run_kubectl" => self.tool_run_kubectl(args).await,
+            "run_infrastructure_command" => self.tool_run_infrastructure_command(args).await,
+            "roll_back_change" => self.tool_roll_back_change(args).await,
+            // A run that may use the project's MCP servers has a toolkit for them
+            // (`external_mcp::toolkit`), which answers these before they come here.
+            "list_mcp_tools" | "call_mcp_tool" | "call_mcp_tool_with_approval" => {
+                Err("No MCP server of this project can be used here.".to_string())
+            }
+            _ => return None,
+        })
+    }
+
+    async fn dispatch_write_tool(
+        &self,
+        tool_name: &str,
+        args: &Value,
+    ) -> Option<Result<ToolExecutionOutcome, String>> {
+        Some(match tool_name {
+            "create_incident" => self.tool_create_incident(args).await,
+            "acknowledge_incident" => self.tool_transition_incident(args, true).await,
+            "resolve_incident" => self.tool_transition_incident(args, false).await,
+            "create_alert" => self.tool_create_alert(args).await,
+            "acknowledge_alert" => self.tool_transition_alert(args, true).await,
+            "resolve_alert" => self.tool_transition_alert(args, false).await,
+            "create_incident_note" => self.tool_create_incident_note(args, false).await,
+            "post_incident_status_update" => self.tool_create_incident_note(args, true).await,
+            "create_alert_note" => self.tool_create_alert_note(args).await,
+            "change_incident_severity" => self.tool_change_incident_severity(args).await,
+            "start_investigation" => self.tool_start_investigation(args).await,
+            "run_runbook" => self.tool_run_runbook(args).await,
+            "page_on_call_policy" => self.tool_page_on_call_policy(args).await,
+            "add_security_case_note" => self.tool_add_security_case_note(args).await,
+            "invite_people" => {
+                self.run_setup_action(&crate::setup_actions::invite::InvitePeople, args)
+                    .await
+            }
+            "set_up_paging" => {
+                self.run_setup_action(&crate::setup_actions::paging::SetUpPaging, args)
+                    .await
+            }
+            "add_to_on_call_policy" => {
+                self.run_setup_action(&crate::setup_actions::paging::AddToOnCallPolicy, args)
+                    .await
+            }
+            "apply_setup_health_fix" => {
+                self.run_setup_action(&crate::setup_actions::health_fix::ApplySetupHealthFix, args)
+                    .await
+            }
+            "set_how_to_reach_me" => {
+                self.run_setup_action(&crate::setup_actions::ladder::SetHowToReachMe, args)
+                    .await
+            }
+            "create_workflow" => {
+                self.run_setup_action(&crate::setup_actions::workflow::CreateWorkflow, args)
+                    .await
+            }
+            "set_up_website_monitoring" => {
+                self.run_setup_action(&crate::setup_actions::website::SetUpWebsiteMonitoring, args)
+                    .await
+            }
+            "set_up_monitor" => {
+                self.run_setup_action(&crate::setup_actions::monitor::SetUpMonitor, args)
+                    .await
+            }
+            "set_up_service_monitor" => {
+                self.run_setup_action(
+                    &crate::setup_actions::service_monitor::SetUpServiceMonitor,
+                    args,
+                )
+                .await
+            }
+            "publish_status_page" => {
+                self.run_setup_action(&crate::setup_actions::status_page::PublishStatusPage, args)
+                    .await
+            }
+            "add_monitors_to_status_page" => {
+                self.run_setup_action(
+                    &crate::setup_actions::status_page::AddMonitorsToStatusPage,
+                    args,
+                )
+                .await
+            }
+            "set_up_slo" => {
+                self.run_setup_action(&crate::setup_actions::slo::SetUpSlo, args)
+                    .await
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// The production [`ObservabilityToolExecutor`] of `AiState`, shared by every project: each call
+/// runs read-only on PostgreSQL and ClickHouse for the project it names, as a
+/// [`PgClickHouseToolExecutor`] with no user, no AI run and no writes (#14408).
+#[derive(Debug, Clone)]
+pub struct ProjectScopedToolExecutor {
+    pub(super) pool: PgPool,
+    pub(super) clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+    /// Whether the company AI tools' chats are read too
+    /// ([`PgClickHouseToolExecutor::reading_company_ai_chats`]).
+    pub(super) reads_company_ai_chats: bool,
+}
+
+impl ProjectScopedToolExecutor {
+    /// Reads on `pool` and, for telemetry, `clickhouse`, leaving out the company AI tools'
+    /// chats.
+    pub fn new(pool: PgPool, clickhouse: Option<Arc<dyn ClickHouseQueryClient>>) -> Self {
+        Self {
+            pool,
+            clickhouse,
+            reads_company_ai_chats: false,
+        }
+    }
+
+    /// Reads the company AI tools' chats too: for someone who may read them
+    /// ([`crate::telemetry_read_scope::reads_company_ai_chats`]).
+    #[must_use]
+    pub fn reading_company_ai_chats(mut self) -> Self {
+        self.reads_company_ai_chats = true;
+        self
+    }
+
+    /// Whether telemetry (logs, metrics, traces, exceptions) can be read.
+    pub fn has_clickhouse(&self) -> bool {
+        self.clickhouse.is_some()
+    }
+}
+
+#[async_trait]
+impl ObservabilityToolExecutor for ProjectScopedToolExecutor {
+    async fn execute_observability_tool(
+        &self,
+        project_id: &str,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| format!("Invalid projectId '{project_id}'."))?;
+        let executor = PgClickHouseToolExecutor::new(
+            self.pool.clone(),
+            self.clickhouse.clone(),
+            ToolCallerContext {
+                project_id: project_uuid,
+                user_id: None,
+                ai_run_id: None,
+                allow_mutations: false,
+                allowed_label_ids: Vec::new(),
+                shared_report_of: None,
+            },
+        );
+        let executor = if self.reads_company_ai_chats {
+            executor.reading_company_ai_chats()
+        } else {
+            executor
+        };
+        executor
+            .execute_observability_tool(project_id, tool_name, arguments)
+            .await
+    }
+
+    fn for_company_ai_chat_readers(&self) -> Option<Arc<dyn ObservabilityToolExecutor>> {
+        Some(Arc::new(self.clone().reading_company_ai_chats()))
+    }
+}
+
+#[async_trait]
+impl ObservabilityToolExecutor for PgClickHouseToolExecutor {
+    async fn execute_observability_tool(
+        &self,
+        _project_id: &str,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let args_value = Value::Object(arguments.clone());
+        // A command waits for its agent to take it and to run it, on deadlines of its own.
+        if matches!(tool_name, "run_kubectl" | "run_infrastructure_command") {
+            return self.dispatch(tool_name, &args_value).await;
+        }
+        match tokio::time::timeout(self.timeout, self.dispatch(tool_name, &args_value)).await {
+            Ok(res) => res,
+            Err(_) => Err(format!(
+                "Tool '{tool_name}' timed out after {} seconds.",
+                self.timeout.as_secs()
+            )),
+        }
+    }
+}
+
+/// The one table a telemetry query reads: what follows its only ` FROM `; none for a query that
+/// reads more than one, or none.
+pub(super) fn ch_table_of(sql: &str) -> Option<String> {
+    let mut tables = sql.match_indices(" FROM ").map(|(at, from)| {
+        sql[at + from.len()..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect::<String>()
+    });
+    match (tables.next(), tables.next()) {
+        (Some(table), None) if !table.is_empty() => Some(table),
+        _ => None,
+    }
+}
+
+pub(super) fn json_outcome(val: Value, row_count: usize) -> ToolExecutionOutcome {
+    ToolExecutionOutcome {
+        success: true,
+        text: val.to_string(),
+        row_count: Some(row_count),
+        error_message: None,
+    }
+}
+
+pub(super) fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+pub(super) fn arg_uuid(args: &Value, key: &str) -> Option<Uuid> {
+    arg_str(args, key).and_then(|s| Uuid::parse_str(s).ok())
+}
+
+pub(super) fn arg_limit(args: &Value, default_val: i64, max_val: i64) -> i64 {
+    args.get("limit")
+        .and_then(Value::as_i64)
+        .unwrap_or(default_val)
+        .clamp(1, max_val)
+}
+
+pub(super) fn ch_escape(raw: &str) -> String {
+    raw.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+pub(super) fn parse_feature_flag_time_range(
+    args: &Value,
+) -> Result<(DateTime<Utc>, DateTime<Utc>), String> {
+    let parse_ts = |key: &str, example: &str| -> Result<Option<DateTime<Utc>>, String> {
+        let Some(raw) = arg_str(args, key) else {
+            return Ok(None);
+        };
+        let dt = DateTime::parse_from_rfc3339(raw)
+            .map(|dt| dt.with_timezone(&Utc))
+            .map_err(|_| {
+                format!("{key} \"{raw}\" is not a valid ISO 8601 timestamp (e.g. {example}).")
+            })?;
+        Ok(Some(dt))
+    };
+    let end = parse_ts("endTime", "2024-01-31T14:00:00Z")?.unwrap_or_else(Utc::now);
+    let start =
+        parse_ts("startTime", "2024-01-31T13:00:00Z")?.unwrap_or(end - ChronoDuration::hours(1));
+    if start >= end {
+        return Err("startTime must be before endTime.".to_string());
+    }
+    Ok((start.max(end - ChronoDuration::days(7)), end))
+}
+
+pub(super) fn ch_time_window(args: &Value, default_minutes: i64) -> (String, String) {
+    let now = Utc::now();
+    let mins = args
+        .get("timeRangeMinutes")
+        .and_then(Value::as_i64)
+        .unwrap_or(default_minutes)
+        .clamp(1, 30 * 24 * 60);
+    let start = arg_str(args, "startTime")
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|| now - ChronoDuration::minutes(mins));
+    let end = arg_str(args, "endTime")
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or(now);
+    (start.to_rfc3339(), end.to_rfc3339())
+}
