@@ -22,10 +22,9 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
-tower.workspace = true
-tracing.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
 tempfile.workspace = true
+tokio.workspace = true
+tower.workspace = true

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 /// The crates whose clients are not the app's. Every other crate of the
 /// workspace is the app's, a new one included.
-const NOT_THE_APPS: [&str; 6] = [
+const NOT_THE_APPS: [&str; 5] = [
     // The agent's, the CLI's and the probe's: outside #14233.
     "ou-agent",
     "ou-cli",
@@ -23,7 +23,6 @@ const NOT_THE_APPS: [&str; 6] = [
     // The Runner's: its clients trust the roots the Runner is given.
     "ou-runbook",
     // Test fixtures.
-    "ou-harness",
     "ou-testkit",
 ];
 
