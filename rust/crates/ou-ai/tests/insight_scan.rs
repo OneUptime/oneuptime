@@ -2111,6 +2111,292 @@ async fn ai_insights_files_metric_and_data_drift_once_a_day() -> TestResult {
     Ok(())
 }
 
+/// Hardened MetricDrift (#14347): excludes monotonic/cumulative counters (from both ClickHouse
+/// `MetricItemV3` and PostgreSQL `"MetricType"`), uptime series, near-zero idle jitter,
+/// high-variance bursty series (via `MetricBaselineHourly`'s `stddevPopMerge` and quantiles), and
+/// ephemeral/unattached containers or pod UIDs, while still filing genuine step-change
+/// regressions on stable workloads.
+#[tokio::test]
+async fn ai_insights_metric_drift_excludes_counters_uptime_jitter_bursty_and_ephemeral_containers(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let now = Utc::now();
+
+    // Seed PostgreSQL `"MetricType"` catalog entries for unit + monotonicity metadata.
+    for (name, unit, is_monotonic, temporality) in [
+        ("custom.requests", Some("1"), Some(true), Some("Cumulative")),
+        ("container.cpu.utilization", Some("1"), Some(false), None),
+        ("http.server.duration", Some("ms"), Some(false), None),
+        ("container.memory.percent", Some("%"), Some(false), None),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "MetricType" ("_id", "version", "projectId", "name", "unit", "isMonotonic", "aggregationTemporality")
+               VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(name)
+        .bind(unit)
+        .bind(is_monotonic)
+        .bind(temporality)
+        .execute(&pool)
+        .await?;
+    }
+
+    let stable_service_id = Uuid::new_v4().to_string();
+    let stable_docker_host_id = Uuid::new_v4().to_string();
+    let unattached_docker_host_id = Uuid::new_v4().to_string();
+    let oneoff_docker_host_id = Uuid::new_v4().to_string();
+    let ephemeral_pod_uid = Uuid::new_v4().to_string();
+
+    let mut metrics = Vec::new();
+    for index in 0..150_i64 {
+        let prior_at = now - Duration::days(10) + Duration::minutes(index);
+        let recent_at = now - Duration::days(2) + Duration::minutes(index);
+        let small_jitter = ((index % 5) - 2) as f64; // -2, -1, 0, +1, +2
+
+        // 1. Uptime clock (`container.uptime`) growing monotonically across weeks -> EXCLUDED.
+        for (at, value) in [
+            (prior_at, 100_000.0 + index as f64 * 60.0),
+            (recent_at, 800_000.0 + index as f64 * 60.0),
+        ] {
+            metrics.push(metric_row(
+                project_id,
+                &stable_docker_host_id,
+                "container.uptime",
+                at,
+                json!({ "resource.container.label.com.docker.compose.service": "api" }),
+                json!({ "primaryEntityType": "DockerHost", "metricPointType": "Gauge", "value": value }),
+            ));
+        }
+
+        // 2. Cumulative counter (`container.cpu.usage.total`, Sum + isMonotonic + Cumulative) -> EXCLUDED.
+        for (at, value) in [
+            (prior_at, 50_000.0 + index as f64 * 10.0),
+            (recent_at, 200_000.0 + index as f64 * 10.0),
+        ] {
+            metrics.push(metric_row(
+                project_id,
+                &stable_docker_host_id,
+                "container.cpu.usage.total",
+                at,
+                json!({ "resource.container.label.com.docker.compose.service": "api" }),
+                json!({
+                    "primaryEntityType": "DockerHost",
+                    "metricPointType": "Sum",
+                    "isMonotonic": true,
+                    "aggregationTemporality": "Cumulative",
+                    "value": value,
+                }),
+            ));
+        }
+
+        // 3. Non-obvious metric name marked monotonic+cumulative in PostgreSQL `"MetricType"` -> EXCLUDED.
+        for (at, value) in [(prior_at, 10_000.0), (recent_at, 25_000.0)] {
+            metrics.push(metric_row(
+                project_id,
+                &stable_service_id,
+                "custom.requests",
+                at,
+                json!({}),
+                json!({
+                    "primaryEntityType": "OpenTelemetry",
+                    "serviceEntityKey": "ek-svc-1",
+                    "metricPointType": "Gauge",
+                    "value": value,
+                }),
+            ));
+        }
+
+        // 4. Idle container gauge near-zero jitter (`0.01 -> 0.02`, +100% ratio) -> EXCLUDED.
+        for (at, value) in [(prior_at, 0.01), (recent_at, 0.02)] {
+            metrics.push(metric_row(
+                project_id,
+                &stable_docker_host_id,
+                "container.cpu.utilization",
+                at,
+                json!({ "resource.container.label.com.docker.compose.service": "api" }),
+                json!({
+                    "primaryEntityType": "DockerHost",
+                    "containerEntityKey": "ek-compose-1",
+                    "metricPointType": "Gauge",
+                    "value": value,
+                }),
+            ));
+        }
+
+        // 5. High-variance spiky batch CPU: prior 30% spikes (mean ~32, stddev ~41),
+        //    recent 50% spikes (mean ~50, +56%, stddev ~45) -> separation ~0.42σ < 1.0σ -> EXCLUDED.
+        let prior_burst = if index % 10 < 3 { 95.0 } else { 5.0 };
+        let recent_burst = if index % 10 < 5 { 95.0 } else { 5.0 };
+        for (at, value) in [(prior_at, prior_burst), (recent_at, recent_burst)] {
+            metrics.push(metric_row(
+                project_id,
+                &stable_service_id,
+                "batch.cpu.percent",
+                at,
+                json!({}),
+                json!({
+                    "primaryEntityType": "OpenTelemetry",
+                    "serviceEntityKey": "ek-svc-1",
+                    "metricPointType": "Gauge",
+                    "value": value,
+                }),
+            ));
+        }
+
+        // 6. Unattached ephemeral container on a DockerHost (no compose/deployment/service) -> EXCLUDED.
+        for (at, value) in [(prior_at, 30.0), (recent_at, 80.0)] {
+            metrics.push(metric_row(
+                project_id,
+                &unattached_docker_host_id,
+                "container.memory.percent",
+                at,
+                json!({ "resource.container.id": "a1b2c3d4e5f6" }),
+                json!({
+                    "primaryEntityType": "DockerHost",
+                    "containerEntityKey": "ek-unattached-1",
+                    "metricPointType": "Gauge",
+                    "value": value,
+                }),
+            ));
+        }
+
+        // 7. Docker Compose one-off container (`com.docker.compose.oneoff = "True"`) -> EXCLUDED.
+        for (at, value) in [(prior_at, 30.0), (recent_at, 80.0)] {
+            metrics.push(metric_row(
+                project_id,
+                &oneoff_docker_host_id,
+                "container.memory.percent",
+                at,
+                json!({
+                    "resource.container.label.com.docker.compose.service": "migrate",
+                    "resource.container.label.com.docker.compose.oneoff": "True",
+                }),
+                json!({
+                    "primaryEntityType": "DockerHost",
+                    "containerEntityKey": "ek-oneoff-1",
+                    "metricPointType": "Gauge",
+                    "value": value,
+                }),
+            ));
+        }
+
+        // 8. Series keyed by an ephemeral Kubernetes pod UID -> EXCLUDED.
+        for (at, value) in [(prior_at, 30.0), (recent_at, 80.0)] {
+            metrics.push(metric_row(
+                project_id,
+                &ephemeral_pod_uid,
+                "container.memory.percent",
+                at,
+                json!({
+                    "resource.k8s.pod.uid": ephemeral_pod_uid,
+                    "resource.k8s.deployment.name": "api",
+                }),
+                json!({
+                    "primaryEntityType": "KubernetesCluster",
+                    "k8sPodEntityKey": "ek-pod-1",
+                    "metricPointType": "Gauge",
+                    "value": value,
+                }),
+            ));
+        }
+
+        // 9. Genuine low-variance step-change latency regression on a stable service -> DETECTED!
+        for (at, value) in [
+            (prior_at, 100.0 + small_jitter * 2.0),
+            (recent_at, 170.0 + small_jitter * 2.0),
+        ] {
+            metrics.push(metric_row(
+                project_id,
+                &stable_service_id,
+                "http.server.duration",
+                at,
+                json!({}),
+                json!({
+                    "primaryEntityType": "OpenTelemetry",
+                    "serviceEntityKey": "ek-svc-1",
+                    "metricPointType": "Gauge",
+                    "value": value,
+                }),
+            ));
+        }
+
+        // 10. Genuine memory regression on a stable Docker Compose workload -> DETECTED!
+        for (at, value) in [
+            (prior_at, 30.0 + small_jitter),
+            (recent_at, 80.0 + small_jitter),
+        ] {
+            metrics.push(metric_row(
+                project_id,
+                &stable_docker_host_id,
+                "container.memory.percent",
+                at,
+                json!({
+                    "resource.container.id": "fedcba987654",
+                    "resource.container.label.com.docker.compose.service": "api",
+                }),
+                json!({
+                    "primaryEntityType": "DockerHost",
+                    "containerEntityKey": "ek-compose-1",
+                    "metricPointType": "Gauge",
+                    "value": value,
+                }),
+            ));
+        }
+    }
+
+    clickhouse
+        .insert_json_each_row_bytes("MetricItemV3", ndjson(&metrics).as_bytes())
+        .await?;
+
+    let claims: Arc<dyn ou_cache::AtomicCacheBackend> =
+        Arc::new(ou_cache::LocalCacheBackend::new(1000));
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    )
+    .with_look_claims(Arc::clone(&claims));
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 2, "{summary:?}");
+
+    let rows = insights(&pool, project_id).await?;
+    let mut fingerprints: Vec<String> = rows
+        .iter()
+        .filter(|row| {
+            row.try_get::<String, _>("insightType").ok().as_deref() == Some("MetricDrift")
+        })
+        .map(|row| row.try_get::<String, _>("fingerprint"))
+        .collect::<Result<_, _>>()?;
+    fingerprints.sort();
+    let mut expected = vec![
+        format!("metric-drift:container.memory.percent:{stable_docker_host_id}"),
+        format!("metric-drift:http.server.duration:{stable_service_id}"),
+    ];
+    expected.sort();
+    assert_eq!(fingerprints, expected);
+
+    let latency_row = rows
+        .iter()
+        .find(|row| {
+            row.try_get::<String, _>("fingerprint").ok().as_deref()
+                == Some(format!("metric-drift:http.server.duration:{stable_service_id}").as_str())
+        })
+        .ok_or("no http.server.duration drift filed")?;
+    let latency_evidence: Value = latency_row.try_get("evidence")?;
+    assert!(
+        latency_evidence["metricDrift"]["stddevSeparation"]
+            .as_f64()
+            .is_some_and(|s| s > 10.0),
+        "expected strong statistical separation in evidence: {latency_evidence}"
+    );
+    Ok(())
+}
+
 /// AI Insights' trace latency regression reads each service's p99 over the last hour and the
 /// 24 hours before from the span table's projection, and drills a regressed service down to
 /// its slowest operation's slowest trace and what that trace's span tree says (#14466 finding
