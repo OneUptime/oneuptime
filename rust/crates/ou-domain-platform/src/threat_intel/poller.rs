@@ -1,6 +1,7 @@
 //! `ThreatIntel:PollThreatIntelFeeds` (Node's `ThreatIntelFeedPoller`): every enabled feed that is
 //! due - one poll interval after its last poll - reads its source: a list at an https address
-//! ([`super::list_source`]) or a TAXII collection, below.
+//! ([`super::list_source`]), Google SecOps IOC matches ([`super::google_secops_source`]), a
+//! CrowdSec Local API decision stream ([`super::crowdsec_source`]), or a TAXII collection, below.
 //!
 //! Every minute the job takes the projects with a feed due, eight at a time, and each project's
 //! due feeds in turn, the longest overdue first, while the job has time; a feed left over is still
@@ -18,6 +19,7 @@
 //! is a newer version that makes the older one inactive, and a value an updated pattern no longer
 //! holds gets a revoked version of its own.
 
+use super::crowdsec_source::{describe_crowdsec_poll, poll_crowdsec, CrowdSecFeed};
 use super::enricher::invalidate_project_cache;
 use super::google_secops_source::{
     describe_google_secops_poll, poll_google_secops, GoogleSecOpsFeed,
@@ -73,10 +75,6 @@ pub mod feed_types {
     /// A CrowdSec Local API's decisions.
     pub const CROWDSEC: &str = "crowdsec";
 }
-
-/// What a CrowdSec feed says on its page: this server does not read it yet.
-pub const SOURCE_NOT_READ: &str =
-    "Reading this kind of feed is not done by this OneUptime server yet, so it holds no indicators.";
 
 /// The latest a STIX date is kept as (`MAX_INDICATOR_DATE_MILLIS`): ClickHouse's dates end, and
 /// feeds write 9999-12-31 for "never".
@@ -819,7 +817,42 @@ impl ThreatIntelPolls {
                 }
                 Ok(())
             }
-            _ => Err(SOURCE_NOT_READ.to_string()),
+            feed_types::CROWDSEC => {
+                let ch = self.clickhouse()?;
+                let now = js_now();
+                let result = poll_crowdsec(
+                    self.transport.as_ref(),
+                    ch,
+                    &CrowdSecFeed {
+                        id: feed.id,
+                        project_id: feed.project_id,
+                        name: feed.text("name").unwrap_or_default(),
+                        api_root_url: feed.text("apiRootUrl"),
+                        api_token: feed.text("apiToken"),
+                        indicator_confidence: feed.number("indicatorConfidence").unwrap_or(0),
+                        cursor: feed.text("cursor"),
+                    },
+                    now,
+                )
+                .await?;
+                let mut data = Map::from_iter([
+                    ("lastPolledAt".to_string(), json!(date_text(js_now()))),
+                    ("lastError".to_string(), Value::Null),
+                    (
+                        "lastPollSummary".to_string(),
+                        json!(describe_crowdsec_poll(&result)),
+                    ),
+                ]);
+                if let Some(cursor) = &result.cursor {
+                    data.insert("cursor".to_string(), json!(cursor));
+                }
+                self.update_feed(feed.id, data).await?;
+                if result.indicators > 0 || result.ended > 0 {
+                    invalidate_project_cache(feed.project_id);
+                }
+                Ok(())
+            }
+            _ => self.poll_taxii_feed(feed).await.map(|_| ()),
         }
     }
 
