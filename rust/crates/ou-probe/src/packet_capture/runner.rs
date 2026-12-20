@@ -326,6 +326,7 @@ impl ProcessPrivilegeInfo {
 }
 
 /// Parses `Uid:`, `CapEff:`, and `CapBnd:` from Linux `/proc/self/status` text without `unsafe`.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_proc_status_privileges(status: &str) -> Option<ProcessPrivilegeInfo> {
     let mut effective_uid: Option<u32> = None;
     let mut cap_eff: Option<u64> = None;

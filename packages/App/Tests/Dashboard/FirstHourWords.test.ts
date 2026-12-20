@@ -240,13 +240,13 @@ describe("what makes the words true", () => {
   test.each([
     [
       "IncidentOwner:SendCreatedResourceEmail",
-      "K::IncidentCreated",
+      "OwnerNotificationKind::IncidentCreated",
       "isOwnerNotifiedOfResourceCreation",
       "IncidentOwnerResourceCreated.hbs",
     ],
     [
       "AlertOwner:SendCreatedResourceEmail",
-      "K::AlertCreated",
+      "OwnerNotificationKind::AlertCreated",
       "isOwnerNotifiedOfAlertCreation",
       "AlertOwnerResourceCreated.hbs",
     ],

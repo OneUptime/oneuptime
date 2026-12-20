@@ -232,8 +232,16 @@ describe("Network Traffic docs: the probe's DNS lookups", () => {
   });
 
   test("the hosted global probes name public addresses only, as the probe decides", () => {
-    expect(readSource(PROBE_CONFIG)).toContain(
-      "looks_up_private_addresses: !(register_probe_key.is_some() && billing_enabled)",
+    const config: string = readSource(PROBE_CONFIG);
+
+    expect(config).toContain(
+      "let is_hosted_global_probe = register_probe_key.is_some() && billing_enabled;",
+    );
+    expect(config).toContain(
+      "parse_passive_receiver_settings(env, is_hosted_global_probe, &mut warnings)",
+    );
+    expect(config).toContain(
+      "looks_up_private_addresses: !is_hosted_global_probe,",
     );
     expect(section).toContain(
       "The global probes of a hosted OneUptime, which every account shares, look up public addresses only",
