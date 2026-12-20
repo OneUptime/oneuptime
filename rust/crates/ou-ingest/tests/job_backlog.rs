@@ -161,8 +161,17 @@ async fn every_job_the_routes_queue_is_on_a_queue_the_backlog_counts() -> TestRe
             json!({}),
         ),
         ("/probe/discovery-scan/result", json!({})),
-        ("/probe/packet-capture/capability", json!({})),
-        ("/probe/packet-capture/response/ingest", json!({})),
+        (
+            "/probe/packet-capture/capability",
+            json!({ "packetCaptureCapability": { "isEnabled": false } }),
+        ),
+        (
+            "/probe/packet-capture/response/ingest",
+            json!({
+                "packetCaptureId": "33333333-3333-4333-8333-333333333333",
+                "status": "Failed"
+            }),
+        ),
         ("/probe/openstack/checks/report", json!({})),
         ("/probe/data-security/result", json!({})),
         ("/probe/data-observability/result", json!({})),

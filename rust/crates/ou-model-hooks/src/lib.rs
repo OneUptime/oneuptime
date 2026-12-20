@@ -65,6 +65,7 @@ pub mod openstack_notice_deliveries;
 pub mod openstack_scoped_rules;
 pub mod owner_feeds;
 pub mod owner_picks;
+pub mod packet_capture;
 pub mod private_user_invitations;
 pub mod project_default_row;
 pub mod recommendation;
