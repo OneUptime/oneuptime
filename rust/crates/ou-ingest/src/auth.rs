@@ -2046,9 +2046,10 @@ impl TelemetryState {
         (state, key_store, buffer, enqueuer, oidc)
     }
 
-    /// Constructs a production `TelemetryState` backed by PostgreSQL (`PgJobEnqueuer`,
-    /// `PgDsymStore`, `PgSecondaryFeedStore`) and Valkey
-    /// (`ValkeyDedupStore`) with zero in-memory production stores.
+    /// Constructs a `TelemetryState` backed by PostgreSQL (`PgJobEnqueuer`,
+    /// `PgDsymStore`, `PgSecondaryFeedStore`) and optional Valkey
+    /// (`ValkeyDedupStore`, `ValkeyStreamReadingsStore`), falling back to local
+    /// in-memory dedup/stream ledgers when Valkey is unconfigured.
     pub fn postgres(
         key_store: Arc<dyn TelemetryKeyStore>,
         ingest_buffer: Arc<dyn IngestBuffer>,

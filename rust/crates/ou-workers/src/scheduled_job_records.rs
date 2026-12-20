@@ -16,9 +16,12 @@ use ou_admin::scheduled_jobs::{
     JobRunRecord, ScheduledJob, ScheduledJobsRead, ScheduledJobsSource, ScheduledJobsUnread,
 };
 use ou_cache::ValkeyCacheBackend;
+use sqlx::{PgPool, Row};
 
 use crate::cron::{CronExpression, JobDictionary, ScheduledJobRegistration};
-use crate::run_history::{ValkeyRunRecorder, RECORDS_SINCE_TTL_SECS, RECORD_SINCE};
+use crate::run_history::{
+    PgRunRecorder, ValkeyRunRecorder, RECORDS_SINCE_TTL_SECS, RECORD_SINCE, RECORD_TTL_SECS,
+};
 
 /// The jobs of `dictionary`, with their records in `valkey`.
 #[derive(Debug, Clone)]
@@ -146,6 +149,149 @@ impl ScheduledJobsSource for RegisteredJobRecords {
             .await
             .map_err(|err| ScheduledJobsUnread::RecordsUnreadable(err.to_string()))?;
         // A schedule many jobs share is worked out once.
+        let mut intervals: BTreeMap<String, Option<Duration>> = BTreeMap::new();
+        let jobs = registered
+            .into_iter()
+            .zip(records)
+            .map(|(job, record)| ScheduledJob {
+                interval: *intervals
+                    .entry(job.schedule.clone())
+                    .or_insert_with(|| longest_gap(&job.schedule, now)),
+                name: job.job_name,
+                schedule: job.schedule,
+                queue: job.queue_name.as_str().to_string(),
+                is_critical: job.is_critical,
+                dispatched_by: job.dispatched_by,
+                record,
+            })
+            .collect();
+        Ok(ScheduledJobsRead {
+            jobs,
+            records_since,
+        })
+    }
+}
+
+/// The scheduled jobs `dictionary` registers, with their run records stored in
+/// PostgreSQL (`ou_scheduled_job_runs`), for single-node zero-Valkey servers.
+#[derive(Debug, Clone)]
+pub struct PgRegisteredJobRecords {
+    dictionary: Arc<JobDictionary>,
+    pool: PgPool,
+    keys: PgRunRecorder,
+}
+
+impl PgRegisteredJobRecords {
+    /// The jobs `dictionary` registers, whose runs leave their records in `pool`.
+    pub fn new(dictionary: Arc<JobDictionary>, pool: PgPool) -> Self {
+        let keys = PgRunRecorder::new(pool.clone());
+        Self {
+            dictionary,
+            pool,
+            keys,
+        }
+    }
+
+    /// Reads records under `prefix`, for tests sharing a PostgreSQL database.
+    pub fn with_key_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.keys = self.keys.with_key_prefix(prefix);
+        self
+    }
+
+    async fn records(
+        &self,
+        jobs: &[ScheduledJobRegistration],
+        now: DateTime<Utc>,
+    ) -> Result<(DateTime<Utc>, Vec<Option<JobRunRecord>>), sqlx::Error> {
+        let since_row = sqlx::query(
+            r#"INSERT INTO "ou_scheduled_job_runs"
+               ("job_name", "attempted_at", "outcome", "updated_at")
+               VALUES ($1, $2, 'meta', $2)
+               ON CONFLICT ("job_name") DO UPDATE SET
+                   "attempted_at" = CASE
+                       WHEN "ou_scheduled_job_runs"."updated_at" < $2 - make_interval(secs => $3)
+                       THEN EXCLUDED."attempted_at"
+                       ELSE "ou_scheduled_job_runs"."attempted_at"
+                   END,
+                   "updated_at" = EXCLUDED."updated_at"
+               RETURNING "attempted_at""#,
+        )
+        .bind(self.keys.records_since_row_key())
+        .bind(now)
+        .bind(RECORDS_SINCE_TTL_SECS as f64)
+        .fetch_one(&self.pool)
+        .await?;
+        let records_since: DateTime<Utc> = since_row.try_get("attempted_at")?;
+
+        let keys: Vec<String> = jobs
+            .iter()
+            .map(|job| self.keys.row_key(&job.job_name))
+            .collect();
+        let rows = sqlx::query(
+            r#"SELECT "job_name", "attempted_at", "outcome", "started_at", "finished_at",
+                      "duration_ms", "succeeded_at", "failed_at", "error",
+                      "failures_in_a_row", "skips_in_a_row"
+               FROM "ou_scheduled_job_runs"
+               WHERE "job_name" = ANY($1::text[])
+                 AND "updated_at" >= $2 - make_interval(secs => $3)"#,
+        )
+        .bind(&keys)
+        .bind(now)
+        .bind(RECORD_TTL_SECS as f64)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut by_key: HashMap<String, JobRunRecord> = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let job_key: String = row.try_get("job_name")?;
+            let attempted_at: DateTime<Utc> = row.try_get("attempted_at")?;
+            let outcome_raw: String = row.try_get("outcome")?;
+            let outcome = matches!(
+                outcome_raw.as_str(),
+                "success" | "failed" | "timed-out" | "skipped"
+            )
+            .then_some(outcome_raw);
+            let error: Option<String> = row
+                .try_get::<Option<String>, _>("error")?
+                .filter(|v| !v.is_empty());
+            let duration_ms: Option<i64> = row
+                .try_get::<Option<i64>, _>("duration_ms")?
+                .filter(|took| *took >= 0);
+            let failures_in_a_row = row.try_get::<i64, _>("failures_in_a_row")?.max(0);
+            let skips_in_a_row = row.try_get::<i64, _>("skips_in_a_row")?.max(0);
+            by_key.insert(
+                job_key,
+                JobRunRecord {
+                    attempted_at: Some(attempted_at),
+                    outcome,
+                    started_at: row.try_get("started_at")?,
+                    finished_at: row.try_get("finished_at")?,
+                    duration_ms,
+                    succeeded_at: row.try_get("succeeded_at")?,
+                    failed_at: row.try_get("failed_at")?,
+                    error,
+                    failures_in_a_row,
+                    skips_in_a_row,
+                },
+            );
+        }
+
+        let records = keys.into_iter().map(|key| by_key.remove(&key)).collect();
+        Ok((records_since, records))
+    }
+}
+
+#[async_trait]
+impl ScheduledJobsSource for PgRegisteredJobRecords {
+    async fn read(&self, now: DateTime<Utc>) -> Result<ScheduledJobsRead, ScheduledJobsUnread> {
+        let registered = self.dictionary.scheduled_jobs();
+        if registered.is_empty() {
+            return Err(ScheduledJobsUnread::NoJobsHere);
+        }
+        let (records_since, records) = self
+            .records(&registered, now)
+            .await
+            .map_err(|err| ScheduledJobsUnread::RecordsUnreadable(err.to_string()))?;
         let mut intervals: BTreeMap<String, Option<Duration>> = BTreeMap::new();
         let jobs = registered
             .into_iter()

@@ -752,7 +752,6 @@ async fn a_maintenance_event_s_states_and_lines_and_every_feed_are_node_s() -> T
     .fetch_one(&pool)
     .await?;
     assert_eq!(current, ONGOING);
-    assert!(store.delete_timeline_row(kind, MAINTENANCE, LINE).await?);
 
     // Each record's feed, a state change in its own words, read back as a state change.
     let feeds = [

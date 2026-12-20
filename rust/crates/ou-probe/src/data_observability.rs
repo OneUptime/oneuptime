@@ -28,8 +28,8 @@ use ou_data_classifier::field_name_hints::hinted_data_type_ids;
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::masking::mask_value;
 use ou_database_agent::catalog::{
-    is_busy, is_busy_at_share, read_mysql_catalog, read_postgres_catalog, read_view_lineage_of,
-    CatalogRead, ViewLineage,
+    is_busy, read_mysql_catalog, read_postgres_catalog, read_view_lineage_of, CatalogRead,
+    ViewLineage,
 };
 use ou_database_agent::check_types::{
     asset_kind, ALL_DATA_CHECK_TYPES, MAX_ACCEPTED_VALUES, MAX_FAILING_ROWS,
@@ -1585,11 +1585,6 @@ fn read_lineage_rows(rows: &[Row], source: &str) -> Vec<CollectedLineageEdge> {
             })
         })
         .collect()
-}
-
-#[allow(dead_code)]
-fn _touch_busy_helper(a: &Cell, b: &Cell) -> bool {
-    is_busy_at_share(a, b)
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-//! How calls, texts and their callbacks are signed and checked: on-call keypad tokens,
+//! How calls, texts and their callbacks are signed and checked:
 //! Twilio's `X-Twilio-Signature`, Plivo's V3 signature and the SMS and call gateway's
 //! dual-lock status callbacks.
 
@@ -8,8 +8,7 @@ use hmac::{Hmac, Mac};
 use ou_http_kit::sign_oneuptime_webhook;
 use ou_notifications::{
     compute_twilio_signature, mask_twilio_account_sid, rewrite_twilio_public_path,
-    sign_keypad_token, verify_gateway_status_callback, verify_keypad_token,
-    verify_plivo_v3_signature, verify_twilio_webhook_signature,
+    verify_gateway_status_callback, verify_plivo_v3_signature, verify_twilio_webhook_signature,
     with_twilio_callback_retry_fragment,
 };
 use std::collections::BTreeMap;
@@ -32,75 +31,6 @@ fn hmac_sha256_base64(key: &str, data: &str) -> Result<String, hmac::digest::Inv
     let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key.as_bytes())?;
     mac.update(data.as_bytes());
     Ok(STANDARD.encode(mac.finalize().into_bytes()))
-}
-
-// ---------------------------------------------------------------- keypad tokens
-
-#[test]
-fn keypad_token_is_expiry_and_hmac_of_timeline_action_and_expiry() -> TestResult {
-    let token = sign_keypad_token("secret", "timeline-1", "acknowledge", 1_700_000_000);
-    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(b"secret")?;
-    mac.update(b"timeline-1:acknowledge:1700000000");
-    assert_eq!(
-        token,
-        format!("1700000000.{}", hex::encode(mac.finalize().into_bytes()))
-    );
-    Ok(())
-}
-
-#[test]
-fn keypad_token_verifies_for_its_action_until_it_expires() {
-    let token = sign_keypad_token("secret", "timeline-1", "acknowledge", 1_000);
-    assert!(verify_keypad_token(
-        "secret",
-        "timeline-1",
-        "acknowledge",
-        &token,
-        1_000
-    ));
-    assert!(!verify_keypad_token(
-        "secret",
-        "timeline-1",
-        "acknowledge",
-        &token,
-        1_001
-    ));
-    assert!(!verify_keypad_token(
-        "secret",
-        "timeline-1",
-        "resolve",
-        &token,
-        999
-    ));
-    assert!(!verify_keypad_token(
-        "other",
-        "timeline-1",
-        "acknowledge",
-        &token,
-        999
-    ));
-    assert!(!verify_keypad_token(
-        "secret",
-        "timeline-2",
-        "acknowledge",
-        &token,
-        999
-    ));
-}
-
-#[test]
-fn malformed_keypad_tokens_never_verify() {
-    let token = sign_keypad_token("secret", "t", "a", 5_000);
-    let signature = token.split_once('.').map(|(_, s)| s).unwrap_or_default();
-    for bad in [
-        "no-dot".to_owned(),
-        format!("soon.{signature}"),
-        format!("6000.{signature}"),
-        "5000.".to_owned(),
-        format!("5000.{}", &signature[1..]),
-    ] {
-        assert!(!verify_keypad_token("secret", "t", "a", &bad, 1), "{bad}");
-    }
 }
 
 // ---------------------------------------------------------------- Twilio

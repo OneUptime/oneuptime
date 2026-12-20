@@ -15,15 +15,11 @@
 //!   exact 2-minute TTL and 10-second per-process throttle whenever ClickHouse
 //!   pushes back or fails an insert.
 
-use crate::auth::{
-    BudgetRefusal, BudgetRefusalKind, BudgetScope, BudgetSignal, QueueShedder, RpmDecision,
-    RpmRateLimiter,
-};
+use crate::auth::{BudgetRefusal, BudgetRefusalKind, BudgetScope, BudgetSignal, QueueShedder};
 use crate::wal_writer::WalBatchWriter;
-use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{Duration as ChronoDuration, Utc};
 use fred::clients::Client;
-use fred::interfaces::{ClientLike, LuaInterface};
+use fred::interfaces::ClientLike;
 use fred::types::{ClusterHash, CustomCommand};
 use ou_admin::telemetry_refusals::{
     TelemetryIngestRefusalsFleet, TelemetryIngestRefusalsWrite,
@@ -34,8 +30,6 @@ use ou_config::EnvSource;
 use ou_db_ch::{is_permanent_clickhouse_insert_error, ClickHouseError};
 use ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY;
 use parking_lot::RwLock;
-use rand::Rng;
-use sha1::{Digest, Sha1};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::fmt;
@@ -45,156 +39,18 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 // ============================================================================
-// 1. ValkeyRpmLimiter (TelemetryIngestionKeyRateLimiter parity)
+// 1. ValkeyRpmLimiter (canonical implementation lives in `crate::key_rate_limit`)
 // ============================================================================
 
-/// Valkey key prefix for per-key RPM counters (`RATE_KEY_PREFIX`).
-pub const RPM_RATE_KEY_PREFIX: &str = "telemetry:ingestkey:rate:";
-/// Counter TTL in seconds (`RATE_TTL_SECONDS`: outlives the 60s window).
-pub const RPM_RATE_TTL_SECONDS: u64 = 120;
-/// Maximum randomized jitter added to `Retry-After` (`RETRY_AFTER_JITTER_MAX_SECONDS`).
-pub const RPM_RETRY_AFTER_JITTER_MAX_SECONDS: u64 = 15;
-/// Minimum interval between repeated Valkey unavailable warning logs (60s).
-const UNAVAILABLE_LOG_INTERVAL_MS: i64 = 60_000;
-
-/// Node's exact atomic increment-with-expire Lua script (`ATOMIC_INCR_WITH_EXPIRE_SCRIPT`).
-pub const ATOMIC_INCR_WITH_EXPIRE_LUA: &str =
-    "local total = redis.call('INCRBY', KEYS[1], ARGV[1]); if total == tonumber(ARGV[1]) then redis.call('EXPIRE', KEYS[1], ARGV[2]); end; return total";
+pub use crate::key_rate_limit::{
+    ValkeyRpmLimiter, KEY_RATE_PREFIX as RPM_RATE_KEY_PREFIX,
+    KEY_RATE_SCRIPT as ATOMIC_INCR_WITH_EXPIRE_LUA, KEY_RATE_TTL_SECONDS as RPM_RATE_TTL_SECONDS,
+    RETRY_AFTER_JITTER_MAX_SECONDS as RPM_RETRY_AFTER_JITTER_MAX_SECONDS,
+};
 
 /// Builds the Valkey key for `ingestion_key_id` in UTC minute bucket `minute_bucket`.
 pub fn rpm_rate_key(ingestion_key_id: &str, minute_bucket: i64) -> String {
     format!("{RPM_RATE_KEY_PREFIX}{ingestion_key_id}:{minute_bucket}")
-}
-
-/// Valkey-backed fixed-minute-window [`RpmRateLimiter`] matching Node's
-/// `TelemetryIngestionKeyRateLimiter`. Fails open when Valkey is unreachable.
-pub struct ValkeyRpmLimiter {
-    client: Client,
-    script_sha: String,
-    jitter_max_seconds: u64,
-    last_unavailable_log_ms: AtomicI64,
-}
-
-impl fmt::Debug for ValkeyRpmLimiter {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ValkeyRpmLimiter")
-            .field("jitter_max_seconds", &self.jitter_max_seconds)
-            .finish_non_exhaustive()
-    }
-}
-
-impl ValkeyRpmLimiter {
-    /// Creates a new `ValkeyRpmLimiter` with Node's default jitter (`0..=15s`).
-    pub fn new(client: Client) -> Self {
-        Self::with_jitter(client, RPM_RETRY_AFTER_JITTER_MAX_SECONDS)
-    }
-
-    /// Creates a `ValkeyRpmLimiter` with explicit max jitter seconds (`0` for deterministic tests).
-    pub fn with_jitter(client: Client, jitter_max_seconds: u64) -> Self {
-        let script_sha = hex::encode(Sha1::digest(ATOMIC_INCR_WITH_EXPIRE_LUA.as_bytes()));
-        Self {
-            client,
-            script_sha,
-            jitter_max_seconds,
-            last_unavailable_log_ms: AtomicI64::new(0),
-        }
-    }
-
-    fn log_unavailable(&self, ingestion_key_id: &str, err: &dyn fmt::Display) {
-        let now_ms = Utc::now().timestamp_millis();
-        let last = self.last_unavailable_log_ms.load(Ordering::Relaxed);
-        if now_ms.saturating_sub(last) < UNAVAILABLE_LOG_INTERVAL_MS {
-            return;
-        }
-        self.last_unavailable_log_ms
-            .store(now_ms, Ordering::Relaxed);
-        tracing::warn!(
-            ingestion_key_id,
-            error = %err,
-            "ValkeyRpmLimiter: counter failed for ingestion key; admitting request unthrottled"
-        );
-    }
-
-    fn seconds_until_window_end(&self, now_ms: i64) -> u64 {
-        let ms_into = now_ms.rem_euclid(60_000);
-        let remaining_ms = 60_000 - ms_into;
-        let base = u64::try_from((remaining_ms + 999) / 1000)
-            .unwrap_or(1)
-            .max(1);
-        let jitter = if self.jitter_max_seconds > 0 {
-            rand::thread_rng().gen_range(0..=self.jitter_max_seconds)
-        } else {
-            0
-        };
-        base.saturating_add(jitter)
-    }
-
-    /// Consumes 1 request at `now` (exposed for deterministic window testing).
-    pub async fn consume_at(
-        &self,
-        ingestion_key_id: &str,
-        limit_per_minute: u64,
-        now: DateTime<Utc>,
-    ) -> RpmDecision {
-        if limit_per_minute == 0 {
-            return RpmDecision::Allowed;
-        }
-        if !self.client.is_connected() {
-            return RpmDecision::CounterUnavailable;
-        }
-        let now_ms = now.timestamp_millis();
-        let minute_bucket = now_ms.div_euclid(60_000);
-        let key = rpm_rate_key(ingestion_key_id, minute_bucket);
-        let keys = vec![key];
-        let args = vec!["1".to_string(), RPM_RATE_TTL_SECONDS.to_string()];
-
-        let raw: Result<i64, fred::error::Error> = match self
-            .client
-            .evalsha::<i64, _, _, _>(&self.script_sha, keys.clone(), args.clone())
-            .await
-        {
-            Err(err) if err.details().contains("NOSCRIPT") => {
-                self.client
-                    .eval(ATOMIC_INCR_WITH_EXPIRE_LUA, keys, args)
-                    .await
-            }
-            other => other,
-        };
-
-        match raw {
-            Ok(total) => {
-                let total_u64 = u64::try_from(total.max(0)).unwrap_or(0);
-                if total_u64 > limit_per_minute {
-                    let first_in_window = total_u64 == limit_per_minute.saturating_add(1);
-                    if first_in_window {
-                        tracing::warn!(
-                            ingestion_key_id,
-                            limit_per_minute,
-                            "ValkeyRpmLimiter: ingestion key exceeded per-minute request ceiling"
-                        );
-                    }
-                    RpmDecision::RateLimited {
-                        retry_after_seconds: self.seconds_until_window_end(now_ms),
-                        first_in_window,
-                    }
-                } else {
-                    RpmDecision::Allowed
-                }
-            }
-            Err(err) => {
-                self.log_unavailable(ingestion_key_id, &err);
-                RpmDecision::CounterUnavailable
-            }
-        }
-    }
-}
-
-#[async_trait]
-impl RpmRateLimiter for ValkeyRpmLimiter {
-    async fn consume(&self, ingestion_key_id: &str, limit_per_minute: u64) -> RpmDecision {
-        self.consume_at(ingestion_key_id, limit_per_minute, Utc::now())
-            .await
-    }
 }
 
 // ============================================================================

@@ -53,15 +53,17 @@ use uuid::Uuid;
 pub(crate) const BATCH_LIMIT: i64 = 500;
 const MAX_DELIVERY_ATTEMPTS: i32 = 5;
 
-/// Registers the [`JobDomain::OwnerNotifications`] executor covering all 65
-/// dispatched owner notification jobs and `OwnerNotifications:Dispatch`.
+/// Registers the [`JobDomain::OwnerNotifications`] executor covering the
+/// `ou-workers`-owned dispatched owner notification jobs and
+/// `OwnerNotifications:Dispatch` (unresolved reminder jobs are owned and
+/// registered by `ou-domain-incidents`).
 pub fn register(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     let executor: Arc<dyn DomainJobExecutor> =
         Arc::new(OwnerNotificationsExecutor::new(deps.clone()));
     registry.register_domain(JobDomain::OwnerNotifications, executor);
 }
 
-/// Executes every dispatched owner notification job against PostgreSQL.
+/// Executes `ou-workers`-owned dispatched owner notification jobs against PostgreSQL.
 #[derive(Debug, Clone)]
 pub struct OwnerNotificationsExecutor {
     deps: ExecutorDeps,
@@ -69,7 +71,8 @@ pub struct OwnerNotificationsExecutor {
 }
 
 impl OwnerNotificationsExecutor {
-    /// Creates an [`OwnerNotificationsExecutor`] indexed across all 65 dispatched owner jobs.
+    /// Creates an [`OwnerNotificationsExecutor`] indexed across the 65 dispatched owner job
+    /// specifications (unresolved reminder jobs are handled by `ou-domain-incidents`).
     pub fn new(deps: ExecutorDeps) -> Self {
         let jobs_by_name = all_owner_notification_jobs()
             .into_iter()
@@ -740,7 +743,7 @@ pub(crate) async fn mark_bool_column_true(
 }
 
 // ============================================================================
-// Top-level job dispatcher (ALL 65 jobs — ZERO generic settlement fallback)
+// Top-level job dispatcher (`ou-workers`-owned owner jobs — zero generic settlement fallback)
 // ============================================================================
 
 /// Returns `true` if `job_name` has a real delivery handler in this executor. The unresolved

@@ -62,7 +62,7 @@ const RULE_CASES: string = path.join(
 // Where a run's decisions are made, and refused (SELF_APPROVAL_REFUSED_MESSAGE).
 const RUN_API_SOURCE: string = path.join(
   REPOSITORY_ROOT,
-  "rust/crates/ou-domain-platform/src/security_data.rs",
+  "rust/crates/ou-domain-platform/src/security_data/mod.rs",
 );
 const REPORT_PARSER_SOURCE: string = path.join(
   REPOSITORY_ROOT,

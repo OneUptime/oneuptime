@@ -1173,7 +1173,7 @@ describe("SecurityEventsEmptyState", () => {
       const featuresSource: string = fs.readFileSync(
         path.resolve(
           __dirname,
-          "../../../../../rust/crates/ou-app/src/features.rs",
+          "../../../../../rust/crates/ou-app/src/features/core_and_notifications.rs",
         ),
         "utf8",
       );

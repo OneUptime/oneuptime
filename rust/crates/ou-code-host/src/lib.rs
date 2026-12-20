@@ -27,9 +27,10 @@
 //! - [`webhooks`]: GitLab's, Forgejo's and Gitea's webhooks, read into one shape
 //!   (`GitLabWebhookParser`, `ForgejoWebhookParser`).
 //!
-//! What reads and writes OneUptime's database is built only with the `server` feature,
-//! on by default. Without it, only the Git-server clients are built, as the Runner links
-//! them.
+//! What reads and writes OneUptime's database and talks to Git hosts over HTTPS is built
+//! only with the `server` feature, on by default. Without it, only the pure code-host
+//! domain types (`allowance`, `ci_status`, `code_owners`, `declared_code`, `kind`,
+//! `pull_request_state`, and `task_type`) are built.
 
 pub mod allowance;
 pub mod ci_status;

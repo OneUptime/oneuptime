@@ -28,7 +28,6 @@ use crate::host::{
     parse_connection_test_job as parse_host_connection_test_job, HostCollectorDeps,
     HostCollectorRouter, HostCollectorState, HOST_PROBE_COLLECTION_CONCURRENCY,
 };
-use crate::monitors::MonitorExecutor;
 use crate::openstack::checks::OpenStackCheckDeps;
 use crate::openstack::types::{
     normalize_openstack_auth_url, OpenStackApiCheckJob, OpenStackApiCheckResult,
@@ -118,8 +117,6 @@ impl Drop for RunningSetGuard {
 pub struct AgentlessCoordinator {
     config: ProbeConfig,
     client: ProbeApiClient,
-    #[allow(dead_code)]
-    executor: MonitorExecutor,
     pending_work: ProbePendingWorkGate,
     server_busy: ServerBusyTracker,
     running_discovery_scans: Arc<Mutex<BTreeSet<String>>>,
@@ -162,7 +159,6 @@ impl AgentlessCoordinator {
     pub fn new(
         config: ProbeConfig,
         client: ProbeApiClient,
-        executor: MonitorExecutor,
         pending_work: ProbePendingWorkGate,
         server_busy: ServerBusyTracker,
     ) -> Self {
@@ -176,7 +172,6 @@ impl AgentlessCoordinator {
         Self {
             config,
             client,
-            executor,
             pending_work,
             server_busy,
             running_discovery_scans: Arc::default(),
@@ -2348,11 +2343,9 @@ mod tests {
         ]);
         let cfg = ProbeConfig::from_env(&env, None)?;
         let client = ProbeApiClient::new(&cfg)?;
-        let exec = MonitorExecutor::from_config(&cfg);
         let coord = AgentlessCoordinator::new(
             cfg,
             client,
-            exec,
             ProbePendingWorkGate::new(),
             ServerBusyTracker::new(),
         );
@@ -2574,10 +2567,9 @@ mod tests {
         ]);
         let cfg = ProbeConfig::from_env(&env, None)?;
         let client = ProbeApiClient::new(&cfg)?;
-        let exec = MonitorExecutor::from_config(&cfg);
         let busy = ServerBusyTracker::new();
         let coord =
-            AgentlessCoordinator::new(cfg, client, exec, ProbePendingWorkGate::new(), busy.clone());
+            AgentlessCoordinator::new(cfg, client, ProbePendingWorkGate::new(), busy.clone());
 
         // Packet captures note the busy answer but do not wait it out: their list request is
         // also what keeps the running captures alive on the server (`FetchPacketCaptures.ts`).
@@ -2668,11 +2660,9 @@ mod tests {
         ]);
         let cfg = ProbeConfig::from_env(&env, None)?;
         let client = ProbeApiClient::new(&cfg)?;
-        let exec = MonitorExecutor::from_config(&cfg);
         let coord = AgentlessCoordinator::new(
             cfg,
             client,
-            exec,
             ProbePendingWorkGate::new(),
             ServerBusyTracker::new(),
         );
@@ -2889,11 +2879,9 @@ mod tests {
         ]);
         let cfg = ProbeConfig::from_env(&env, None)?;
         let client = ProbeApiClient::new(&cfg)?;
-        let exec = MonitorExecutor::from_config(&cfg);
         let coord = AgentlessCoordinator::new(
             cfg,
             client,
-            exec,
             ProbePendingWorkGate::new(),
             ServerBusyTracker::new(),
         );
@@ -3045,11 +3033,9 @@ mod tests {
         ]);
         let cfg = ProbeConfig::from_env(&env, None)?;
         let client = ProbeApiClient::new(&cfg)?;
-        let exec = MonitorExecutor::from_config(&cfg);
         let coord = AgentlessCoordinator::new(
             cfg,
             client,
-            exec,
             ProbePendingWorkGate::new(),
             ServerBusyTracker::new(),
         );
@@ -3264,11 +3250,9 @@ mod tests {
         ]);
         let cfg = ProbeConfig::from_env(&env, None)?;
         let client = ProbeApiClient::new(&cfg)?;
-        let exec = MonitorExecutor::from_config(&cfg);
         let coord = AgentlessCoordinator::new(
             cfg,
             client,
-            exec,
             ProbePendingWorkGate::new(),
             ServerBusyTracker::new(),
         );
@@ -3494,11 +3478,9 @@ mod tests {
         ]);
         let cfg = ProbeConfig::from_env(&env, None)?;
         let client = ProbeApiClient::new(&cfg)?;
-        let exec = MonitorExecutor::from_config(&cfg);
         let coord = AgentlessCoordinator::new(
             cfg,
             client,
-            exec,
             ProbePendingWorkGate::new(),
             ServerBusyTracker::new(),
         );
@@ -3675,11 +3657,9 @@ mod tests {
         ]);
         let cfg = ProbeConfig::from_env(&env, None)?;
         let client = ProbeApiClient::new(&cfg)?;
-        let exec = MonitorExecutor::from_config(&cfg);
         let coord = AgentlessCoordinator::new(
             cfg,
             client,
-            exec,
             ProbePendingWorkGate::new(),
             ServerBusyTracker::new(),
         );
@@ -3906,11 +3886,9 @@ mod tests {
         ]);
         let cfg = ProbeConfig::from_env(&env, None)?;
         let client = ProbeApiClient::new(&cfg)?;
-        let exec = MonitorExecutor::from_config(&cfg);
         let coord = AgentlessCoordinator::new(
             cfg,
             client,
-            exec,
             ProbePendingWorkGate::new(),
             ServerBusyTracker::new(),
         );
@@ -4136,11 +4114,9 @@ mod tests {
         ]);
         let cfg = ProbeConfig::from_env(&env, None)?;
         let client = ProbeApiClient::new(&cfg)?;
-        let exec = MonitorExecutor::from_config(&cfg);
         let coord = AgentlessCoordinator::new(
             cfg,
             client,
-            exec,
             ProbePendingWorkGate::new(),
             ServerBusyTracker::new(),
         );
@@ -4399,11 +4375,9 @@ mod tests {
         ]);
         let cfg = ProbeConfig::from_env(&env, None)?;
         let client = ProbeApiClient::new(&cfg)?;
-        let exec = MonitorExecutor::from_config(&cfg);
         let coord = AgentlessCoordinator::new(
             cfg,
             client,
-            exec,
             ProbePendingWorkGate::new(),
             ServerBusyTracker::new(),
         );

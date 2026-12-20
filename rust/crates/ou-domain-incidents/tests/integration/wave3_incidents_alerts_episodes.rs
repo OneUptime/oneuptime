@@ -30,8 +30,8 @@ use ou_domain_incidents::state::{
     WhoWasToldEntry, WriteSource,
 };
 use ou_domain_incidents::state_timeline::{
-    can_access_related_record, decide_state_row_delete, NumberPrefixUtil, StateMoveState,
-    StateMoveUtil, StateRowDeleteEffect, StateTransitionRequest, StateTransitionSideEffects,
+    can_access_related_record, NumberPrefixUtil, StateMoveState, StateMoveUtil,
+    StateTransitionRequest, StateTransitionSideEffects,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -217,24 +217,6 @@ async fn state_timeline_monotonicity_numbering_privacy_and_deletion_invariants()
         2
     );
 
-    // Delete decisions.
-    assert_eq!(
-        decide_state_row_delete(false, false),
-        StateRowDeleteEffect::OnlyState
-    );
-    assert_eq!(
-        decide_state_row_delete(false, true),
-        StateRowDeleteEffect::NothingMoves
-    );
-    assert_eq!(
-        decide_state_row_delete(true, false),
-        StateRowDeleteEffect::PreviousIsCurrentAgain
-    );
-    assert_eq!(
-        decide_state_row_delete(true, true),
-        StateRowDeleteEffect::PreviousTakesOver
-    );
-
     // Privacy filter.
     let priv_scope = PrivacyScope {
         is_private: true,
@@ -342,13 +324,6 @@ async fn state_timeline_monotonicity_numbering_privacy_and_deletion_invariants()
         .await?;
     assert_eq!(r1.state_id, ST_CREATED);
 
-    // Deleting sole remaining row MUST fail!
-    assert!(state
-        .timeline_engine
-        .delete_timeline_row(StateTimelineRecordKind::Incident, INC_1, &r1.id)
-        .await
-        .is_err());
-
     clock.advance(Duration::minutes(5));
     let r2 = state
         .timeline_engine
@@ -421,21 +396,11 @@ async fn state_timeline_monotonicity_numbering_privacy_and_deletion_invariants()
         .await?;
     assert_eq!(reopen.state_id, ST_CREATED);
 
-    // Retention purge preserves the current state row!
-    let purged = state
-        .timeline_engine
-        .purge_rows_older_than(
-            StateTimelineRecordKind::Incident,
-            INC_1,
-            t0 + Duration::hours(1),
-        )
-        .await?;
-    assert_eq!(purged, 3);
     let remaining = inc_store
         .list_timeline_rows(StateTimelineRecordKind::Incident, INC_1)
         .await?;
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0].id, reopen.id);
+    assert_eq!(remaining.len(), 4);
+    assert_eq!(remaining[3].id, reopen.id);
     Ok(())
 }
 

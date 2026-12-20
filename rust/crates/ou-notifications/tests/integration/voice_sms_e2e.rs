@@ -12,12 +12,11 @@ use ou_http_kit::{sign_oneuptime_webhook, AllowlistEntry, SsrfPolicy};
 use ou_markdown::{MAX_CALL_TWIML_LENGTH, MAX_SMS_LENGTH};
 use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, build_twiml_for_call, compute_twilio_signature,
-    mask_twilio_account_sid, resolve_spoken_voice, rewrite_twilio_public_path, sign_keypad_token,
-    verify_gateway_status_callback, verify_keypad_token, verify_plivo_v3_signature,
-    verify_twilio_webhook_signature, with_twilio_callback_retry_fragment,
-    AlternativeProviderConfig, AlternativeTelephonyDispatcher, CallAndSmsGatewayClient,
-    CallAndSmsGatewayEvent, GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput,
-    TelephonyProviderKind, TwilioClient, TwimlStep,
+    mask_twilio_account_sid, resolve_spoken_voice, rewrite_twilio_public_path,
+    verify_gateway_status_callback, verify_plivo_v3_signature, verify_twilio_webhook_signature,
+    with_twilio_callback_retry_fragment, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
+    CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayActionLinks, GatewayInLanguage,
+    GatewayPayloadInput, TelephonyProviderKind, TwilioClient, TwimlStep,
 };
 use serde_json::json;
 use sha2::Sha256;
@@ -93,28 +92,7 @@ fn twiml_builder_speech_voices_and_4000_byte_fit() {
 }
 
 #[test]
-fn keypad_tokens_twilio_signature_and_plivo_v3_signature() -> TestResult {
-    let secret = "keypad-hmac-secret";
-    let now = 1_700_000_000i64;
-    let tok = sign_keypad_token(secret, "tl-42", "ack", now + 300);
-    assert!(verify_keypad_token(secret, "tl-42", "ack", &tok, now));
-    assert!(!verify_keypad_token(
-        secret,
-        "tl-42",
-        "ack",
-        &tok,
-        now + 301
-    ));
-    assert!(!verify_keypad_token(secret, "tl-99", "ack", &tok, now));
-    assert!(!verify_keypad_token("wrong", "tl-42", "ack", &tok, now));
-    assert!(!verify_keypad_token(
-        secret,
-        "tl-42",
-        "ack",
-        "malformed",
-        now
-    ));
-
+fn twilio_signature_and_plivo_v3_signature() -> TestResult {
     // Twilio URL rewriting, masking, retry fragment & signature verification
     assert_eq!(
         rewrite_twilio_public_path("/api/notification/call/status-callback/tok"),

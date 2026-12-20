@@ -4,15 +4,7 @@
 //! custom-domain fallback dispatch, root feed/discovery endpoints, and static-allowlist
 //! `/install/:name[/:file]` script host (`#13756`).
 
-use crate::feeds::{
-    calendar_etag, format_rfc2822_utc, if_none_match_matches, render_public_dashboard_llms_txt,
-    render_status_page_llms_txt, render_status_page_maintenance_ics, render_status_page_rss_xml,
-    rss_etag, StatusPageMaintenanceFeedData, StatusPageRssFeedData, LLMS_TXT_CACHE_CONTROL,
-    MAINTENANCE_CALENDAR_CACHE_CONTROL, MAINTENANCE_CALENDAR_FILE_NAME,
-    MAINTENANCE_CALENDAR_RESPONSE_MAX_AGE_SECONDS, PRIVATE_FEED_CACHE_CONTROL,
-    PUBLIC_STATUS_PAGE_RSS_CACHE_CONTROL, STATUS_PAGE_CALENDAR_EVENT_NOT_FOUND_MESSAGE,
-    STATUS_PAGE_CALENDAR_NOT_FOUND_MESSAGE, STATUS_PAGE_CALENDAR_SIGN_IN_MESSAGE,
-};
+use crate::feeds::{StatusPageMaintenanceFeedData, StatusPageRssFeedData};
 use crate::ingress::{
     apply_static_asset_headers, content_type_for_path, is_primary_host, serve_precompressed_file,
     static_asset_cache_key, EdgeRateLimiter,
@@ -24,23 +16,34 @@ use crate::public_pages::{
 use crate::tls::normalize_hostname;
 use async_trait::async_trait;
 use axum::body::Body;
-use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::Router;
 use bytes::Bytes;
-use chrono::{Duration, Utc};
 use ou_config::EnvSource;
 use ou_security::OnCallCalendarFeedRateLimit;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::fmt;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+
+mod branding_and_resolver;
+mod feeds;
+mod install_scripts;
+
+pub use branding_and_resolver::{
+    apply_product_branding_to_manifest, replace_product_name_words, request_access_token,
+    CustomDomainKind, DefaultProductBrandingProvider, FrontendDomainResolver, ProductBranding,
+    ProductBrandingProvider, PublicDashboardDocumentMeta, RequestSession, SessionReadError,
+    StaticProductBrandingProvider, StatusPageDocumentMeta, DEFAULT_PRODUCT_NAME,
+    NOT_A_MASTER_ADMIN_MESSAGE,
+};
+pub use install_scripts::{
+    get_install_script_entry, get_install_script_file, install_not_found_text, served_version,
+    stamp_diagnose_script, InstallScriptEntry, InstallScriptHost, DIAGNOSE_SCRIPT_FILE,
+    INSTALL_NOT_FOUND_HEADLINE, INSTALL_SCRIPTS, INSTALL_SCRIPTS_ROUTE, INSTALL_SCRIPT_FILE,
+    TROUBLESHOOT_SCRIPT_FILE,
+};
 
 // ============================================================================
 // Exact Segment-Boundary RouteReservations (parity with RouteReservations.ts)
@@ -185,674 +188,6 @@ pub const STATUS_PAGE_FALLBACK_CSP: &str =
 pub fn is_status_page_fallback_document_path(path: &str) -> bool {
     let clean = path.split('?').next().unwrap_or(path);
     clean == "/status-page" || clean == "/status-page/" || clean.starts_with("/status-page/")
-}
-
-// ============================================================================
-// Neutral ProductBranding Hook & Branded Manifest (parity with BrandedManifest.ts)
-// ============================================================================
-
-/// Default upstream product name.
-pub const DEFAULT_PRODUCT_NAME: &str = "OneUptime";
-
-/// Neutral product branding metadata supplied by an enterprise or installation hook.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProductBranding {
-    /// Custom installation product name (`"OneUptime"` when unrenamed).
-    pub product_name: Option<String>,
-    /// Optional custom browser favicon URL.
-    pub favicon_url: Option<String>,
-    /// Optional custom light-theme logo URL.
-    pub logo_url: Option<String>,
-    /// Optional custom dark-theme logo URL.
-    pub dark_logo_url: Option<String>,
-}
-
-impl ProductBranding {
-    /// Returns the effective product name (defaults to `"OneUptime"`).
-    pub fn effective_product_name(&self) -> &str {
-        self.product_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(DEFAULT_PRODUCT_NAME)
-    }
-
-    /// Returns `true` when the installation has customized the product name.
-    pub fn is_renamed(&self) -> bool {
-        self.effective_product_name() != DEFAULT_PRODUCT_NAME
-    }
-
-    /// Returns `true` when either product name or favicon has been customized.
-    pub fn is_customized(&self) -> bool {
-        self.is_renamed()
-            || self
-                .favicon_url
-                .as_deref()
-                .is_some_and(|u| !u.trim().is_empty())
-    }
-}
-
-/// Trait hook providing active `ProductBranding` for `/manifest.json` and SPA HTML templates.
-#[async_trait]
-pub trait ProductBrandingProvider: Send + Sync + fmt::Debug {
-    /// Resolves active product branding (`None` means default branding).
-    async fn current_branding(&self) -> Option<ProductBranding>;
-}
-
-/// Default branding provider returning `None` (default product branding).
-#[derive(Debug, Default)]
-pub struct DefaultProductBrandingProvider;
-
-#[async_trait]
-impl ProductBrandingProvider for DefaultProductBrandingProvider {
-    async fn current_branding(&self) -> Option<ProductBranding> {
-        None
-    }
-}
-
-/// Static branding provider useful for configured installations and unit tests.
-#[derive(Debug, Clone)]
-pub struct StaticProductBrandingProvider(pub Option<ProductBranding>);
-
-#[async_trait]
-impl ProductBrandingProvider for StaticProductBrandingProvider {
-    async fn current_branding(&self) -> Option<ProductBranding> {
-        self.0.clone()
-    }
-}
-
-/// Replaces `OneUptime` where it is a word of its own with `replacement`, as
-/// ProductBrandingUtil.replaceProductName does:
-/// `/(^|[^A-Za-z0-9_\-/.@])OneUptime(s?)(?![A-Za-z0-9_/@]|\.[A-Za-z0-9])/g`, its plural or
-/// genitive "s" kept. Never inside a domain, an address, a path or a handle; with no
-/// `replacement` to put there, `input` stays as it is.
-pub fn replace_product_name_words(input: &str, replacement: &str) -> String {
-    if replacement.trim().is_empty() {
-        return input.to_string();
-    }
-    let mut out = String::with_capacity(input.len());
-    let mut copied = 0;
-    for (at, _) in input.match_indices(DEFAULT_PRODUCT_NAME) {
-        let starts_word = input[..at].chars().next_back().is_none_or(|c| {
-            !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/' | '.' | '@'))
-        });
-        let end = at + DEFAULT_PRODUCT_NAME.len();
-        let plural = input[end..].starts_with('s');
-        let word_end = end + usize::from(plural);
-        if starts_word && !continues_product_name(&input[word_end..]) {
-            out.push_str(&input[copied..at]);
-            out.push_str(replacement);
-            copied = end;
-        }
-    }
-    out.push_str(&input[copied..]);
-    out
-}
-
-/// `(?![A-Za-z0-9_/@]|\.[A-Za-z0-9])`: what `rest`, after the product name, may not start with.
-fn continues_product_name(rest: &str) -> bool {
-    let mut chars = rest.chars();
-    match chars.next() {
-        Some('.') => chars.next().is_some_and(|c| c.is_ascii_alphanumeric()),
-        Some(c) => c.is_ascii_alphanumeric() || matches!(c, '_' | '/' | '@'),
-        None => false,
-    }
-}
-
-/// Produces a customized `/manifest.json` matching `BrandedManifest.ts`, or `None` when
-/// the installation uses default branding (in which case the static file is served as-is).
-pub fn apply_product_branding_to_manifest(
-    manifest: &serde_json::Value,
-    branding: Option<&ProductBranding>,
-) -> Option<serde_json::Value> {
-    let branding = branding.filter(|b| b.is_customized())?;
-    // The manifest is the build's own object. Node would spread anything else into one; here a
-    // manifest that is no object is served as it is.
-    let mut obj = manifest.as_object()?.clone();
-    let is_renamed = branding.is_renamed();
-    let product_name = branding.effective_product_name();
-
-    obj.remove("screenshots");
-
-    if is_renamed {
-        obj.insert(
-            "name".to_string(),
-            serde_json::Value::String(product_name.to_string()),
-        );
-        obj.insert(
-            "short_name".to_string(),
-            serde_json::Value::String(product_name.to_string()),
-        );
-        obj.remove("iarc_rating_id");
-        obj.remove("scope_extensions");
-        if let Some(desc) = obj.get("description").and_then(|v| v.as_str()) {
-            obj.insert(
-                "description".to_string(),
-                serde_json::Value::String(replace_product_name_words(desc, product_name)),
-            );
-        }
-    }
-
-    let favicon = branding
-        .favicon_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(url) = favicon {
-        obj.insert(
-            "icons".to_string(),
-            serde_json::json!([{
-                "src": url,
-                "sizes": "any",
-                "purpose": "any"
-            }]),
-        );
-    }
-
-    if let Some(shortcuts) = obj.get("shortcuts").and_then(|v| v.as_array()).cloned() {
-        let updated: Vec<serde_json::Value> = shortcuts
-            .into_iter()
-            .map(|item| {
-                // As with the manifest: a shortcut that is no object stays as it is, where Node
-                // would spread it into one.
-                let Some(mut sc) = item.as_object().cloned() else {
-                    return item;
-                };
-                if is_renamed {
-                    for key in ["name", "short_name", "description"] {
-                        if let Some(text) = sc.get(key).and_then(|v| v.as_str()) {
-                            sc.insert(
-                                key.to_string(),
-                                serde_json::Value::String(replace_product_name_words(
-                                    text,
-                                    product_name,
-                                )),
-                            );
-                        }
-                    }
-                }
-                if let Some(url) = favicon {
-                    sc.insert(
-                        "icons".to_string(),
-                        serde_json::json!([{ "src": url, "sizes": "any" }]),
-                    );
-                }
-                serde_json::Value::Object(sc)
-            })
-            .collect();
-        obj.insert("shortcuts".to_string(), serde_json::Value::Array(updated));
-    }
-
-    Some(serde_json::Value::Object(obj))
-}
-
-// ============================================================================
-// Custom-Domain & Public Page Resolution Traits
-// ============================================================================
-
-/// Kind of public page mapped to a custom domain.
-/// Precedence order: `DashboardDomain` -> `FormDomain` (raw `Host` only) -> `StatusPage`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CustomDomainKind {
-    /// Custom domain mapped to a Public Dashboard.
-    DashboardDomain {
-        /// Public dashboard identifier.
-        dashboard_id: String,
-    },
-    /// Custom domain of an intake Form (renders Accounts template as `FormDomainPage`). Node's
-    /// resolution names no form: the page's title is
-    /// [`FrontendDomainResolver::form_name_on_custom_domain`], or the host.
-    FormDomain,
-    /// Custom domain mapped to a Status Page (default fallback).
-    StatusPage {
-        /// Status page identifier.
-        status_page_id: String,
-    },
-}
-
-/// Metadata used to render a Status Page HTML document, RSS feed, iCal feed, or `llms.txt`:
-/// Node's `StatusPageData` (`getStatusPageData`), with the heads its page is rendered with.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StatusPageDocumentMeta {
-    /// Status page identifier.
-    pub id: String,
-    /// Page title.
-    pub title: String,
-    /// Page description.
-    pub description: String,
-    /// The favicon the page links (`faviconUrl`).
-    pub favicon_url: String,
-    /// Whether search engines may index the page: where not, it is sent with
-    /// `X-Robots-Tag: noindex, nofollow`.
-    pub allow_search_engine_indexing: bool,
-    /// Theme head setting (`light` | `dark` | `system`: `getStatusPageThemeHead(theme).setting`).
-    pub theme: String,
-    /// Visual theme head setting (`modern` | `bold` | `minimal` | `compact`).
-    pub visual_theme: String,
-    /// Language code (e.g. `"en"`, `"fa"`).
-    pub lang: String,
-    /// Text direction (`"ltr"` | `"rtl"`).
-    pub dir: String,
-    /// What the page's HTML tells the app of the page at its address
-    /// (`statusPageBootstrapJson`): on the page's own domain only.
-    pub bootstrap: Option<crate::public_pages::StatusPageBootstrap>,
-    /// Whether the page has header or footer HTML, or JavaScript, of its own (`hasCustomCode`).
-    pub has_custom_code: bool,
-    /// The classes that code writes (`customCodeClasses`): `None` where only Tailwind's
-    /// runtime can tell.
-    pub custom_code_classes: Option<Vec<String>>,
-    /// The name the page was found by, on a domain of its own (`host`); `None` on a preview link.
-    pub host: Option<String>,
-    /// Whether anyone may read the page (`isOpenToEveryone`).
-    pub is_open_to_everyone: bool,
-    /// Whether this status page is archived or missing (`404`: Node's `PUBLIC_PAGE_NOT_FOUND`).
-    pub is_archived_or_missing: bool,
-}
-
-impl StatusPageDocumentMeta {
-    /// What a status page's HTML is rendered with when no page answers (Node's defaults):
-    /// as Node's `PUBLIC_PAGE_NOT_FOUND`, a 404 kept out of search results.
-    pub fn not_found() -> Self {
-        Self {
-            title: crate::public_pages::DEFAULT_STATUS_PAGE_TITLE.to_string(),
-            description: crate::public_pages::DEFAULT_STATUS_PAGE_DESCRIPTION.to_string(),
-            favicon_url: crate::public_pages::DEFAULT_STATUS_PAGE_FAVICON_URL.to_string(),
-            theme: "light".to_string(),
-            visual_theme: "modern".to_string(),
-            lang: crate::public_pages::DEFAULT_STATUS_PAGE_LANGUAGE.to_string(),
-            dir: "ltr".to_string(),
-            is_archived_or_missing: true,
-            ..Self::default()
-        }
-    }
-}
-
-/// Metadata used to render a Public Dashboard HTML document or `llms.txt`: Node's
-/// `PublicDashboardData` (`getPublicDashboardData`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PublicDashboardDocumentMeta {
-    /// Public dashboard identifier.
-    pub id: String,
-    /// Dashboard title.
-    pub title: String,
-    /// Dashboard description.
-    pub description: String,
-    /// Theme head setting (`light` | `dark` | `system`: `getDashboardThemeHead(theme).setting`).
-    pub theme: String,
-    /// Whether this dashboard is missing or private (`404`: Node's `PUBLIC_PAGE_NOT_FOUND`).
-    pub is_private_or_missing: bool,
-}
-
-impl PublicDashboardDocumentMeta {
-    /// What a public dashboard's HTML is rendered with when no dashboard answers (Node's
-    /// defaults): as Node's `PUBLIC_PAGE_NOT_FOUND`, a 404 kept out of search results.
-    pub fn not_found() -> Self {
-        Self {
-            title: crate::public_pages::DEFAULT_PUBLIC_DASHBOARD_TITLE.to_string(),
-            description: crate::public_pages::DEFAULT_PUBLIC_DASHBOARD_DESCRIPTION.to_string(),
-            theme: "system".to_string(),
-            is_private_or_missing: true,
-            ..Self::default()
-        }
-    }
-}
-
-/// What the admin dashboard's page answers someone signed in who is not a
-/// master admin (Node's `NOT_A_MASTER_ADMIN_MESSAGE`).
-pub const NOT_A_MASTER_ADMIN_MESSAGE: &str =
-    "Unauthorized: Only master admins can access the admin dashboard.";
-
-/// A request's session, read the one way every route reads it (Node's
-/// `readRequestSession`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RequestSession {
-    /// No access token: no `user-token` cookie, and no bearer token.
-    None,
-    /// A token that does not verify or has expired, or whose session has
-    /// ended.
-    Invalid,
-    /// A live session (a blocked person's too), and whether its person is a
-    /// master admin now - not only when the token was signed.
-    Signed {
-        /// Whether the session's person is a master admin.
-        is_master_admin: bool,
-    },
-}
-
-/// Why a request's session could not be read. The page is refused with it,
-/// never served on the token's word.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionReadError {
-    /// The status the refusal carries.
-    pub status: StatusCode,
-    /// The refusal's message.
-    pub message: String,
-}
-
-/// Trait resolving custom domains, status page metadata, public dashboards, and first-account state.
-#[async_trait]
-pub trait FrontendDomainResolver: Send + Sync + fmt::Debug {
-    /// Resolves custom domain type strictly from raw `Host` header (never `X-Forwarded-Host`):
-    /// Node's `CustomDomainResolutionCache.resolve` of the host - `None` where no page claims
-    /// it, or it could not be told.
-    async fn resolve_custom_domain(&self, raw_host: &str) -> Option<CustomDomainKind>;
-
-    /// Loads status page metadata by ID (`is_preview_path`: the id a `/status-page/<id>` path
-    /// names) or by the host the page was asked for at, as Node's `getStatusPageData` reads
-    /// it ([`crate::public_pages::request_hostname`] of the `Host` header): a page,
-    /// one that says no page answers (`is_archived_or_missing`: Node's
-    /// `PUBLIC_PAGE_NOT_FOUND`, a 404), or `None` where nothing names a page or it could not
-    /// be looked up (Node renders its defaults, [`StatusPageDocumentMeta::not_found`]'s,
-    /// with a 200).
-    async fn resolve_status_page(
-        &self,
-        id_or_host: &str,
-        is_preview_path: bool,
-    ) -> Option<StatusPageDocumentMeta>;
-
-    /// Loads public dashboard metadata by ID (`is_preview_path`: the id a
-    /// `/public-dashboard/<id>` path names) or the host it was asked for at (Node's
-    /// `getPublicDashboardData`), answering as [`Self::resolve_status_page`] does.
-    async fn resolve_public_dashboard(
-        &self,
-        id_or_host: &str,
-        is_preview_path: bool,
-    ) -> Option<PublicDashboardDocumentMeta>;
-
-    /// The name of the form whose own domain `hostname` is, for the title of its page - or
-    /// `None` when the visitor at `client_ip` would not be shown the form (Node's
-    /// `FormService.getFormNameOnCustomDomain`).
-    async fn form_name_on_custom_domain(
-        &self,
-        _hostname: &str,
-        _client_ip: Option<&str>,
-    ) -> Option<String> {
-        None
-    }
-
-    /// Whether a status page's own header, footer and JavaScript are served at `raw_host`: a
-    /// verified domain of the page's own (Node's `canServeStatusPageCustomizations`).
-    async fn can_serve_status_page_customizations(
-        &self,
-        _raw_host: &str,
-        _status_page_id: &str,
-    ) -> bool {
-        false
-    }
-
-    /// Returns `true` if a self-hosted installation has zero accounts yet (redirects `/accounts` to register).
-    async fn needs_first_account_setup(&self) -> bool {
-        false
-    }
-
-    /// The session `headers` carry, read as every route reads it. A resolver
-    /// that reads no sessions finds none.
-    async fn read_session(&self, _headers: &HeaderMap) -> Result<RequestSession, SessionReadError> {
-        Ok(RequestSession::None)
-    }
-
-    /// Loads the data required to render a status page's RSS 2.0 feed (`/rss` or
-    /// `/status-page/{id}/rss`). Returns `None` when no active status page answers
-    /// (missing, archived, or blocked project).
-    async fn load_status_page_rss_data(
-        &self,
-        _id_or_host: &str,
-        _is_preview: bool,
-        _headers: &HeaderMap,
-        _client_ip: Option<IpAddr>,
-    ) -> Option<StatusPageRssFeedData> {
-        None
-    }
-
-    /// Loads the data required to render a status page's scheduled maintenance iCalendar feed
-    /// (`/maintenance.ics` or `/status-page/{id}/maintenance.ics`, optionally scoped to a single
-    /// `event_id` for `?event={uuid}`). Returns `None` when no active status page answers
-    /// (missing, archived, or blocked project).
-    async fn load_status_page_maintenance_calendar_data(
-        &self,
-        _id_or_host: &str,
-        _is_preview: bool,
-        _event_id: Option<&str>,
-        _headers: &HeaderMap,
-        _client_ip: Option<IpAddr>,
-    ) -> Option<StatusPageMaintenanceFeedData> {
-        None
-    }
-}
-
-/// The access token a request carries, where Node's
-/// `getAccessTokenFromExpressRequest` looks: the `user-token` cookie, then
-/// an `Authorization: Bearer` header.
-pub fn request_access_token(headers: &HeaderMap) -> Option<&str> {
-    let from_cookie = headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|cookies| cookies.split(';'))
-        .filter_map(|cookie| cookie.trim().split_once('='))
-        .find(|(name, value)| *name == "user-token" && !value.is_empty())
-        .map(|(_, value)| value);
-    let from_bearer = || {
-        let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-        value
-            .strip_prefix("Bearer ")
-            .filter(|token| !token.is_empty())
-    };
-    from_cookie.or_else(from_bearer)
-}
-
-/// Default in-memory domain resolver for standalone / test setups.
-#[derive(Debug, Default)]
-pub struct InMemoryFrontendResolver {
-    /// Custom domain map (`lowercase host -> CustomDomainKind`).
-    pub custom_domains: HashMap<String, CustomDomainKind>,
-    /// Status page records (`id or host -> StatusPageDocumentMeta`).
-    pub status_pages: HashMap<String, StatusPageDocumentMeta>,
-    /// Public dashboard records (`id or host -> PublicDashboardDocumentMeta`).
-    pub public_dashboards: HashMap<String, PublicDashboardDocumentMeta>,
-    /// Whether first-account setup redirect is active.
-    pub first_account_setup: bool,
-    /// Live sessions by access token; any other token is invalid.
-    pub sessions: HashMap<String, RequestSession>,
-    /// Why sessions cannot be read just now, if they cannot.
-    pub session_read_error: Option<SessionReadError>,
-    /// The names of the forms whose domains these are (`lowercase host -> name`), shown to
-    /// every visitor.
-    pub form_names: HashMap<String, String>,
-    /// The status pages whose own code is served on these hosts (`lowercase host -> id`).
-    pub customization_hosts: HashMap<String, String>,
-    /// Optional explicit RSS feed datasets (`id or host -> StatusPageRssFeedData`).
-    pub rss_feeds: HashMap<String, StatusPageRssFeedData>,
-    /// Optional explicit maintenance calendar datasets (`id or host -> StatusPageMaintenanceFeedData`).
-    pub maintenance_calendars: HashMap<String, StatusPageMaintenanceFeedData>,
-}
-
-#[async_trait]
-impl FrontendDomainResolver for InMemoryFrontendResolver {
-    async fn resolve_custom_domain(&self, raw_host: &str) -> Option<CustomDomainKind> {
-        let host = normalize_hostname(raw_host);
-        self.custom_domains.get(&host).cloned()
-    }
-
-    /// A page it knows, by its id or a host; none for an empty name; and for any other
-    /// name, that no page answers.
-    async fn resolve_status_page(
-        &self,
-        id_or_host: &str,
-        _is_preview_path: bool,
-    ) -> Option<StatusPageDocumentMeta> {
-        let key = normalize_hostname(id_or_host);
-        let known = self.status_pages.get(&key);
-        let known = known.or_else(|| self.status_pages.get(id_or_host)).cloned();
-        (!key.is_empty()).then(|| known.unwrap_or_else(StatusPageDocumentMeta::not_found))
-    }
-
-    /// A dashboard it knows, answered as [`Self::resolve_status_page`] answers a page.
-    async fn resolve_public_dashboard(
-        &self,
-        id_or_host: &str,
-        _is_preview_path: bool,
-    ) -> Option<PublicDashboardDocumentMeta> {
-        let key = normalize_hostname(id_or_host);
-        let known = self.public_dashboards.get(&key);
-        let known = known
-            .or_else(|| self.public_dashboards.get(id_or_host))
-            .cloned();
-        (!key.is_empty()).then(|| known.unwrap_or_else(PublicDashboardDocumentMeta::not_found))
-    }
-
-    async fn form_name_on_custom_domain(
-        &self,
-        hostname: &str,
-        _client_ip: Option<&str>,
-    ) -> Option<String> {
-        self.form_names.get(&normalize_hostname(hostname)).cloned()
-    }
-
-    async fn can_serve_status_page_customizations(
-        &self,
-        raw_host: &str,
-        status_page_id: &str,
-    ) -> bool {
-        self.customization_hosts
-            .get(&normalize_hostname(raw_host))
-            .is_some_and(|id| id.eq_ignore_ascii_case(status_page_id))
-    }
-
-    async fn needs_first_account_setup(&self) -> bool {
-        self.first_account_setup
-    }
-
-    async fn read_session(&self, headers: &HeaderMap) -> Result<RequestSession, SessionReadError> {
-        let Some(token) = request_access_token(headers) else {
-            return Ok(RequestSession::None);
-        };
-        if let Some(error) = &self.session_read_error {
-            return Err(error.clone());
-        }
-        Ok(self
-            .sessions
-            .get(token)
-            .copied()
-            .unwrap_or(RequestSession::Invalid))
-    }
-
-    async fn load_status_page_rss_data(
-        &self,
-        id_or_host: &str,
-        is_preview: bool,
-        _headers: &HeaderMap,
-        _client_ip: Option<IpAddr>,
-    ) -> Option<StatusPageRssFeedData> {
-        let key = normalize_hostname(id_or_host);
-        if key.is_empty() {
-            return None;
-        }
-        let meta = self
-            .status_pages
-            .get(&key)
-            .or_else(|| self.status_pages.get(id_or_host));
-        if meta.is_some_and(|m| m.is_archived_or_missing) {
-            return None;
-        }
-        let direct = self
-            .rss_feeds
-            .get(&key)
-            .or_else(|| self.rss_feeds.get(id_or_host))
-            .or_else(|| {
-                meta.and_then(|m| {
-                    let norm_id = normalize_hostname(&m.id);
-                    self.rss_feeds
-                        .get(&norm_id)
-                        .or_else(|| self.rss_feeds.get(&m.id))
-                })
-            })
-            .cloned();
-        if let Some(mut data) = direct {
-            if is_preview {
-                data.is_search_engine_indexing_enabled = false;
-            }
-            if !data.can_read() {
-                data.incidents.clear();
-                data.episodes.clear();
-                data.announcements.clear();
-                data.scheduled_maintenances.clear();
-            }
-            return Some(data);
-        }
-        let meta = meta?;
-        Some(StatusPageRssFeedData {
-            status_page_id: if is_preview {
-                id_or_host.to_string()
-            } else {
-                meta.id.clone()
-            },
-            title: meta.title.clone(),
-            description: meta.description.clone(),
-            is_search_engine_indexing_enabled: !is_preview && meta.allow_search_engine_indexing,
-            is_open_to_everyone: meta.is_open_to_everyone,
-            ..StatusPageRssFeedData::default()
-        })
-    }
-
-    async fn load_status_page_maintenance_calendar_data(
-        &self,
-        id_or_host: &str,
-        is_preview: bool,
-        event_id: Option<&str>,
-        _headers: &HeaderMap,
-        _client_ip: Option<IpAddr>,
-    ) -> Option<StatusPageMaintenanceFeedData> {
-        let key = normalize_hostname(id_or_host);
-        if key.is_empty() {
-            return None;
-        }
-        let meta = self
-            .status_pages
-            .get(&key)
-            .or_else(|| self.status_pages.get(id_or_host));
-        if meta.is_some_and(|m| m.is_archived_or_missing) {
-            return None;
-        }
-        let direct = self
-            .maintenance_calendars
-            .get(&key)
-            .or_else(|| self.maintenance_calendars.get(id_or_host))
-            .or_else(|| {
-                meta.and_then(|m| {
-                    let norm_id = normalize_hostname(&m.id);
-                    self.maintenance_calendars
-                        .get(&norm_id)
-                        .or_else(|| self.maintenance_calendars.get(&m.id))
-                })
-            })
-            .cloned();
-        if let Some(mut data) = direct {
-            if !data.can_read() || !data.shows_maintenance {
-                data.events.clear();
-            } else if let Some(eid) = event_id {
-                let wanted = eid.trim().to_ascii_lowercase();
-                data.events
-                    .retain(|ev| ev.id.trim().to_ascii_lowercase() == wanted);
-            }
-            return Some(data);
-        }
-        let meta = meta?;
-        Some(StatusPageMaintenanceFeedData {
-            status_page_id: if is_preview {
-                id_or_host.to_string()
-            } else {
-                meta.id.clone()
-            },
-            page_title: meta.title.clone(),
-            is_open_to_everyone: meta.is_open_to_everyone,
-            shows_maintenance: true,
-            ..StatusPageMaintenanceFeedData::default()
-        })
-    }
 }
 
 // ============================================================================
@@ -1506,431 +841,6 @@ impl SpaHostState {
             self.render_env_js(),
         )
             .into_response()
-    }
-
-    async fn handle_manifest(&self) -> Response {
-        let branding = self.branding.current_branding().await;
-        if let Some(branded) =
-            apply_product_branding_to_manifest(&self.config.base_manifest, branding.as_ref())
-        {
-            let body = branded.to_string();
-            return (
-                StatusCode::OK,
-                [
-                    (
-                        header::CONTENT_TYPE,
-                        "application/manifest+json; charset=utf-8",
-                    ),
-                    (header::CACHE_CONTROL, "private, no-store, max-age=0"),
-                ],
-                body,
-            )
-                .into_response();
-        }
-        let body = self.config.base_manifest.to_string();
-        (
-            StatusCode::OK,
-            [
-                (
-                    header::CONTENT_TYPE,
-                    "application/manifest+json; charset=utf-8",
-                ),
-                (header::CACHE_CONTROL, "public, max-age=3600"),
-            ],
-            body,
-        )
-            .into_response()
-    }
-
-    fn handle_service_worker(&self) -> Response {
-        (
-            StatusCode::OK,
-            [
-                (
-                    header::CONTENT_TYPE,
-                    "application/javascript; charset=utf-8",
-                ),
-                (header::CACHE_CONTROL, "no-store"),
-            ],
-            self.config.service_worker_js.clone(),
-        )
-            .into_response()
-    }
-
-    fn handle_browserconfig(&self) -> Response {
-        (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "application/xml; charset=utf-8"),
-                (header::CACHE_CONTROL, "public, max-age=3600"),
-            ],
-            self.config.browserconfig_xml.clone(),
-        )
-            .into_response()
-    }
-
-    async fn handle_rss(
-        &self,
-        headers: &HeaderMap,
-        uri: &Uri,
-        raw_host: &str,
-        id_or_host: &str,
-        is_preview: bool,
-        client_ip: IpAddr,
-    ) -> Response {
-        if !self.rss_limiter.check(client_ip, Instant::now()) {
-            return EdgeRateLimiter::too_many_requests_response();
-        }
-        let Some(data) = self
-            .resolver
-            .load_status_page_rss_data(id_or_host, is_preview, headers, Some(client_ip))
-            .await
-        else {
-            return public_text_error_response(
-                StatusCode::NOT_FOUND,
-                "Status page not found",
-                "noindex, nofollow",
-            );
-        };
-
-        let protocol = self.request_protocol(headers);
-        let host = self.request_host_authority(raw_host);
-        let status_page_id = if is_preview {
-            id_or_host
-        } else if !data.status_page_id.is_empty() {
-            data.status_page_id.as_str()
-        } else {
-            id_or_host
-        };
-        let base_url = if is_preview {
-            format!("{protocol}://{host}/status-page/{status_page_id}")
-        } else {
-            format!("{protocol}://{host}")
-        };
-        let feed_url = format!("{protocol}://{host}{}", uri.path());
-        let built_at = data.deterministic_build_date();
-        let xml = render_status_page_rss_xml(&data, &base_url, &feed_url, built_at);
-        let etag = rss_etag(&xml);
-
-        let mut resp_headers = HeaderMap::new();
-        if !data.is_search_engine_indexing_enabled || is_preview {
-            resp_headers.insert(
-                HeaderName::from_static("x-robots-tag"),
-                HeaderValue::from_static("noindex, nofollow"),
-            );
-        }
-
-        if data.is_open_to_everyone {
-            resp_headers.insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static(PUBLIC_STATUS_PAGE_RSS_CACHE_CONTROL),
-            );
-            if let Ok(etag_val) = HeaderValue::from_str(&etag) {
-                resp_headers.insert(header::ETAG, etag_val);
-            }
-            if if_none_match_matches(headers, &etag) {
-                return (StatusCode::NOT_MODIFIED, resp_headers, Body::empty()).into_response();
-            }
-        } else {
-            resp_headers.insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static(PRIVATE_FEED_CACHE_CONTROL),
-            );
-        }
-
-        resp_headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/rss+xml; charset=utf-8"),
-        );
-        (StatusCode::OK, resp_headers, xml).into_response()
-    }
-
-    async fn handle_maintenance_ics(
-        &self,
-        headers: &HeaderMap,
-        uri: &Uri,
-        raw_host: &str,
-        id_or_host: &str,
-        is_preview: bool,
-        client_ip: IpAddr,
-    ) -> Response {
-        let calendar = calendar_limit_key(id_or_host);
-        let address = client_ip.to_string();
-        if let Some(refused) = self.calendar_limits.enforce(&calendar, &address).await {
-            return refused;
-        }
-        let requested_event = match parse_maintenance_event_query(uri) {
-            MaintenanceEventQuery::All => None,
-            MaintenanceEventQuery::Event(id) => Some(id),
-            MaintenanceEventQuery::Invalid => {
-                return public_text_error_response(
-                    StatusCode::NOT_FOUND,
-                    STATUS_PAGE_CALENDAR_EVENT_NOT_FOUND_MESSAGE,
-                    "noindex",
-                );
-            }
-        };
-
-        let Some(mut data) = self
-            .resolver
-            .load_status_page_maintenance_calendar_data(
-                id_or_host,
-                is_preview,
-                requested_event.as_deref(),
-                headers,
-                Some(client_ip),
-            )
-            .await
-        else {
-            return public_text_error_response(
-                StatusCode::NOT_FOUND,
-                STATUS_PAGE_CALENDAR_NOT_FOUND_MESSAGE,
-                "noindex, nofollow",
-            );
-        };
-
-        let disposition = if let Some(ref event_id) = requested_event {
-            if !data.can_read() {
-                return public_text_error_response(
-                    StatusCode::UNAUTHORIZED,
-                    STATUS_PAGE_CALENDAR_SIGN_IN_MESSAGE,
-                    "noindex",
-                );
-            }
-            if !data.shows_maintenance {
-                return public_text_error_response(
-                    StatusCode::NOT_FOUND,
-                    STATUS_PAGE_CALENDAR_EVENT_NOT_FOUND_MESSAGE,
-                    "noindex",
-                );
-            }
-            let matched = data
-                .events
-                .iter()
-                .find(|ev| ev.id.trim().eq_ignore_ascii_case(event_id))
-                .cloned();
-            let Some(event) = matched else {
-                return public_text_error_response(
-                    StatusCode::NOT_FOUND,
-                    STATUS_PAGE_CALENDAR_EVENT_NOT_FOUND_MESSAGE,
-                    "noindex",
-                );
-            };
-            data.events = vec![event];
-            data.is_truncated = false;
-            data.empty_reason = None;
-            format!("attachment; filename=\"scheduled-maintenance-{event_id}.ics\"")
-        } else {
-            format!("inline; filename=\"{MAINTENANCE_CALENDAR_FILE_NAME}\"")
-        };
-
-        let protocol = self.request_protocol(headers);
-        let host = self.request_host_authority(raw_host);
-        let status_page_id = if is_preview {
-            id_or_host
-        } else if !data.status_page_id.is_empty() {
-            data.status_page_id.as_str()
-        } else {
-            id_or_host
-        };
-        let base_url = if is_preview {
-            format!("{protocol}://{host}/status-page/{status_page_id}")
-        } else {
-            format!("{protocol}://{host}")
-        };
-        let product_name = self.current_product_name().await;
-        let last_modified = data.deterministic_last_modified();
-        let ics =
-            render_status_page_maintenance_ics(&data, &base_url, &product_name, last_modified);
-        let etag = calendar_etag(&ics);
-        let expires_at =
-            Utc::now() + Duration::seconds(MAINTENANCE_CALENDAR_RESPONSE_MAX_AGE_SECONDS);
-
-        let mut resp_headers = HeaderMap::new();
-        if let Ok(disp_val) = HeaderValue::from_str(&disposition) {
-            resp_headers.insert(header::CONTENT_DISPOSITION, disp_val);
-        }
-        resp_headers.insert(
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        );
-        resp_headers.insert(
-            HeaderName::from_static("x-robots-tag"),
-            HeaderValue::from_static("noindex"),
-        );
-
-        if data.is_open_to_everyone {
-            resp_headers.insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static(MAINTENANCE_CALENDAR_CACHE_CONTROL),
-            );
-            if let Ok(exp_val) = HeaderValue::from_str(&format_rfc2822_utc(expires_at)) {
-                resp_headers.insert(header::EXPIRES, exp_val);
-            }
-            if let Ok(etag_val) = HeaderValue::from_str(&etag) {
-                resp_headers.insert(header::ETAG, etag_val);
-            }
-            if let Ok(lm_val) = HeaderValue::from_str(&format_rfc2822_utc(last_modified)) {
-                resp_headers.insert(header::LAST_MODIFIED, lm_val);
-            }
-            if if_none_match_matches(headers, &etag) {
-                return (StatusCode::NOT_MODIFIED, resp_headers, Body::empty()).into_response();
-            }
-        } else {
-            resp_headers.insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static(PRIVATE_FEED_CACHE_CONTROL),
-            );
-        }
-
-        resp_headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/calendar; charset=utf-8"),
-        );
-        (StatusCode::OK, resp_headers, ics).into_response()
-    }
-
-    async fn handle_root_llms_txt(
-        &self,
-        headers: &HeaderMap,
-        raw_host: &str,
-        is_primary: bool,
-    ) -> Response {
-        let hostname = crate::public_pages::request_hostname(raw_host);
-        if !hostname.is_empty()
-            && !is_primary
-            && matches!(
-                self.resolver.resolve_custom_domain(raw_host).await,
-                Some(CustomDomainKind::DashboardDomain { .. })
-            )
-        {
-            return self
-                .handle_public_dashboard_llms_txt(headers, raw_host, hostname, false)
-                .await;
-        }
-        self.handle_status_page_llms_txt(headers, raw_host, hostname, false)
-            .await
-    }
-
-    async fn handle_status_page_llms_txt(
-        &self,
-        headers: &HeaderMap,
-        raw_host: &str,
-        id_or_host: &str,
-        is_preview: bool,
-    ) -> Response {
-        let Some(meta) = self
-            .resolver
-            .resolve_status_page(id_or_host, is_preview)
-            .await
-        else {
-            return public_text_error_response(
-                StatusCode::NOT_FOUND,
-                "Status page not found",
-                "noindex, nofollow",
-            );
-        };
-        if meta.is_archived_or_missing {
-            return public_text_error_response(
-                StatusCode::NOT_FOUND,
-                "Status page not found",
-                "noindex, nofollow",
-            );
-        }
-
-        let protocol = self.request_protocol(headers);
-        let host = self.request_host_authority(raw_host);
-        let status_page_id = if is_preview {
-            id_or_host
-        } else if !meta.id.is_empty() {
-            meta.id.as_str()
-        } else {
-            id_or_host
-        };
-        let base_url = if is_preview {
-            format!("{protocol}://{host}/status-page/{status_page_id}")
-        } else {
-            format!("{protocol}://{host}")
-        };
-        let rss_feed_url = format!("{base_url}/rss");
-        let overview_api_url =
-            format!("{protocol}://{host}/status-page-api/overview/{status_page_id}");
-        let product_name = self.current_product_name().await;
-        let body = render_status_page_llms_txt(
-            &meta.title,
-            &product_name,
-            &rss_feed_url,
-            &overview_api_url,
-        );
-
-        let mut resp_headers = HeaderMap::new();
-        resp_headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/plain; charset=utf-8"),
-        );
-        resp_headers.insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static(LLMS_TXT_CACHE_CONTROL),
-        );
-        if !meta.allow_search_engine_indexing || is_preview {
-            resp_headers.insert(
-                HeaderName::from_static("x-robots-tag"),
-                HeaderValue::from_static("noindex, nofollow"),
-            );
-        }
-        (StatusCode::OK, resp_headers, body).into_response()
-    }
-
-    async fn handle_public_dashboard_llms_txt(
-        &self,
-        headers: &HeaderMap,
-        raw_host: &str,
-        id_or_host: &str,
-        is_preview: bool,
-    ) -> Response {
-        let Some(meta) = self
-            .resolver
-            .resolve_public_dashboard(id_or_host, is_preview)
-            .await
-        else {
-            return public_text_error_response(
-                StatusCode::NOT_FOUND,
-                "Dashboard not found",
-                "noindex, nofollow",
-            );
-        };
-        if meta.is_private_or_missing {
-            return public_text_error_response(
-                StatusCode::NOT_FOUND,
-                "Dashboard not found",
-                "noindex, nofollow",
-            );
-        }
-
-        let protocol = self.request_protocol(headers);
-        let host = self.request_host_authority(raw_host);
-        let dashboard_id = if is_preview {
-            id_or_host
-        } else if !meta.id.is_empty() {
-            meta.id.as_str()
-        } else {
-            id_or_host
-        };
-        let overview_api_url =
-            format!("{protocol}://{host}/public-dashboard-api/overview/{dashboard_id}");
-        let product_name = self.current_product_name().await;
-        let body = render_public_dashboard_llms_txt(&meta.title, &product_name, &overview_api_url);
-
-        let mut resp_headers = HeaderMap::new();
-        resp_headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/plain; charset=utf-8"),
-        );
-        resp_headers.insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static(LLMS_TXT_CACHE_CONTROL),
-        );
-        (StatusCode::OK, resp_headers, body).into_response()
     }
 
     async fn handle_spa_document(
@@ -2640,492 +1550,213 @@ fn escape_html(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-// ============================================================================
-// Static-Allowlist Install Script Host (`/install/:name[/:file]`)
-// ============================================================================
-
-/// Route prefix where install scripts are served.
-pub const INSTALL_SCRIPTS_ROUTE: &str = "/install";
-/// Default script filename inside agent folders.
-pub const INSTALL_SCRIPT_FILE: &str = "install.sh";
-/// Default troubleshoot script filename.
-pub const TROUBLESHOOT_SCRIPT_FILE: &str = "troubleshoot.sh";
-/// Helm diagnostic script filename stamped with `SCRIPT_RELEASE`.
-pub const DIAGNOSE_SCRIPT_FILE: &str = "diagnose.sh";
-/// 404 headline printed for unknown install script requests (deliberately brand-neutral).
-pub const INSTALL_NOT_FOUND_HEADLINE: &str = "Not found. These install scripts are served here:";
-
-/// One statically allowlisted install script entry (exact parity with `InstallScripts.ts`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InstallScriptEntry {
-    /// Entry URL segment (`/install/<name>`).
-    pub name: &'static str,
-    /// Human-readable title (brand-neutral).
-    pub title: &'static str,
-    /// Source directory relative to repository/image root.
-    pub source_directory: &'static str,
-    /// Primary script served at `/install/<name>`, or `None` if files-only.
-    pub script: Option<&'static str>,
-    /// Exact allowlisted relative filenames served at `/install/<name>/<file>`.
-    pub files: &'static [&'static str],
+/// Default in-memory domain resolver for standalone / test setups.
+#[derive(Debug, Default)]
+pub struct InMemoryFrontendResolver {
+    /// Custom domain map (`lowercase host -> CustomDomainKind`).
+    pub custom_domains: HashMap<String, CustomDomainKind>,
+    /// Status page records (`id or host -> StatusPageDocumentMeta`).
+    pub status_pages: HashMap<String, StatusPageDocumentMeta>,
+    /// Public dashboard records (`id or host -> PublicDashboardDocumentMeta`).
+    pub public_dashboards: HashMap<String, PublicDashboardDocumentMeta>,
+    /// Whether first-account setup redirect is active.
+    pub first_account_setup: bool,
+    /// Live sessions by access token; any other token is invalid.
+    pub sessions: HashMap<String, RequestSession>,
+    /// Why sessions cannot be read just now, if they cannot.
+    pub session_read_error: Option<SessionReadError>,
+    /// The names of the forms whose domains these are (`lowercase host -> name`), shown to
+    /// every visitor.
+    pub form_names: HashMap<String, String>,
+    /// The status pages whose own code is served on these hosts (`lowercase host -> id`).
+    pub customization_hosts: HashMap<String, String>,
+    /// Optional explicit RSS feed datasets (`id or host -> StatusPageRssFeedData`).
+    pub rss_feeds: HashMap<String, StatusPageRssFeedData>,
+    /// Optional explicit maintenance calendar datasets (`id or host -> StatusPageMaintenanceFeedData`).
+    pub maintenance_calendars: HashMap<String, StatusPageMaintenanceFeedData>,
 }
 
-/// All 17 statically allowlisted install script entries.
-pub const INSTALL_SCRIPTS: &[InstallScriptEntry] = &[
-    InstallScriptEntry {
-        name: "air-gapped",
-        title: "Air-gapped image bundle",
-        source_directory: "HelmChart/AirGap",
-        script: Some(INSTALL_SCRIPT_FILE),
-        files: &[INSTALL_SCRIPT_FILE],
-    },
-    InstallScriptEntry {
-        name: "ceph-agent",
-        title: "Ceph agent",
-        source_directory: "agents/CephAgent",
-        script: Some(INSTALL_SCRIPT_FILE),
-        files: &[
-            INSTALL_SCRIPT_FILE,
-            "docker-compose.yml",
-            "otel-collector-config.yaml",
-            "systemd/oneuptime-ceph-agent.service",
-            TROUBLESHOOT_SCRIPT_FILE,
-        ],
-    },
-    InstallScriptEntry {
-        name: "cli",
-        title: "CLI",
-        source_directory: "Install/CLI",
-        script: Some(INSTALL_SCRIPT_FILE),
-        files: &[INSTALL_SCRIPT_FILE],
-    },
-    InstallScriptEntry {
-        name: "database-agent",
-        title: "Database agent",
-        source_directory: "agents/DatabaseAgent",
-        script: Some(INSTALL_SCRIPT_FILE),
-        files: &[
-            INSTALL_SCRIPT_FILE,
-            "docker-compose.yml",
-            "configs/elasticsearch.yaml",
-            "configs/memcached.yaml",
-            "configs/mongodb.yaml",
-            "configs/mysql.yaml",
-            "configs/oracledb.yaml",
-            "configs/postgresql.yaml",
-            "configs/redis.yaml",
-            "configs/sqlserver.yaml",
-            "systemd/oneuptime-database-agent.service",
-            TROUBLESHOOT_SCRIPT_FILE,
-        ],
-    },
-    InstallScriptEntry {
-        name: "diagnose",
-        title: "Helm install diagnostics",
-        source_directory: "HelmChart/Public",
-        script: Some(DIAGNOSE_SCRIPT_FILE),
-        files: &[DIAGNOSE_SCRIPT_FILE],
-    },
-    InstallScriptEntry {
-        name: "docker-agent",
-        title: "Docker agent",
-        source_directory: "agents/DockerAgent",
-        script: Some(INSTALL_SCRIPT_FILE),
-        files: &[
-            INSTALL_SCRIPT_FILE,
-            "docker-compose.yml",
-            "systemd/oneuptime-docker-agent.service",
-        ],
-    },
-    InstallScriptEntry {
-        name: "docker-swarm-agent",
-        title: "Docker Swarm agent",
-        source_directory: "agents/DockerSwarmAgent",
-        script: Some(INSTALL_SCRIPT_FILE),
-        files: &[
-            INSTALL_SCRIPT_FILE,
-            "docker-compose.yml",
-            "otel-collector-config.yaml",
-            "inventory-snapshot.sh",
-            "systemd/oneuptime-docker-swarm-agent.service",
-            TROUBLESHOOT_SCRIPT_FILE,
-        ],
-    },
-    InstallScriptEntry {
-        name: "host-ai-agent",
-        title: "Host AI agent",
-        source_directory: "agents/HostAIAgent",
-        script: Some(INSTALL_SCRIPT_FILE),
-        files: &[
-            INSTALL_SCRIPT_FILE,
-            "docker-compose.yml",
-            "systemd/oneuptime-host-ai-agent.service",
-        ],
-    },
-    InstallScriptEntry {
-        name: "kubernetes-agent",
-        title: "Kubernetes agent",
-        source_directory: "HelmChart/Public/kubernetes-agent",
-        script: None,
-        files: &[TROUBLESHOOT_SCRIPT_FILE],
-    },
-    InstallScriptEntry {
-        name: "openstack-agent",
-        title: "OpenStack agent",
-        source_directory: "agents/OpenStackAgent",
-        script: Some(INSTALL_SCRIPT_FILE),
-        files: &[
-            INSTALL_SCRIPT_FILE,
-            "docker-compose.yml",
-            "otel-collector-config.yaml",
-            "systemd/oneuptime-openstack-agent.service",
-            "systemd/oneuptime-openstack-agent-native.service",
-            "systemd/oneuptime-openstack-exporter-native.service",
-            "systemd/oneuptime-openstack-quota-exporter-native.service",
-            "access/application-credential-access-rules.json",
-            "access/access-rules-for-cloud.py",
-            "access/policy/keystone.yaml",
-            "access/policy/neutron.yaml",
-            "access/policy/nova.yaml",
-            "access/policy/placement.yaml",
-            "access/write-application-credential-access-rules.json",
-            "access/policy/write-nova.yaml",
-            "control-plane-targets.py",
-            "install-logs.sh",
-            "docker-compose.logs.yml",
-            "otel-collector-logs-files.yaml",
-            "otel-collector-logs-journald.yaml",
-            "systemd/oneuptime-openstack-logs-native.service",
-            "install-traces.sh",
-            "docker-compose.traces.yml",
-            "otel-collector-traces.yaml",
-            "systemd/oneuptime-openstack-traces-native.service",
-            TROUBLESHOOT_SCRIPT_FILE,
-        ],
-    },
-    InstallScriptEntry {
-        name: "podman-agent",
-        title: "Podman agent",
-        source_directory: "agents/PodmanAgent",
-        script: Some(INSTALL_SCRIPT_FILE),
-        files: &[
-            INSTALL_SCRIPT_FILE,
-            "docker-compose.yml",
-            "systemd/oneuptime-podman-agent.service",
-        ],
-    },
-    InstallScriptEntry {
-        name: "probe",
-        title: "Custom probe",
-        source_directory: "Install/Probe",
-        script: Some(INSTALL_SCRIPT_FILE),
-        files: &[INSTALL_SCRIPT_FILE],
-    },
-    InstallScriptEntry {
-        name: "proxmox-agent",
-        title: "Proxmox agent",
-        source_directory: "agents/ProxmoxAgent",
-        script: Some(INSTALL_SCRIPT_FILE),
-        files: &[
-            INSTALL_SCRIPT_FILE,
-            "docker-compose.yml",
-            "otel-collector-config.yaml",
-            "systemd/oneuptime-proxmox-agent.service",
-            TROUBLESHOOT_SCRIPT_FILE,
-        ],
-    },
-    InstallScriptEntry {
-        name: "runner",
-        title: "Self-hosted runner",
-        source_directory: "Install/Runner",
-        script: Some(INSTALL_SCRIPT_FILE),
-        files: &[INSTALL_SCRIPT_FILE],
-    },
-    InstallScriptEntry {
-        name: "storage-array-agent",
-        title: "Storage Array agent",
-        source_directory: "agents/StorageArrayAgent",
-        script: Some(INSTALL_SCRIPT_FILE),
-        files: &[
-            INSTALL_SCRIPT_FILE,
-            "docker-compose.yml",
-            "otel-collector-config.yaml",
-            "otel-collector-config.flasharray-exporter.yaml",
-            "otel-collector-config.flashblade.yaml",
-            "otel-collector-config.powerstore.yaml",
-            "powerstore-exporter.Dockerfile",
-            "powerstore-syslog.yaml",
-            "otel-collector-config.netapp-ontap.yaml",
-            "netapp-harvest.yml",
-            "netapp-harvest-rest.yaml",
-            "netapp-harvest-keyperf.yaml",
-            "netapp-harvest-restperf.yaml",
-            "otel-collector-config.powerscale.yaml",
-            "systemd/oneuptime-storage-array-agent.service",
-            TROUBLESHOOT_SCRIPT_FILE,
-        ],
-    },
-    InstallScriptEntry {
-        name: "vmware-agent",
-        title: "VMware agent",
-        source_directory: "agents/VMwareAgent",
-        script: Some(INSTALL_SCRIPT_FILE),
-        files: &[
-            INSTALL_SCRIPT_FILE,
-            "docker-compose.yml",
-            "otel-collector-config.yaml",
-            "systemd/oneuptime-vmware-agent.service",
-            "systemd/oneuptime-vmware-agent-native.service",
-            TROUBLESHOOT_SCRIPT_FILE,
-        ],
-    },
-    InstallScriptEntry {
-        name: "xcp-ng-agent",
-        title: "XCP-ng agent",
-        source_directory: "agents/XcpNgAgent",
-        script: Some(INSTALL_SCRIPT_FILE),
-        files: &[
-            INSTALL_SCRIPT_FILE,
-            "docker-compose.yml",
-            "otel-collector-config.yaml",
-            "systemd/oneuptime-xcp-ng-agent.service",
-            TROUBLESHOOT_SCRIPT_FILE,
-        ],
-    },
-];
-
-/// Looks up an install script entry by exact `name`.
-pub fn get_install_script_entry(name: &str) -> Option<&'static InstallScriptEntry> {
-    INSTALL_SCRIPTS.iter().find(|e| e.name == name)
-}
-
-/// Looks up a listed file of `entry` by exact string equality (never path-normalized).
-pub fn get_install_script_file(
-    entry: &'static InstallScriptEntry,
-    file: &str,
-) -> Option<&'static str> {
-    entry.files.iter().copied().find(|&f| f == file)
-}
-
-/// Normalizes `version` for `X-OneUptime-Version` (omits empty or `"unknown"`).
-pub fn served_version(version: &str) -> Option<&str> {
-    let trimmed = version.trim();
-    if trimmed.is_empty() || trimmed == "unknown" {
-        None
-    } else {
-        Some(trimmed)
-    }
-}
-
-/// `/^[0-9A-Za-z][0-9A-Za-z._+-]*$/`: a plain version token, safe inside bash double quotes.
-fn is_safe_release_version(version: &str) -> bool {
-    version
-        .bytes()
-        .next()
-        .is_some_and(|first| first.is_ascii_alphanumeric())
-        && version
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
-}
-
-/// The line `diagnose.sh` leaves for its release.
-const DIAGNOSE_RELEASE_LINE: &str = "SCRIPT_RELEASE=\"\"";
-
-/// Stamps `SCRIPT_RELEASE="<version>"` into `diagnose.sh`, as stampDiagnoseScript does: in place
-/// of the first `/^SCRIPT_RELEASE=""$/m` of the file read as UTF-8 - a line ends at "\n", "\r",
-/// U+2028 or U+2029, as JavaScript's multiline `^` and `$` take it - when `version` is a plain
-/// version token. The file as it is otherwise.
-pub fn stamp_diagnose_script(content: &[u8], version: &str) -> Bytes {
-    let Some(served) = served_version(version).filter(|v| is_safe_release_version(v)) else {
-        return Bytes::copy_from_slice(content);
-    };
-    let text = String::from_utf8_lossy(content);
-    let is_line_end = |c: char| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}');
-    let release_line = text
-        .match_indices(DIAGNOSE_RELEASE_LINE)
-        .map(|(at, line)| (at, at + line.len()))
-        .find(|&(at, end)| {
-            text[..at].chars().next_back().is_none_or(is_line_end)
-                && text[end..].chars().next().is_none_or(is_line_end)
-        });
-    match release_line {
-        Some((at, end)) => Bytes::from(format!(
-            "{}SCRIPT_RELEASE=\"{served}\"{}",
-            &text[..at],
-            &text[end..]
-        )),
-        None => Bytes::copy_from_slice(content),
-    }
-}
-
-/// Builds the brand-neutral 404 listing of served install scripts.
-pub fn install_not_found_text() -> String {
-    let scripts: Vec<&InstallScriptEntry> = INSTALL_SCRIPTS
-        .iter()
-        .filter(|e| e.script.is_some())
-        .collect();
-    let width = scripts
-        .iter()
-        .map(|e| INSTALL_SCRIPTS_ROUTE.len() + 1 + e.name.len())
-        .max()
-        .unwrap_or(0);
-    let mut lines = vec![INSTALL_NOT_FOUND_HEADLINE.to_string(), String::new()];
-    for entry in scripts {
-        let addr = format!("{INSTALL_SCRIPTS_ROUTE}/{}", entry.name);
-        lines.push(format!("  {addr:<width$}   {}", entry.title));
-    }
-    lines.push(String::new());
-    lines.join("\n")
-}
-
-/// Preloaded in-memory `/install` script host.
-#[derive(Debug, Clone)]
-pub struct InstallScriptHost {
-    version: String,
-    files: Arc<HashMap<String, Option<Bytes>>>,
-}
-
-impl InstallScriptHost {
-    /// Preloads every allowlisted install script from `root` once at startup,
-    /// stamping `SCRIPT_RELEASE` into `diagnose.sh`.
-    pub fn load_from_root(root: &Path, version: impl Into<String>) -> Self {
-        let version = version.into();
-        let mut files = HashMap::new();
-        for entry in INSTALL_SCRIPTS {
-            for &file in entry.files {
-                let full_path = root.join(entry.source_directory).join(file);
-                let key = format!("{}/{file}", entry.name);
-                let data = std::fs::read(&full_path).ok().map(|raw| {
-                    if entry.name == "diagnose" && file == DIAGNOSE_SCRIPT_FILE {
-                        stamp_diagnose_script(&raw, &version)
-                    } else {
-                        Bytes::from(raw)
-                    }
-                });
-                files.insert(key, data);
-            }
-        }
-        Self {
-            version,
-            files: Arc::new(files),
-        }
+#[async_trait]
+impl FrontendDomainResolver for InMemoryFrontendResolver {
+    async fn resolve_custom_domain(&self, raw_host: &str) -> Option<CustomDomainKind> {
+        let host = normalize_hostname(raw_host);
+        self.custom_domains.get(&host).cloned()
     }
 
-    /// Creates an in-memory `InstallScriptHost` from explicit `(key, content)` pairs
-    /// (key format: `"<name>/<file>"`). Stamps `diagnose.sh` automatically.
-    pub fn from_in_memory(version: impl Into<String>, entries: HashMap<String, Bytes>) -> Self {
-        let version = version.into();
-        let mut files = HashMap::new();
-        for entry in INSTALL_SCRIPTS {
-            for &file in entry.files {
-                let key = format!("{}/{file}", entry.name);
-                let data = entries.get(&key).map(|raw| {
-                    if entry.name == "diagnose" && file == DIAGNOSE_SCRIPT_FILE {
-                        stamp_diagnose_script(raw, &version)
-                    } else {
-                        raw.clone()
-                    }
-                });
-                files.insert(key, data);
-            }
-        }
-        Self {
-            version,
-            files: Arc::new(files),
-        }
+    /// A page it knows, by its id or a host; none for an empty name; and for any other
+    /// name, that no page answers.
+    async fn resolve_status_page(
+        &self,
+        id_or_host: &str,
+        _is_preview_path: bool,
+    ) -> Option<StatusPageDocumentMeta> {
+        let key = normalize_hostname(id_or_host);
+        let known = self.status_pages.get(&key);
+        let known = known.or_else(|| self.status_pages.get(id_or_host)).cloned();
+        (!key.is_empty()).then(|| known.unwrap_or_else(StatusPageDocumentMeta::not_found))
     }
 
-    fn common_headers(&self) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/plain; charset=utf-8"),
-        );
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        headers.insert(
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        );
-        // A version that cannot be a header value (a control character in it) goes without the
-        // header: Node's setHeader would throw, and every install address answer 500.
-        if let Some(ver) = served_version(&self.version) {
-            if let Ok(val) = HeaderValue::from_str(ver) {
-                headers.insert(HeaderName::from_static("x-oneuptime-version"), val);
-            }
-        }
-        headers
+    /// A dashboard it knows, answered as [`Self::resolve_status_page`] answers a page.
+    async fn resolve_public_dashboard(
+        &self,
+        id_or_host: &str,
+        _is_preview_path: bool,
+    ) -> Option<PublicDashboardDocumentMeta> {
+        let key = normalize_hostname(id_or_host);
+        let known = self.public_dashboards.get(&key);
+        let known = known
+            .or_else(|| self.public_dashboards.get(id_or_host))
+            .cloned();
+        (!key.is_empty()).then(|| known.unwrap_or_else(PublicDashboardDocumentMeta::not_found))
     }
 
-    fn not_found_response(&self) -> Response {
-        (
-            StatusCode::NOT_FOUND,
-            self.common_headers(),
-            install_not_found_text(),
-        )
-            .into_response()
+    async fn form_name_on_custom_domain(
+        &self,
+        hostname: &str,
+        _client_ip: Option<&str>,
+    ) -> Option<String> {
+        self.form_names.get(&normalize_hostname(hostname)).cloned()
     }
 
-    fn send_file(&self, entry: &'static InstallScriptEntry, file: &'static str) -> Response {
-        let key = format!("{}/{file}", entry.name);
-        let mut headers = self.common_headers();
-        let Some(Some(content)) = self.files.get(&key) else {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                headers,
-                format!(
-                    "This OneUptime cannot read {INSTALL_SCRIPTS_ROUTE}/{}/{file}. Its logs say why.\n",
-                    entry.name
-                ),
-            )
-                .into_response();
+    async fn can_serve_status_page_customizations(
+        &self,
+        raw_host: &str,
+        status_page_id: &str,
+    ) -> bool {
+        self.customization_hosts
+            .get(&normalize_hostname(raw_host))
+            .is_some_and(|id| id.eq_ignore_ascii_case(status_page_id))
+    }
+
+    async fn needs_first_account_setup(&self) -> bool {
+        self.first_account_setup
+    }
+
+    async fn read_session(&self, headers: &HeaderMap) -> Result<RequestSession, SessionReadError> {
+        let Some(token) = request_access_token(headers) else {
+            return Ok(RequestSession::None);
         };
-        let basename = file.rsplit('/').next().unwrap_or(file);
-        // Every listed file's name can be a header value; one that could not would go without it.
-        headers.extend(
-            HeaderValue::from_str(&format!("inline; filename=\"{basename}\""))
-                .ok()
-                .map(|disposition| (header::CONTENT_DISPOSITION, disposition)),
-        );
-        (StatusCode::OK, headers, Body::from(content.clone())).into_response()
+        if let Some(error) = &self.session_read_error {
+            return Err(error.clone());
+        }
+        Ok(self
+            .sessions
+            .get(token)
+            .copied()
+            .unwrap_or(RequestSession::Invalid))
     }
 
-    /// Builds an Axum router mounted at `/install`.
-    pub fn into_router(self) -> Router {
-        let state = Arc::new(self);
-        Router::new()
-            .route("/install", get(install_root_not_found))
-            .route("/install/{name}", get(install_script_handler))
-            .route("/install/{name}/{*file}", get(install_file_handler))
-            .with_state(state)
+    async fn load_status_page_rss_data(
+        &self,
+        id_or_host: &str,
+        is_preview: bool,
+        _headers: &HeaderMap,
+        _client_ip: Option<IpAddr>,
+    ) -> Option<StatusPageRssFeedData> {
+        let key = normalize_hostname(id_or_host);
+        if key.is_empty() {
+            return None;
+        }
+        let meta = self
+            .status_pages
+            .get(&key)
+            .or_else(|| self.status_pages.get(id_or_host));
+        if meta.is_some_and(|m| m.is_archived_or_missing) {
+            return None;
+        }
+        let direct = self
+            .rss_feeds
+            .get(&key)
+            .or_else(|| self.rss_feeds.get(id_or_host))
+            .or_else(|| {
+                meta.and_then(|m| {
+                    let norm_id = normalize_hostname(&m.id);
+                    self.rss_feeds
+                        .get(&norm_id)
+                        .or_else(|| self.rss_feeds.get(&m.id))
+                })
+            })
+            .cloned();
+        if let Some(mut data) = direct {
+            if is_preview {
+                data.is_search_engine_indexing_enabled = false;
+            }
+            if !data.can_read() {
+                data.incidents.clear();
+                data.episodes.clear();
+                data.announcements.clear();
+                data.scheduled_maintenances.clear();
+            }
+            return Some(data);
+        }
+        let meta = meta?;
+        Some(StatusPageRssFeedData {
+            status_page_id: if is_preview {
+                id_or_host.to_string()
+            } else {
+                meta.id.clone()
+            },
+            title: meta.title.clone(),
+            description: meta.description.clone(),
+            is_search_engine_indexing_enabled: !is_preview && meta.allow_search_engine_indexing,
+            is_open_to_everyone: meta.is_open_to_everyone,
+            ..StatusPageRssFeedData::default()
+        })
     }
-}
 
-async fn install_root_not_found(State(host): State<Arc<InstallScriptHost>>) -> Response {
-    host.not_found_response()
-}
-
-async fn install_script_handler(
-    State(host): State<Arc<InstallScriptHost>>,
-    AxumPath(name): AxumPath<String>,
-) -> Response {
-    let Some(entry) = get_install_script_entry(&name) else {
-        return host.not_found_response();
-    };
-    let Some(script) = entry.script else {
-        return host.not_found_response();
-    };
-    host.send_file(entry, script)
-}
-
-async fn install_file_handler(
-    State(host): State<Arc<InstallScriptHost>>,
-    AxumPath((name, file)): AxumPath<(String, String)>,
-) -> Response {
-    let Some(entry) = get_install_script_entry(&name) else {
-        return host.not_found_response();
-    };
-    let Some(listed) = get_install_script_file(entry, &file) else {
-        return host.not_found_response();
-    };
-    host.send_file(entry, listed)
+    async fn load_status_page_maintenance_calendar_data(
+        &self,
+        id_or_host: &str,
+        is_preview: bool,
+        event_id: Option<&str>,
+        _headers: &HeaderMap,
+        _client_ip: Option<IpAddr>,
+    ) -> Option<StatusPageMaintenanceFeedData> {
+        let key = normalize_hostname(id_or_host);
+        if key.is_empty() {
+            return None;
+        }
+        let meta = self
+            .status_pages
+            .get(&key)
+            .or_else(|| self.status_pages.get(id_or_host));
+        if meta.is_some_and(|m| m.is_archived_or_missing) {
+            return None;
+        }
+        let direct = self
+            .maintenance_calendars
+            .get(&key)
+            .or_else(|| self.maintenance_calendars.get(id_or_host))
+            .or_else(|| {
+                meta.and_then(|m| {
+                    let norm_id = normalize_hostname(&m.id);
+                    self.maintenance_calendars
+                        .get(&norm_id)
+                        .or_else(|| self.maintenance_calendars.get(&m.id))
+                })
+            })
+            .cloned();
+        if let Some(mut data) = direct {
+            if !data.can_read() || !data.shows_maintenance {
+                data.events.clear();
+            } else if let Some(eid) = event_id {
+                let wanted = eid.trim().to_ascii_lowercase();
+                data.events
+                    .retain(|ev| ev.id.trim().to_ascii_lowercase() == wanted);
+            }
+            return Some(data);
+        }
+        let meta = meta?;
+        Some(StatusPageMaintenanceFeedData {
+            status_page_id: if is_preview {
+                id_or_host.to_string()
+            } else {
+                meta.id.clone()
+            },
+            page_title: meta.title.clone(),
+            is_open_to_everyone: meta.is_open_to_everyone,
+            shows_maintenance: true,
+            ..StatusPageMaintenanceFeedData::default()
+        })
+    }
 }

@@ -576,8 +576,6 @@ This release records the pages connected and what they follow, the requests to f
 
 ### 工作流、运行手册、runner 和 AI
 
-This release records the workflow runs and components, the runbook runs and steps, the calls to AI models and the tools OneUptime AI and its MCP server ran, and not yet the jobs a runner ran, which a runner records itself: `oneuptime.runner.job.count`, `oneuptime.runner.job.duration` and `oneuptime.runner.job.active`.
-
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
 | `oneuptime.workflow.run.count` | 计数器 | `1` | `outcome`、`mode` | 工作流运行，按 `outcome` 和 `mode` 区分 |

@@ -112,7 +112,7 @@ const ouAppEnterpriseSource: string = readRepoSource(
   "rust/crates/ou-app/src/enterprise.rs",
 );
 const ouAppFeaturesSource: string = readRepoSource(
-  "rust/crates/ou-app/src/features.rs",
+  "rust/crates/ou-app/src/features/core_and_notifications.rs",
 );
 
 /*

@@ -43,8 +43,10 @@ const SCHEMA_SQL: string = "rust/crates/ou-db-pg/baseline/schema.sql";
 const MIGRATIONS_TSV: string =
   "rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv";
 const SECURITY_DATA_RS: string =
-  "rust/crates/ou-domain-platform/src/security_data.rs";
-// Data Observability's own routes, which security_data.rs merges.
+  "rust/crates/ou-domain-platform/src/security_data/mod.rs";
+const SECURITY_DATA_UNSERVED_RS: string =
+  "rust/crates/ou-domain-platform/src/security_data/data_sources_and_unserved.rs";
+// Data Observability's own routes, which security_data/mod.rs merges.
 const DATA_OBSERVABILITY_ROUTES_RS: string =
   "rust/crates/ou-domain-platform/src/data_observability/store_routes.rs";
 // The BI tools' routes, which security_data.rs merges too.
@@ -60,7 +62,7 @@ const CLI_COMMANDS_RS: string = "rust/crates/ou-cli/src/commands.rs";
 describe("Data Observability registry wiring", () => {
   const migrations: string = readRepoSquashed(MIGRATIONS_TSV);
   const schema: string = readRepoSquashed(SCHEMA_SQL);
-  const platformApi: string = readRepoSquashed(SECURITY_DATA_RS);
+  const platformApi: string = `${readRepoSquashed(SECURITY_DATA_RS)}\n${readRepoSquashed(SECURITY_DATA_UNSERVED_RS)}`;
   const dataObservabilityRoutes: string = readRoutesSquashed(
     DATA_OBSERVABILITY_ROUTES_RS,
   );

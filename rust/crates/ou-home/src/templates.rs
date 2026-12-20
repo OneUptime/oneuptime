@@ -892,8 +892,8 @@ pub fn resolve_partial_rel_path(current_rel: &str, target: &str) -> String {
 }
 
 /// Helper to construct an internal template render error with a custom message.
-#[allow(dead_code)]
-pub fn custom_template_error(template: &str, message: impl Into<String>) -> TemplateError {
+#[cfg(test)]
+pub(crate) fn custom_template_error(template: &str, message: impl Into<String>) -> TemplateError {
     TemplateError::Render {
         template: template.to_string(),
         source: JinjaError::new(ErrorKind::InvalidOperation, message.into()),

@@ -537,7 +537,8 @@ pub struct UserProfileSummary {
 type AcknowledgedRecordMap =
     HashMap<(crate::escalation::TriggeredRecordKind, String), (String, DateTime<Utc>)>;
 
-/// Complete thread-safe in-memory reference implementation of `OnCallStore`.
+/// Thread-safe in-memory test implementation of `OnCallStore` (production servers use
+/// PostgreSQL stores).
 #[derive(Debug, Default)]
 pub struct InMemoryOnCallStore {
     policies: RwLock<HashMap<String, OnCallPolicyRecord>>,

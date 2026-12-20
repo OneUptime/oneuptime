@@ -581,16 +581,22 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIChat:ProcessQueuedInvestigations",
     "AIChat:TimeoutStuckRuns",
     "AIInsight:ScanForInsights",
+    "AlertEpisode:AutoResolve",
+    "AlertEpisode:ResolveInactiveEpisodes",
+    "AlertIncidentRule:DeclareIncidentsWhenWaitIsUp",
     "AlertOwner:SendUnresolvedReminderNotification",
     "AutoRemediation:SettleStrandedSuggestions",
     "AutoRemediation:VerifyRemediations",
     "Certificates:NotifyCustomDomainOwners",
+    "Cloud:CleanupStaleResources",
     "Cloud:EvaluateCloudBudgets",
     "Cloud:EvaluateCloudCommitments",
     "Cloud:MakeCloudCostGroups",
     "Cloud:MoveOffRetiredCloudMetrics",
     "Cloud:SendCloudCostReports",
     "Cloud:WatchCloudTags",
+    "CloudConnection:Read",
+    "CloudConnection:ReadDueConnections",
     "CloudSavings:RunOffHoursSchedules",
     "CloudSavings:StepActions",
     "CloudStream:ReadDueEventHubs",
@@ -601,6 +607,16 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "DashboardCerts:OrderSSL",
     "DashboardCerts:RenewCerts",
     "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
+    "DataObservability:CheckBiRefreshes",
+    "DataObservability:CheckDataProducts",
+    "DataObservability:CheckPipelineSchedules",
+    "DataObservability:CollectDueStores",
+    "DataObservability:CollectStore",
+    "DataObservability:CompareReconciliations",
+    "DataObservability:CountWatchedTables",
+    "DataObservability:DiscoverTableUsage",
+    "DataObservability:DiscoverTableUsageForProjects",
+    "DataObservability:SyncBiDashboards",
     "DataSecurity:AiEvaluateIssue",
     "DataSecurity:AssessExposure",
     "DataSecurity:DecideDataTypes",
@@ -626,7 +642,10 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "DataSecurity:ScanTelemetry",
     "DataSecurity:SuggestFieldTypes",
     "DataSecurity:TuneScans",
+    "DatabaseServer:CleanupStaleResources",
     "DatabaseServer:DiscoverContainerDatabases",
+    "DetectionRules:EvaluateDetectionRules",
+    "DetectionRules:EvaluateRealTime",
     "DeviceManagementConnection:Read",
     "DeviceManagementConnection:ReadDueConnections",
     "FormCerts:CheckOrderStatus",
@@ -634,12 +653,18 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "FormCerts:OrderSSL",
     "FormCerts:RenewCerts",
     "FormCerts:VerifyCnameWhoseCnameisNotVerified",
+    "Host:ExpireConnectionTests",
+    "IncidentEpisode:AutoResolve",
+    "IncidentEpisode:ResolveInactiveEpisodes",
     "IncidentOwner:SendUnresolvedReminderNotification",
+    "IncidentSla:CheckSlaBreaches",
+    "IncidentSla:SendNoteReminders",
     "IncomingEmailMonitor:CheckOnlineStatus",
     "IncomingRequestMonitor:CheckHeartbeat",
     "LlmObservability:PullConnection",
     "LlmObservability:PullDueConnections",
     "Measurement:Backfill",
+    "MessageQueue:CleanupStaleResources",
     "NetworkAlertPolicy:ReconcilePolicies",
     "NetworkControllerConnection:AddDevices",
     "NetworkControllerConnection:Read",
@@ -650,24 +675,54 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "NetworkDeviceDiscovery:RunDiscoveryImports",
     "NetworkDeviceDiscovery:SweepDiscoveryImports",
     "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory",
+    "NetworkDeviceMonitor:CheckStalePolls",
     "NetworkSite:RecomputeDueRollups",
     "NetworkSite:RecomputeStaleRollups",
+    "OpenStack:ExpireConnectionTests",
     "OpenStack:RefreshCapacity",
     "OpenStack:RefreshUsage",
     "OpenStack:SendProjectNotices",
+    "PacketCapture:DeleteExpiredCaptures",
+    "PacketCapture:FailStaleCaptures",
     "Probe:UpdateBehind",
     "ProbeStatusMonitor:CheckProbeStatus",
+    "Rum:CleanupStaleResources",
     "Rum:ProcessSessionErasureRequests",
     "Rum:PublishSessionReplayBudgetMetrics",
+    "ScheduledMaintenance:ScheduleRecurringEvents",
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
+    "SecurityAutomaticResponse:Decide",
+    "SecurityAutomaticResponse:FinishTrials",
+    "SecurityAutomaticResponse:LiftOnDoubt",
+    "SecurityAutomaticResponse:RecordBlocksTakingHold",
+    "SecurityBlocklist:CheckFeedsAreRead",
+    "SecurityBlocklist:ExpireSecurityBlocks",
+    "SecurityBlocklist:PurgeFeedFetches",
+    "SecurityBlocklist:ReconcileProject",
+    "SecurityBlocklist:ReconcileSecurityBlocklist",
+    "SecurityCases:CheckResponseSteps",
+    "SecurityCases:CheckResponseStepsNow",
+    "SecurityCases:CheckResponseTargets",
     "SecurityCases:CloseSourceAlerts",
     "SecurityCases:FollowLinkedPullRequests",
+    "SecurityCases:ReviewAiHolds",
+    "SecurityCases:SendAiWeeklyDigest",
+    "SecurityCases:SendNotification",
+    "SecurityCases:WorkCasesWithAi",
+    "SecurityEntityRisk:RecomputeProject",
+    "SecurityEntityRisk:Refresh",
+    "SecurityEvents:EraseUsers",
+    "SecurityEvents:ForwardSecurityEvents",
     "SecurityEvents:PollSecurityEventConnections",
     "SecurityEvents:RunSecurityEventConnection",
+    "SecurityEvents:ScanLogsForSecurityEvents",
+    "SecurityEvents:ScanTelemetryForSecurityEvents",
     "SecurityHunts:RunScheduledHunts",
     "SecurityHunts:SendNotification",
     "SecurityPlaybooks:RecoverRuns",
     "SecurityPlaybooks:RunPlaybook",
+    "SecurityWatchlists:ReadListsFromUrls",
+    "SecurityWatchlists:RemoveExpiredValues",
     "ServerMonitor:CheckOnlineStatus",
     "Slo:EvaluateSlos",
     "StatusPageCerts:CheckOrderStatus",
@@ -675,13 +730,26 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "StatusPageCerts:OrderSSL",
     "StatusPageCerts:RenewCerts",
     "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified",
+    "StorageArray:ExpireConnectionTests",
+    "TelemetryEntity:ComputeServiceDependencies",
+    "TelemetryEntity:PruneStaleEntities",
+    "TelemetryEntity:SyncInventoryEntities",
     "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
     "TelemetryIngestionBudget:PublishTelemetryIngestionBudgetMetrics",
     "TelemetryMonitor:MonitorTelemetryMonitor",
+    "TelemetryUsage:DeleteOldTelemetryUsage",
     "TelemetryUsage:MeterTelemetryUsage",
     "TelemetryUsage:PublishTelemetryUsageMetrics",
+    "ThreatIntel:MatchThreatIntelIndicators",
+    "ThreatIntel:PollThreatIntelFeeds",
+    "ToolImport:RunToolImport",
+    "ToolImport:SweepStaleToolImports",
+    "VMware:ExpireConnectionTests",
     "VideoCall:DeleteTranscriptsOfRemovedSignIns",
     "VideoCall:GetIncidentCallTranscripts",
+    "VideoCall:KeepVideoCallSignInsAlive",
+    "XcpNg:ExpireConnectionTests",
+    "XcpNg:WarnExpiringApiTokens",
 ];
 
 /// Whether `job_name` is one of [`RUN_BY_A_DOMAIN_CRATE`].
@@ -803,6 +871,34 @@ impl DomainExecutorRegistry {
         let mut names: Vec<&str> = self.by_job.keys().map(String::as_str).collect();
         names.sort_unstable();
         names
+    }
+
+    /// Core catalog jobs that have BOTH a per-job override (`by_job`) AND an
+    /// active domain-level executor (`by_domain`) without being listed in
+    /// [`RUN_BY_A_DOMAIN_CRATE`].
+    ///
+    /// A non-empty list means `ou-workers` still claims the job through a
+    /// domain executor that would silently run if a domain crate's override
+    /// were ever omitted (`#14410` Finding 2). Excludes the two
+    /// `ScheduledMaintenance` state-transition jobs that `ou-workers` itself
+    /// registers as dedicated per-job executors alongside `StatusPagesExecutor`.
+    pub fn shadowed_domain_jobs(&self) -> Vec<&'static str> {
+        let mut shadowed: Vec<&'static str> = core_job_catalog()
+            .iter()
+            .filter(|spec| {
+                self.by_job.contains_key(spec.name)
+                    && self.by_domain.contains_key(&spec.domain)
+                    && !is_run_by_a_domain_crate(spec.name)
+                    && !matches!(
+                        spec.name,
+                        "ScheduledMaintenance:ChangeStateToOngoing"
+                            | "ScheduledMaintenance:ChangeStateToEnded"
+                    )
+            })
+            .map(|spec| spec.name)
+            .collect();
+        shadowed.sort_unstable();
+        shadowed
     }
 
     /// Resolves the executor for `spec` (job override -> domain override -> default); a job a

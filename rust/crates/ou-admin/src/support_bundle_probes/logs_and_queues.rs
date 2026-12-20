@@ -1,0 +1,856 @@
+//! Failed-job redaction, queue diagnostics, and fleet/datastore log readers for support bundles.
+
+use std::sync::LazyLock;
+
+use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
+use ou_cache::ValkeyCacheBackend;
+use ou_db_ch::ClickHouseClient;
+use ou_jobs::{DeadLetter, PgJobQueue};
+use regex_automata::meta::Regex;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+
+use crate::AdminState;
+
+use super::*;
+
+// ---------------------------------------------------------------------------
+// 4. `queueDiagnostics` (`getQueueDiagnostics`)
+// ---------------------------------------------------------------------------
+
+struct FailurePatterns {
+    timeout_reason: Regex,
+    timeout_stack: Regex,
+    stalled_reason: Regex,
+    stalled_hint: Regex,
+    log_prefix: Regex,
+    synthetic_log: Regex,
+    last_step_in_reason: Regex,
+}
+
+static FAILURE_PATTERNS: LazyLock<Option<FailurePatterns>> = LazyLock::new(|| {
+    Some(FailurePatterns {
+        timeout_reason: Regex::new(
+            r"(?i)\bjob timeout\b|\btimed out\b|\btimeoutexception\b|\bexceeded its\b.+\blimit\b",
+        )
+        .ok()?,
+        timeout_stack: Regex::new(r"(?i)TimeoutException|runJobWithTimeout").ok()?,
+        stalled_reason: Regex::new(
+            r"(?i)stalled more than allowable limit|\bjob stalled\b|\bmissing lock\b",
+        )
+        .ok()?,
+        stalled_hint: Regex::new(r"(?i)stalled|lock").ok()?,
+        log_prefix: Regex::new(r"^\[[^\]]+\]\s*").ok()?,
+        synthetic_log: Regex::new(
+            r#"(?i)^(?:Job Timeout:|Time limit of .+ reached|Failed with error:|Started "|Additional log lines omitted)"#,
+        )
+        .ok()?,
+        last_step_in_reason: Regex::new(r"(?i)Last step:\s*(.+?)\.?\s*$").ok()?,
+    })
+});
+
+fn classify_job_failure(
+    failed_reason: &str,
+    stack_trace: &str,
+    stalled_counter: Option<i64>,
+) -> &'static str {
+    FAILURE_PATTERNS.as_ref().map_or("error", |patterns| {
+        if patterns.timeout_reason.is_match(failed_reason)
+            || patterns.timeout_stack.is_match(stack_trace)
+        {
+            "timeout"
+        } else if patterns.stalled_reason.is_match(failed_reason)
+            || (stalled_counter.unwrap_or(0) > 0 && patterns.stalled_hint.is_match(failed_reason))
+        {
+            "stalled"
+        } else {
+            "error"
+        }
+    })
+}
+
+fn last_execution_step(logs: &[String], failed_reason: &str) -> Value {
+    FAILURE_PATTERNS.as_ref().map_or(Value::Null, |patterns| {
+        let step = logs.iter().rev().find_map(|line| {
+            let line = line.trim();
+            let start = patterns
+                .log_prefix
+                .find(line)
+                .map_or(0, |prefix| prefix.end());
+            let body = line[start..].trim();
+            (!body.is_empty() && !patterns.synthetic_log.is_match(body)).then(|| body.to_string())
+        });
+        let named = || {
+            let mut groups = patterns.last_step_in_reason.create_captures();
+            patterns
+                .last_step_in_reason
+                .captures(failed_reason, &mut groups);
+            groups
+                .get_group(1)
+                .map(|span| failed_reason[span.range()].trim().to_string())
+                .filter(|named| !named.is_empty())
+        };
+        step.or_else(named).map_or(Value::Null, Value::String)
+    })
+}
+
+fn repeat_info(options: &Value) -> (Value, Value, Value) {
+    let repeat = &options["repeat"];
+    let pattern = ["pattern", "cron"]
+        .iter()
+        .find_map(|key| {
+            repeat[*key]
+                .as_str()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+        })
+        .map_or(Value::Null, |pattern| Value::String(pattern.to_string()));
+    let every = number_of(&repeat["every"])
+        .filter(|every| *every > 0.0)
+        .map_or(Value::Null, js_number);
+    let count = number_of(&repeat["count"])
+        .filter(|count| *count >= 0.0)
+        .map_or(Value::Null, |count| js_number(count.floor()));
+    (pattern, every, count)
+}
+
+fn millis_between(from: Option<DateTime<Utc>>, to: Option<DateTime<Utc>>) -> Value {
+    from.zip(to).map_or(Value::Null, |(from, to)| {
+        json!((to - from).num_milliseconds().max(0))
+    })
+}
+
+fn cap_serialized_size(value: Value, max_bytes: usize, label: &str) -> Value {
+    let size = serde_json::to_string(&value)
+        .map(|text| text.len())
+        .unwrap_or(0);
+    if size > max_bytes {
+        return json!({
+            "_truncated": true,
+            "_note": format!("{label} omitted — exceeds {} KB after redaction", max_bytes / 1024),
+            "_approxSizeBytes": size,
+        });
+    }
+    value
+}
+
+pub fn redact_failed_job(letter: &DeadLetter) -> Value {
+    let failed_reason = clip_chars(
+        &scrub_secrets_from_message(letter.last_error.as_deref().unwrap_or_default()),
+        MAX_FAILED_REASON_LENGTH,
+    );
+    let stack_trace = clip_chars(
+        &scrub_secrets_from_text(&letter.stack_trace.join("\n")),
+        MAX_STACK_TRACE_LENGTH,
+    );
+    let skipped = letter.logs.len().saturating_sub(MAX_JOB_LOG_LINES);
+    let logs: Vec<String> = letter.logs[skipped..]
+        .iter()
+        .map(|line| {
+            let scrubbed = scrub_secrets_from_text(line);
+            if scrubbed.chars().count() > MAX_JOB_LOG_LINE_LENGTH {
+                format!(
+                    "{}… (truncated)",
+                    clip_chars(&scrubbed, MAX_JOB_LOG_LINE_LENGTH)
+                )
+            } else {
+                scrubbed
+            }
+        })
+        .collect();
+    let options = letter.options.as_ref().map_or(Value::Null, |options| {
+        cap_serialized_size(
+            ou_log_redaction::redact_log_value(options),
+            MAX_JOB_VALUE_BYTES,
+            "Job options",
+        )
+    });
+    let stalled_counter = letter.payload.get("stalledCounter").and_then(Value::as_i64);
+    let delay = number_of(&options["delay"]);
+    let due_at = letter
+        .created_at
+        .map(|at| at + ChronoDuration::milliseconds(delay.unwrap_or(0.0) as i64));
+    let (repeat_pattern, repeat_every, repeat_count) = repeat_info(&options);
+    let body = if letter.payload.get("jobName").is_some() {
+        letter.payload.get("data").cloned().unwrap_or(Value::Null)
+    } else {
+        letter.payload.clone()
+    };
+    let data_keys: Vec<String> = body
+        .as_object()
+        .map(|object| object.keys().cloned().collect())
+        .unwrap_or_default();
+    let at = |time: Option<DateTime<Utc>>| time.map_or(Value::Null, |at| Value::String(iso(at)));
+
+    json!({
+        "id": letter.original_job_id.to_string(),
+        "name": job_name_of(&letter.queue, &letter.payload),
+        "attemptsMade": letter.attempts,
+        "attemptsStarted": letter.attempts,
+        "stalledCounter": stalled_counter,
+        "priority": to_number_or_null(&options["priority"]),
+        "delayMs": delay.map_or(Value::Null, js_number),
+        "failedReason": failed_reason,
+        "failureCategory": classify_job_failure(&failed_reason, &stack_trace, stalled_counter),
+        "isSyntheticTimerStackTrace": false,
+        "lastStep": last_execution_step(&logs, &failed_reason),
+        "waitDurationMs": millis_between(due_at, letter.processed_at),
+        "runDurationMs": millis_between(letter.processed_at, Some(letter.failed_at)),
+        "totalDurationMs": millis_between(letter.created_at, Some(letter.failed_at)),
+        "configuredTimeoutMs": to_number_or_null(&options["timeout"]),
+        "repeatPattern": repeat_pattern,
+        "repeatEveryMs": repeat_every,
+        "repeatCount": repeat_count,
+        "stackTrace": (!stack_trace.is_empty()).then_some(stack_trace),
+        "logs": logs,
+        "progress": null,
+        "createdAt": at(letter.created_at),
+        "processedAt": at(letter.processed_at),
+        "finishedAt": at(Some(letter.failed_at)),
+        "queueQualifiedName": null,
+        "repeatJobKey": null,
+        "deduplicationId": options["deduplication"]["id"].as_str(),
+        "processedBy": letter.processed_by,
+        "parentKey": null,
+        "dataKeys": data_keys,
+        "data": cap_serialized_size(
+            ou_log_redaction::redact_log_value(&body),
+            MAX_JOB_VALUE_BYTES,
+            "Job body",
+        ),
+        "options": options,
+        "returnValue": null,
+    })
+}
+
+pub async fn queue_diagnostics(pool: Option<&PgPool>) -> Value {
+    let Some(pool) = pool else {
+        return Value::Array(
+            SUPPORT_QUEUE_NAMES
+                .iter()
+                .map(|name| json!({ "name": name, "error": true }))
+                .collect(),
+        );
+    };
+    let counts = read_queue_counts(pool).await;
+    let queue_handle = PgJobQueue::new(pool.clone());
+    let mut diagnostics = Vec::with_capacity(SUPPORT_QUEUE_NAMES.len());
+    for queue_name in SUPPORT_QUEUE_NAMES {
+        match (
+            &counts,
+            queue_handle
+                .latest_dead_letters(queue_name, MAX_FAILED_JOBS_PER_QUEUE)
+                .await,
+        ) {
+            (Ok(by_queue), Ok(letters)) => {
+                let queue_counts = by_queue.get(queue_name).copied().unwrap_or_default();
+                let failed_jobs: Vec<Value> = letters.iter().map(redact_failed_job).collect();
+                let mut entry = Map::new();
+                entry.insert("name".to_string(), json!(queue_name));
+                entry.extend(queue_counts.to_fields());
+                entry.insert(
+                    "recentFailedJobsReturned".to_string(),
+                    json!(failed_jobs.len()),
+                );
+                entry.insert("recentFailedJobs".to_string(), Value::Array(failed_jobs));
+                entry.insert("error".to_string(), json!(false));
+                diagnostics.push(Value::Object(entry));
+            }
+            (Err(err), _) => {
+                tracing::error!(
+                    "AdminHealth: failed to read queue diagnostics counts for {queue_name}: {err}"
+                );
+                diagnostics.push(json!({ "name": queue_name, "error": true }));
+            }
+            (_, Err(err)) => {
+                tracing::error!(
+                    "AdminHealth: failed to read queue diagnostics dead letters for {queue_name}: {err}"
+                );
+                diagnostics.push(json!({ "name": queue_name, "error": true }));
+            }
+        }
+    }
+    Value::Array(diagnostics)
+}
+
+// ---------------------------------------------------------------------------
+// 5. `logs` — `{ application, postgres, clickhouse, redis, containerLogsNote }`
+// ---------------------------------------------------------------------------
+
+fn fleet_role_of_app_role(app_role: &str) -> &'static str {
+    match app_role.trim().to_ascii_lowercase().as_str() {
+        "worker" => "worker",
+        "ingest" => "ingest",
+        "telemetry-writer" => "telemetry-writer",
+        "status-page" => "status-page",
+        _ => "app",
+    }
+}
+
+fn current_hostname() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::fs::read_to_string("/etc/hostname")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+pub(super) fn previous_stream_id(id: &str) -> Option<String> {
+    let (ms_str, seq_str) = id.split_once('-')?;
+    let ms: u64 = ms_str.parse().ok()?;
+    let seq: u64 = seq_str.parse().ok()?;
+    if seq > 0 {
+        Some(format!("{ms}-{}", seq - 1))
+    } else if ms > 0 {
+        Some(format!("{}-{}", ms - 1, u64::MAX))
+    } else {
+        None
+    }
+}
+
+fn read_fleet_log_level(value: Option<&Value>) -> Option<&'static str> {
+    let raw = value?.as_str()?.trim().to_ascii_uppercase();
+    match raw.as_str() {
+        "FATAL" => Some("FATAL"),
+        "ERROR" => Some("ERROR"),
+        "WARN" => Some("WARN"),
+        "INFO" => Some("INFO"),
+        "DEBUG" | "TRACE" => Some("DEBUG"),
+        _ => None,
+    }
+}
+
+fn is_warning_or_error(level: &str) -> bool {
+    matches!(level, "FATAL" | "ERROR" | "WARN")
+}
+
+#[derive(Debug, Clone)]
+struct FleetLogRecord {
+    id: String,
+    time: String,
+    time_ms: i64,
+    level: &'static str,
+    role: &'static str,
+    replica: String,
+    reference: Option<String>,
+    message: String,
+    stack: Option<String>,
+}
+
+fn parse_fleet_log_entry(
+    role: &'static str,
+    stream_id: &str,
+    fields: &[(String, String)],
+) -> Option<FleetLogRecord> {
+    let raw_line = fields
+        .iter()
+        .find_map(|(k, v)| (k == "line").then_some(v.as_str()))?;
+    let parsed: Value = serde_json::from_str(raw_line).ok()?;
+    let obj = parsed.as_object()?;
+    let time_val = obj.get("time")?;
+    let time_dt = match time_val {
+        Value::String(s) => parse_time(s)?,
+        Value::Number(n) => Utc.timestamp_millis_opt(n.as_i64()?).single()?,
+        _ => return None,
+    };
+    let level = read_fleet_log_level(obj.get("level"))?;
+    let replica = obj
+        .get("replica")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|s| truncate_fleet_text(s, FLEET_LOG_MAX_REPLICA_LENGTH))?;
+    let message = obj
+        .get("message")
+        .and_then(Value::as_str)
+        .map(|s| truncate_fleet_text(s, FLEET_LOG_MAX_MESSAGE_LENGTH))?;
+    let reference = obj
+        .get("reference")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let stack = obj
+        .get("stack")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|s| truncate_fleet_text(s, FLEET_LOG_MAX_STACK_LENGTH));
+
+    Some(FleetLogRecord {
+        id: format!("{role}-{stream_id}"),
+        time: iso(time_dt),
+        time_ms: time_dt.timestamp_millis(),
+        level,
+        role,
+        replica,
+        reference,
+        message,
+        stack,
+    })
+}
+
+async fn read_fleet_role_stream(
+    valkey: &ValkeyCacheBackend,
+    role: &'static str,
+    since_ms: i64,
+    keep: usize,
+) -> Result<(Vec<FleetLogRecord>, bool), String> {
+    let key = format!("{FLEET_LOG_STREAM_PREFIX}:{role}");
+    let start = since_ms.max(0).to_string();
+    let mut end = Some("+".to_string());
+    let mut read_count = 0usize;
+    let mut records = Vec::new();
+
+    while let Some(current_end) = end.take() {
+        if read_count >= FLEET_LOG_MAX_ENTRIES_PER_STREAM {
+            break;
+        }
+        let entries = valkey
+            .xrevrange(&key, &current_end, &start, FLEET_LOG_READ_PAGE_SIZE)
+            .await
+            .map_err(|err| err.to_string())?;
+        read_count += entries.len();
+        let page_len = entries.len();
+        let last_id = entries.last().map(|(id, _)| id.clone());
+        for (id, fields) in entries {
+            let Some(record) = parse_fleet_log_entry(role, &id, &fields) else {
+                continue;
+            };
+            if !is_warning_or_error(record.level) {
+                continue;
+            }
+            if records.len() >= keep {
+                return Ok((records, true));
+            }
+            records.push(record);
+        }
+        if page_len < FLEET_LOG_READ_PAGE_SIZE {
+            break;
+        }
+        end = last_id.as_deref().and_then(previous_stream_id);
+    }
+
+    Ok((records, false))
+}
+
+async fn read_fleet_replicas(
+    valkey: &ValkeyCacheBackend,
+    since_ms: i64,
+    now_ms: i64,
+) -> Result<Vec<Value>, String> {
+    let written = valkey
+        .hash_entries(FLEET_LOG_REPLICAS_KEY)
+        .await
+        .map_err(|err| err.to_string())?;
+    let mut replicas: Vec<(usize, &'static str, String)> = Vec::new();
+    let mut forgotten: Vec<String> = Vec::new();
+    let cutoff = now_ms - FLEET_LOG_KEPT_FOR_MS;
+
+    for (field, value) in written {
+        let parsed_field: Option<(&'static str, String)> =
+            serde_json::from_str::<Value>(&field).ok().and_then(|val| {
+                let arr = val.as_array()?;
+                if arr.len() != 2 {
+                    return None;
+                }
+                let role_str = arr[0].as_str()?;
+                let role = FLEET_ROLES.iter().copied().find(|r| *r == role_str)?;
+                let replica = arr[1].as_str().filter(|s| !s.is_empty())?.to_string();
+                Some((role, replica))
+            });
+        let last_ms = value.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+        let (Some((role, replica)), Some(last_ms)) = (parsed_field, last_ms) else {
+            forgotten.push(field);
+            continue;
+        };
+        if (last_ms as i64) < cutoff {
+            forgotten.push(field);
+            continue;
+        }
+        if (last_ms as i64) >= since_ms {
+            let role_idx = FLEET_ROLES.iter().position(|r| *r == role).unwrap_or(99);
+            replicas.push((role_idx, role, replica));
+        }
+    }
+
+    if !forgotten.is_empty() {
+        let _ = valkey.hash_delete(FLEET_LOG_REPLICAS_KEY, &forgotten).await;
+    }
+
+    replicas.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+    Ok(replicas
+        .into_iter()
+        .map(|(_, role, replica)| json!({ "role": role, "replica": replica }))
+        .collect())
+}
+
+async fn application_logs(state: &AdminState, now: DateTime<Utc>) -> Value {
+    let role = fleet_role_of_app_role(&state.health_settings().app_role);
+    let replica = current_hostname();
+    let answered_by = json!({ "role": role, "replica": replica });
+    let query_json = json!({
+        "level": "warnings",
+        "roles": [],
+        "replica": null,
+        "minutes": 1440,
+        "search": null,
+        "limit": null,
+        "limitPerRole": SUPPORT_BUNDLE_LOG_LINES_PER_ROLE,
+    });
+
+    let fallback = |reason: String| {
+        let scrubbed_reason = scrub_secrets_from_message(&reason);
+        let note = format!(
+            "{scrubbed_reason} These are only the recent lines of the app process that answered ({replica}), from its memory: use kubectl logs or docker compose logs for the others."
+        )
+        .trim()
+        .to_string();
+        json!({
+            "source": "this-process",
+            "note": note,
+            "count": 0,
+            "isTruncated": false,
+            "keptForHours": FLEET_LOG_KEPT_FOR_HOURS,
+            "answeredBy": answered_by,
+            "unavailableReason": if scrubbed_reason.is_empty() { Value::Null } else { json!(scrubbed_reason) },
+            "replicas": [answered_by],
+            "query": query_json,
+            "entries": [],
+        })
+    };
+
+    let Some(valkey) = state.cache_backend().and_then(|c| c.as_valkey()) else {
+        return fallback("Valkey is not connected.".to_string());
+    };
+
+    let now_ms = now.timestamp_millis();
+    let since_ms = (now_ms - FLEET_LOG_KEPT_FOR_MS).max(0);
+    let stream_futs = FLEET_ROLES
+        .iter()
+        .map(|r| read_fleet_role_stream(valkey, r, since_ms, SUPPORT_BUNDLE_LOG_LINES_PER_ROLE));
+    let stream_results = futures::future::try_join_all(stream_futs).await;
+    let streams = match stream_results {
+        Ok(streams) => streams,
+        Err(err) => return fallback(err),
+    };
+    let replicas = match read_fleet_replicas(valkey, since_ms, now_ms).await {
+        Ok(r) => r,
+        Err(err) => return fallback(err),
+    };
+
+    let mut is_truncated = false;
+    let mut records: Vec<FleetLogRecord> = Vec::new();
+    for (mut role_records, more) in streams {
+        if more {
+            is_truncated = true;
+        }
+        role_records.sort_by(|a, b| b.time_ms.cmp(&a.time_ms).then_with(|| b.id.cmp(&a.id)));
+        if role_records.len() > SUPPORT_BUNDLE_LOG_LINES_PER_ROLE {
+            is_truncated = true;
+            role_records.truncate(SUPPORT_BUNDLE_LOG_LINES_PER_ROLE);
+        }
+        records.extend(role_records);
+    }
+    records.sort_by(|a, b| b.time_ms.cmp(&a.time_ms).then_with(|| b.id.cmp(&a.id)));
+
+    let entries: Vec<Value> = records
+        .into_iter()
+        .map(|record| {
+            json!({
+                "id": record.id,
+                "time": record.time,
+                "level": record.level,
+                "role": record.role,
+                "replica": record.replica,
+                "reference": record.reference,
+                "message": scrub_secrets_from_message(&record.message),
+                "stack": record.stack.map(|s| scrub_secrets_from_message(&s)),
+            })
+        })
+        .collect();
+
+    json!({
+        "source": "fleet",
+        "note": format!(
+            "The warnings and errors of every OneUptime process - the app, the workers, ingest, the telemetry writers, the status pages, the global probes and the global Runner - kept in Valkey for {FLEET_LOG_KEPT_FOR_HOURS} hours, newest first. Lines below WARN are kept only while a service's log level is raised. Every line a process printed is in its container's log: kubectl logs or docker compose logs."
+        ),
+        "count": entries.len(),
+        "isTruncated": is_truncated,
+        "keptForHours": FLEET_LOG_KEPT_FOR_HOURS,
+        "answeredBy": answered_by,
+        "unavailableReason": null,
+        "replicas": replicas,
+        "query": query_json,
+        "entries": entries,
+    })
+}
+
+async fn postgres_logs(pool: Option<&PgPool>) -> Value {
+    let mut result = json!({
+        "connected": false,
+        "available": false,
+        "note": null,
+        "logFile": null,
+        "logTail": null,
+    });
+    let Some(pool) = pool else {
+        return result;
+    };
+
+    let logfile_res: Result<Option<String>, sqlx::Error> =
+        sqlx::query_scalar("SELECT pg_current_logfile()::text AS logfile")
+            .fetch_one(pool)
+            .await;
+    let log_file = match logfile_res {
+        Ok(file) => {
+            result["connected"] = json!(true);
+            file.filter(|s| !s.is_empty())
+        }
+        Err(err) => {
+            tracing::error!("AdminHealth: failed to read Postgres logs: {err}");
+            result["note"] = json!(PG_LOGS_ERROR_NOTE);
+            return result;
+        }
+    };
+    let Some(log_file) = log_file else {
+        result["note"] = json!(PG_LOGS_OFF_NOTE);
+        return result;
+    };
+    result["logFile"] = json!(log_file);
+
+    let size: Option<i64> = sqlx::query_scalar("SELECT size::bigint FROM pg_stat_file($1)")
+        .bind(&log_file)
+        .fetch_one(pool)
+        .await
+        .ok();
+    let (offset, length) = match size {
+        Some(s) if s > PG_LOG_TAIL_BYTES => (s - PG_LOG_TAIL_BYTES, PG_LOG_TAIL_BYTES),
+        Some(s) => (0, s.max(0)),
+        None => (0, PG_LOG_TAIL_BYTES),
+    };
+
+    match sqlx::query_scalar::<_, Option<String>>("SELECT pg_read_file($1, $2, $3) AS content")
+        .bind(&log_file)
+        .bind(offset)
+        .bind(length)
+        .fetch_one(pool)
+        .await
+    {
+        Ok(content) => {
+            let scrubbed = scrub_secrets_from_text(&content.unwrap_or_default());
+            let all_lines: Vec<String> = scrubbed.lines().map(str::to_string).collect();
+            let start = all_lines.len().saturating_sub(PG_LOG_TAIL_MAX_LINES);
+            result["logTail"] = json!(&all_lines[start..]);
+            result["available"] = json!(true);
+        }
+        Err(err) => {
+            tracing::error!("AdminHealth: failed to read Postgres log file: {err}");
+            result["note"] = json!(PG_LOGS_ERROR_NOTE);
+        }
+    }
+
+    result
+}
+
+async fn clickhouse_logs(client: Option<&ClickHouseClient>) -> Value {
+    let mut result = json!({
+        "connected": false,
+        "note": CLICKHOUSE_LOGS_NOTE,
+        "errors": [],
+        "recentLogEntries": [],
+        "failedQueries": [],
+        "crashes": [],
+    });
+    let Some(client) = client else {
+        return result;
+    };
+    if ch_rows(client, "SELECT 1 AS ok").await.is_err() {
+        return result;
+    }
+    result["connected"] = json!(true);
+
+    if let Some(rows) = ch_probe(
+        client,
+        "SELECT name, code, value AS count, toString(last_error_time) AS last_error_time, substring(last_error_message, 1, 1000) AS last_error_message FROM system.errors WHERE value > 0 ORDER BY last_error_time DESC LIMIT 100",
+        "system.errors",
+    )
+    .await
+    {
+        result["errors"] = Value::Array(
+            rows.iter()
+                .map(|row| {
+                    let msg = row
+                        .get("last_error_message")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(scrub_secrets_from_message);
+                    json!({
+                        "name": text_of(row.get("name")),
+                        "code": row.get("code").map_or(Value::Null, to_number_or_null),
+                        "count": row.get("count").map_or(Value::Null, to_number_or_null),
+                        "lastErrorTime": row.get("last_error_time").map_or(Value::Null, to_iso_or_null),
+                        "lastErrorMessage": msg,
+                    })
+                })
+                .collect(),
+        );
+    }
+
+    if let Some(rows) = ch_probe(
+        client,
+        "SELECT toString(event_time) AS event_time, level, logger_name, substring(message, 1, 1000) AS message FROM system.text_log WHERE level IN ('Fatal','Critical','Error','Warning') ORDER BY event_time DESC LIMIT 200",
+        "system.text_log",
+    )
+    .await
+    {
+        result["recentLogEntries"] = Value::Array(
+            rows.iter()
+                .map(|row| {
+                    json!({
+                        "time": row.get("event_time").map_or(Value::Null, to_iso_or_null),
+                        "level": text_of(row.get("level")),
+                        "logger": text_of(row.get("logger_name")),
+                        "message": scrub_secrets_from_text(&text_of(row.get("message"))),
+                    })
+                })
+                .collect(),
+        );
+    }
+
+    // Deliberately excludes `query` text (may hold row predicates).
+    if let Some(rows) = ch_probe(
+        client,
+        "SELECT toString(event_time) AS event_time, query_id, type, exception_code, substring(exception, 1, 1000) AS exception FROM system.query_log WHERE exception != '' ORDER BY event_time DESC LIMIT 50",
+        "system.query_log",
+    )
+    .await
+    {
+        result["failedQueries"] = Value::Array(
+            rows.iter()
+                .map(|row| {
+                    json!({
+                        "time": row.get("event_time").map_or(Value::Null, to_iso_or_null),
+                        "queryId": text_of(row.get("query_id")),
+                        "type": text_of(row.get("type")),
+                        "exceptionCode": row.get("exception_code").map_or(Value::Null, to_number_or_null),
+                        "exception": scrub_secrets_from_message(&text_of(row.get("exception"))),
+                    })
+                })
+                .collect(),
+        );
+    }
+
+    if let Some(rows) = ch_probe(
+        client,
+        "SELECT toString(event_time) AS event_time, signal, thread_id, query_id, arrayStringConcat(trace_full, '\\n') AS trace FROM system.crash_log ORDER BY event_time DESC LIMIT 5",
+        "system.crash_log",
+    )
+    .await
+    {
+        result["crashes"] = Value::Array(
+            rows.iter()
+                .map(|row| {
+                    json!({
+                        "time": row.get("event_time").map_or(Value::Null, to_iso_or_null),
+                        "signal": row.get("signal").map_or(Value::Null, to_number_or_null),
+                        "threadId": row.get("thread_id").map_or(Value::Null, to_number_or_null),
+                        "queryId": text_of(row.get("query_id")),
+                        "trace": clip_chars(&scrub_secrets_from_text(&text_of(row.get("trace"))), 4000),
+                    })
+                })
+                .collect(),
+        );
+    }
+
+    result
+}
+
+async fn redis_logs(valkey: Option<&ValkeyCacheBackend>) -> Value {
+    let mut result = json!({
+        "connected": false,
+        "note": REDIS_LOGS_NOTE,
+        "slowlog": [],
+        "errorStats": [],
+        "stats": null,
+    });
+    let Some(valkey) = valkey else {
+        return result;
+    };
+
+    let stats_res = valkey.info_section("stats").await;
+    let Ok(stats_raw) = stats_res else {
+        return result;
+    };
+    result["connected"] = json!(true);
+
+    let parsed_stats = parse_redis_info(&stats_raw);
+    result["stats"] = json!({
+        "totalConnectionsReceived": info_number_or_null(&parsed_stats, "total_connections_received"),
+        "totalCommandsProcessed": info_number_or_null(&parsed_stats, "total_commands_processed"),
+        "rejectedConnections": info_number_or_null(&parsed_stats, "rejected_connections"),
+        "expiredKeys": info_number_or_null(&parsed_stats, "expired_keys"),
+        "evictedKeys": info_number_or_null(&parsed_stats, "evicted_keys"),
+        "keyspaceHits": info_number_or_null(&parsed_stats, "keyspace_hits"),
+        "keyspaceMisses": info_number_or_null(&parsed_stats, "keyspace_misses"),
+        "instantaneousOpsPerSec": info_number_or_null(&parsed_stats, "instantaneous_ops_per_sec"),
+    });
+
+    if let Ok(entries) = valkey.slowlog_get(32).await {
+        result["slowlog"] = Value::Array(
+            entries
+                .into_iter()
+                .map(|entry| {
+                    let at = Utc.timestamp_opt(entry.timestamp_secs, 0).single().map(iso);
+                    let command = clip_chars(&scrub_secrets_from_text(&entry.args.join(" ")), 500);
+                    json!({
+                        "id": entry.id,
+                        "at": at,
+                        "durationMs": js_number(entry.duration_us as f64 / 1000.0),
+                        "command": command,
+                        "client": entry.client,
+                    })
+                })
+                .collect(),
+        );
+    }
+
+    if let Ok(error_stats_raw) = valkey.info_section("errorstats").await {
+        let parsed = parse_redis_info(&error_stats_raw);
+        result["errorStats"] = Value::Array(
+            parsed
+                .into_iter()
+                .map(|(key, detail)| {
+                    json!({
+                        "error": key.strip_prefix("errorstat_").unwrap_or(&key),
+                        "detail": detail,
+                    })
+                })
+                .collect(),
+        );
+    }
+
+    result
+}
+
+pub async fn diagnostic_logs(state: &AdminState, now: DateTime<Utc>) -> Value {
+    let pool = state.postgres_pool();
+    let ch = state.clickhouse_client().map(std::sync::Arc::as_ref);
+    let valkey = state.cache_backend().and_then(|c| c.as_valkey());
+    let (application, postgres, clickhouse, redis) = tokio::join!(
+        application_logs(state, now),
+        postgres_logs(pool),
+        clickhouse_logs(ch),
+        redis_logs(valkey),
+    );
+    json!({
+        "application": application,
+        "postgres": postgres,
+        "clickhouse": clickhouse,
+        "redis": redis,
+        "containerLogsNote": CONTAINER_LOGS_NOTE,
+    })
+}

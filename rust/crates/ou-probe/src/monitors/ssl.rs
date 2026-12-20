@@ -591,7 +591,7 @@ fn ssl_timeout_message(timeout: Duration) -> String {
 }
 
 /// Maps a rustls verification error to the Node.js TLS error code the platform keys off.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn map_rustls_error_code(err: &RustlsError, leaf_der: &[u8]) -> String {
     map_rustls_error_code_with_chain(err, leaf_der, &[])
 }

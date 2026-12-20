@@ -9,12 +9,12 @@ use chrono::Duration;
 use ou_db_pg::{InteractionProps, PermissionScope, UserPermission, UserType};
 use ou_domain_incidents::state::{
     DomainError, EpisodeKind, IncidentsStore, NumberKind, NumberSequenceConfig, PrivacyScope,
-    ProjectRecord, StateTimelineRecordKind as Kind, StateTimelineRow,
+    ProjectRecord, StateTimelineRecordKind as Kind,
 };
 use ou_domain_incidents::state_timeline::{
-    can_access_related_record, decide_state_row_delete, only_state_delete_message,
-    NumberPrefixProblem, NumberPrefixUtil, StateMoveList, StateMoveState, StateMoveUtil,
-    StateRowDeleteEffect, StateTimelineEngine, StateTransitionRequest, StateTransitionSideEffects,
+    can_access_related_record, only_state_delete_message, NumberPrefixProblem, NumberPrefixUtil,
+    StateMoveList, StateMoveState, StateMoveUtil, StateTimelineEngine, StateTransitionRequest,
+    StateTransitionSideEffects,
 };
 use std::sync::Arc;
 
@@ -247,22 +247,6 @@ fn the_only_state_refusal_names_the_record() {
             "The episode's only state can't be deleted: an episode always has a state. To change it, add a new state."
         );
     }
-    assert_eq!(
-        decide_state_row_delete(false, false),
-        StateRowDeleteEffect::OnlyState
-    );
-    assert_eq!(
-        decide_state_row_delete(false, true),
-        StateRowDeleteEffect::NothingMoves
-    );
-    assert_eq!(
-        decide_state_row_delete(true, false),
-        StateRowDeleteEffect::PreviousIsCurrentAgain
-    );
-    assert_eq!(
-        decide_state_row_delete(true, true),
-        StateRowDeleteEffect::PreviousTakesOver
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -879,251 +863,39 @@ async fn a_refused_side_effect_stops_the_change_before_anything_is_written() -> 
     Ok(())
 }
 
-async fn deleting_rows_keeps_the_record_in_a_known_state() -> TestResult {
-    let (domain, store, ..) = in_memory();
-    seeded_states(store.as_ref(), Kind::IncidentEpisode).await?;
-    let t0 = at(2026, 6, 1, 10, 0)?;
-    store
-        .upsert_episode(episode(EP, EpisodeKind::Incident, t0))
-        .await?;
-    let engine = &domain.timeline_engine;
-    let kind = Kind::IncidentEpisode;
-    let created = engine
-        .transition_state(request(kind, EP, ST_CREATED, Some(t0)), &root())
-        .await?;
-    let acked = engine
-        .transition_state(
-            request(kind, EP, ST_ACK, Some(t0 + Duration::minutes(10))),
-            &root(),
-        )
-        .await?;
-    let resolved = engine
-        .transition_state(
-            request(kind, EP, ST_RES, Some(t0 + Duration::minutes(20))),
-            &root(),
-        )
-        .await?;
-
-    assert_eq!(
-        engine
-            .delete_timeline_row(kind, EP, "0000dead-0000-4000-8000-000000000000")
-            .await,
-        Err(DomainError::NotFound(
-            "State timeline row not found.".to_string()
-        ))
-    );
-
-    // The middle row: the one before runs on to the start of the one after.
-    assert_eq!(
-        engine
-            .delete_timeline_row(kind, EP, &acked.id.to_uppercase())
-            .await?,
-        StateRowDeleteEffect::PreviousTakesOver
-    );
-    let rows = store.list_timeline_rows(kind, EP).await?;
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].ends_at, Some(resolved.starts_at));
-
-    // The newest row: the one before is the current state again, unresolved.
-    assert_eq!(
-        engine.delete_timeline_row(kind, EP, &resolved.id).await?,
-        StateRowDeleteEffect::PreviousIsCurrentAgain
-    );
-    let rows = store.list_timeline_rows(kind, EP).await?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].ends_at, None);
-    let ep = store
-        .get_episode(EpisodeKind::Incident, EP)
-        .await?
-        .ok_or("episode")?;
-    assert_eq!(
-        (ep.current_state_id.as_str(), ep.resolved_at),
-        (ST_CREATED, None)
-    );
-
-    // The only row left is never deleted.
-    assert_eq!(
-        engine.delete_timeline_row(kind, EP, &created.id).await,
-        Err(DomainError::BadData(
-            only_state_delete_message(kind).to_string()
-        ))
-    );
-
-    // The oldest row: nothing else moves.
-    engine
-        .transition_state(
-            request(kind, EP, ST_RES, Some(t0 + Duration::minutes(30))),
-            &root(),
-        )
-        .await?;
-    assert_eq!(
-        engine.delete_timeline_row(kind, EP, &created.id).await?,
-        StateRowDeleteEffect::NothingMoves
-    );
-    let rows = store.list_timeline_rows(kind, EP).await?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].state_id, ST_RES);
-    Ok(())
-}
-
-async fn deleting_a_row_leaves_an_episode_where_its_latest_row_puts_it() -> TestResult {
-    let (domain, store, _, _, _, clock, _) = in_memory();
-    let kind = Kind::AlertEpisode;
-    store
-        .upsert_state(kind, state(ST_CLOSED, "Closed", Some(4), false, true))
-        .await?;
-    seeded_states(store.as_ref(), kind).await?;
-    let t0 = at(2026, 6, 1, 10, 0)?;
-    let now = at(2026, 6, 3, 8, 0)?;
-    clock.set(now);
-    store
-        .upsert_episode(episode(EP, EpisodeKind::Alert, t0))
-        .await?;
-    let engine = &domain.timeline_engine;
-    engine
-        .transition_state(request(kind, EP, ST_RES, Some(t0)), &root())
-        .await?;
-    let closed = engine
-        .transition_state(
-            request(kind, EP, ST_CLOSED, Some(t0 + Duration::minutes(5))),
-            &root(),
-        )
-        .await?;
-    // Still resolved once the newest row is gone: it keeps the time it was resolved at.
-    engine.delete_timeline_row(kind, EP, &closed.id).await?;
-    assert_eq!(
-        episode_resolved_at(store.as_ref(), EpisodeKind::Alert).await?,
-        (ST_RES.to_string(), Some(now))
-    );
-
-    // A reopen undone by deleting it: resolved again, at the time its latest row started.
-    let mut reopen = request(kind, EP, ST_CREATED, Some(t0 + Duration::minutes(10)));
-    reopen.is_grouping_rule_reopen = true;
-    let reopened = engine.transition_state(reopen, &root()).await?;
-    assert_eq!(
-        episode_resolved_at(store.as_ref(), EpisodeKind::Alert).await?,
-        (ST_CREATED.to_string(), None)
-    );
-    engine.delete_timeline_row(kind, EP, &reopened.id).await?;
-    assert_eq!(
-        episode_resolved_at(store.as_ref(), EpisodeKind::Alert).await?,
-        (ST_RES.to_string(), Some(t0))
-    );
-    Ok(())
-}
-
-async fn a_clean_up_deletes_what_is_over_and_always_keeps_the_current_row() -> TestResult {
-    let (domain, store, ..) = in_memory();
-    seeded_states(store.as_ref(), Kind::Incident).await?;
-    let t0 = at(2026, 1, 1, 0, 0)?;
-    let engine = &domain.timeline_engine;
-    let kind = Kind::Incident;
-
-    // Nothing to clean on a record with one row, or none.
-    assert_eq!(engine.purge_rows_older_than(kind, INC, t0).await?, 0);
-    engine
-        .transition_state(request(kind, INC, ST_CREATED, Some(t0)), &root())
-        .await?;
-    assert_eq!(
-        engine
-            .purge_rows_older_than(kind, INC, t0 + Duration::days(365))
-            .await?,
-        0
-    );
-
-    engine
-        .transition_state(
-            request(kind, INC, ST_ACK, Some(t0 + Duration::days(10))),
-            &root(),
-        )
-        .await?;
-    engine
-        .transition_state(
-            request(kind, INC, ST_RES, Some(t0 + Duration::days(20))),
-            &root(),
-        )
-        .await?;
-    // A cut-off before the first row ended deletes nothing.
-    assert_eq!(
-        engine
-            .purge_rows_older_than(kind, INC, t0 + Duration::days(5))
-            .await?,
-        0
-    );
-    // A row is over when it ended at or before the cut-off.
-    assert_eq!(
-        engine
-            .purge_rows_older_than(kind, INC, t0 + Duration::days(10))
-            .await?,
-        1
-    );
-    // Long after: everything but the current row.
-    assert_eq!(
-        engine
-            .purge_rows_older_than(kind, INC, t0 + Duration::days(400))
-            .await?,
-        1
-    );
-    let rows = store.list_timeline_rows(kind, INC).await?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].state_id, ST_RES);
-    Ok(())
-}
-
-async fn a_row_without_an_end_is_over_from_its_start() -> TestResult {
-    // Rows written before endsAt was chained: the clean-up reads their start.
-    let (domain, store, ..) = in_memory();
-    let t0 = at(2026, 1, 1, 0, 0)?;
-    let row = |id: &str, state_id: &str, starts| StateTimelineRow {
-        id: id.to_string(),
-        project_id: PROJ.to_string(),
-        record_kind: Kind::Alert,
-        record_id: INC.to_string(),
-        state_id: state_id.to_string(),
-        state_name: String::new(),
-        is_created_state: false,
-        is_resolved_state: false,
-        starts_at: starts,
-        ends_at: None,
-        deleted_at: None,
-    };
-    store
-        .save_timeline_row(row("0000000a-0000-4000-8000-000000000001", ST_CREATED, t0))
-        .await?;
-    store
-        .save_timeline_row(row(
-            "0000000a-0000-4000-8000-000000000002",
-            ST_ACK,
-            t0 + Duration::days(1),
-        ))
-        .await?;
-    assert_eq!(
-        domain
-            .timeline_engine
-            .purge_rows_older_than(Kind::Alert, INC, t0)
-            .await?,
-        1
-    );
-    Ok(())
-}
-
 /// A record's lock is kept while it is held, and let go after: the locks of the records a
 /// server has touched do not pile up (#13875).
 async fn the_engine_holds_no_lock_for_a_record_nobody_is_changing() -> TestResult {
     let (domain, store, ..) = in_memory();
+    seeded_states(store.as_ref(), Kind::Incident).await?;
+    seeded_states(store.as_ref(), Kind::Alert).await?;
     let engine = StateTimelineEngine::new(store.clone(), domain.clock.clone());
     assert_eq!(
         format!("{engine:?}"),
         "StateTimelineEngine { active_locks: 0 }"
     );
     engine
-        .purge_rows_older_than(Kind::Incident, INC, at(2026, 1, 1, 0, 0)?)
+        .transition_state(
+            request(Kind::Incident, INC, ST_CREATED, Some(at(2026, 1, 1, 0, 0)?)),
+            &root(),
+        )
         .await?;
     engine
-        .purge_rows_older_than(Kind::Alert, INC, at(2026, 1, 1, 0, 0)?)
+        .transition_state(
+            request(Kind::Alert, INC, ST_CREATED, Some(at(2026, 1, 1, 0, 0)?)),
+            &root(),
+        )
         .await?;
     engine
-        .purge_rows_older_than(Kind::Alert, &INC.to_uppercase(), at(2026, 1, 1, 0, 0)?)
+        .transition_state(
+            request(
+                Kind::Alert,
+                &INC.to_uppercase(),
+                ST_ACK,
+                Some(at(2026, 1, 1, 1, 0)?),
+            ),
+            &root(),
+        )
         .await?;
     assert_eq!(
         format!("{engine:?}"),
@@ -1258,10 +1030,6 @@ ou_domain_incidents::twin_tests!(
     a_change_that_brings_a_root_cause_writes_it_to_the_incident,
     a_grouping_reopen_goes_back_up_the_list_only_for_the_server,
     a_refused_side_effect_stops_the_change_before_anything_is_written,
-    deleting_rows_keeps_the_record_in_a_known_state,
-    deleting_a_row_leaves_an_episode_where_its_latest_row_puts_it,
-    a_clean_up_deletes_what_is_over_and_always_keeps_the_current_row,
-    a_row_without_an_end_is_over_from_its_start,
     the_engine_holds_no_lock_for_a_record_nobody_is_changing,
     numbers_are_taken_one_after_another_from_where_the_project_starts,
 );

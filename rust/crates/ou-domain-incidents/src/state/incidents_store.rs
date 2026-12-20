@@ -53,13 +53,6 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
     ) -> Result<Vec<StateTimelineRow>, DomainError>;
     /// Inserts or updates a timeline row.
     async fn save_timeline_row(&self, row: StateTimelineRow) -> Result<(), DomainError>;
-    /// Removes a timeline row by ID.
-    async fn delete_timeline_row(
-        &self,
-        record_kind: StateTimelineRecordKind,
-        record_id: &str,
-        row_id: &str,
-    ) -> Result<bool, DomainError>;
     /// Updates the current state ID on the parent record.
     async fn set_record_current_state(
         &self,
@@ -245,7 +238,8 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
     }
 }
 
-/// Complete thread-safe in-memory reference implementation of `IncidentsStore`.
+/// Thread-safe in-memory test implementation of `IncidentsStore` (production servers use
+/// PostgreSQL stores).
 #[derive(Debug, Default)]
 pub struct InMemoryIncidentsStore {
     projects: RwLock<HashMap<String, ProjectRecord>>,
@@ -402,22 +396,6 @@ impl IncidentsStore for InMemoryIncidentsStore {
             rows.push(row);
         }
         Ok(())
-    }
-
-    async fn delete_timeline_row(
-        &self,
-        record_kind: StateTimelineRecordKind,
-        record_id: &str,
-        row_id: &str,
-    ) -> Result<bool, DomainError> {
-        let mut guard = self.timelines.write();
-        let Some(rows) = guard.get_mut(&(record_kind, record_id.to_lowercase())) else {
-            return Ok(false);
-        };
-        let target = row_id.to_lowercase();
-        let before = rows.len();
-        rows.retain(|r| r.id != target);
-        Ok(rows.len() < before)
     }
 
     async fn set_record_current_state(

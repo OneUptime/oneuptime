@@ -761,7 +761,11 @@ impl RunnerRuntime {
                                 .ok()
                                 .and_then(|v| v.as_str().map(ToOwned::to_owned))
                                 .unwrap_or_else(|| format!("{:?}", outcome.task_type));
-                            let status_label = if is_err { "failed" } else { "success" };
+                            let status_label = match outcome.reported_status.as_str() {
+                                "Error" => "error",
+                                "NoFixFound" => "no_fix_found",
+                                _ => "success",
+                            };
                             let _ = exporter
                                 .export_job_span(
                                     "code_fix",
