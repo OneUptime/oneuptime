@@ -178,7 +178,8 @@ where
     let mut store = PgIdentityStore::new(context.datastores.postgres.clone(), &auth)
         .with_first_account_setup_token(first_account_setup_token(env, &auth))
         .with_free_custom_domain_certificates(issues_free_custom_domain_certificates(env))
-        .with_access_changes(resolver.clone());
+        .with_access_changes(resolver.clone())
+        .with_milestones(context.database.milestones());
     // Who records sign-ins and failed ones: the Enterprise Edition's audit log, where there is
     // one. Failed attempts are counted in the cache every server shares (issue #6788).
     let mut failed_sign_ins = None;
@@ -261,8 +262,8 @@ impl UserCreatedObserver for OperatorSlackUserObserver {
                     attr.utm.utm_source,
                     attr.utm.utm_medium,
                     attr.utm.utm_campaign,
-                    attr.gad_source,
-                    attr.gad_campaign_id,
+                    attr.utm.gad_source,
+                    attr.utm.gad_campaign_id,
                     attr.click_ids,
                 ),
                 None => (None, None, None, None, None, None),

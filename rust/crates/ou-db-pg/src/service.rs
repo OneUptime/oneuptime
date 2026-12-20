@@ -19,6 +19,7 @@ use crate::metadata::{
     join_table_columns, list_order_spec, list_relation_columns, operational_wildcard_for,
     target_table_of, ListOrderSpec, OwnerTableRegistry,
 };
+use crate::milestones::{ActivationMilestone, ProjectMilestones, ProjectMilestonesRelay};
 use crate::project_references::{self, refusal_message};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps, TakenBy};
 use crate::query::{
@@ -4008,6 +4009,7 @@ pub struct PgService {
     config: PgServiceConfig,
     hooks: PgHookRegistry,
     access_changes: Option<AccessChangeRelay>,
+    milestones: ProjectMilestonesRelay,
 }
 
 impl std::fmt::Debug for PgService {
@@ -4270,6 +4272,7 @@ impl PgService {
             config,
             hooks,
             access_changes: None,
+            milestones: ProjectMilestonesRelay::new(),
         }
     }
 
@@ -4278,6 +4281,37 @@ impl PgService {
     pub fn with_access_changes(mut self, relay: AccessChangeRelay) -> Self {
         self.access_changes = Some(relay);
         self
+    }
+
+    /// Wires a shared [`ProjectMilestones`] recorder (`#14805`).
+    pub fn with_milestones(self, milestones: Arc<ProjectMilestones>) -> Self {
+        self.milestones.fill(milestones);
+        self
+    }
+
+    /// Returns this service's [`ProjectMilestones`] recorder, lazily initializing a default one
+    /// backed by `primary_pool()` when `with_milestones` was not explicitly called.
+    pub fn milestones(&self) -> Option<Arc<ProjectMilestones>> {
+        if let Some(existing) = self.milestones.get() {
+            return Some(Arc::clone(existing));
+        }
+        let pool = self.executor.primary_pool()?.clone();
+        let access_changes = self.access_changes.clone().unwrap_or_default();
+        let created = Arc::new(ProjectMilestones::new(pool, access_changes, None));
+        let _ = self.milestones.fill(created);
+        self.milestones.get().cloned()
+    }
+
+    /// Records `(project_id, milestone)` in the background when backed by PostgreSQL (`#14805`).
+    pub fn reach_milestone_in_background(
+        &self,
+        project_id: impl Into<String>,
+        milestone: ActivationMilestone,
+        reached_at: Option<DateTime<Utc>>,
+    ) {
+        if let Some(milestones) = self.milestones() {
+            milestones.reach_in_background(project_id, milestone, reached_at);
+        }
     }
 
     /// Returns the active `ENCRYPTION_SECRET` configured on this service.

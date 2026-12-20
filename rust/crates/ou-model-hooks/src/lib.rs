@@ -12,6 +12,7 @@
 //! once and hands to each crate's `register_model_hooks`.
 
 pub mod account_writes;
+pub mod activation_milestones;
 pub mod alert_episode_feed;
 pub mod alert_feed;
 pub mod api_key;
@@ -544,6 +545,7 @@ pub fn register_model_hooks(
     team_owned_rules::register_team_owned_rule_hooks(registry)?;
     // Each kind's rules, once its feed says how it came; a monitor's own hooks apply its rules.
     resource_rules::register_new_resource_rule_hooks(registry, deps)?;
+    activation_milestones::register_activation_milestone_hooks(registry)?;
     Ok(())
 }
 
@@ -681,6 +683,7 @@ mod tests {
             tables.extend([kind.table, kind.owning_team_table]);
         }
         tables.extend(resource_rules::kinds_ruled_on_create().map(|kind| kind.table));
+        tables.extend(activation_milestones::ACTIVATION_MILESTONE_HOOK_TABLES);
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);

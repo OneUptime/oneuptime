@@ -30,6 +30,7 @@ use ou_config::EnvSource;
 use ou_db_pg::enterprise_features::{
     custom_channels_are_active, CommunityEditionFeatures, EnterpriseFeatures,
 };
+use ou_db_pg::milestones::ProjectMilestones;
 use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessaging, WorkspaceRecord,
 };
@@ -369,6 +370,7 @@ pub struct LiveNotificationDispatcher {
     /// What adds the person a page reaches to the channels of the record it pages for; none,
     /// and nobody is added.
     workspace_messaging: Option<Arc<dyn WorkspaceMessaging>>,
+    milestones: Option<Arc<ProjectMilestones>>,
 }
 
 /// Tells the feed of a run's pages of each send result a [`ChannelDispatcher`] writes.
@@ -443,7 +445,15 @@ impl LiveNotificationDispatcher {
             paging_feed: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             workspace_messaging: None,
+            milestones: None,
         }
+    }
+
+    /// Wires a shared [`ProjectMilestones`] recorder to its `ChannelDispatcher` (`#14805`).
+    #[must_use]
+    pub fn with_milestones(mut self, milestones: Arc<ProjectMilestones>) -> Self {
+        self.milestones = Some(milestones);
+        self
     }
 
     /// Asks `features` which Enterprise features work now: a page goes to a custom channel only
@@ -592,6 +602,9 @@ impl LiveNotificationDispatcher {
         }
         if let Some(ref cache) = self.cache {
             dispatcher = dispatcher.with_cache(Arc::clone(cache));
+        }
+        if let Some(ref milestones) = self.milestones {
+            dispatcher = dispatcher.with_milestones(Arc::clone(milestones));
         }
         if let Some(ref base) = self.twilio_base_url {
             dispatcher = dispatcher.with_twilio_base_url(base.clone());

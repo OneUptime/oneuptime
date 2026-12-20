@@ -20,6 +20,11 @@ use ou_crypto::{decrypt_with_rotation, encrypt as encrypt_secret_value, read_sto
 use ou_db_pg::enterprise_features::{
     custom_channels_are_active, CommunityEditionFeatures, EnterpriseFeatures,
 };
+use ou_db_pg::milestones::{
+    is_notification_delivered_status, ActivationMilestone, ProjectMilestones,
+    ProjectMilestonesRelay,
+};
+use ou_db_pg::AccessChangeRelay;
 use ou_delivery_ledger::{
     reason, CustomChannelIdentity, DeliveryChannel, DeliveryConfig, DeliveryDestination,
     DeliveryDispatch, DeliveryOutcome, DeliveryProvider,
@@ -534,6 +539,7 @@ pub struct ChannelDispatcher {
     public_base_url: String,
     send_results: Option<Arc<dyn SendResultObserver>>,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
+    milestones: ProjectMilestonesRelay,
 }
 
 impl fmt::Debug for ChannelDispatcher {
@@ -646,7 +652,34 @@ impl ChannelDispatcher {
             public_base_url: public_base_url.into().trim_end_matches('/').to_string(),
             send_results: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
+            milestones: ProjectMilestonesRelay::new(),
         }
+    }
+
+    /// Wires a shared [`ProjectMilestones`] recorder (`#14805`).
+    #[must_use]
+    pub fn with_milestones(self, milestones: Arc<ProjectMilestones>) -> Self {
+        self.milestones.fill(milestones);
+        self
+    }
+
+    fn milestones(&self) -> Arc<ProjectMilestones> {
+        if let Some(existing) = self.milestones.get() {
+            return Arc::clone(existing);
+        }
+        let created = Arc::new(ProjectMilestones::new(
+            self.pool.clone(),
+            AccessChangeRelay::new(),
+            None,
+        ));
+        let _ = self.milestones.fill(created);
+        self.milestones.get().cloned().unwrap_or_else(|| {
+            Arc::new(ProjectMilestones::new(
+                self.pool.clone(),
+                AccessChangeRelay::new(),
+                None,
+            ))
+        })
     }
 
     /// Asks `features` which Enterprise features work now: custom channels are sent to only
@@ -780,10 +813,27 @@ impl ChannelDispatcher {
         let before =
             record_timeline_send_result_from(&self.pool, timeline_id, status, status_message)
                 .await?;
-        if let (Some(observer), Some(before)) = (&self.send_results, &before) {
-            observer
-                .send_result_written(timeline_id, status, before)
-                .await;
+        if let Some(ref before_status) = before {
+            if is_notification_delivered_status(status) {
+                if let Ok(Some(project_id)) = sqlx::query_scalar::<_, Uuid>(
+                    r#"SELECT "projectId" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
+                )
+                .bind(timeline_id)
+                .fetch_optional(&self.pool)
+                .await
+                {
+                    self.milestones().reach_in_background(
+                        project_id.to_string(),
+                        ActivationMilestone::FirstNotificationDelivered,
+                        None,
+                    );
+                }
+            }
+            if let Some(observer) = &self.send_results {
+                observer
+                    .send_result_written(timeline_id, status, before_status)
+                    .await;
+            }
         }
         Ok(before.is_some())
     }

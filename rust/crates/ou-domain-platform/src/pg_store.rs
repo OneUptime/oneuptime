@@ -32,7 +32,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_base_api::SubscriptionPlan;
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::PlanType;
+use ou_db_pg::milestones::{ProjectMilestones, ProjectMilestonesRelay};
+use ou_db_pg::{AccessChangeRelay, PlanType};
 use ou_http_kit::ssrf::SsrfPolicy;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
@@ -59,6 +60,7 @@ pub struct PgPlatformStore {
     subscription_plans: Vec<SubscriptionPlan>,
     /// What a project protects, which its blocklist feeds hold their entries to.
     protected_addresses: Arc<ProtectedAddresses>,
+    milestones: ProjectMilestonesRelay,
 }
 
 impl PgPlatformStore {
@@ -81,7 +83,34 @@ impl PgPlatformStore {
             ch_client,
             is_billing_enabled: config.is_billing_enabled,
             subscription_plans: config.subscription_plans.clone(),
+            milestones: ProjectMilestonesRelay::new(),
         }
+    }
+
+    /// Wires a shared [`ProjectMilestones`] recorder (`#14805`).
+    #[must_use]
+    pub fn with_milestones(self, milestones: Arc<ProjectMilestones>) -> Self {
+        self.milestones.fill(milestones);
+        self
+    }
+
+    pub(crate) fn milestones(&self) -> Arc<ProjectMilestones> {
+        if let Some(existing) = self.milestones.get() {
+            return Arc::clone(existing);
+        }
+        let created = Arc::new(ProjectMilestones::new(
+            self.pool.clone(),
+            AccessChangeRelay::new(),
+            None,
+        ));
+        let _ = self.milestones.fill(created);
+        self.milestones.get().cloned().unwrap_or_else(|| {
+            Arc::new(ProjectMilestones::new(
+                self.pool.clone(),
+                AccessChangeRelay::new(),
+                None,
+            ))
+        })
     }
 
     /// The same, holding feeds to what `protected_addresses` reads: the server's, which knows
