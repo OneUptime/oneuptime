@@ -1434,6 +1434,10 @@ pub fn is_low_ram_on(settings: &Settings) -> bool {
         )
 }
 
+/// Settings that turn on the low-RAM profile (`LowRamProfile.js::TURN_ON`).
+pub const LOW_RAM_TURN_ON: &str =
+    "ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages";
+
 /// Advice appended to the below-minimum-RAM line (`LowRamProfile.js::belowMinimumAdvice`).
 pub fn below_minimum_advice(on: bool) -> String {
     if on {

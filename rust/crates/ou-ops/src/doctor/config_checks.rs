@@ -2,10 +2,14 @@
 //! `configFindings`, `sslConfigFindings`, `day2ConfigFindings`) and the safe
 //! fixes `--fix` makes to it (`applySafeConfigFixes`).
 
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use super::finding::{Finding, Level};
 use crate::console::listed;
+use crate::preflight_checks::{
+    setting_value_findings, tls_setting_in_config_findings, HOST_SETTING_NAMES,
+};
 use crate::secrets::{
     datastore_password_decisions, replace_placeholder_secrets, Decision, GENERATED_SECRETS,
 };
@@ -345,6 +349,9 @@ fn day2_config_findings(settings: &Settings) -> Vec<Finding> {
             ));
         }
     }
+    // 2. TLS settings config.env passes to no container (#12974).
+    findings.extend(tls_setting_in_config_findings(settings));
+
     let protocol = settings.trimmed("HTTP_PROTOCOL").to_lowercase();
     let raw_host = settings.trimmed("HOST");
     let (hostname, _) = split_host(&raw_host);
@@ -1090,10 +1097,14 @@ pub fn http2_findings(settings: &Settings) -> Vec<Finding> {
         .to_ascii_lowercase();
     match normalized.as_str() {
         "" | "on" | "true" | "yes" | "1" => Vec::new(),
-        "off" | "false" | "no" | "0" => vec![Finding::note(
-            "http2-off",
-            format!("HTTP/2 is off for {host} (NGINX_HTTP2={raw} in {CONFIG_FILE}), so OTLP over gRPC to it is refused. Restarts and upgrades keep it off: once OneUptime's ingress runs a fixed nginx, set NGINX_HTTP2=on and run npm start."),
-        )],
+        "off" | "false" | "no" | "0" => {
+            let mut note = Finding::note(
+                "http2-off",
+                format!("HTTP/2 is off for {host} (NGINX_HTTP2={raw} in {CONFIG_FILE}), so OTLP over gRPC to it is refused. Restarts and upgrades keep it off: once OneUptime's ingress runs a fixed nginx, set NGINX_HTTP2=on and run npm start."),
+            );
+            note.is_reminder = true;
+            vec![note]
+        }
         _ => vec![Finding::warn(
             "http2-setting-unknown",
             format!("NGINX_HTTP2 in {CONFIG_FILE} is {raw}, which the ingress reads as neither on nor off, so HTTP/2 stays on for {host}."),
@@ -1117,6 +1128,15 @@ fn parse_log_level(value: &str) -> Option<&'static str> {
 /// LogLevel.js's `logLevelFindings`: notes when `LOG_LEVEL` or per-service
 /// `*_LOG_LEVEL` is set to `OFF` or `ERROR`.
 pub fn log_level_findings(settings: &Settings) -> Vec<Finding> {
+    log_level_findings_for(settings, None, None)
+}
+
+/// LogLevel.js's `logLevelFindings(settings, finding, { services, env })`.
+pub fn log_level_findings_for(
+    settings: &Settings,
+    services: Option<&[String]>,
+    env: Option<&HashMap<String, String>>,
+) -> Vec<Finding> {
     const SERVICES: [(&str, Option<&str>, bool, Option<&str>); 8] = [
         ("app", Some("APP_LOG_LEVEL"), true, None),
         ("probe-1", Some("GLOBAL_PROBE_1_LOG_LEVEL"), true, None),
@@ -1137,33 +1157,50 @@ pub fn log_level_findings(settings: &Settings) -> Vec<Finding> {
             Some("telemetry-writer"),
         ),
     ];
-    let sep = {
-        let s = settings.trimmed("COMPOSE_PATH_SEPARATOR");
-        if s.is_empty() {
-            ":".to_string()
-        } else {
-            s
+    let read_env_or_setting = |name: &str| -> String {
+        if let Some(map) = env {
+            if let Some(val) = map.get(name) {
+                return val.clone();
+            }
         }
+        settings.get(name).unwrap_or_default().to_string()
     };
-    let has_scale = settings.trimmed("COMPOSE_FILE").split(&sep).any(|file| {
-        file.trim().replace('\\', "/").rsplit('/').next() == Some("docker-compose.scale.yml")
-    });
-    let profiles: Vec<String> = settings
-        .trimmed("COMPOSE_PROFILES")
-        .split(',')
-        .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty())
-        .collect();
+    let active: Vec<(&str, Option<&str>)> = if let Some(present) = services {
+        let present_trimmed: Vec<&str> = present.iter().map(|s| s.trim()).collect();
+        SERVICES
+            .iter()
+            .filter(|(service, _, _, _)| present_trimmed.contains(service))
+            .map(|(service, setting, _, _)| (*service, *setting))
+            .collect()
+    } else {
+        let sep = {
+            let s = read_env_or_setting("COMPOSE_PATH_SEPARATOR");
+            if s.trim().is_empty() {
+                ":".to_string()
+            } else {
+                s
+            }
+        };
+        let has_scale = read_env_or_setting("COMPOSE_FILE").split(&sep).any(|file| {
+            file.trim().replace('\\', "/").rsplit('/').next() == Some("docker-compose.scale.yml")
+        });
+        let profiles: Vec<String> = read_env_or_setting("COMPOSE_PROFILES")
+            .split(',')
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
 
-    let active: Vec<(&str, Option<&str>)> = SERVICES
-        .iter()
-        .filter(|(_, _, in_base, scale_profile)| {
-            *in_base
-                || (has_scale
-                    && scale_profile.is_some_and(|p| profiles.iter().any(|active_p| active_p == p)))
-        })
-        .map(|(service, setting, _, _)| (*service, *setting))
-        .collect();
+        SERVICES
+            .iter()
+            .filter(|(_, _, in_base, scale_profile)| {
+                *in_base
+                    || (has_scale
+                        && scale_profile
+                            .is_some_and(|p| profiles.iter().any(|active_p| active_p == p)))
+            })
+            .map(|(service, setting, _, _)| (*service, *setting))
+            .collect()
+    };
 
     let raw_global = settings.trimmed("LOG_LEVEL");
     let global_level = parse_log_level(&raw_global);
@@ -1443,9 +1480,40 @@ pub fn compose_env_file_findings(raw: &str) -> Vec<Finding> {
     vec![entry]
 }
 
+/// Doctor.js's `valueFindings`: setting value checks excluding settings that
+/// have dedicated findings in `day2_config_findings`, `host_findings`, or `http2_findings`.
+pub fn value_findings(settings: &Settings) -> Vec<Finding> {
+    setting_value_findings(settings, &format!("in {CONFIG_FILE}"), "then run npm start")
+        .into_iter()
+        .filter(|entry| {
+            let name = entry.component.as_deref().unwrap_or_default();
+            !INTEGER_SETTING_NAMES.contains(&name)
+                && !is_probe_integer_key(name)
+                && !HOST_SETTING_NAMES.contains(&name)
+                && name != "NGINX_HTTP2"
+        })
+        .collect()
+}
+
+/// Doctor.js's `configFindings` without `log_level_findings` (used by `doctor::check`,
+/// which runs `log_level_findings_for` after reading active Compose services).
+pub fn config_findings_without_log_level(settings: &Settings) -> Vec<Finding> {
+    let mut findings = picked_port_findings(settings);
+    findings.extend(host_findings(settings));
+    findings.extend(proxy_protocol_findings(settings));
+    findings.extend(image_registry_findings(settings));
+    findings.extend(ssl_config_findings(settings));
+    findings.extend(placeholder_findings(settings));
+    findings.extend(cname_and_backup_findings(settings));
+    findings.extend(http2_findings(settings));
+    findings.extend(day2_config_findings(settings));
+    findings.extend(value_findings(settings));
+    findings
+}
+
 /// Doctor.js's `configFindings`: Preflight's port, host, PROXY protocol, and
 /// image registry checks; SSL, placeholder secret, CNAME/backup, day-2,
-/// HTTP/2, and log-level checks.
+/// HTTP/2, log-level, and value checks.
 pub fn config_findings(settings: &Settings) -> Vec<Finding> {
     let mut findings = picked_port_findings(settings);
     findings.extend(host_findings(settings));
@@ -1454,9 +1522,10 @@ pub fn config_findings(settings: &Settings) -> Vec<Finding> {
     findings.extend(ssl_config_findings(settings));
     findings.extend(placeholder_findings(settings));
     findings.extend(cname_and_backup_findings(settings));
-    findings.extend(day2_config_findings(settings));
     findings.extend(http2_findings(settings));
+    findings.extend(day2_config_findings(settings));
     findings.extend(log_level_findings(settings));
+    findings.extend(value_findings(settings));
     findings
 }
 

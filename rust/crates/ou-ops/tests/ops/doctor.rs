@@ -260,20 +260,14 @@ async fn it_reports_what_npm_run_doctor_reports_for_the_same_config() -> TestRes
     let report: Value = serde_json::from_str(&ran.said)?;
     assert_eq!(schema_errors(&report)?, Vec::<String>::new());
     assert_eq!(schema_errors(&node)?, Vec::<String>::new());
-    // The address checks of HOST are not ported yet (see the issue drafts).
-    let not_ported = ["https-not-answering"];
-    let expected: Vec<&Value> = node["findings"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|entry| !not_ported.contains(&entry["id"].as_str().unwrap_or_default()))
-        .collect();
+    let expected: Vec<&Value> = node["findings"].as_array().into_iter().flatten().collect();
     let found: Vec<&Value> = report["findings"]
         .as_array()
         .into_iter()
         .flatten()
         .collect();
     assert_eq!(found, expected);
+    assert_eq!(report["summary"], node["summary"]);
     assert_eq!(
         (ran.code, &report["exitCode"], &node["exitCode"]),
         (1, &json!(1), &json!(1))
@@ -290,7 +284,7 @@ async fn it_reports_what_npm_run_doctor_reports_for_the_same_config() -> TestRes
     assert!(human
         .said
         .contains("  \u{2717} Docker is installed but not running."));
-    assert!(human.said.ends_with("\n\n3 things to fix, and 8 worth a look.\nThe Docker Compose guide has more: https://oneuptime.com/docs/installation/docker-compose#troubleshooting\n"));
+    assert!(human.said.ends_with("\n\n4 things to fix, and 8 worth a look.\nThe Docker Compose guide has more: https://oneuptime.com/docs/installation/docker-compose#troubleshooting\n"));
     let quiet = doctor_with(
         &DoctorArgs {
             quiet: true,
@@ -304,7 +298,7 @@ async fn it_reports_what_npm_run_doctor_reports_for_the_same_config() -> TestRes
         .starts_with("What needs attention on this server:\n"));
     assert!(quiet
         .said
-        .ends_with("\n\n3 things to fix, and 8 worth a look.\n"));
+        .ends_with("\n\n4 things to fix, and 8 worth a look.\n"));
     let after_start = doctor_with(
         &DoctorArgs {
             after_start: true,
@@ -961,13 +955,18 @@ async fn it_says_every_service_runs_when_each_does() -> TestResult {
         "{}",
         ran.said
     );
+    // Healthy running services do not trigger `docker compose logs`, though `container_run_findings`
+    // inspects them for restarts/memory/images.
     assert!(!ran
         .runner
         .shown()
         .iter()
-        .any(|command| command.starts_with("docker compose logs")
-            || command.starts_with("docker inspect")
-            || command.starts_with("docker compose config --format")));
+        .any(|command| command.starts_with("docker compose logs")));
+    assert!(ran
+        .runner
+        .shown()
+        .iter()
+        .any(|command| command.starts_with("docker inspect")));
 
     // Nothing is said of the services when Compose cannot list them, as Doctor.js says nothing.
     let unlisted = docker_up(ROOMY);
