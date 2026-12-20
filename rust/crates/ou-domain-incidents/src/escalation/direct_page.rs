@@ -15,7 +15,7 @@
 
 use super::{
     open_page_about_run_record, EscalationEngine, ExecutionLogRecord, ExecutionLogTimelineRecord,
-    OnCallDutyPolicyStatus, PersonPaged, PersonToPage, TriggeredRecordKind,
+    OnCallDutyPolicyStatus, PersonPaged, PersonToPage, TriggeredRecordKind, UserOnCallLogRecord,
 };
 use crate::paging_feed::text::ALREADY_PAGED_TIMELINE_MESSAGE;
 use crate::schedule_math::{ScheduleResolution, UserOverrideRecord};
@@ -269,6 +269,12 @@ struct SkipLine {
     overrided_by_user_id: Option<String>,
 }
 
+struct DirectPageDispatchContext<'a> {
+    members: &'a Option<HashSet<String>>,
+    open_pages: &'a [UserOnCallLogRecord],
+    now: DateTime<Utc>,
+}
+
 /// The user override of `user_id` in force at `now` that decides for a page with no policy: the
 /// project's global overrides only, another policy's own never (`getAwayOverrides`).
 fn global_override_of<'a>(
@@ -436,17 +442,16 @@ impl EscalationEngine {
     /// of them is a member of the project is read once for the whole page. Nobody who is not a
     /// member now is paged, nobody is paged twice, and every target gets a line on the run's
     /// timeline, paged or not.
-    async fn page_direct_targets(
+    async fn resolve_direct_page_targets(
         &self,
-        run: &mut ExecutionLogRecord,
+        project_id: &str,
         targets: &DirectPageTargets,
         now: DateTime<Utc>,
-    ) -> Result<DirectPageOutcome, DomainError> {
-        let project_id = run.project_id.clone();
+    ) -> Result<Vec<Target>, DomainError> {
         // A page with no policy: the global overrides decide for its people.
         let overrides: Vec<UserOverrideRecord> = self
             .oncall_store
-            .list_overrides(&project_id)
+            .list_overrides(project_id)
             .await?
             .into_iter()
             .map(|stored| stored.record)
@@ -458,7 +463,7 @@ impl EscalationEngine {
                 .oncall_store
                 .get_team(team_id)
                 .await?
-                .filter(|team| team.project_id.eq_ignore_ascii_case(&project_id))
+                .filter(|team| team.project_id.eq_ignore_ascii_case(project_id))
                 .map(|team| team.member_user_ids)
                 .unwrap_or_default();
             if members.is_empty() {
@@ -478,7 +483,7 @@ impl EscalationEngine {
                 .oncall_store
                 .get_schedule(schedule_id)
                 .await?
-                .filter(|schedule| schedule.project_id.eq_ignore_ascii_case(&project_id));
+                .filter(|schedule| schedule.project_id.eq_ignore_ascii_case(project_id));
             let on_call = match schedule {
                 Some(schedule) => {
                     let layers = self.build_layer_inputs(&schedule).await?;
@@ -506,11 +511,18 @@ impl EscalationEngine {
                 None => resolved.push(Target::ScheduleGap { schedule_id }),
             }
         }
+        Ok(resolved)
+    }
 
+    async fn load_direct_page_members(
+        &self,
+        project_id: &str,
+        resolved: &[Target],
+    ) -> Option<HashSet<String>> {
         // Who is a member of the project now: one read for every recipient and everybody their
         // overrides cover. A read that failed pages as before rather than paging nobody.
         let mut people: Vec<String> = Vec::new();
-        for target in &resolved {
+        for target in resolved {
             if let Target::Person {
                 original_user_id,
                 recipient_user_id,
@@ -523,9 +535,9 @@ impl EscalationEngine {
         }
         people.sort();
         people.dedup();
-        let members: Option<HashSet<String>> = match self
+        match self
             .oncall_store
-            .find_accepted_project_member_ids(&project_id, &people)
+            .find_accepted_project_member_ids(project_id, &people)
             .await
         {
             Ok(members) => members,
@@ -537,12 +549,201 @@ impl EscalationEngine {
                 );
                 None
             }
-        };
+        }
+    }
+
+    async fn dispatch_resolved_direct_target(
+        &self,
+        run: &mut ExecutionLogRecord,
+        target: Target,
+        ctx: &DirectPageDispatchContext<'_>,
+        handed_a_page: &mut HashSet<String>,
+        outcome: &mut DirectPageOutcome,
+    ) -> Result<(), DomainError> {
+        let now = ctx.now;
         let is_member = |user_id: &str| {
-            members
+            ctx.members
                 .as_ref()
                 .is_none_or(|members| members.contains(&user_id.to_lowercase()))
         };
+        let (original_user_id, recipient_user_id, team_id, schedule_id) = match target {
+            Target::ScheduleGap { schedule_id } => {
+                outcome.had_schedule_gap = true;
+                self.add_skip_line(
+                    run,
+                    SkipLine {
+                        message: NOBODY_ON_CALL_IN_SCHEDULE_LINE.to_string(),
+                        schedule_id: Some(schedule_id.clone()),
+                        ..SkipLine::default()
+                    },
+                    now,
+                )
+                .await?;
+                outcome.not_paged.push(DirectPageNotPaged {
+                    reason: DirectPageNotPagedReason::NobodyOnCall,
+                    user_id: None,
+                    team_id: None,
+                    schedule_id: Some(schedule_id),
+                    away_until: None,
+                });
+                return Ok(());
+            }
+            Target::EmptyTeam { team_id } => {
+                self.add_skip_line(
+                    run,
+                    SkipLine {
+                        message: DIRECT_PAGE_EMPTY_TEAM_LINE.to_string(),
+                        team_id: Some(team_id.clone()),
+                        ..SkipLine::default()
+                    },
+                    now,
+                )
+                .await?;
+                outcome.not_paged.push(DirectPageNotPaged {
+                    reason: DirectPageNotPagedReason::EmptyTeam,
+                    user_id: None,
+                    team_id: Some(team_id),
+                    schedule_id: None,
+                    away_until: None,
+                });
+                return Ok(());
+            }
+            Target::Person {
+                original_user_id,
+                team_id,
+                away_until: Some(until),
+                ..
+            } => {
+                self.add_skip_line(
+                    run,
+                    SkipLine {
+                        message: away_line(until),
+                        user_id: Some(original_user_id.clone()),
+                        team_id: team_id.clone(),
+                        ..SkipLine::default()
+                    },
+                    now,
+                )
+                .await?;
+                outcome.not_paged.push(DirectPageNotPaged {
+                    reason: DirectPageNotPagedReason::Away,
+                    user_id: Some(original_user_id),
+                    team_id,
+                    schedule_id: None,
+                    away_until: Some(until),
+                });
+                return Ok(());
+            }
+            Target::Person {
+                original_user_id,
+                recipient_user_id,
+                team_id,
+                schedule_id,
+                away_until: None,
+            } => (original_user_id, recipient_user_id, team_id, schedule_id),
+        };
+
+        // Who is paged for this target, and on whose behalf.
+        let mut paged_user_id = recipient_user_id.clone();
+        let mut on_behalf_of = original_user_id.clone();
+        if !is_member(&recipient_user_id) {
+            let was_overridden = recipient_user_id != original_user_id;
+            self.add_skip_line(
+                run,
+                SkipLine {
+                    message: NOT_A_PROJECT_MEMBER_LINE.to_string(),
+                    user_id: Some(recipient_user_id.clone()),
+                    team_id: team_id.clone(),
+                    schedule_id: schedule_id.clone(),
+                    overrided_by_user_id: was_overridden.then(|| original_user_id.clone()),
+                },
+                now,
+            )
+            .await?;
+            outcome.not_paged.push(DirectPageNotPaged {
+                reason: DirectPageNotPagedReason::NotAProjectMember,
+                user_id: Some(recipient_user_id.clone()),
+                team_id: team_id.clone(),
+                schedule_id: schedule_id.clone(),
+                away_until: None,
+            });
+            // An override sent the page to somebody who left, but the person it covers is
+            // still a member: they are paged themselves, rather than nobody.
+            if !was_overridden || !is_member(&original_user_id) {
+                return Ok(());
+            }
+            paged_user_id = original_user_id.clone();
+            on_behalf_of = original_user_id;
+        }
+
+        // Somebody this page reached once already is not paged twice.
+        if !handed_a_page.insert(paged_user_id.clone()) {
+            self.add_skip_line(
+                run,
+                SkipLine {
+                    message: ALREADY_PAGED_TIMELINE_MESSAGE.to_string(),
+                    user_id: Some(paged_user_id),
+                    team_id,
+                    schedule_id,
+                    overrided_by_user_id: None,
+                },
+                now,
+            )
+            .await?;
+            return Ok(());
+        }
+
+        let covering_for_user_id = (paged_user_id != on_behalf_of).then_some(on_behalf_of);
+        let cover = if run.is_observer_page {
+            None
+        } else {
+            open_page_about_run_record(run, &paged_user_id, ctx.open_pages)
+        };
+        let person = PersonToPage {
+            user_id: paged_user_id.clone(),
+            rule: None,
+            team_id: team_id.clone(),
+            schedule_id: schedule_id.clone(),
+            covering_for_user_id: covering_for_user_id.clone(),
+        };
+        let already_paged_by_execution_log_id =
+            match self.page_person(run, person, cover, now).await? {
+                PersonPaged::Reached => None,
+                PersonPaged::Merged {
+                    cover_execution_log_id,
+                } => Some(cover_execution_log_id),
+                PersonPaged::NotSent => {
+                    outcome.not_paged.push(DirectPageNotPaged {
+                        reason: DirectPageNotPagedReason::PageNotSent,
+                        user_id: Some(paged_user_id),
+                        team_id,
+                        schedule_id,
+                        away_until: None,
+                    });
+                    return Ok(());
+                }
+            };
+        outcome.paged.push(DirectPagePaged {
+            user_id: paged_user_id,
+            covering_for_user_id,
+            team_id,
+            schedule_id,
+            already_paged_by_execution_log_id,
+        });
+        Ok(())
+    }
+
+    async fn page_direct_targets(
+        &self,
+        run: &mut ExecutionLogRecord,
+        targets: &DirectPageTargets,
+        now: DateTime<Utc>,
+    ) -> Result<DirectPageOutcome, DomainError> {
+        let project_id = run.project_id.clone();
+        let resolved = self
+            .resolve_direct_page_targets(&project_id, targets, now)
+            .await?;
+        let members = self.load_direct_page_members(&project_id, &resolved).await;
 
         // The open pages these people have from another run about the record, which a page of
         // theirs here is merged into: never for an observer's page.
@@ -553,174 +754,23 @@ impl EscalationEngine {
                 .list_user_on_call_logs(&project_id)
                 .await?
         };
+        let ctx = DirectPageDispatchContext {
+            members: &members,
+            open_pages: &open_pages,
+            now,
+        };
 
         let mut outcome = DirectPageOutcome::default();
         let mut handed_a_page: HashSet<String> = HashSet::new();
         for target in resolved {
-            let (original_user_id, recipient_user_id, team_id, schedule_id) = match target {
-                Target::ScheduleGap { schedule_id } => {
-                    outcome.had_schedule_gap = true;
-                    self.add_skip_line(
-                        run,
-                        SkipLine {
-                            message: NOBODY_ON_CALL_IN_SCHEDULE_LINE.to_string(),
-                            schedule_id: Some(schedule_id.clone()),
-                            ..SkipLine::default()
-                        },
-                        now,
-                    )
-                    .await?;
-                    outcome.not_paged.push(DirectPageNotPaged {
-                        reason: DirectPageNotPagedReason::NobodyOnCall,
-                        user_id: None,
-                        team_id: None,
-                        schedule_id: Some(schedule_id),
-                        away_until: None,
-                    });
-                    continue;
-                }
-                Target::EmptyTeam { team_id } => {
-                    self.add_skip_line(
-                        run,
-                        SkipLine {
-                            message: DIRECT_PAGE_EMPTY_TEAM_LINE.to_string(),
-                            team_id: Some(team_id.clone()),
-                            ..SkipLine::default()
-                        },
-                        now,
-                    )
-                    .await?;
-                    outcome.not_paged.push(DirectPageNotPaged {
-                        reason: DirectPageNotPagedReason::EmptyTeam,
-                        user_id: None,
-                        team_id: Some(team_id),
-                        schedule_id: None,
-                        away_until: None,
-                    });
-                    continue;
-                }
-                Target::Person {
-                    original_user_id,
-                    team_id,
-                    away_until: Some(until),
-                    ..
-                } => {
-                    self.add_skip_line(
-                        run,
-                        SkipLine {
-                            message: away_line(until),
-                            user_id: Some(original_user_id.clone()),
-                            team_id: team_id.clone(),
-                            ..SkipLine::default()
-                        },
-                        now,
-                    )
-                    .await?;
-                    outcome.not_paged.push(DirectPageNotPaged {
-                        reason: DirectPageNotPagedReason::Away,
-                        user_id: Some(original_user_id),
-                        team_id,
-                        schedule_id: None,
-                        away_until: Some(until),
-                    });
-                    continue;
-                }
-                Target::Person {
-                    original_user_id,
-                    recipient_user_id,
-                    team_id,
-                    schedule_id,
-                    away_until: None,
-                } => (original_user_id, recipient_user_id, team_id, schedule_id),
-            };
-
-            // Who is paged for this target, and on whose behalf.
-            let mut paged_user_id = recipient_user_id.clone();
-            let mut on_behalf_of = original_user_id.clone();
-            if !is_member(&recipient_user_id) {
-                let was_overridden = recipient_user_id != original_user_id;
-                self.add_skip_line(
-                    run,
-                    SkipLine {
-                        message: NOT_A_PROJECT_MEMBER_LINE.to_string(),
-                        user_id: Some(recipient_user_id.clone()),
-                        team_id: team_id.clone(),
-                        schedule_id: schedule_id.clone(),
-                        overrided_by_user_id: was_overridden.then(|| original_user_id.clone()),
-                    },
-                    now,
-                )
-                .await?;
-                outcome.not_paged.push(DirectPageNotPaged {
-                    reason: DirectPageNotPagedReason::NotAProjectMember,
-                    user_id: Some(recipient_user_id.clone()),
-                    team_id: team_id.clone(),
-                    schedule_id: schedule_id.clone(),
-                    away_until: None,
-                });
-                // An override sent the page to somebody who left, but the person it covers is
-                // still a member: they are paged themselves, rather than nobody.
-                if !was_overridden || !is_member(&original_user_id) {
-                    continue;
-                }
-                paged_user_id = original_user_id.clone();
-                on_behalf_of = original_user_id;
-            }
-
-            // Somebody this page reached once already is not paged twice.
-            if !handed_a_page.insert(paged_user_id.clone()) {
-                self.add_skip_line(
-                    run,
-                    SkipLine {
-                        message: ALREADY_PAGED_TIMELINE_MESSAGE.to_string(),
-                        user_id: Some(paged_user_id),
-                        team_id,
-                        schedule_id,
-                        overrided_by_user_id: None,
-                    },
-                    now,
-                )
-                .await?;
-                continue;
-            }
-
-            let covering_for_user_id = (paged_user_id != on_behalf_of).then_some(on_behalf_of);
-            let cover = if run.is_observer_page {
-                None
-            } else {
-                open_page_about_run_record(run, &paged_user_id, &open_pages)
-            };
-            let person = PersonToPage {
-                user_id: paged_user_id.clone(),
-                rule: None,
-                team_id: team_id.clone(),
-                schedule_id: schedule_id.clone(),
-                covering_for_user_id: covering_for_user_id.clone(),
-            };
-            let already_paged_by_execution_log_id =
-                match self.page_person(run, person, cover, now).await? {
-                    PersonPaged::Reached => None,
-                    PersonPaged::Merged {
-                        cover_execution_log_id,
-                    } => Some(cover_execution_log_id),
-                    PersonPaged::NotSent => {
-                        outcome.not_paged.push(DirectPageNotPaged {
-                            reason: DirectPageNotPagedReason::PageNotSent,
-                            user_id: Some(paged_user_id),
-                            team_id,
-                            schedule_id,
-                            away_until: None,
-                        });
-                        continue;
-                    }
-                };
-            outcome.paged.push(DirectPagePaged {
-                user_id: paged_user_id,
-                covering_for_user_id,
-                team_id,
-                schedule_id,
-                already_paged_by_execution_log_id,
-            });
+            self.dispatch_resolved_direct_target(
+                run,
+                target,
+                &ctx,
+                &mut handed_a_page,
+                &mut outcome,
+            )
+            .await?;
         }
 
         // Nobody at all, and no line that says why: the timeline still says the page reached
