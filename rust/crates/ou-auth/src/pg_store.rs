@@ -114,6 +114,18 @@ const INVITATION_QUERY: &str = r#"SELECT m."_id", m."projectId", m."teamId",
     FROM "TeamMember" m LEFT JOIN "User" u ON u."_id" = m."userId"
     WHERE m."deletedAt" IS NULL"#;
 
+/// Observer notified after a new user account is committed into `"User"` (for server-side
+/// product analytics and outbound `sign_up` marketing events, `#15568`).
+pub trait AccountCreatedObserver: Send + Sync {
+    /// Called right after `user` is committed. Implementations must be fire-and-forget.
+    fn on_account_created(
+        &self,
+        user: &UserRecord,
+        has_password: bool,
+        attribution: Option<&SignUpAttribution>,
+    );
+}
+
 /// [`IdentityStore`] over Node's tables, through `pool`.
 pub struct PgIdentityStore {
     pool: PgPool,
@@ -128,6 +140,8 @@ pub struct PgIdentityStore {
     /// Who the sign-ins and the ends of sessions are recorded by: nobody until
     /// [`PgIdentityStore::with_audit_log`] says.
     session_audit: Option<SessionAudit>,
+    /// Observer notified when a new account row is committed (`#15568`).
+    account_created: Option<Arc<dyn AccountCreatedObserver>>,
 }
 
 /// The pool, the secret and the setup token are not printed.
@@ -153,6 +167,22 @@ impl PgIdentityStore {
             first_account_setup_token: RwLock::new(None),
             access_changes: None,
             session_audit: None,
+            account_created: None,
+        }
+    }
+
+    /// Registers an [`AccountCreatedObserver`] invoked after a new account is committed.
+    pub fn with_account_created_observer(
+        mut self,
+        observer: Arc<dyn AccountCreatedObserver>,
+    ) -> Self {
+        self.account_created = Some(observer);
+        self
+    }
+
+    fn notify_account_created(&self, user: &UserRecord, attribution: Option<&SignUpAttribution>) {
+        if let Some(observer) = &self.account_created {
+            observer.on_account_created(user, !user.password_hash.is_empty(), attribution);
         }
     }
 
@@ -1552,6 +1582,7 @@ impl IdentityStore for PgIdentityStore {
         }
         let user = insert_account(&mut *election, user, attribution).await?;
         election.commit().await.map_err(failed)?;
+        self.notify_account_created(&user, attribution);
         Ok(Some(user))
     }
 
@@ -1560,7 +1591,9 @@ impl IdentityStore for PgIdentityStore {
         user: UserRecord,
         attribution: Option<&SignUpAttribution>,
     ) -> Result<UserRecord, AuthError> {
-        insert_account(&self.pool, user, attribution).await
+        let user = insert_account(&self.pool, user, attribution).await?;
+        self.notify_account_created(&user, attribution);
+        Ok(user)
     }
 
     async fn get_user_attribution(
