@@ -15,6 +15,7 @@ pub mod daemon;
 pub mod data_observability;
 pub mod data_security;
 pub mod discovery;
+pub mod host;
 pub mod ingress;
 pub mod interface_addresses;
 pub mod monitors;

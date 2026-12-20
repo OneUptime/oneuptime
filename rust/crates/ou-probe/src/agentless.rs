@@ -23,6 +23,11 @@ use crate::data_security;
 use crate::discovery::{
     execute_and_report_discovery_scan, expand_scan_targets_bounded, DiscoveryRunOverrides,
 };
+use crate::host::{
+    parse_collection_job as parse_host_collection_job,
+    parse_connection_test_job as parse_host_connection_test_job, HostCollectorDeps,
+    HostCollectorRouter, HostCollectorState, HOST_PROBE_COLLECTION_CONCURRENCY,
+};
 use crate::monitors::MonitorExecutor;
 use crate::packet_capture::PacketCaptures;
 use crate::pending_work::{ProbePendingWorkFeature, ProbePendingWorkGate};
@@ -61,6 +66,23 @@ impl Drop for AtomicFlagGuard {
     }
 }
 
+struct RunningIdGuard {
+    set: Arc<Mutex<BTreeSet<String>>>,
+    id: String,
+}
+
+impl RunningIdGuard {
+    fn new(set: Arc<Mutex<BTreeSet<String>>>, id: String) -> Self {
+        Self { set, id }
+    }
+}
+
+impl Drop for RunningIdGuard {
+    fn drop(&mut self) {
+        self.set.lock().remove(&self.id);
+    }
+}
+
 /// Tracks in-flight auxiliary & agentless jobs across a `ProbeDaemon` instance.
 #[derive(Debug, Clone)]
 pub struct AgentlessCoordinator {
@@ -74,6 +96,10 @@ pub struct AgentlessCoordinator {
     packet_captures: PacketCaptures,
     data_security_in_progress: Arc<AtomicBool>,
     running_host_ids: Arc<Mutex<BTreeSet<String>>>,
+    running_host_test_ids: Arc<Mutex<BTreeSet<String>>>,
+    host_fetch_in_progress: Arc<AtomicBool>,
+    host_state: HostCollectorState,
+    host_tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
     running_vmware_ids: Arc<Mutex<BTreeSet<String>>>,
     running_vmware_test_ids: Arc<Mutex<BTreeSet<String>>>,
     vmware_fetch_in_progress: Arc<AtomicBool>,
@@ -113,6 +139,10 @@ impl AgentlessCoordinator {
             packet_captures,
             data_security_in_progress: Arc::new(AtomicBool::new(false)),
             running_host_ids: Arc::default(),
+            running_host_test_ids: Arc::default(),
+            host_fetch_in_progress: Arc::new(AtomicBool::new(false)),
+            host_state: HostCollectorState::default(),
+            host_tasks: Arc::default(),
             running_vmware_ids: Arc::default(),
             running_vmware_test_ids: Arc::default(),
             vmware_fetch_in_progress: Arc::new(AtomicBool::new(false)),
@@ -250,15 +280,56 @@ impl AgentlessCoordinator {
         Ok(count)
     }
 
-    /// Polls `POST /probe/host/work` and executes host collections and connection tests.
+    /// Returns the host IDs currently being collected by this coordinator.
+    pub fn running_host_ids(&self) -> Vec<String> {
+        self.running_host_ids.lock().iter().cloned().collect()
+    }
+
+    /// Awaits all currently spawned agentless host collection and connection-test tasks.
+    pub async fn wait_for_host_tasks(&self) {
+        loop {
+            let handles: Vec<JoinHandle<()>> = {
+                let mut guard = self.host_tasks.lock();
+                std::mem::take(&mut *guard)
+            };
+            if handles.is_empty() {
+                break;
+            }
+            for handle in handles {
+                let _ = handle.await;
+            }
+        }
+    }
+
+    /// Polls `POST /probe/host/work`, runs up to [`HOST_PROBE_COLLECTION_CONCURRENCY`] (16)
+    /// concurrent agentless host collections (SSH, WinRM, SNMP, Redfish) and concurrent
+    /// on-demand connection tests, and reports gzip-compressed OTLP metrics to
+    /// `POST /probe/host/collection` and test results to `POST /probe/host/test`.
     pub async fn poll_host_work_once(&self, now_ms: u64) -> Result<usize, ProbeClientError> {
+        let deps = Arc::new(HostCollectorDeps::production(
+            self.config.trusted_cas.clone(),
+        ));
+        self.poll_host_work_once_with_deps(now_ms, deps).await
+    }
+
+    /// Same as [`Self::poll_host_work_once`], with injectable protocol dependencies for tests.
+    pub async fn poll_host_work_once_with_deps(
+        &self,
+        now_ms: u64,
+        deps: Arc<HostCollectorDeps>,
+    ) -> Result<usize, ProbeClientError> {
         if !self.is_agentless_allowed() {
             return Ok(0);
         }
-        let running: Vec<String> = self.running_host_ids.lock().iter().cloned().collect();
+        let Some(fetch_guard) = AtomicFlagGuard::try_acquire(&self.host_fetch_in_progress) else {
+            tracing::debug!("Previous agentless host work request is still in flight.");
+            return Ok(0);
+        };
+        let running = self.running_host_ids();
+        let has_local_work = !running.is_empty() || !self.running_host_test_ids.lock().is_empty();
         if !self.pending_work.should_poll(
             ProbePendingWorkFeature::HostCollection,
-            !running.is_empty(),
+            has_local_work,
             None,
             now_ms,
         ) {
@@ -278,34 +349,145 @@ impl AgentlessCoordinator {
             }
             Err(err) => return Err(err),
         };
+        drop(fetch_guard);
+
+        self.host_tasks.lock().retain(|h| !h.is_finished());
 
         let collections = extract_array(&body, "collections");
         let tests = extract_array(&body, "tests");
-        let total = collections.len() + tests.len();
+        let mut started = 0usize;
 
-        for job in collections {
-            let Some(host_id) = extract_string_id(&job, &["hostId", "id"]) else {
+        for raw_job in collections {
+            let Some(job) = parse_host_collection_job(&raw_job) else {
                 continue;
             };
-            if !self.running_host_ids.lock().insert(host_id.clone()) {
-                continue;
+            {
+                let mut guard = self.running_host_ids.lock();
+                if guard.contains(&job.host_id) {
+                    continue;
+                }
+                if guard.len() >= HOST_PROBE_COLLECTION_CONCURRENCY {
+                    tracing::warn!(
+                        host_id = %job.host_id,
+                        limit = HOST_PROBE_COLLECTION_CONCURRENCY,
+                        "Agentless host collection skipped: concurrency limit already reached"
+                    );
+                    continue;
+                }
+                guard.insert(job.host_id.clone());
             }
-            let report = execute_host_collection(&job, &host_id);
-            self.running_host_ids.lock().remove(&host_id);
-            if let Err(err) = self.client.ingest_host_collection(report).await {
-                tracing::warn!(host_id, error = %err, "failed to report host collection");
-            }
+
+            let client = self.client.clone();
+            let state = self.host_state.clone();
+            let deps = Arc::clone(&deps);
+            let running_set = Arc::clone(&self.running_host_ids);
+            let handle = tokio::spawn(async move {
+                let host_id = job.host_id.clone();
+                let _running_guard = RunningIdGuard::new(running_set, host_id.clone());
+                let report = HostCollectorRouter::collect_with_deps(&job, &state, &deps).await;
+                let label = if job.host_name.is_empty() {
+                    host_id.as_str()
+                } else {
+                    job.host_name.as_str()
+                };
+                tracing::debug!(
+                    host = %label,
+                    succeeded = report.succeeded,
+                    error_code = ?report.error_code,
+                    duration_ms = report.duration_ms,
+                    "Agentless host collection finished"
+                );
+                match serde_json::to_value(&report) {
+                    Ok(payload) => match client.ingest_host_collection(payload).await {
+                        Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                            let reason = answer
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .unwrap_or("no reason given");
+                            tracing::warn!(
+                                host_id = %host_id,
+                                reason = %reason,
+                                "Agentless host collection report was not accepted"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::warn!(
+                                host_id = %host_id,
+                                error = %err,
+                                "failed to report host collection"
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!(
+                            host_id = %host_id,
+                            error = %err,
+                            "failed to serialize host collection report"
+                        );
+                    }
+                }
+            });
+            self.host_tasks.lock().push(handle);
+            started += 1;
         }
-        for job in tests {
-            let Some(test_id) = extract_string_id(&job, &["hostConnectionTestId", "id"]) else {
+
+        // Connection tests run immediately alongside scheduled collections.
+        for raw_job in tests {
+            let Some(job) = parse_host_connection_test_job(&raw_job) else {
                 continue;
             };
-            let report = execute_host_test(&job, &test_id);
-            if let Err(err) = self.client.ingest_host_test(report).await {
-                tracing::warn!(test_id, error = %err, "failed to report host test");
+            if !self
+                .running_host_test_ids
+                .lock()
+                .insert(job.host_connection_test_id.clone())
+            {
+                continue;
             }
+
+            let client = self.client.clone();
+            let deps = Arc::clone(&deps);
+            let running_tests = Arc::clone(&self.running_host_test_ids);
+            let handle = tokio::spawn(async move {
+                let test_id = job.host_connection_test_id.clone();
+                let _running_guard = RunningIdGuard::new(running_tests, test_id.clone());
+                let report = HostCollectorRouter::test_with_deps(&job, &deps).await;
+                match serde_json::to_value(&report) {
+                    Ok(payload) => match client.ingest_host_test(payload).await {
+                        Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                            let reason = answer
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .unwrap_or("no reason given");
+                            tracing::warn!(
+                                host_connection_test_id = %test_id,
+                                reason = %reason,
+                                "Agentless host connection test report was not accepted"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::warn!(
+                                test_id = %test_id,
+                                error = %err,
+                                "failed to report host test"
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!(
+                            test_id = %test_id,
+                            error = %err,
+                            "failed to serialize host test report"
+                        );
+                    }
+                }
+            });
+            self.host_tasks.lock().push(handle);
+            started += 1;
         }
-        Ok(total)
+
+        Ok(started)
     }
 
     /// Polls `POST /probe/data-observability/work`, validates environment variable names,
@@ -957,54 +1139,6 @@ pub fn expand_scan_targets(raw: &str, max_hosts: usize) -> Vec<String> {
     expand_scan_targets_bounded(raw, max_hosts)
 }
 
-fn execute_host_collection(job: &Value, host_id: &str) -> Value {
-    let start = Instant::now();
-    let settings_version = job.get("settingsVersion").cloned().unwrap_or(json!(1));
-    let protocol = job
-        .get("protocol")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("configured protocol");
-
-    // Agentless host collectors (SSH, WinRM, Redfish, SNMP) are tracked in #14256-#14263.
-    // Never mark a host healthy or collected when no metrics were actually collected (#14427).
-    json!({
-        "hostId": host_id,
-        "settingsVersion": settings_version,
-        "succeeded": false,
-        "collectionStatus": "Failed",
-        "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        "durationMs": start.elapsed().as_millis() as u64,
-        "resourceMetrics": [],
-        "errorCode": "ProtocolError",
-        "errorMessage": format!(
-            "Agentless host collection over {protocol} is not yet supported by the Rust probe."
-        ),
-    })
-}
-
-fn execute_host_test(job: &Value, test_id: &str) -> Value {
-    let start = Instant::now();
-    let protocol = job
-        .get("protocol")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("configured protocol");
-
-    json!({
-        "hostConnectionTestId": test_id,
-        "succeeded": false,
-        "status": "Failed",
-        "durationMs": start.elapsed().as_millis() as u64,
-        "errorCode": "ProtocolError",
-        "errorMessage": format!(
-            "Agentless host connection testing over {protocol} is not yet supported by the Rust probe."
-        ),
-    })
-}
-
 #[cfg(test)]
 async fn collect_data_observability_store(
     store: &Value,
@@ -1120,6 +1254,8 @@ fn extract_string_id(obj: &Value, keys: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::ssh::{SshCommandExecutor, SshExecResult};
+    use crate::host::types::HostCollectionCredentials;
     use crate::test_support::{decode_json_body, serve};
     use crate::vmware::tls::{
         VSphereHttpRequest, VSphereHttpResponse, VSphereTransport, VSphereTransportError,
@@ -1229,13 +1365,16 @@ mod tests {
             )
             .route(
                 "/probe-ingest/probe/host/collection",
-                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
-                    s.reported_routes.lock().push("host-collection".to_string());
-                    s.reported_payloads
-                        .lock()
-                        .insert("host-collection".to_string(), body);
-                    Json(json!({ "accepted": true }))
-                }),
+                post(
+                    |State(s): State<MockCp>, headers: HeaderMap, body: Bytes| async move {
+                        let parsed = decode_json_body(&headers, &body);
+                        s.reported_routes.lock().push("host-collection".to_string());
+                        s.reported_payloads
+                            .lock()
+                            .insert("host-collection".to_string(), parsed);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
             )
             .route(
                 "/probe-ingest/probe/host/test",
@@ -1414,6 +1553,7 @@ mod tests {
         let _ = coord.report_packet_capture_capability_once().await?;
         assert_eq!(coord.poll_discovery_scans_once(1_000).await?, 1);
         assert_eq!(coord.poll_host_work_once(1_000).await?, 2);
+        coord.wait_for_host_tasks().await;
         let search_url = target_base.clone();
         assert_eq!(
             coord
@@ -1460,8 +1600,6 @@ mod tests {
         // checks healthy/succeeded when nothing was actually collected.
         let payloads = cp_state.reported_payloads.lock().clone();
         for route in [
-            "host-collection",
-            "host-test",
             "xcp-collection",
             "storage-collection",
             "openstack-collection",
@@ -1485,6 +1623,19 @@ mod tests {
                 "{route} must report an honest unsupported message, got: {body}"
             );
         }
+        // Host (#14259) runs the real agentless collector (failing missing Redfish credentials).
+        let host_col = payloads
+            .get("host-collection")
+            .ok_or("missing payload for host-collection")?;
+        assert_eq!(host_col["hostId"], json!("h-1"));
+        assert_eq!(host_col["succeeded"], json!(false));
+        assert_eq!(host_col["errorCode"], json!("AuthenticationFailed"));
+        let host_test = payloads
+            .get("host-test")
+            .ok_or("missing payload for host-test")?;
+        assert_eq!(host_test["hostConnectionTestId"], json!("ht-1"));
+        assert_eq!(host_test["succeeded"], json!(false));
+        assert_eq!(host_test["errorCode"], json!("AuthenticationFailed"));
         // VMware (#14257) runs the real vCenter collector & connection tester (refusing http://).
         let vmware_col = payloads
             .get("vmware-collection")
@@ -2393,6 +2544,223 @@ mod tests {
         );
         assert_eq!(tests[0]["status"], json!("Failed"));
         assert_eq!(tests[0]["errorCode"], json!("InvalidAddress"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn host_poll_enforces_concurrency_cap_sends_gzip_and_reports_running_ids() -> TestResult {
+        #[derive(Debug)]
+        struct GatedSshExecutor {
+            started: Arc<AtomicUsize>,
+            cap_reached: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl SshCommandExecutor for GatedSshExecutor {
+            async fn execute(
+                &self,
+                address: &str,
+                _port: u16,
+                _credentials: &HostCollectionCredentials,
+                _trusted_identity_fingerprint: Option<&str>,
+                _command: &str,
+            ) -> SshExecResult {
+                if !address.contains("urgent-test") {
+                    let count = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+                    if count == HOST_PROBE_COLLECTION_CONCURRENCY {
+                        self.cap_reached.notify_waiters();
+                    }
+                    self.release.notified().await;
+                }
+                SshExecResult {
+                    succeeded: true,
+                    stdout: Some(
+                        "===ONEUPTIME_SECTION:UNAME===\nLinux\nx86_64\n6.6.0\n===ONEUPTIME_SECTION:HOSTNAME===\napp-01\n===ONEUPTIME_SECTION:NPROC===\n2\n===ONEUPTIME_SECTION:PROC_STAT===\ncpu 100 0 50 350 0 0 0 0\n===ONEUPTIME_SECTION:PROC_MEMINFO===\nMemTotal: 4000000 kB\nMemFree: 2000000 kB\n"
+                            .to_string(),
+                    ),
+                    error_code: None,
+                    error_message: None,
+                    presented_identity: None,
+                }
+            }
+        }
+
+        #[derive(Clone, Default)]
+        struct HostCp {
+            work_requests: Arc<Mutex<Vec<Value>>>,
+            collection_encodings: Arc<Mutex<Vec<Option<String>>>>,
+            collection_reports: Arc<Mutex<Vec<Value>>>,
+            test_reports: Arc<Mutex<Vec<Value>>>,
+        }
+
+        let state = HostCp::default();
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/host/work",
+                post(
+                    |State(s): State<HostCp>, Json(body): Json<Value>| async move {
+                        let call_idx = {
+                            let mut reqs = s.work_requests.lock();
+                            reqs.push(body);
+                            reqs.len()
+                        };
+                        if call_idx == 1 {
+                            // Hand out 18 hosts (> concurrency cap 16): probe must start only 16.
+                            let cols: Vec<Value> = (1..=18)
+                                .map(|i| {
+                                    json!({
+                                        "hostId": format!("host-{i:02}"),
+                                        "hostIdentifier": format!("app-{i:02}.prod"),
+                                        "hostName": format!("App {i}"),
+                                        "protocol": "SSH",
+                                        "address": format!("10.0.10.{i}"),
+                                        "port": 22,
+                                        "useTls": false,
+                                        "credentials": {
+                                            "protocol": "SSH",
+                                            "authMethod": "SshPassword",
+                                            "username": "monitor",
+                                            "password": "ultra-secret-ssh-password"
+                                        },
+                                        "collectionIntervalInMinutes": 1,
+                                        "settingsVersion": i
+                                    })
+                                })
+                                .collect();
+                            Json(json!({ "collections": cols, "tests": [] }))
+                        } else {
+                            Json(json!({
+                                "collections": [],
+                                "tests": [{
+                                    "hostConnectionTestId": "ht-urgent-1",
+                                    "protocol": "SSH",
+                                    "address": "urgent-test.internal",
+                                    "port": 22,
+                                    "useTls": false,
+                                    "credentials": {
+                                        "protocol": "SSH",
+                                        "authMethod": "SshPassword",
+                                        "username": "monitor",
+                                        "password": "ultra-secret-test-password"
+                                    }
+                                }]
+                            }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/host/collection",
+                post(
+                    |State(s): State<HostCp>, headers: HeaderMap, body: Bytes| async move {
+                        let enc = headers
+                            .get(axum::http::header::CONTENT_ENCODING)
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        s.collection_encodings.lock().push(enc);
+                        let parsed = decode_json_body(&headers, &body);
+                        s.collection_reports.lock().push(parsed);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/host/test",
+                post(
+                    |State(s): State<HostCp>, Json(body): Json<Value>| async move {
+                        s.test_reports.lock().push(body);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .with_state(state.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-host-e2e"),
+            ("PROBE_KEY", "a-strong-random-key-host-e2e"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+
+        let ssh_exec = Arc::new(GatedSshExecutor {
+            started: Arc::new(AtomicUsize::new(0)),
+            cap_reached: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+        });
+        let prod_deps = HostCollectorDeps::production(crate::trusted_ca::TrustedCas::default());
+        let deps = Arc::new(HostCollectorDeps {
+            create_http_client: prod_deps.create_http_client,
+            ssh_executor: ssh_exec.clone(),
+            create_snmp_client: prod_deps.create_snmp_client,
+            now: Arc::new(Utc::now),
+            max_payload_bytes: crate::host::HOST_COLLECTION_MAX_PAYLOAD_BYTES,
+        });
+
+        let started_1 = coord
+            .poll_host_work_once_with_deps(1_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_1, HOST_PROBE_COLLECTION_CONCURRENCY);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while ssh_exec.started.load(Ordering::SeqCst) < HOST_PROBE_COLLECTION_CONCURRENCY {
+                ssh_exec.cap_reached.notified().await;
+            }
+        })
+        .await
+        .map_err(|_| "timed out waiting for 16 host collections to start")?;
+
+        assert_eq!(coord.running_host_ids().len(), 16);
+
+        // Second tick while 16 collections are running reports all 16 IDs AND executes the urgent test immediately!
+        let started_2 = coord
+            .poll_host_work_once_with_deps(11_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_2, 1);
+
+        let reqs = state.work_requests.lock().clone();
+        assert_eq!(reqs.len(), 2);
+        let running_sent = reqs[1]["runningHostIds"]
+            .as_array()
+            .ok_or("missing runningHostIds")?;
+        assert_eq!(running_sent.len(), 16);
+
+        ssh_exec.release.notify_waiters();
+        coord.wait_for_host_tasks().await;
+        assert!(coord.running_host_ids().is_empty());
+
+        let reports = state.collection_reports.lock().clone();
+        assert_eq!(reports.len(), 16);
+        for report in &reports {
+            assert_eq!(report["succeeded"], json!(true));
+            assert!(report["resourceMetrics"].is_array());
+            let wire = serde_json::to_string(report)?;
+            assert!(!wire.contains("ultra-secret-ssh-password"));
+        }
+
+        let encodings = state.collection_encodings.lock().clone();
+        assert_eq!(encodings.len(), 16);
+        assert!(
+            encodings.iter().all(|e| e.as_deref() == Some("gzip")),
+            "expected Content-Encoding: gzip on every host collection upload, got {encodings:?}"
+        );
+
+        let tests = state.test_reports.lock().clone();
+        assert_eq!(tests.len(), 1);
+        assert_eq!(tests[0]["hostConnectionTestId"], json!("ht-urgent-1"));
+        assert_eq!(tests[0]["succeeded"], json!(true));
+        let wire_test = serde_json::to_string(&tests[0])?;
+        assert!(!wire_test.contains("ultra-secret-test-password"));
         Ok(())
     }
 }
