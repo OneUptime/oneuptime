@@ -24,11 +24,11 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::Utc;
+use chrono::{SecondsFormat, Utc};
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::PgService;
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::chat_members::{
@@ -57,8 +57,9 @@ use crate::slack_home::{
 };
 use crate::teams::{build_adaptive_card_v15, MicrosoftTeamsClient};
 use crate::workspace_app_health::MicrosoftTeamsIncomingOutcome;
-use crate::workspace_app_outcomes;
+use crate::workspace_app_outcomes::{self, SlackRequestWorkspace};
 use crate::workspace_broken_state::{connections_of, mark_connections_broken, BrokenNotice};
+use crate::workspace_user_groups::organization;
 
 const SLACK_SUBCOMMANDS: &[&str] = &["incident", "maintenance", "oncall", "page", "ask", "help"];
 
@@ -99,16 +100,14 @@ async fn bot_token_of(
     }
 }
 
-/// The bot token of the project connected to the Slack team last, for an answer to somebody
-/// who is not a member of any project yet.
-async fn slack_bot_token_for_team(
+/// The bot token of the project connected to the Slack workspace/organization last, for an answer
+/// to somebody who is not a member of any project yet.
+async fn slack_bot_token_for_workspace(
     pool: &PgPool,
     state: &NotificationRouterState,
-    team_id: &str,
+    workspace: ChatWorkspace<'_>,
 ) -> Option<String> {
-    let projects = connected_projects(pool, ChatWorkspace::Slack(team_id))
-        .await
-        .ok()?;
+    let projects = connected_projects(pool, workspace).await.ok()?;
     match projects.first() {
         Some(project_id) => bot_token_of(state, *project_id, "Slack").await,
         None => None,
@@ -460,7 +459,7 @@ async fn press_remediation_approval(
     };
 
     let workspace_type = match workspace {
-        ChatWorkspace::Slack(_) => WorkspaceType::Slack,
+        ChatWorkspace::Slack(_) | ChatWorkspace::SlackRequest(_) => WorkspaceType::Slack,
         ChatWorkspace::MicrosoftTeams(_) => WorkspaceType::MicrosoftTeams,
     };
 
@@ -542,7 +541,7 @@ async fn remediation_approval_submitted(
         if let Some(channel_id) = meta.channel_id.as_deref() {
             let bot_token = match project_id {
                 Some(pid) => bot_token_of(state, pid, "Slack").await,
-                None => slack_bot_token_for_team(pool, state, workspace.id()).await,
+                None => slack_bot_token_for_workspace(pool, state, workspace).await,
             };
             if let Some(token) = bot_token {
                 let _ = slack
@@ -896,8 +895,11 @@ pub(crate) async fn handle_slack_events(
     let Some((pool, service)) = database_of(&state) else {
         return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
     };
-    let team_id = parsed.get("team_id").and_then(Value::as_str);
-    let workspace = ChatWorkspace::Slack(team_id.unwrap_or(""));
+    let req_workspace = parsed
+        .as_object()
+        .map(workspace_app_outcomes::slack_request_workspace)
+        .unwrap_or_default();
+    let workspace = ChatWorkspace::SlackRequest(&req_workspace);
     let auth = state.auth_resolver.as_deref();
     let Some(event) = parsed.get("event") else {
         return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
@@ -908,6 +910,31 @@ pub(crate) async fn handle_slack_events(
     match event_type {
         "app_uninstalled" | "tokens_revoked" => {
             mark_installation_broken(&state, &parsed, event, event_type);
+        }
+        "team_access_granted" | "team_access_revoked" => {
+            if let Some(enterprise_id) = req_workspace
+                .enterprise_id
+                .as_deref()
+                .filter(|id| !id.trim().is_empty())
+                .map(str::to_owned)
+            {
+                if let Some(store) = state.data_store.as_deref() {
+                    if let (Some(pool), Some(service)) =
+                        (store.pg_pool().cloned(), store.pg_service().cloned())
+                    {
+                        let slack = slack.clone();
+                        tokio::spawn(async move {
+                            organization::refresh_organization(
+                                &pool,
+                                &service,
+                                &slack,
+                                &enterprise_id,
+                            )
+                            .await;
+                        });
+                    }
+                }
+            }
         }
         "app_home_opened" => {
             if let Some(slack_user) = event.get("user").and_then(Value::as_str) {
@@ -926,7 +953,7 @@ pub(crate) async fn handle_slack_events(
                             )
                         }
                         Err(refusal) => (
-                            slack_bot_token_for_team(pool, &state, workspace.id()).await,
+                            slack_bot_token_for_workspace(pool, &state, workspace).await,
                             home_view(&refusal.text(workspace), None, None, &[]),
                         ),
                     };
@@ -988,7 +1015,7 @@ pub(crate) async fn handle_slack_events(
                     // Told to the person who reacted, alone, in the channel.
                     if let Err(refusal) = saved {
                         if let Some(bot_token) =
-                            slack_bot_token_for_team(pool, &state, workspace.id()).await
+                            slack_bot_token_for_workspace(pool, &state, workspace).await
                         {
                             let _ = slack
                                 .chat_post_ephemeral(
@@ -1030,7 +1057,7 @@ pub(crate) async fn handle_slack_events(
                             ),
                         ),
                         Err(refusal) => (
-                            slack_bot_token_for_team(pool, &state, workspace.id()).await,
+                            slack_bot_token_for_workspace(pool, &state, workspace).await,
                             refusal.text(workspace),
                         ),
                     };
@@ -1171,11 +1198,11 @@ pub(crate) async fn handle_slack_actions(
     };
 
     let payload_type = payload.get("type").and_then(Value::as_str).unwrap_or("");
-    let team_id = payload
-        .pointer("/team/id")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let workspace = ChatWorkspace::Slack(team_id);
+    let req_workspace = payload
+        .as_object()
+        .map(workspace_app_outcomes::slack_request_workspace)
+        .unwrap_or_default();
+    let workspace = ChatWorkspace::SlackRequest(&req_workspace);
     let auth = state.auth_resolver.as_deref();
     let slack_user_id = payload
         .pointer("/user/id")
@@ -1593,6 +1620,21 @@ pub(crate) async fn handle_slack_command(
         .and_then(|v| v.first())
         .map(String::as_str)
         .unwrap_or("");
+    let enterprise_id = form
+        .get("enterprise_id")
+        .and_then(|v| v.first())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let is_enterprise_install = form
+        .get("is_enterprise_install")
+        .and_then(|v| v.first())
+        .is_some_and(|s| s == "true");
+    let req_workspace = SlackRequestWorkspace {
+        team_id: team_id.to_owned(),
+        enterprise_id,
+        is_enterprise_install,
+    };
     let slack_user_id = form
         .get("user_id")
         .and_then(|v| v.first())
@@ -1625,7 +1667,7 @@ pub(crate) async fn handle_slack_command(
         return ephemeral(format!("Received command `{command} {sub}`."));
     };
 
-    let workspace = ChatWorkspace::Slack(team_id);
+    let workspace = ChatWorkspace::SlackRequest(&req_workspace);
     let member = match member_in_workspace(
         pool,
         state.auth_resolver.as_deref(),
@@ -1697,10 +1739,10 @@ pub(crate) async fn handle_slack_options_load(
         return none();
     };
 
-    let team_id = payload
-        .pointer("/team/id")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let req_workspace = payload
+        .as_object()
+        .map(workspace_app_outcomes::slack_request_workspace)
+        .unwrap_or_default();
     let person = payload
         .pointer("/user/id")
         .and_then(Value::as_str)
@@ -1719,7 +1761,7 @@ pub(crate) async fn handle_slack_options_load(
     let Ok(member) = member_in_workspace(
         pool,
         state.auth_resolver.as_deref(),
-        ChatWorkspace::Slack(team_id),
+        ChatWorkspace::SlackRequest(&req_workspace),
         person,
     )
     .await
@@ -2095,6 +2137,331 @@ fn activity_tenant_id(activity: &Value) -> Option<String> {
     .map(str::to_string)
 }
 
+/// Updates the top-level `miscData.serviceUrl` on every active Microsoft Teams
+/// project connection for `tenant_id`.
+async fn update_tenant_service_url(pool: &PgPool, tenant_id: &str, service_url: &str) {
+    let tenant_id = tenant_id.trim();
+    let service_url = service_url.trim();
+    if tenant_id.is_empty() || service_url.is_empty() {
+        return;
+    }
+    let patch = json!({ "serviceUrl": service_url });
+    if let Err(error) = sqlx::query(
+        r#"
+        UPDATE "WorkspaceProjectAuthToken"
+        SET "miscData" = (CASE WHEN jsonb_typeof("miscData") = 'object' THEN "miscData"
+                               ELSE '{}'::jsonb END) || $1::jsonb,
+            "updatedAt" = NOW()
+        WHERE "workspaceType" = 'MicrosoftTeams'
+          AND "workspaceProjectId" = $2
+          AND "deletedAt" IS NULL
+        "#,
+    )
+    .bind(patch)
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(%tenant_id, %error, "Could not update Microsoft Teams serviceUrl on tenant connections.");
+    }
+}
+
+/// Reads `(teamsThreadId, aadGroupId, name)` from `activity.channelData.team`.
+fn extract_team_from_activity(
+    activity: &Value,
+) -> Option<(String, Option<String>, Option<String>)> {
+    let team = activity.pointer("/channelData/team")?.as_object()?;
+    let field = |name: &str| {
+        team.get(name)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let teams_thread_id = field("id")?;
+    Some((teams_thread_id, field("aadGroupId"), field("name")))
+}
+
+/// Whether an existing `miscData.installedTeams` entry refers to the same team
+/// (`MicrosoftTeamsUtil.isSameInstalledTeam`): matches by `graphTeamId` or `teamsThreadId`.
+fn is_same_installed_team(
+    entry: &Value,
+    teams_thread_id: &str,
+    graph_team_id: Option<&str>,
+) -> bool {
+    let field = |name: &str| {
+        entry
+            .get(name)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+    };
+    let entry_id = field("id");
+    let entry_graph = field("graphTeamId");
+    let entry_thread = field("teamsThreadId");
+    if let Some(gid) = graph_team_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if entry_graph == gid || entry_id == gid {
+            return true;
+        }
+    }
+    let tid = teams_thread_id.trim();
+    !tid.is_empty() && (entry_thread == tid || entry_id == tid)
+}
+
+/// Loads all active Microsoft Teams `WorkspaceProjectAuthToken` rows for `tenant_id`.
+async fn tenant_teams_auth_rows(pool: &PgPool, tenant_id: &str) -> Vec<(Uuid, Value)> {
+    let rows = match sqlx::query(
+        r#"SELECT "_id", "miscData"
+           FROM "WorkspaceProjectAuthToken"
+           WHERE "workspaceType" = 'MicrosoftTeams'
+             AND "workspaceProjectId" = $1
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(tenant_id)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%tenant_id, %error, "Could not load Microsoft Teams project connections for tenant.");
+            return Vec::new();
+        }
+    };
+    rows.into_iter()
+        .filter_map(|row| {
+            let id: Uuid = row.try_get("_id").ok()?;
+            let misc = row
+                .try_get::<Option<Value>, _>("miscData")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| json!({}));
+            Some((id, misc))
+        })
+        .collect()
+}
+
+/// Captures a Microsoft Teams team from a Bot Framework activity into
+/// `miscData.installedTeams` on every project connected to `tenant_id`
+/// (Node's `MicrosoftTeamsUtil.captureTeamFromBotActivity` / `saveTeamToProjectAuthTokens`).
+async fn capture_team_from_bot_activity(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    tenant_id: &str,
+    activity: &Value,
+    service_url: Option<&str>,
+    only_if_missing_or_stale: bool,
+) {
+    let tenant_id = tenant_id.trim();
+    if tenant_id.is_empty() {
+        return;
+    }
+    let Some((teams_thread_id, mut graph_team_id, mut team_name)) =
+        extract_team_from_activity(activity)
+    else {
+        return;
+    };
+    let clean_service_url = service_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let rows = tenant_teams_auth_rows(pool, tenant_id).await;
+    if rows.is_empty() {
+        return;
+    }
+
+    if only_if_missing_or_stale {
+        let all_up_to_date = rows.iter().all(|(_, misc)| {
+            let Some(installed) = misc.get("installedTeams").and_then(Value::as_object) else {
+                return false;
+            };
+            installed.values().any(|entry| {
+                if !is_same_installed_team(entry, &teams_thread_id, graph_team_id.as_deref()) {
+                    return false;
+                }
+                let has_graph_id = entry
+                    .get("graphTeamId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
+                if !has_graph_id {
+                    return false;
+                }
+                match clean_service_url.as_deref() {
+                    Some(expected) => {
+                        entry
+                            .get("serviceUrl")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            == Some(expected)
+                    }
+                    None => true,
+                }
+            })
+        });
+        if all_up_to_date {
+            return;
+        }
+    }
+
+    // Best-effort Bot Connector lookup (`GET {serviceUrl}/v3/teams/{teamId}`) when the
+    // activity omitted `aadGroupId` (as `installationUpdate` and channel messages often do).
+    if graph_team_id.is_none() {
+        if let Some(teams) = state.teams_client.as_deref() {
+            if let Some(bot_token) = teams_reply_token(state, teams).await {
+                match teams
+                    .fetch_team_details(clean_service_url.as_deref(), &teams_thread_id, &bot_token)
+                    .await
+                {
+                    Ok(details) => {
+                        if let Some(aad_group_id) = details.aad_group_id {
+                            graph_team_id = Some(aad_group_id);
+                        }
+                        if team_name.is_none() {
+                            team_name = details.name;
+                        }
+                    }
+                    Err(error) => {
+                        tracing::debug!(
+                            %tenant_id,
+                            %teams_thread_id,
+                            %error,
+                            "Could not fetch Microsoft Teams team details from Bot Connector; recording thread id only."
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let added_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    for (row_id, misc_value) in rows {
+        let mut misc = match misc_value {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        let mut installed = match misc.get("installedTeams") {
+            Some(Value::Object(map)) => map.clone(),
+            _ => Map::new(),
+        };
+
+        let matching_keys: Vec<String> = installed
+            .iter()
+            .filter(|(_, entry)| {
+                is_same_installed_team(entry, &teams_thread_id, graph_team_id.as_deref())
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+
+        let mut preserved_graph_id: Option<String> = None;
+        let mut preserved_name: Option<String> = None;
+        let mut preserved_service_url: Option<String> = None;
+        for key in matching_keys {
+            if let Some(existing) = installed.remove(&key) {
+                let read = |field: &str| {
+                    existing
+                        .get(field)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                };
+                if preserved_graph_id.is_none() {
+                    preserved_graph_id = read("graphTeamId");
+                }
+                if preserved_name.is_none() {
+                    preserved_name = read("name");
+                }
+                if preserved_service_url.is_none() {
+                    preserved_service_url = read("serviceUrl");
+                }
+            }
+        }
+
+        let final_graph_id = graph_team_id.clone().or(preserved_graph_id);
+        let final_name = team_name.clone().or(preserved_name);
+        let final_service_url = clean_service_url.clone().or(preserved_service_url);
+        let record_id = final_graph_id
+            .clone()
+            .unwrap_or_else(|| teams_thread_id.clone());
+
+        let mut record = Map::new();
+        record.insert("id".into(), Value::String(record_id.clone()));
+        record.insert(
+            "teamsThreadId".into(),
+            Value::String(teams_thread_id.clone()),
+        );
+        if let Some(gid) = final_graph_id {
+            record.insert("graphTeamId".into(), Value::String(gid));
+        }
+        if let Some(name) = final_name {
+            record.insert("name".into(), Value::String(name));
+        }
+        if let Some(surl) = final_service_url {
+            record.insert("serviceUrl".into(), Value::String(surl));
+        }
+        record.insert("addedAt".into(), Value::String(added_at.clone()));
+
+        installed.insert(record_id, Value::Object(record));
+        misc.insert("installedTeams".into(), Value::Object(installed));
+
+        if let Err(error) = sqlx::query(
+            r#"UPDATE "WorkspaceProjectAuthToken"
+               SET "miscData" = $1, "updatedAt" = NOW()
+               WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(Value::Object(misc))
+        .bind(row_id)
+        .execute(pool)
+        .await
+        {
+            tracing::warn!(%tenant_id, %row_id, %error, "Could not save Microsoft Teams installedTeams.");
+        }
+    }
+}
+
+/// Removes a Microsoft Teams team from `miscData.installedTeams` on every
+/// project connected to `tenant_id`
+/// (Node's `MicrosoftTeamsUtil.removeTeamFromBotActivity` / `removeTeamFromProjectAuthTokens`).
+async fn remove_team_from_bot_activity(pool: &PgPool, tenant_id: &str, activity: &Value) {
+    let tenant_id = tenant_id.trim();
+    if tenant_id.is_empty() {
+        return;
+    }
+    let Some((teams_thread_id, graph_team_id, _)) = extract_team_from_activity(activity) else {
+        return;
+    };
+    let rows = tenant_teams_auth_rows(pool, tenant_id).await;
+    for (row_id, misc_value) in rows {
+        let mut misc = match misc_value {
+            Value::Object(map) => map,
+            _ => continue,
+        };
+        let Some(Value::Object(mut installed)) = misc.get("installedTeams").cloned() else {
+            continue;
+        };
+        let before_len = installed.len();
+        installed.retain(|_, entry| {
+            !is_same_installed_team(entry, &teams_thread_id, graph_team_id.as_deref())
+        });
+        if installed.len() == before_len {
+            continue;
+        }
+        misc.insert("installedTeams".into(), Value::Object(installed));
+        if let Err(error) = sqlx::query(
+            r#"UPDATE "WorkspaceProjectAuthToken"
+               SET "miscData" = $1, "updatedAt" = NOW()
+               WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(Value::Object(misc))
+        .bind(row_id)
+        .execute(pool)
+        .await
+        {
+            tracing::warn!(%tenant_id, %row_id, %error, "Could not remove team from Microsoft Teams installedTeams.");
+        }
+    }
+}
+
 /// Reads again a token the bot refused, once Teams has its answer - never
 /// holding Teams up - and tells it when the Bot Framework signed it and it
 /// says the bot's settings do not match the Azure Bot (#13057,
@@ -2228,23 +2595,79 @@ pub(crate) async fn handle_microsoft_bot_messages(
     match activity_type {
         "installationUpdate" => {
             let action = activity.get("action").and_then(Value::as_str).unwrap_or("");
-            if let (Some(pid), Some(surl)) = (project_id, service_url) {
-                if action == "add" {
-                    let patch = json!({ "serviceUrl": surl });
-                    let _ = sqlx::query(
-                        r#"
-                        UPDATE "WorkspaceProjectAuthToken"
-                        SET "miscData" = COALESCE("miscData", '{}'::jsonb) || $1::jsonb,
-                            "updatedAt" = NOW()
-                        WHERE "projectId" = $2
-                          AND "workspaceType" = 'MicrosoftTeams'
-                          AND "deletedAt" IS NULL
-                        "#,
-                    )
-                    .bind(patch)
-                    .bind(pid)
-                    .execute(pool)
-                    .await;
+            if matches!(action, "add" | "add-upgrade") {
+                if let Some(surl) = service_url.map(str::trim).filter(|s| !s.is_empty()) {
+                    update_tenant_service_url(pool, tenant_id, surl).await;
+                }
+                capture_team_from_bot_activity(
+                    &state,
+                    pool,
+                    tenant_id,
+                    &activity,
+                    service_url,
+                    false,
+                )
+                .await;
+            } else if matches!(action, "remove" | "remove-upgrade") {
+                remove_team_from_bot_activity(pool, tenant_id, &activity).await;
+            }
+        }
+        "conversationUpdate" => {
+            let event_type = activity
+                .pointer("/channelData/eventType")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if event_type == "teamRenamed" {
+                capture_team_from_bot_activity(
+                    &state,
+                    pool,
+                    tenant_id,
+                    &activity,
+                    service_url,
+                    false,
+                )
+                .await;
+            } else if matches!(event_type, "teamDeleted" | "teamHardDeleted") {
+                remove_team_from_bot_activity(pool, tenant_id, &activity).await;
+            } else {
+                let recipient_id = activity
+                    .pointer("/recipient/id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if !recipient_id.is_empty() {
+                    let bot_added = activity
+                        .get("membersAdded")
+                        .and_then(Value::as_array)
+                        .is_some_and(|members| {
+                            members.iter().any(|m| {
+                                m.get("id").and_then(Value::as_str).map(str::trim)
+                                    == Some(recipient_id)
+                            })
+                        });
+                    let bot_removed = activity
+                        .get("membersRemoved")
+                        .and_then(Value::as_array)
+                        .is_some_and(|members| {
+                            members.iter().any(|m| {
+                                m.get("id").and_then(Value::as_str).map(str::trim)
+                                    == Some(recipient_id)
+                            })
+                        });
+                    if bot_added {
+                        capture_team_from_bot_activity(
+                            &state,
+                            pool,
+                            tenant_id,
+                            &activity,
+                            service_url,
+                            false,
+                        )
+                        .await;
+                    }
+                    if bot_removed {
+                        remove_team_from_bot_activity(pool, tenant_id, &activity).await;
+                    }
                 }
             }
         }
@@ -2266,6 +2689,17 @@ pub(crate) async fn handle_microsoft_bot_messages(
                 .into_response();
         }
         "message" if teams_press_of(&activity).is_some() => {
+            if conv_type == "channel" {
+                capture_team_from_bot_activity(
+                    &state,
+                    pool,
+                    tenant_id,
+                    &activity,
+                    service_url,
+                    true,
+                )
+                .await;
+            }
             // An Adaptive Card's Action.Submit: a press of the card's button, answered in the
             // conversation, as Node routed it to the invoke handler.
             if let Some(press) = teams_press_of(&activity) {
@@ -2296,6 +2730,17 @@ pub(crate) async fn handle_microsoft_bot_messages(
             }
         }
         "message" => {
+            if conv_type == "channel" {
+                capture_team_from_bot_activity(
+                    &state,
+                    pool,
+                    tenant_id,
+                    &activity,
+                    service_url,
+                    true,
+                )
+                .await;
+            }
             if let (Some(_), Some(teams), Some(bot_token)) = (
                 project_id,
                 state.teams_client.as_deref(),

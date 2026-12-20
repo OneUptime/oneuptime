@@ -4896,11 +4896,13 @@ async fn slack_user_auth_callback(
 async fn slack_list_workspaces(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     if let Some(refused) = workspace_callers::MEMBER.refuse_caller(&headers, &Value::Null) {
         return refused;
     }
-    slack_settings::workspaces(&state, &headers).await
+    let refresh = query.get("refresh").map(String::as_str) == Some("true");
+    slack_settings::workspaces(&state, &headers, refresh).await
 }
 
 async fn slack_set_default_workspace(

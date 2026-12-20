@@ -1129,7 +1129,7 @@ impl WorkspaceBotPosts {
         }
         let mut posts = WorkspaceChannelPosts::new(post.workspace_type, post);
         let posted = match post.workspace_type {
-            WorkspaceType::Slack => self.post_in_slack(auth, post, &mut posts).await,
+            WorkspaceType::Slack => self.post_in_slack(project_id, auth, post, &mut posts).await,
             WorkspaceType::MicrosoftTeams => {
                 self.post_in_teams(project_id, auth, post, &mut posts).await
             }
@@ -1168,7 +1168,7 @@ impl WorkspaceBotPosts {
         };
         match workspace_type {
             WorkspaceType::Slack => self
-                .find_slack_channel(&auth, channel_name, team_id)
+                .find_slack_channel(project_id, &auth, channel_name, team_id, None)
                 .await
                 .map(|channel| channel.is_some())
                 .map_err(|not_posted| not_posted.reason),
@@ -1200,16 +1200,28 @@ impl WorkspaceBotPosts {
 
     async fn post_in_slack(
         &self,
+        project_id: Uuid,
         auth: &ProjectAuth,
         post: &BotPost<'_>,
         posts: &mut WorkspaceChannelPosts<'_>,
     ) -> Result<BotPostResponse, NotPosted> {
         let token = auth.auth_token.as_str();
+        let organization = organization::get_of_connection(
+            &self.pool,
+            &self.slack,
+            project_id,
+            &auth.workspace_project_id,
+            token,
+            &auth.misc_data,
+            false,
+        )
+        .await;
         let mut response = BotPostResponse::default();
         let mut channels: Vec<Channel> = Vec::new();
         for channel_name in post.channel_names {
             let name = channel_name.strip_prefix('#').unwrap_or(channel_name);
-            if let Some(reason) = slack_workspace_not_added(auth, post.team_id) {
+            if let Some(reason) = slack_workspace_not_added_for(organization.as_ref(), post.team_id)
+            {
                 // The channel's, not the connection's: it works in the other workspaces.
                 posts.record_channel_not_found(None);
                 response.refused(
@@ -1220,7 +1232,10 @@ impl WorkspaceBotPosts {
                 );
                 continue;
             }
-            match self.find_slack_channel(auth, name, post.team_id).await? {
+            match self
+                .find_slack_channel(project_id, auth, name, post.team_id, organization.as_ref())
+                .await?
+            {
                 Some(channel) => channels.push(channel),
                 // The rule's channel takes none of its posts (#12939).
                 None => {
@@ -1286,7 +1301,11 @@ impl WorkspaceBotPosts {
                         SlackError::Api { code, .. } if code == SLACK_WORKSPACE_NOT_ADDED_ERROR
                     );
                     let reason = is_not_added
-                        .then(|| organization_not_added_message(auth, team_id?))
+                        .then(|| {
+                            organization
+                                .as_ref()
+                                .and_then(|org| organization_not_added_message_for(org, team_id?))
+                        })
                         .flatten()
                         .unwrap_or_else(|| describe_slack_error(&err));
                     response.refused(&channel.id, &channel.name, reason, of_slack(&err));
@@ -1420,18 +1439,36 @@ impl WorkspaceBotPosts {
 
     /// A Slack channel by its name (`getWorkspaceChannelByName`): the one the connection
     /// keeps, else the first the bot can see by that name - in the workspace named, or in
-    /// each, for a project connected to a whole Enterprise organization.
+    /// each, for a project connected to a whole Enterprise organization (refreshing stale
+    /// workspaces from Slack first).
     async fn find_slack_channel(
         &self,
+        project_id: Uuid,
         auth: &ProjectAuth,
         channel_name: &str,
         team_id: Option<&str>,
+        known_organization: Option<&organization::OrganizationConnection>,
     ) -> Result<Option<Channel>, NotPosted> {
         let wanted = channel_name
             .strip_prefix('#')
             .unwrap_or(channel_name)
             .to_lowercase();
-        if let Some(reason) = slack_workspace_not_added(auth, team_id) {
+        let refreshed = match known_organization {
+            Some(org) => Some(org.clone()),
+            None => {
+                organization::get_of_connection(
+                    &self.pool,
+                    &self.slack,
+                    project_id,
+                    &auth.workspace_project_id,
+                    &auth.auth_token,
+                    &auth.misc_data,
+                    false,
+                )
+                .await
+            }
+        };
+        if let Some(reason) = slack_workspace_not_added_for(refreshed.as_ref(), team_id) {
             return Err(NotPosted::refused(
                 reason,
                 Some(PostRefusal::of_channel(SLACK_WORKSPACE_NOT_ADDED_ERROR)),
@@ -1440,23 +1477,13 @@ impl WorkspaceBotPosts {
         if let Some(cached) = cached_slack_channel(&auth.misc_data, &wanted, team_id) {
             return Ok(Some(cached));
         }
-        let organization =
-            organization::read_connection(&auth.misc_data, &auth.workspace_project_id);
+        let organization = refreshed;
         let workspaces: Vec<Option<String>> = match (&organization, team_id) {
             (Some(_), Some(team_id)) => vec![Some(team_id.to_string())],
-            (Some(organization), None) => {
-                let mut ids: Vec<String> = organization
-                    .workspaces
-                    .iter()
-                    .map(|workspace| workspace.id.clone())
-                    .collect();
-                if let Some(default) = &organization.default_workspace_id {
-                    if !ids.contains(default) {
-                        ids.insert(0, default.clone());
-                    }
-                }
-                ids.into_iter().map(Some).collect()
-            }
+            (Some(organization), None) => organization::workspace_ids_to_search(organization, None)
+                .into_iter()
+                .map(Some)
+                .collect(),
             (None, _) => vec![None],
         };
         for workspace in workspaces {
@@ -2742,26 +2769,24 @@ fn cached_slack_channel(misc_data: &Value, name: &str, team_id: Option<&str>) ->
 /// Why a rule's workspace of a Slack Enterprise organization cannot be posted in: OneUptime is
 /// no longer added to it (`SlackOrganization.getNotAddedMessage`); none for a workspace it is
 /// added to, for one before Slack listed any, or for a project connected to one workspace.
-fn slack_workspace_not_added(auth: &ProjectAuth, team_id: Option<&str>) -> Option<String> {
+fn slack_workspace_not_added_for(
+    organization: Option<&organization::OrganizationConnection>,
+    team_id: Option<&str>,
+) -> Option<String> {
     let team_id = team_id.filter(|id| !id.is_empty())?;
-    let organization = organization::read_connection(&auth.misc_data, &auth.workspace_project_id)?;
-    auth.misc_data
-        .get("workspacesReadAt")
-        .filter(|read_at| !read_at.is_null())?;
-    if organization
-        .workspaces
-        .iter()
-        .any(|workspace| workspace.id == team_id)
-    {
+    let organization = organization?;
+    if organization::is_workspace_added(organization, team_id) {
         return None;
     }
-    organization_not_added_message(auth, team_id)
+    organization_not_added_message_for(organization, team_id)
 }
 
 /// `SlackOrganization.getNotAddedMessage`.
-fn organization_not_added_message(auth: &ProjectAuth, team_id: &str) -> Option<String> {
-    let organization = organization::read_connection(&auth.misc_data, &auth.workspace_project_id)?;
-    let workspace = organization::workspace_name(&organization, team_id);
+fn organization_not_added_message_for(
+    organization: &organization::OrganizationConnection,
+    team_id: &str,
+) -> Option<String> {
+    let workspace = organization::workspace_name(organization, team_id);
     let name = if organization.enterprise_name.is_empty() {
         "your Slack Enterprise organization"
     } else {
