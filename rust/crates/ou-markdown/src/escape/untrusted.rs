@@ -609,6 +609,26 @@ pub(super) struct Edit {
     pub(super) insert: String,
 }
 
+pub(super) enum CandidateKind {
+    Image,
+    Mermaid(DiagramInfoString),
+}
+
+pub(super) struct Candidate {
+    pub(super) kind: CandidateKind,
+    pub(super) position: usize,
+}
+
+#[derive(Default)]
+pub(super) struct FoundInText {
+    /// By candidate index: recognized images with their `href`.
+    pub(super) images: HashMap<usize, String>,
+    /// Candidate indices inside a code span, code block, or raw HTML.
+    pub(super) literal: HashSet<usize>,
+    /// Candidate indices that begin a fenced code block's language.
+    pub(super) diagrams: HashSet<usize>,
+}
+
 /// Neutralizes externally authored / untrusted Markdown, as Node's
 /// `neutralizeUntrustedMarkdown` (`UntrustedMarkdown.ts`) does: images and
 /// diagrams first ([`neutralize_markdown_images_and_diagrams`]), then Slack
@@ -617,66 +637,22 @@ pub fn neutralize_untrusted_markdown(markdown: &str) -> String {
     neutralize_chat_control_sequences(&neutralize_markdown_images_and_diagrams(markdown))
 }
 
-/// Node's `neutralizeMarkdownImagesAndDiagrams` (`UntrustedMarkdown.ts`), as
-/// it reads text too long for its lexer:
-/// - Demotes `![alt](url)` and reference images to plain links (inserting a
-///   visible URL label when alt text is empty; using [`WORD_JOINER`] inside
-///   inline code spans / indented code lines; leaving trusted fenced code intact).
-/// - Demotes `mermaid` fences (including numeric character references like
-///   `&#109;ermaid`) to `text` (or inserts [`WORD_JOINER`] before `mermaid`).
-///
-/// Text with neither comes back unchanged; otherwise its line endings come
-/// back as `\n`.
-pub(super) fn neutralize_markdown_images_and_diagrams(markdown: &str) -> String {
-    let source = replace_line_breaks(markdown, "\n");
-    let lines = split_line_bounds(&source);
-    let trusted_code = find_trusted_code(&source, &lines);
-    let has_ref_def = has_possible_reference_definition(&source, &lines, &trusted_code);
-    let diagram_infos = find_diagram_info_strings(&source, &lines);
-
-    let mut edits: Vec<Edit> = Vec::new();
-
-    // Node's getEdits: a fence every renderer reads as one is given the
-    // language "text" when its language holds "mermaid"; every other
-    // "mermaid" - in trusted code too - is broken.
-    for info in diagram_infos {
-        let is_renamed = trusted_code.opening_info_starts.contains(&info.start)
-            && info
-                .mermaid_words
-                .first()
-                .is_some_and(|&word| word < info.language_end);
-        if is_renamed {
-            edits.push(Edit {
-                position: info.start,
-                delete_len: info.language_end - info.start,
-                insert: "text".to_owned(),
-            });
-        }
-        for &word_pos in &info.mermaid_words {
-            if !is_renamed || word_pos >= info.language_end {
-                edits.push(Edit {
-                    position: word_pos,
-                    delete_len: 0,
-                    insert: WORD_JOINER_STR.to_owned(),
-                });
-            }
-        }
-    }
-
-    // Node's findCandidates: what can complete an image after its "![" -
-    // IMAGE_COMPLETION_PATTERN, /\][ \t]*[([]/g, escaped or not - and where
-    // each paragraph ends (BLANK_LINE_PATTERN, /\n[ \t]*(?=\n|$)/g), found
-    // once and walked forward with the openers, so the text is read once.
+fn find_candidates(
+    source: &str,
+    lines: &[(usize, usize)],
+    trusted_code: &TrustedCode,
+) -> Vec<Candidate> {
+    let has_ref_def = has_possible_reference_definition(source, lines, trusted_code);
     let completions =
-        positions_followed_by(&source, b']', |after| matches!(after, Some(b'(' | b'[')));
+        positions_followed_by(source, b']', |after| matches!(after, Some(b'(' | b'[')));
     let mut paragraph_ends =
-        positions_followed_by(&source, b'\n', |after| matches!(after, None | Some(b'\n')));
+        positions_followed_by(source, b'\n', |after| matches!(after, None | Some(b'\n')));
     paragraph_ends.push(source.len());
     let mut next_completion = 0usize;
     let mut next_paragraph_end = 0usize;
 
     let bytes = source.as_bytes();
-    let mut images: Vec<usize> = Vec::new();
+    let mut candidates: Vec<Candidate> = Vec::new();
     let mut search_from = 0usize;
     while let Some(rel) = source[search_from..].find("![") {
         let bang = search_from + rel;
@@ -696,24 +672,51 @@ pub(super) fn neutralize_markdown_images_and_diagrams(markdown: &str) -> String 
                 .get(next_completion)
                 .is_some_and(|&c| c < paragraph_ends[next_paragraph_end]);
         if is_completable {
-            images.push(bang);
+            candidates.push(Candidate {
+                kind: CandidateKind::Image,
+                position: bang,
+            });
         }
     }
 
-    // Node's findWithoutLexing: the line of the last opener, its code spans,
-    // and the first of them that does not end before the opener - all only
-    // move forward, as the openers do.
+    for info in find_diagram_info_strings(source, lines) {
+        candidates.push(Candidate {
+            position: info.start,
+            kind: CandidateKind::Mermaid(info),
+        });
+    }
+
+    // Mermaid candidates precede Image candidates at the same offset so a code
+    // block's language starts with the diagram marker first.
+    candidates.sort_by_key(|c| (c.position, matches!(c.kind, CandidateKind::Image)));
+    candidates
+}
+
+fn find_without_lexing(
+    source: &str,
+    lines: &[(usize, usize)],
+    candidates: &[Candidate],
+) -> FoundInText {
+    let mut found = FoundInText::default();
+    let image_indices: Vec<usize> = candidates
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, c)| matches!(c.kind, CandidateKind::Image).then_some(idx))
+        .collect();
+
     let mut line_idx = 0usize;
     let mut spans_of_line = None;
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut span_idx = 0usize;
-    for (order, &bang) in images.iter().enumerate() {
+
+    for (order, &idx) in image_indices.iter().enumerate() {
+        let bang = candidates[idx].position;
         while lines[line_idx].1 < bang {
             line_idx += 1;
         }
         let (ls, le) = lines[line_idx];
         if spans_of_line != Some(line_idx) {
-            spans = line_code_spans(&source, ls, le);
+            spans = line_code_spans(source, ls, le);
             spans_of_line = Some(line_idx);
             span_idx = 0;
         }
@@ -725,39 +728,125 @@ pub(super) fn neutralize_markdown_images_and_diagrams(markdown: &str) -> String 
         let in_code = is_indented || spans.get(span_idx).is_some_and(|&(start, _)| start < bang);
 
         if in_code {
-            edits.push(Edit {
-                position: bang + 1,
-                delete_len: 0,
-                insert: WORD_JOINER_STR.to_owned(),
-            });
-        } else {
-            edits.push(Edit {
-                position: bang,
-                delete_len: 0,
-                insert: "\\".to_owned(),
-            });
-            // "![](": an image with no alt text, whose link would have no
-            // text to see or click, gets its address - read on its line,
-            // before the next image - as its text.
-            if source[bang..].starts_with("![](") {
-                let end = images.get(order + 1).map_or(le, |&next| next.min(le));
-                let limit = advance_utf16(&source[..end], bang + 4, IMAGE_ADDRESS_SCAN_MAX_LENGTH);
-                if let Some(address) = read_image_address(&source, bang + 4, limit) {
+            found.literal.insert(idx);
+            continue;
+        }
+        if !source[bang..].starts_with("![](") {
+            continue;
+        }
+        let end = image_indices
+            .get(order + 1)
+            .map_or(le, |&next_idx| candidates[next_idx].position.min(le));
+        let limit = advance_utf16(&source[..end], bang + 4, IMAGE_ADDRESS_SCAN_MAX_LENGTH);
+        if let Some(address) = read_image_address(source, bang + 4, limit) {
+            found.images.insert(idx, address);
+        }
+    }
+
+    found
+}
+
+fn collect_candidate_edits(
+    source: &str,
+    candidates: &[Candidate],
+    found: &FoundInText,
+    trusted_code: &TrustedCode,
+) -> Vec<Edit> {
+    let mut edits = Vec::new();
+    for (idx, candidate) in candidates.iter().enumerate() {
+        match &candidate.kind {
+            CandidateKind::Mermaid(info) => {
+                let is_renamed = (found.diagrams.contains(&idx)
+                    || trusted_code.opening_info_starts.contains(&info.start))
+                    && info
+                        .mermaid_words
+                        .first()
+                        .is_some_and(|&word| word < info.language_end);
+                if is_renamed {
                     edits.push(Edit {
-                        position: bang + 2,
-                        delete_len: 0,
-                        insert: image_link_label(&address),
+                        position: info.start,
+                        delete_len: info.language_end - info.start,
+                        insert: "text".to_owned(),
                     });
+                }
+                for &word_pos in &info.mermaid_words {
+                    if !is_renamed || word_pos >= info.language_end {
+                        edits.push(Edit {
+                            position: word_pos,
+                            delete_len: 0,
+                            insert: WORD_JOINER_STR.to_owned(),
+                        });
+                    }
+                }
+            }
+            CandidateKind::Image => {
+                let bang = candidate.position;
+                let href = found.images.get(&idx);
+                if href.is_none() && found.literal.contains(&idx) {
+                    edits.push(Edit {
+                        position: bang + 1,
+                        delete_len: 0,
+                        insert: WORD_JOINER_STR.to_owned(),
+                    });
+                    continue;
+                }
+                edits.push(Edit {
+                    position: bang,
+                    delete_len: 0,
+                    insert: "\\".to_owned(),
+                });
+                if let Some(address) = href {
+                    if source[bang..].starts_with("![]") {
+                        edits.push(Edit {
+                            position: bang + 2,
+                            delete_len: 0,
+                            insert: image_link_label(address),
+                        });
+                    }
                 }
             }
         }
     }
+    edits
+}
 
+/// Node's `neutralizeMarkdownImagesAndDiagrams` (`UntrustedMarkdown.ts`):
+/// - For texts of at most [`LEXED_TEXT_MAX_LENGTH`] UTF-16 code units, tags
+///   candidates and lexes them (`untrusted_lexer::find_in_probe`) matching
+///   Node's `marked` lexer path.
+/// - For longer texts, classifies each candidate in a single linear pass
+///   without lexing (`find_without_lexing`).
+/// - Demotes `![alt](url)` and reference images to plain links (inserting a
+///   visible URL label when alt text is empty; using [`WORD_JOINER`] inside
+///   code or raw HTML; leaving trusted fenced code intact).
+/// - Demotes `mermaid` fences (including numeric character references like
+///   `&#109;ermaid`) to `text` (or inserts [`WORD_JOINER`] before `mermaid`).
+///
+/// Text with neither comes back unchanged; otherwise its line endings come
+/// back as `\n`.
+pub(super) fn neutralize_markdown_images_and_diagrams(markdown: &str) -> String {
+    let source = replace_line_breaks(markdown, "\n");
+    let lines = split_line_bounds(&source);
+    let trusted_code = find_trusted_code(&source, &lines);
+    let candidates = find_candidates(&source, &lines, &trusted_code);
+
+    if candidates.is_empty() {
+        return markdown.to_owned();
+    }
+
+    let found = if crate::fit::utf16_len(&source) <= LEXED_TEXT_MAX_LENGTH {
+        super::untrusted_lexer::find_in_probe(&source, &candidates)
+    } else {
+        find_without_lexing(&source, &lines, &candidates)
+    };
+
+    let mut edits = collect_candidate_edits(&source, &candidates, &found, &trusted_code);
     if edits.is_empty() {
         return markdown.to_owned();
     }
 
-    edits.sort_by_key(|e| e.position);
+    // At the same position a replacement (larger delete_len) comes first and wins.
+    edits.sort_by_key(|e| (e.position, std::cmp::Reverse(e.delete_len)));
     let mut out = String::with_capacity(source.len() + edits.len() * 4);
     let mut cursor = 0usize;
     for edit in edits {

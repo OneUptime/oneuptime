@@ -968,11 +968,17 @@ fn edge_case_branch_coverage() -> Result<(), Box<dyn std::error::Error>> {
     );
     let edge_neut = neutralize_untrusted_markdown(edge_untrusted);
     assert!(edge_neut.contains("```text extra \u{2060}mermaid"));
-    assert!(edge_neut.contains("> ```\u{2060}MERMAID"));
+    // Short texts (<= LEXED_TEXT_MAX_LENGTH) lex like Node's marked path,
+    // renaming a mermaid fence in a blockquote to `text`.
+    assert!(edge_neut.contains("> ```text\n> A-->B\n> ```"));
     assert!(edge_neut.contains("\\![https://angle.test/img.png](<https://angle.test/img.png>)"));
     // Node's getImageLinkLabel cuts a long label with "...".
     assert!(edge_neut.contains("...](https://very-long-domain.example.com/"));
     assert!(edge_neut.contains("\\![image]()"));
+    // Longer texts (> LEXED_TEXT_MAX_LENGTH) take the unlexed path, inserting
+    // WORD_JOINER before `MERMAID` in a blockquote.
+    let long_edge = format!("{}\n\n> ```MERMAID\n> A-->B\n> ```", "p".repeat(1_100));
+    assert!(neutralize_untrusted_markdown(&long_edge).contains("> ```\u{2060}MERMAID"));
 
     // Chat control edge: `<!` at end of string, `<` at end of string, `<a` without colon
     assert_eq!(

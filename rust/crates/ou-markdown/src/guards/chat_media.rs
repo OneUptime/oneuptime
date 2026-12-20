@@ -1,4 +1,5 @@
 use super::*;
+use ou_config::js::trim as js_trim;
 
 // ============================================================================
 // 4. ChatInlineImages
@@ -36,8 +37,27 @@ pub struct ChatMarkdownSplit {
     pub link_definitions_markdown: String,
 }
 
-pub(super) fn to_chat_text(text: &str) -> String {
-    let mut escaped = escape_markdown_inline(text);
+#[derive(Debug, Clone)]
+struct Edit {
+    start: usize,
+    end: usize,
+    replacement: String,
+}
+
+#[derive(Debug, Clone)]
+struct ImageLine {
+    line: ParagraphLine,
+    image_indices: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SplitStop {
+    position: usize,
+    image_line_idx: Option<usize>,
+}
+
+fn to_chat_text(text: &str) -> String {
+    let escaped = escape_markdown_inline(text);
     // Also escape `~` and `=` and leading ordered-list numbers (`1.`).
     let mut out = String::with_capacity(escaped.len());
     for ch in escaped.chars() {
@@ -46,396 +66,320 @@ pub(super) fn to_chat_text(text: &str) -> String {
         }
         out.push(ch);
     }
-    escaped = out;
-    let digits = escaped
+    let digits = out.bytes().take(10).take_while(u8::is_ascii_digit).count();
+    if (1..=9).contains(&digits) && matches!(out.as_bytes().get(digits), Some(b'.' | b')')) {
+        out.insert(digits, '\\');
+    }
+    out
+}
+
+#[inline]
+fn is_space_or_tab(b: u8) -> bool {
+    b == b' ' || b == b'\t'
+}
+
+#[inline]
+fn is_line_ending(b: u8) -> bool {
+    b == b'\n' || b == b'\r'
+}
+
+fn starts_with_data_image(url: &str) -> bool {
+    url.len() >= 11 && url.as_bytes()[..11].eq_ignore_ascii_case(b"data:image/")
+}
+
+fn placeholder_markdown() -> String {
+    escape_markdown_inline(CHAT_IMAGE_PLACEHOLDER)
+}
+
+fn get_image_fallback_markdown(use_item: &DataUrlUse) -> String {
+    let escaped = to_chat_text(&use_item.text);
+    if !escaped.is_empty() {
+        escaped
+    } else if use_item.image.is_some() {
+        placeholder_markdown()
+    } else {
+        String::new()
+    }
+}
+
+fn get_outermost(uses: &[DataUrlUse]) -> Vec<usize> {
+    let mut outermost = Vec::new();
+    let mut covered_until: Option<usize> = None;
+    for (idx, use_item) in uses.iter().enumerate() {
+        if covered_until.is_none_or(|until| use_item.start >= until) {
+            outermost.push(idx);
+            covered_until = Some(use_item.end);
+        }
+    }
+    outermost
+}
+
+fn is_only_images(image_line: &ImageLine, uses: &[DataUrlUse], source: &str) -> bool {
+    let mut pos = image_line.line.start;
+    for &idx in &image_line.image_indices {
+        let image = &uses[idx];
+        if !source[pos..image.start].bytes().all(is_space_or_tab) {
+            return false;
+        }
+        pos = image.end;
+    }
+    source[pos..image_line.line.end]
         .bytes()
-        .take(10)
-        .take_while(u8::is_ascii_digit)
-        .count();
-    if (1..=9).contains(&digits) && matches!(escaped.as_bytes().get(digits), Some(b'.' | b')')) {
-        escaped.insert(digits, '\\');
-    }
-    escaped
+        .all(is_space_or_tab)
 }
 
-pub(super) fn contains_ascii_case_insensitive(haystack: &str, needle: &[u8]) -> bool {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return false;
-    }
-    haystack
-        .as_bytes()
-        .windows(needle.len())
-        .any(|w| w.eq_ignore_ascii_case(needle))
-}
+fn get_image_lines(uses: &[DataUrlUse], source: &str) -> Vec<ImageLine> {
+    let mut image_lines = Vec::new();
+    let outermost = get_outermost(uses);
+    let mut index = 0usize;
 
-#[derive(Debug, Clone)]
-pub(super) struct DataUse {
-    pub(super) start: usize,
-    pub(super) end: usize,
-    pub(super) is_image: bool,
-    pub(super) alt_or_text: String,
-    pub(super) url: String,
-    pub(super) image: Option<InlineImageDataUri>,
-    pub(super) standalone_line: Option<(usize, usize)>,
-}
+    while index < outermost.len() {
+        let first = &uses[outermost[index]];
+        let line = first.paragraph_line;
+        let mut next = index + 1;
 
-struct FencesAndDefinitions {
-    line_starts: Vec<(usize, usize)>,
-    fenced_ranges: Vec<(usize, usize)>,
-    definition_ranges: Vec<(usize, usize)>,
-    data_defs: Vec<DataUse>,
-    non_data_def_ranges: Vec<(usize, usize)>,
-    non_data_defs: Vec<String>,
-}
-
-fn collect_fences_and_definitions(markdown: &str) -> FencesAndDefinitions {
-    let bytes = markdown.as_bytes();
-    let mut data_defs = Vec::new();
-    let mut non_data_def_ranges = Vec::new();
-    let mut non_data_defs = Vec::new();
-    // Every link reference definition, in order: what it holds is no inline
-    // content, as Node reads it.
-    let mut definition_ranges: Vec<(usize, usize)> = Vec::new();
-    let mut fenced_ranges: Vec<(usize, usize)> = Vec::new();
-    let mut line_starts: Vec<(usize, usize)> = Vec::new();
-    let mut s = 0usize;
-    for (idx, &b) in bytes.iter().enumerate() {
-        if b == b'\n' {
-            line_starts.push((s, idx));
-            s = idx + 1;
-        }
-    }
-    line_starts.push((s, bytes.len()));
-
-    let mut open_fence: Option<(u8, usize, usize)> = None;
-    for &(ls, le) in &line_starts {
-        let raw = markdown[ls..le]
-            .strip_suffix('\r')
-            .unwrap_or(&markdown[ls..le]);
-        let rb = raw.as_bytes();
-        let ind = rb.iter().take(4).take_while(|&&b| b == b' ').count();
-        if let Some((fch, flen, block_start)) = open_fence {
-            if ind <= 3 {
-                let mut e = ind;
-                while e < rb.len() && rb[e] == fch {
-                    e += 1;
-                }
-                if e - ind >= flen && raw[e..].bytes().all(|b| b == b' ' || b == b'\t') {
-                    fenced_ranges.push((block_start, le));
-                    open_fence = None;
-                }
-            }
-            continue;
-        }
-        if ind <= 3 && rb.get(ind).is_some_and(|&b| b == b'`' || b == b'~') {
-            let fch = rb[ind];
-            let mut e = ind;
-            while e < rb.len() && rb[e] == fch {
-                e += 1;
-            }
-            if e - ind >= 3 && (fch == b'~' || !raw[e..].contains('`')) {
-                open_fence = Some((fch, e - ind, ls));
-                continue;
-            }
-        }
-
-        // Check link reference definition `[label]: url`. Like Node's, it runs
-        // from its `[` to the end of its line, without the line ending.
-        let trimmed = raw.trim_start_matches([' ', '\t']);
-        let (def_start, def_end) = (ls + raw.len() - trimmed.len(), ls + raw.len());
-        if let Some(after_bracket) = trimmed.strip_prefix('[') {
-            if let Some(close) = after_bracket.find("]:") {
-                let label = &after_bracket[..close];
-                let dest = after_bracket[close + 2..].trim();
-                let dest_word = dest.split_whitespace().next().unwrap_or("");
-                // A definition needs a label and an address.
-                if label.is_empty() || dest_word.is_empty() {
+        while next < outermost.len() {
+            if let (Some(l), Some(other_l)) = (line, uses[outermost[next]].paragraph_line) {
+                if other_l.start == l.start {
+                    next += 1;
                     continue;
                 }
-                definition_ranges.push((def_start, def_end));
-                if dest_word.len() >= 5 && dest_word.as_bytes()[..5].eq_ignore_ascii_case(b"data:")
-                {
-                    data_defs.push(DataUse {
-                        start: def_start,
-                        end: def_end,
-                        is_image: false,
-                        alt_or_text: String::new(),
-                        url: dest_word.to_owned(),
-                        image: None,
-                        standalone_line: None,
-                    });
-                } else {
-                    non_data_def_ranges.push((def_start, def_end));
-                    non_data_defs.push(format!("[{label}]: {dest_word}"));
-                }
-            }
-        }
-    }
-    if let Some((_, _, block_start)) = open_fence {
-        fenced_ranges.push((block_start, bytes.len()));
-    }
-
-    FencesAndDefinitions {
-        line_starts,
-        fenced_ranges,
-        definition_ranges,
-        data_defs,
-        non_data_def_ranges,
-        non_data_defs,
-    }
-}
-
-fn parse_inline_data_link(
-    markdown: &str,
-    bytes: &[u8],
-    i: usize,
-    line_starts: &[(usize, usize)],
-) -> Option<DataUse> {
-    let (is_image, open_bracket) = if bytes[i] == b'!' && bytes.get(i + 1) == Some(&b'[') {
-        (true, i + 1)
-    } else if bytes[i] == b'[' {
-        (false, i)
-    } else {
-        return None;
-    };
-
-    // Find matching `]` on same paragraph.
-    let mut depth = 1usize;
-    let mut cur = open_bracket + 1;
-    let mut close_bracket = None;
-    while cur < bytes.len() {
-        if bytes[cur] == b'\\' && cur + 1 < bytes.len() {
-            cur += 2;
-            continue;
-        }
-        if bytes[cur] == b'\n' && bytes.get(cur + 1) == Some(&b'\n') {
-            break;
-        }
-        if bytes[cur] == b'[' {
-            depth += 1;
-        } else if bytes[cur] == b']' {
-            depth -= 1;
-            if depth == 0 {
-                close_bracket = Some(cur);
-                break;
-            }
-        }
-        cur += 1;
-    }
-
-    let cb = close_bracket?;
-    if bytes.get(cb + 1) != Some(&b'(') {
-        return None;
-    }
-    let mut url_start = cb + 2;
-    while url_start < bytes.len() && (bytes[url_start] == b' ' || bytes[url_start] == b'\t') {
-        url_start += 1;
-    }
-    let angle = bytes.get(url_start) == Some(&b'<');
-    if angle {
-        url_start += 1;
-    }
-    if url_start + 5 > bytes.len()
-        || !bytes[url_start..url_start + 5].eq_ignore_ascii_case(b"data:")
-    {
-        return None;
-    }
-    let mut cur_u = url_start;
-    let mut paren_depth = 0usize;
-    let mut close_paren = None;
-    let mut url_end = None;
-    while cur_u < bytes.len() {
-        let b = bytes[cur_u];
-        if angle && b == b'>' {
-            url_end = Some(cur_u);
-            cur_u += 1;
-            while cur_u < bytes.len() && bytes[cur_u] != b')' && bytes[cur_u] != b'\n' {
-                cur_u += 1;
-            }
-            if bytes.get(cur_u) == Some(&b')') {
-                close_paren = Some(cur_u);
             }
             break;
         }
-        if !angle {
-            if b == b' ' || b == b'\t' {
-                if url_end.is_none() {
-                    url_end = Some(cur_u);
-                }
-            } else if b == b'(' {
-                paren_depth += 1;
-            } else if b == b')' {
-                if paren_depth == 0 {
-                    if url_end.is_none() {
-                        url_end = Some(cur_u);
-                    }
-                    close_paren = Some(cur_u);
-                    break;
-                }
-                paren_depth -= 1;
-            } else if b == b'\n' {
-                break;
-            }
+
+        let on_line = &outermost[index..next];
+        index = next;
+
+        let Some(line) = line else {
+            continue;
+        };
+        if line.next_line_starts_block {
+            continue;
         }
-        cur_u += 1;
+        let has_raster = on_line
+            .iter()
+            .any(|&idx| uses[idx].kind == DataUrlUseKind::Image && uses[idx].image.is_some());
+        let all_images_on_line = on_line
+            .iter()
+            .all(|&idx| uses[idx].kind == DataUrlUseKind::Image && uses[idx].end <= line.end);
+        if !has_raster || !all_images_on_line {
+            continue;
+        }
+
+        let candidate = ImageLine {
+            line,
+            image_indices: on_line.to_vec(),
+        };
+        if is_only_images(&candidate, uses, source) {
+            image_lines.push(candidate);
+        }
     }
 
-    let (ue, cp) = (url_end?, close_paren?);
-    let url_str = &markdown[url_start..ue];
-    let alt_text = &markdown[open_bracket + 1..cb];
-    let parsed_img = if is_image {
-        parse_inline_image_data_uri(url_str)
-    } else {
-        None
-    };
-
-    // Check if this image stands alone on its line (only spaces/tabs around it).
-    let line_idx = line_starts
-        .partition_point(|&(_, le)| le < i)
-        .min(line_starts.len().saturating_sub(1));
-    let (ls, le) = line_starts[line_idx];
-    let standalone_line = if is_image
-        && parsed_img.is_some()
-        && cp < le
-        && markdown[ls..i].bytes().all(|b| b == b' ' || b == b'\t')
-        && markdown[cp + 1..le]
-            .strip_suffix('\r')
-            .unwrap_or(&markdown[cp + 1..le])
-            .bytes()
-            .all(|b| b == b' ' || b == b'\t')
-    {
-        Some((ls, (le + 1).min(bytes.len())))
-    } else {
-        None
-    };
-
-    Some(DataUse {
-        start: i,
-        end: cp + 1,
-        is_image,
-        alt_or_text: alt_text.to_owned(),
-        url: url_str.to_owned(),
-        image: parsed_img,
-        standalone_line,
-    })
+    image_lines
 }
 
-/// Linear scanner finding inline `![alt](data:...)`, `[text](data:...)`, and
-/// `<data:image/...>` outside fenced code blocks and inline code spans.
-pub(super) fn scan_data_url_uses(
-    markdown: &str,
-) -> (Vec<DataUse>, Vec<(usize, usize)>, Vec<String>) {
-    let mut uses = Vec::new();
-    let bytes = markdown.as_bytes();
-    let scanned = collect_fences_and_definitions(markdown);
+fn get_images_shown_after_their_block(uses: &[DataUrlUse], standalone: &[bool]) -> Vec<usize> {
+    let mut images = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
 
-    let in_fenced = |pos: usize| -> bool {
-        let idx = scanned.fenced_ranges.partition_point(|&(_, e)| e <= pos);
-        scanned
-            .fenced_ranges
-            .get(idx)
-            .is_some_and(|&(st, en)| pos >= st && pos < en)
-    };
-
-    let definition_end = |pos: usize| -> Option<usize> {
-        let idx = scanned
-            .definition_ranges
-            .partition_point(|&(_, e)| e <= pos);
-        scanned
-            .definition_ranges
-            .get(idx)
-            .filter(|&&(st, _)| pos >= st)
-            .map(|&(_, en)| en)
-    };
-
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if in_fenced(i) {
-            i += 1;
-            continue;
-        }
-        if let Some(end) = definition_end(i) {
-            i = end;
-            continue;
-        }
-        // Skip inline code spans.
-        if bytes[i] == b'`' {
-            let mut run = 0;
-            while i + run < bytes.len() && bytes[i + run] == b'`' {
-                run += 1;
-            }
-            let mut j = i + run;
-            let mut closed = None;
-            while j < bytes.len() {
-                if bytes[j] == b'`' {
-                    let mut r2 = 0;
-                    while j + r2 < bytes.len() && bytes[j + r2] == b'`' {
-                        r2 += 1;
-                    }
-                    if r2 == run {
-                        closed = Some(j + r2);
-                        break;
-                    }
-                    j += r2;
-                } else {
-                    j += 1;
-                }
-            }
-            i = closed.unwrap_or(i + run);
-            continue;
-        }
-        // Check `<data:image/...>` autolink.
-        if bytes[i] == b'<'
-            && i + 12 <= bytes.len()
-            && bytes[i + 1..i + 12].eq_ignore_ascii_case(b"data:image/")
+    for (idx, use_item) in uses.iter().enumerate() {
+        while open
+            .last()
+            .is_some_and(|&top| uses[top].end <= use_item.start)
         {
-            if let Some(rel_gt) = markdown[i + 1..].find('>') {
-                let end = i + 1 + rel_gt + 1;
-                let url = &markdown[i + 1..i + 1 + rel_gt];
-                if !url.contains('\n') {
-                    uses.push(DataUse {
-                        start: i,
-                        end,
-                        is_image: false,
-                        alt_or_text: CHAT_IMAGE_PLACEHOLDER.to_owned(),
-                        url: url.to_owned(),
-                        image: None,
-                        standalone_line: None,
-                    });
-                    i = end;
-                    continue;
-                }
-            }
+            open.pop();
         }
-        if let Some(found) = parse_inline_data_link(markdown, bytes, i, &scanned.line_starts) {
-            let next = found.end;
-            uses.push(found);
-            i = next;
-            continue;
+        let is_inside_image = open.iter().any(|&a| uses[a].kind == DataUrlUseKind::Image);
+        if use_item.kind == DataUrlUseKind::Image
+            && use_item.image.is_some()
+            && !is_inside_image
+            && !standalone[idx]
+        {
+            images.push(idx);
         }
-        i += 1;
+        open.push(idx);
     }
 
-    // A definition inside a link's text is that text: in Node it cannot
-    // interrupt the paragraph. The inline uses were found in order.
-    let inside_inline_use = |pos: usize| {
-        let idx = uses.partition_point(|u: &DataUse| u.start <= pos);
-        idx > 0 && pos < uses[idx - 1].end
-    };
-    let data_defs: Vec<DataUse> = scanned
-        .data_defs
-        .into_iter()
-        .filter(|d| !inside_inline_use(d.start))
-        .collect();
-    let (def_ranges, defs): (Vec<(usize, usize)>, Vec<String>) = scanned
-        .non_data_def_ranges
-        .into_iter()
-        .zip(scanned.non_data_defs)
-        .filter(|&((start, _), _)| !inside_inline_use(start))
-        .unzip();
-    uses.extend(data_defs);
-    uses.sort_by_key(|u| u.start);
-    (uses, def_ranges, defs)
+    images
+}
+
+fn get_edits(uses: &[DataUrlUse], standalone: &[bool]) -> Vec<Edit> {
+    let mut edits = Vec::new();
+    for idx in get_outermost(uses) {
+        let use_item = &uses[idx];
+        match use_item.kind {
+            DataUrlUseKind::Image => {
+                if !standalone[idx] {
+                    edits.push(Edit {
+                        start: use_item.start,
+                        end: use_item.end,
+                        replacement: get_image_fallback_markdown(use_item),
+                    });
+                }
+            }
+            DataUrlUseKind::Link => {
+                edits.push(Edit {
+                    start: use_item.start,
+                    end: use_item.end,
+                    replacement: to_chat_text(&use_item.text),
+                });
+            }
+            DataUrlUseKind::Autolink => {
+                if starts_with_data_image(&use_item.url) {
+                    edits.push(Edit {
+                        start: use_item.start,
+                        end: use_item.end,
+                        replacement: placeholder_markdown(),
+                    });
+                }
+            }
+            DataUrlUseKind::Definition => {
+                edits.push(Edit {
+                    start: use_item.start,
+                    end: use_item.end,
+                    replacement: String::new(),
+                });
+            }
+        }
+    }
+    edits
+}
+
+fn with_definitions_removed(mut edits: Vec<Edit>, definitions: &[LinkDefinition]) -> Vec<Edit> {
+    if definitions.is_empty() {
+        return edits;
+    }
+    edits.extend(definitions.iter().map(|def| Edit {
+        start: def.start,
+        end: def.end,
+        replacement: String::new(),
+    }));
+    edits.sort_by_key(|e| e.start);
+    edits
+}
+
+fn apply_edits(source: &str, edits: &[Edit], start: usize, end: usize) -> String {
+    let low = edits.partition_point(|e| e.start < start);
+    let mut out = String::new();
+    let mut pos = start;
+    for edit in &edits[low..] {
+        if edit.end > end {
+            break;
+        }
+        out.push_str(&source[pos..edit.start]);
+        out.push_str(&edit.replacement);
+        pos = edit.end;
+    }
+    out.push_str(&source[pos..end]);
+    out
+}
+
+fn without_hard_line_break_at_end(text: &str) -> &str {
+    let bytes = text.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 && is_space_or_tab(bytes[end - 1]) {
+        end -= 1;
+    }
+    let mut backslashes = 0usize;
+    while end - backslashes > 0 && bytes[end - backslashes - 1] == b'\\' {
+        backslashes += 1;
+    }
+    if backslashes % 2 == 1 {
+        &text[..end - 1]
+    } else {
+        text
+    }
+}
+
+fn get_next_line_with_text(text: &str, position: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut index = position;
+    loop {
+        if bytes.get(index) == Some(&b'\r') {
+            index += 1;
+            if bytes.get(index) == Some(&b'\n') {
+                index += 1;
+            }
+        } else if bytes.get(index) == Some(&b'\n') {
+            index += 1;
+        } else {
+            return index.min(bytes.len());
+        }
+
+        let mut probe = index;
+        while probe < bytes.len() && is_space_or_tab(bytes[probe]) {
+            probe += 1;
+        }
+        if probe >= bytes.len() {
+            return bytes.len();
+        }
+        if !is_line_ending(bytes[probe]) {
+            return index;
+        }
+        index = probe;
+    }
+}
+
+fn to_image_piece(use_item: &DataUrlUse, fallback_markdown: String) -> Option<ChatMarkdownPiece> {
+    let image = use_item.image.clone()?;
+    Some(ChatMarkdownPiece::Image(ChatInlineImage {
+        image,
+        alt_text: use_item.text.clone(),
+        fallback_markdown,
+    }))
+}
+
+fn strip_leading_blank_lines(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut pos = 0usize;
+    loop {
+        let mut p = pos;
+        while p < bytes.len() && is_space_or_tab(bytes[p]) {
+            p += 1;
+        }
+        if bytes.get(p) == Some(&b'\r') {
+            p += 1;
+            if bytes.get(p) == Some(&b'\n') {
+                p += 1;
+            }
+            pos = p;
+        } else if bytes.get(p) == Some(&b'\n') {
+            pos = p + 1;
+        } else {
+            return &s[pos..];
+        }
+    }
+}
+
+fn with_text(pieces: &mut Vec<ChatMarkdownPiece>, markdown: &str) {
+    if js_trim(markdown).is_empty() {
+        return;
+    }
+    let text = strip_leading_blank_lines(markdown);
+    if let Some(ChatMarkdownPiece::Markdown(last)) = pieces.last_mut() {
+        last.push_str("\n\n");
+        last.push_str(text);
+    } else {
+        pieces.push(ChatMarkdownPiece::Markdown(text.to_owned()));
+    }
+}
+
+fn collapse_line_breaks(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_break = false;
+    for ch in s.chars() {
+        if ch == '\r' || ch == '\n' {
+            if !in_break {
+                out.push(' ');
+                in_break = true;
+            }
+        } else {
+            in_break = false;
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// Inline `data:` image extractor and sanitizer for Slack and Microsoft Teams.
@@ -445,7 +389,7 @@ pub struct ChatInlineImages;
 impl ChatInlineImages {
     /// Fast check for whether `markdown` may contain any `data:` URI.
     pub fn may_have_inline_images(markdown: &str) -> bool {
-        contains_ascii_case_insensitive(markdown, b"data:")
+        MarkdownDataUrls::may_have_data_url(markdown)
     }
 
     /// Replaces every `data:` image with its escaped alt text (or `\[image\]`
@@ -454,182 +398,160 @@ impl ChatInlineImages {
         if !Self::may_have_inline_images(markdown) {
             return markdown.to_owned();
         }
-        let (uses, _, _) = scan_data_url_uses(markdown);
-        if uses.is_empty() {
+        let found = MarkdownDataUrls::find(markdown);
+        if found.uses.is_empty() {
             return markdown.to_owned();
         }
-        let placeholder_md = escape_markdown_inline(CHAT_IMAGE_PLACEHOLDER);
-        let mut out = String::with_capacity(markdown.len().min(64 * 1024));
-        let mut cursor = 0usize;
-        // The uses do not overlap: a use is not looked for inside another,
-        // nor inside a definition.
-        for u in uses {
-            out.push_str(&markdown[cursor..u.start]);
-            let replacement = if u.is_image {
-                let escaped_alt = to_chat_text(&u.alt_or_text);
-                if !escaped_alt.is_empty() {
-                    escaped_alt
-                } else if u.image.is_some() {
-                    placeholder_md.clone()
-                } else {
-                    String::new()
-                }
-            } else if u.alt_or_text == CHAT_IMAGE_PLACEHOLDER
-                && u.url.len() >= 11
-                && u.url.as_bytes()[..11].eq_ignore_ascii_case(b"data:image/")
-            {
-                placeholder_md.clone()
-            } else {
-                to_chat_text(&u.alt_or_text)
-            };
-            out.push_str(&replacement);
-            cursor = u.end;
-        }
-        out.push_str(&markdown[cursor..]);
-        out
+        let standalone = vec![false; found.uses.len()];
+        let edits = get_edits(&found.uses, &standalone);
+        apply_edits(markdown, &edits, 0, markdown.len())
     }
 
     /// Splits Markdown into ordered text pieces and standalone/post-block inline
     /// raster image pieces, separating non-`data:` link definitions.
     pub fn split(markdown: &str) -> ChatMarkdownSplit {
-        if !Self::may_have_inline_images(markdown) {
-            let trimmed = markdown.trim_start_matches(['\r', '\n']);
-            let pieces = if trimmed.trim().is_empty() {
-                Vec::new()
-            } else {
-                vec![ChatMarkdownPiece::Markdown(trimmed.to_owned())]
-            };
-            return ChatMarkdownSplit {
-                pieces,
-                link_definitions_markdown: String::new(),
-            };
-        }
-
-        let (uses, def_ranges, non_data_defs) = scan_data_url_uses(markdown);
-        let has_raster = uses.iter().any(|u| u.image.is_some());
-        if !has_raster {
-            let txt = Self::to_text(markdown);
-            let trimmed = txt.trim_start_matches(['\r', '\n']);
-            let pieces = if trimmed.trim().is_empty() {
-                Vec::new()
-            } else {
-                vec![ChatMarkdownPiece::Markdown(trimmed.to_owned())]
-            };
-            return ChatMarkdownSplit {
-                pieces,
-                link_definitions_markdown: String::new(),
-            };
-        }
-
-        let placeholder_md = escape_markdown_inline(CHAT_IMAGE_PLACEHOLDER);
-        let mut pieces: Vec<ChatMarkdownPiece> = Vec::new();
-        let mut pending_text = String::new();
-        let mut deferred_images: Vec<ChatInlineImage> = Vec::new();
-        let mut cursor = 0usize;
-
-        // A text piece is pushed only before an image piece and at the end, so
-        // it never follows another text piece. Taking blank lines off the start
-        // and line breaks off the end leaves whatever is not white space.
-        let push_text_piece = |pieces: &mut Vec<ChatMarkdownPiece>, buf: &mut String| {
-            let text = std::mem::take(buf);
-            if text.trim().is_empty() {
-                return;
-            }
-            let cleaned = strip_leading_blank_lines(&text).trim_end_matches(['\r', '\n']);
-            pieces.push(ChatMarkdownPiece::Markdown(cleaned.to_owned()));
+        let found = if Self::may_have_inline_images(markdown) {
+            MarkdownDataUrls::find(markdown)
+        } else {
+            MarkdownDataUrlUses::default()
         };
 
-        let mut def_idx = 0usize;
-        // Each definition lies inside one of the slices between the uses and
-        // the image lines: none is inside a use or on an image's line.
-        let append_slice_without_defs =
-            |buf: &mut String, start: usize, end: usize, def_idx: &mut usize| {
-                let mut pos = start;
-                while let Some(&(ds, de)) = def_ranges.get(*def_idx).filter(|&&(ds, _)| ds < end) {
-                    buf.push_str(&markdown[pos..ds]);
-                    pos = de;
-                    *def_idx += 1;
-                }
-                buf.push_str(&markdown[pos..end]);
-            };
+        let image_lines = get_image_lines(&found.uses, markdown);
+        let mut standalone = vec![false; found.uses.len()];
+        for image_line in &image_lines {
+            for &img_idx in &image_line.image_indices {
+                standalone[img_idx] = true;
+            }
+        }
 
-        for u in uses {
-            if let (Some(img), Some((ls, le))) = (&u.image, u.standalone_line) {
-                append_slice_without_defs(&mut pending_text, cursor, ls, &mut def_idx);
-                push_text_piece(&mut pieces, &mut pending_text);
-                for d_img in deferred_images.drain(..) {
-                    pieces.push(ChatMarkdownPiece::Image(d_img));
-                }
-                let fallback = {
-                    let esc = to_chat_text(&u.alt_or_text);
-                    if esc.is_empty() {
-                        placeholder_md.clone()
-                    } else {
-                        esc
-                    }
-                };
-                pieces.push(ChatMarkdownPiece::Image(ChatInlineImage {
-                    image: img.clone(),
-                    alt_text: u.alt_or_text,
-                    fallback_markdown: fallback,
-                }));
-                cursor = le;
+        let shown_after_block = get_images_shown_after_their_block(&found.uses, &standalone);
+
+        if image_lines.is_empty() && shown_after_block.is_empty() {
+            let text = if found.uses.is_empty() {
+                markdown.to_owned()
+            } else {
+                let empty_standalone = vec![false; found.uses.len()];
+                let edits = get_edits(&found.uses, &empty_standalone);
+                apply_edits(markdown, &edits, 0, markdown.len())
+            };
+            let mut pieces = Vec::new();
+            with_text(&mut pieces, &text);
+            return ChatMarkdownSplit {
+                pieces,
+                link_definitions_markdown: String::new(),
+            };
+        }
+
+        let edits =
+            with_definitions_removed(get_edits(&found.uses, &standalone), &found.link_definitions);
+        let mut pieces: Vec<ChatMarkdownPiece> = Vec::new();
+        let mut cursor = 0usize;
+        let mut after_block_index = 0usize;
+
+        let mut stops: Vec<SplitStop> =
+            Vec::with_capacity(image_lines.len() + shown_after_block.len());
+        for (idx, image_line) in image_lines.iter().enumerate() {
+            stops.push(SplitStop {
+                position: image_line.line.start,
+                image_line_idx: Some(idx),
+            });
+        }
+        for &use_idx in &shown_after_block {
+            stops.push(SplitStop {
+                position: get_next_line_with_text(
+                    markdown,
+                    found.uses[use_idx].top_level_block_end,
+                ),
+                image_line_idx: None,
+            });
+        }
+        stops.sort_by_key(|s| (s.position, s.image_line_idx.is_some()));
+
+        for stop in stops {
+            if stop.position < cursor {
                 continue;
             }
-
-            append_slice_without_defs(&mut pending_text, cursor, u.start, &mut def_idx);
-            if u.is_image {
-                let esc = to_chat_text(&u.alt_or_text);
-                if let Some(img) = u.image {
-                    let fallback = if esc.is_empty() {
-                        placeholder_md.clone()
-                    } else {
-                        esc
-                    };
-                    pending_text.push_str(&fallback);
-                    deferred_images.push(ChatInlineImage {
-                        image: img,
-                        alt_text: u.alt_or_text,
-                        fallback_markdown: String::new(),
-                    });
-                } else {
-                    pending_text.push_str(&esc);
+            let Some(il_idx) = stop.image_line_idx else {
+                let slice = apply_edits(markdown, &edits, cursor, stop.position.max(cursor));
+                with_text(&mut pieces, &slice);
+                cursor = stop.position;
+                while after_block_index < shown_after_block.len()
+                    && found.uses[shown_after_block[after_block_index]].start < cursor
+                {
+                    if let Some(piece) = to_image_piece(
+                        &found.uses[shown_after_block[after_block_index]],
+                        String::new(),
+                    ) {
+                        pieces.push(piece);
+                    }
+                    after_block_index += 1;
                 }
-            } else if u.alt_or_text == CHAT_IMAGE_PLACEHOLDER
-                && u.url.len() >= 11
-                && u.url.as_bytes()[..11].eq_ignore_ascii_case(b"data:image/")
+                continue;
+            };
+
+            let image_line = &image_lines[il_idx];
+            let line = image_line.line;
+            let before = match line.previous_line_end {
+                None => apply_edits(markdown, &edits, cursor, line.start.max(cursor)),
+                Some(prev_end) => {
+                    let raw = apply_edits(markdown, &edits, cursor, prev_end.max(cursor));
+                    without_hard_line_break_at_end(&raw).to_owned()
+                }
+            };
+            with_text(&mut pieces, &before);
+            while after_block_index < shown_after_block.len()
+                && found.uses[shown_after_block[after_block_index]].start < line.start
             {
-                pending_text.push_str(&placeholder_md);
-            } else {
-                pending_text.push_str(&to_chat_text(&u.alt_or_text));
+                if let Some(piece) = to_image_piece(
+                    &found.uses[shown_after_block[after_block_index]],
+                    String::new(),
+                ) {
+                    pieces.push(piece);
+                }
+                after_block_index += 1;
             }
-            cursor = u.end;
+
+            for &img_idx in &image_line.image_indices {
+                let image = &found.uses[img_idx];
+                let fallback = get_image_fallback_markdown(image);
+                if let Some(piece) = to_image_piece(image, fallback.clone()) {
+                    pieces.push(piece);
+                } else {
+                    with_text(&mut pieces, &fallback);
+                }
+            }
+
+            cursor = line.next_line_start.unwrap_or(line.end);
         }
 
-        append_slice_without_defs(&mut pending_text, cursor, markdown.len(), &mut def_idx);
-        push_text_piece(&mut pieces, &mut pending_text);
-        for d_img in deferred_images {
-            pieces.push(ChatMarkdownPiece::Image(d_img));
+        let tail = apply_edits(markdown, &edits, cursor, markdown.len().max(cursor));
+        with_text(&mut pieces, &tail);
+        while after_block_index < shown_after_block.len() {
+            if let Some(piece) = to_image_piece(
+                &found.uses[shown_after_block[after_block_index]],
+                String::new(),
+            ) {
+                pieces.push(piece);
+            }
+            after_block_index += 1;
         }
+
+        let link_definitions_markdown = found
+            .link_definitions
+            .iter()
+            .map(|def| {
+                format!(
+                    "[{}]: {}",
+                    collapse_line_breaks(&def.label),
+                    def.destination
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
 
         ChatMarkdownSplit {
             pieces,
-            link_definitions_markdown: non_data_defs.join("\n"),
-        }
-    }
-}
-
-pub(super) fn strip_leading_blank_lines(s: &str) -> &str {
-    let mut rest = s;
-    loop {
-        let Some(nl) = rest.find('\n') else {
-            return rest;
-        };
-        let line = rest[..nl].strip_suffix('\r').unwrap_or(&rest[..nl]);
-        if line.bytes().all(|b| b == b' ' || b == b'\t') {
-            rest = &rest[nl + 1..];
-        } else {
-            return rest;
+            link_definitions_markdown,
         }
     }
 }

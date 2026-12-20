@@ -10,6 +10,7 @@ pub mod fit;
 pub mod guards;
 pub mod plain;
 pub mod series_labels;
+mod unicode;
 
 pub use email::{
     decode_character_references, render_email_markdown, to_carried_logo, CarriedLogo,
@@ -26,7 +27,7 @@ pub use escape::{
     markdown_table_cell, neutralize_ai_written_markdown, neutralize_chat_control_sequences,
     neutralize_chat_link_sequences, neutralize_untrusted_markdown, safe_html_escape, FeedMarkdown,
     FeedMarkdownBuilder, MarkdownArg, MarkdownText, NumberedListItem, SafeHtml, ValuePlace,
-    WORD_JOINER, WORD_JOINER_STR,
+    LEXED_TEXT_MAX_LENGTH, WORD_JOINER, WORD_JOINER_STR,
 };
 pub use feed_lead::lead_with_author;
 pub use fit::{
@@ -48,21 +49,28 @@ pub use fit::{
 };
 pub use guards::{
     clamp_markdown_image_width, cut_to_length, floor_char_boundary, get_base64_runs,
-    get_inline_character_count, get_inline_image_type_of_base64, get_word_punctuation_work,
-    has_video_file_extension, hold_back_base64_data, hold_back_over_long_text,
-    hold_back_slow_markdown, is_base64_byte, is_continuation_line, is_inline_image_data_uri_prefix,
-    is_markdown_video_url, may_hold_back, measure_slow_markdown_runs, parse_inline_image_data_uri,
-    parse_markdown_image_size, parse_markdown_image_width, parse_markdown_video_url,
-    resolve_video_mime_type, sniff_raster_image_magic, with_markdown_image_size,
-    with_markdown_video_fragment, Base64Run, ChatInlineImage, ChatInlineImages, ChatMarkdownPiece,
-    ChatMarkdownSplit, InlineImageDataUri, InlineImageMimeType, ParsedMarkdownImageSize,
-    ParsedMarkdownVideoUrl, SlowMarkdownLimits, SlowMarkdownRun, CHAT_IMAGE_PLACEHOLDER,
-    EMAIL_SLOW_MARKDOWN_LIMITS, HELD_BASE64_MIN_LENGTH, MARKDOWN_UPLOADING_VIDEO_URL_PREFIX,
-    MAX_LABEL_LENGTH, MAX_MARKDOWN_IMAGE_WIDTH_PX, MAX_OPEN_LABELS, MIN_INTERACTIVE_IMAGE_WIDTH_PX,
-    MIN_MARKDOWN_IMAGE_WIDTH_PX, OVER_LONG_GROUP_MIN_LENGTH, OVER_LONG_LINE_KEPT_LENGTH,
-    OVER_LONG_LINE_LENGTH, OVER_LONG_RUN_LENGTH, SLACK_SLOW_MARKDOWN_LIMITS,
-    SLOW_MARKDOWN_MAX_INLINE_WORK, SLOW_MARKDOWN_MAX_NESTING_DEPTH, SLOW_MARKDOWN_MIN_LENGTH,
-    VIDEO_FILE_EXTENSIONS, VIEWER_SLOW_MARKDOWN_LIMITS,
+    get_inline_character_count, get_inline_image_type_of_base64,
+    get_marked_definition_address_start, get_marked_line_work, get_marked_link_end,
+    get_word_punctuation_work, has_over_long_line, has_video_file_extension, hold_back_base64_data,
+    hold_back_over_long_lines, hold_back_over_long_lines_for, hold_back_over_long_runs,
+    hold_back_over_long_text, hold_back_over_long_text_for, hold_back_slow_markdown,
+    is_base64_byte, is_continuation_line, is_data_url, is_inline_image_data_uri_prefix,
+    is_markdown_video_url, may_hold_back, measure_slow_markdown_code_blocks,
+    measure_slow_markdown_runs, parse_inline_image_data_uri, parse_markdown_image_size,
+    parse_markdown_image_width, parse_markdown_video_url, resolve_video_mime_type,
+    sniff_raster_image_magic, with_markdown_image_size, with_markdown_video_fragment, Base64Run,
+    ChatInlineImage, ChatInlineImages, ChatMarkdownPiece, ChatMarkdownSplit, DataUrlUse,
+    DataUrlUseKind, InlineImageDataUri, InlineImageMimeType, LinkDefinition, MarkdownDataUrlUses,
+    MarkdownDataUrls, MarkedLineWork, OverLongTextParser, ParagraphLine, ParsedMarkdownImageSize,
+    ParsedMarkdownVideoUrl, SlowMarkdownCodeBlock, SlowMarkdownLimits, SlowMarkdownRun,
+    CHAT_IMAGE_PLACEHOLDER, EMAIL_SLOW_MARKDOWN_LIMITS, HELD_BASE64_MIN_LENGTH,
+    MARKDOWN_UPLOADING_VIDEO_URL_PREFIX, MARKED_LIST_LINE_SHARE, MARKED_MASKED_ITEM_SHARE,
+    MARKED_TAIL_READING_SHARE, MAX_DATA_URL_USE_TEXT_LENGTH, MAX_LABEL_LENGTH,
+    MAX_MARKDOWN_IMAGE_WIDTH_PX, MAX_MARKED_LABEL_LENGTH, MAX_OPEN_LABELS,
+    MIN_INTERACTIVE_IMAGE_WIDTH_PX, MIN_MARKDOWN_IMAGE_WIDTH_PX, OVER_LONG_GROUP_MIN_LENGTH,
+    OVER_LONG_LINE_KEPT_LENGTH, OVER_LONG_LINE_LENGTH, OVER_LONG_RUN_LENGTH,
+    SLACK_SLOW_MARKDOWN_LIMITS, SLOW_MARKDOWN_MAX_INLINE_WORK, SLOW_MARKDOWN_MAX_NESTING_DEPTH,
+    SLOW_MARKDOWN_MIN_LENGTH, VIDEO_FILE_EXTENSIONS, VIEWER_SLOW_MARKDOWN_LIMITS,
 };
 pub use plain::{
     convert_to_plain_text, first_paragraphs, remove_openstack_reach_from_description,

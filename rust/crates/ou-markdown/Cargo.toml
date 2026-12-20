@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
+icu_properties.workspace = true
 ou-config.workspace = true
 pulldown-cmark.workspace = true
 serde.workspace = true

@@ -3997,6 +3997,7 @@ name = "ou-markdown"
 version = "18.8.0"
 dependencies = [
  "base64 0.22.1",
+ "icu_properties",
  "ou-config",
  "pulldown-cmark",
  "serde",

@@ -296,12 +296,13 @@ fn definition_inside_link_text_is_that_text() {
         to_text("[a\n[x]: data:y\nb](data:text/plain,hi)"),
         "a \\[x\\]: data:y b"
     );
-    // Node's text piece also keeps the blank line after the paragraph.
+    // Like Node's ChatInlineImages.split, the text piece keeps the blank line
+    // after the paragraph before the standalone image.
     for definition in ["[x]: data:y", "[x]: https://x.test"] {
         let (pieces, definitions) = split(&format!(
             "[a\n{definition}\nb](data:text/plain,hi)\n\n![i](PNG)"
         ));
-        let text = format!("M:a \\[x\\]: {} b", &definition[5..]);
+        let text = format!("M:a \\[x\\]: {} b\n\n", &definition[5..]);
         assert_eq!(
             pieces,
             vec![text, "I:i|i|image/png".to_owned()],

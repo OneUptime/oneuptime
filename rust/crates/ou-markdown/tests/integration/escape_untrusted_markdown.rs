@@ -1,14 +1,9 @@
 //! `neutralize_untrusted_markdown`, checked against what Node's
 //! `neutralizeUntrustedMarkdown` (`Common/Utils/Markdown/UntrustedMarkdown.ts`)
-//! returns for the same text.
-//!
-//! Node reads a text of up to `LEXED_TEXT_MAX_LENGTH` (1000) characters with
-//! marked's lexer and a longer one without it (`findWithoutLexing`); the Rust
-//! port reads every text the second way. So each case here follows a
-//! paragraph that makes the text longer than that, and the expectation is
-//! what Node returns for the whole text, less that paragraph.
+//! returns for both short lexed texts (`<= LEXED_TEXT_MAX_LENGTH` UTF-16 code
+//! units) and longer unlexed texts (`findWithoutLexing`).
 
-use ou_markdown::{neutralize_untrusted_markdown, WORD_JOINER_STR as WJ};
+use ou_markdown::{neutralize_untrusted_markdown, LEXED_TEXT_MAX_LENGTH, WORD_JOINER_STR as WJ};
 
 /// What Node returns for `markdown` read without its lexer.
 fn neutralized(markdown: &str) -> String {
@@ -404,5 +399,182 @@ fn an_angle_bracket_address_with_no_closing_bracket_gives_no_label() {
     assert_eq!(
         neutralized("![](<a ![](b>)"),
         format!("\\![](<a {}", image("b\\>", "b>)"))
+    );
+}
+
+// ============================================================================
+// Short-text lexed path (<= LEXED_TEXT_MAX_LENGTH UTF-16 code units, #13853)
+// ============================================================================
+
+#[test]
+fn short_text_lexed_path_demotes_mermaid_fences_in_containers_and_indented() {
+    let cases = [
+        (
+            "Flow:\n\n```mermaid\ngraph TD\n  A-->B\n```",
+            "Flow:\n\n```text\ngraph TD\n  A-->B\n```",
+        ),
+        ("~~~mermaid\ngraph TD\n~~~", "~~~text\ngraph TD\n~~~"),
+        ("````mermaid\ngraph TD\n````", "````text\ngraph TD\n````"),
+        ("``` mermaid\ngraph TD\n```", "``` text\ngraph TD\n```"),
+        (
+            "```mermaid {init: {}}\ngraph TD\n```",
+            "```text {init: {}}\ngraph TD\n```",
+        ),
+        ("```Mermaid\ngraph TD\n```", "```text\ngraph TD\n```"),
+        ("```mermaid-js\ngraph TD\n```", "```text\ngraph TD\n```"),
+        (
+            "> ```mermaid\n> graph TD\n> ```",
+            "> ```text\n> graph TD\n> ```",
+        ),
+        (
+            "- flow:\n\n  ```mermaid\n  graph TD\n  ```",
+            "- flow:\n\n  ```text\n  graph TD\n  ```",
+        ),
+        (
+            "   ```mermaid\n   graph TD\n   ```",
+            "   ```text\n   graph TD\n   ```",
+        ),
+        ("```&#109;ermaid\ngraph TD\n```", "```text\ngraph TD\n```"),
+        (
+            "```-language-mermaid\ngraph TD\n```",
+            "```text\ngraph TD\n```",
+        ),
+        (
+            "> ```mer&#x6D;aid\n> graph TD\n> ```",
+            "> ```text\n> graph TD\n> ```",
+        ),
+        (
+            "- ```+language-mermaid\n  graph TD\n  ```",
+            "- ```text\n  graph TD\n  ```",
+        ),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(neutralize_untrusted_markdown(input), expected, "{input:?}");
+        // Idempotent
+        assert_eq!(
+            neutralize_untrusted_markdown(expected),
+            expected,
+            "idempotent {input:?}"
+        );
+    }
+
+    // Mermaid outside a fence's language gets WORD_JOINER invisibly.
+    assert_eq!(
+        neutralize_untrusted_markdown("```js mermaid\ngraph TD\n```"),
+        format!("```js {WJ}mermaid\ngraph TD\n```")
+    );
+    assert_eq!(
+        neutralize_untrusted_markdown("Use ```&#109;ermaid``` fences"),
+        format!("Use ```{WJ}&#109;ermaid``` fences")
+    );
+    assert_eq!(
+        neutralize_untrusted_markdown("Text:\n\n    ```mermaid\n    graph\n    ```"),
+        format!("Text:\n\n    ```{WJ}mermaid\n    graph\n    ```")
+    );
+    assert_eq!(
+        neutralize_untrusted_markdown(
+            "[a]: https://x.example\n    ```mermaid\n    graph TD\n    ```"
+        ),
+        format!("[a]: https://x.example\n    ```{WJ}mermaid\n    graph TD\n    ```")
+    );
+}
+
+#[test]
+fn short_text_lexed_path_breaks_code_and_html_images_invisibly_and_demotes_real_images() {
+    let literal_cases = [
+        "Use `![x](https://t.example/p.png)` to embed",
+        "Use ``a ` ![x](https://t.example/p.png)`` here",
+        "Use `a\n![x](https://t.example/p.png)` here",
+        "Run:\n```markdown\n![x](https://t.example/p.png)\n```",
+        "Text:\n\n    ![x](https://t.example/p.png)",
+        "- item\n\n  ```\n  ![x](https://t.example/p.png)\n  ```",
+        "> ```\n> ![x](https://t.example/p.png)\n> ```",
+        "<div>\n![x](https://t.example/p.png)\n</div>",
+        "[a]: https://x.example\n    ![x](https://t.example/p.png)",
+        "See[^1]\n\n[^1]: note\n\n    ![x](https://t.example/p.png)",
+    ];
+    for input in literal_cases {
+        let out = neutralize_untrusted_markdown(input);
+        assert!(
+            out.contains(&format!("!{WJ}[")),
+            "expected joiner in {input:?}, got {out:?}"
+        );
+        assert_eq!(
+            out.replace(WJ, ""),
+            input,
+            "should read identically for {input:?}"
+        );
+    }
+
+    // Empty-alt reference images resolve their href from the definition on short texts.
+    assert_eq!(
+        neutralize_untrusted_markdown("See ![][pic]\n\n[pic]: https://t.example/p.png"),
+        "See \\![https://t.example/p.png][pic]\n\n[pic]: https://t.example/p.png"
+    );
+    assert_eq!(
+        neutralize_untrusted_markdown("- [ ] [pic]: https://t.example/p.png\n\n![][pic]"),
+        "- [ ] [pic]: https://t.example/p.png\n\n\\![https://t.example/p.png][pic]"
+    );
+    assert_eq!(
+        neutralize_untrusted_markdown("> 1. [x] [pic]: https://t.example/p.png\n\nSee ![pic] here"),
+        "> 1. [x] [pic]: https://t.example/p.png\n\nSee \\![pic] here"
+    );
+    // Raw un-decoded href preserved for inline images.
+    assert_eq!(
+        neutralize_untrusted_markdown("![](https://t.example/a?x=1&amp;y=2)"),
+        "\\![https://t.example/a?x=1&amp;y=2](https://t.example/a?x=1&amp;y=2)"
+    );
+    // Code beside nested images.
+    assert_eq!(
+        neutralize_untrusted_markdown(
+            "`![kept](https://t.example/k.png)` ![outer ![inner](https://t.example/1.png)](https://t.example/2.png)"
+        ),
+        format!(
+            "`!{WJ}[kept](https://t.example/k.png)` \\![outer \\![inner](https://t.example/1.png)](https://t.example/2.png)"
+        )
+    );
+    // GFM bare URLs containing `![](y)` do not invent an image label.
+    assert_eq!(
+        neutralize_untrusted_markdown("https://t.example/![](y)"),
+        "https://t.example/\\![](y)"
+    );
+    // Footnote definitions and BOM-prefixed definitions still neutralize images.
+    assert_eq!(
+        neutralize_untrusted_markdown("See[^1]\n\n[^1]: ![x](https://t.example/p.png)"),
+        "See[^1]\n\n[^1]: \\![x](https://t.example/p.png)"
+    );
+    assert_eq!(
+        neutralize_untrusted_markdown("\u{FEFF}[pic]: https://t.example/p.png\n\n![pic]"),
+        "\u{FEFF}[pic]: https://t.example/p.png\n\n\\![pic]"
+    );
+    // Mixed images, diagrams, and mentions together.
+    assert_eq!(
+        neutralize_untrusted_markdown(
+            "<!here> ![](https://t.example/p.png)\n\n```mermaid\ngraph TD\n```\n\n[Verify](https://evil.example) <@U0123ABC>"
+        ),
+        format!(
+            "<{WJ}!here> \\![https://t.example/p.png](https://t.example/p.png)\n\n```text\ngraph TD\n```\n\n[Verify](https://evil.example) <{WJ}@U0123ABC>"
+        )
+    );
+}
+
+#[test]
+fn lexed_cutoff_is_exactly_lexed_text_max_length_utf16_units() {
+    assert_eq!(LEXED_TEXT_MAX_LENGTH, 1_000);
+    let snippet = "> ```&#109;ermaid\n> graph TD\n> ```";
+    // Exactly at LEXED_TEXT_MAX_LENGTH UTF-16 units: lexed -> renamed to `text`.
+    let pad_at = "a".repeat(LEXED_TEXT_MAX_LENGTH - snippet.len() - 2);
+    let at_limit = format!("{pad_at}\n\n{snippet}");
+    assert_eq!(at_limit.encode_utf16().count(), LEXED_TEXT_MAX_LENGTH);
+    assert_eq!(
+        neutralize_untrusted_markdown(&at_limit),
+        format!("{pad_at}\n\n> ```text\n> graph TD\n> ```")
+    );
+    // One UTF-16 unit over LEXED_TEXT_MAX_LENGTH: unlexed -> WORD_JOINER.
+    let over_limit = format!("{pad_at}a\n\n{snippet}");
+    assert_eq!(over_limit.encode_utf16().count(), LEXED_TEXT_MAX_LENGTH + 1);
+    assert_eq!(
+        neutralize_untrusted_markdown(&over_limit),
+        format!("{pad_at}a\n\n> ```{WJ}&#109;ermaid\n> graph TD\n> ```")
     );
 }

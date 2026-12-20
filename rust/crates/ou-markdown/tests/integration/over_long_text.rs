@@ -1,8 +1,6 @@
-//! Holding back what is too long for a Markdown parser, as Node's
-//! `holdBackOverLongText` (Utils/Markdown/OverLongText.ts) does for marked.
-//! Where the expected text is exact, it is what the Node function returns.
-//! Around a link that crosses a cut, Node holds back more pieces than this
-//! crate does; there the tests check what both keep in view.
+//! Holding back what is too long for a Markdown parser, matching Node's
+//! `holdBackOverLongText` (`Common/Utils/Markdown/OverLongText.ts`) for both
+//! `marked` and `remark` (see also `over_long_text_link_texts.rs`).
 
 use ou_markdown::{floor_char_boundary, hold_back_over_long_text};
 
