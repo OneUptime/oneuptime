@@ -1,0 +1,207 @@
+use super::*;
+
+#[test]
+fn stream_key_generation_and_rotation_preserve_24h_previous_keys() {
+    let conn_id = "cc000000-0000-4000-8000-000000000001";
+    let (k1, h1) = generate_cloud_stream_key(conn_id);
+    assert!(k1.starts_with("oucs_cc000000-0000-4000-8000-000000000001_"));
+    assert_eq!(k1.len(), "oucs_".len() + 36 + 1 + 64);
+    assert_eq!(h1, sha256_hex(&k1));
+    assert_eq!(h1.len(), 64);
+
+    let t1 = 1_767_571_200_000_i64;
+    let (hashes1, out1) = rotate_cloud_stream_key_hashes(None, &h1, t1, None);
+    assert_eq!(out1.previous_key_works_until, None);
+    assert_eq!(hashes1["current"]["hash"], h1);
+
+    let (_, h2) = generate_cloud_stream_key(conn_id);
+    let t2 = t1 + 60_000;
+    let (hashes2, out2) = rotate_cloud_stream_key_hashes(
+        Some(&hashes1),
+        &h2,
+        t2,
+        Some("oneuptime-push-cc000000@my-gcp-proj.iam.gserviceaccount.com"),
+    );
+    assert_eq!(hashes2["current"]["hash"], h2);
+    assert_eq!(hashes2["previous"][0]["hash"], h1);
+    assert_eq!(
+        out2.previous_key_works_until,
+        Some(iso_millis(t2 + CLOUD_STREAM_PREVIOUS_KEY_GRACE_MS))
+    );
+    assert_eq!(
+        hashes2["pushServiceAccount"],
+        "oneuptime-push-cc000000@my-gcp-proj.iam.gserviceaccount.com"
+    );
+}
+
+#[test]
+fn gcp_push_service_account_handles_standard_and_domain_scoped_projects() {
+    let conn = "a1b2c3d4-1111-4222-8333-444455556666";
+    assert_eq!(
+        get_cloud_stream_push_service_account_email(conn, "my-prod-123"),
+        Some("oneuptime-push-a1b2c3d4@my-prod-123.iam.gserviceaccount.com".to_string())
+    );
+    assert_eq!(
+        get_cloud_stream_push_service_account_email(conn, "example.com:my-prod-123"),
+        Some("oneuptime-push-a1b2c3d4@my-prod-123.example.com.iam.gserviceaccount.com".to_string())
+    );
+    assert_eq!(
+        get_cloud_stream_push_service_account_email(conn, "bad"),
+        None
+    );
+}
+
+#[test]
+fn azure_stream_state_preserves_offsets_for_same_subscription() -> Result<(), DomainError> {
+    let sub1 = "11111111-1111-4111-8111-111111111111";
+    let sub2 = "22222222-2222-4222-8222-222222222222";
+    let existing = json!({
+        "hostSubscriptionId": sub1,
+        "offsets": { "hub-logs/0": "42" }
+    });
+    let kept = build_azure_stream_state(Some(&existing), &sub1.to_uppercase())?;
+    assert_eq!(kept["hostSubscriptionId"], sub1);
+    assert_eq!(kept["offsets"]["hub-logs/0"], "42");
+
+    let reset = build_azure_stream_state(Some(&existing), sub2)?;
+    assert_eq!(reset["hostSubscriptionId"], sub2);
+    assert_eq!(reset["offsets"], json!({}));
+
+    assert!(build_azure_stream_state(None, "not-a-uuid").is_err());
+    Ok(())
+}
+
+#[test]
+fn added_metrics_enforce_caps_type_promotion_and_keep_for() -> Result<(), DomainError> {
+    let r1 = "c4000000-0000-4000-8000-000000000001";
+    let r2 = "c4000000-0000-4000-8000-000000000002";
+    let ctx = CloudResourceMetricsContext {
+        resource_id: r1.to_string(),
+        project_id: "11111111-1111-4111-8111-111111111111".to_string(),
+        name: "web-1".to_string(),
+        provider: "aws".to_string(),
+        resource_type: "AWS::EC2::Instance".to_string(),
+        account_id: Some("123456789012".to_string()),
+        region: Some("us-east-1".to_string()),
+        provider_resource_id: Some("arn:aws:ec2:us-east-1:123456789012:instance/i-1".to_string()),
+        telemetry_attributes: None,
+        connection_id: Some("cc000000-0000-4000-8000-000000000001".to_string()),
+        read_interval_in_minutes: 5,
+        added_metrics: Vec::new(),
+        sibling_resources: vec![
+            CloudResourceSibling {
+                id: r1.to_string(),
+                account_id: Some("123456789012".to_string()),
+                region: Some("us-east-1".to_string()),
+                provider_resource_id: Some(
+                    "arn:aws:ec2:us-east-1:123456789012:instance/i-1".to_string(),
+                ),
+                telemetry_attributes: None,
+            },
+            CloudResourceSibling {
+                id: r2.to_string(),
+                account_id: Some("123456789012".to_string()),
+                region: Some("us-east-1".to_string()),
+                provider_resource_id: Some(
+                    "arn:aws:ec2:us-east-1:123456789012:instance/i-2".to_string(),
+                ),
+                telemetry_attributes: None,
+            },
+        ],
+    };
+    let siblings = vec![r1.to_string(), r2.to_string()];
+
+    // Add resource-scoped CPUUtilization, then promote to type-wide -> replaces resource-scoped.
+    let m_res = build_cloud_added_metric_from_context(
+        &ctx,
+        AddCloudMetricInput {
+            name: "CPUUtilization".to_string(),
+            scope: "resource".to_string(),
+            namespace: Some("AWS/EC2".to_string()),
+            aggregation: Some("Average".to_string()),
+            split_by: None,
+            grain: None,
+            unit: None,
+            user_id: None,
+            now_ms: 1_767_571_200_000,
+        },
+    )?;
+    let (_, list1) = add_cloud_added_metric(&[], m_res, &siblings)?;
+    assert_eq!(list1.len(), 1);
+    assert_eq!(
+        list1[0].key,
+        format!("resource|aws::ec2::instance|{r1}|aws/ec2|cpuutilization")
+    );
+
+    let m_type = build_cloud_added_metric_from_context(
+        &ctx,
+        AddCloudMetricInput {
+            name: "CPUUtilization".to_string(),
+            scope: "type".to_string(),
+            namespace: Some("AWS/EC2".to_string()),
+            aggregation: Some("Average".to_string()),
+            split_by: None,
+            grain: None,
+            unit: None,
+            user_id: None,
+            now_ms: 1_767_571_200_000,
+        },
+    )?;
+    let (added_type, list2) = add_cloud_added_metric(&list1, m_type, &siblings)?;
+    assert_eq!(list2.len(), 1);
+    assert_eq!(added_type.scope, "type");
+    assert_eq!(
+        added_type.key,
+        "type|aws::ec2::instance||aws/ec2|cpuutilization"
+    );
+
+    // keep-for converts type-wide entry to resource-scoped entry for r1 alone.
+    let list3 = keep_cloud_added_metric_for(
+        &list2,
+        &added_type.key,
+        &[r1.to_string()],
+        &ctx.sibling_resources,
+    )?;
+    assert_eq!(list3.len(), 1);
+    assert_eq!(list3[0].scope, "resource");
+    assert_eq!(list3[0].cloud_resource_id.as_deref(), Some(r1));
+
+    // 10-per-resource cap enforced.
+    let mut cur = list3;
+    for idx in 1..10 {
+        let m = build_cloud_added_metric_from_context(
+            &ctx,
+            AddCloudMetricInput {
+                name: format!("CustomMetric{idx}"),
+                scope: "resource".to_string(),
+                namespace: Some("AWS/EC2".to_string()),
+                aggregation: Some("Average".to_string()),
+                split_by: None,
+                grain: None,
+                unit: None,
+                user_id: None,
+                now_ms: 1_767_571_200_000,
+            },
+        )?;
+        let (_, next) = add_cloud_added_metric(&cur, m, &siblings)?;
+        cur = next;
+    }
+    assert_eq!(cur.len(), 10);
+    let overflow = build_cloud_added_metric_from_context(
+        &ctx,
+        AddCloudMetricInput {
+            name: "Metric11".to_string(),
+            scope: "resource".to_string(),
+            namespace: Some("AWS/EC2".to_string()),
+            aggregation: Some("Average".to_string()),
+            split_by: None,
+            grain: None,
+            unit: None,
+            user_id: None,
+            now_ms: 1_767_571_200_000,
+        },
+    )?;
+    let err = add_cloud_added_metric(&cur, overflow, &siblings);
+    assert!(matches!(err, Err(DomainError::BadData(m)) if m == ADDED_METRIC_RESOURCE_FULL));
+    Ok(())
+}
