@@ -92,6 +92,19 @@ pub struct HostFacts {
     pub kubernetes_cluster_id: Option<String>,
     /// Whether it is archived.
     pub is_archived: bool,
+    /// Its display name, if set.
+    pub name: String,
+    /// `host.name`: what its metrics are filed under.
+    pub host_identifier: String,
+}
+
+/// The host a VM is, as right-sizing names it (`CloudLinkedHost`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedHost {
+    /// Its `Host` row id.
+    pub id: String,
+    /// Its display name, else its `host_identifier`.
+    pub name: String,
     /// `host.name`: what its metrics are filed under.
     pub host_identifier: String,
 }
@@ -269,8 +282,9 @@ async fn read_hosts_by_instance_ids(
     let mut hosts = Vec::new();
     for batch in ids.chunks(IDS_PER_READ) {
         let rows = sqlx::query(
-            r#"SELECT "_id"::text AS "id", "hostId", "cloudProvider", "cloudAccountId", "cloudRegion",
-                      "kubernetesClusterId"::text AS "kubernetesClusterId", "isArchived", "hostIdentifier"
+            r#"SELECT "_id"::text AS "id", "name", "hostId", "cloudProvider", "cloudAccountId",
+                      "cloudRegion", "kubernetesClusterId"::text AS "kubernetesClusterId",
+                      "isArchived", "hostIdentifier"
                FROM "Host"
                WHERE "projectId" = $1 AND LOWER("hostId") = ANY($2) AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC, "_id" ASC
@@ -284,6 +298,9 @@ async fn read_hosts_by_instance_ids(
         for row in rows {
             hosts.push(HostFacts {
                 id: row.try_get("id")?,
+                name: row
+                    .try_get::<Option<String>, _>("name")?
+                    .unwrap_or_default(),
                 host_id: row
                     .try_get::<Option<String>, _>("hostId")?
                     .unwrap_or_default(),
@@ -317,6 +334,20 @@ pub async fn hosts_of_vms(
     project_id: Uuid,
     vms: &[VmFacts],
 ) -> Result<BTreeMap<String, String>, sqlx::Error> {
+    Ok(linked_hosts_of_vms(pool, project_id, vms)
+        .await?
+        .into_iter()
+        .map(|(vm_id, host)| (vm_id, host.id))
+        .collect())
+}
+
+/// `CloudHostLinks.hostsOfVms`: each VM's linked host (row id, display name, and
+/// `hostIdentifier` for host memory reads), keyed by the VM's `CloudResource` row id.
+pub async fn linked_hosts_of_vms(
+    pool: &PgPool,
+    project_id: Uuid,
+    vms: &[VmFacts],
+) -> Result<BTreeMap<String, LinkedHost>, sqlx::Error> {
     let instance_ids: Vec<String> = vms
         .iter()
         .filter(|vm| vm_key(vm).is_some())
@@ -327,14 +358,35 @@ pub async fn hosts_of_vms(
     }
     let hosts = read_hosts_by_instance_ids(pool, project_id, &instance_ids).await?;
     let links = link_hosts_to_vms(&hosts, vms);
-    Ok(links
-        .into_iter()
-        .filter(|(_, host_id)| {
-            hosts
-                .iter()
-                .any(|host| host.id == *host_id && !js::trim(&host.host_identifier).is_empty())
-        })
-        .collect())
+    let mut by_id: BTreeMap<&str, &HostFacts> = BTreeMap::new();
+    for host in &hosts {
+        by_id.insert(host.id.as_str(), host);
+    }
+    let mut result = BTreeMap::new();
+    for (vm_id, host_id) in links {
+        if let Some(host) = by_id.get(host_id.as_str()) {
+            let identifier = js::trim(&host.host_identifier).to_string();
+            if !identifier.is_empty() {
+                let name = {
+                    let trimmed = js::trim(&host.name);
+                    if trimmed.is_empty() {
+                        identifier.clone()
+                    } else {
+                        trimmed.to_string()
+                    }
+                };
+                result.insert(
+                    vm_id,
+                    LinkedHost {
+                        id: host.id.clone(),
+                        name,
+                        host_identifier: identifier,
+                    },
+                );
+            }
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

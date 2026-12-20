@@ -26,6 +26,7 @@ use crate::record_text::{
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use data_encoding::HEXLOWER;
 use ou_config::{ConfigWarning, EnvSource};
+use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
 use ou_domain_core::openstack_notice_writer::{
     describe_series, prepare_for_incident_in, IncidentOnAPart,
@@ -708,6 +709,7 @@ pub struct MonitorRecords {
     service: Arc<PgService>,
     incidents_disabled: bool,
     alerts_disabled: bool,
+    run_feed: OnCallRunFeedRelay,
 }
 
 impl std::fmt::Debug for MonitorRecords {
@@ -736,7 +738,16 @@ impl MonitorRecords {
             service,
             incidents_disabled,
             alerts_disabled,
+            run_feed: OnCallRunFeedRelay::default(),
         }
+    }
+
+    /// Relays on-call run starts written by the take-over path into `ou-domain-incidents`'
+    /// record feed (`OnCallDutyPolicyExecutionLogService.onCreateSuccess` / `recoverWaitingFeedEntry`).
+    #[must_use]
+    pub fn with_run_feed(mut self, run_feed: OnCallRunFeedRelay) -> Self {
+        self.run_feed = run_feed;
+        self
     }
 
     /// `data` created in `table_name` through the shared service, as Node's
@@ -1843,9 +1854,9 @@ impl MonitorRecords {
             return Ok(());
         }
 
-        let existing_runs: HashSet<Uuid> =
-            sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
-                r#"SELECT DISTINCT "onCallDutyPolicyId"
+        let existing_runs_rows: Vec<(Uuid, Uuid, Option<String>)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                r#"SELECT "_id", "onCallDutyPolicyId", "status"
                    FROM "OnCallDutyPolicyExecutionLog"
                    WHERE "{triggered_col}" = $1
                      AND "onCallDutyPolicyId" IS NOT NULL
@@ -1854,9 +1865,14 @@ impl MonitorRecords {
             )))
             .bind(record_id)
             .fetch_all(&self.pool)
-            .await?
-            .into_iter()
-            .collect();
+            .await?;
+        let mut existing_runs: HashSet<Uuid> = HashSet::with_capacity(existing_runs_rows.len());
+        for (existing_run_id, existing_policy_id, existing_status) in existing_runs_rows {
+            existing_runs.insert(existing_policy_id);
+            if existing_status.as_deref() == Some("Waiting") {
+                self.run_feed.recover_waiting_run(existing_run_id).await;
+            }
+        }
 
         let insert_sql = format!(
             r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
@@ -1895,8 +1911,9 @@ impl MonitorRecords {
             } else {
                 ("Scheduled", "Scheduled for execution.", true)
             };
+            let run_id = Uuid::new_v4();
             let scheduled = sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
-                .bind(Uuid::new_v4())
+                .bind(run_id)
                 .bind(project_id)
                 .bind(policy_id)
                 .bind(record_id)
@@ -1906,7 +1923,11 @@ impl MonitorRecords {
                 .bind(schedule_now)
                 .execute(&self.pool)
                 .await;
-            if scheduled.is_err() {
+            if scheduled.is_ok() {
+                self.run_feed
+                    .tell_run(run_id, OnCallRunFeedNews::Created)
+                    .await;
+            } else {
                 // A run that never started pages nobody: counted for OneUptime Health >
                 // Delivery and Admin Health, and for whoever runs OneUptime
                 // (`OnCallPolicyStartFailures.report`): a policy a record holds pages as

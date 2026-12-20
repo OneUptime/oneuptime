@@ -507,6 +507,55 @@ fn a_pipeline_is_written_back_as_javascript_writes_it_its_keys_in_their_order() 
 }
 
 #[test]
+fn a_mongodb_pipeline_must_produce_a_top_level_value_field() {
+    let read = |stages: &str| {
+        read_check_suggestion(
+            &format!(r#"{{"name": "x", "pipeline": {stages}, "alertThreshold": 0}}"#),
+            Some("mongodb"),
+            None,
+        )
+    };
+    for accepted in [
+        r#"[{"$count": "value"}]"#,
+        r#"[{"$match": {"total": {"$lt": 0}}}, {"$count": "value"}]"#,
+        r#"[{"$count": "value"}, {"$limit": 1}]"#,
+        r#"[{"$group": {"_id": null, "value": {"$sum": 1}}}]"#,
+        r#"[{"$group": {"_id": null, "value": {"$avg": "$total"}}}, {"$match": {"value": {"$gt": 0}}}, {"$sort": {"value": -1}}, {"$skip": 0}, {"$limit": 1}]"#,
+        r#"[{"$group": {"_id": null, "value": {"$sum": 1}}}, {"$project": {"_id": 0}}]"#,
+        r#"[{"$group": {"_id": null, "n": {"$sum": 1}}}, {"$project": {"_id": 0, "value": "$n"}}]"#,
+        r#"[{"$group": {"_id": null, "n": {"$sum": 1}}}, {"$addFields": {"value": "$n"}}]"#,
+        r#"[{"$group": {"_id": null, "value": {"$sum": 1}}}, {"$addFields": {"note": "kept"}}]"#,
+        r#"[{"$group": {"_id": null, "n": {"$sum": 1}}}, {"$set": {"value": "$n"}}]"#,
+        r#"[{"$group": {"_id": null, "n": {"$sum": 1}}}, {"$replaceRoot": {"newRoot": {"value": "$n"}}}]"#,
+        r#"[{"$group": {"_id": null, "n": {"$sum": 1}}}, {"$replaceWith": {"value": "$n"}}]"#,
+    ] {
+        assert!(read(accepted).is_ok(), "should accept {accepted}");
+    }
+    for rejected in [
+        // `"value"` in `$match` does not produce a `value` output field (#15807).
+        r#"[{"$match": {"kind": "value"}}, {"$count": "n"}]"#,
+        r#"[{"$match": {"value": {"$lt": 0}}}]"#,
+        // `$project` excluding `value` or selecting other fields drops it.
+        r#"[{"$group": {"_id": null, "value": {"$sum": 1}}}, {"$project": {"value": 0}}]"#,
+        r#"[{"$group": {"_id": null, "value": {"$sum": 1}}}, {"$project": {"value": false}}]"#,
+        r#"[{"$group": {"_id": null, "value": {"$sum": 1}}}, {"$project": {"count": "$value"}}]"#,
+        r#"[{"$project": {"nested": {"value": 1}}}]"#,
+        r#"[{"$project": {"_id": 0}}]"#,
+        // `$replaceRoot` / `$replaceWith` without top-level `value`.
+        r#"[{"$group": {"_id": null, "value": {"$sum": 1}}}, {"$replaceRoot": {"newRoot": {"other": "$value"}}}]"#,
+        r#"[{"$group": {"_id": null, "value": {"$sum": 1}}}, {"$replaceWith": {"other": "$value"}}]"#,
+        // Non-shape-keeping stage after producing `value`.
+        r#"[{"$group": {"_id": null, "value": {"$sum": 1}}}, {"$unwind": "$items"}]"#,
+    ] {
+        assert_eq!(
+            refusal(read(rejected)),
+            PIPELINE_NAMES_NO_VALUE,
+            "should reject {rejected}"
+        );
+    }
+}
+
+#[test]
 fn an_answer_is_read_from_its_first_brace_to_its_last_whatever_is_around_it() {
     let read = |text: &str| suggestion(text, None).map(|found| found.custom_sql);
     let sql = Ok("SELECT 1 AS value".to_string());

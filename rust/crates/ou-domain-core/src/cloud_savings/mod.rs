@@ -22,6 +22,7 @@
 //! each read of the project's costs ([`bill`]).
 
 pub mod actions;
+pub mod ai;
 pub mod api;
 pub mod aws;
 pub mod azure;
@@ -61,7 +62,7 @@ pub const STEP_ACTIONS_JOB: &str = "CloudSavings:StepActions";
 pub fn engine_of(deps: &ExecutorDeps) -> Result<Engine, String> {
     Ok(Engine::new(
         deps.pool.clone(),
-        Clouds::new(Arc::clone(&deps.env))?,
+        Clouds::new(Arc::clone(&deps.env))?.with_cache(Arc::clone(&deps.cache)),
         deps.service.encryption_secret().to_string(),
         deps.env.previous_encryption_secret(),
         Some(deps.effective_mail_service()),

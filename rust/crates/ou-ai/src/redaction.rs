@@ -16,9 +16,33 @@
 //! leaves the data embedded in the text out around them (`crate::prompt_text`): `data:` URLs
 //! first, and long runs of base64 last.
 
+use crate::code_task::present::{utf16_len, utf16_prefix};
 use crate::llm::{is_js_white_space, skip_whitespace};
 use crate::{prompt_text, redaction_readings};
 use serde_json::{Map, Value};
+
+/// Maximum rows serialized before a truncation marker is appended (`MAX_ROWS`).
+pub const MAX_SERIALIZER_ROWS: usize = 50;
+/// Maximum UTF-16 units per field before a truncation marker is appended (`MAX_FIELD_LENGTH`).
+pub const MAX_SERIALIZER_FIELD_LENGTH: usize = 4_000;
+/// Maximum UTF-8 bytes per serialized payload (`MAX_PAYLOAD_BYTES`).
+pub const MAX_SERIALIZER_PAYLOAD_BYTES: usize = 64 * 1024;
+
+/// Output of [`ToolResultSerializer::serialize_rows`] or [`ToolResultSerializer::serialize_text`]
+/// (Node's `SerializedResult`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SerializedResult {
+    /// Formatted, redacted, and capped text for the model.
+    pub text: String,
+    /// Total row count before row capping.
+    pub row_count: usize,
+    /// Number of values hidden by redaction rules.
+    pub redaction_count: usize,
+    /// Whether row, field, or byte caps cut any part of the payload.
+    pub is_truncated: bool,
+    /// UTF-8 byte length of `text`.
+    pub bytes: usize,
+}
 
 /// Options controlling what `ToolResultSerializer::redact` scrubs.
 #[derive(Debug, Clone, Copy, Default)]
@@ -134,6 +158,140 @@ impl ToolResultSerializer {
                 (Value::Object(out), total)
             }
             other => (other.clone(), 0),
+        }
+    }
+
+    /// Truncates `text` to at most `max_bytes` UTF-8 bytes on a character boundary
+    /// (`truncateToBytes`).
+    fn truncate_to_bytes(text: &str, max_bytes: usize) -> &str {
+        if text.len() <= max_bytes {
+            return text;
+        }
+        let mut end = max_bytes;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        &text[..end]
+    }
+
+    /// Truncates a field value at [`MAX_SERIALIZER_FIELD_LENGTH`] UTF-16 units (`truncateField`).
+    fn truncate_field(value: &str) -> (String, bool) {
+        if utf16_len(value) <= MAX_SERIALIZER_FIELD_LENGTH {
+            return (value.to_string(), false);
+        }
+        (
+            format!(
+                "{}… [truncated]",
+                utf16_prefix(value, MAX_SERIALIZER_FIELD_LENGTH)
+            ),
+            true,
+        )
+    }
+
+    /// Formats one JSON value as Node's `serializeValue`.
+    fn serialize_value(value: &Value) -> String {
+        match value {
+            Value::Null => String::new(),
+            Value::String(text) => text.clone(),
+            Value::Bool(flag) => flag.to_string(),
+            Value::Number(number) => number.to_string(),
+            Value::Array(_) | Value::Object(_) => value.to_string(),
+        }
+    }
+
+    /// Serializes ordered-field rows as a compact markdown-ish record list
+    /// (`ToolResultSerializer.serializeRows`), applying row cap, per-field truncation, redaction
+    /// with field hints, and total payload byte cap.
+    pub fn serialize_rows(
+        rows: &[Vec<(String, Value)>],
+        total_row_count: Option<usize>,
+        opts: RedactionOptions,
+    ) -> SerializedResult {
+        let mut is_truncated = false;
+        let mut redaction_count = 0usize;
+
+        let rows_to_serialize = if rows.len() > MAX_SERIALIZER_ROWS {
+            is_truncated = true;
+            &rows[..MAX_SERIALIZER_ROWS]
+        } else {
+            rows
+        };
+
+        let mut lines: Vec<String> = Vec::with_capacity(rows_to_serialize.len());
+        for row in rows_to_serialize {
+            let mut parts: Vec<String> = Vec::new();
+            for (key, value) in row {
+                let raw = Self::serialize_value(value);
+                if raw.is_empty() {
+                    continue;
+                }
+                let redacted =
+                    Self::redact_field_and_omit_embedded_data(&raw, opts, Some(key.as_str()));
+                redaction_count += redacted.redaction_count;
+                let (truncated, was_cut) = Self::truncate_field(&redacted.text);
+                if was_cut {
+                    is_truncated = true;
+                }
+                parts.push(format!("{key}={truncated}"));
+            }
+            lines.push(format!("- {}", parts.join(" | ")));
+        }
+
+        let mut text = lines.join("\n");
+        if text.len() > MAX_SERIALIZER_PAYLOAD_BYTES {
+            is_truncated = true;
+            while lines.len() > 1 && lines.join("\n").len() > MAX_SERIALIZER_PAYLOAD_BYTES {
+                lines.pop();
+            }
+            let joined = lines.join("\n");
+            text = format!(
+                "{}\n… [payload truncated]",
+                Self::truncate_to_bytes(&joined, MAX_SERIALIZER_PAYLOAD_BYTES)
+            );
+        }
+
+        let row_count = total_row_count.unwrap_or(rows.len());
+        if rows.is_empty() {
+            text = "(no rows found)".to_string();
+        }
+        if rows.len() > MAX_SERIALIZER_ROWS {
+            text = format!(
+                "{text}\n… [showing the first {MAX_SERIALIZER_ROWS} of {row_count} rows; narrow the query — a shorter time range or more filters — to see the rest]"
+            );
+        }
+
+        let bytes = text.len();
+        SerializedResult {
+            text,
+            row_count,
+            redaction_count,
+            is_truncated,
+            bytes,
+        }
+    }
+
+    /// Serializes free-form text such as a rendered span tree (`ToolResultSerializer.serializeText`).
+    pub fn serialize_text(text: &str, row_count: usize) -> SerializedResult {
+        let redacted = Self::redact_and_omit_embedded_data(text, RedactionOptions::default());
+        let mut output = redacted.text;
+        let mut is_truncated = false;
+        if output.len() > MAX_SERIALIZER_PAYLOAD_BYTES {
+            output = format!(
+                "{}… [payload truncated]",
+                Self::truncate_to_bytes(&output, MAX_SERIALIZER_PAYLOAD_BYTES)
+            );
+            is_truncated = true;
+        }
+        if output.is_empty() {
+            output = "(no data found)".to_string();
+        }
+        let bytes = output.len();
+        SerializedResult {
+            text: output,
+            row_count,
+            redaction_count: redacted.redaction_count,
+            is_truncated,
+            bytes,
         }
     }
 }

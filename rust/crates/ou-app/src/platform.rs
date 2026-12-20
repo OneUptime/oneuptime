@@ -17,6 +17,7 @@
 use std::sync::Arc;
 
 use axum::Router;
+use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::ProjectLlm;
 use ou_base_api::AuthResolver;
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
@@ -68,6 +69,7 @@ pub fn router<C>(
     auth: Arc<dyn AuthResolver>,
     cache: Arc<C>,
     project_llm: Option<Arc<dyn ProjectLlm>>,
+    code_tasks: Option<Arc<CodeTaskApiState>>,
 ) -> (Router, WiredParts)
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + 'static,
@@ -135,6 +137,7 @@ where
     )
     .with_workspace_cache(workspace_cache)
     .with_hooked_service(context.database.service())
+    .with_auth_resolver(Arc::clone(&auth))
     .with_trial_gate(context.database.trial_gate())
     .with_watched_table_billing(crate::data_observability_desk::watched_table_billing(
         env,
@@ -156,6 +159,12 @@ where
         env,
     ))
     .with_security_connections(SecurityConnections::new(stores))
+    // One-step address & campaign blocks from a case start real playbook runs through the engine.
+    .with_one_step_block_run_starter(Arc::new(
+        ou_domain_security::playbook::run_hooks::EngineOneStepRunStarter::new(
+            context.database.service(),
+        ),
+    ))
     // A decided playbook step's approval messages are drawn again in Slack and Microsoft Teams.
     .with_workspace_messaging(Arc::new(context.database.workspace_messaging()));
     // OneUptime AI converts an imported dashboard's query, writes a check from a sentence and
@@ -164,6 +173,10 @@ where
         Some(llm) => state
             .with_project_llm(Arc::clone(&llm))
             .with_import_query_converter(Arc::new(LiveImportQueryConverter::new(llm))),
+        None => state,
+    };
+    let state = match code_tasks {
+        Some(code_tasks) => state.with_code_tasks(code_tasks),
         None => state,
     };
     let wiring = state.wiring();

@@ -169,7 +169,14 @@ pub fn router(
         context.database.service(),
         DashboardUrl::from_env(context.env),
     )
-    .with_run_messages(run_messages.clone());
+    .with_run_messages(run_messages.clone())
+    .with_cache(context.datastores.cache_backend());
+    // Every writer outside `ou-domain-incidents` (phone keypad in `ou-notifications`, monitor
+    // take-over in `ou-monitor`, AI toolbox / Page Now in `ou-ai`) reaches the same feed writer.
+    context
+        .database
+        .on_call_run_feed()
+        .fill(Arc::new(paging_feed.clone()));
     // The person a page reaches joins the channels of the record it pages for.
     let dispatcher = Arc::new(
         dispatcher

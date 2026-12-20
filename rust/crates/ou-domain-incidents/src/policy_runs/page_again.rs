@@ -20,6 +20,7 @@ use crate::escalation::{
     UserNotificationExecutionStatus, UserOnCallLogRecord, PAGE_SCHEDULED_MESSAGE,
     SENDING_NOTIFICATION_TO_USER_MESSAGE,
 };
+use crate::paging_feed::RunFeedNews;
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
@@ -432,13 +433,25 @@ async fn process_clock_run(
         return;
     }
 
-    // Step 4: Record the created run ID on the Valkey claim before paging responders.
-    claim.page_again_run_id = Some(new_run_id.to_string());
+    // Step 4: Record the created run ID on the Valkey claim before paging responders,
+    // and tell the record's feed why the policy is paging again (`getRunPagedAgainMarkdown`).
+    let new_run_id_str = new_run_id.to_string();
+    claim.page_again_run_id = Some(new_run_id_str.clone());
     keep_page_again_claim(deps.cache, &orig_id_str, &claim).await;
+
+    deps.oncall_store
+        .tell_run_feed(
+            &new_run_id_str,
+            RunFeedNews::PagedAgain {
+                page_again_number: i64::from(next_page_again_number),
+                minutes,
+                acknowledged_by_user_id: run.acknowledged_by_user_id,
+            },
+        )
+        .await;
 
     // Step 5: Execute the escalation level (starting at the rule that was paging on ack, or rule 1)
     // AND make sure the acknowledger themselves is also paged if rotation moved on.
-    let new_run_id_str = new_run_id.to_string();
     let clock = Arc::new(ManualClock::new(now));
     let engine = EscalationEngine::new(
         Arc::clone(&deps.oncall_store),

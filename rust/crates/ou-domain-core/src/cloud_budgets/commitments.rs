@@ -71,6 +71,17 @@ impl CommitmentState {
             _ => Self::Active,
         }
     }
+
+    /// As stored in `CloudCommitment.state`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Queued => "queued",
+            Self::Pending => "pending",
+            Self::Expired => "expired",
+            Self::Retired => "retired",
+        }
+    }
 }
 
 /// `splitExpiryDays`: the entries of a list of days, by any comma or space.
@@ -1133,6 +1144,14 @@ impl<'a> CommitmentEvaluator<'a> {
                 "cloud commitment",
             )
             .await;
+        }
+    }
+
+    /// `resolveGone`: resolves every open alert left behind by commitments removed during a
+    /// complete inventory read.
+    pub async fn resolve_gone(&self, project_id: Uuid, alert_ids: &[String]) {
+        for alert_id in alert_ids {
+            self.resolve(project_id, alert_id, Resolution::Gone).await;
         }
     }
 

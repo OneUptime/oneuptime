@@ -27,7 +27,7 @@ use axum::extract::{OriginalUri, Path, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{on, MethodFilter, MethodRouter};
-use axum::{Json, Router};
+use axum::Json;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::table_permission::{
     block_refusal_clause, missing_permission_refusal, TitledPermission,
@@ -687,15 +687,20 @@ impl Check {
 }
 
 /// Products required by `ProductsOfRequest.dataSecurityAction`: every recognized
-/// outside-chat Data Security action requires `DataSecurity`, and code-fix
-/// actions also require `Code`.
-fn data_security_action_products(action: &str) -> &'static [ProductKey] {
+/// outside-chat Data Security action requires `DataSecurity`, and
+/// `fix_data_security_issue_with_ai` also requires `Code`. Unknown or empty actions
+/// require none so the runner refuses them as unknown (HTTP 400) rather than product-off.
+pub(crate) fn data_security_action_products(action: &str) -> &'static [ProductKey] {
     match action {
-        "fix_data_security_issue_with_ai"
-        | "create_data_security_code_fix"
-        | "fix_issue_with_ai" => &[ProductKey::DataSecurity, ProductKey::Code],
-        "" => &[],
-        _ => &[ProductKey::DataSecurity],
+        crate::data_security::actions::FIX_DATA_SECURITY_ISSUE_WITH_AI => {
+            &[ProductKey::DataSecurity, ProductKey::Code]
+        }
+        name if crate::data_security::actions::DATA_SECURITY_ACTIONS_RUN_OUTSIDE_CHAT
+            .contains(&name) =>
+        {
+            &[ProductKey::DataSecurity]
+        }
+        _ => &[],
     }
 }
 
@@ -888,23 +893,6 @@ pub(crate) fn refusing_actions(
             }
         },
     )
-}
-
-/// For `method`, each of `routes` on its own path, `{prefix}/{action}`, as
-/// Node registers them. For a `prefix` that is also a model's, whose
-/// `PUT` and `DELETE /:id` take the same segment: one route with a
-/// parameter there would be the model's own route to a router that mounts
-/// both, as ou-app's does.
-pub(crate) fn refusing_each(
-    prefix: &str,
-    method: MethodFilter,
-    routes: &'static [(&'static str, Unserved)],
-) -> Router<Arc<PlatformDomainState>> {
-    routes
-        .iter()
-        .fold(Router::new(), |router, (action, route)| {
-            router.route(&format!("{prefix}/{action}"), refusing(method, route))
-        })
 }
 
 #[cfg(test)]

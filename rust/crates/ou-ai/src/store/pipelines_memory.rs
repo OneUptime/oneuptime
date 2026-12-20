@@ -1286,6 +1286,37 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         Ok(false)
     }
 
+    async fn reserve_code_agent_tool_call(
+        &self,
+        run_id: &str,
+        agent_id: Option<&str>,
+        max_tool_calls: Option<u64>,
+    ) -> Result<bool, DbError> {
+        let mut tables = self.tables.write();
+        let Some(run) = tables.runs.get_mut(run_id) else {
+            return Ok(false);
+        };
+        if run.run_type != "CodeFix" || run.status != "Running" {
+            return Ok(false);
+        }
+        if let Some(expected_agent) = agent_id {
+            if run
+                .ai_agent_id
+                .as_deref()
+                .is_none_or(|actual| !actual.eq_ignore_ascii_case(expected_agent))
+            {
+                return Ok(false);
+            }
+        }
+        let current = u64::try_from(run.tool_call_count).unwrap_or(0);
+        if max_tool_calls.is_some_and(|max| current >= max) {
+            return Ok(false);
+        }
+        run.tool_call_count = run.tool_call_count.saturating_add(1);
+        run.updated_at = Utc::now();
+        Ok(true)
+    }
+
     async fn link_run_to_repository(
         &self,
         run_id: &str,

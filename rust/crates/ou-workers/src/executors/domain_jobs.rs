@@ -427,11 +427,8 @@ pub async fn run_data_security_job(
     let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
 
     match job_name {
-        "DataSecurity:ScanTelemetry" | "DataSecurity:DraftRecordsOfProcessing" => {
-            let target_job = match job_name {
-                "DataSecurity:ScanTelemetry" => "DataSecurity:ScanProjectTelemetry",
-                _ => "DataSecurity:DraftRecords",
-            };
+        "DataSecurity:DraftRecordsOfProcessing" => {
+            let target_job = "DataSecurity:DraftRecords";
             let projects: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT "projectId"
                    FROM "DataSecuritySetting"

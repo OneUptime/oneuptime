@@ -31,7 +31,7 @@ use crate::monitor_pause::apply_monitors_on_incident_create;
 use crate::paging_feed::runs::tell_runs_created;
 use crate::paging_feed::PagingFeedDeps;
 use crate::record_on_call::{
-    on_record_state_changed, reevaluate_waiting_runs_on_record_change,
+    on_record_state_changed, reevaluate_waiting_runs_on_record_change_with_feed,
     schedule_on_call_policies_for_record,
 };
 use crate::rules::{
@@ -50,6 +50,7 @@ use crate::state_timeline::{
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_ai::ai_rules::RuleEntity;
+use ou_cache::CacheBackend;
 use ou_db_pg::relation_id::{
     is_present, read as read_id, read_consistent, read_into_id_column, stamp,
 };
@@ -154,6 +155,7 @@ pub(super) fn register(
             encryption_secret: deps.encryption_secret.clone(),
             project_llm: deps.project_llm.clone(),
             feeds: deps.feeds(),
+            cache: deps.cache.clone(),
         };
         registry.register(record.names().table, Arc::new(hooks))?;
         registry.register(
@@ -163,6 +165,7 @@ pub(super) fn register(
                 postgres: deps.postgres.clone(),
                 project_llm: deps.project_llm.clone(),
                 feeds: deps.feeds(),
+                cache: deps.cache.clone(),
             }),
         )?;
     }
@@ -171,6 +174,7 @@ pub(super) fn register(
             episode,
             postgres: deps.postgres.clone(),
             feeds: deps.feeds(),
+            cache: deps.cache.clone(),
         };
         registry.register(episode.names().table, Arc::new(hooks))?;
         registry.register(
@@ -179,6 +183,7 @@ pub(super) fn register(
                 episode,
                 postgres: deps.postgres.clone(),
                 feeds: deps.feeds(),
+                cache: deps.cache.clone(),
             }),
         )?;
     }
@@ -748,7 +753,6 @@ fn decide_subscribers(data: &mut PgRow, switch: &str, status_column: &str, skipp
 }
 
 /// An incident's or an alert's own record (`IncidentService`, `AlertService`).
-#[derive(Debug)]
 struct RecordHooks {
     record: Record,
     /// The database the services' own statements run in.
@@ -759,6 +763,8 @@ struct RecordHooks {
     project_llm: ou_ai::ProjectLlmRelay,
     /// What its feed is written, and its channels told, with.
     feeds: RecordFeeds,
+    /// Shared cache for remembering failed initial on-call run feed entries.
+    cache: Option<Arc<dyn CacheBackend>>,
 }
 
 /// Counts an incident or an alert just created, which notifies people, for whoever runs OneUptime
@@ -1043,14 +1049,29 @@ impl ModelHooks for RecordHooks {
                                             .is_none_or(|old| !old.eq_ignore_ascii_case(&id))
                                     })
                             {
+                                let scheduled = schedule_on_call_policies_for_record(
+                                    pool, kind, proj_uuid, rec_id,
+                                )
+                                .await;
+                                if let Ok(scheduled) = &scheduled {
+                                    tell_runs_created(
+                                        run_feed(pool, ctx, &self.feeds, self.cache.as_deref()),
+                                        &scheduled.execution_log_ids,
+                                    )
+                                    .await;
+                                }
                                 or_logged(
-                                    schedule_on_call_policies_for_record(pool, kind, proj_uuid, rec_id).await.map(|_| ()),
+                                    scheduled.map(|_| ()),
                                     (),
                                     "On-call policy scheduling failed after incident severity changed",
                                 );
                             }
-                            if let Err(err) = reevaluate_waiting_runs_on_record_change(
-                                pool, kind, proj_uuid, rec_id,
+                            if let Err(err) = reevaluate_waiting_runs_on_record_change_with_feed(
+                                pool,
+                                Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
+                                kind,
+                                proj_uuid,
+                                rec_id,
                             )
                             .await
                             {
@@ -1341,7 +1362,7 @@ impl ModelHooks for RecordHooks {
                     .await;
                     if let Ok(scheduled) = &scheduled {
                         tell_runs_created(
-                            run_feed(pool, ctx, &self.feeds),
+                            run_feed(pool, ctx, &self.feeds, self.cache.as_deref()),
                             &scheduled.execution_log_ids,
                         )
                         .await;
@@ -1436,7 +1457,7 @@ impl ModelHooks for RecordHooks {
                         .await;
                         if let Ok(scheduled) = &scheduled {
                             tell_runs_created(
-                                run_feed(pool, ctx, &self.feeds),
+                                run_feed(pool, ctx, &self.feeds, self.cache.as_deref()),
                                 &scheduled.execution_log_ids,
                             )
                             .await;
@@ -3205,7 +3226,6 @@ fn timeline_starts_at(at: Option<&Value>) -> Value {
 
 /// A row of an incident's or an alert's state timeline (`IncidentStateTimelineService`,
 /// `AlertStateTimelineService`).
-#[derive(Debug)]
 struct TimelineHooks {
     record: Record,
     postgres: Option<PgPool>,
@@ -3213,6 +3233,7 @@ struct TimelineHooks {
     /// a change resolves is graded with it.
     project_llm: ou_ai::ProjectLlmRelay,
     feeds: RecordFeeds,
+    cache: Option<Arc<dyn CacheBackend>>,
 }
 
 /// What a timeline row's create carries from before its write to after: the rows either side
@@ -3481,7 +3502,7 @@ impl ModelHooks for TimelineHooks {
                 };
                 if let Err(err) = on_record_state_changed(
                     pool,
-                    Some(run_feed(pool, ctx, &self.feeds)),
+                    Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
                     kind,
                     proj_uuid,
                     rec_uuid,
@@ -3728,11 +3749,11 @@ const ALERT_EPISODE: EpisodeNames = EpisodeNames {
 /// An incident episode's or alert episode's own record (`IncidentEpisodeService`,
 /// `AlertEpisodeService`): defaults starting state & episode number, records initial state
 /// timeline, adds picked owners, and schedules real on-call policy executions (`#14413`).
-#[derive(Debug)]
 struct EpisodeHooks {
     episode: EpisodeRecord,
     postgres: Option<PgPool>,
     feeds: RecordFeeds,
+    cache: Option<Arc<dyn CacheBackend>>,
 }
 
 #[async_trait]
@@ -3955,7 +3976,7 @@ impl ModelHooks for EpisodeHooks {
             .await;
             if let Ok(scheduled) = &scheduled {
                 tell_runs_created(
-                    run_feed(pool, ctx, &self.feeds),
+                    run_feed(pool, ctx, &self.feeds, self.cache.as_deref()),
                     &scheduled.execution_log_ids,
                 )
                 .await;
@@ -4093,9 +4114,14 @@ impl ModelHooks for EpisodeHooks {
                             EpisodeRecord::Incident => RuleRecordKind::IncidentEpisode,
                             EpisodeRecord::Alert => RuleRecordKind::AlertEpisode,
                         };
-                        if let Err(err) =
-                            reevaluate_waiting_runs_on_record_change(pool, kind, proj_uuid, rec_id)
-                                .await
+                        if let Err(err) = reevaluate_waiting_runs_on_record_change_with_feed(
+                            pool,
+                            Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
+                            kind,
+                            proj_uuid,
+                            rec_id,
+                        )
+                        .await
                         {
                             tracing::error!(
                                 episode_id = %rec_id,
@@ -4297,11 +4323,11 @@ async fn episode_first_state(
 
 /// A row of an incident episode's or alert episode's state timeline
 /// (`IncidentEpisodeStateTimelineService`, `AlertEpisodeStateTimelineService`).
-#[derive(Debug)]
 struct EpisodeTimelineHooks {
     episode: EpisodeRecord,
     postgres: Option<PgPool>,
     feeds: RecordFeeds,
+    cache: Option<Arc<dyn CacheBackend>>,
 }
 
 #[async_trait]
@@ -4531,7 +4557,7 @@ impl ModelHooks for EpisodeTimelineHooks {
                 };
                 if let Err(err) = on_record_state_changed(
                     pool,
-                    Some(run_feed(pool, ctx, &self.feeds)),
+                    Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
                     kind,
                     proj_uuid,
                     ep_uuid,
@@ -5331,12 +5357,14 @@ fn run_feed<'a>(
     pool: &'a PgPool,
     ctx: HookContext<'a>,
     feeds: &'a RecordFeeds,
+    cache: Option<&'a dyn CacheBackend>,
 ) -> PagingFeedDeps<'a> {
     PagingFeedDeps {
         pool,
         service: ctx.service,
         dashboard_url: &feeds.dashboard_url,
         run_messages: None,
+        cache,
     }
 }
 

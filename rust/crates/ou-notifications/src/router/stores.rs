@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::{
     find_table, DatabaseRequestType, DbError, InteractionProps, PgRow, PgService, UpdateBy,
 };
@@ -722,6 +723,7 @@ pub struct PgNotificationDataStore {
     pool: PgPool,
     service: Arc<PgService>,
     keypad_answers: OnCallKeypadAnswersRelay,
+    run_feed: OnCallRunFeedRelay,
 }
 
 impl fmt::Debug for PgNotificationDataStore {
@@ -738,6 +740,7 @@ impl PgNotificationDataStore {
             pool,
             service,
             keypad_answers: OnCallKeypadAnswersRelay::default(),
+            run_feed: OnCallRunFeedRelay::default(),
         }
     }
 
@@ -746,6 +749,14 @@ impl PgNotificationDataStore {
     #[must_use]
     pub fn with_keypad_answers(mut self, answers: OnCallKeypadAnswersRelay) -> Self {
         self.keypad_answers = answers;
+        self
+    }
+
+    /// Relays on-call run endings written directly by this store into `ou-domain-incidents`'
+    /// record feed (`OnCallDutyPolicyExecutionLogService.addRunStatusToFeed`).
+    #[must_use]
+    pub fn with_run_feed(mut self, run_feed: OnCallRunFeedRelay) -> Self {
+        self.run_feed = run_feed;
         self
     }
 
@@ -2519,7 +2530,7 @@ impl NotificationDataStore for PgNotificationDataStore {
                 .await;
             }
             if let Some(eid) = exec_log_id {
-                let _ = sqlx::query(
+                let ended = sqlx::query(
                     r#"
                     UPDATE "OnCallDutyPolicyExecutionLog"
                     SET "status" = 'Execution Completed',
@@ -2537,6 +2548,11 @@ impl NotificationDataStore for PgNotificationDataStore {
                 .bind(eid)
                 .execute(&self.pool)
                 .await;
+                if matches!(ended, Ok(res) if res.rows_affected() > 0) {
+                    self.run_feed
+                        .tell_run(eid, OnCallRunFeedNews::StatusWritten)
+                        .await;
+                }
             }
             return Ok(true);
         }

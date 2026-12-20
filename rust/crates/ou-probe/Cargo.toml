@@ -26,6 +26,8 @@ hyper.workspace = true
 hyper-util.workspace = true
 md-5.workspace = true
 ou-config.workspace = true
+ou-data-classifier.workspace = true
+ou-database-agent.workspace = true
 ou-http-kit.workspace = true
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-network-events.workspace = true
@@ -36,6 +38,7 @@ percent-encoding.workspace = true
 quick-xml.workspace = true
 rand.workspace = true
 reqwest.workspace = true
+russh.workspace = true
 rustix = { workspace = true, features = ["net"] }
 rustls.workspace = true
 rustls-pki-types.workspace = true

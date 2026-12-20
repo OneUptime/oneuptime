@@ -23,6 +23,7 @@ use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::FieldValue;
 use ou_database_agent::session::{Param, ReadOnlySession};
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
 
 /// The most characters of one value the database sends.
@@ -131,6 +132,8 @@ pub struct ContentScanResult {
     pub estimated_records: Option<i64>,
     /// Whether everything that should have been read was.
     pub is_complete: bool,
+    /// Per-store scan state carried into the next scan (for example, `metricRotationCursor`).
+    pub next_state: Option<Map<String, Value>>,
 }
 
 /// One connection to a database, of any engine a worker samples.

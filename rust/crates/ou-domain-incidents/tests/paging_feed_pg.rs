@@ -9,14 +9,21 @@
 
 use async_trait::async_trait;
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Duration, Utc};
 use http_body_util::BodyExt;
+use ou_ai::{
+    release_first_responder_holds_in_pg_with_feed, ObservabilityToolExecutor,
+    PgClickHouseToolExecutor, ToolCallerContext,
+};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
-use ou_cache::LocalCacheBackend;
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_config::EnvSource;
+use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::{
-    PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+    find_table, CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate,
+    PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
@@ -36,6 +43,8 @@ use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::policy_runs::execute_pending::{
     execute_pending_runs, ExecutePendingDeps, PendingRunsExecuted,
 };
+use ou_domain_incidents::policy_runs::in_flight::{read_started_feed_pending, StartedFeedKind};
+use ou_domain_incidents::policy_runs::page_again::{page_again_after_ack_timeout, PageAgainDeps};
 use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
 use ou_domain_incidents::policy_runs::undelivered_level::{
     UndeliveredLevels, UndeliveredLevelsRelay,
@@ -51,6 +60,11 @@ use ou_domain_incidents::state::{
 };
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_model_hooks::DashboardUrl;
+use ou_monitor::record_text::MonitorIdentity;
+use ou_monitor::records::{
+    DependencySuppression, MonitorRecordResources, MonitorRecords, Opening, RecordKind,
+};
+use ou_notifications::compute_twilio_signature;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -63,11 +77,16 @@ use ou_notifications::notification_records::{
     record_provider_report, PROVIDER_REPORT_MOVES_ON_FROM,
 };
 use ou_notifications::on_call_answers::OnCallKeypadAnswersRelay;
+use ou_notifications::router::call_keypad::{
+    sign_on_call_keypad_token, CallKeypadHandler, InMemoryKeypadReplayGuard, KeypadPressRequest,
+    PgCallKeypadHandler,
+};
 use ou_notifications::router::{NotificationDataStore, PgNotificationDataStore};
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use tower::ServiceExt;
@@ -155,6 +174,8 @@ struct World {
     _db: TestPgDatabase,
     pool: PgPool,
     service: Arc<PgService>,
+    cache: Arc<LocalCacheBackend>,
+    feed: PagingFeed,
     transports: MockMailTransports,
     engine: EscalationEngine,
     store: Arc<dyn OnCallStore>,
@@ -250,6 +271,7 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
     };
     seed(&pool).await?;
     let dashboard = DashboardUrl::new(true, HOST);
+    let cache = Arc::new(LocalCacheBackend::new(500));
     let mut hooks = PgHookRegistry::new();
     let undelivered_levels = UndeliveredLevelsRelay::default();
     register_model_hooks(
@@ -257,7 +279,8 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
         &IncidentsHookDeps::new(false)
             .with_postgres(pool.clone())
             .with_dashboard_url(dashboard.clone())
-            .with_undelivered_levels(undelivered_levels.clone()),
+            .with_undelivered_levels(undelivered_levels.clone())
+            .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>),
     )?;
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -266,7 +289,8 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
             ..PgServiceConfig::default()
         },
     ));
-    let feed = PagingFeed::new(pool.clone(), Arc::clone(&service), dashboard);
+    let feed = PagingFeed::new(pool.clone(), Arc::clone(&service), dashboard)
+        .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>);
     let (mail, transports) = mail_service(&service);
     let live = Arc::new(
         LiveNotificationDispatcher::new(
@@ -279,8 +303,9 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
         .with_paging_feed(feed.clone()),
     );
     let dispatcher: Arc<dyn NotificationDispatcher> = live.clone();
-    let store: Arc<dyn OnCallStore> =
-        Arc::new(PgOnCallStore::new(pool.clone(), "test-secret", None).with_paging_feed(feed));
+    let store: Arc<dyn OnCallStore> = Arc::new(
+        PgOnCallStore::new(pool.clone(), "test-secret", None).with_paging_feed(feed.clone()),
+    );
     store
         .upsert_policy(OnCallPolicyRecord {
             id: POLICY.to_string(),
@@ -355,6 +380,8 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
         _db: db,
         pool,
         service,
+        cache,
+        feed,
         transports,
         engine,
         store,
@@ -541,8 +568,8 @@ async fn a_page_tells_the_incident_whom_it_is_paging_by_what_and_who_answered() 
     );
     assert_eq!(w.channels_of_line(&run, ADA).await?, Some(json!(["Email"])));
 
-    // Ada acknowledges the page through the page route: the run stops, and says so once
-    // (#15908, `addRunStatusToFeed`), and one more entry is in her name.
+    // Ada acknowledges the page through the page route: first the acknowledgement entry in her
+    // name, then the run stopping "because the incident is acknowledged or resolved." (#15932).
     let (status, body) = w
         .post_as_ada(
             &format!("/on-call-page/acknowledge/incident/{INC_1}"),
@@ -557,7 +584,8 @@ async fn a_page_tells_the_incident_whom_it_is_paging_by_what_and_who_answered() 
         feed[1],
         (
             format!(
-                "On-call policy **{}** stopped paging.\n\nAcknowledged by Ada Lovelace.",
+                "**{}** acknowledged the page from on-call policy **{}** at **Level 1 of 2**.",
+                person("Ada Lovelace", ADA),
                 policy_link()
             ),
             GREEN.to_string()
@@ -567,8 +595,7 @@ async fn a_page_tells_the_incident_whom_it_is_paging_by_what_and_who_answered() 
         feed[2],
         (
             format!(
-                "**{}** acknowledged the page from on-call policy **{}** at **Level 1 of 2**.",
-                person("Ada Lovelace", ADA),
+                "On-call policy **{}** stopped paging because the incident is acknowledged or resolved.",
                 policy_link()
             ),
             GREEN.to_string()
@@ -1123,16 +1150,28 @@ async fn a_custom_channels_acknowledge_link_acknowledges_the_page_as_its_person(
         )
     );
     let feed = w.feed().await?;
+    assert_eq!(feed.len(), 3, "{feed:?}");
     assert_eq!(
-        feed.last(),
-        Some(&(
+        feed[1],
+        (
             format!(
                 "**{}** acknowledged the page from on-call policy **{}** at **Level 1 of 2**.",
                 person("Ada Lovelace", ADA),
                 policy_link()
             ),
             GREEN.to_string()
-        )),
+        ),
+        "{feed:?}"
+    );
+    assert_eq!(
+        feed[2],
+        (
+            format!(
+                "On-call policy **{}** stopped paging because the incident is acknowledged or resolved.",
+                policy_link()
+            ),
+            GREEN.to_string()
+        ),
         "{feed:?}"
     );
     assert_eq!(
@@ -1282,16 +1321,28 @@ async fn a_key_pressed_on_another_providers_call_answers_the_page_as_twilios_doe
         (Some("Acknowledged".to_string()), Some(true), true)
     );
     let feed = w.feed().await?;
+    assert_eq!(feed.len(), 3, "{feed:?}");
     assert_eq!(
-        feed.last(),
-        Some(&(
+        feed[1],
+        (
             format!(
                 "**{}** acknowledged the page from on-call policy **{}** at **Level 1 of 2**.",
                 person("Ada Lovelace", ADA),
                 policy_link()
             ),
             GREEN.to_string()
-        )),
+        ),
+        "{feed:?}"
+    );
+    assert_eq!(
+        feed[2],
+        (
+            format!(
+                "On-call policy **{}** stopped paging because the incident is acknowledged or resolved.",
+                policy_link()
+            ),
+            GREEN.to_string()
+        ),
         "{feed:?}"
     );
     assert!(
@@ -1735,14 +1786,14 @@ async fn a_policys_page_of_somebody_a_workflow_paged_names_the_workflow() -> Tes
 
 impl World {
     /// A minute of `OnCallDutyPolicyExecutionLog:ExecutePendingExecutions` at `now`, as the
-    /// worker runs it.
+    /// worker runs it, sharing the World's cache so `OnCallRunStartedFeedPending` markers flow
+    /// between writers and the worker just as they do over Valkey in production.
     async fn tick_runs(&self, now: DateTime<Utc>) -> Result<PendingRunsExecuted, DomainError> {
-        let cache = LocalCacheBackend::new(100);
         let run_messages = RunMessageConfig::default();
         execute_pending_runs(
             ExecutePendingDeps {
                 pool: &self.pool,
-                cache: &cache,
+                cache: self.cache.as_ref(),
                 oncall_store: Arc::clone(&self.store),
                 dispatcher: Arc::clone(&self.dispatcher),
                 run_message_config: &run_messages,
@@ -1751,6 +1802,40 @@ impl World {
             &|| false,
         )
         .await
+    }
+
+    /// The alert's on-call feed entries, oldest first: what each says, and its colour.
+    async fn alert_feed(&self, alert_id: Uuid) -> Result<Vec<(String, String)>, sqlx::Error> {
+        sqlx::query_as(
+            r#"SELECT "feedInfoInMarkdown", "displayColor" FROM "AlertFeed"
+               WHERE "alertId" = $1 AND "alertFeedEventType" = 'OnCallPolicy'
+               ORDER BY "postedAt" ASC, "createdAt" ASC, "_id" ASC"#,
+        )
+        .bind(alert_id)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// An incident's on-call feed entries for any incident ID.
+    async fn incident_feed_for(
+        &self,
+        incident_id: Uuid,
+    ) -> Result<Vec<(String, String)>, sqlx::Error> {
+        sqlx::query_as(
+            r#"SELECT "feedInfoInMarkdown", "displayColor" FROM "IncidentFeed"
+               WHERE "incidentId" = $1 AND "incidentFeedEventType" = 'OnCallPolicy'
+               ORDER BY "postedAt" ASC, "createdAt" ASC, "_id" ASC"#,
+        )
+        .bind(incident_id)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// A relay pre-filled with this World's `PagingFeed`, mirroring `ou-app` wiring.
+    fn run_feed_relay(&self) -> OnCallRunFeedRelay {
+        let relay = OnCallRunFeedRelay::default();
+        relay.fill(Arc::new(self.feed.clone()));
+        relay
     }
 
     /// A minute of `UserOnCallLog:ExecutePendingExecutions` at `now`: the notifications each
@@ -1926,5 +2011,917 @@ async fn a_direct_page_merged_into_an_open_page_stays_open_while_that_page_is() 
     let tick = w.tick_runs(started_at + Duration::minutes(30)).await?;
     assert_eq!(tick.failed, 0, "{tick:?}");
     assert_eq!(w.run_status(&id).await?, paging("1 person was paged."));
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// #15932: Every on-call run's start and ending reach its record's feed —
+// phone keypad (ou-notifications), monitor take-over (ou-monitor), OneUptime
+// AI (ou-ai), waiting runs started early (WaitingRunsOnRecordChange), page
+// again (PageAgainAfterAcknowledgementTimeout), and failed start recovery
+// (OnCallRunStartedFeedPending).
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn keypad_endings_outside_domain_incidents_tell_the_incidents_feed() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let relay = w.run_feed_relay();
+
+    // 1. `PgNotificationDataStore::apply_on_call_keypad_digit` (fallback keypad SQL).
+    w.email_again_after(ADA, 10).await?;
+    let run_1 = w.start().await?;
+    let (item_1, _) = w.notification_of(&run_1, ADA).await?;
+    let data_store = PgNotificationDataStore::new(w.pool.clone(), Arc::clone(&w.service))
+        .with_run_feed(relay.clone());
+    assert!(
+        data_store
+            .apply_on_call_keypad_digit(&item_1.to_string(), "1")
+            .await?
+    );
+    let keypad_stopped = (
+        format!(
+            "On-call policy **{}** stopped paging.\n\nAcknowledged via phone keypad.",
+            policy_link()
+        ),
+        GREEN.to_string(),
+    );
+    let feed = w.feed().await?;
+    assert!(
+        feed.contains(&keypad_stopped),
+        "expected keypad stop entry from PgNotificationDataStore, got: {feed:?}"
+    );
+
+    // 2. `PgCallKeypadHandler` without `keypad_answers` (fallback `acknowledge_in_pg` SQL).
+    let run_2 = w.start().await?;
+    let (item_2, _) = w.notification_of(&run_2, ADA).await?;
+    let handler_stopped = (
+        format!(
+            "On-call policy **{}** stopped paging.\n\nNotification acknowledged by user.",
+            policy_link()
+        ),
+        GREEN.to_string(),
+    );
+    let before_count = w
+        .feed()
+        .await?
+        .iter()
+        .filter(|e| **e == handler_stopped)
+        .count();
+    let handler = PgCallKeypadHandler::new(
+        w.pool.clone(),
+        Arc::new(data_store),
+        Arc::new(InMemoryKeypadReplayGuard::new()),
+    )
+    .with_run_feed(relay);
+    let signing_secret = "keypad-test-secret";
+    let twilio_auth_token = "twilio-test-auth-token";
+    let mut answers = Map::new();
+    answers.insert(
+        "1".to_string(),
+        json!({ "sayMessage": "You have acknowledged this incident. Good bye." }),
+    );
+    answers.insert(
+        "default".to_string(),
+        json!({ "sayMessage": "Invalid input. Good bye." }),
+    );
+    let token = sign_on_call_keypad_token(
+        signing_secret,
+        &item_2.to_string(),
+        &answers,
+        None,
+        None,
+        Utc::now(),
+    )
+    .ok_or("failed to sign keypad token")?;
+    let signed_url = format!(
+        "https://{HOST}/api/user-notification-log-timeline/call/gather-input/{item_2}?token={token}"
+    );
+    let mut form_params = BTreeMap::new();
+    form_params.insert("Digits".to_string(), vec!["1".to_string()]);
+    let sig = compute_twilio_signature(twilio_auth_token, &signed_url, &form_params);
+    let mut headers = HeaderMap::new();
+    headers.insert("x-twilio-signature", HeaderValue::from_str(&sig)?);
+    let reply = handler
+        .handle_keypad_press(KeypadPressRequest {
+            item_id: item_2.to_string(),
+            original_url: format!(
+                "/api/user-notification-log-timeline/call/gather-input/{item_2}?token={token}"
+            ),
+            signed_urls: vec![signed_url],
+            headers,
+            query_params: vec![("token".to_string(), token)],
+            form_params,
+            keypad_signing_secret: signing_secret.to_string(),
+            server_twilio_auth_token: Some(twilio_auth_token.to_string()),
+        })
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let after_count = w
+        .feed()
+        .await?
+        .iter()
+        .filter(|e| **e == handler_stopped)
+        .count();
+    assert_eq!(
+        after_count,
+        before_count + 1,
+        "expected PgCallKeypadHandler fallback to emit one stopped entry"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn monitor_takeover_and_ai_writers_tell_the_records_feed() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let relay = w.run_feed_relay();
+    let proj_uuid = Uuid::parse_str(PROJ)?;
+    let policy_uuid = Uuid::parse_str(POLICY)?;
+    let inc_uuid = Uuid::parse_str(INC_1)?;
+    let ada_uuid = Uuid::parse_str(ADA)?;
+
+    // 1. Monitor take-over (`ou-monitor::records::MonitorRecords`): open an incident with a
+    //    bare `PgService` (no domain hooks so `onCallPoliciesStartedAt` stays NULL and take-over
+    //    inserts the run directly), and confirm the new incident's feed gets "started paging."
+    let monitor_status_id = Uuid::new_v4();
+    let monitor_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "isOperationalState", "isOfflineState", "priority", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Operational', 'operational-1', '#22c55e', true, false, 1, 1, 'System', now(), now())"#,
+    )
+    .bind(monitor_status_id)
+    .bind(proj_uuid)
+    .execute(&w.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Checkout API', 'checkout-api-1', 'Website', $3, 1, 'System', now(), now())"#,
+    )
+    .bind(monitor_id)
+    .bind(proj_uuid)
+    .bind(monitor_status_id)
+    .execute(&w.pool)
+    .await?;
+
+    // Minimal Incident default hook (fills `currentIncidentStateId` & `slug`, deliberately
+    // omitting on-call scheduling so `onCallPoliciesStartedAt` stays NULL and `MonitorRecords`'
+    // take-over inserts the `OnCallDutyPolicyExecutionLog` directly, mirroring standalone workers).
+    struct TakeoverIncidentDefaults;
+    #[async_trait]
+    impl ModelHooks for TakeoverIncidentDefaults {
+        async fn on_before_create(
+            &self,
+            _ctx: HookContext<'_>,
+            mut create_by: CreateBy,
+        ) -> Result<OnCreate, DbError> {
+            create_by
+                .data
+                .entry("currentIncidentStateId".to_string())
+                .or_insert_with(|| json!(INC_STATE));
+            create_by
+                .data
+                .entry("slug".to_string())
+                .or_insert_with(|| json!(format!("takeover-{}", Uuid::new_v4())));
+            Ok(OnCreate::new(create_by))
+        }
+    }
+    let mut takeover_hooks = PgHookRegistry::new();
+    takeover_hooks.register("Incident", Arc::new(TakeoverIncidentDefaults))?;
+    let takeover_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(w.pool.clone(), None)),
+        PgServiceConfig {
+            hooks: takeover_hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+    let monitor_records = MonitorRecords::new(w.pool.clone(), takeover_service, &EnvSource::new())
+        .with_run_feed(relay.clone());
+    let identity = MonitorIdentity {
+        id: monitor_id.to_string(),
+        name: Some("Checkout API".to_string()),
+        description: None,
+        slug: Some("checkout-api-1".to_string()),
+        monitor_type: "Website".to_string(),
+    };
+    let resources = MonitorRecordResources::for_evaluation(None);
+    let criteria = json!({
+        "createIncidents": true,
+        "incidents": [{
+            "id": "tpl-1",
+            "title": "Checkout down",
+            "description": "5xx spike",
+            "incidentSeverityId": INC_SEV,
+            "onCallPolicyIds": [POLICY],
+        }]
+    })
+    .as_object()
+    .cloned()
+    .ok_or("criteria must be a JSON object")?;
+    let check = json!({});
+    let opening = Opening {
+        monitor: &identity,
+        monitor_id,
+        project_id: proj_uuid,
+        criteria: &criteria,
+        root_cause: "Monitor offline",
+        check: &check,
+        resources: &resources,
+    };
+    let opened = monitor_records
+        .open_for_criteria(
+            RecordKind::Incident,
+            opening,
+            &[],
+            &DependencySuppression::default(),
+        )
+        .await;
+    assert_eq!(
+        opened.len(),
+        1,
+        "expected monitor take-over to open 1 incident"
+    );
+    let takeover_inc = opened[0];
+    let takeover_feed = w.incident_feed_for(takeover_inc).await?;
+    assert_eq!(
+        takeover_feed,
+        vec![(
+            format!("On-call policy **{}** started paging.", policy_link()),
+            YELLOW.to_string(),
+        )],
+        "monitor take-over must write the started paging entry once"
+    );
+
+    // 2. Waiting run recovery (`recover_waiting_run` called by monitor take-over when an
+    //    existing Waiting run lacks its "is not paging yet" entry): writes once, never twice.
+    let waiting_run = Uuid::new_v4();
+    let future_start = Utc::now() + Duration::hours(4);
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
+               "_id", "projectId", "onCallDutyPolicyId", "triggeredByIncidentId",
+               "status", "statusMessage", "userNotificationEventType",
+               "pagingStartsAt", "version", "createdByActorType", "createdAt", "updatedAt"
+           )
+           VALUES ($1, $2, $3, $4, 'Waiting',
+                   'Waiting for working hours. Paging starts Mon 09:00 (UTC).',
+                   'Incident Created', $5, 1, 'System', now(), now())"#,
+    )
+    .bind(waiting_run)
+    .bind(proj_uuid)
+    .bind(policy_uuid)
+    .bind(inc_uuid)
+    .bind(future_start)
+    .execute(&w.pool)
+    .await?;
+    relay.recover_waiting_run(waiting_run).await;
+    relay.recover_waiting_run(waiting_run).await;
+    let waiting_entry = (
+        format!(
+            "On-call policy **{}** is not paging yet. Waiting for working hours. Paging starts Mon 09:00 (UTC).",
+            policy_link()
+        ),
+        "#3b82f6".to_string(),
+    );
+    let inc_feed = w.feed().await?;
+    assert_eq!(
+        inc_feed.iter().filter(|e| **e == waiting_entry).count(),
+        1,
+        "recover_waiting_run must write the waiting entry exactly once: {inc_feed:?}"
+    );
+
+    // 3. OneUptime AI toolbox `page_on_call_policy`: writes the start entry via the relay.
+    let tools = PgClickHouseToolExecutor::new(
+        w.pool.clone(),
+        None,
+        ToolCallerContext {
+            project_id: proj_uuid,
+            user_id: Some(ada_uuid),
+            ai_run_id: None,
+            allow_mutations: true,
+            allowed_label_ids: Vec::new(),
+            shared_report_of: None,
+        },
+    )
+    .with_run_feed(relay.clone());
+    let mut tool_args = Map::new();
+    tool_args.insert("onCallDutyPolicyId".to_string(), json!(POLICY));
+    tool_args.insert("incidentId".to_string(), json!(INC_1));
+    let tool_outcome = tools
+        .execute_observability_tool(PROJ, "page_on_call_policy", &tool_args)
+        .await?;
+    assert!(
+        tool_outcome.success && tool_outcome.text.contains("executionLogId"),
+        "{tool_outcome:?}"
+    );
+    let ai_tool_entry = (
+        format!("started on-call policy **{}**.", policy_link()),
+        YELLOW.to_string(),
+    );
+    let inc_feed = w.feed().await?;
+    assert_eq!(
+        inc_feed.iter().filter(|e| **e == ai_tool_entry).count(),
+        1,
+        "AI toolbox page_on_call_policy must write the start entry once: {inc_feed:?}"
+    );
+    let ai_actor: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "userId" FROM "IncidentFeed"
+           WHERE "incidentId" = $1 AND "feedInfoInMarkdown" = $2"#,
+    )
+    .bind(inc_uuid)
+    .bind(&ai_tool_entry.0)
+    .fetch_one(&w.pool)
+    .await?;
+    assert_eq!(ai_actor, Some(ada_uuid));
+
+    // 4. OneUptime AI "Page now" hold release (`release_first_responder_holds_in_pg_with_feed`):
+    //    writes the "started paging early" entry immediately and never duplicates on worker tick.
+    let ai_held_run = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
+               "_id", "projectId", "onCallDutyPolicyId", "triggeredByIncidentId",
+               "status", "statusMessage", "userNotificationEventType",
+               "pagingStartsAt", "aiHoldOutcome",
+               "version", "createdByActorType", "createdAt", "updatedAt"
+           )
+           VALUES ($1, $2, $3, $4, 'Waiting',
+                   'Waiting for OneUptime AI. Paging starts 02:10 (UTC) unless it resolves this.',
+                   'Incident Created', $5, 'Holding', 1, 'System', now(), now())"#,
+    )
+    .bind(ai_held_run)
+    .bind(proj_uuid)
+    .bind(policy_uuid)
+    .bind(inc_uuid)
+    .bind(future_start)
+    .execute(&w.pool)
+    .await?;
+    let released = release_first_responder_holds_in_pg_with_feed(
+        &w.pool,
+        proj_uuid,
+        false,
+        inc_uuid,
+        "Page now pressed",
+        Utc::now(),
+        Some(&relay),
+    )
+    .await?;
+    assert_eq!(released, 1);
+    let early_entry = (
+        format!(
+            "On-call policy **{}** started paging early. Page now pressed.",
+            policy_link()
+        ),
+        YELLOW.to_string(),
+    );
+    let inc_feed = w.feed().await?;
+    assert_eq!(
+        inc_feed.iter().filter(|e| **e == early_entry).count(),
+        1,
+        "AI hold release must immediately write started-early entry once: {inc_feed:?}"
+    );
+    // Running the worker next must NOT duplicate the started-early entry.
+    w.tick_runs(Utc::now() + Duration::seconds(5)).await?;
+    let inc_feed_after = w.feed().await?;
+    assert_eq!(
+        inc_feed_after.iter().filter(|e| **e == early_entry).count(),
+        1,
+        "worker tick must not duplicate AI hold release entry: {inc_feed_after:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn waiting_run_started_early_on_record_change_writes_early_reason_and_skips_protected_runs(
+) -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let proj_uuid = Uuid::parse_str(PROJ)?;
+    let policy_uuid = Uuid::parse_str(POLICY)?;
+
+    // Seed Alert states, Low & Critical severities, an archived policy, a "P1 alerts" rule
+    // (Right Away for Critical), and an Alert currently at Low severity.
+    let alert_state_open = Uuid::new_v4();
+    let sev_low = Uuid::new_v4();
+    let sev_p1 = Uuid::new_v4();
+    let alert_id = Uuid::new_v4();
+    let archived_policy = Uuid::new_v4();
+    let p1_rule_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "AlertState" ("_id", "projectId", "name", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Triggered', '#dc2626', 1, true, false, false, 1, 'System', now(), now())"#,
+    )
+    .bind(alert_state_open)
+    .bind(proj_uuid)
+    .execute(&w.pool)
+    .await?;
+    for (sev_id, name, slug, order) in [
+        (sev_low, "Low", "low-1", 3),
+        (sev_p1, "Critical", "crit-1", 1),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, '#dc2626', $5, 1, 'System', now(), now())"#,
+        )
+        .bind(sev_id)
+        .bind(proj_uuid)
+        .bind(name)
+        .bind(slug)
+        .bind(order)
+        .execute(&w.pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "isArchived", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Retired', 'retired-1', true, 1, 'System', now(), now())"#,
+    )
+    .bind(archived_policy)
+    .bind(proj_uuid)
+    .execute(&w.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Alert" ("_id", "projectId", "title", "description", "currentAlertStateId", "alertSeverityId", "alertNumber", "alertNumberWithPrefix", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'High latency', 'p99 elevated', $3, $4, 1, 'ALT-1', 1, 'System', now(), now())"#,
+    )
+    .bind(alert_id)
+    .bind(proj_uuid)
+    .bind(alert_state_open)
+    .bind(sev_low)
+    .execute(&w.pool)
+    .await?;
+    // AlertOnCallRule "P1 alerts" -> Right Away -> Payments + Retired policies when severity == Critical.
+    sqlx::query(
+        r#"INSERT INTO "AlertOnCallRule" ("_id", "projectId", "name", "isEnabled", "pageAs", "whenToPage", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'P1 alerts', true, 'Responders', 'Right Away', 1, 'System', now(), now())"#,
+    )
+    .bind(p1_rule_id)
+    .bind(proj_uuid)
+    .execute(&w.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertOnCallRuleAlertSeverity" ("alertOnCallRuleId", "alertSeverityId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(p1_rule_id)
+    .bind(sev_p1)
+    .execute(&w.pool)
+    .await?;
+    for pid in [policy_uuid, archived_policy] {
+        sqlx::query(
+            r#"INSERT INTO "AlertOnCallRuleOnCallDutyPolicy" ("alertOnCallRuleId", "onCallDutyPolicyId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(p1_rule_id)
+        .bind(pid)
+        .execute(&w.pool)
+        .await?;
+    }
+
+    // Three waiting runs on the alert:
+    //  - `working_hours_run`: held for working hours -> MUST start early with exact reason.
+    //  - `on_call_hours_run`: waiting for a schedule's on-call hours -> MUST stay Waiting.
+    //  - `archived_run`: archived policy -> MUST stay Waiting for the worker to end.
+    let working_hours_run = Uuid::new_v4();
+    let on_call_hours_run = Uuid::new_v4();
+    let archived_run = Uuid::new_v4();
+    let future_start = Utc::now() + Duration::hours(6);
+    for (run_id, pid, msg) in [
+        (
+            working_hours_run,
+            policy_uuid,
+            "Waiting for working hours. Paging starts Mon 09:00 (UTC).",
+        ),
+        (
+            on_call_hours_run,
+            policy_uuid,
+            "Waiting for on-call hours. Paging starts Mon 08:00 (Europe/Copenhagen).",
+        ),
+        (
+            archived_run,
+            archived_policy,
+            "Waiting for working hours. Paging starts Mon 09:00 (UTC).",
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
+                   "_id", "projectId", "onCallDutyPolicyId", "triggeredByAlertId",
+                   "status", "statusMessage", "userNotificationEventType",
+                   "pagingStartsAt", "version", "createdByActorType", "createdAt", "updatedAt"
+               )
+               VALUES ($1, $2, $3, $4, 'Waiting', $5, 'Alert Created', $6, 1, 'System', now(), now())"#,
+        )
+        .bind(run_id)
+        .bind(proj_uuid)
+        .bind(pid)
+        .bind(alert_id)
+        .bind(msg)
+        .bind(future_start)
+        .execute(&w.pool)
+        .await?;
+    }
+
+    // Upgrade the alert's severity to Critical via `PgService` (exact production hook path!).
+    let alert_table = find_table("Alert").ok_or("Alert table missing")?;
+    let mut query = Map::new();
+    query.insert("_id".to_string(), json!(alert_id.to_string()));
+    let mut data = Map::new();
+    data.insert("alertSeverityId".to_string(), json!(sev_p1.to_string()));
+    w.service
+        .update_by(
+            alert_table,
+            UpdateBy::new(query, data, InteractionProps::root()),
+        )
+        .await?;
+
+    let (wh_status, wh_reason): (String, Option<String>) = sqlx::query_as(
+        r#"SELECT "status", "pagingStartedEarlyReason"
+           FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1"#,
+    )
+    .bind(working_hours_run)
+    .fetch_one(&w.pool)
+    .await?;
+    assert_eq!(wh_status, "Scheduled");
+    assert_eq!(
+        wh_reason.as_deref(),
+        Some(r#"The alert now matches on-call rule "P1 alerts", which pages right away."#)
+    );
+
+    // Protected waiting runs stayed Waiting.
+    for protected in [on_call_hours_run, archived_run] {
+        let status: String = sqlx::query_scalar(
+            r#"SELECT "status" FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1"#,
+        )
+        .bind(protected)
+        .fetch_one(&w.pool)
+        .await?;
+        assert_eq!(status, "Waiting", "run {protected} should remain Waiting");
+    }
+
+    // Alert feed immediately shows the exact Node "started paging early" entry once.
+    let expected_early = (
+        format!(
+            "On-call policy **{}** started paging early. The alert now matches on-call rule \"P1 alerts\", which pages right away.",
+            policy_link()
+        ),
+        YELLOW.to_string(),
+    );
+    assert_eq!(w.alert_feed(alert_id).await?, vec![expected_early.clone()]);
+
+    // Worker tick promotes and pages Level 1 WITHOUT duplicating the early-start entry.
+    w.tick_runs(Utc::now() + Duration::seconds(5)).await?;
+    let feed_after = w.alert_feed(alert_id).await?;
+    assert_eq!(
+        feed_after.iter().filter(|e| **e == expected_early).count(),
+        1,
+        "worker tick must not duplicate the started-early entry: {feed_after:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn page_again_writes_nodes_paged_again_entry_including_last() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let proj_uuid = Uuid::parse_str(PROJ)?;
+    let policy_uuid = Uuid::parse_str(POLICY)?;
+    let inc_uuid = Uuid::parse_str(INC_1)?;
+    let ada_uuid = Uuid::parse_str(ADA)?;
+
+    // Configure 30-minute acknowledgement timeout on Payments policy.
+    sqlx::query(
+        r#"UPDATE "OnCallDutyPolicy"
+           SET "acknowledgementTimeoutInMinutes" = 30
+           WHERE "_id" = $1"#,
+    )
+    .bind(policy_uuid)
+    .execute(&w.pool)
+    .await?;
+
+    // Seed an acknowledged state and move the incident into it (acknowledged, NOT resolved).
+    let ack_state = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Acknowledged', 'acknowledged-1', '#f59e0b', 2, false, true, false, 1, 'System', now(), now())"#,
+    )
+    .bind(ack_state)
+    .bind(proj_uuid)
+    .execute(&w.pool)
+    .await?;
+    sqlx::query(r#"UPDATE "Incident" SET "currentIncidentStateId" = $1 WHERE "_id" = $2"#)
+        .bind(ack_state)
+        .bind(inc_uuid)
+        .execute(&w.pool)
+        .await?;
+
+    // Run 1: acknowledged by Ada 31 minutes ago -> triggers page again (1 of 5).
+    let now = Utc::now();
+    let ack_at = now - Duration::minutes(31);
+    let run_1 = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
+               "_id", "projectId", "onCallDutyPolicyId", "triggeredByIncidentId",
+               "status", "statusMessage", "userNotificationEventType",
+               "acknowledgedByUserId", "acknowledgedAt", "acknowledgementTimeoutStartedAt",
+               "pageAgainNumber", "version", "createdByActorType", "createdAt", "updatedAt"
+           )
+           VALUES ($1, $2, $3, $4, 'Execution Completed',
+                   'Execution completed because incident is acknowledged or resolved.',
+                   'Incident Created', $5, $6, $6, 0, 1, 'System', $6, $6)"#,
+    )
+    .bind(run_1)
+    .bind(proj_uuid)
+    .bind(policy_uuid)
+    .bind(inc_uuid)
+    .bind(ada_uuid)
+    .bind(ack_at)
+    .execute(&w.pool)
+    .await?;
+
+    let run_messages = RunMessageConfig::default();
+    let report = page_again_after_ack_timeout(
+        PageAgainDeps {
+            pool: &w.pool,
+            cache: w.cache.as_ref(),
+            oncall_store: Arc::clone(&w.store),
+            dispatcher: Arc::clone(&w.dispatcher),
+            run_message_config: &run_messages,
+        },
+        now,
+        &|| false,
+    )
+    .await?;
+    assert_eq!(report.paged_again, 1, "{report:?}");
+
+    let expected_first = (
+        format!(
+            "On-call policy **{}** is paging again (1 of 5): the incident is still not resolved 30 minutes after **{}** acknowledged it.",
+            policy_link(),
+            person("Ada Lovelace", ADA)
+        ),
+        YELLOW.to_string(),
+    );
+    let feed = w.feed().await?;
+    assert!(
+        feed.contains(&expected_first),
+        "expected Node's page-again (1 of 5) feed entry, got: {feed:?}"
+    );
+
+    // Mark the 1st page-again run completed and add 3 more completed page-again runs (so 4 prior
+    // page-again runs exist and none are actively paging), then arm the 4th run's clock so the
+    // next tick fires the 5th and last page again `(5 of 5 — last)`.
+    sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyExecutionLog"
+           SET "status" = 'Execution Completed'
+           WHERE "triggeredByIncidentId" = $1
+             AND "status" IN ('Scheduled', 'Started', 'Executing')"#,
+    )
+    .bind(inc_uuid)
+    .execute(&w.pool)
+    .await?;
+    for num in [2_i32, 3, 4] {
+        let prev_run = Uuid::new_v4();
+        let clock_col = if num == 4 { Some(ack_at) } else { None };
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
+                   "_id", "projectId", "onCallDutyPolicyId", "triggeredByIncidentId",
+                   "status", "statusMessage", "userNotificationEventType",
+                   "acknowledgedByUserId", "acknowledgedAt", "acknowledgementTimeoutStartedAt",
+                   "pageAgainNumber", "version", "createdByActorType", "createdAt", "updatedAt"
+               )
+               VALUES ($1, $2, $3, $4, 'Execution Completed',
+                       'Execution completed because incident is acknowledged or resolved.',
+                       'Incident Created', $5, $6, $7, $8, 1, 'System', $6, $6)"#,
+        )
+        .bind(prev_run)
+        .bind(proj_uuid)
+        .bind(policy_uuid)
+        .bind(inc_uuid)
+        .bind(ada_uuid)
+        .bind(ack_at)
+        .bind(clock_col)
+        .bind(num)
+        .execute(&w.pool)
+        .await?;
+    }
+
+    let report_5 = page_again_after_ack_timeout(
+        PageAgainDeps {
+            pool: &w.pool,
+            cache: w.cache.as_ref(),
+            oncall_store: Arc::clone(&w.store),
+            dispatcher: Arc::clone(&w.dispatcher),
+            run_message_config: &run_messages,
+        },
+        now,
+        &|| false,
+    )
+    .await?;
+    assert_eq!(report_5.paged_again, 1, "{report_5:?}");
+
+    let expected_last = (
+        format!(
+            "On-call policy **{}** is paging again (5 of 5, the last time): the incident is still not resolved 30 minutes after **{}** acknowledged it.",
+            policy_link(),
+            person("Ada Lovelace", ADA)
+        ),
+        YELLOW.to_string(),
+    );
+    let feed_5 = w.feed().await?;
+    assert!(
+        feed_5.contains(&expected_last),
+        "expected Node's page-again (5 of 5 — last) feed entry, got: {feed_5:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_initial_feed_entry_is_recovered_by_worker_ending_and_escalation() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let relay = w.run_feed_relay();
+    let proj_uuid = Uuid::parse_str(PROJ)?;
+    let policy_uuid = Uuid::parse_str(POLICY)?;
+    let inc_uuid = Uuid::parse_str(INC_1)?;
+    let started_entry = (
+        format!("On-call policy **{}** started paging.", policy_link()),
+        YELLOW.to_string(),
+    );
+
+    // Helper trigger to make `IncidentFeed` inserts fail transiently.
+    let install_fail_trigger = |pool: PgPool| async move {
+        sqlx::raw_sql(
+            r#"CREATE OR REPLACE FUNCTION fail_incident_feed_insert() RETURNS trigger AS $$
+               BEGIN RAISE EXCEPTION 'transient incident feed failure'; END $$ LANGUAGE plpgsql;
+               CREATE TRIGGER fail_incident_feed_insert BEFORE INSERT ON "IncidentFeed"
+               FOR EACH ROW EXECUTE FUNCTION fail_incident_feed_insert();"#,
+        )
+        .execute(&pool)
+        .await
+    };
+    let drop_fail_trigger = |pool: PgPool| async move {
+        sqlx::raw_sql(
+            r#"DROP TRIGGER IF EXISTS fail_incident_feed_insert ON "IncidentFeed";
+               DROP FUNCTION IF EXISTS fail_incident_feed_insert();"#,
+        )
+        .execute(&pool)
+        .await
+    };
+
+    // Case A: Initial feed write fails on creation -> remembered in `OnCallRunStartedFeedPending`
+    // -> worker tick recovers the entry once and clears the pending marker.
+    let run_a = Uuid::new_v4();
+    let now = Utc::now();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
+               "_id", "projectId", "onCallDutyPolicyId", "triggeredByIncidentId",
+               "status", "statusMessage", "userNotificationEventType",
+               "lastExecutedEscalationRuleId", "lastExecutedEscalationRuleOrder",
+               "lastEscalationRuleExecutedAt", "executeNextEscalationRuleInMinutes",
+               "version", "createdByActorType", "createdAt", "updatedAt"
+           )
+           VALUES ($1, $2, $3, $4, 'Executing', 'Executed level 1.',
+                   'Incident Created', $5, 1, $6, 30, 1, 'System', $6, $6)"#,
+    )
+    .bind(run_a)
+    .bind(proj_uuid)
+    .bind(policy_uuid)
+    .bind(inc_uuid)
+    .bind(Uuid::parse_str(RULE_1)?)
+    .bind(now)
+    .execute(&w.pool)
+    .await?;
+
+    install_fail_trigger(w.pool.clone()).await?;
+    relay.tell_run(run_a, OnCallRunFeedNews::Created).await;
+    drop_fail_trigger(w.pool.clone()).await?;
+
+    assert!(w.feed().await?.is_empty(), "feed insert should have failed");
+    let pending = read_started_feed_pending(w.cache.as_ref(), &run_a.to_string()).await;
+    assert_eq!(
+        pending.as_ref().map(|p| (p.kind, p.failed_tries)),
+        Some((StartedFeedKind::Started, 1)),
+        "failed start feed entry must be remembered in OnCallRunStartedFeedPending: {pending:?}"
+    );
+
+    // Worker tick recovers the missing start entry and clears the cache marker.
+    w.tick_runs(now + Duration::minutes(1)).await?;
+    assert_eq!(w.feed().await?, vec![started_entry.clone()]);
+    assert!(
+        read_started_feed_pending(w.cache.as_ref(), &run_a.to_string())
+            .await
+            .is_none(),
+        "pending marker must be forgotten once recovered"
+    );
+    // A second worker tick does not duplicate it.
+    w.tick_runs(now + Duration::minutes(2)).await?;
+    assert_eq!(w.feed().await?, vec![started_entry.clone()]);
+
+    // Case B: Run ends BEFORE the next worker tick -> `tell_status` recovers the pending start
+    // entry FIRST, then writes the stopped entry so the feed stays in chronological order.
+    sqlx::query(r#"DELETE FROM "IncidentFeed""#)
+        .execute(&w.pool)
+        .await?;
+    let run_b = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
+               "_id", "projectId", "onCallDutyPolicyId", "triggeredByIncidentId",
+               "status", "statusMessage", "userNotificationEventType",
+               "version", "createdByActorType", "createdAt", "updatedAt"
+           )
+           VALUES ($1, $2, $3, $4, 'Scheduled', 'Scheduled for execution.',
+                   'Incident Created', 1, 'System', $5, $5)"#,
+    )
+    .bind(run_b)
+    .bind(proj_uuid)
+    .bind(policy_uuid)
+    .bind(inc_uuid)
+    .bind(now)
+    .execute(&w.pool)
+    .await?;
+
+    install_fail_trigger(w.pool.clone()).await?;
+    relay.tell_run(run_b, OnCallRunFeedNews::Created).await;
+    drop_fail_trigger(w.pool.clone()).await?;
+    assert!(
+        read_started_feed_pending(w.cache.as_ref(), &run_b.to_string())
+            .await
+            .is_some()
+    );
+
+    sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyExecutionLog"
+           SET "status" = 'Execution Completed',
+               "statusMessage" = 'Execution completed because incident is acknowledged or resolved.'
+           WHERE "_id" = $1"#,
+    )
+    .bind(run_b)
+    .execute(&w.pool)
+    .await?;
+    relay
+        .tell_run(run_b, OnCallRunFeedNews::StatusWritten)
+        .await;
+
+    let stopped_handled = (
+        format!(
+            "On-call policy **{}** stopped paging because the incident is acknowledged or resolved.",
+            policy_link()
+        ),
+        GREEN.to_string(),
+    );
+    assert_eq!(
+        w.feed().await?,
+        vec![started_entry.clone(), stopped_handled],
+        "ending a run with a pending start entry must write start before stopped"
+    );
+    assert!(
+        read_started_feed_pending(w.cache.as_ref(), &run_b.to_string())
+            .await
+            .is_none()
+    );
+
+    // Case C: `recover_started_feed_entry_for_escalation` on a handed-over `Scheduled` run
+    // with NO cache marker: worker ensures the start entry is written BEFORE Level 1 pages Ada.
+    sqlx::query(r#"DELETE FROM "IncidentFeed""#)
+        .execute(&w.pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyExecutionLog"
+           SET "status" = 'Execution Completed'
+           WHERE "_id" = $1"#,
+    )
+    .bind(run_a)
+    .execute(&w.pool)
+    .await?;
+    let run_c = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
+               "_id", "projectId", "onCallDutyPolicyId", "triggeredByIncidentId",
+               "status", "statusMessage", "userNotificationEventType",
+               "pagingStartsAt", "version", "createdByActorType", "createdAt", "updatedAt"
+           )
+           VALUES ($1, $2, $3, $4, 'Scheduled', 'Scheduled for execution.',
+                   'Incident Created', $5, 1, 'System', $5, $5)"#,
+    )
+    .bind(run_c)
+    .bind(proj_uuid)
+    .bind(policy_uuid)
+    .bind(inc_uuid)
+    .bind(now)
+    .execute(&w.pool)
+    .await?;
+
+    w.tick_runs(now + Duration::minutes(3)).await?;
+    let feed_c = w.feed().await?;
+    assert_eq!(
+        feed_c.len(),
+        2,
+        "expected [started paging, paging Ada]: {feed_c:?}"
+    );
+    assert_eq!(feed_c[0], started_entry);
+    assert_eq!(
+        feed_c[1],
+        (
+            format!(
+                "On-call policy **{}** is paging **{}** via email at **Level 1 of 2**.",
+                policy_link(),
+                person("Ada Lovelace", ADA)
+            ),
+            GREEN.to_string()
+        )
+    );
     Ok(())
 }

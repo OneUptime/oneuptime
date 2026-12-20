@@ -8,6 +8,7 @@
 //! each account in words it can act on.
 
 use super::aws::{cost_accounts, cost_region, is_organization, send_json, sts_region, JsonCall};
+use super::commitment_inventory::read_aws_commitment_inventory;
 use super::commitments::{
     read_aws_commitments, summary, AwsCommitmentCall, AWS_GOV_CLOUD_COMMITMENTS,
 };
@@ -367,6 +368,7 @@ async fn read_recommendations(
                 warnings: Vec::new(),
                 complete: true,
                 commitments: Vec::new(),
+                commitment_inventory: None,
             })
         }
         Err(ReadError::Cloud(error)) if error.kind == FailureKind::Authentication => Err(error),
@@ -465,11 +467,17 @@ pub async fn read_savings(
         .filter(|message| !message.is_empty())
         .map(str::to_string);
     if !account_id.is_empty() {
-        result.commitments.push((account_id, commitments));
+        result.commitments.push((account_id.clone(), commitments));
     }
     if let (false, Some(message)) = (reading, message) {
         result.warnings.push(message);
     }
+    // Every plan and reservation, with its term, end and use (`AwsCommitmentInventory`).
+    let inventory = read_aws_commitment_inventory(call, now, &account_id, organization).await?;
+    if let Some(message) = inventory.message.as_ref().filter(|m| !m.is_empty()) {
+        result.warnings.push(message.clone());
+    }
+    result.commitment_inventory = Some(inventory);
     Ok(result)
 }
 

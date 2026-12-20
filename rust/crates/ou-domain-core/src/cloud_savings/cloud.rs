@@ -319,6 +319,25 @@ impl Endpoints {
         }
     }
 
+    /// Savings Plans' endpoint and signing Region for `cost_region`
+    /// (`getAwsSavingsPlansEndpoint`): one global endpoint signed for `us-east-1` in the
+    /// commercial partition; the Region's own host elsewhere (China at
+    /// `savingsplans.cn-northwest-1.amazonaws.com.cn`).
+    pub fn aws_savings_plans(&self, cost_region: &str) -> (String, String) {
+        let trimmed = cost_region.trim();
+        let lower = trimmed.to_lowercase();
+        let is_commercial = !lower.starts_with("cn-") && !lower.starts_with("us-gov-");
+        if is_commercial {
+            let base = match &self.local_base {
+                Some(base) => format!("{base}/aws/savingsplans/us-east-1/"),
+                None => "https://savingsplans.amazonaws.com/".to_string(),
+            };
+            (base, "us-east-1".to_string())
+        } else {
+            (self.aws("savingsplans", trimmed), trimmed.to_string())
+        }
+    }
+
     /// Where Microsoft Entra ID hands out a token, for the cloud the connection names.
     pub fn azure_login(&self, us_government: bool) -> String {
         match &self.local_base {
@@ -442,6 +461,22 @@ impl Endpoints {
         match &self.local_base {
             Some(base) => format!("{base}/gcp-resource-manager"),
             None => "https://cloudresourcemanager.googleapis.com/v3".to_string(),
+        }
+    }
+
+    /// Resource Manager's API (v1), where `projects:testIamPermissions` is asked.
+    pub fn gcp_resource_manager_v1(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-resource-manager-v1"),
+            None => "https://cloudresourcemanager.googleapis.com/v1".to_string(),
+        }
+    }
+
+    /// Network Security's API (v1), where Cloud Armor Enterprise address groups live.
+    pub fn gcp_network_security(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-network-security"),
+            None => "https://networksecurity.googleapis.com/v1".to_string(),
         }
     }
 }

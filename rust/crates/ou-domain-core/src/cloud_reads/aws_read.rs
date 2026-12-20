@@ -33,8 +33,10 @@
 //! listing found, one split by a dimension reads a series per value, and each addition's unit is
 //! learned in the call that reads it.
 //!
-//! What this read does not do yet, which Node's did (#14927): leave to a stream the metrics it
-//! writes.
+//! While an account's Firehose metric stream delivers a namespace (`aws_stream_coverage`), the
+//! read leaves the key metrics its stack carries to the stream (reading health/headline metrics
+//! from CloudWatch only when the stream's `CloudStreamReadings` are not fresh, and saying so),
+//! and skips added metrics in namespaces streamed whole (`everyMetric: true`).
 
 use super::aws_added::{
     added_key_metric, is_unit_probe_result, own_dimensions, pick_split_series, plan_unit_probes,
@@ -65,6 +67,11 @@ use crate::cloud_savings::cloud::{split_list, CloudError, ConnectionSettings, Fa
 use crate::cloud_savings::clouds::Clouds;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
+use ou_telemetry::aws_stream_stack::{
+    is_aws_key_metric_left_to_stream, is_aws_namespace_streamed_whole, AwsStreamCoverage,
+};
+use ou_telemetry::cloud_health_catalog::is_reading_of_type;
+use ou_telemetry::cloud_stream_readings::streamed_reading_source;
 use ou_telemetry::discovery::cloud_monitored::MonitoredResource;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -144,6 +151,11 @@ pub struct AwsReadAsk<'a> {
     pub budget: &'a ReadBudget,
     /// What people added to the reads, beyond the key metrics (`CloudConnection.addedMetrics`).
     pub added_metrics: &'a [CloudAddedMetric],
+    /// Active AWS Firehose stream coverage for this connection (`awsStreamCoverage`), if any.
+    pub aws_stream_coverage: Option<&'a AwsStreamCoverage>,
+    /// Lowercase `"{account}|{region}"` sources whose `CloudStreamReadings` are fresh
+    /// (`awsStreamedReadingSources`), when loaded for a streaming AWS connection.
+    pub aws_streamed_reading_sources: Option<&'a HashSet<String>>,
 }
 
 /// One series a read reads: the listed series, its key metric, and its resource.
@@ -766,6 +778,75 @@ impl Groups {
     }
 }
 
+/// Filters `series` to those `GetMetricData` must still read (`getAwsSeriesToRead`): skips key
+/// metrics left to an active AWS stream unless the metric is a resource health/headline reading
+/// whose account and Region have no fresh `CloudStreamReadings`.
+fn get_aws_series_to_read<'a>(
+    series: &'a [Series],
+    account_id: &str,
+    coverage: Option<&AwsStreamCoverage>,
+    streamed_reading_sources: Option<&HashSet<String>>,
+) -> Vec<&'a Series> {
+    let Some(coverage) = coverage.filter(|cov| !cov.is_empty()) else {
+        return series.iter().collect();
+    };
+    series
+        .iter()
+        .filter(|entry| {
+            if !is_aws_key_metric_left_to_stream(
+                coverage,
+                account_id,
+                &entry.resource.region,
+                &entry.metric.namespace,
+                &entry.key_metric,
+            ) {
+                return true;
+            }
+            let stored_name =
+                aws_catalog::stored_metric_name(&entry.metric.namespace, &entry.metric.metric_name);
+            is_reading_of_type("aws", &entry.resource.resource_type, &stored_name)
+                && !streamed_reading_sources.is_some_and(|fresh| {
+                    fresh.contains(&streamed_reading_source(account_id, &entry.resource.region))
+                })
+        })
+        .collect()
+}
+
+/// Regions whose active AWS stream carries health/headline metrics that were still read from
+/// CloudWatch because their `CloudStreamReadings` were not fresh
+/// (`getAwsRegionsReadForStreamedHealth`), in first-seen order.
+fn get_aws_regions_read_for_streamed_health(
+    series: &[Series],
+    account_id: &str,
+    coverage: Option<&AwsStreamCoverage>,
+    streamed_reading_sources: &HashSet<String>,
+) -> Vec<String> {
+    let mut regions = Vec::new();
+    let Some(coverage) = coverage.filter(|cov| !cov.is_empty()) else {
+        return regions;
+    };
+    for entry in series {
+        let region = &entry.resource.region;
+        if regions.iter().any(|existing| existing == region) {
+            continue;
+        }
+        let stored_name =
+            aws_catalog::stored_metric_name(&entry.metric.namespace, &entry.metric.metric_name);
+        if is_aws_key_metric_left_to_stream(
+            coverage,
+            account_id,
+            region,
+            &entry.metric.namespace,
+            &entry.key_metric,
+        ) && is_reading_of_type("aws", &entry.resource.resource_type, &stored_name)
+            && !streamed_reading_sources.contains(&streamed_reading_source(account_id, region))
+        {
+            regions.push(region.clone());
+        }
+    }
+    regions
+}
+
 /// Reads one AWS account (`readOneAccount`): signs in, sweeps for where resources are when
 /// that is due, lists the key metrics' series and reads their values since the last read.
 /// A refused credential or permission fails the read; anything else is a warning.
@@ -779,6 +860,8 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
         now,
         budget,
         added_metrics,
+        aws_stream_coverage,
+        aws_streamed_reading_sources,
     } = ask;
     let mut state = state.clone();
     let mut warnings: Vec<String> = Vec::new();
@@ -949,7 +1032,43 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
         }
     }
 
-    // 3. Their values since the last read, per period.
+    // 3. Their values since the last read, per period - leaving to active AWS streams the key
+    //    metrics their stacks carry (reading health metrics only when streamed readings are not
+    //    fresh) and the added metrics of namespaces streamed whole (`everyMetric: true`).
+    if let Some(fresh_sources) = aws_streamed_reading_sources {
+        let read_for_health = get_aws_regions_read_for_streamed_health(
+            &series,
+            &account_id,
+            aws_stream_coverage,
+            fresh_sources,
+        );
+        if !read_for_health.is_empty() {
+            warnings.push(format!(
+                "The streams sent no resource health from {} lately, so it was read from CloudWatch.",
+                read_for_health.join(", ")
+            ));
+        }
+    }
+    let to_read: Vec<&Series> = get_aws_series_to_read(
+        &series,
+        &account_id,
+        aws_stream_coverage,
+        aws_streamed_reading_sources,
+    )
+    .into_iter()
+    .filter(|entry| {
+        !(entry.added_key.is_some()
+            && aws_stream_coverage.is_some_and(|coverage| {
+                is_aws_namespace_streamed_whole(
+                    coverage,
+                    &account_id,
+                    &entry.resource.region,
+                    &entry.metric.namespace,
+                )
+            }))
+    })
+    .collect();
+
     let mut cursors: Map<String, Value> = state
         .get("cursors")
         .and_then(Value::as_object)
@@ -957,6 +1076,7 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
         .unwrap_or_default();
     let mut groups = Groups::default();
     let mut reported: HashSet<String> = HashSet::new();
+    // Every listed series' period, read or not: its cursor moves on either way.
     let mut periods: Vec<i64> = series
         .iter()
         .map(|entry| entry.key_metric.period_seconds)
@@ -978,7 +1098,7 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
         };
         let mut regions: Vec<String> = Vec::new();
         let mut by_region: HashMap<String, Vec<&Series>> = HashMap::new();
-        for entry in series
+        for &entry in to_read
             .iter()
             .filter(|entry| entry.key_metric.period_seconds == period_seconds)
         {

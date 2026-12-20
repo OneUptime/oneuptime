@@ -31,6 +31,8 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::ai_rules::{telemetry_rules, telemetry_work, RuleFix, RuleService, TelemetryRule};
+use crate::insight_scan::correlator::is_duplicate_fix_suppressed;
+use crate::insight_scan::impact_priority::{compare_impact_priority, score_persisted_insight};
 use crate::investigation_card::{database, AiRunRefusal, CardError, AI_OFF};
 use crate::investigation_report::{did_not_finish, iso_date, TERMINAL_RUN_STATUSES};
 use crate::investigation_start::InvestigationStarter;
@@ -567,8 +569,9 @@ pub async fn start_waiting_triages(
         return Ok(0);
     }
     let now = Utc::now();
-    let waiting = sqlx::query(
+    let mut waiting = sqlx::query(
         r#"SELECT i."_id", i."insightType", i."telemetryServiceId", i."firstSeenAt", i."lastSeenAt",
+                  i."fingerprint", i."title", i."severity", i."occurrenceCount", i."evidence",
                   i."triageAiRunId" IS NOT NULL AS "isStarted", i."fixAiRunId" IS NOT NULL AS "hasFix",
                   (SELECT COUNT(*) FROM "AIRun" r
                     WHERE r."triggeredByAiInsightId" = i."_id" AND r."runType" = 'Investigation'
@@ -588,10 +591,53 @@ pub async fn start_waiting_triages(
     .bind(MAX_INSIGHTS_PER_LOOK)
     .fetch_all(pool)
     .await?;
+    // Rank untriaged insights by persisted business & user impact priority before queueing.
+    waiting.sort_by(|a, b| {
+        let score_of = |row: &sqlx::postgres::PgRow| {
+            let id = row.try_get::<Uuid, _>("_id").ok().map(|u| u.to_string());
+            let fp = row
+                .try_get::<Option<String>, _>("fingerprint")
+                .ok()
+                .flatten();
+            let title = row.try_get::<Option<String>, _>("title").ok().flatten();
+            let sev = row.try_get::<Option<String>, _>("severity").ok().flatten();
+            let occ = row
+                .try_get::<Option<i32>, _>("occurrenceCount")
+                .ok()
+                .flatten()
+                .map(|c| f64::from(c.max(0)));
+            let detected_ms = row
+                .try_get::<Option<DateTime<Utc>>, _>("lastSeenAt")
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    row.try_get::<Option<DateTime<Utc>>, _>("firstSeenAt")
+                        .ok()
+                        .flatten()
+                })
+                .map_or(0, |dt| dt.timestamp_millis());
+            let evidence = row.try_get::<Option<Value>, _>("evidence").ok().flatten();
+            score_persisted_insight(
+                id.as_deref(),
+                fp.as_deref(),
+                title.as_deref(),
+                sev.as_deref(),
+                occ,
+                detected_ms,
+                evidence.as_ref(),
+            )
+        };
+        compare_impact_priority(&score_of(a), &score_of(b))
+    });
     let mut rules: HashMap<&'static str, Vec<TelemetryRule>> = HashMap::new();
     let mut queued = 0;
     for insight in waiting {
         let insight_id: Uuid = insight.try_get("_id")?;
+        let evidence: Option<Value> = insight.try_get("evidence")?;
+        // Correlated secondary siblings defer automatic triage to the episode primary.
+        if is_duplicate_fix_suppressed(evidence.as_ref()) {
+            continue;
+        }
         let insight_type: String = insight.try_get("insightType")?;
         let llm_provider_id = match switches.who_works_on(&insight_type)? {
             WorkedOnBy::Nobody => continue,

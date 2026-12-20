@@ -30,6 +30,10 @@ const API: &str = "https://api.cloudflare.com/client/v4";
 const TOKEN_STEP: &str = "Cloudflare API token check";
 const ZONES_STEP: &str = "Cloudflare zones request";
 pub(super) const ANALYTICS_STEP: &str = "Cloudflare GraphQL Analytics request";
+const LISTS_STEP: &str = "Cloudflare lists request";
+const RULES_STEP: &str = "Cloudflare custom rules request";
+const ACCESS_RULES_STEP: &str = "Cloudflare IP Access Rules request";
+pub(super) const CUSTOM_RULES_PHASE: &str = "http_request_firewall_custom";
 
 const ZONES_PER_PAGE: &str = "50";
 /// What the GraphQL API asks to wait when its budget is spent.
@@ -47,6 +51,10 @@ pub(super) enum FailureKind {
     RateLimited,
     Unavailable,
     Unreachable,
+    BadRequest,
+    NotFound,
+    Busy,
+    LimitReached,
     Other,
 }
 
@@ -55,6 +63,10 @@ pub(super) enum FailureKind {
 pub(super) struct Failure {
     pub error: Box<ConnectorError>,
     pub kind: FailureKind,
+    /// The HTTP status, or 0 when nothing answered.
+    pub status: u16,
+    /// Cloudflare's numeric error codes, where present.
+    pub codes: Vec<u64>,
     /// How long Cloudflare asked to wait.
     pub wait: Option<Duration>,
     /// The zones it named as ones the token may not read.
@@ -66,12 +78,15 @@ impl Failure {
         Self {
             error: Box::new(ConnectorError::new(said)),
             kind,
+            status: 0,
+            codes: Vec::new(),
             wait: None,
             refused_zones: Vec::new(),
         }
     }
 
     fn with_status(mut self, status: u16) -> Self {
+        self.status = status;
         self.error = Box::new(self.error.with_status(status));
         self
     }
@@ -86,7 +101,55 @@ pub(super) struct Zone {
     pub account_id: String,
     pub account_name: String,
     plan_name: String,
-    plan_legacy_id: String,
+    pub plan_legacy_id: String,
+}
+
+/// One of an account's IP/custom lists (`CloudflareList`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CloudflareList {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub num_items: u64,
+}
+
+/// One rule of a zone's custom ruleset (`CloudflareRule`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CloudflareRule {
+    pub id: String,
+    pub r#ref: String,
+    pub action: String,
+    pub expression: String,
+    pub enabled: bool,
+}
+
+/// A zone's custom rules entrypoint ruleset (`CloudflareRuleset`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CloudflareRuleset {
+    pub id: String,
+    pub rules: Vec<CloudflareRule>,
+}
+
+/// What a write-permission probe asks Cloudflare without writing (`probeWriteAccess`).
+#[derive(Debug, Clone, Copy)]
+pub(super) enum WriteProbe<'a> {
+    Lists {
+        account_id: &'a str,
+    },
+    Rules {
+        zone_id: &'a str,
+        ruleset_id: Option<&'a str>,
+    },
+    AccessRules {
+        account_id: &'a str,
+    },
+}
+
+/// Outcome of a write-permission probe (`CloudflareWriteAccess`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WriteAccess {
+    Granted,
+    Missing,
 }
 
 impl Zone {
@@ -210,12 +273,38 @@ fn is_unknown_token(message: &str) -> bool {
     message.eq_ignore_ascii_case("unauthorized") || says(message, &["authentication"])
 }
 
+fn is_busy_answer(response: &HttpResponse) -> bool {
+    if !matches!(response.status, 400 | 409) {
+        return false;
+    }
+    errors_of(response).iter().any(|(message, _)| {
+        let lower = message.to_lowercase();
+        (lower.contains("pending")
+            || lower.contains("outstanding")
+            || lower.contains("in progress"))
+            && (lower.contains("operation") || lower.contains("bulk"))
+    })
+}
+
+fn is_limit_message(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    !lower.contains("rate limit")
+        && (lower.contains("exceed")
+            || lower.contains("maximum number")
+            || lower.contains("quota")
+            || lower.contains("limit reached")
+            || lower.contains("too many lists")
+            || lower.contains("too many items")
+            || lower.contains("too many rules"))
+}
+
 /// Whether an answer may pass (`classifyCloudflareAnswer`).
 fn passing(response: &HttpResponse) -> Option<Passing> {
-    match response.status {
-        429 => return Some(Passing::Throttled(None)),
-        502..=504 => return Some(Passing::Unavailable),
-        _ => {}
+    if response.status == 429 || is_busy_answer(response) {
+        return Some(Passing::Throttled(None));
+    }
+    if matches!(response.status, 502..=504) {
+        return Some(Passing::Unavailable);
     }
     let errors = errors_of(response);
     if errors.iter().any(|(said, _)| is_rate_limit(said)) {
@@ -225,6 +314,20 @@ fn passing(response: &HttpResponse) -> Option<Passing> {
     } else {
         None
     }
+}
+
+/// Passing verdicts safe for a non-idempotent POST (only when Cloudflare turned it away before
+/// doing anything: 429 or a busy bulk operation).
+fn passing_post(response: &HttpResponse) -> Option<Passing> {
+    if response.status == 429 || is_busy_answer(response) {
+        Some(Passing::Throttled(None))
+    } else {
+        None
+    }
+}
+
+fn encode_segment(segment: &str) -> String {
+    url::form_urlencoded::byte_serialize(segment.as_bytes()).collect()
 }
 
 /// The zones a message names.
@@ -253,6 +356,15 @@ impl CloudflareClient {
     }
 
     async fn send(&self, step: &str, request: HttpRequest) -> Result<(HttpResponse, u32), Failure> {
+        self.send_with(step, request, passing).await
+    }
+
+    async fn send_with(
+        &self,
+        step: &str,
+        request: HttpRequest,
+        verdict: fn(&HttpResponse) -> Option<Passing>,
+    ) -> Result<(HttpResponse, u32), Failure> {
         let request = request
             .header("Authorization", format!("Bearer {}", self.token))
             .header("Accept", "application/json");
@@ -260,7 +372,7 @@ impl CloudflareClient {
             self.request_count.fetch_add(1, Ordering::Relaxed);
         };
         self.retry
-            .send(self.transport.as_ref(), &request, passing, asking)
+            .send(self.transport.as_ref(), &request, verdict, asking)
             .await
             .map_err(|failed| {
                 let why = self.safe(&failed.to_string());
@@ -306,8 +418,23 @@ impl CloudflareClient {
     }
 
     async fn rest(&self, step: &str, url: &str) -> Result<HttpResponse, Failure> {
-        let request = HttpRequest::new(Method::GET, url, self.timeout);
-        let (response, attempts) = self.send(step, request).await?;
+        self.rest_method(Method::GET, step, url, None).await
+    }
+
+    async fn rest_method(
+        &self,
+        method: Method,
+        step: &str,
+        url: &str,
+        body: Option<String>,
+    ) -> Result<HttpResponse, Failure> {
+        let is_post = method == Method::POST;
+        let mut request = HttpRequest::new(method, url, self.timeout);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let verdict = if is_post { passing_post } else { passing };
+        let (response, attempts) = self.send_with(step, request, verdict).await?;
         let body = response.json_object();
         if response.is_success() {
             return match body {
@@ -324,24 +451,41 @@ impl CloudflareClient {
     fn rest_failure(&self, step: &str, response: &HttpResponse, attempts: u32) -> Failure {
         let errors = errors_of(response);
         let status = response.status;
-        let kind = match status {
-            429 => FailureKind::RateLimited,
-            500.. => FailureKind::Unavailable,
-            401 => FailureKind::InvalidToken,
-            _ if errors
+        let codes: Vec<u64> = errors
+            .iter()
+            .filter_map(|(_, code)| {
+                code.filter(|c| c.is_finite() && *c >= 0.0)
+                    .map(|c| c as u64)
+            })
+            .collect();
+        let has_limit = errors.iter().any(|(message, _)| is_limit_message(message));
+        let kind = if status == 429 {
+            FailureKind::RateLimited
+        } else if status >= 500 {
+            FailureKind::Unavailable
+        } else if is_busy_answer(response) {
+            FailureKind::Busy
+        } else if status == 401
+            || errors
                 .iter()
-                .any(|(_, code)| code.is_some_and(|code| INVALID_TOKEN_CODES.contains(&code))) =>
-            {
-                FailureKind::InvalidToken
-            }
-            403 => FailureKind::MissingPermission,
-            _ => FailureKind::Other,
+                .any(|(_, code)| code.is_some_and(|code| INVALID_TOKEN_CODES.contains(&code)))
+        {
+            FailureKind::InvalidToken
+        } else if status == 403 && !has_limit {
+            FailureKind::MissingPermission
+        } else if status == 404 {
+            FailureKind::NotFound
+        } else if has_limit {
+            FailureKind::LimitReached
+        } else {
+            FailureKind::BadRequest
         };
         let said = format!(
             "{step} failed (HTTP {status}): {}.",
             self.said(&errors, response)
         );
         Failure {
+            codes,
             wait: retry_after(response),
             ..Failure::new(kind, with_attempts(said, attempts)).with_status(status)
         }
@@ -498,5 +642,149 @@ impl CloudflareClient {
             page += 1;
         }
         Ok(zones)
+    }
+
+    /// The account's lists, of every kind (`CloudflareClient.listLists`).
+    pub async fn list_lists(&self, account_id: &str) -> Result<Vec<CloudflareList>, Failure> {
+        let url = format!("{API}/accounts/{}/rules/lists", encode_segment(account_id));
+        let response = self.rest(LISTS_STEP, &url).await?;
+        let Some(JsValue::Array(items)) =
+            response.json_object().and_then(|body| body.get("result"))
+        else {
+            return Err(self.unrecognized(LISTS_STEP, &response));
+        };
+        Ok(items
+            .iter()
+            .filter_map(|item| {
+                let obj = item.as_object()?;
+                let id = js_trim(&read_string(obj, "id")).to_owned();
+                let name = js_trim(&read_string(obj, "name")).to_owned();
+                if id.is_empty() || name.is_empty() {
+                    return None;
+                }
+                Some(CloudflareList {
+                    id,
+                    name,
+                    description: js_trim(&read_string(obj, "description")).to_owned(),
+                    num_items: read_number(obj, "num_items")
+                        .filter(|n| n.is_finite() && *n >= 0.0)
+                        .map_or(0, |n| n as u64),
+                })
+            })
+            .collect())
+    }
+
+    /// The zone's entry point of the custom rules phase, or `None` on 404
+    /// (`CloudflareClient.getCustomRulesEntrypoint`).
+    pub async fn get_custom_rules_entrypoint(
+        &self,
+        zone_id: &str,
+    ) -> Result<Option<CloudflareRuleset>, Failure> {
+        let url = format!(
+            "{API}/zones/{}/rulesets/phases/{CUSTOM_RULES_PHASE}/entrypoint",
+            encode_segment(zone_id)
+        );
+        let response = match self.rest(RULES_STEP, &url).await {
+            Ok(response) => response,
+            Err(failure) if failure.kind == FailureKind::NotFound => return Ok(None),
+            Err(failure) => return Err(failure),
+        };
+        let Some(result) = response
+            .json_object()
+            .and_then(|body| body.get("result")?.as_object())
+        else {
+            return Err(self.unrecognized(RULES_STEP, &response));
+        };
+        let id = js_trim(&read_string(result, "id")).to_owned();
+        if id.is_empty() {
+            return Err(self.unrecognized(RULES_STEP, &response));
+        }
+        let rules = match result.get("rules") {
+            Some(JsValue::Array(items)) => items
+                .iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    Some(CloudflareRule {
+                        id: js_trim(&read_string(obj, "id")).to_owned(),
+                        r#ref: js_trim(&read_string(obj, "ref")).to_owned(),
+                        action: js_trim(&read_string(obj, "action")).to_owned(),
+                        expression: js_trim(&read_string(obj, "expression")).to_owned(),
+                        enabled: obj.get("enabled") != Some(&JsValue::Bool(false)),
+                    })
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        Ok(Some(CloudflareRuleset { id, rules }))
+    }
+
+    /// Probes whether the token holds a write permission without creating anything
+    /// (`CloudflareClient.probeWriteAccess`).
+    pub async fn probe_write_access(&self, probe: WriteProbe<'_>) -> Result<WriteAccess, Failure> {
+        let (url, body, step) = match probe {
+            WriteProbe::Lists { account_id } => (
+                format!("{API}/accounts/{}/rules/lists", encode_segment(account_id)),
+                serde_json::json!({ "name": "", "kind": "ip", "description": "" }),
+                LISTS_STEP,
+            ),
+            WriteProbe::Rules {
+                zone_id,
+                ruleset_id: Some(ruleset_id),
+            } => (
+                format!(
+                    "{API}/zones/{}/rulesets/{}/rules",
+                    encode_segment(zone_id),
+                    encode_segment(ruleset_id)
+                ),
+                serde_json::json!({ "action": "block", "expression": "", "position": { "index": 1 } }),
+                RULES_STEP,
+            ),
+            WriteProbe::Rules {
+                zone_id,
+                ruleset_id: None,
+            } => (
+                format!("{API}/zones/{}/rulesets", encode_segment(zone_id)),
+                serde_json::json!({
+                    "name": "",
+                    "kind": "zone",
+                    "phase": CUSTOM_RULES_PHASE,
+                    "rules": [{ "action": "block", "expression": "" }],
+                }),
+                RULES_STEP,
+            ),
+            WriteProbe::AccessRules { account_id } => (
+                format!(
+                    "{API}/accounts/{}/firewall/access_rules/rules",
+                    encode_segment(account_id)
+                ),
+                serde_json::json!({
+                    "mode": "block",
+                    "configuration": { "target": "ip", "value": "" },
+                    "notes": "",
+                }),
+                ACCESS_RULES_STEP,
+            ),
+        };
+        match self
+            .rest_method(Method::POST, step, &url, Some(body.to_string()))
+            .await
+        {
+            Ok(_) => Ok(WriteAccess::Granted),
+            Err(failure)
+                if failure.kind == FailureKind::MissingPermission
+                    || (failure.status == 401 && failure.codes.contains(&10_000)) =>
+            {
+                Ok(WriteAccess::Missing)
+            }
+            Err(failure)
+                if matches!(
+                    failure.kind,
+                    FailureKind::BadRequest | FailureKind::NotFound | FailureKind::LimitReached
+                ) =>
+            {
+                Ok(WriteAccess::Granted)
+            }
+            Err(failure) => Err(failure),
+        }
     }
 }

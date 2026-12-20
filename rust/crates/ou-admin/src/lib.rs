@@ -93,6 +93,7 @@ pub mod shared_visitor_addresses;
 pub mod status_health;
 pub mod stored_answer;
 pub mod support_bundle;
+pub mod support_bundle_probes;
 pub mod telemetry_refusals;
 pub mod text;
 pub mod tls_certificates;
@@ -657,6 +658,12 @@ impl AdminState {
     ) -> Self {
         self.device_poll_capacity = Some(source);
         self
+    }
+
+    pub(crate) fn device_poll_capacity_source(
+        &self,
+    ) -> Option<&Arc<dyn global_probes_behind::DevicePollCapacitySource>> {
+        self.device_poll_capacity.as_ref()
     }
 
     /// Where the server's processes keep their record: the Node release's

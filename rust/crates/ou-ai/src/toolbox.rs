@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{Duration as ChronoDuration, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_http_kit::{send_pinned_request_direct, AllowlistEntry, RetryConfig, SsrfPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -1721,6 +1722,8 @@ pub struct PgClickHouseToolExecutor {
     /// a project's owners and admins (`LlmConversationPrivacy`). Left out otherwise, and always
     /// for a run as OneUptime, whose findings others read (`restrictSystemScope`).
     reads_company_ai_chats: bool,
+    /// Relays on-call policy runs created by `page_on_call_policy` into the record's feed.
+    run_feed: OnCallRunFeedRelay,
 }
 
 /// Why a read of spans is not run: which services' chats it must leave out could not be read,
@@ -1754,7 +1757,16 @@ impl PgClickHouseToolExecutor {
             incidents_tool_reader: None,
             live_reads: Arc::default(),
             reads_company_ai_chats: false,
+            run_feed: OnCallRunFeedRelay::default(),
         }
+    }
+
+    /// Relays on-call policy runs created by `page_on_call_policy` into `ou-domain-incidents`'
+    /// record feed (`OnCallDutyPolicyExecutionLogService.onCreateSuccess`).
+    #[must_use]
+    pub fn with_run_feed(mut self, run_feed: OnCallRunFeedRelay) -> Self {
+        self.run_feed = run_feed;
+        self
     }
 
     /// Reads the company AI tools' chats too: for someone who may read them
@@ -3981,6 +3993,9 @@ impl PgClickHouseToolExecutor {
         .execute(&self.pool)
         .await
         .map_err(|e| format!("page_on_call_policy failed: {e}"))?;
+        self.run_feed
+            .tell_run(log_id, OnCallRunFeedNews::Created)
+            .await;
         Ok(json_outcome(
             json!({ "executionLogId": log_id.to_string(), "status": "Scheduled" }),
             1,

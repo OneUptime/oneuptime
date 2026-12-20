@@ -16,6 +16,7 @@ use crate::paging_feed::PagingFeedDeps;
 use crate::policy_runs::run_message::{RunMessageConfig, RunMessageRefresher};
 use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use async_trait::async_trait;
+use ou_cache::CacheBackend;
 use ou_db_pg::{
     CarryForward, DbError, HookContext, HookRegistryError, ModelHooks, OnCreate, OnUpdate,
     PgHookRegistry, PgRow, PgService, UpdateBy,
@@ -44,6 +45,7 @@ pub(super) fn register(
                 },
             )
         }),
+        cache: deps.cache.clone(),
     });
     registry.register(
         "OnCallDutyPolicyExecutionLogTimeline",
@@ -63,11 +65,22 @@ pub(super) fn register(
 
 /// What the hooks write the feed of a run's pages with: the service each write runs through is
 /// the one the feed entries are written through.
-#[derive(Debug)]
 struct FeedOfPages {
     pool: Option<PgPool>,
     dashboard_url: DashboardUrl,
     run_messages: Option<RunMessageRefresher>,
+    cache: Option<Arc<dyn CacheBackend>>,
+}
+
+impl std::fmt::Debug for FeedOfPages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FeedOfPages")
+            .field("has_pool", &self.pool.is_some())
+            .field("dashboard_url", &self.dashboard_url)
+            .field("has_run_messages", &self.run_messages.is_some())
+            .field("has_cache", &self.cache.is_some())
+            .finish()
+    }
 }
 
 impl FeedOfPages {
@@ -78,6 +91,7 @@ impl FeedOfPages {
             service,
             dashboard_url: &self.dashboard_url,
             run_messages: self.run_messages.as_ref(),
+            cache: self.cache.as_deref(),
         })
     }
 }

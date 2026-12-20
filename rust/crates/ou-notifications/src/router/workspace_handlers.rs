@@ -32,9 +32,9 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::chat_members::{
-    assert_may_create, connected_projects, count_readable, create_as_member, find_readable,
-    member_for_record, member_in_project, member_in_workspace, read_as_member, ChatMember,
-    ChatRecordKind, ChatRefusal, ChatWorkspace, TRY_AGAIN_MESSAGE,
+    assert_may_create, connected_projects, create_as_member, find_readable, member_for_record,
+    member_in_project, member_in_workspace, read_as_member, ChatMember, ChatRecordKind,
+    ChatRefusal, ChatWorkspace, TRY_AGAIN_MESSAGE,
 };
 use crate::playbook_approval::{
     approve_some_card, approve_some_modal, is_approval_action, read_press_value,
@@ -43,6 +43,9 @@ use crate::playbook_approval::{
 };
 use crate::router::{answers, header_str, json_error, parse_form_params, NotificationRouterState};
 use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
+use crate::slack_home::{
+    home_view, remember_chosen_project, resolve_home_member, summarize_for_member,
+};
 use crate::teams::{build_adaptive_card_v15, MicrosoftTeamsClient};
 use crate::workspace_app_health::MicrosoftTeamsIncomingOutcome;
 use crate::workspace_app_outcomes;
@@ -378,44 +381,6 @@ async fn press_record_move(
     Some(moved.unwrap_or_else(|refusal| refusal.text(workspace)))
 }
 
-/// A summary of the project as `member` may read it: the open incidents and alerts they see,
-/// and the on-call policies they may read.
-async fn summarize_for_member(service: &PgService, member: &ChatMember) -> String {
-    let open = |relation: &str| {
-        let mut query = Map::new();
-        query.insert(relation.to_owned(), json!({ "isResolvedState": false }));
-        query
-    };
-    let open_incidents =
-        count_readable(service, member, "Incident", open("currentIncidentState")).await;
-    let open_alerts = count_readable(service, member, "Alert", open("currentAlertState")).await;
-    let mut select = Map::new();
-    select.insert("name".to_owned(), Value::Bool(true));
-    let mut sort = Map::new();
-    sort.insert("name".to_owned(), json!("ASC"));
-    let policies: Vec<String> = find_readable(
-        service,
-        member,
-        "OnCallDutyPolicy",
-        Map::new(),
-        &select,
-        &sort,
-        10,
-    )
-    .await
-    .into_iter()
-    .filter_map(|row| row.get("name").and_then(Value::as_str).map(str::to_owned))
-    .collect();
-    let policy_line = if policies.is_empty() {
-        "None configured".to_owned()
-    } else {
-        policies.join(", ")
-    };
-    format!(
-        "Open incidents: *{open_incidents}* | Open alerts: *{open_alerts}*\nOn-call policies: {policy_line}"
-    )
-}
-
 /// A record whose channel a message was posted in: an incident's first, then an alert's, of
 /// the projects connected to the workspace.
 async fn record_of_channel(
@@ -594,42 +559,6 @@ fn slack_client_for_state(state: &NotificationRouterState) -> SlackClient {
     state.slack_client.as_deref().cloned().unwrap_or_default()
 }
 
-/// The App Home a person sees: what they may see of their project and its buttons, or why
-/// they see nothing yet.
-fn home_view(text: &str, project_id: Option<Uuid>) -> Value {
-    let mut blocks = vec![
-        json!({
-            "type": "header",
-            "text": { "type": "plain_text", "text": "OneUptime Home" }
-        }),
-        json!({
-            "type": "section",
-            "text": { "type": "mrkdwn", "text": text }
-        }),
-    ];
-    if let Some(pid) = project_id {
-        blocks.push(json!({
-            "type": "actions",
-            "elements": [
-                {
-                    "type": "button",
-                    "text": { "type": "plain_text", "text": "Declare Incident" },
-                    "style": "primary",
-                    "action_id": "NewIncident",
-                    "value": pid.to_string()
-                },
-                {
-                    "type": "button",
-                    "text": { "type": "plain_text", "text": "Who Is On Call" },
-                    "action_id": "ShowOnCall",
-                    "value": pid.to_string()
-                }
-            ]
-        }));
-    }
-    json!({ "type": "home", "blocks": blocks })
-}
-
 /// The OneUptime app was uninstalled from a workspace, or its bot's token revoked
 /// (`app_uninstalled`, `tokens_revoked`): every project connected through that installation is
 /// marked as not working at once, and its owners and admins are told (`WorkspaceBrokenState`,
@@ -742,17 +671,22 @@ pub(crate) async fn handle_slack_events(
         "app_home_opened" => {
             if let Some(slack_user) = event.get("user").and_then(Value::as_str) {
                 let (bot_token, view) =
-                    match member_in_workspace(pool, auth, workspace, slack_user).await {
-                        Ok(member) => {
-                            let summary = summarize_for_member(service, &member).await;
+                    match resolve_home_member(pool, auth, workspace, slack_user, None).await {
+                        Ok(home) => {
+                            let summary = summarize_for_member(service, &home.member).await;
                             (
-                                bot_token_of(&state, member.project_id, "Slack").await,
-                                home_view(&summary, Some(member.project_id)),
+                                bot_token_of(&state, home.member.project_id, "Slack").await,
+                                home_view(
+                                    &summary,
+                                    Some(home.member.project_id),
+                                    Some(home.member.project_id),
+                                    &home.choices,
+                                ),
                             )
                         }
                         Err(refusal) => (
                             slack_bot_token_for_team(pool, &state, workspace.id()).await,
-                            home_view(&refusal.text(workspace), None),
+                            home_view(&refusal.text(workspace), None, None, &[]),
                         ),
                     };
                 if let Some(bot_token) = bot_token {
@@ -1028,7 +962,13 @@ pub(crate) async fn handle_slack_actions(
                     .and_then(Value::as_str)
                     .unwrap_or("")
             } else {
-                act.get("value").and_then(Value::as_str).unwrap_or("")
+                act.get("value")
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        act.pointer("/selected_option/value")
+                            .and_then(Value::as_str)
+                    })
+                    .unwrap_or("")
             };
 
             let (action_id, action_val) =
@@ -1141,27 +1081,43 @@ pub(crate) async fn handle_slack_actions(
                     if let Ok(new_pid) = Uuid::try_parse(action_val.trim()) {
                         // Only a project they are a member of, connected to this workspace.
                         message = Some(
-                            match member_in_project(pool, auth, workspace, new_pid, slack_user_id)
-                                .await
+                            match resolve_home_member(
+                                pool,
+                                auth,
+                                workspace,
+                                slack_user_id,
+                                Some(new_pid),
+                            )
+                            .await
                             {
-                                Ok(member) => {
-                                    let now = Utc::now();
-                                    let _ = sqlx::query(
-                                        r#"
-                                        INSERT INTO "WorkspaceHomeChoice" (
-                                            "_id", "projectId", "workspaceType", "workspaceUserId",
-                                            "chosenAt", "createdAt", "updatedAt", "version"
-                                        ) VALUES ($1, $2, 'Slack', $3, $4, $4, $4, 1)
-                                        "#,
-                                    )
-                                    .bind(Uuid::new_v4())
-                                    .bind(member.project_id)
-                                    .bind(slack_user_id)
-                                    .bind(now)
-                                    .execute(pool)
-                                    .await;
+                                Ok(home) if home.member.project_id == new_pid => {
+                                    if home.is_in_several_projects {
+                                        remember_chosen_project(
+                                            pool,
+                                            "Slack",
+                                            slack_user_id,
+                                            home.member.project_id,
+                                        )
+                                        .await;
+                                    }
+                                    if let Some(bot_token) =
+                                        bot_token_of(&state, home.member.project_id, "Slack").await
+                                    {
+                                        let summary =
+                                            summarize_for_member(service, &home.member).await;
+                                        let view = home_view(
+                                            &summary,
+                                            Some(home.member.project_id),
+                                            Some(home.member.project_id),
+                                            &home.choices,
+                                        );
+                                        let _ = slack
+                                            .views_publish(&bot_token, slack_user_id, &view)
+                                            .await;
+                                    }
                                     "Switched active OneUptime project.".to_owned()
                                 }
+                                Ok(_) => ChatRefusal::NotConnected.text(workspace),
                                 Err(refusal) => refusal.text(workspace),
                             },
                         );

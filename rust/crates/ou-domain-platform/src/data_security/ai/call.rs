@@ -19,7 +19,7 @@ use ou_ai::governance::{
     AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
     AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_REQUEST_FEATURE, AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE,
     AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE, AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE,
-    AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
+    AI_DATA_SECURITY_RULE_DRAFT_FEATURE, AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
 };
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_db_pg::DbError;
@@ -42,6 +42,8 @@ pub enum Feature {
     DraftExposureAssessment,
     /// The same write-up when a person asks for it (`DraftExposureAssessmentOnRequest`).
     DraftExposureAssessmentOnRequest,
+    /// A residency, owner or label rule drafted from a sentence (`DraftRuleFromSentence`).
+    DraftRuleFromSentence,
 }
 
 impl Feature {
@@ -56,6 +58,7 @@ impl Feature {
             Self::DraftExposureAssessmentOnRequest => {
                 AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_REQUEST_FEATURE
             }
+            Self::DraftRuleFromSentence => AI_DATA_SECURITY_RULE_DRAFT_FEATURE,
         }
     }
 
@@ -66,7 +69,8 @@ impl Feature {
             Self::AnalyzeIssue
             | Self::ReviewPullRequests
             | Self::DraftExposureAssessment
-            | Self::DraftExposureAssessmentOnRequest => false,
+            | Self::DraftExposureAssessmentOnRequest
+            | Self::DraftRuleFromSentence => false,
             Self::ProposeStoreOwners | Self::NameIssueGroup => true,
         }
     }

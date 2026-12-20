@@ -318,26 +318,28 @@ pub fn region_matches(pattern: &str, region: &str) -> bool {
     true
 }
 
+/// `ruleCoversStore`: whether `rule` applies to `store` (based on data categories and subject countries).
+pub fn rule_covers_store(rule: &ResidencyRule, store: &ResidencyStore) -> bool {
+    let covers_data = store.data_categories.iter().any(|category| {
+        if rule.data_categories.is_empty() {
+            PERSONAL_DATA_CATEGORIES.contains(&category.as_str())
+        } else {
+            rule.data_categories.contains(category)
+        }
+    });
+    covers_data
+        && (rule.subject_countries.is_empty()
+            || store
+                .subject_countries
+                .iter()
+                .any(|country| rule.subject_countries.contains(country)))
+}
+
 /// `getResidencyViolations`.
 pub fn residency_violations(
     rules: &[ResidencyRule],
     store: &ResidencyStore,
 ) -> Vec<ResidencyViolation> {
-    let covers = |rule: &ResidencyRule| {
-        let covers_data = store.data_categories.iter().any(|category| {
-            if rule.data_categories.is_empty() {
-                PERSONAL_DATA_CATEGORIES.contains(&category.as_str())
-            } else {
-                rule.data_categories.contains(category)
-            }
-        });
-        covers_data
-            && (rule.subject_countries.is_empty()
-                || store
-                    .subject_countries
-                    .iter()
-                    .any(|country| rule.subject_countries.contains(country)))
-    };
     let regions: Vec<&String> = store
         .region
         .iter()
@@ -346,7 +348,7 @@ pub fn residency_violations(
         .collect();
     rules
         .iter()
-        .filter(|rule| !rule.allowed_regions.is_empty() && covers(rule))
+        .filter(|rule| !rule.allowed_regions.is_empty() && rule_covers_store(rule, store))
         .flat_map(|rule| {
             regions
                 .iter()

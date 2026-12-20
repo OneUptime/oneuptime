@@ -37,6 +37,8 @@ pub const OWNER_NOTICE_MAX_WAIT: Duration = Duration::from_secs(10 * 60);
 pub const GROUP_ISSUES_JOB: &str = "DataSecurity:GroupIssues";
 /// Samples one store's content.
 pub const SCAN_STORE_JOB: &str = "DataSecurity:ScanStore";
+/// Scans one project's telemetry (logs, traces, exceptions, AI calls, RUM, metrics).
+pub const SCAN_PROJECT_TELEMETRY_JOB: &str = "DataSecurity:ScanProjectTelemetry";
 
 /// How long the grouping waits after an evaluation (`GROUP_ISSUES_DELAY_IN_MS`): a connection's
 /// read evaluates the project, then its scans do again, and one look after them groups what all
@@ -96,6 +98,19 @@ pub async fn queue_store_scan(pool: &PgPool, project_id: Uuid, data_store_id: Uu
 /// `queueDataSecurityEvaluation`.
 pub async fn queue_evaluation(pool: &PgPool, project_id: Uuid) -> bool {
     queue_data_security_evaluation(Some(pool), &project_id.to_string()).await
+}
+
+/// `queueDataSecurityTelemetryScan`: scans one project's telemetry for sensitive data.
+pub async fn queue_telemetry_scan(pool: &PgPool, project_id: Uuid) -> bool {
+    queue(
+        pool,
+        SCAN_PROJECT_TELEMETRY_JOB,
+        format!("data-security-telemetry-{project_id}"),
+        json!({ "projectId": project_id.to_string() }),
+        Duration::ZERO,
+        &format!("the telemetry scan of project {project_id}"),
+    )
+    .await
 }
 
 /// `queueDataSecurityIssueGrouping`: queued by each evaluation, a little after it.

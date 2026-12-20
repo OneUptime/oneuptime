@@ -13,6 +13,7 @@ use crate::calendar_feed_cache::{
     RenderClaim,
 };
 use crate::calendar_feed_urls;
+use crate::maintenance_calendar;
 use crate::oncall_calendar_feed as oncall;
 use crate::state::{
     CachedHealthOutcome, CalendarFeedFacts, CalendarFeedKind, CalendarFeedRecord,
@@ -759,38 +760,28 @@ async fn serve_maintenance_feed(
     matched_previous: bool,
     now: DateTime<Utc>,
 ) -> Response {
-    let disposition = "inline; filename=\"oneuptime-maintenance.ics\"";
-    let prod_id = "-//OneUptime//Scheduled Maintenance Calendar Feed//EN";
+    let disposition = "inline; filename=\"maintenance.ics\"";
     let is_head = *method == Method::HEAD;
-    if matched_previous {
-        return send_empty_calendar(
-            feed,
-            prod_id,
-            disposition,
-            "This calendar link was rotated. Subscribe to the new link from OneUptime to resume updates.",
-            headers,
-            is_head,
-        );
-    }
-    if !feed.is_enabled {
-        return send_empty_calendar(
-            feed,
-            prod_id,
-            disposition,
-            "This calendar feed is currently disabled in OneUptime.",
-            headers,
-            is_head,
-        );
-    }
-    if !feed.plan_enabled {
-        return send_empty_calendar(
-            feed,
-            prod_id,
-            disposition,
-            "Calendar feeds are not included in this project's current plan.",
-            headers,
-            is_head,
-        );
+    let empty_reason = if matched_previous {
+        Some(maintenance_calendar::TEAM_CALENDAR_REPLACED_REASON)
+    } else if !feed.is_enabled {
+        Some(maintenance_calendar::TEAM_CALENDAR_TURNED_OFF_REASON)
+    } else {
+        None
+    };
+    if let Some(reason) = empty_reason {
+        return match render_empty_maintenance(state, feed, reason, now).await {
+            Ok(empty) => build_ics_http_response(
+                &empty.body,
+                &empty.etag,
+                empty.last_modified,
+                disposition,
+                None,
+                headers,
+                is_head,
+            ),
+            Err(err) => err.into_response(),
+        };
     }
 
     let key = maintenance_key(feed, now);
@@ -800,7 +791,7 @@ async fn serve_maintenance_feed(
         None => match cache.claim_maintenance(&key) {
             RenderClaim::Mine(ticket) => {
                 // Failing, the ticket is dropped unfinished: whoever waits is told so.
-                let made = match render_maintenance(state, feed, prod_id, now).await {
+                let made = match render_maintenance(state, feed, now).await {
                     Ok(made) => made,
                     Err(err) => return err.into_response(),
                 };
@@ -832,12 +823,63 @@ async fn serve_maintenance_feed(
     )
 }
 
+async fn maintenance_product_name(state: &PlatformDomainState) -> String {
+    match &state.workspace_user_groups {
+        Some(groups) => groups.product_name().await,
+        None => "OneUptime".to_owned(),
+    }
+}
+
+fn maintenance_dashboard_url(state: &PlatformDomainState) -> String {
+    let normalized = calendar_feed_urls::normalize_host(&state.config.host);
+    let host = if normalized.is_empty() {
+        "localhost"
+    } else {
+        normalized.as_str()
+    };
+    let protocol = if state
+        .config
+        .http_protocol
+        .trim()
+        .trim_end_matches("://")
+        .eq_ignore_ascii_case("https")
+    {
+        "https"
+    } else {
+        "http"
+    };
+    format!("{protocol}://{host}/dashboard")
+}
+
+/// An intentionally empty team maintenance calendar (`TeamMaintenanceCalendar.renderEmpty`).
+async fn render_empty_maintenance(
+    state: &PlatformDomainState,
+    feed: &CalendarFeedRecord,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> Result<CachedCalendarBody, PlatformError> {
+    let project_name = state
+        .store
+        .read_project_name(&feed.project_id)
+        .await?
+        .unwrap_or_default();
+    let product_name = maintenance_product_name(state).await;
+    let body =
+        maintenance_calendar::render_empty_team_calendar(&project_name, &product_name, reason)
+            .map_err(|err| PlatformError::Internal(format!("{err}")))?;
+    Ok(CachedCalendarBody {
+        etag: compute_strong_etag(&body),
+        body,
+        last_modified: now,
+        truncated: false,
+    })
+}
+
 /// A project's maintenance calendar, rendered now (`TeamMaintenanceCalendar.render`): its
 /// `Last-Modified` is when it was rendered.
 async fn render_maintenance(
     state: &PlatformDomainState,
     feed: &CalendarFeedRecord,
-    prod_id: &str,
     now: DateTime<Utc>,
 ) -> Result<CachedCalendarBody, PlatformError> {
     if feed.simulate_render_delay_ms > 0 {
@@ -851,26 +893,25 @@ async fn render_maintenance(
             "The maintenance calendar could not be rendered.".to_string(),
         ));
     }
-    let (events, _) = maintenance_events(state, feed, now).await?;
-    let meta = ICalendarMeta {
-        product_id: prod_id.to_string(),
-        name: Some(feed.calendar_name.clone()),
-        display_name: Some(feed.calendar_name.clone()),
-        description: Some(format!(
-            "OneUptime calendar feed for {}",
-            feed.calendar_name
-        )),
-        timezone: None,
-        refresh_interval: Some(feed.refresh_interval.clone()),
-        last_modified: Some(feed.last_modified),
-    };
-    let body = serialize_icalendar(&meta, &events)
-        .map_err(|err| PlatformError::Internal(format!("{err}")))?;
+    let window = maintenance_calendar::team_calendar_window(now);
+    let data = state
+        .store
+        .read_team_maintenance_calendar(&feed.project_id, window.from, window.to)
+        .await?;
+    let product_name = maintenance_product_name(state).await;
+    let dashboard_url = maintenance_dashboard_url(state);
+    let body = maintenance_calendar::render_team_calendar(
+        &data,
+        &feed.project_id,
+        &dashboard_url,
+        &product_name,
+    )
+    .map_err(|err| PlatformError::Internal(format!("{err}")))?;
     Ok(CachedCalendarBody {
         etag: compute_strong_etag(&body),
         body,
         last_modified: now,
-        truncated: false,
+        truncated: data.is_truncated,
     })
 }
 
@@ -1415,75 +1456,6 @@ fn feed_window(feed: &CalendarFeedRecord, now: DateTime<Utc>) -> FeedWindow {
         start: midnight - Duration::days(i64::from(past_days)),
         end: midnight + Duration::days(i64::from(future_days) + 1),
     }
-}
-
-/// A maintenance feed's events: the project's maintenance from 90 days back to a year ahead.
-async fn maintenance_events(
-    state: &PlatformDomainState,
-    feed: &CalendarFeedRecord,
-    now: DateTime<Utc>,
-) -> StoreResult<(Vec<ICalendarEvent>, bool)> {
-    let midnight = now.date_naive().and_time(chrono::NaiveTime::MIN).and_utc();
-    let win_start = midnight - Duration::days(90);
-    let win_end = midnight + Duration::days(365);
-    let mut items: Vec<ICalendarEvent> = state
-        .store
-        .list_scheduled_maintenances(&feed.project_id)
-        .await?
-        .into_iter()
-        .filter(|m| m.ends_at > win_start && m.starts_at < win_end && m.ends_at > m.starts_at)
-        .map(|m| ICalendarEvent {
-            uid: format!("maintenance-{}@oneuptime", m.id),
-            dt_stamp: feed.last_modified,
-            start: m.starts_at,
-            end: m.ends_at,
-            summary: m.title,
-            description: (!m.description.is_empty()).then_some(m.description),
-            location: None,
-            url: None,
-            last_modified: Some(m.updated_at),
-            sequence: None,
-            status: Some("CONFIRMED"),
-            transparency: Some("OPAQUE"),
-            categories: vec!["Scheduled Maintenance".to_string()],
-        })
-        .collect();
-    items.sort_by_key(|e| (e.start, e.uid.clone()));
-    let truncated = items.len() > CALENDAR_MAX_EVENTS;
-    items.truncate(CALENDAR_MAX_EVENTS);
-    Ok((items, truncated))
-}
-
-fn send_empty_calendar(
-    feed: &CalendarFeedRecord,
-    prod_id: &str,
-    disposition: &'static str,
-    reason: &str,
-    req_headers: &HeaderMap,
-    is_head: bool,
-) -> Response {
-    let meta = ICalendarMeta {
-        product_id: prod_id.to_string(),
-        name: Some(feed.calendar_name.clone()),
-        display_name: Some(feed.calendar_name.clone()),
-        description: Some(reason.to_string()),
-        timezone: None,
-        refresh_interval: Some(feed.refresh_interval.clone()),
-        last_modified: Some(feed.last_modified),
-    };
-    let body = serialize_icalendar(&meta, &[]).unwrap_or_else(|_| {
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nCALSCALE:GREGORIAN\r\nEND:VCALENDAR\r\n".to_string()
-    });
-    let etag = compute_strong_etag(&body);
-    build_ics_http_response(
-        &body,
-        &etag,
-        feed.last_modified,
-        disposition,
-        None,
-        req_headers,
-        is_head,
-    )
 }
 
 /// How long a calendar may be kept by its client (`CALENDAR_RESPONSE_MAX_AGE_SECONDS`).

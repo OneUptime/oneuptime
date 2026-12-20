@@ -7,13 +7,14 @@ use ou_data_classifier::custom_data_type_detector::{
     compile_custom_data_type, custom_data_type_id, CustomDataTypeDefinition,
     CustomDataTypeValidator,
 };
+use ou_data_classifier::detector::DataTypeDetector;
 use ou_data_classifier::field_name_hints::NameHints;
 use ou_data_classifier::fingerprint::derive_fingerprint_key;
 use ou_data_classifier::{CandidateFinder, Scanner, ScannerOptions};
 use ou_model_hooks::linear_pattern::linear_regexp;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -64,6 +65,18 @@ pub struct ScanSetup {
     pub interval_in_hours: i64,
     /// Whether the project has free text read by the names-and-addresses model.
     pub wants_model: bool,
+    /// Whether telemetry scanning is enabled for this project (`isTelemetryScanEnabled !== false`).
+    pub is_telemetry_scan_enabled: bool,
+    /// How many recent telemetry records each signal samples (`telemetrySampleSize || 500`).
+    pub telemetry_sample_size: usize,
+    /// The project's compiled custom detectors (for telemetry excerpts & prefilters).
+    pub custom_detectors: Vec<DataTypeDetector>,
+    /// Data types turned off by the project.
+    pub disabled_data_type_ids: HashSet<String>,
+    /// Normalized lowercase allowed values turned off by the project.
+    pub allowed_values: HashSet<String>,
+    /// Extra field name hints from the project's custom data types.
+    pub extra_hints: Vec<NameHints>,
 }
 
 fn texts(value: Option<&Value>) -> Vec<String> {
@@ -101,7 +114,7 @@ pub async fn scan_setup(
     let setting = sqlx::query(
         r#"SELECT "maxBytesPerScan", "maxRowsPerTable", "maxTablesPerScan", "keepMaskedSamples",
                   "contentScanIntervalInHours", "allowedValues", "disabledDataTypeIds",
-                  "isModelScanEnabled"
+                  "isModelScanEnabled", "isTelemetryScanEnabled", "telemetrySampleSize"
            FROM "DataSecuritySetting" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
@@ -181,6 +194,10 @@ pub async fn scan_setup(
         );
     }
     let whole = |value: i32| usize::try_from(value).unwrap_or(0);
+    let custom_detectors = options.custom_detectors.clone();
+    let disabled_data_type_ids = options.disabled_data_type_ids.clone();
+    let allowed_values = options.allowed_values.clone();
+    let extra_hints = options.extra_hints.clone();
     Ok(ScanSetup {
         scanner: Scanner::new(options),
         limits: ScanLimits {
@@ -194,5 +211,11 @@ pub async fn scan_setup(
         keeps_masked_samples: is_on("keepMaskedSamples")?,
         interval_in_hours: i64::from(count("contentScanIntervalInHours", 24)?),
         wants_model: is_on("isModelScanEnabled")?,
+        is_telemetry_scan_enabled: is_on("isTelemetryScanEnabled")?,
+        telemetry_sample_size: whole(count("telemetrySampleSize", 500)?),
+        custom_detectors,
+        disabled_data_type_ids,
+        allowed_values,
+        extra_hints,
     })
 }

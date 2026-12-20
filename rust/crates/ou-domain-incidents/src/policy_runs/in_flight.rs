@@ -16,7 +16,9 @@ use chrono::{DateTime, TimeZone, Utc};
 use ou_cache::CacheBackend;
 use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::time::Duration;
+use uuid::Uuid;
 
 /// How long each of these is kept (`CACHE_EXPIRES_IN_SECONDS`): six hours, far longer than any
 /// level takes to page or any page again takes to start.
@@ -33,6 +35,10 @@ pub const LEVELS_IN_FLIGHT_NAMESPACE: &str = "on-call-levels-in-flight";
 
 /// Where the runs whose "started" feed entry is pending are kept, one key a run: its id.
 pub const STARTED_FEEDS_PENDING_NAMESPACE: &str = "on-call-run-started-feed-pending";
+
+/// How many failed tries before a broken feed is given up on so the run keeps paging
+/// (`ON_CALL_RUN_STARTED_FEED_MAX_TRIES`).
+pub const ON_CALL_RUN_STARTED_FEED_MAX_TRIES: u32 = 10;
 
 /// The schedules a send a level timed may name (`NotificationSchedule`).
 const NOTIFICATION_SCHEDULES: [&str; 4] = ["rule_wait", "repeat", "escalation", "policy_repeat"];
@@ -484,6 +490,67 @@ impl StartedFeedPending {
         }
         Value::Object(kept).to_string()
     }
+
+    /// Parses the JSON Node keeps (`OnCallRunStartedFeedsPending.fromCacheValue`); `None` for
+    /// empty, invalid, or unrecognised entries.
+    pub fn from_cache_value(value: &str) -> Option<Self> {
+        let parsed: Value = serde_json::from_str(value).ok()?;
+        let obj = parsed.as_object()?;
+        let kind = match obj.get("kind")?.as_str()? {
+            "Started" => StartedFeedKind::Started,
+            "Waiting" => StartedFeedKind::Waiting,
+            _ => return None,
+        };
+        let failed_tries_val = obj.get("failedTries")?.as_u64()?;
+        let failed_tries = u32::try_from(failed_tries_val).ok()?;
+        let since = obj
+            .get("since")
+            .and_then(Value::as_i64)
+            .filter(|&ms| ms > 0)
+            .and_then(|ms| Utc.timestamp_millis_opt(ms).single());
+        let started_early_reason = obj
+            .get("startedEarlyReason")
+            .and_then(Value::as_str)
+            .map(js::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        Some(Self {
+            kind,
+            failed_tries,
+            since,
+            started_early_reason,
+        })
+    }
+}
+
+/// Reads the pending initial feed entry for `run_id`, if any (`OnCallRunStartedFeedPending.read`).
+pub async fn read_started_feed_pending(
+    cache: &dyn CacheBackend,
+    run_id: &str,
+) -> Option<StartedFeedPending> {
+    let key = cache_key(STARTED_FEEDS_PENDING_NAMESPACE, run_id);
+    match cache.get(&key).await {
+        Ok(Some(raw)) => StartedFeedPending::from_cache_value(&raw),
+        Ok(None) => None,
+        Err(err) => {
+            tracing::debug!(error = %err, "Could not read pending initial feed entry for on-call run {run_id}");
+            None
+        }
+    }
+}
+
+/// Reads pending initial feed entries for a page of runs (`OnCallRunStartedFeedPending.read`).
+pub async fn read_started_feeds_pending(
+    cache: &dyn CacheBackend,
+    run_ids: &[Uuid],
+) -> HashMap<Uuid, StartedFeedPending> {
+    let mut pending = HashMap::new();
+    for run_id in run_ids {
+        if let Some(item) = read_started_feed_pending(cache, &run_id.to_string()).await {
+            pending.insert(*run_id, item);
+        }
+    }
+    pending
 }
 
 /// Marks the run `run_id` so the worker writes its "started" feed entry once, if its record's
