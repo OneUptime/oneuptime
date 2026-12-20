@@ -109,14 +109,14 @@ pub fn log_lines_of(output: &str, limit: usize) -> Vec<String> {
 }
 
 /// `STACK_FRAME_LINE`: a line of a stack trace, `^\s+at\s`.
-fn is_stack_frame(line: &str) -> bool {
+pub fn is_stack_frame(line: &str) -> bool {
     let rest = line.trim_start();
     rest.len() < line.len() && rest.starts_with("at") && rest[2..].starts_with(char::is_whitespace)
 }
 
 /// `ERROR_LINE`: a line that reports an error,
 /// `\b(error|fatal|exception|panic|failed|unhandled)\b`, case aside.
-fn is_error_line(line: &str) -> bool {
+pub fn is_error_line(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
@@ -1024,16 +1024,57 @@ pub fn with_waiting_services(
         .collect()
 }
 
-/// The services check of `npm run doctor`: the install's services and their
-/// containers, read with Compose as `npm start` runs it, and the findings of
-/// each. Nothing when Compose cannot list them, as Doctor.js says nothing then.
-pub fn services_check(runner: &dyn Runner, folder: &Path, env: &Environment) -> Vec<Finding> {
+/// Snapshot of Compose services, containers, waiting graph, cached logs, and
+/// service findings read in a single pass for `doctor::check`.
+#[derive(Debug, Default)]
+pub struct ServicesSnapshot {
+    /// Raw stdout of `docker compose config --services` (empty when it failed).
+    pub services_output: String,
+    /// Parsed non-empty service names when `docker compose config --services` succeeded.
+    pub compose_services: Option<Vec<String>>,
+    /// Service names when both `config --services` and `ps` succeeded.
+    pub service_names: Vec<String>,
+    /// Parsed container JSON objects from `docker compose ps --all --format json`.
+    pub containers: Vec<Value>,
+    /// Services whose container state is `running`.
+    pub running_services: Vec<String>,
+    /// Running services whose health is neither `unhealthy` nor `starting`.
+    pub healthy_services: Vec<String>,
+    /// `(failing_service, waiting_dependents)` pairs.
+    pub waiting: Vec<(String, Vec<String>)>,
+    /// Cached `log_details_of` per service read during the check.
+    pub logs_read: HashMap<String, Vec<String>>,
+    /// Service findings produced by [`service_findings`] + [`with_waiting_services`].
+    pub findings: Vec<Finding>,
+}
+
+/// Runs Compose service & container discovery once and returns both the
+/// service findings and the structured state needed by follow-up doctor checks.
+pub fn services_snapshot(
+    runner: &dyn Runner,
+    folder: &Path,
+    env: &Environment,
+) -> ServicesSnapshot {
     let in_compose =
         |args: &[&str]| -> Command { compose(folder, env, &words(args)).timeout(COMMAND_TIMEOUT) };
     let services = runner.run(&in_compose(&["config", "--services"]));
     let listed_containers = runner.run(&in_compose(&["ps", "--all", "--format", "json"]));
+    let mut snapshot = ServicesSnapshot::default();
+    if services.succeeded() {
+        snapshot.services_output.clone_from(&services.stdout);
+        let parsed: Vec<String> = services
+            .stdout
+            .split('\n')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect();
+        if !parsed.is_empty() {
+            snapshot.compose_services = Some(parsed);
+        }
+    }
     if !services.succeeded() || !listed_containers.succeeded() {
-        return Vec::new();
+        return snapshot;
     }
     let names: Vec<String> = services
         .stdout
@@ -1070,6 +1111,23 @@ pub fn services_check(runner: &dyn Runner, folder: &Path, env: &Environment) -> 
             entry
         })
         .collect();
+    let running_services: Vec<String> = containers
+        .iter()
+        .filter(|entry| field(entry, "State").eq_ignore_ascii_case("running"))
+        .map(|entry| field(entry, "Service").to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let healthy_services: Vec<String> = containers
+        .iter()
+        .filter(|entry| {
+            let service = field(entry, "Service");
+            let health = field(entry, "Health").to_lowercase();
+            running_services.iter().any(|r| r == service)
+                && health != "unhealthy"
+                && health != "starting"
+        })
+        .map(|entry| field(entry, "Service").to_string())
+        .collect();
     let waiting = waiting_services_of(&names, &containers, &mut || {
         let rendered = runner.run(&in_compose(&["config", "--format", "json"]));
         if rendered.succeeded() {
@@ -1085,24 +1143,47 @@ pub fn services_check(runner: &dyn Runner, folder: &Path, env: &Environment) -> 
         .cloned()
         .collect();
     let tail = ERROR_SEARCH_LINES.to_string();
-    let mut logs_of = |service: &str| -> Vec<String> {
-        let read = runner.run(&in_compose(&[
-            "logs",
-            "--no-color",
-            "--tail",
-            &tail,
-            service,
-        ]));
-        if read.succeeded() {
-            log_details_of(&log_lines_of(&read.stdout, ERROR_SEARCH_LINES))
-        } else {
-            Vec::new()
-        }
+    let mut logs_read: HashMap<String, Vec<String>> = HashMap::new();
+    let findings = {
+        let mut logs_of = |service: &str| -> Vec<String> {
+            logs_read
+                .entry(service.to_string())
+                .or_insert_with(|| {
+                    let read = runner.run(&in_compose(&[
+                        "logs",
+                        "--no-color",
+                        "--tail",
+                        &tail,
+                        service,
+                    ]));
+                    if read.succeeded() {
+                        log_details_of(&log_lines_of(&read.stdout, ERROR_SEARCH_LINES))
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .clone()
+        };
+        with_waiting_services(
+            service_findings(&checked, &containers, &mut logs_of, env.config()),
+            &waiting,
+        )
     };
-    with_waiting_services(
-        service_findings(&checked, &containers, &mut logs_of, env.config()),
-        &waiting,
-    )
+    snapshot.service_names = names;
+    snapshot.containers = containers;
+    snapshot.running_services = running_services;
+    snapshot.healthy_services = healthy_services;
+    snapshot.waiting = waiting;
+    snapshot.logs_read = logs_read;
+    snapshot.findings = findings;
+    snapshot
+}
+
+/// The services check of `npm run doctor`: the install's services and their
+/// containers, read with Compose as `npm start` runs it, and the findings of
+/// each. Nothing when Compose cannot list them, as Doctor.js says nothing then.
+pub fn services_check(runner: &dyn Runner, folder: &Path, env: &Environment) -> Vec<Finding> {
+    services_snapshot(runner, folder, env).findings
 }
 
 #[cfg(test)]
