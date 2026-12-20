@@ -9,7 +9,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_jobs::{
     retry_backoff_for_attempt, ClaimedJob, EnqueueJob, JobFailure, NackOutcome, PgJobQueue,
 };
-pub use ou_runtime::app_metrics::worker::QueueSizes;
+use ou_runtime::app_metrics::worker::QueueSizes;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};

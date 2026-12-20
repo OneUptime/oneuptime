@@ -209,7 +209,7 @@ fn answer(found: Result<Value, DbError>, props: &InteractionProps) -> Response {
 macro_rules! route {
     ($(#[$doc:meta])* $handler:ident => $work:ident) => {
         $(#[$doc])*
-        pub async fn $handler(
+        pub(crate) async fn $handler(
             State(state): State<Arc<AiState>>,
             headers: HeaderMap,
             Query(query): Query<HashMap<String, String>>,

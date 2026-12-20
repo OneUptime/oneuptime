@@ -28,7 +28,7 @@ use crate::telemetry_read_scope::TelemetryScope;
 use crate::toolbox::{PgClickHouseToolExecutor, ToolCallerContext, TELEMETRY_NOT_HELD_MESSAGE};
 
 /// What the viewer is told when what the tool read cannot be held to what they may read.
-pub const EVIDENCE_NOT_LOADED_MESSAGE: &str = "This evidence could not be loaded.";
+pub(crate) const EVIDENCE_NOT_LOADED_MESSAGE: &str = "This evidence could not be loaded.";
 
 /// The most records the model service is asked about at once.
 const RECORDS_PER_READ: usize = 100;

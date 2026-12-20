@@ -87,7 +87,7 @@ pub const DEFAULT_AUTO_MERGE_ALLOWLISTED_TASK_TYPES: [CodeFixTaskType; 6] = [
 ];
 
 /// The lanes AI never auto-merges in (`NEVER_AUTO_MERGE_TASK_TYPES`).
-pub const NEVER_AUTO_MERGE_TASK_TYPES: [CodeFixTaskType; 7] = [
+pub(super) const NEVER_AUTO_MERGE_TASK_TYPES: [CodeFixTaskType; 7] = [
     CodeFixTaskType::CodeRequest,
     CodeFixTaskType::FixInfrastructureCode,
     CodeFixTaskType::FixCostOptimization,
@@ -177,7 +177,7 @@ pub struct AutonomyTrustThresholds {
 }
 
 /// The default lookback (`DEFAULT_AUTONOMY_LOOKBACK_WINDOW_DAYS`).
-pub const DEFAULT_AUTONOMY_LOOKBACK_WINDOW_DAYS: i64 = 90;
+pub(super) const DEFAULT_AUTONOMY_LOOKBACK_WINDOW_DAYS: i64 = 90;
 
 impl Default for AutonomyTrustThresholds {
     fn default() -> Self {
@@ -271,14 +271,14 @@ impl AutonomyDemotion {
 }
 
 /// A time as `Date.parse` reads the ISO times OneUptime stores.
-pub fn parse_time(value: &str) -> Option<DateTime<Utc>> {
+pub(super) fn parse_time(value: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value.trim())
         .ok()
         .map(|time| time.with_timezone(&Utc))
 }
 
 /// A time as `Date.toISOString` writes it.
-pub fn iso(time: DateTime<Utc>) -> String {
+pub(super) fn iso(time: DateTime<Utc>) -> String {
     time.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
@@ -327,7 +327,7 @@ pub struct AutonomyTrustMetrics {
 
 /// One requirement of a level (`AutonomyRequirementCheck`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AutonomyRequirementCheck {
+pub(super) struct AutonomyRequirementCheck {
     /// Whether it is met.
     pub met: bool,
     /// What it says.
@@ -379,7 +379,7 @@ fn ratio(part: u64, whole: u64) -> Option<f64> {
 }
 
 /// A rate as `Math.round(rate * 100)` shows it.
-pub fn round_percent(rate: f64) -> i64 {
+pub(super) fn round_percent(rate: f64) -> i64 {
     (rate * 100.0).round() as i64
 }
 

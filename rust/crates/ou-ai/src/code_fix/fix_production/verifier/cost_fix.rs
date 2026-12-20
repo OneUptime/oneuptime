@@ -130,7 +130,7 @@ impl CostOptimizationFixBaseline {
 
 /// What a right-sizing fix is measured on (`CostOptimizationTarget`).
 #[derive(Debug, Clone, PartialEq)]
-pub struct CostTarget {
+pub(super) struct CostTarget {
     pub kind: CostOptimizationBaselineKind,
     pub target_name: String,
     pub kubernetes_cluster_id: Option<Uuid>,
@@ -809,7 +809,7 @@ fn push_text_equals(statement: &mut Statement, column: &str, value: &str) {
 }
 
 /// `buildKubernetesAllocationStatement`.
-pub fn kubernetes_allocation_statement(
+pub(super) fn kubernetes_allocation_statement(
     project_id: Uuid,
     target: &CostTarget,
     from: DateTime<Utc>,
@@ -843,7 +843,7 @@ pub fn kubernetes_allocation_statement(
 }
 
 /// `buildCloudCostStatement`.
-pub fn cloud_cost_statement(
+pub(super) fn cloud_cost_statement(
     project_id: Uuid,
     target: &CostTarget,
     from: DateTime<Utc>,
@@ -891,7 +891,7 @@ fn push_kubernetes_metric_filters(statement: &mut Statement, target: &CostTarget
 }
 
 /// `buildOomMetricStatement`.
-pub fn oom_metric_statement(
+pub(super) fn oom_metric_statement(
     project_id: Uuid,
     target: &CostTarget,
     from: DateTime<Utc>,
@@ -910,7 +910,7 @@ pub fn oom_metric_statement(
 }
 
 /// `buildOomLogStatement`.
-pub fn oom_log_statement(
+pub(super) fn oom_log_statement(
     project_id: Uuid,
     target: &CostTarget,
     from: DateTime<Utc>,
@@ -944,7 +944,7 @@ pub fn oom_log_statement(
 }
 
 /// `buildCpuThrottlingStatement`.
-pub fn cpu_throttling_statement(
+pub(super) fn cpu_throttling_statement(
     project_id: Uuid,
     target: &CostTarget,
     from: DateTime<Utc>,
