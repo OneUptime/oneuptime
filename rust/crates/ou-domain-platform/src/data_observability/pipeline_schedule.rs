@@ -9,6 +9,15 @@
 
 use chrono::{DateTime, Utc};
 
+/// The completed runs, or starts, before either is learned (`MIN_RUNS_TO_LEARN`).
+pub const MIN_RUNS_TO_LEARN: usize = 5;
+
+/// The completed runs the typical duration is the median of (`RUNS_FOR_TYPICAL_DURATION`).
+pub const RUNS_FOR_TYPICAL_DURATION: usize = 20;
+
+/// The runs whose starts the expected interval is learned from (`RUNS_FOR_EXPECTED_INTERVAL`).
+pub const RUNS_FOR_EXPECTED_INTERVAL: usize = 50;
+
 /// The least a typical run is counted as (`MIN_TYPICAL_DURATION_IN_SECONDS`).
 pub const MIN_TYPICAL_DURATION_IN_SECONDS: i64 = 60;
 
@@ -110,4 +119,54 @@ pub fn duration_ratio(
     }
     let typical = typical.max(MIN_TYPICAL_DURATION_IN_SECONDS) as f64;
     Some((duration_in_seconds as f64 / typical * 100.0).round() / 100.0)
+}
+
+/// The median of the latest completed runs' durations (`getTypicalDurationInSeconds`); none until
+/// there are [`MIN_RUNS_TO_LEARN`].
+pub fn typical_duration_in_seconds(durations_in_seconds: &[i64]) -> Option<i64> {
+    let mut durations: Vec<i64> = durations_in_seconds
+        .iter()
+        .copied()
+        .filter(|duration| *duration >= 0)
+        .take(RUNS_FOR_TYPICAL_DURATION)
+        .collect();
+    if durations.len() < MIN_RUNS_TO_LEARN {
+        return None;
+    }
+    durations.sort_unstable();
+    let mid = durations.len() / 2;
+    Some(if durations.len() % 2 == 1 {
+        durations[mid]
+    } else {
+        // Non-negative integer midpoint rounded half up, matching JavaScript's `Math.round`.
+        (durations[mid - 1] + durations[mid] + 1) / 2
+    })
+}
+
+/// The longest gap between the latest starts but a one-off (`getExpectedIntervalInSeconds`); none
+/// until there are [`MIN_RUNS_TO_LEARN`], or when all runs started at the same millisecond.
+pub fn expected_interval_in_seconds(start_times: &[DateTime<Utc>]) -> Option<i64> {
+    let mut starts: Vec<i64> = start_times.iter().map(DateTime::timestamp_millis).collect();
+    starts.sort_unstable_by(|a, b| b.cmp(a));
+    starts.truncate(RUNS_FOR_EXPECTED_INTERVAL);
+    if starts.len() < MIN_RUNS_TO_LEARN {
+        return None;
+    }
+    let mut gaps: Vec<i64> = starts.windows(2).map(|pair| pair[0] - pair[1]).collect();
+    gaps.sort_unstable_by(|a, b| b.cmp(a));
+    let interval_ms = gaps.get(1).copied().unwrap_or(0);
+    if interval_ms > 0 {
+        Some((interval_ms + 500) / 1000)
+    } else {
+        None
+    }
+}
+
+/// Whether a run ends a stop of the pipeline's circuit breaker (`isCircuitBreakerStopEndedBy`):
+/// it started after the stop.
+pub fn is_circuit_breaker_stop_ended_by(
+    stopped_at: Option<DateTime<Utc>>,
+    run_started_at: DateTime<Utc>,
+) -> bool {
+    stopped_at.is_some_and(|stopped| run_started_at.timestamp_millis() > stopped.timestamp_millis())
 }

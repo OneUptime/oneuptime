@@ -18,6 +18,8 @@
 
 use crate::client::{ProbeApiClient, ProbeClientError};
 use crate::config::ProbeConfig;
+use crate::data_observability;
+use crate::data_security;
 use crate::discovery::{
     execute_and_report_discovery_scan, expand_scan_targets_bounded, DiscoveryRunOverrides,
 };
@@ -32,20 +34,26 @@ use chrono::{SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use sqlx::{Connection as _, PgConnection, Row as _};
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Reserved probe setting prefixes that Data Security / Data Observability jobs may never read.
-const RESERVED_PROBE_ENV_PREFIXES: [&str; 6] = [
-    "PROBE_",
-    "ONEUPTIME_",
-    "REGISTER_PROBE_",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NODE_",
-];
+struct AtomicFlagGuard(Arc<AtomicBool>);
+
+impl AtomicFlagGuard {
+    fn try_acquire(flag: &Arc<AtomicBool>) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(Arc::clone(flag)))
+    }
+}
+
+impl Drop for AtomicFlagGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 /// Tracks in-flight auxiliary & agentless jobs across a `ProbeDaemon` instance.
 #[derive(Debug, Clone)]
@@ -58,6 +66,7 @@ pub struct AgentlessCoordinator {
     server_busy: ServerBusyTracker,
     running_discovery_scans: Arc<Mutex<BTreeSet<String>>>,
     packet_captures: PacketCaptures,
+    data_security_in_progress: Arc<AtomicBool>,
     running_host_ids: Arc<Mutex<BTreeSet<String>>>,
     running_vmware_ids: Arc<Mutex<BTreeSet<String>>>,
     running_xcp_ng_ids: Arc<Mutex<BTreeSet<String>>>,
@@ -65,6 +74,7 @@ pub struct AgentlessCoordinator {
     running_openstack_ids: Arc<Mutex<BTreeSet<String>>>,
     running_openstack_api_checks: Arc<Mutex<BTreeSet<String>>>,
     running_openstack_lifecycle_checks: Arc<Mutex<BTreeSet<String>>>,
+    data_observability_in_progress: Arc<AtomicBool>,
 }
 
 impl AgentlessCoordinator {
@@ -91,6 +101,7 @@ impl AgentlessCoordinator {
             server_busy,
             running_discovery_scans: Arc::default(),
             packet_captures,
+            data_security_in_progress: Arc::new(AtomicBool::new(false)),
             running_host_ids: Arc::default(),
             running_vmware_ids: Arc::default(),
             running_xcp_ng_ids: Arc::default(),
@@ -98,6 +109,7 @@ impl AgentlessCoordinator {
             running_openstack_ids: Arc::default(),
             running_openstack_api_checks: Arc::default(),
             running_openstack_lifecycle_checks: Arc::default(),
+            data_observability_in_progress: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -284,6 +296,7 @@ impl AgentlessCoordinator {
 
     /// Polls `POST /probe/data-observability/work`, validates environment variable names,
     /// collects catalog table health read-only, and posts to `POST /probe/data-observability/result`.
+    /// Runs at most one tick at a time (`CollectTableHealth.ts`).
     pub async fn poll_data_observability_once(
         &self,
         now_ms: u64,
@@ -292,6 +305,11 @@ impl AgentlessCoordinator {
         if !self.is_agentless_allowed() {
             return Ok(0);
         }
+        let Some(_tick_guard) = AtomicFlagGuard::try_acquire(&self.data_observability_in_progress)
+        else {
+            tracing::debug!("The previous Data Observability collection is still running.");
+            return Ok(0);
+        };
         if !self.pending_work.should_poll(
             ProbePendingWorkFeature::DataObservability,
             false,
@@ -316,14 +334,33 @@ impl AgentlessCoordinator {
         };
 
         let stores = extract_array(&body, "stores");
-        let count = stores.len();
+        let mut reported = 0usize;
         for store in stores {
-            let report = collect_data_observability_store(&store, env_lookup).await;
-            if let Err(err) = self.client.ingest_data_observability_result(report).await {
-                tracing::warn!(error = %err, "failed to report data observability result");
+            let Some(report) =
+                data_observability::collect_store(&store, env_lookup, &self.config.trusted_cas)
+                    .await
+            else {
+                continue;
+            };
+            reported += 1;
+            let data_store_id = report.data_store_id.clone();
+            let outcome = if report.error.is_some() {
+                "failed"
+            } else {
+                "done"
+            };
+            tracing::debug!("Data Observability collection of store {data_store_id}: {outcome}.");
+            if let Ok(payload) = serde_json::to_value(&report) {
+                if let Err(err) = self.client.ingest_data_observability_result(payload).await {
+                    tracing::warn!(
+                        data_store_id,
+                        error = %err,
+                        "failed to report data observability result"
+                    );
+                }
             }
         }
-        Ok(count)
+        Ok(reported)
     }
 
     /// Polls `POST /probe/data-security/work`, validates environment variable names,
@@ -337,6 +374,11 @@ impl AgentlessCoordinator {
         if !self.is_agentless_allowed() {
             return Ok(0);
         }
+        let Some(_in_progress) = AtomicFlagGuard::try_acquire(&self.data_security_in_progress)
+        else {
+            tracing::debug!("previous Data Security scan tick is still running; skipping");
+            return Ok(0);
+        };
         if !self.pending_work.should_poll(
             ProbePendingWorkFeature::DataSecurity,
             false,
@@ -361,14 +403,39 @@ impl AgentlessCoordinator {
         };
 
         let stores = extract_array(&body, "stores");
-        let count = stores.len();
+        let mut scanned = 0usize;
         for store in stores {
-            let report = scan_data_security_store(&store, env_lookup);
-            if let Err(err) = self.client.ingest_data_security_result(report).await {
-                tracing::warn!(error = %err, "failed to report data security result");
+            let Some(report) =
+                data_security::scan_store(&store, env_lookup, &self.config.trusted_cas).await
+            else {
+                continue;
+            };
+            scanned += 1;
+            tracing::debug!(
+                data_store_id = %report.data_store_id,
+                failed = report.error.is_some(),
+                "Data Security scan finished"
+            );
+            let payload = match serde_json::to_value(&report) {
+                Ok(v) => v,
+                Err(err) => {
+                    tracing::warn!(
+                        data_store_id = %report.data_store_id,
+                        error = %err,
+                        "failed to serialize data security report"
+                    );
+                    continue;
+                }
+            };
+            if let Err(err) = self.client.ingest_data_security_result(payload).await {
+                tracing::warn!(
+                    data_store_id = %report.data_store_id,
+                    error = %err,
+                    "failed to report data security result"
+                );
             }
         }
-        Ok(count)
+        Ok(scanned)
     }
 
     /// Polls `POST /probe/vmware/work` and reports collections and connection tests.
@@ -733,25 +800,9 @@ impl AgentlessCoordinator {
 }
 
 /// Validates a Data Security / Data Observability connection environment variable name
-/// (uppercase shell variable, never matching reserved probe settings).
+/// (uppercase shell variable, max 64 chars, never matching reserved probe settings).
 pub fn is_valid_probe_connection_variable(name: &str) -> bool {
-    let trimmed = name.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 {
-        return false;
-    }
-    let mut chars = trimmed.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !(first.is_ascii_uppercase() || first == '_') {
-        return false;
-    }
-    if !chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
-        return false;
-    }
-    !RESERVED_PROBE_ENV_PREFIXES
-        .iter()
-        .any(|prefix| trimmed.starts_with(prefix))
+    data_security::is_valid_probe_connection_variable(name.trim())
 }
 
 /// Expands an IPv4 CIDR block, octet range, IP range, or single IP into a bounded host list
@@ -808,156 +859,28 @@ fn execute_host_test(job: &Value, test_id: &str) -> Value {
     })
 }
 
-fn extract_probe_connection_variable(store: &Value) -> &str {
-    store
-        .get("probeConnectionVariable")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            store
-                .get("connectionEnvironmentVariable")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| {
-            store
-                .get("connectionEnvVar")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or_default()
-}
-
+#[cfg(test)]
 async fn collect_data_observability_store(
     store: &Value,
     env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
 ) -> Value {
-    let store_id = extract_string_id(store, &["dataStoreId", "storeId", "id"]).unwrap_or_default();
-    let var_name = extract_probe_connection_variable(store);
-
-    if !is_valid_probe_connection_variable(var_name) {
-        return json!({
-            "dataStoreId": store_id,
-            "succeeded": false,
-            "error": format!("Refused invalid or reserved connection environment variable '{var_name}'."),
-            "tables": [],
-            "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        });
+    let trusted_cas = crate::trusted_ca::TrustedCas::default();
+    match data_observability::collect_store(store, env_lookup, &trusted_cas).await {
+        Some(report) => serde_json::to_value(report).unwrap_or_else(|_| json!({})),
+        None => json!({}),
     }
-    let Some(conn_str) = env_lookup(var_name).filter(|s| !s.trim().is_empty()) else {
-        return json!({
-            "dataStoreId": store_id,
-            "succeeded": false,
-            "error": format!("Environment variable '{var_name}' is not set on this probe."),
-            "tables": [],
-            "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        });
-    };
-
-    if conn_str.starts_with("postgres://") || conn_str.starts_with("postgresql://") {
-        match collect_postgres_table_health(&conn_str).await {
-            Ok(tables) => {
-                return json!({
-                    "dataStoreId": store_id,
-                    "succeeded": true,
-                    "tables": tables,
-                    "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-                });
-            }
-            Err(err) => {
-                return json!({
-                    "dataStoreId": store_id,
-                    "succeeded": false,
-                    "error": sanitize_conn_error(&err, &conn_str),
-                    "tables": [],
-                    "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-                });
-            }
-        }
-    }
-
-    json!({
-        "dataStoreId": store_id,
-        "succeeded": false,
-        "error": "Table health collection for this database engine is not yet supported by the Rust probe.",
-        "tables": [],
-        "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-    })
 }
 
-async fn collect_postgres_table_health(conn_str: &str) -> Result<Vec<Value>, String> {
-    let mut conn = tokio::time::timeout(Duration::from_secs(10), PgConnection::connect(conn_str))
-        .await
-        .map_err(|_| "Timed out connecting to PostgreSQL".to_string())?
-        .map_err(|e| e.to_string())?;
-
-    let rows = sqlx::query(
-        "SELECT schemaname, relname, COALESCE(n_live_tup, 0) AS row_count, \
-         pg_total_relation_size(relid) AS total_bytes \
-         FROM pg_stat_user_tables ORDER BY schemaname, relname LIMIT 500",
-    )
-    .fetch_all(&mut conn)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    let mut tables = Vec::with_capacity(rows.len());
-    for row in rows {
-        let schema: String = row.try_get("schemaname").unwrap_or_default();
-        let name: String = row.try_get("relname").unwrap_or_default();
-        let row_count: i64 = row.try_get("row_count").unwrap_or(0);
-        let total_bytes: i64 = row.try_get("total_bytes").unwrap_or(0);
-        tables.push(json!({
-            "schemaName": schema,
-            "tableName": name,
-            "rowCount": row_count,
-            "sizeInBytes": total_bytes,
-        }));
-    }
-    Ok(tables)
-}
-
-fn scan_data_security_store(
+#[cfg(test)]
+async fn scan_data_security_store(
     store: &Value,
     env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
 ) -> Value {
-    let store_id = extract_string_id(store, &["dataStoreId", "storeId", "id"]).unwrap_or_default();
-    let var_name = extract_probe_connection_variable(store);
-
-    if !is_valid_probe_connection_variable(var_name) {
-        return json!({
-            "dataStoreId": store_id,
-            "succeeded": false,
-            "error": format!("Refused invalid or reserved connection environment variable '{var_name}'."),
-            "findings": [],
-            "scannedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        });
+    let trusted_cas = crate::trusted_ca::TrustedCas::default();
+    match data_security::scan_store(store, env_lookup, &trusted_cas).await {
+        Some(report) => serde_json::to_value(report).unwrap_or_else(|_| json!({})),
+        None => json!({}),
     }
-    let Some(_conn_str) = env_lookup(var_name).filter(|s| !s.trim().is_empty()) else {
-        return json!({
-            "dataStoreId": store_id,
-            "succeeded": false,
-            "error": format!("Environment variable '{var_name}' is not set on this probe."),
-            "findings": [],
-            "scannedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        });
-    };
-
-    // Content sampling and search-store scanning are not yet implemented in the Rust probe (#14427).
-    // Never mark a scan Completed based on column-name heuristics or an unauthenticated HTTP GET.
-    json!({
-        "dataStoreId": store_id,
-        "succeeded": false,
-        "error": "Data security content scanning is not yet supported by the Rust probe.",
-        "findings": [],
-        "scannedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-    })
-}
-
-fn sanitize_conn_error(error: &str, conn_str: &str) -> String {
-    error.replace(conn_str, "[REDACTED_CONNECTION]")
 }
 
 fn unsupported_platform_collection(
@@ -1061,8 +984,11 @@ mod tests {
     };
     use ou_config::EnvSource;
     use parking_lot::Mutex;
+    use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection};
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+    use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1082,8 +1008,23 @@ mod tests {
 
     #[tokio::test]
     async fn polls_all_agentless_endpoints_and_reports_results() -> TestResult {
-        let target_app = Router::new().route("/ok", get(|| async { Json(json!({ "ok": true })) }));
-        let target_url = format!("http://{}/ok", serve(target_app).await?);
+        let target_app = Router::new()
+            .route("/ok", get(|| async { Json(json!({ "ok": true })) }))
+            .route(
+                "/_security/_authenticate",
+                get(|| async { (StatusCode::UNAUTHORIZED, Json(json!({ "status": 401 }))) }),
+            )
+            .route("/_cat/indices", get(|| async { Json(json!([])) }))
+            .route(
+                "/_data_stream",
+                get(|| async { Json(json!({ "data_streams": [] })) }),
+            )
+            .route(
+                "/_search",
+                get(|| async { Json(json!({ "hits": { "total": { "value": 0 }, "hits": [] } })) }),
+            );
+        let target_base = format!("http://{}", serve(target_app).await?);
+        let target_url = format!("{target_base}/ok");
 
         #[derive(Clone, Default)]
         struct MockCp {
@@ -1318,7 +1259,7 @@ mod tests {
         let _ = coord.report_packet_capture_capability_once().await?;
         assert_eq!(coord.poll_discovery_scans_once(1_000).await?, 1);
         assert_eq!(coord.poll_host_work_once(1_000).await?, 2);
-        let search_url = target_url.clone();
+        let search_url = target_base.clone();
         assert_eq!(
             coord
                 .poll_data_security_once(1_000, &move |k| {
@@ -1359,8 +1300,8 @@ mod tests {
             );
         }
 
-        // #14427: Never mark unimplemented agentless collectors, connection tests, OpenStack
-        // checks, or Data Security scans healthy/succeeded when nothing was actually collected.
+        // #14427: Never mark unimplemented agentless collectors, connection tests, or OpenStack
+        // checks healthy/succeeded when nothing was actually collected.
         let payloads = cp_state.reported_payloads.lock().clone();
         for route in [
             "host-collection",
@@ -1371,7 +1312,6 @@ mod tests {
             "storage-collection",
             "openstack-collection",
             "openstack-checks",
-            "data-security",
         ] {
             let body = payloads
                 .get(route)
@@ -1391,6 +1331,23 @@ mod tests {
                 "{route} must report an honest unsupported message, got: {body}"
             );
         }
+        // Data Security (#14262) now runs a real scan and posts Node's DataSecurityProbeResultReport.
+        let ds_body = payloads
+            .get("data-security")
+            .ok_or("missing payload for data-security")?;
+        assert_eq!(ds_body["dataStoreId"], json!("ds-1"));
+        assert!(
+            ds_body["startedAt"].is_string(),
+            "missing startedAt: {ds_body}"
+        );
+        assert!(
+            ds_body["result"].is_object(),
+            "expected real ContentScanResult for data-security, got: {ds_body}"
+        );
+        assert!(
+            ds_body.get("error").is_none(),
+            "unexpected error for data-security: {ds_body}"
+        );
         assert_eq!(
             payloads["storage-collection"]["errorCode"],
             json!("PlatformNotSupported")
@@ -1613,88 +1570,407 @@ mod tests {
 
     #[tokio::test]
     async fn data_observability_and_security_read_probe_connection_variable_first() -> TestResult {
-        let app = Router::new().route("/", axum::routing::get(|| async { "ok" }));
+        let app = Router::new()
+            .route("/", get(|| async { "ok" }))
+            .route(
+                "/_security/_authenticate",
+                get(|| async { (StatusCode::UNAUTHORIZED, Json(json!({ "status": 401 }))) }),
+            )
+            .route("/_cat/indices", get(|| async { Json(json!([])) }))
+            .route(
+                "/_data_stream",
+                get(|| async { Json(json!({ "data_streams": [] })) }),
+            )
+            .route(
+                "/_search",
+                get(|| async { Json(json!({ "hits": { "total": { "value": 0 }, "hits": [] } })) }),
+            );
         let addr = serve(app).await?;
-        let endpoint = format!("http://{addr}/");
+        let endpoint = format!("http://{addr}");
 
         // Data security scan: prefers `probeConnectionVariable` over `connectionEnvironmentVariable`,
-        // and reports honest unsupported failure instead of false success (#14427).
+        // and runs a real search-cluster scan against the endpoint.
         let sec_store = json!({
             "dataStoreId": "store-sec-1",
+            "kind": "Elasticsearch",
+            "engine": "search",
             "probeConnectionVariable": "SEARCH_STORE_CONN",
             "connectionEnvironmentVariable": "LEGACY_FALLBACK_CONN",
         });
         let endpoint_c = endpoint.clone();
         let sec_res = scan_data_security_store(&sec_store, &move |name| {
             (name == "SEARCH_STORE_CONN").then(|| endpoint_c.clone())
-        });
+        })
+        .await;
         assert_eq!(sec_res["dataStoreId"], json!("store-sec-1"));
-        assert_eq!(sec_res["succeeded"], json!(false));
         assert!(
-            sec_res["error"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("not yet supported"),
-            "expected honest unsupported scan error, got: {sec_res}"
+            sec_res["result"].is_object(),
+            "expected real search scan result, got: {sec_res}"
+        );
+        assert!(
+            sec_res.get("error").is_none(),
+            "unexpected error on real search scan: {sec_res}"
         );
 
         // Missing env var still references `probeConnectionVariable` by exact name.
-        let sec_missing = scan_data_security_store(&sec_store, &|_| None);
-        assert_eq!(sec_missing["succeeded"], json!(false));
-        assert!(
-            sec_missing["error"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("SEARCH_STORE_CONN"),
-            "expected error to reference probeConnectionVariable, got: {sec_missing}"
+        let sec_missing = scan_data_security_store(&sec_store, &|_| None).await;
+        assert_eq!(
+            sec_missing["error"],
+            json!("The probe has no environment variable SEARCH_STORE_CONN.")
         );
 
         // Data security scan: falls back to `connectionEnvironmentVariable` when `probeConnectionVariable` is absent.
         let legacy_sec_store = json!({
             "dataStoreId": "store-sec-2",
+            "kind": "Elasticsearch",
+            "engine": "search",
             "connectionEnvironmentVariable": "LEGACY_FALLBACK_CONN",
         });
         let endpoint_c2 = endpoint.clone();
         let legacy_res = scan_data_security_store(&legacy_sec_store, &move |name| {
             (name == "LEGACY_FALLBACK_CONN").then(|| endpoint_c2.clone())
-        });
-        assert_eq!(legacy_res["succeeded"], json!(false));
+        })
+        .await;
+        assert_eq!(legacy_res["dataStoreId"], json!("store-sec-2"));
         assert!(
-            legacy_res["error"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("not yet supported"),
-            "expected honest unsupported scan error on fallback var, got: {legacy_res}"
+            legacy_res["result"].is_object(),
+            "expected real search scan result on fallback var, got: {legacy_res}"
         );
 
         // Data observability collect: reads `probeConnectionVariable` first (reports missing env var by that exact name).
         let obs_store = json!({
             "dataStoreId": "store-obs-1",
+            "engine": "postgresql",
             "probeConnectionVariable": "PG_STORE_CONN",
             "connectionEnvironmentVariable": "LEGACY_PG_CONN",
         });
         let obs_res = collect_data_observability_store(&obs_store, &|_| None).await;
         assert_eq!(obs_res["dataStoreId"], json!("store-obs-1"));
-        assert_eq!(obs_res["succeeded"], json!(false));
-        let err_msg = obs_res["error"].as_str().unwrap_or_default();
-        assert!(
-            err_msg.contains("PG_STORE_CONN"),
-            "expected error to reference probeConnectionVariable, got: {err_msg}"
+        assert!(obs_res.get("snapshot").is_none());
+        assert_eq!(
+            obs_res["error"],
+            json!("The probe has no environment variable PG_STORE_CONN.")
         );
 
         // Fallback to `connectionEnvironmentVariable` when `probeConnectionVariable` is blank.
         let obs_fallback = json!({
             "dataStoreId": "store-obs-2",
+            "engine": "postgresql",
             "probeConnectionVariable": "   ",
             "connectionEnvironmentVariable": "LEGACY_PG_CONN",
         });
         let obs_fallback_res = collect_data_observability_store(&obs_fallback, &|_| None).await;
-        let fallback_err = obs_fallback_res["error"].as_str().unwrap_or_default();
-        assert!(
-            fallback_err.contains("LEGACY_PG_CONN"),
-            "expected fallback error to reference connectionEnvironmentVariable, got: {fallback_err}"
+        assert_eq!(
+            obs_fallback_res["error"],
+            json!("The probe has no environment variable LEGACY_PG_CONN.")
         );
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn data_security_poll_runs_end_to_end_and_skips_overlapping_ticks() -> TestResult {
+        let require_services = std::env::var("OU_TEST_REQUIRE_SERVICES")
+            .ok()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let Ok(pg_url) = std::env::var("OU_TEST_PG_URL") else {
+            if require_services {
+                return Err("OU_TEST_PG_URL must be set when OU_TEST_REQUIRE_SERVICES=1".into());
+            }
+            return Ok(());
+        };
+
+        let schema_name = format!("ou_ds_e2e_{}", Uuid::new_v4().simple());
+        let secret_email = "secret-e2e-person@example.org";
+        let mut setup = PgConnection::connect(&pg_url).await?;
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "CREATE SCHEMA \"{schema_name}\"; \
+             CREATE TABLE \"{schema_name}\".\"accounts\" ( \
+                 id SERIAL PRIMARY KEY, \
+                 email TEXT NOT NULL \
+             ); \
+             INSERT INTO \"{schema_name}\".\"accounts\" (email) VALUES \
+                 ('{secret_email}'), \
+                 ('second-e2e-person@example.org'), \
+                 ('third-e2e-person@example.org');"
+        )))
+        .execute(&mut setup)
+        .await?;
+
+        #[derive(Clone)]
+        struct E2eState {
+            work_calls: Arc<AtomicUsize>,
+            work_entered: Arc<Notify>,
+            release_work: Arc<Notify>,
+            reports: Arc<Mutex<Vec<Value>>>,
+            schema_name: String,
+        }
+
+        let state = E2eState {
+            work_calls: Arc::new(AtomicUsize::new(0)),
+            work_entered: Arc::new(Notify::new()),
+            release_work: Arc::new(Notify::new()),
+            reports: Arc::new(Mutex::new(Vec::new())),
+            schema_name: schema_name.clone(),
+        };
+
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/data-security/work",
+                post(|State(s): State<E2eState>| async move {
+                    let call = s.work_calls.fetch_add(1, Ordering::SeqCst);
+                    if call == 0 {
+                        s.work_entered.notify_one();
+                        s.release_work.notified().await;
+                    }
+                    Json(json!({
+                        "stores": [{
+                            "dataStoreId": "11111111-1111-1111-1111-111111111111",
+                            "kind": "Postgres",
+                            "engine": "postgresql",
+                            "probeConnectionVariable": "E2E_PROD_PG",
+                            "exclusions": ["public.*", "pg_*"],
+                            "limits": {
+                                "maxRowsPerTable": 50,
+                                "maxTables": 50,
+                                "maxBytesTotal": 1000000,
+                                "timeLimitInSeconds": 30
+                            },
+                            "findNamesAndAddresses": false,
+                            "schemaHint": s.schema_name,
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/data-security/result",
+                post(
+                    |State(s): State<E2eState>, Json(body): Json<Value>| async move {
+                        s.reports.lock().push(body);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .with_state(state.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-ds-e2e"),
+            ("PROBE_KEY", "a-strong-random-key-ds-e2e"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+
+        let coord_first = coord.clone();
+        let pg_url_first = pg_url.clone();
+        let first_task = tokio::spawn(async move {
+            coord_first
+                .poll_data_security_once(1_000, &move |k| {
+                    (k == "E2E_PROD_PG").then(|| pg_url_first.clone())
+                })
+                .await
+        });
+
+        // Wait until first tick is actively waiting inside `/probe/data-security/work`.
+        state.work_entered.notified().await;
+
+        // Overlapping tick must skip immediately without sending another work request.
+        let overlap_result = coord.poll_data_security_once(2_000, &|_| None).await?;
+        assert_eq!(overlap_result, 0);
+        assert_eq!(state.work_calls.load(Ordering::SeqCst), 1);
+
+        // Release first tick and wait for the real PostgreSQL scan to finish.
+        state.release_work.notify_one();
+        let scanned = first_task.await??;
+        assert_eq!(scanned, 1);
+
+        // Cleanup test schema before asserting so schema never leaks on failure.
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "DROP SCHEMA IF EXISTS \"{schema_name}\" CASCADE;"
+        )))
+        .execute(&mut setup)
+        .await?;
+
+        let reports = state.reports.lock().clone();
+        assert_eq!(reports.len(), 1);
+        let report = &reports[0];
+        assert_eq!(
+            report["dataStoreId"],
+            json!("11111111-1111-1111-1111-111111111111")
+        );
+        assert!(report["startedAt"].is_string());
+        assert!(report.get("error").is_none(), "unexpected error: {report}");
+
+        let serialized = serde_json::to_string(report)?;
+        assert!(
+            !serialized.contains(&pg_url),
+            "report must never contain the connection string"
+        );
+        assert!(
+            !serialized.contains(secret_email),
+            "report must never contain raw database cell values"
+        );
+
+        let locations = report["result"]["locations"]
+            .as_array()
+            .ok_or("missing result.locations")?;
+        let email_loc = format!("{schema_name}.accounts.email");
+        assert!(
+            locations.iter().any(|loc| {
+                loc["location"].as_str() == Some(email_loc.as_str())
+                    && loc["classifications"].as_array().is_some_and(|cls| {
+                        cls.iter()
+                            .any(|c| c["dataTypeId"] == json!("email-address"))
+                    })
+            }),
+            "expected email finding at {email_loc}, got: {locations:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn data_observability_poll_runs_end_to_end_and_skips_overlapping_ticks() -> TestResult {
+        let Some(pg_url) = std::env::var("OU_TEST_PG_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+        else {
+            if std::env::var("OU_TEST_REQUIRE_SERVICES").as_deref() == Ok("1") {
+                return Err("OU_TEST_PG_URL is required when OU_TEST_REQUIRE_SERVICES=1".into());
+            }
+            return Ok(());
+        };
+
+        let schema = format!("ou_probe_ag_do_{}", Uuid::new_v4().simple());
+        let mut admin = PgConnection::connect(&pg_url).await?;
+        admin
+            .execute(sqlx::raw_sql(AssertSqlSafe(format!(
+                "CREATE SCHEMA \"{schema}\";
+                 CREATE TABLE \"{schema}\".\"items\" (id integer NOT NULL, sku text);
+                 INSERT INTO \"{schema}\".\"items\" VALUES (1, 'A-1'), (2, 'B-2');
+                 ANALYZE \"{schema}\".\"items\";"
+            ))))
+            .await?;
+
+        let store_id = Uuid::new_v4().to_string();
+        #[derive(Clone)]
+        struct CpState {
+            store_id: String,
+            work_calls: Arc<AtomicUsize>,
+            results: Arc<Mutex<Vec<Value>>>,
+            hold_work: Arc<Notify>,
+            work_entered: Arc<Notify>,
+        }
+        let state = CpState {
+            store_id: store_id.clone(),
+            work_calls: Arc::new(AtomicUsize::new(0)),
+            results: Arc::default(),
+            hold_work: Arc::new(Notify::new()),
+            work_entered: Arc::new(Notify::new()),
+        };
+
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/data-observability/work",
+                post(|State(s): State<CpState>| async move {
+                    let call = s.work_calls.fetch_add(1, Ordering::SeqCst);
+                    if call == 0 {
+                        s.work_entered.notify_one();
+                        s.hold_work.notified().await;
+                    }
+                    Json(json!({
+                        "stores": [{
+                            "dataStoreId": s.store_id,
+                            "engine": "postgresql",
+                            "probeConnectionVariable": "AGENTLESS_PG_URL",
+                            "maxTables": 5000,
+                            "maxColumns": 200000,
+                            "exclusions": []
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/data-observability/result",
+                post(
+                    |State(s): State<CpState>, Json(body): Json<Value>| async move {
+                        s.results.lock().push(body);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .with_state(state.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-do-e2e"),
+            ("PROBE_KEY", "probe-do-e2e-strong-key-123456"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+
+        let coord_first = coord.clone();
+        let pg_first = pg_url.clone();
+        let first_task = tokio::spawn(async move {
+            coord_first
+                .poll_data_observability_once(1_000, &move |k| {
+                    (k == "AGENTLESS_PG_URL").then(|| pg_first.clone())
+                })
+                .await
+        });
+
+        // Wait until first tick is mid-flight, then trigger an overlapping second tick: it must skip!
+        state.work_entered.notified().await;
+        let overlap_count = coord.poll_data_observability_once(2_000, &|_| None).await?;
+        assert_eq!(overlap_count, 0);
+        assert_eq!(state.work_calls.load(Ordering::SeqCst), 1);
+
+        // Release first tick and verify full catalog snapshot reported without credentials.
+        state.hold_work.notify_one();
+        let first_count = first_task.await??;
+
+        let _ = admin
+            .execute(sqlx::raw_sql(AssertSqlSafe(format!(
+                "DROP SCHEMA IF EXISTS \"{schema}\" CASCADE"
+            ))))
+            .await;
+        let _ = admin.close().await;
+
+        assert_eq!(first_count, 1);
+        let results = state.results.lock().clone();
+        assert_eq!(results.len(), 1);
+        let report = &results[0];
+        assert_eq!(report["dataStoreId"], json!(store_id));
+        assert!(report.get("error").is_none(), "unexpected error: {report}");
+        assert_eq!(report["snapshot"]["engine"], json!("postgresql"));
+        let tables = report["snapshot"]["tables"]
+            .as_array()
+            .ok_or("expected snapshot.tables")?;
+        assert!(
+            tables
+                .iter()
+                .any(|t| t["schema"] == json!(schema) && t["name"] == json!("items")),
+            "expected items table in {tables:?}"
+        );
+        let serialized = serde_json::to_string(report)?;
+        assert!(!serialized.contains(&pg_url));
         Ok(())
     }
 }

@@ -452,3 +452,116 @@ async fn neuvectors_runtime_detections_open_cases_and_its_cve_reports_add_to_the
     assert_eq!(hosts, [json!("worker-01"), json!("worker-02")]);
     Ok(())
 }
+
+#[tokio::test]
+async fn crowdsec_ban_on_an_own_address_stamps_finding_and_opens_high_case() -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    let connection = server
+        .connect(
+            "crowdsec",
+            json!({ "lapiUrl": "https://lapi.example.com:8080", "blockIndicators": true }),
+            json!({}),
+        )
+        .await?;
+    // Even with Open Cases From set to Critical (or off), an own-address ban opens a High case!
+    server
+        .change(connection, r#""caseMinimumSeverity" = 'Critical'"#)
+        .await?;
+
+    // Protect 203.0.113.10 as a Protected Entity (record source: its name must be withheld on findings/cases).
+    sqlx::query(
+        r#"INSERT INTO "SecurityProtectedEntity" (
+               "_id", "projectId", "entityType", "value", "description",
+               "version", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, 'IP Address', '203.0.113.10', 'Secret gateway', 1, 'System', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(server.project)
+    .execute(&server.pool)
+    .await?;
+
+    let incoming = normalized(&[
+        // 1) Ban on protected own address 203.0.113.10 -> marked + High case opened!
+        alert(
+            "crowdsecurity/http-probing",
+            "203.0.113.10",
+            "11111111-1111-4111-8111-111111111101",
+            json!({}),
+        ),
+        // 2) Ban on RFC1918 local address 10.20.30.40 with no record -> LocalRange excluded, NOT flagged!
+        alert(
+            "crowdsecurity/http-probing",
+            "10.20.30.40",
+            "11111111-1111-4111-8111-111111111102",
+            json!({}),
+        ),
+        // 3) Simulated ban on own address 203.0.113.10 -> ignored!
+        alert(
+            "crowdsecurity/http-probing",
+            "203.0.113.10",
+            "11111111-1111-4111-8111-111111111103",
+            json!({ "simulated": true }),
+        ),
+    ]);
+
+    let result = connections(&server)
+        .receive_pushed_alerts(server.project, connection, incoming)
+        .await?;
+    assert_eq!(result.rows.len(), 3);
+    assert_eq!(result.own_address_bans, 1);
+
+    // Check ClickHouse stored finding was stamped BEFORE insert.
+    let stored = server.events().await?;
+    let own_row = stored
+        .iter()
+        .find(|row| row["eventUid"] == json!("crowdsec:11111111-1111-4111-8111-111111111101"))
+        .ok_or("own address finding missing from ClickHouse")?;
+    assert_eq!(
+        own_row["attributes"]["oneuptime.crowdsec.own_address"],
+        json!("203.0.113.10")
+    );
+    assert_eq!(
+        own_row["attributes"]["oneuptime.crowdsec.own_address.source"],
+        json!("ProtectedEntity")
+    );
+    let reason = text(
+        &own_row["attributes"],
+        "oneuptime.crowdsec.own_address.reason",
+    );
+    assert!(
+        reason.contains("203.0.113.10") && !reason.contains("Secret gateway"),
+        "{reason}"
+    );
+    assert!(
+        text(own_row, "message").starts_with("CrowdSec banned your own address 203.0.113.10."),
+        "{}",
+        text(own_row, "message")
+    );
+
+    // Check High-severity case was opened with rule name and lift instructions.
+    let cases = server.rows(CASES).await?;
+    assert_eq!(cases.len(), 1, "{cases:?}");
+    assert_eq!(
+        text(&cases[0], "title"),
+        "CrowdSec banned your own address 203.0.113.10"
+    );
+    let description = text(&cases[0], "description");
+    assert!(
+        description.contains("Lift CrowdSec's Ban")
+            && description.contains("sudo cscli decisions delete --ip 203.0.113.10")
+            && description
+                .contains("sudo cscli allowlists add oneuptime-own-addresses 203.0.113.10"),
+        "{description}"
+    );
+
+    let detections = server
+        .rows(r#"SELECT to_jsonb(d) FROM "SecurityDetection" d ORDER BY "createdAt""#)
+        .await?;
+    assert_eq!(detections.len(), 1);
+    assert_eq!(
+        text(&detections[0], "ruleName"),
+        "CrowdSec banned your own address"
+    );
+    assert_eq!(text(&detections[0], "severity"), "High");
+    Ok(())
+}

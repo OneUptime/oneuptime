@@ -17,8 +17,10 @@ use http::Method;
 use ou_security::log_parsers::helpers::read_string;
 use ou_security::log_parsers::js::{js_string_to_number, js_trim};
 use ou_security::log_parsers::json::{JsObject, JsValue};
+use ou_security::log_parsers::NetworkAddressBlock;
 use parking_lot::Mutex;
 use serde_json::json;
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use url::Url;
@@ -29,6 +31,94 @@ const OWN_SCENARIO: &str = "oneuptime/blocklist";
 const OWN_ORIGIN: &str = "cscli";
 /// The mark of the connection that made one.
 const CONNECTION_MARK: &str = "oneuptime_connection";
+
+/// Scope of a CrowdSec decision queried or lifted (`CrowdSecScope`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrowdSecScope {
+    /// A single address (`Ip`).
+    Ip,
+    /// A CIDR range (`Range`).
+    Range,
+}
+
+impl CrowdSecScope {
+    /// As CrowdSec names it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ip => "Ip",
+            Self::Range => "Range",
+        }
+    }
+}
+
+/// One active decision LAPI returned (`CrowdSecHeldDecision`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldDecision {
+    /// LAPI's decision id.
+    pub id: String,
+    /// Its parent alert's id.
+    pub alert_id: String,
+    /// `ban`, `captcha`, or a custom type.
+    pub decision_type: String,
+    /// `Ip`, `Range`, etc.
+    pub scope: String,
+    /// The address or range.
+    pub value: String,
+    /// Who made it (`crowdsec`, `cscli`, `CAPI`, ...).
+    pub origin: String,
+    /// Scenario name.
+    pub scenario: String,
+    /// Time left as LAPI wrote it (`3h57m38s`).
+    pub duration: String,
+}
+
+/// The `User-Agent` LAPI expects (`getCrowdSecUserAgent`): one name and one version.
+pub fn crowdsec_user_agent() -> String {
+    format!("OneUptime/{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// Parses a Go duration string (`3h57m38s`, `-1m2s`) into milliseconds (`parseGoDurationInMs`),
+/// or `None` when it is not a Go duration.
+pub fn parse_go_duration_ms(duration: &str) -> Option<f64> {
+    seconds_left(duration).map(|seconds| seconds * 1000.0)
+}
+
+/// Whether `id` is a LAPI decision id (`^\d+$`).
+fn is_decision_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether LAPI's response message says the decision is already gone (`GONE_DECISION_PATTERN`).
+fn is_gone_decision_message(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    lower.contains("doesn't exist") || lower.contains("doesnt exist") || lower.contains("not found")
+}
+
+/// Reads LAPI's `message` field, or the raw body text (`readMessage`).
+fn read_lapi_message(response: &HttpResponse) -> String {
+    match response
+        .json_object()
+        .map(|body| read_string(body, "message"))
+    {
+        Some(message) if !message.is_empty() => message,
+        _ => response.body_text.clone(),
+    }
+}
+
+/// Reads a JSON scalar field as a trimmed string (handles numeric IDs as well as strings).
+fn read_id_string(object: &JsObject, key: &str) -> String {
+    match object.get(key) {
+        Some(JsValue::String(text)) => text.clone(),
+        Some(JsValue::Number(number)) => {
+            if number.fract() == 0.0 && number.is_finite() {
+                format!("{:.0}", number)
+            } else {
+                number.to_string()
+            }
+        }
+        _ => String::new(),
+    }
+}
 
 /// Where LAPI is and the machine OneUptime signs in as.
 #[derive(Clone)]
@@ -173,11 +263,10 @@ pub(super) fn seconds_left(duration: &str) -> Option<f64> {
 impl LapiClient {
     pub fn new(lapi: Lapi, transport: Arc<dyn ConnectorTransport>) -> Self {
         // The server's own User-Agent, "OneUptime/1.2 (+https://...)", is more than LAPI takes.
-        let version = env!("CARGO_PKG_VERSION");
         Self {
             lapi,
             transport,
-            user_agent: format!("OneUptime/{version}"),
+            user_agent: crowdsec_user_agent(),
             session: Mutex::new(Session::default()),
         }
     }
@@ -301,20 +390,52 @@ impl LapiClient {
 
     /// Asks as the machine: signed in, and once more when the token lapsed.
     async fn ask_as_machine(&self, step: &str, path: &str) -> Result<HttpResponse, ConnectorError> {
+        self.ask_as_machine_method(step, Method::GET, path, None)
+            .await
+    }
+
+    async fn ask_as_machine_method(
+        &self,
+        step: &str,
+        method: Method,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<HttpResponse, ConnectorError> {
         if self.session.lock().token.is_empty() {
             self.sign_in().await?;
         }
-        let ask = || async {
-            self.ask(step, Method::GET, path, None)
-                .await
-                .map_err(|failure| failure.error)
-        };
-        let response = ask().await?;
+        let response = self
+            .ask(step, method.clone(), path, body.clone())
+            .await
+            .map_err(|failure| failure.error)?;
         if response.status != 401 {
             return Ok(response);
         }
         self.sign_in().await?;
-        ask().await
+        self.ask(step, method, path, body)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    async fn read_alerts(&self, step: &str, query: &str) -> Result<Vec<JsObject>, ConnectorError> {
+        let response = self
+            .ask_as_machine(step, &format!("/v1/alerts?{query}"))
+            .await?;
+        if !response.is_success() {
+            return Err(self.refused(step, &response, None));
+        }
+        if !matches!(
+            response.body_json,
+            None | Some(JsValue::Null | JsValue::Array(_))
+        ) {
+            return Err(ConnectorError::new(format!(
+                "{step} returned something other than a list of alerts."
+            )));
+        }
+        Ok(objects(response.body_json.as_ref())
+            .into_iter()
+            .cloned()
+            .collect())
     }
 
     /// How many allowlists CrowdSec has and how many addresses and ranges they hold. A LAPI older
@@ -381,6 +502,91 @@ impl LapiClient {
                     .count()
             })
             .sum())
+    }
+
+    /// The decisions in force on exactly `value` - an address of scope `Ip`, a range of scope
+    /// `Range` - whoever made them, never OneUptime's own (`CrowdSecLapiClient.findDecisionsOn`).
+    pub async fn find_decisions_on(
+        &self,
+        scope: CrowdSecScope,
+        value: &str,
+    ) -> Result<Vec<HeldDecision>, ConnectorError> {
+        let step = "CrowdSec Local API decisions read";
+        let Some(wanted) = NetworkAddressBlock::parse(value) else {
+            return Err(ConnectorError::new(format!(
+                "{value} is not an address or a range CrowdSec holds decisions on."
+            )));
+        };
+        let param_key = match scope {
+            CrowdSecScope::Range => "range",
+            CrowdSecScope::Ip => "ip",
+        };
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair(param_key, value)
+            .append_pair("has_active_decision", "true")
+            .append_pair("limit", "0")
+            .finish();
+        let alerts = self.read_alerts(step, &query).await?;
+        let mut found: Vec<HeldDecision> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for alert in &alerts {
+            let alert_id = read_id_string(alert, "id");
+            for decision in objects(alert.get("decisions")) {
+                let duration = read_string(decision, "duration");
+                if seconds_left(&duration).is_some_and(|left| left <= 0.0) {
+                    continue;
+                }
+                let id = read_id_string(decision, "id");
+                let decision_scope = read_string(decision, "scope");
+                let decision_value = read_string(decision, "value");
+                let scenario = read_string(decision, "scenario");
+                let Some(held) = NetworkAddressBlock::parse(&decision_value) else {
+                    continue;
+                };
+                if seen.contains(&id)
+                    || scenario == OWN_SCENARIO
+                    || !decision_scope.eq_ignore_ascii_case(scope.as_str())
+                    || held.text != wanted.text
+                {
+                    continue;
+                }
+                seen.insert(id.clone());
+                found.push(HeldDecision {
+                    id,
+                    alert_id: alert_id.clone(),
+                    decision_type: read_string(decision, "type"),
+                    scope: decision_scope,
+                    value: decision_value,
+                    origin: read_string(decision, "origin"),
+                    scenario,
+                    duration,
+                });
+            }
+        }
+        Ok(found)
+    }
+
+    /// Ends one decision (`CrowdSecLapiClient.deleteDecision`). Done when LAPI ended it, or no
+    /// longer has it.
+    pub async fn delete_decision(&self, id: &str) -> Result<(), ConnectorError> {
+        let step = "CrowdSec Local API decision delete";
+        if !is_decision_id(id) {
+            return Err(ConnectorError::new(format!(
+                "{step}: OneUptime does not know which CrowdSec decision holds it."
+            )));
+        }
+        let response = self
+            .ask_as_machine_method(step, Method::DELETE, &format!("/v1/decisions/{id}"), None)
+            .await?;
+        if response.is_success() {
+            return Ok(());
+        }
+        if matches!(response.status, 404 | 500)
+            && is_gone_decision_message(&read_lapi_message(&response))
+        {
+            return Ok(());
+        }
+        Err(self.refused(step, &response, None))
     }
 }
 

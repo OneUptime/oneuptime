@@ -12,6 +12,7 @@ use crate::queues::QueueName;
 use crate::WorkerRuntime;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_data_classifier::data_type_catalog::built_in_data_type;
 use ou_model_hooks::packet_capture::{
     self, PacketCaptureDbError, PACKET_CAPTURE_MAX_UPLOAD_BASE64_LENGTH,
 };
@@ -933,8 +934,10 @@ impl ProbeIngestQueueConsumer {
     }
 
     async fn handle_data_security(&self, probe_id: Uuid, body: &Value) -> Result<(), HandlerError> {
-        let result = body.get("result").unwrap_or(body);
-        let Some(data_store_id) = parse_uuid_field(result, "dataStoreId") else {
+        let result = body.get("result").filter(|v| v.is_object()).unwrap_or(body);
+        let Some(data_store_id) = parse_uuid_field(body, "dataStoreId")
+            .or_else(|| parse_uuid_field(result, "dataStoreId"))
+        else {
             return Ok(());
         };
         let store_row: Option<Uuid> = sqlx::query_scalar(
@@ -950,22 +953,29 @@ impl ProbeIngestQueueConsumer {
             return Ok(());
         };
 
-        let (scan_status, counts_as_successful) = resolve_data_probe_status(result);
-        let error_message = result
+        let (scan_status, counts_as_successful) = resolve_data_probe_status(body);
+        let error_message = body
             .get("error")
+            .or_else(|| body.get("errorMessage"))
+            .or_else(|| result.get("error"))
             .or_else(|| result.get("errorMessage"))
             .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(|s| clip_chars(s, MAX_STATUS_MESSAGE_CHARS));
-        let scanned_at = result
+        let started_at = body
+            .get("startedAt")
+            .or_else(|| result.get("startedAt"))
+            .or_else(|| result.get("scannedAt"))
+            .and_then(Value::as_str)
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map_or_else(Utc::now, |dt| dt.with_timezone(&Utc));
+        let finished_at = result
             .get("scannedAt")
             .and_then(Value::as_str)
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map_or_else(Utc::now, |dt| dt.with_timezone(&Utc));
-        let findings = result
-            .get("findings")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let findings = extract_data_security_findings(body);
         let findings_found = i32::try_from(findings.len()).unwrap_or(i32::MAX);
         let scan_id = Uuid::new_v4();
 
@@ -976,7 +986,7 @@ impl ProbeIngestQueueConsumer {
                    "version", "createdAt", "updatedAt"
                ) VALUES (
                    $1, $2, $3, $4, 'Content', $5,
-                   $6, $6, $7, $8,
+                   $6, $7, $8, $9,
                    1, NOW(), NOW()
                )"#,
         )
@@ -985,7 +995,8 @@ impl ProbeIngestQueueConsumer {
         .bind(data_store_id)
         .bind(probe_id)
         .bind(scan_status)
-        .bind(scanned_at)
+        .bind(started_at)
+        .bind(finished_at)
         .bind(findings_found)
         .bind(error_message.as_deref())
         .execute(&self.deps.pool)
@@ -994,40 +1005,13 @@ impl ProbeIngestQueueConsumer {
 
         if counts_as_successful {
             for finding in &findings {
-                let schema_name = finding
-                    .get("schemaName")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let table_name = finding
-                    .get("tableName")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let column_name = finding
-                    .get("columnName")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let category = finding
-                    .get("category")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Unknown");
-                let data_type_id = finding
-                    .get("dataTypeId")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(category);
-                let location = if schema_name.is_empty() {
-                    format!("{table_name}.{column_name}")
-                } else {
-                    format!("{schema_name}.{table_name}.{column_name}")
-                };
-                let finding_key = clip_chars(&format!("{location}:{category}"), 250);
                 let existing_id: Option<Uuid> = sqlx::query_scalar(
                     r#"SELECT "_id" FROM "DataStoreFinding"
                        WHERE "dataStoreId" = $1 AND "findingKey" = $2 AND "deletedAt" IS NULL
                        LIMIT 1"#,
                 )
                 .bind(data_store_id)
-                .bind(&finding_key)
+                .bind(&finding.finding_key)
                 .fetch_optional(&self.deps.pool)
                 .await
                 .map_err(db_err)?;
@@ -1044,7 +1028,7 @@ impl ProbeIngestQueueConsumer {
                     )
                     .bind(fid)
                     .bind(scan_id)
-                    .bind(scanned_at)
+                    .bind(finished_at)
                     .execute(&self.deps.pool)
                     .await
                     .map_err(db_err)?;
@@ -1057,20 +1041,22 @@ impl ProbeIngestQueueConsumer {
                                "version", "createdAt", "updatedAt"
                            ) VALUES (
                                $1, $2, $3, $4,
-                               $5, 'Column', $6, $7, $7,
-                               $8, $9, $9,
+                               $5, $6, $7, $8, $9,
+                               $10, $11, $11,
                                1, NOW(), NOW()
                            )"#,
                     )
                     .bind(Uuid::new_v4())
                     .bind(project_id)
                     .bind(data_store_id)
-                    .bind(&finding_key)
-                    .bind(clip_chars(&location, 250))
-                    .bind(clip_chars(&data_type_id.to_ascii_lowercase(), 100))
-                    .bind(clip_chars(category, 100))
+                    .bind(&finding.finding_key)
+                    .bind(&finding.location)
+                    .bind(&finding.location_kind)
+                    .bind(&finding.data_type_id)
+                    .bind(&finding.data_category)
+                    .bind(&finding.data_type_name)
                     .bind(scan_id)
-                    .bind(scanned_at)
+                    .bind(finished_at)
                     .execute(&self.deps.pool)
                     .await
                     .map_err(db_err)?;
@@ -1087,7 +1073,7 @@ impl ProbeIngestQueueConsumer {
         .await
         .map_err(db_err)?;
         let total_findings_i32 = i32::try_from(total_findings).unwrap_or(i32::MAX);
-        let next_scan = scanned_at + ChronoDuration::hours(24);
+        let next_scan = finished_at + ChronoDuration::hours(24);
 
         sqlx::query(
             r#"UPDATE "DataStore"
@@ -1100,7 +1086,7 @@ impl ProbeIngestQueueConsumer {
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(data_store_id)
-        .bind(scanned_at)
+        .bind(finished_at)
         .bind(scan_status)
         .bind(total_findings_i32)
         .bind(next_scan)
@@ -1133,8 +1119,10 @@ impl ProbeIngestQueueConsumer {
         }
 
         let (status, counts_as_successful) = resolve_data_probe_status(result);
+        let snapshot = result.get("snapshot").filter(|v| v.is_object());
         let collected_at = result
             .get("collectedAt")
+            .or_else(|| snapshot.and_then(|s| s.get("collectedAt")))
             .and_then(Value::as_str)
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map_or_else(Utc::now, |dt| dt.with_timezone(&Utc));
@@ -1149,6 +1137,7 @@ impl ProbeIngestQueueConsumer {
         };
         let asset_count = result
             .get("tables")
+            .or_else(|| snapshot.and_then(|s| s.get("tables")))
             .and_then(Value::as_array)
             .and_then(|arr| i32::try_from(arr.len()).ok());
         let next_collection = collected_at + ChronoDuration::minutes(15);
@@ -1254,13 +1243,24 @@ pub fn resolve_agentless_collection_status(
 
 /// Resolves the canonical product status (`Succeeded` / `Failed` / `AuthFailed` /
 /// `UntrustedIdentity` / `PartiallySucceeded`) for Data Security and Data Observability
-/// probe results (`#14427`).
-pub fn resolve_data_probe_status(result: &Value) -> (&'static str, bool) {
-    let error_code = result.get("errorCode").and_then(Value::as_str);
-    let explicit = result
+/// probe results (`#14427`, `#14262`).
+pub fn resolve_data_probe_status(payload: &Value) -> (&'static str, bool) {
+    let inner = payload.get("result").filter(|v| v.is_object());
+    let error_code = payload
+        .get("errorCode")
+        .or_else(|| inner.and_then(|r| r.get("errorCode")))
+        .and_then(Value::as_str);
+    let explicit = payload
         .get("status")
-        .or_else(|| result.get("tableHealthStatus"))
-        .or_else(|| result.get("contentScanStatus"))
+        .or_else(|| payload.get("tableHealthStatus"))
+        .or_else(|| payload.get("contentScanStatus"))
+        .or_else(|| {
+            inner.and_then(|r| {
+                r.get("status")
+                    .or_else(|| r.get("tableHealthStatus"))
+                    .or_else(|| r.get("contentScanStatus"))
+            })
+        })
         .and_then(Value::as_str)
         .map(str::trim);
 
@@ -1273,11 +1273,157 @@ pub fn resolve_data_probe_status(result: &Value) -> (&'static str, bool) {
         _ => {}
     }
 
-    if result.get("succeeded").and_then(Value::as_bool) == Some(true) {
-        ("Succeeded", true)
-    } else {
-        (failure_status_from_error_code(error_code), false)
+    let has_error = payload
+        .get("error")
+        .or_else(|| payload.get("errorMessage"))
+        .or_else(|| inner.and_then(|r| r.get("error").or_else(|| r.get("errorMessage"))))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_error {
+        return (failure_status_from_error_code(error_code), false);
     }
+
+    match payload
+        .get("succeeded")
+        .or_else(|| inner.and_then(|r| r.get("succeeded")))
+        .and_then(Value::as_bool)
+    {
+        Some(true) => return ("Succeeded", true),
+        Some(false) => return (failure_status_from_error_code(error_code), false),
+        None => {}
+    }
+
+    if payload.get("snapshot").is_some_and(Value::is_object) {
+        return ("Succeeded", true);
+    }
+
+    if let Some(res) = inner {
+        if res.get("locations").is_some_and(Value::is_array)
+            || res.get("tables").is_some_and(Value::is_array)
+            || res.get("objectsRead").is_some_and(Value::is_number)
+            || res.get("snapshot").is_some_and(Value::is_object)
+        {
+            return ("Succeeded", true);
+        }
+    }
+
+    (failure_status_from_error_code(error_code), false)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExtractedDataSecurityFinding {
+    location: String,
+    location_kind: String,
+    data_type_id: String,
+    data_category: String,
+    data_type_name: String,
+    finding_key: String,
+}
+
+fn extract_data_security_findings(body: &Value) -> Vec<ExtractedDataSecurityFinding> {
+    let result = body.get("result").filter(|v| v.is_object()).unwrap_or(body);
+
+    if let Some(locations) = result.get("locations").and_then(Value::as_array) {
+        let mut out = Vec::new();
+        for loc in locations {
+            let Some(location_raw) = loc
+                .get("location")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let location_kind = loc
+                .get("locationKind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Column");
+            let Some(classifications) = loc.get("classifications").and_then(Value::as_array) else {
+                continue;
+            };
+            for cls in classifications {
+                let Some(data_type_id_raw) = cls
+                    .get("dataTypeId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let (data_category, data_type_name) =
+                    if let Some(info) = built_in_data_type(data_type_id_raw) {
+                        (info.category, info.name)
+                    } else {
+                        let cat = cls
+                            .get("category")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Custom");
+                        let name = cls
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(data_type_id_raw);
+                        (cat, name)
+                    };
+                out.push(ExtractedDataSecurityFinding {
+                    location: clip_chars(location_raw, 250),
+                    location_kind: clip_chars(location_kind, 50),
+                    data_type_id: clip_chars(&data_type_id_raw.to_ascii_lowercase(), 100),
+                    data_category: clip_chars(data_category, 100),
+                    data_type_name: clip_chars(data_type_name, 100),
+                    finding_key: clip_chars(&format!("{location_raw}:{data_type_id_raw}"), 250),
+                });
+            }
+        }
+        return out;
+    }
+
+    let Some(legacy_findings) = result.get("findings").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for finding in legacy_findings {
+        let schema_name = finding
+            .get("schemaName")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let table_name = finding
+            .get("tableName")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let column_name = finding
+            .get("columnName")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let category = finding
+            .get("category")
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown");
+        let data_type_id = finding
+            .get("dataTypeId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(category);
+        let location = if schema_name.is_empty() {
+            format!("{table_name}.{column_name}")
+        } else {
+            format!("{schema_name}.{table_name}.{column_name}")
+        };
+        out.push(ExtractedDataSecurityFinding {
+            location: clip_chars(&location, 250),
+            location_kind: "Column".to_string(),
+            data_type_id: clip_chars(&data_type_id.to_ascii_lowercase(), 100),
+            data_category: clip_chars(category, 100),
+            data_type_name: clip_chars(category, 100),
+            finding_key: clip_chars(&format!("{location}:{category}"), 250),
+        });
+    }
+    out
 }
 
 fn parse_uuid_field(obj: &Value, field: &str) -> Option<Uuid> {
@@ -1395,8 +1541,8 @@ fn _touch_row_import(_r: &sqlx::postgres::PgRow) -> Option<Uuid> {
 #[cfg(test)]
 mod tests {
     use super::{
-        count_pcap_packets, resolve_agentless_collection_status, resolve_data_probe_status,
-        ProbeIngestQueueKind, PROBE_INGEST_RAW_QUEUES,
+        count_pcap_packets, extract_data_security_findings, resolve_agentless_collection_status,
+        resolve_data_probe_status, ProbeIngestQueueKind, PROBE_INGEST_RAW_QUEUES,
     };
     use serde_json::json;
 
@@ -1504,6 +1650,87 @@ mod tests {
                 &json!({ "succeeded": false, "errorCode": "CertificateChanged" })
             ),
             ("UntrustedIdentity", false)
+        );
+        assert_eq!(
+            resolve_data_probe_status(&json!({
+                "dataStoreId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "startedAt": "2026-12-20T00:00:00.000Z",
+                "snapshot": { "engine": "postgresql", "tables": [] }
+            })),
+            ("Succeeded", true)
+        );
+        assert_eq!(
+            resolve_data_probe_status(&json!({
+                "dataStoreId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "startedAt": "2026-12-20T00:00:00.000Z",
+                "error": "The probe has no environment variable ORDERS_DB_URL."
+            })),
+            ("Failed", false)
+        );
+    }
+
+    #[test]
+    fn data_security_probe_result_envelope_status_and_findings_are_extracted() {
+        let ok_report = json!({
+            "dataStoreId": "11111111-1111-1111-1111-111111111111",
+            "startedAt": "2026-01-01T00:00:00.000Z",
+            "result": {
+                "locations": [
+                    {
+                        "location": "public.users.email",
+                        "locationKind": "Column",
+                        "classifications": [
+                            { "dataTypeId": "email-address", "confidence": "High" },
+                            { "dataTypeId": "custom:emp-id", "confidence": "Medium" }
+                        ]
+                    },
+                    {
+                        "location": "orders-* › customer.phone",
+                        "locationKind": "IndexField",
+                        "classifications": [
+                            { "dataTypeId": "phone-number", "confidence": "High" }
+                        ]
+                    }
+                ],
+                "objectsRead": 2,
+                "rowsRead": 50,
+                "bytesRead": 2048,
+                "isComplete": true
+            }
+        });
+        assert_eq!(resolve_data_probe_status(&ok_report), ("Succeeded", true));
+
+        let findings = extract_data_security_findings(&ok_report);
+        assert_eq!(findings.len(), 3);
+        assert_eq!(findings[0].location, "public.users.email");
+        assert_eq!(findings[0].location_kind, "Column");
+        assert_eq!(findings[0].data_type_id, "email-address");
+        assert_eq!(findings[0].data_category, "Contact and identity");
+        assert_eq!(findings[0].data_type_name, "Email address");
+
+        assert_eq!(findings[1].data_type_id, "custom:emp-id");
+        assert_eq!(findings[1].data_category, "Custom");
+
+        assert_eq!(findings[2].location, "orders-* › customer.phone");
+        assert_eq!(findings[2].location_kind, "IndexField");
+        assert_eq!(findings[2].data_type_id, "phone-number");
+
+        let err_report = json!({
+            "dataStoreId": "11111111-1111-1111-1111-111111111111",
+            "startedAt": "2026-01-01T00:00:00.000Z",
+            "error": "The probe has no environment variable PROD_PG."
+        });
+        assert_eq!(resolve_data_probe_status(&err_report), ("Failed", false));
+        assert!(extract_data_security_findings(&err_report).is_empty());
+
+        let empty_malformed = json!({
+            "dataStoreId": "11111111-1111-1111-1111-111111111111",
+            "startedAt": "2026-01-01T00:00:00.000Z",
+            "result": {}
+        });
+        assert_eq!(
+            resolve_data_probe_status(&empty_malformed),
+            ("Failed", false)
         );
     }
 }

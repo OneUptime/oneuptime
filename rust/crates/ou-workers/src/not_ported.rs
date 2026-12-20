@@ -121,17 +121,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources, key metrics and the metrics people added to them from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics and the metrics people added to them from Azure Monitor - in regional batches, asked again while Azure is busy, and leaving out for a day the metrics Azure said it does not serve - and a Google Cloud connection's projects' resources, key metrics and the metrics people added to them from Cloud Monitoring - split by a label for each resource's busiest values, learned by PromQL - and every resource of an Azure connection's subscriptions with its tags, properties, relationships and endpoints from Resource Graph, and of a Google Cloud connection's projects from Cloud Asset Inventory, and of an AWS account's from Cloud Control and its services' own lists, ties the project's apps to the resources they run as, keeps on each resource the readings that say whether it is well, keeps what changed in the accounts - CloudTrail and AWS Health, the Azure Activity Log, Google Cloud's audit log and Service Health - as change events, each written once and filed under the resource it names, reads, of the resources they read, the metrics their clouds deprecate that a monitor or a chart still reads, leaves out of what it writes the metrics an AWS account's metric stream, an Azure connection's event hubs, or a collector reading a Service Bus or Event Hubs namespace's queues deliver in its place (judging a streaming AWS account's health from its stream's readings when fresh), and once a day keeps the ways to spend less their cloud recommends - AWS Cost Optimization Hub, Azure Advisor, Google Cloud's Recommender - in step, with each account's summary of them, of what its commitments cover, and of its accounts' commitments themselves (as the rows their alerts are judged on); Node also marked the changes OneUptime AI or OneUptime's own AWS session made (#15657), kept the accounts' audit records as security events while the project's Cloud audit logs were on (#15658), worked out OneUptime's own right-sizing from the resources' metrics (#15768), and had OneUptime AI propose the ways to spend less a project lets it make (#15769).",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources, key metrics and the metrics people added to them from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics and the metrics people added to them from Azure Monitor - in regional batches, asked again while Azure is busy, and leaving out for a day the metrics Azure said it does not serve - and a Google Cloud connection's projects' resources, key metrics and the metrics people added to them from Cloud Monitoring - split by a label for each resource's busiest values, learned by PromQL - and every resource of an Azure connection's subscriptions with its tags, properties, relationships and endpoints from Resource Graph, and of a Google Cloud connection's projects from Cloud Asset Inventory, and of an AWS account's from Cloud Control and its services' own lists, ties the project's apps to the resources they run as, keeps on each resource the readings that say whether it is well, keeps what changed in the accounts - CloudTrail and AWS Health, the Azure Activity Log, Google Cloud's audit log and Service Health - as change events, each written once, filed under the resource it names and marked when OneUptime AI or OneUptime's own AWS session made it, reads, of the resources they read, the metrics their clouds deprecate that a monitor or a chart still reads, leaves out of what it writes the metrics an AWS account's metric stream, an Azure connection's event hubs, or a collector reading a Service Bus or Event Hubs namespace's queues deliver in its place (judging a streaming AWS account's health from its stream's readings when fresh), and once a day keeps the ways to spend less their cloud recommends - AWS Cost Optimization Hub, Azure Advisor, Google Cloud's Recommender - in step, with each account's summary of them, of what its commitments cover, and of its accounts' commitments themselves (as the rows their alerts are judged on); Node also kept the accounts' audit records as security events while the project's Cloud audit logs were on (#15658), worked out OneUptime's own right-sizing from the resources' metrics (#15768), and had OneUptime AI propose the ways to spend less a project lets it make (#15769).",
     ),
     partial(
         "DataObservability:CollectDueStores",
         14516,
         "Collects PostgreSQL, MySQL and MariaDB databases with their checks, but records the other engines Node read (SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena, Oracle, MongoDB, Dataverse) and buckets' watched paths as not collected.",
-    ),
-    partial(
-        "DataObservability:DiscoverTableUsage",
-        14516,
-        "Reads which services read and write each table from their database spans; Node also read the jobs that ran - Kubernetes Jobs and functions on a timer - from their traces, with the tables each touched.",
     ),
     partial(
         "DataSecurity:AiEvaluateIssue",
@@ -279,11 +274,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Blanks a user in the security events only; Node also rewrote the vault token and the user's alerts, incidents, fingerprints and threat-intel stamps.",
     ),
     partial(
-        "SecurityEvents:PollSecurityEventConnections",
-        14511,
-        "Of the alerts CrowdSec and NeuVector send through their connection (never polled, as in Node), a ban CrowdSec took on one of the project's own addresses is not told.",
-    ),
-    partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
         14511,
         "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, trust the project's own load balancers, or store once what another way reads.",
@@ -297,11 +287,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityPlaybooks:RunPlaybook",
         14511,
         "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, page on-call and declare an incident (the alert or incident not yet linked to the hosts, clusters and services the case names), post a status page announcement, email people, post to Slack or Microsoft Teams, block or lift an address on the blocklist, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but not OneUptime AI's hold of a page, and fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, data store owners, runbooks, evidence and Fix with AI.",
-    ),
-    partial(
-        "ThreatIntel:PollThreatIntelFeeds",
-        14511,
-        "Polls TAXII collections, lists at an address and Google SecOps feeds as Node did; CrowdSec feeds are not read: each says so on its page, and holds no indicators.",
     ),
 ];
 

@@ -341,6 +341,16 @@ impl AddressProtection {
         }
     }
 
+    /// The protection with any record name/kind/location omitted (`withoutRecordNames`): everyone
+    /// who reads a finding or case reads it, and may not have permission to read that record.
+    pub fn without_record_names(&self) -> Self {
+        if self.source.is_record_source() {
+            self.withheld()
+        } else {
+            self.clone()
+        }
+    }
+
     /// The protection as `props` may be told of it in `project_id` (`asSeenBy`): the record a
     /// record source names left out for a reader who may not read that kind of record. OneUptime
     /// and a server admin are told all.
@@ -712,6 +722,22 @@ impl FeedProtectionCheck {
     pub fn protection_of(&self, entry: &str) -> Option<&AddressProtection> {
         let block = parse(entry)?;
         find_protection_among(&block, &self.protections)
+    }
+
+    /// What protects `block`, ignoring sources in `excluded` (for example `LocalRange` when
+    /// checking whether CrowdSec banned one of the project's own addresses).
+    pub fn protection_of_block_excluding(
+        &self,
+        block: &NetworkAddressBlock,
+        excluded: &[ProtectedAddressSource],
+    ) -> Option<&AddressProtection> {
+        self.protections.iter().find(|protection| {
+            !excluded.contains(&protection.source)
+                && protection
+                    .block
+                    .as_ref()
+                    .is_some_and(|protected| overlaps(block, protected))
+        })
     }
 }
 

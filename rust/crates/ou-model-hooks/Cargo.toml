@@ -18,6 +18,7 @@ base64.workspace = true
 chrono.workspace = true
 data-encoding.workspace = true
 flate2.workspace = true
+fred.workspace = true
 hex.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
