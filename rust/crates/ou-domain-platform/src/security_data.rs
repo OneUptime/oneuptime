@@ -812,7 +812,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-trusted-proxies/automatic",
-            refusing(MethodFilter::POST, &AUTOMATIC_TRUSTED_PROXIES),
+            post(crate::security_trusted_proxies::post_automatic),
         )
         .route(
             "/security-log-lines/check",
@@ -3800,16 +3800,6 @@ async fn automatic_protections(
         Err(error) => error.into_response(),
     }
 }
-
-/// `SecurityTrustedProxiesAPI`'s `/security-trusted-proxies/automatic`.
-static AUTOMATIC_TRUSTED_PROXIES: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-    ],
-    "Finding your trusted proxies is not served by this OneUptime server yet.",
-);
 
 // ---- Data Observability ----------------------------------------------------
 

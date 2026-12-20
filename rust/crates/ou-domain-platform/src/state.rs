@@ -4678,6 +4678,13 @@ pub struct PlatformDomainState {
     /// What the install charges for watched tables, and how a project's way to pay is read
     /// (`WatchedTableLimit`): nothing is charged where no server composed it.
     pub watched_table_billing: crate::data_observability::watched_tables::WatchedTableBilling,
+    /// Optional injectable DNS resolver for AWS load balancers in
+    /// `POST /api/security-trusted-proxies/automatic` (`None` uses the caching system resolver).
+    pub own_load_balancer_dns:
+        Option<Arc<dyn crate::security_own_load_balancers::OwnLoadBalancerDnsResolver>>,
+    /// Cloud API client (`AWS`, `Azure`, `GCP`) for Cloud WAF routes and access checks.
+    /// `None` creates a default `Clouds::new(Arc::new(EnvSource::from_process()))` on demand.
+    pub clouds: Option<Arc<ou_domain_core::cloud_savings::clouds::Clouds>>,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -4763,6 +4770,8 @@ impl PlatformDomainState {
             teams_connect: crate::teams_connect::TeamsConnectApp::default(),
             slack_connect: crate::slack_connect::SlackConnectApp::default(),
             watched_table_billing: Default::default(),
+            own_load_balancer_dns: None,
+            clouds: None,
         }
     }
 
@@ -4928,6 +4937,24 @@ impl PlatformDomainState {
     /// Runs rules over the records there are already through `runs`.
     pub fn with_rule_runs(mut self, runs: Arc<dyn RuleRuns>) -> Self {
         self.rule_runs = Some(runs);
+        self
+    }
+
+    /// Overrides DNS resolution for AWS load balancers in automatic trusted proxies (for tests).
+    pub fn with_own_load_balancer_dns(
+        mut self,
+        dns: Arc<dyn crate::security_own_load_balancers::OwnLoadBalancerDnsResolver>,
+    ) -> Self {
+        self.own_load_balancer_dns = Some(dns);
+        self
+    }
+
+    /// Sets the cloud API client (`AWS`, `Azure`, `GCP`) used by Cloud WAF routes.
+    pub fn with_clouds(
+        mut self,
+        clouds: Arc<ou_domain_core::cloud_savings::clouds::Clouds>,
+    ) -> Self {
+        self.clouds = Some(clouds);
         self
     }
 

@@ -179,13 +179,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Finding your trusted proxies is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-trusted-proxies/automatic",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Lifting CrowdSec's bans is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-event-connection/:connectionId/crowdsec/lift-ban",

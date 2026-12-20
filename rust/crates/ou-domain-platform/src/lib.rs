@@ -87,6 +87,7 @@ pub mod security_hunts;
 mod security_incident_security;
 mod security_log_line_check;
 pub mod security_log_scan;
+pub mod security_own_load_balancers;
 pub mod security_playbook_blocklist;
 pub mod security_playbook_decision;
 pub mod security_playbook_one_step;
