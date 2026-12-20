@@ -892,106 +892,22 @@ async fn inspect_tls_cert(hostname: &str, port: u16) -> Result<CapturedCert, Str
     Ok(cert)
 }
 
-/// Runs the in-pod external address check (`EXTERNAL_ADDRESS_SCRIPT` in `diagnose.sh`).
-pub async fn run_external_address(
-    proof_arg: Option<&str>,
-    env: EnvLookup<'_>,
-    out: &mut dyn Write,
-) -> i32 {
-    let host = env("HOST").unwrap_or_default().trim().to_string();
-    let protocol = if env("HTTP_PROTOCOL")
-        .unwrap_or_default()
-        .trim()
-        .eq_ignore_ascii_case("https")
-    {
-        "https"
-    } else {
-        "http"
-    };
-    let proof = proof_arg
-        .filter(|p| is_valid_address_proof(p))
-        .unwrap_or_default();
-    let default_port = if protocol == "https" { 443 } else { 80 };
-    let Some((hostname, port)) = parse_host_port(&host, default_port) else {
-        let shown_host = {
-            let c = clean(&host);
-            if c.is_empty() {
-                "empty".to_string()
-            } else {
-                c
-            }
-        };
-        say_ext(
-            out,
-            "warn",
-            "Address",
-            &format!("host in your Helm values ({shown_host}) is not a host name, so the address people open was not checked."),
-            "Set host to the domain people open OneUptime at, such as oneuptime.example.com, then run helm upgrade.",
-            "host-invalid",
-        );
-        return 0;
-    };
-
-    let is_ip = hostname.parse::<IpAddr>().is_ok();
-    let is_loopback = matches!(
-        hostname.as_str(),
-        "localhost" | "ingress" | "0.0.0.0" | "::" | "::1"
-    ) || hostname.starts_with("127.")
-        || hostname.ends_with(".localhost");
-    if is_loopback {
-        say_ext(
-            out,
-            "warn",
-            "Address",
-            &format!("host in your Helm values is {hostname}: the links OneUptime sends lead nowhere, and people who open it at any other address are told it is not set up for that address."),
-            "Set host to the domain people open OneUptime at, such as oneuptime.example.com, then run helm upgrade.",
-            "host-loopback",
-        );
-        return 0;
-    }
-
-    let base = format!("{protocol}://{host}");
-    let _ = writeln!(out, "HOST|{host}|{protocol}");
-
-    if !is_ip {
-        let resolved = tokio::time::timeout(
-            Duration::from_secs(5),
-            tokio::net::lookup_host((hostname.as_str(), port)),
-        )
-        .await;
-        match resolved {
-            Ok(Ok(addrs)) => {
-                let mut ips: Vec<String> = Vec::new();
-                for addr in addrs {
-                    let ip = addr.ip().to_string();
-                    if !ips.contains(&ip) {
-                        ips.push(ip);
-                    }
+async fn check_external_dns(hostname: &str, port: u16, out: &mut dyn Write) -> bool {
+    let resolved = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host((hostname, port)),
+    )
+    .await;
+    match resolved {
+        Ok(Ok(addrs)) => {
+            let mut ips: Vec<String> = Vec::new();
+            for addr in addrs {
+                let ip = addr.ip().to_string();
+                if !ips.contains(&ip) {
+                    ips.push(ip);
                 }
-                if ips.is_empty() {
-                    say_ext(
-                        out,
-                        "warn",
-                        "Address",
-                        &format!("From inside the cluster, {hostname} does not resolve (the name does not resolve), so it was not opened from here."),
-                        &format!("If it resolves elsewhere, nothing is wrong. If not, create a DNS record for {hostname} that points at the external address of the load balancer or ingress people reach OneUptime through."),
-                        "host-does-not-resolve",
-                    );
-                    return 0;
-                }
-                say_ext(
-                    out,
-                    "ok",
-                    "Address",
-                    &format!(
-                        "{hostname} resolves to {} inside the cluster.",
-                        list_up_to_three(&ips)
-                    ),
-                    "",
-                    "host-resolves",
-                );
             }
-            Ok(Err(_)) => {
+            if ips.is_empty() {
                 say_ext(
                     out,
                     "warn",
@@ -1000,170 +916,188 @@ pub async fn run_external_address(
                     &format!("If it resolves elsewhere, nothing is wrong. If not, create a DNS record for {hostname} that points at the external address of the load balancer or ingress people reach OneUptime through."),
                     "host-does-not-resolve",
                 );
-                return 0;
+                return false;
             }
-            Err(_) => {
-                say_ext(
-                    out,
-                    "warn",
-                    "Address",
-                    &format!("From inside the cluster, {hostname} does not resolve (no answer in time), so it was not opened from here."),
-                    &format!("If it resolves elsewhere, nothing is wrong. If not, create a DNS record for {hostname} that points at the external address of the load balancer or ingress people reach OneUptime through."),
-                    "host-does-not-resolve",
-                );
-                return 0;
-            }
+            say_ext(
+                out,
+                "ok",
+                "Address",
+                &format!(
+                    "{hostname} resolves to {} inside the cluster.",
+                    list_up_to_three(&ips)
+                ),
+                "",
+                "host-resolves",
+            );
+            true
+        }
+        Ok(Err(_)) => {
+            say_ext(
+                out,
+                "warn",
+                "Address",
+                &format!("From inside the cluster, {hostname} does not resolve (the name does not resolve), so it was not opened from here."),
+                &format!("If it resolves elsewhere, nothing is wrong. If not, create a DNS record for {hostname} that points at the external address of the load balancer or ingress people reach OneUptime through."),
+                "host-does-not-resolve",
+            );
+            false
+        }
+        Err(_) => {
+            say_ext(
+                out,
+                "warn",
+                "Address",
+                &format!("From inside the cluster, {hostname} does not resolve (no answer in time), so it was not opened from here."),
+                &format!("If it resolves elsewhere, nothing is wrong. If not, create a DNS record for {hostname} that points at the external address of the load balancer or ingress people reach OneUptime through."),
+                "host-does-not-resolve",
+            );
+            false
         }
     }
+}
 
-    if protocol == "https" {
-        let cert_fix = "With cert-manager, kubectl describe certificate -A shows why it was not issued or renewed. With ssl.provision, the worker and app pod logs say why: look for CoreSSL.";
-        match inspect_tls_cert(&hostname, port).await {
-            Err(err) => {
+async fn check_external_https_cert(hostname: &str, port: u16, base: &str, out: &mut dyn Write) {
+    let cert_fix = "With cert-manager, kubectl describe certificate -A shows why it was not issued or renewed. With ssl.provision, the worker and app pod logs say why: look for CoreSSL.";
+    match inspect_tls_cert(hostname, port).await {
+        Err(err) => {
+            say_ext(
+                out,
+                "warn",
+                "HTTPS",
+                &format!(
+                    "From inside the cluster, {hostname} does not answer over HTTPS on port {port} ({}).",
+                    words_of_code(&err)
+                ),
+                &format!("If people can open {base} from elsewhere, nothing is wrong: some clusters cannot reach their own load balancer. If they cannot, check that the load balancer or ingress for {hostname} listens on port {port}."),
+                "https-not-answering",
+            );
+        }
+        Ok(captured) => {
+            let parsed = X509Certificate::from_der(&captured.leaf_der)
+                .ok()
+                .map(|(_, c)| c);
+            let issuer = parsed
+                .as_ref()
+                .and_then(|cert| {
+                    cert.issuer()
+                        .iter_organization()
+                        .next()
+                        .or_else(|| cert.issuer().iter_common_name().next())
+                        .and_then(|attr| attr.as_str().ok())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| "an unknown issuer".to_string());
+            let mut names: Vec<String> = Vec::new();
+            if let Some(cert) = parsed.as_ref() {
+                if let Ok(Some(san)) = cert.subject_alternative_name() {
+                    for general in &san.value.general_names {
+                        match general {
+                            GeneralName::DNSName(dns) => names.push((*dns).to_string()),
+                            GeneralName::IPAddress(bytes) => {
+                                if bytes.len() == 4 {
+                                    let ip = IpAddr::from([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                                    names.push(ip.to_string());
+                                } else if bytes.len() == 16 {
+                                    let mut arr = [0u8; 16];
+                                    arr.copy_from_slice(bytes);
+                                    names.push(IpAddr::from(arr).to_string());
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            let now_ts = Utc::now().timestamp();
+            let not_before = parsed.as_ref().map(|c| c.validity().not_before.timestamp());
+            let not_after = parsed.as_ref().map(|c| c.validity().not_after.timestamp());
+            let until = not_after
+                .and_then(|ts| DateTime::from_timestamp(ts, 0))
+                .map(|dt| dt.format("%Y-%m-%d").to_string())
+                .unwrap_or_else(|| "an unknown date".to_string());
+            let day_secs: i64 = 24 * 60 * 60;
+            let days_left = not_after.map(|ts| (ts - now_ts).div_euclid(day_secs));
+            let warn_secs = match (not_before, not_after) {
+                (Some(nb), Some(na)) if na > nb && (na - nb) < 89 * day_secs => {
+                    (14.0 * day_secs as f64) * ((na - nb) as f64 / (90.0 * day_secs as f64))
+                }
+                _ => 14.0 * day_secs as f64,
+            };
+            let expiring_soon = not_after.is_some_and(|na| ((na - now_ts) as f64) < warn_secs);
+
+            if days_left.is_some_and(|d| d < 0) {
+                say_ext(
+                    out,
+                    "fix",
+                    "HTTPS",
+                    &format!("The certificate {hostname} presents expired on {until}, so browsers refuse it."),
+                    cert_fix,
+                    "certificate-expired",
+                );
+            } else if captured.wrong_name {
+                let covered = if names.is_empty() {
+                    "no host name".to_string()
+                } else {
+                    list_up_to_three(&names)
+                };
+                say_ext(
+                    out,
+                    "fix",
+                    "HTTPS",
+                    &format!("The certificate {hostname} presents is not for it: it is for {covered}, from {issuer}, so browsers refuse it."),
+                    &format!("Have a certificate issued for {hostname}: name it in the tls hosts of your Ingress, or set ssl.provision for host in your Helm values. {cert_fix}"),
+                    "certificate-wrong-name",
+                );
+            } else if !captured.authorized {
+                say_ext(
+                    out,
+                    "fix",
+                    "HTTPS",
+                    &format!(
+                        "Browsers do not trust the certificate {hostname} presents: {} (from {issuer}).",
+                        words_of_code(&captured.reason)
+                    ),
+                    &format!("If it comes from a certificate authority of your own, nothing is wrong for computers that trust it. Otherwise: {cert_fix}"),
+                    "certificate-untrusted",
+                );
+            } else if expiring_soon {
+                let remaining = match (days_left, not_after) {
+                    (Some(d), _) if d >= 1 => format!("{d} days"),
+                    (_, Some(na)) => format!("{} hours", (na - now_ts).max(0) / 3600),
+                    _ => "0 hours".to_string(),
+                };
                 say_ext(
                     out,
                     "warn",
                     "HTTPS",
-                    &format!(
-                        "From inside the cluster, {hostname} does not answer over HTTPS on port {port} ({}).",
-                        words_of_code(&err)
-                    ),
-                    &format!("If people can open {base} from elsewhere, nothing is wrong: some clusters cannot reach their own load balancer. If they cannot, check that the load balancer or ingress for {hostname} listens on port {port}."),
-                    "https-not-answering",
+                    &format!("The certificate for {hostname} expires on {until}, in {remaining}, and has not been renewed yet."),
+                    cert_fix,
+                    "certificate-expiring",
                 );
-            }
-            Ok(captured) => {
-                let parsed = X509Certificate::from_der(&captured.leaf_der)
-                    .ok()
-                    .map(|(_, c)| c);
-                let issuer = parsed
-                    .as_ref()
-                    .and_then(|cert| {
-                        cert.issuer()
-                            .iter_organization()
-                            .next()
-                            .or_else(|| cert.issuer().iter_common_name().next())
-                            .and_then(|attr| attr.as_str().ok())
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_else(|| "an unknown issuer".to_string());
-                let mut names: Vec<String> = Vec::new();
-                if let Some(cert) = parsed.as_ref() {
-                    if let Ok(Some(san)) = cert.subject_alternative_name() {
-                        for general in &san.value.general_names {
-                            match general {
-                                GeneralName::DNSName(dns) => names.push((*dns).to_string()),
-                                GeneralName::IPAddress(bytes) => {
-                                    if bytes.len() == 4 {
-                                        let ip =
-                                            IpAddr::from([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                                        names.push(ip.to_string());
-                                    } else if bytes.len() == 16 {
-                                        let mut arr = [0u8; 16];
-                                        arr.copy_from_slice(bytes);
-                                        names.push(IpAddr::from(arr).to_string());
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-                let now_ts = Utc::now().timestamp();
-                let not_before = parsed.as_ref().map(|c| c.validity().not_before.timestamp());
-                let not_after = parsed.as_ref().map(|c| c.validity().not_after.timestamp());
-                let until = not_after
-                    .and_then(|ts| DateTime::from_timestamp(ts, 0))
-                    .map(|dt| dt.format("%Y-%m-%d").to_string())
-                    .unwrap_or_else(|| "an unknown date".to_string());
-                let day_secs: i64 = 24 * 60 * 60;
-                let days_left = not_after.map(|ts| (ts - now_ts).div_euclid(day_secs));
-                let warn_secs = match (not_before, not_after) {
-                    (Some(nb), Some(na)) if na > nb && (na - nb) < 89 * day_secs => {
-                        (14.0 * day_secs as f64) * ((na - nb) as f64 / (90.0 * day_secs as f64))
-                    }
-                    _ => 14.0 * day_secs as f64,
-                };
-                let expiring_soon = not_after.is_some_and(|na| ((na - now_ts) as f64) < warn_secs);
-
-                if days_left.is_some_and(|d| d < 0) {
-                    say_ext(
-                        out,
-                        "fix",
-                        "HTTPS",
-                        &format!("The certificate {hostname} presents expired on {until}, so browsers refuse it."),
-                        cert_fix,
-                        "certificate-expired",
-                    );
-                } else if captured.wrong_name {
-                    let covered = if names.is_empty() {
-                        "no host name".to_string()
-                    } else {
+            } else {
+                say_ext(
+                    out,
+                    "ok",
+                    "HTTPS",
+                    &format!(
+                        "The certificate for {hostname}, from {issuer}, covers {} and is valid until {until}.",
                         list_up_to_three(&names)
-                    };
-                    say_ext(
-                        out,
-                        "fix",
-                        "HTTPS",
-                        &format!("The certificate {hostname} presents is not for it: it is for {covered}, from {issuer}, so browsers refuse it."),
-                        &format!("Have a certificate issued for {hostname}: name it in the tls hosts of your Ingress, or set ssl.provision for host in your Helm values. {cert_fix}"),
-                        "certificate-wrong-name",
-                    );
-                } else if !captured.authorized {
-                    say_ext(
-                        out,
-                        "fix",
-                        "HTTPS",
-                        &format!(
-                            "Browsers do not trust the certificate {hostname} presents: {} (from {issuer}).",
-                            words_of_code(&captured.reason)
-                        ),
-                        &format!("If it comes from a certificate authority of your own, nothing is wrong for computers that trust it. Otherwise: {cert_fix}"),
-                        "certificate-untrusted",
-                    );
-                } else if expiring_soon {
-                    let remaining = match (days_left, not_after) {
-                        (Some(d), _) if d >= 1 => format!("{d} days"),
-                        (_, Some(na)) => format!("{} hours", (na - now_ts).max(0) / 3600),
-                        _ => "0 hours".to_string(),
-                    };
-                    say_ext(
-                        out,
-                        "warn",
-                        "HTTPS",
-                        &format!("The certificate for {hostname} expires on {until}, in {remaining}, and has not been renewed yet."),
-                        cert_fix,
-                        "certificate-expiring",
-                    );
-                } else {
-                    say_ext(
-                        out,
-                        "ok",
-                        "HTTPS",
-                        &format!(
-                            "The certificate for {hostname}, from {issuer}, covers {} and is valid until {until}.",
-                            list_up_to_three(&names)
-                        ),
-                        "",
-                        "certificate-valid",
-                    );
-                }
+                    ),
+                    "",
+                    "certificate-valid",
+                );
             }
         }
     }
+}
 
-    if proof.is_empty() {
-        say_ext(
-            out,
-            "info",
-            "Address",
-            &format!("Whether {base} reaches this OneUptime was not checked: OneUptime did not answer its own checks above."),
-            "",
-            "address-reach-unchecked",
-        );
-        return 0;
-    }
-
+async fn check_external_reachability(
+    hostname: &str,
+    protocol: &str,
+    base: &str,
+    proof: &str,
+    out: &mut dyn Write,
+) {
     let client = match ou_http_kit::trusting_process_roots(reqwest::Client::builder())
         .danger_accept_invalid_certs(true)
         .timeout(Duration::from_secs(10))
@@ -1179,7 +1113,7 @@ pub async fn run_external_address(
                 &format!("If people can open it from elsewhere, nothing is wrong: some clusters cannot reach their own load balancer. If they cannot, point {hostname} at the external address of the load balancer or ingress people reach OneUptime through."),
                 "address-unreachable-from-cluster",
             );
-            return 0;
+            return;
         }
     };
 
@@ -1216,7 +1150,7 @@ pub async fn run_external_address(
                     &format!("Point {hostname} at the external address of the load balancer or ingress people reach this OneUptime through, and check that it passes every request for {hostname} on to OneUptime."),
                     "address-not-this-oneuptime",
                 );
-                return 0;
+                return;
             }
             say_ext(
                 out,
@@ -1285,6 +1219,90 @@ pub async fn run_external_address(
             }
         }
     }
+}
+
+/// Runs the in-pod external address check (`EXTERNAL_ADDRESS_SCRIPT` in `diagnose.sh`).
+pub async fn run_external_address(
+    proof_arg: Option<&str>,
+    env: EnvLookup<'_>,
+    out: &mut dyn Write,
+) -> i32 {
+    let host = env("HOST").unwrap_or_default().trim().to_string();
+    let protocol = if env("HTTP_PROTOCOL")
+        .unwrap_or_default()
+        .trim()
+        .eq_ignore_ascii_case("https")
+    {
+        "https"
+    } else {
+        "http"
+    };
+    let proof = proof_arg
+        .filter(|p| is_valid_address_proof(p))
+        .unwrap_or_default();
+    let default_port = if protocol == "https" { 443 } else { 80 };
+    let Some((hostname, port)) = parse_host_port(&host, default_port) else {
+        let shown_host = {
+            let c = clean(&host);
+            if c.is_empty() {
+                "empty".to_string()
+            } else {
+                c
+            }
+        };
+        say_ext(
+            out,
+            "warn",
+            "Address",
+            &format!("host in your Helm values ({shown_host}) is not a host name, so the address people open was not checked."),
+            "Set host to the domain people open OneUptime at, such as oneuptime.example.com, then run helm upgrade.",
+            "host-invalid",
+        );
+        return 0;
+    };
+
+    let is_ip = hostname.parse::<IpAddr>().is_ok();
+    let is_loopback = matches!(
+        hostname.as_str(),
+        "localhost" | "ingress" | "0.0.0.0" | "::" | "::1"
+    ) || hostname.starts_with("127.")
+        || hostname.ends_with(".localhost");
+    if is_loopback {
+        say_ext(
+            out,
+            "warn",
+            "Address",
+            &format!("host in your Helm values is {hostname}: the links OneUptime sends lead nowhere, and people who open it at any other address are told it is not set up for that address."),
+            "Set host to the domain people open OneUptime at, such as oneuptime.example.com, then run helm upgrade.",
+            "host-loopback",
+        );
+        return 0;
+    }
+
+    let base = format!("{protocol}://{host}");
+    let _ = writeln!(out, "HOST|{host}|{protocol}");
+
+    if !is_ip && !check_external_dns(&hostname, port, out).await {
+        return 0;
+    }
+
+    if protocol == "https" {
+        check_external_https_cert(&hostname, port, &base, out).await;
+    }
+
+    if proof.is_empty() {
+        say_ext(
+            out,
+            "info",
+            "Address",
+            &format!("Whether {base} reaches this OneUptime was not checked: OneUptime did not answer its own checks above."),
+            "",
+            "address-reach-unchecked",
+        );
+        return 0;
+    }
+
+    check_external_reachability(&hostname, protocol, &base, proof, out).await;
     0
 }
 

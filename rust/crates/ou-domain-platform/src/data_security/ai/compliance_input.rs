@@ -178,6 +178,16 @@ fn add_record_facts(
     marks: &mut Marks,
     list: &mut ComplianceFactList,
 ) {
+    add_record_store_facts(dossier, namer, marks, list);
+    add_record_relationship_facts(dossier, marks, list);
+}
+
+fn add_record_store_facts(
+    dossier: &RecordDossier,
+    namer: &DataTypeNamer,
+    marks: &mut Marks,
+    list: &mut ComplianceFactList,
+) {
     let store = &dossier.store;
 
     let name = customer_text(
@@ -366,7 +376,13 @@ fn add_record_facts(
             ],
         );
     }
+}
 
+fn add_record_relationship_facts(
+    dossier: &RecordDossier,
+    marks: &mut Marks,
+    list: &mut ComplianceFactList,
+) {
     for (index, service) in dossier
         .services
         .iter()

@@ -924,26 +924,21 @@ fn js_round(value: f64) -> f64 {
     (value + 0.5).floor()
 }
 
-/// `analysisFacts`: the facts of an issue - the ones the issue keeps, each with the records it
-/// was read from, and the same facts as OneUptime AI reads them, under the same ids, built in one
-/// pass so the two never disagree.
-pub fn analysis_facts(
-    dossier: &Dossier,
-    namer: &DataTypeNamer,
-    marks: &mut Marks,
-) -> AnalysisFacts {
-    let store = &dossier.store;
-    let store_id = if store.id.is_empty() {
-        dossier.issue.data_store_id.clone()
-    } else {
-        store.id.clone()
-    };
-    let issue_id = dossier.issue.id.clone();
-    let check_id = dossier.issue.check_id.as_str();
-    let mut facts: Vec<Fact> = Vec::new();
-    let mut read: Vec<Data> = Vec::new();
-    let mut add = |fact: Fact, sent: Data| {
-        let mut fields = vec![("id".to_string(), Data::text(&fact.id))];
+struct AnalysisFactBuilder {
+    facts: Vec<Fact>,
+    read: Vec<Data>,
+}
+
+impl AnalysisFactBuilder {
+    fn new() -> Self {
+        Self {
+            facts: Vec::new(),
+            read: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, id: &str, record_ids: Vec<String>, body: FactBody, sent: Data) {
+        let mut fields = vec![("id".to_string(), Data::text(id))];
         if let Data::Object(sent) = Data::without_empty(
             match sent {
                 Data::Object(fields) => fields,
@@ -955,21 +950,29 @@ pub fn analysis_facts(
         ) {
             fields.extend(sent);
         }
-        read.push(Data::Object(fields));
-        facts.push(fact);
-    };
-    let fact = |id: &str, record_ids: Vec<String>, body: FactBody| Fact {
-        id: id.to_string(),
-        record_ids,
-        body,
-    };
-    let sent = |name: &str, fields: Vec<(&str, Option<Data>)>| {
-        let mut all = vec![("fact", Some(Data::text(name)))];
-        all.extend(fields);
-        Data::without_empty(all)
-    };
+        self.read.push(Data::Object(fields));
+        self.facts.push(Fact {
+            id: id.to_string(),
+            record_ids,
+            body,
+        });
+    }
+}
 
-    // The issue, as its check saw it.
+fn sent_fact(name: &str, fields: Vec<(&str, Option<Data>)>) -> Data {
+    let mut all = vec![("fact", Some(Data::text(name)))];
+    all.extend(fields);
+    Data::without_empty(all)
+}
+
+fn add_issue_and_store_facts(
+    out: &mut AnalysisFactBuilder,
+    dossier: &Dossier,
+    store_id: &str,
+    namer: &DataTypeNamer,
+    marks: &mut Marks,
+) {
+    let store = &dossier.store;
     let issue = issue_facts(dossier, namer, marks);
     let mut issue_sent = vec![(
         "fact".to_string(),
@@ -978,15 +981,13 @@ pub fn analysis_facts(
     if let Data::Object(fields) = issue {
         issue_sent.extend(fields);
     }
-    add(
-        fact(
-            "I1",
-            record_ids(&[&issue_id]),
-            FactBody::Issue {
-                check_id: check_id.to_string(),
-                severity: dossier.issue.severity.clone().unwrap_or_default(),
-            },
-        ),
+    out.add(
+        "I1",
+        record_ids(&[&dossier.issue.id]),
+        FactBody::Issue {
+            check_id: dossier.issue.check_id.clone(),
+            severity: dossier.issue.severity.clone().unwrap_or_default(),
+        },
         Data::Object(issue_sent),
     );
 
@@ -999,19 +1000,17 @@ pub fn analysis_facts(
     #[allow(clippy::cast_precision_loss)]
     let objects = round_count(store.object_count).map(|n| n as f64);
     let sensitivity = effective_sensitivity(store);
-    add(
-        fact(
-            "S1",
-            record_ids(&[&store_id]),
-            FactBody::StoreHolds {
-                data_type_ids,
-                data_type_names: data_type_names_sent.clone(),
-                sensitivity: sensitivity.clone(),
-                records,
-                objects,
-            },
-        ),
-        sent(
+    out.add(
+        "S1",
+        record_ids(&[store_id]),
+        FactBody::StoreHolds {
+            data_type_ids,
+            data_type_names: data_type_names_sent.clone(),
+            sensitivity: sensitivity.clone(),
+            records,
+            objects,
+        },
+        sent_fact(
             "what the store holds",
             vec![
                 ("dataTypes", Some(Data::texts(&data_type_names_sent))),
@@ -1035,17 +1034,15 @@ pub fn analysis_facts(
         .clone()
         .filter(|exposure| !exposure.is_empty())
         .unwrap_or_else(|| "Unknown".to_string());
-    add(
-        fact(
-            "S2",
-            record_ids(&[&store_id]),
-            FactBody::StoreExposure {
-                exposure: exposure.clone(),
-                is_public_by_design: store.is_public_by_design,
-                public_reason: Some(public_reason).filter(|reason| !reason.is_empty()),
-            },
-        ),
-        sent(
+    out.add(
+        "S2",
+        record_ids(&[store_id]),
+        FactBody::StoreExposure {
+            exposure: exposure.clone(),
+            is_public_by_design: store.is_public_by_design,
+            public_reason: Some(public_reason).filter(|reason| !reason.is_empty()),
+        },
+        sent_fact(
             "how exposed the store is",
             vec![
                 ("exposure", Some(Data::text(&exposure))),
@@ -1072,23 +1069,19 @@ pub fn analysis_facts(
         "store.region",
         marks,
     );
-    add(
-        fact(
-            "S3",
-            record_ids(&[&store_id]),
-            FactBody::StoreIdentity {
-                name: name.clone(),
-                store_kind: store.kind.clone().unwrap_or_default(),
-                environment: store.environment.clone().filter(|e| !e.is_empty()),
-                tags: tags
-                    .iter()
-                    .map(|(key, value)| {
-                        (key.clone(), value.as_text().unwrap_or_default().to_string())
-                    })
-                    .collect(),
-            },
-        ),
-        sent(
+    out.add(
+        "S3",
+        record_ids(&[store_id]),
+        FactBody::StoreIdentity {
+            name: name.clone(),
+            store_kind: store.kind.clone().unwrap_or_default(),
+            environment: store.environment.clone().filter(|e| !e.is_empty()),
+            tags: tags
+                .iter()
+                .map(|(key, value)| (key.clone(), value.as_text().unwrap_or_default().to_string()))
+                .collect(),
+        },
+        sent_fact(
             "the store",
             vec![
                 ("name", Some(Data::text(&name))),
@@ -1138,13 +1131,21 @@ pub fn analysis_facts(
         if let Data::Object(fields) = place {
             place_sent.extend(fields);
         }
-        add(
-            fact(&id, record_ids(&[&finding.id]), body),
+        out.add(
+            &id,
+            record_ids(&[&finding.id]),
+            body,
             Data::Object(place_sent),
         );
     }
+}
 
-    // Who can reach it: the grants, and the services seen in traces.
+fn add_access_and_service_facts(
+    out: &mut AnalysisFactBuilder,
+    dossier: &Dossier,
+    marks: &mut Marks,
+) {
+    let check_id = dossier.issue.check_id.as_str();
     let now = dossier.now;
     let grants: Vec<&AccessRecord> = dossier
         .access
@@ -1176,19 +1177,17 @@ pub fn analysis_facts(
         .count();
     #[allow(clippy::cast_precision_loss)]
     let count = |n: usize| n as f64;
-    add(
-        fact(
-            "R0",
-            Vec::new(),
-            FactBody::Reach {
-                identities: count(identities),
-                public_grants: count(public_grants),
-                external_grants: count(external_grants),
-                write_grants: count(write_grants),
-                used_lately: count(used_lately),
-            },
-        ),
-        sent(
+    out.add(
+        "R0",
+        Vec::new(),
+        FactBody::Reach {
+            identities: count(identities),
+            public_grants: count(public_grants),
+            external_grants: count(external_grants),
+            write_grants: count(write_grants),
+            used_lately: count(used_lately),
+        },
+        sent_fact(
             "who can reach the store, counted",
             vec![
                 ("identities", Some(Data::Number(count(identities)))),
@@ -1235,22 +1234,20 @@ pub fn analysis_facts(
         let is_removed_by_fix = is_grant_removed_by_fix(check_id, &grant_facts(entry));
         let principal_type = entry.principal_type.clone().unwrap_or_default();
         let access_level = entry.access_level.clone().unwrap_or_default();
-        add(
-            fact(
-                &id,
-                record_ids(&[&entry.id]),
-                FactBody::Grant {
-                    principal: principal.clone(),
-                    principal_type: principal_type.clone(),
-                    access_level: access_level.clone(),
-                    granted_via: granted_via.clone(),
-                    is_public: entry.is_public,
-                    is_external: entry.is_external,
-                    last_used,
-                    is_removed_by_fix,
-                },
-            ),
-            sent(
+        out.add(
+            &id,
+            record_ids(&[&entry.id]),
+            FactBody::Grant {
+                principal: principal.clone(),
+                principal_type: principal_type.clone(),
+                access_level: access_level.clone(),
+                granted_via: granted_via.clone(),
+                is_public: entry.is_public,
+                is_external: entry.is_external,
+                last_used,
+                is_removed_by_fix,
+            },
+            sent_fact(
                 "a grant on the store",
                 vec![
                     ("principal", Some(Data::text(principal))),
@@ -1294,17 +1291,15 @@ pub fn analysis_facts(
             .principal
             .clone()
             .filter(|principal| is_valid_uuid(principal));
-        add(
-            fact(
-                &id,
-                record_ids(&[&entry.id]),
-                FactBody::ServiceUse {
-                    service_id,
-                    service_name: service.clone(),
-                    last_seen,
-                },
-            ),
-            sent(
+        out.add(
+            &id,
+            record_ids(&[&entry.id]),
+            FactBody::ServiceUse {
+                service_id,
+                service_name: service.clone(),
+                last_seen,
+            },
+            sent_fact(
                 "a service the service map shows using the store",
                 vec![
                     ("service", Some(Data::text(service))),
@@ -1316,7 +1311,8 @@ pub fn analysis_facts(
 
     // Nothing OneUptime can see uses it - for a store of a cloud or a database: a service's
     // telemetry is the service's own.
-    let is_telemetry_store = store
+    let is_telemetry_store = dossier
+        .store
         .kind
         .as_deref()
         .is_some_and(|kind| TELEMETRY_KINDS.contains(&kind));
@@ -1324,15 +1320,24 @@ pub fn analysis_facts(
         .iter()
         .any(|entry| recency(entry.last_used_at, now, false).is_recent());
     if !is_telemetry_store && !is_service_seen_lately && used_lately == 0 {
-        add(
-            fact("N1", Vec::new(), FactBody::NothingUsesIt),
-            sent(
+        out.add(
+            "N1",
+            Vec::new(),
+            FactBody::NothingUsesIt,
+            sent_fact(
                 "nothing OneUptime can see uses the store: no service is seen using it, and no identity used its access in the last 90 days",
                 Vec::new(),
             ),
         );
     }
+}
 
+fn add_copies_cases_and_remediation_facts(
+    out: &mut AnalysisFactBuilder,
+    dossier: &Dossier,
+    store_id: &str,
+    marks: &mut Marks,
+) {
     // Copies of its data in other stores.
     for (index, copy) in dossier.copies.iter().take(MAX_ANALYSIS_COPIES).enumerate() {
         let id = format!("C{}", index + 1);
@@ -1356,20 +1361,18 @@ pub fn analysis_facts(
             .environment
             .clone()
             .filter(|environment| !environment.is_empty());
-        add(
-            fact(
-                &id,
-                record_ids(&[&copy.flow_id, &copy.other_store.id]),
-                FactBody::Copy {
-                    other_store_id: copy.other_store.id.clone(),
-                    other_store_name: other.clone(),
-                    other_store_kind: kind.clone(),
-                    other_environment: environment.clone(),
-                    is_copy_of_this_store: copy.is_copy_of_this_store,
-                    overlap_percent: overlap,
-                },
-            ),
-            sent(
+        out.add(
+            &id,
+            record_ids(&[&copy.flow_id, &copy.other_store.id]),
+            FactBody::Copy {
+                other_store_id: copy.other_store.id.clone(),
+                other_store_name: other.clone(),
+                other_store_kind: kind.clone(),
+                other_environment: environment.clone(),
+                is_copy_of_this_store: copy.is_copy_of_this_store,
+                overlap_percent: overlap,
+            },
+            sent_fact(
                 if copy.is_copy_of_this_store {
                     "another store holds a copy of this store's data"
                 } else {
@@ -1395,15 +1398,13 @@ pub fn analysis_facts(
         .take(MAX_ANALYSIS_CASES)
         .enumerate()
     {
-        add(
-            fact(
-                &format!("K{}", index + 1),
-                record_ids(&[case_id]),
-                FactBody::SecurityCase {
-                    security_case_id: case_id.clone(),
-                },
-            ),
-            sent(
+        out.add(
+            &format!("K{}", index + 1),
+            record_ids(&[case_id]),
+            FactBody::SecurityCase {
+                security_case_id: case_id.clone(),
+            },
+            sent_fact(
                 "a security case in Security Operations is about this store",
                 Vec::new(),
             ),
@@ -1417,17 +1418,15 @@ pub fn analysis_facts(
         } else {
             response.unavailable_reason.clone()
         };
-        add(
-            fact(
-                &format!("A{}", index + 1),
-                record_ids(&[&store_id]),
-                FactBody::Response {
-                    action: response.action.clone(),
-                    is_available: response.is_available,
-                    unavailable_reason: why_not.clone(),
-                },
-            ),
-            sent(
+        out.add(
+            &format!("A{}", index + 1),
+            record_ids(&[store_id]),
+            FactBody::Response {
+                action: response.action.clone(),
+                is_available: response.is_available,
+                unavailable_reason: why_not.clone(),
+            },
+            sent_fact(
                 "a response action that fixes this check on the store, through its cloud connection",
                 vec![
                     ("action", Some(Data::text(&response.action))),
@@ -1445,17 +1444,15 @@ pub fn analysis_facts(
         .take(MAX_ANALYSIS_PROPOSALS)
         .enumerate()
     {
-        add(
-            fact(
-                &format!("X{}", index + 1),
-                record_ids(&[&proposal.proposal_id]),
-                FactBody::Proposal {
-                    proposal_id: proposal.proposal_id.clone(),
-                    proposal_kind: proposal.kind.clone(),
-                    status: proposal.status.clone(),
-                },
-            ),
-            sent(
+        out.add(
+            &format!("X{}", index + 1),
+            record_ids(&[&proposal.proposal_id]),
+            FactBody::Proposal {
+                proposal_id: proposal.proposal_id.clone(),
+                proposal_kind: proposal.kind.clone(),
+                status: proposal.status.clone(),
+            },
+            sent_fact(
                 "a change OneUptime AI proposed for this issue",
                 vec![
                     ("kind", Some(Data::text(&proposal.kind))),
@@ -1488,19 +1485,17 @@ pub fn analysis_facts(
             })
             .filter(|path| !path.is_empty())
             .collect();
-        add(
-            fact(
-                "D1",
-                record_ids(&[&code.repository_id]),
-                FactBody::DeclaredCode {
-                    repository_id: code.repository_id.clone(),
-                    repository_name: repository.clone(),
-                    paths: paths.clone(),
-                    code_kind: code.code_kind.clone(),
-                    reason: code.reason.clone(),
-                },
-            ),
-            sent(
+        out.add(
+            "D1",
+            record_ids(&[&code.repository_id]),
+            FactBody::DeclaredCode {
+                repository_id: code.repository_id.clone(),
+                repository_name: repository.clone(),
+                paths: paths.clone(),
+                code_kind: code.code_kind.clone(),
+                reason: code.reason.clone(),
+            },
+            sent_fact(
                 "the code that declares the store, in a repository connected to OneUptime",
                 vec![
                     ("codeKind", Some(Data::text(&code.code_kind))),
@@ -1513,37 +1508,57 @@ pub fn analysis_facts(
     }
 
     // Who should do it: its owners, by how many - their names are the card's.
+    #[allow(clippy::cast_precision_loss)]
+    let owners_count = dossier.owners.count as f64;
     if dossier.owners.count > 0 {
-        add(
-            fact(
-                "O1",
-                dossier.owners.record_ids.clone(),
-                FactBody::Owners {
-                    owner_names: dossier
-                        .owners
-                        .names
-                        .iter()
-                        .take(MAX_ANALYSIS_OWNER_NAMES)
-                        .cloned()
-                        .collect(),
-                    owners: count(dossier.owners.count),
-                },
-            ),
-            sent(
+        out.add(
+            "O1",
+            dossier.owners.record_ids.clone(),
+            FactBody::Owners {
+                owner_names: dossier
+                    .owners
+                    .names
+                    .iter()
+                    .take(MAX_ANALYSIS_OWNER_NAMES)
+                    .cloned()
+                    .collect(),
+                owners: owners_count,
+            },
+            sent_fact(
                 "the store has owners",
-                vec![("owners", Some(Data::Number(count(dossier.owners.count))))],
+                vec![("owners", Some(Data::Number(owners_count)))],
             ),
         );
     } else {
-        add(
-            fact("O0", Vec::new(), FactBody::NoOwner),
-            sent("nobody owns the store", Vec::new()),
+        out.add(
+            "O0",
+            Vec::new(),
+            FactBody::NoOwner,
+            sent_fact("nobody owns the store", Vec::new()),
         );
     }
+}
 
+/// `analysisFacts`: the facts of an issue - the ones the issue keeps, each with the records it
+/// was read from, and the same facts as OneUptime AI reads them, under the same ids, built in one
+/// pass so the two never disagree.
+pub fn analysis_facts(
+    dossier: &Dossier,
+    namer: &DataTypeNamer,
+    marks: &mut Marks,
+) -> AnalysisFacts {
+    let store_id = if dossier.store.id.is_empty() {
+        dossier.issue.data_store_id.clone()
+    } else {
+        dossier.store.id.clone()
+    };
+    let mut out = AnalysisFactBuilder::new();
+    add_issue_and_store_facts(&mut out, dossier, &store_id, namer, marks);
+    add_access_and_service_facts(&mut out, dossier, marks);
+    add_copies_cases_and_remediation_facts(&mut out, dossier, &store_id, marks);
     AnalysisFacts {
-        facts,
-        data: Data::object(vec![("facts", Data::List(read))]),
+        facts: out.facts,
+        data: Data::object(vec![("facts", Data::List(out.read))]),
     }
 }
 

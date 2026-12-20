@@ -465,6 +465,37 @@ async fn read_identity(
     props: &InteractionProps,
 ) -> Result<Option<ResourceIdentity>, DbError> {
     match kind {
+        SecurityConnectionKind::Host
+        | SecurityConnectionKind::DockerHost
+        | SecurityConnectionKind::PodmanHost
+        | SecurityConnectionKind::KubernetesCluster
+        | SecurityConnectionKind::OpenStackCloud => {
+            read_host_or_cluster_identity(service, project_id, kind, id, props).await
+        }
+        SecurityConnectionKind::NetworkDevice
+        | SecurityConnectionKind::CloudResource
+        | SecurityConnectionKind::ServerlessFunction => {
+            read_network_or_cloud_identity(service, project_id, kind, id, props).await
+        }
+        SecurityConnectionKind::Monitor
+        | SecurityConnectionKind::Service
+        | SecurityConnectionKind::InventoryItem => {
+            read_monitor_or_inventory_identity(service, project_id, kind, id, props).await
+        }
+        SecurityConnectionKind::User => {
+            read_user_identity(pool, service, project_id, id, props).await
+        }
+    }
+}
+
+async fn read_host_or_cluster_identity(
+    service: &PgService,
+    project_id: Uuid,
+    kind: SecurityConnectionKind,
+    id: Uuid,
+    props: &InteractionProps,
+) -> Result<Option<ResourceIdentity>, DbError> {
+    match kind {
         SecurityConnectionKind::Host => {
             let Some(row) = find_one_by_id(
                 service,
@@ -613,6 +644,18 @@ async fn read_identity(
                 )),
             }))
         }
+        _ => Ok(None),
+    }
+}
+
+async fn read_network_or_cloud_identity(
+    service: &PgService,
+    project_id: Uuid,
+    kind: SecurityConnectionKind,
+    id: Uuid,
+    props: &InteractionProps,
+) -> Result<Option<ResourceIdentity>, DbError> {
+    match kind {
         SecurityConnectionKind::NetworkDevice => {
             let Some(row) = find_one_by_id(
                 service,
@@ -778,6 +821,18 @@ async fn read_identity(
                 log_attribute,
             }))
         }
+        _ => Ok(None),
+    }
+}
+
+async fn read_monitor_or_inventory_identity(
+    service: &PgService,
+    project_id: Uuid,
+    kind: SecurityConnectionKind,
+    id: Uuid,
+    props: &InteractionProps,
+) -> Result<Option<ResourceIdentity>, DbError> {
+    match kind {
         SecurityConnectionKind::Monitor => {
             let Some(row) = find_one_by_id(
                 service,
@@ -902,65 +957,73 @@ async fn read_identity(
                 log_attribute: None,
             }))
         }
-        SecurityConnectionKind::User => {
-            // Check membership with caller's permissions first.
-            let tm_tbl = table("TeamMember")?;
-            let member = service
-                .find_by(
-                    tm_tbl,
-                    object([
-                        ("projectId", json!(project_id.to_string())),
-                        ("userId", json!(id.to_string())),
-                    ]),
-                    Some(&select(&["userId"])),
-                    None,
-                    0,
-                    1,
-                    props,
-                    false,
-                )
-                .await?
-                .rows
-                .into_iter()
-                .next();
-            if member.is_none() {
-                return Ok(None);
-            }
-
-            let user: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-                r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
-            )
-            .bind(id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-            let Some((account_name, account_email)) = user else {
-                return Ok(None);
-            };
-            let withheld = read_withheld_profiles_in_project(pool, project_id, &[id])
-                .await
-                .map_err(DbError::Database)?;
-            let email = address_in_project(id, account_email.as_deref(), &withheld);
-            if email.is_empty() {
-                return Ok(None);
-            }
-            let display = name_in_project(id, account_name.as_deref(), &email, &withheld);
-            Ok(Some(ResourceIdentity {
-                name: if display.is_empty() {
-                    email.clone()
-                } else {
-                    display
-                },
-                names: vec![email.clone()],
-                addresses: Vec::new(),
-                address_ownership: ResourceAddressOwnership::HostsAndDevices,
-                entity: Some(SecurityEntity::new(ENTITY_USER, &email)),
-                is_searched_by_logs: false,
-                is_searched_by_logs_without_values: false,
-                log_attribute: None,
-            }))
-        }
+        _ => Ok(None),
     }
+}
+
+async fn read_user_identity(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: Uuid,
+    id: Uuid,
+    props: &InteractionProps,
+) -> Result<Option<ResourceIdentity>, DbError> {
+    // Check membership with caller's permissions first.
+    let tm_tbl = table("TeamMember")?;
+    let member = service
+        .find_by(
+            tm_tbl,
+            object([
+                ("projectId", json!(project_id.to_string())),
+                ("userId", json!(id.to_string())),
+            ]),
+            Some(&select(&["userId"])),
+            None,
+            0,
+            1,
+            props,
+            false,
+        )
+        .await?
+        .rows
+        .into_iter()
+        .next();
+    if member.is_none() {
+        return Ok(None);
+    }
+
+    let user: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DbError::Database(e.to_string()))?;
+    let Some((account_name, account_email)) = user else {
+        return Ok(None);
+    };
+    let withheld = read_withheld_profiles_in_project(pool, project_id, &[id])
+        .await
+        .map_err(DbError::Database)?;
+    let email = address_in_project(id, account_email.as_deref(), &withheld);
+    if email.is_empty() {
+        return Ok(None);
+    }
+    let display = name_in_project(id, account_name.as_deref(), &email, &withheld);
+    Ok(Some(ResourceIdentity {
+        name: if display.is_empty() {
+            email.clone()
+        } else {
+            display
+        },
+        names: vec![email.clone()],
+        addresses: Vec::new(),
+        address_ownership: ResourceAddressOwnership::HostsAndDevices,
+        entity: Some(SecurityEntity::new(ENTITY_USER, &email)),
+        is_searched_by_logs: false,
+        is_searched_by_logs_without_values: false,
+        log_attribute: None,
+    }))
 }
 
 async fn keep_own_addresses(

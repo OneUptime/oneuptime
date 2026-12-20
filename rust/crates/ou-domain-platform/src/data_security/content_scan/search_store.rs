@@ -757,29 +757,19 @@ async fn check_search_endpoint(
     facts
 }
 
-/// Samples a self-managed Elasticsearch or OpenSearch cluster (`sampleSearchStore`).
-pub async fn sample_search_store(
-    kind: &str,
-    connection_string: &str,
+fn bounded_search_timeout(deadline: chrono::DateTime<Utc>, preferred: Duration) -> Duration {
+    let left_ms = (deadline - Utc::now()).num_milliseconds().max(1_000) as u64;
+    preferred
+        .min(Duration::from_millis(left_ms))
+        .max(Duration::from_secs(1))
+}
+
+async fn build_search_http_client(
+    connection: &SearchConnection,
     guard: &dyn DatabaseHostGuard,
-    read_from: &str,
-    exclusions: &[String],
-    setup: &ScanSetup,
-) -> Result<ContentScanResult, String> {
-    let connection = read_search_connection(connection_string)
-        .map_err(|err| format!("Could not read the connection: {err}"))?;
-    let secrets = search_connection_secrets(connection_string, &connection);
-    let clean = |err: &str| sanitize_error_message(err, &secrets);
-
-    if Utc::now() >= setup.limits.deadline {
-        return Ok(ContentScanResult {
-            warnings: vec!["The scan reached its time limit before it could connect.".to_string()],
-            is_complete: false,
-            ..ContentScanResult::default()
-        });
-    }
-
-    // Hold the target host to the egress guard and pin its approved addresses.
+    secrets: &[String],
+) -> Result<Client, String> {
+    let clean = |err: &str| sanitize_error_message(err, secrets);
     let parsed_url = Url::parse(&connection.base_url)
         .map_err(|e| format!("Could not read the connection: {}", clean(&e.to_string())))?;
     let host = parsed_url
@@ -816,28 +806,29 @@ pub async fn sample_search_store(
             }
         }
     }
-    let http = builder.build().map_err(|e| {
+    builder.build().map_err(|e| {
         format!(
             "Could not connect to the cluster: {}",
             clean(&e.to_string())
         )
-    })?;
+    })
+}
 
-    let bounded_timeout = |preferred: Duration| -> Duration {
-        let left_ms = (setup.limits.deadline - Utc::now())
-            .num_milliseconds()
-            .max(1_000) as u64;
-        preferred
-            .min(Duration::from_millis(left_ms))
-            .max(Duration::from_secs(1))
-    };
+async fn connect_and_list_search_groups(
+    http: &Client,
+    connection: &SearchConnection,
+    deadline: chrono::DateTime<Utc>,
+    secrets: &[String],
+    warnings: &mut Vec<String>,
+    is_complete: &mut bool,
+) -> Result<(Option<Value>, Vec<IndexGroup>), String> {
+    let clean = |err: &str| sanitize_error_message(err, secrets);
 
-    // 1. Connect to cluster root (`GET /`).
     let root_body = match search_get(
-        &http,
+        http,
         &format!("{}/", connection.base_url),
         connection.authorization.as_deref(),
-        bounded_timeout(CONNECT_TIMEOUT),
+        bounded_search_timeout(deadline, CONNECT_TIMEOUT),
     )
     .await
     {
@@ -862,23 +853,14 @@ pub async fn sample_search_store(
         }
     };
 
-    let engine = read_search_engine(root_body.as_ref(), kind);
-    let mut result = ContentScanResult {
-        is_complete: true,
-        ..ContentScanResult::default()
-    };
-    let mut warnings: Vec<String> = Vec::new();
-    let mut is_complete = true;
-
-    // 2. List indices & data streams.
     let groups = match search_get(
-        &http,
+        http,
         &format!(
             "{}/_cat/indices?format=json&h=index,status,docs.count,creation.date&expand_wildcards=all&s=index",
             connection.base_url
         ),
         connection.authorization.as_deref(),
-        bounded_timeout(STATEMENT_TIMEOUT),
+        bounded_search_timeout(deadline, STATEMENT_TIMEOUT),
     )
     .await
     {
@@ -887,10 +869,10 @@ pub async fn sample_search_store(
             let mut indices = read_listed_indices(parsed.as_ref());
             indices.truncate(MAX_LISTED_INDICES);
             let data_streams = match search_get(
-                &http,
+                http,
                 &format!("{}/_data_stream", connection.base_url),
                 connection.authorization.as_deref(),
-                bounded_timeout(STATEMENT_TIMEOUT),
+                bounded_search_timeout(deadline, STATEMENT_TIMEOUT),
             )
             .await
             {
@@ -903,9 +885,9 @@ pub async fn sample_search_store(
             group_indices(&indices, &data_streams)
         }
         Ok((code, body)) => {
-            is_complete = false;
+            *is_complete = false;
             push_warning(
-                &mut warnings,
+                warnings,
                 format!(
                     "Could not list the indices: {}",
                     clean(&format_search_http_error(code, &body))
@@ -914,26 +896,336 @@ pub async fn sample_search_store(
             Vec::new()
         }
         Err(SearchGetError::Timeout(e)) | Err(SearchGetError::Transport(e)) => {
-            is_complete = false;
+            *is_complete = false;
             push_warning(
-                &mut warnings,
+                warnings,
                 format!("Could not list the indices: {}", clean(&e)),
             );
             Vec::new()
         }
         Err(SearchGetError::TooLarge) => {
-            is_complete = false;
+            *is_complete = false;
             push_warning(
-                &mut warnings,
+                warnings,
                 "Could not list the indices: response too large".to_string(),
             );
             Vec::new()
         }
     };
 
+    Ok((root_body, groups))
+}
+
+struct SearchGroupSampleCtx<'a> {
+    http: &'a Client,
+    connection: &'a SearchConnection,
+    setup: &'a ScanSetup,
+    exclusion_lines: &'a [String],
+    secrets: &'a [String],
+}
+
+struct SearchScanAccumulator {
+    fingerprints: FingerprintAccumulator,
+    locations: Vec<LocationFindings>,
+    unplaced_fields: Vec<UnplacedField>,
+    shadow_counts: ShadowCounts,
+    plaintext_password_fields: Vec<String>,
+    consecutive_failures: usize,
+    estimated_records: f64,
+}
+
+fn is_search_group_excluded(group: &IndexGroup, exclusion_lines: &[String]) -> bool {
+    let names = [
+        group.name.as_str(),
+        group.target.as_str(),
+        group.mapping_index.as_str(),
+    ];
+    exclusion_lines
+        .iter()
+        .any(|glob| names.iter().any(|name| matches_glob(name, glob)))
+}
+
+fn is_search_field_excluded(
+    group: &IndexGroup,
+    field_path: &str,
+    exclusion_lines: &[String],
+) -> bool {
+    let field = field_path.replace("[]", "").to_lowercase();
+    let names = [
+        group.name.to_lowercase(),
+        group.target.to_lowercase(),
+        group.mapping_index.to_lowercase(),
+    ];
+    exclusion_lines.iter().any(|line| {
+        let lower = line.to_lowercase();
+        names.iter().any(|idx| {
+            lower == format!("{idx}.{field}")
+                || lower == format!("{idx}{LOCATION_SEPARATOR}{field}")
+        })
+    })
+}
+
+async fn sample_single_search_group(
+    ctx: &SearchGroupSampleCtx<'_>,
+    group: &IndexGroup,
+    result: &mut ContentScanResult,
+    warnings: &mut Vec<String>,
+    is_complete: &mut bool,
+    acc: &mut SearchScanAccumulator,
+) {
+    let clean = |err: &str| sanitize_error_message(err, ctx.secrets);
+    let deadline = ctx.setup.limits.deadline;
+
+    let mapped: Vec<(String, String)> = match search_get(
+        ctx.http,
+        &format!(
+            "{}/{}/_mapping",
+            ctx.connection.base_url,
+            encode_search_target(&group.mapping_index)
+        ),
+        ctx.connection.authorization.as_deref(),
+        bounded_search_timeout(deadline, STATEMENT_TIMEOUT),
+    )
+    .await
+    {
+        Ok((code, body)) if (200..300).contains(&code) => {
+            let parsed = serde_json::from_str::<Value>(&body).ok();
+            read_mapping_fields(parsed.as_ref())
+        }
+        Err(SearchGetError::Timeout(e)) => {
+            acc.consecutive_failures += 1;
+            *is_complete = false;
+            push_warning(
+                warnings,
+                format!("Could not sample {}: {}", group.name, clean(&e)),
+            );
+            return;
+        }
+        _ => Vec::new(),
+    };
+
+    let readable_field_count = mapped
+        .iter()
+        .filter(|(_, ty)| !SKIPPED_SEARCH_TYPES.contains(&ty.as_str()))
+        .count();
+    let sort_field = group.timestamp_field.clone().or_else(|| {
+        mapped
+            .iter()
+            .any(|(path, ty)| path == "@timestamp" && matches!(ty.as_str(), "date" | "date_nanos"))
+            .then(|| "@timestamp".to_string())
+    });
+    let excluded_fields: Vec<String> = mapped
+        .iter()
+        .filter(|(_, ty)| EXCLUDED_FROM_SOURCE_TYPES.contains(&ty.as_str()))
+        .map(|(path, _)| path.clone())
+        .collect();
+    let width = readable_field_count.clamp(1, MAX_FIELDS_PER_INDEX).max(1);
+    let wanted = ctx
+        .setup
+        .limits
+        .max_rows_per_table
+        .min(MAX_DOCUMENTS_PER_INDEX)
+        .min(MAX_CELLS_PER_INDEX / width)
+        .max(1);
+
+    let mut sources: Vec<JsonValue> = Vec::new();
+    let mut page_size = SEARCH_PAGE_SIZE.min(wanted).max(1);
+    let mut read_error: Option<String> = None;
+
+    while sources.len() < wanted {
+        if Utc::now() >= deadline || result.bytes_read >= ctx.setup.limits.max_bytes_total {
+            *is_complete = false;
+            break;
+        }
+        let size = page_size.min(wanted - sources.len());
+        let path = build_search_path(
+            &group.target,
+            sources.len(),
+            size,
+            sort_field.as_deref(),
+            &excluded_fields,
+        );
+        match search_get(
+            ctx.http,
+            &format!("{}{path}", ctx.connection.base_url),
+            ctx.connection.authorization.as_deref(),
+            bounded_search_timeout(deadline, STATEMENT_TIMEOUT),
+        )
+        .await
+        {
+            Err(SearchGetError::TooLarge) if page_size > 1 => {
+                page_size = (page_size / 2).max(1);
+                continue;
+            }
+            Err(SearchGetError::TooLarge) => {
+                read_error = Some("response too large".to_string());
+                break;
+            }
+            Err(SearchGetError::Timeout(e)) | Err(SearchGetError::Transport(e)) => {
+                read_error = Some(e);
+                break;
+            }
+            Ok((400, _)) if sort_field.is_some() && sources.is_empty() => {
+                let fallback_path = build_search_path(
+                    &group.target,
+                    0,
+                    SEARCH_PAGE_SIZE.min(wanted),
+                    None,
+                    &excluded_fields,
+                );
+                match search_get(
+                    ctx.http,
+                    &format!("{}{fallback_path}", ctx.connection.base_url),
+                    ctx.connection.authorization.as_deref(),
+                    bounded_search_timeout(deadline, STATEMENT_TIMEOUT),
+                )
+                .await
+                {
+                    Ok((code, body)) if (200..300).contains(&code) => {
+                        result.bytes_read += body.len() as u64;
+                        let parsed = serde_json::from_str::<Value>(&body).ok();
+                        sources = read_hit_sources(parsed.as_ref());
+                    }
+                    Ok((code, body)) => {
+                        read_error = Some(format_search_http_error(code, &body));
+                    }
+                    Err(SearchGetError::Timeout(e)) | Err(SearchGetError::Transport(e)) => {
+                        read_error = Some(e);
+                    }
+                    Err(SearchGetError::TooLarge) => {
+                        read_error = Some("response too large".to_string());
+                    }
+                }
+                break;
+            }
+            Ok((code, body)) if !(200..300).contains(&code) => {
+                read_error = Some(format_search_http_error(code, &body));
+                break;
+            }
+            Ok((_, body)) => {
+                result.bytes_read += body.len() as u64;
+                let parsed = serde_json::from_str::<Value>(&body).ok();
+                let hits = read_hit_sources(parsed.as_ref());
+                let hit_count = hits.len();
+                sources.extend(hits);
+                if hit_count < size {
+                    break;
+                }
+            }
+        }
+    }
+
+    if let Some(err) = read_error {
+        acc.consecutive_failures += 1;
+        *is_complete = false;
+        push_warning(
+            warnings,
+            format!("Could not sample {}: {}", group.name, clean(&err)),
+        );
+        return;
+    }
+
+    sources.truncate(wanted);
+    acc.consecutive_failures = 0;
+    result.objects_read += 1;
+    result.rows_read += sources.len() as u64;
+    if result.read_log.len() < MAX_READ_LOG_ENTRIES {
+        result.read_log.push(group.name.clone());
+    }
+    if sources.is_empty() {
+        return;
+    }
+
+    let mut collector = FieldCollector::new(FieldCollectorLimits {
+        max_fields: MAX_FIELDS_PER_INDEX,
+        max_values_per_field: wanted.min(200),
+        ..FieldCollectorLimits::default()
+    });
+    for doc in &sources {
+        collector.add_record(doc, "");
+    }
+    let filtered: Vec<_> = collector
+        .fields()
+        .iter()
+        .filter(|f| !is_search_field_excluded(group, &f.path.to_string(), ctx.exclusion_lines))
+        .cloned()
+        .collect();
+    let mut fields_scan = FieldsScan::new(&ctx.setup.scanner, DataStoreLocationKind::Field);
+    fields_scan.shadow_detectors = &ctx.setup.shadow_detectors;
+    let classified = classify_collected_fields(&filtered, &fields_scan, &mut acc.fingerprints);
+    let prefix = format!("{}{LOCATION_SEPARATOR}", group.name);
+    for mut loc in classified.locations {
+        loc.location = format!("{prefix}{}", loc.location);
+        acc.locations.push(loc);
+    }
+    for unplaced in classified.unplaced_fields {
+        let path = format!("{prefix}{}", unplaced.location);
+        if acc.unplaced_fields.len() < MAX_UNPLACED_FIELDS_PER_SCAN
+            && path.encode_utf16().count() <= MAX_UNPLACED_LOCATION_LENGTH
+        {
+            acc.unplaced_fields.push(UnplacedField {
+                location: path,
+                ..unplaced
+            });
+        }
+    }
+    merge_shadow_counts(&mut acc.shadow_counts, &classified.shadow_counts, &prefix);
+    for field in classified.plaintext_password_fields {
+        let path = format!("{}{LOCATION_SEPARATOR}{field}", group.name);
+        if acc.plaintext_password_fields.len() < MAX_PLAINTEXT_PASSWORD_FIELDS
+            && !acc.plaintext_password_fields.contains(&path)
+        {
+            acc.plaintext_password_fields.push(path);
+        }
+    }
+    acc.estimated_records += (group.documents as f64) * classified.sensitive_share;
+}
+
+/// Samples a self-managed Elasticsearch or OpenSearch cluster (`sampleSearchStore`).
+pub async fn sample_search_store(
+    kind: &str,
+    connection_string: &str,
+    guard: &dyn DatabaseHostGuard,
+    read_from: &str,
+    exclusions: &[String],
+    setup: &ScanSetup,
+) -> Result<ContentScanResult, String> {
+    let connection = read_search_connection(connection_string)
+        .map_err(|err| format!("Could not read the connection: {err}"))?;
+    let secrets = search_connection_secrets(connection_string, &connection);
+
+    if Utc::now() >= setup.limits.deadline {
+        return Ok(ContentScanResult {
+            warnings: vec!["The scan reached its time limit before it could connect.".to_string()],
+            is_complete: false,
+            ..ContentScanResult::default()
+        });
+    }
+
+    // Hold the target host to the egress guard and pin its approved addresses.
+    let http = build_search_http_client(&connection, guard, &secrets).await?;
+
+    let mut result = ContentScanResult {
+        is_complete: true,
+        ..ContentScanResult::default()
+    };
+    let mut warnings: Vec<String> = Vec::new();
+    let mut is_complete = true;
+
+    // 1. Connect to cluster root and list indices & data streams.
+    let (root_body, groups) = connect_and_list_search_groups(
+        &http,
+        &connection,
+        setup.limits.deadline,
+        &secrets,
+        &mut warnings,
+        &mut is_complete,
+    )
+    .await?;
+    let engine = read_search_engine(root_body.as_ref(), kind);
     let readable_docs: u64 = groups.iter().map(|g| g.documents).sum();
 
-    // 3. Unauthenticated posture check.
+    // 2. Unauthenticated posture check.
     result.posture = Some(
         check_search_endpoint(
             &http,
@@ -956,31 +1248,9 @@ pub async fn sample_search_store(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let is_group_excluded = |g: &IndexGroup| {
-        let names = [g.name.as_str(), g.target.as_str(), g.mapping_index.as_str()];
-        exclusion_lines
-            .iter()
-            .any(|glob| names.iter().any(|name| matches_glob(name, glob)))
-    };
-    let is_field_excluded = |g: &IndexGroup, field_path: &str| {
-        let field = field_path.replace("[]", "").to_lowercase();
-        let names = [
-            g.name.to_lowercase(),
-            g.target.to_lowercase(),
-            g.mapping_index.to_lowercase(),
-        ];
-        exclusion_lines.iter().any(|line| {
-            let lower = line.to_lowercase();
-            names.iter().any(|idx| {
-                lower == format!("{idx}.{field}")
-                    || lower == format!("{idx}{LOCATION_SEPARATOR}{field}")
-            })
-        })
-    };
-
     let mut eligible: Vec<IndexGroup> = groups
         .into_iter()
-        .filter(|g| !is_group_excluded(g))
+        .filter(|g| !is_search_group_excluded(g, &exclusion_lines))
         .collect();
     let eligible_count = eligible.len();
     eligible.sort_by_key(|g| i32::from(g.documents == 0));
@@ -997,13 +1267,22 @@ pub async fn sample_search_store(
         );
     }
 
-    let mut fingerprints = FingerprintAccumulator::new(&setup.fingerprint_key);
-    let mut locations: Vec<LocationFindings> = Vec::new();
-    let mut unplaced_fields: Vec<UnplacedField> = Vec::new();
-    let mut shadow_counts = ShadowCounts::new();
-    let mut plaintext_password_fields: Vec<String> = Vec::new();
-    let mut consecutive_failures = 0usize;
-    let mut estimated_records = 0.0f64;
+    let sample_ctx = SearchGroupSampleCtx {
+        http: &http,
+        connection: &connection,
+        setup,
+        exclusion_lines: &exclusion_lines,
+        secrets: &secrets,
+    };
+    let mut acc = SearchScanAccumulator {
+        fingerprints: FingerprintAccumulator::new(&setup.fingerprint_key),
+        locations: Vec::new(),
+        unplaced_fields: Vec::new(),
+        shadow_counts: ShadowCounts::new(),
+        plaintext_password_fields: Vec::new(),
+        consecutive_failures: 0,
+        estimated_records: 0.0,
+    };
     let total_chosen = chosen.len();
 
     for group in &chosen {
@@ -1029,7 +1308,7 @@ pub async fn sample_search_store(
             );
             break;
         }
-        if consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
+        if acc.consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
             is_complete = false;
             push_warning(
                 &mut warnings,
@@ -1040,227 +1319,30 @@ pub async fn sample_search_store(
             break;
         }
         if group.documents == 0 {
-            consecutive_failures = 0;
+            acc.consecutive_failures = 0;
             continue;
         }
-
-        let mapped: Vec<(String, String)> = match search_get(
-            &http,
-            &format!(
-                "{}/{}/_mapping",
-                connection.base_url,
-                encode_search_target(&group.mapping_index)
-            ),
-            connection.authorization.as_deref(),
-            bounded_timeout(STATEMENT_TIMEOUT),
+        sample_single_search_group(
+            &sample_ctx,
+            group,
+            &mut result,
+            &mut warnings,
+            &mut is_complete,
+            &mut acc,
         )
-        .await
-        {
-            Ok((code, body)) if (200..300).contains(&code) => {
-                let parsed = serde_json::from_str::<Value>(&body).ok();
-                read_mapping_fields(parsed.as_ref())
-            }
-            Err(SearchGetError::Timeout(e)) => {
-                consecutive_failures += 1;
-                is_complete = false;
-                push_warning(
-                    &mut warnings,
-                    format!("Could not sample {}: {}", group.name, clean(&e)),
-                );
-                continue;
-            }
-            _ => Vec::new(),
-        };
-
-        let readable_field_count = mapped
-            .iter()
-            .filter(|(_, ty)| !SKIPPED_SEARCH_TYPES.contains(&ty.as_str()))
-            .count();
-        let sort_field = group.timestamp_field.clone().or_else(|| {
-            mapped
-                .iter()
-                .any(|(path, ty)| {
-                    path == "@timestamp" && matches!(ty.as_str(), "date" | "date_nanos")
-                })
-                .then(|| "@timestamp".to_string())
-        });
-        let excluded_fields: Vec<String> = mapped
-            .iter()
-            .filter(|(_, ty)| EXCLUDED_FROM_SOURCE_TYPES.contains(&ty.as_str()))
-            .map(|(path, _)| path.clone())
-            .collect();
-        let width = readable_field_count.clamp(1, MAX_FIELDS_PER_INDEX).max(1);
-        let wanted = setup
-            .limits
-            .max_rows_per_table
-            .min(MAX_DOCUMENTS_PER_INDEX)
-            .min(MAX_CELLS_PER_INDEX / width)
-            .max(1);
-
-        let mut sources: Vec<JsonValue> = Vec::new();
-        let mut page_size = SEARCH_PAGE_SIZE.min(wanted).max(1);
-        let mut read_error: Option<String> = None;
-
-        while sources.len() < wanted {
-            if Utc::now() >= setup.limits.deadline
-                || result.bytes_read >= setup.limits.max_bytes_total
-            {
-                is_complete = false;
-                break;
-            }
-            let size = page_size.min(wanted - sources.len());
-            let path = build_search_path(
-                &group.target,
-                sources.len(),
-                size,
-                sort_field.as_deref(),
-                &excluded_fields,
-            );
-            match search_get(
-                &http,
-                &format!("{}{path}", connection.base_url),
-                connection.authorization.as_deref(),
-                bounded_timeout(STATEMENT_TIMEOUT),
-            )
-            .await
-            {
-                Err(SearchGetError::TooLarge) if page_size > 1 => {
-                    page_size = (page_size / 2).max(1);
-                    continue;
-                }
-                Err(SearchGetError::TooLarge) => {
-                    read_error = Some("response too large".to_string());
-                    break;
-                }
-                Err(SearchGetError::Timeout(e)) | Err(SearchGetError::Transport(e)) => {
-                    read_error = Some(e);
-                    break;
-                }
-                Ok((400, _)) if sort_field.is_some() && sources.is_empty() => {
-                    let fallback_path = build_search_path(
-                        &group.target,
-                        0,
-                        SEARCH_PAGE_SIZE.min(wanted),
-                        None,
-                        &excluded_fields,
-                    );
-                    match search_get(
-                        &http,
-                        &format!("{}{fallback_path}", connection.base_url),
-                        connection.authorization.as_deref(),
-                        bounded_timeout(STATEMENT_TIMEOUT),
-                    )
-                    .await
-                    {
-                        Ok((code, body)) if (200..300).contains(&code) => {
-                            result.bytes_read += body.len() as u64;
-                            let parsed = serde_json::from_str::<Value>(&body).ok();
-                            sources = read_hit_sources(parsed.as_ref());
-                        }
-                        Ok((code, body)) => {
-                            read_error = Some(format_search_http_error(code, &body));
-                        }
-                        Err(SearchGetError::Timeout(e)) | Err(SearchGetError::Transport(e)) => {
-                            read_error = Some(e);
-                        }
-                        Err(SearchGetError::TooLarge) => {
-                            read_error = Some("response too large".to_string());
-                        }
-                    }
-                    break;
-                }
-                Ok((code, body)) if !(200..300).contains(&code) => {
-                    read_error = Some(format_search_http_error(code, &body));
-                    break;
-                }
-                Ok((_, body)) => {
-                    result.bytes_read += body.len() as u64;
-                    let parsed = serde_json::from_str::<Value>(&body).ok();
-                    let hits = read_hit_sources(parsed.as_ref());
-                    let hit_count = hits.len();
-                    sources.extend(hits);
-                    if hit_count < size {
-                        break;
-                    }
-                }
-            }
-        }
-
-        if let Some(err) = read_error {
-            consecutive_failures += 1;
-            is_complete = false;
-            push_warning(
-                &mut warnings,
-                format!("Could not sample {}: {}", group.name, clean(&err)),
-            );
-            continue;
-        }
-
-        sources.truncate(wanted);
-        consecutive_failures = 0;
-        result.objects_read += 1;
-        result.rows_read += sources.len() as u64;
-        if result.read_log.len() < MAX_READ_LOG_ENTRIES {
-            result.read_log.push(group.name.clone());
-        }
-        if sources.is_empty() {
-            continue;
-        }
-
-        let mut collector = FieldCollector::new(FieldCollectorLimits {
-            max_fields: MAX_FIELDS_PER_INDEX,
-            max_values_per_field: wanted.min(200),
-            ..FieldCollectorLimits::default()
-        });
-        for doc in &sources {
-            collector.add_record(doc, "");
-        }
-        let filtered: Vec<_> = collector
-            .fields()
-            .iter()
-            .filter(|f| !is_field_excluded(group, &f.path.to_string()))
-            .cloned()
-            .collect();
-        let mut fields_scan = FieldsScan::new(&setup.scanner, DataStoreLocationKind::Field);
-        fields_scan.shadow_detectors = &setup.shadow_detectors;
-        let classified = classify_collected_fields(&filtered, &fields_scan, &mut fingerprints);
-        let prefix = format!("{}{LOCATION_SEPARATOR}", group.name);
-        for mut loc in classified.locations {
-            loc.location = format!("{prefix}{}", loc.location);
-            locations.push(loc);
-        }
-        for unplaced in classified.unplaced_fields {
-            let path = format!("{prefix}{}", unplaced.location);
-            if unplaced_fields.len() < MAX_UNPLACED_FIELDS_PER_SCAN
-                && path.encode_utf16().count() <= MAX_UNPLACED_LOCATION_LENGTH
-            {
-                unplaced_fields.push(UnplacedField {
-                    location: path,
-                    ..unplaced
-                });
-            }
-        }
-        merge_shadow_counts(&mut shadow_counts, &classified.shadow_counts, &prefix);
-        for field in classified.plaintext_password_fields {
-            let path = format!("{}{LOCATION_SEPARATOR}{field}", group.name);
-            if plaintext_password_fields.len() < MAX_PLAINTEXT_PASSWORD_FIELDS
-                && !plaintext_password_fields.contains(&path)
-            {
-                plaintext_password_fields.push(path);
-            }
-        }
-        estimated_records += (group.documents as f64) * classified.sensitive_share;
+        .await;
     }
 
-    result.locations = locations;
-    result.unplaced_fields = unplaced_fields;
+    result.locations = acc.locations;
+    result.unplaced_fields = acc.unplaced_fields;
     if !setup.shadow_detectors.is_empty() {
-        result.shadow_counts = shadow_counts;
+        result.shadow_counts = acc.shadow_counts;
     }
-    result.fingerprints = fingerprints.fingerprints();
-    result.plaintext_password_fields = plaintext_password_fields;
+    result.fingerprints = acc.fingerprints.fingerprints();
+    result.plaintext_password_fields = acc.plaintext_password_fields;
     result.warnings = warnings;
     result.is_complete = is_complete;
-    result.estimated_records = (result.objects_read > 0).then(|| estimated_records.round() as i64);
+    result.estimated_records =
+        (result.objects_read > 0).then(|| acc.estimated_records.round() as i64);
     Ok(result)
 }

@@ -391,46 +391,24 @@ fn describe_ha_verdict(verdict: XcpNgHaVerdict) -> String {
     }
 }
 
-/// Processes one collection's events for a single pool (`processXcpNgPoolEvents`).
-pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOutput {
+struct PoolEventRunState {
+    records: Vec<Value>,
+    feed: Vec<XcpNgFeedLine>,
+    vm_backup_updates: Vec<XcpNgVmBackupUpdate>,
+    vm_interval_updates: Vec<XcpNgVmIntervalUpdate>,
+    host_patch_updates: Vec<XcpNgHostPatches>,
+    derived: XcpNgDerivedReadings,
+    columns: XcpNgPoolEventColumns,
+    state: XcpNgPoolEventState,
+}
+
+fn process_pool_ha_and_master(
+    input: &XcpNgPoolEventsInput<'_>,
+    inventory: &Inventory,
+    run: &mut PoolEventRunState,
+) -> bool {
     let now = input.now;
     let pool = input.pool;
-    let mut inventory = index_inventory(input.inventory);
-    let mut state = read_pool_event_state(pool.event_state.as_ref());
-    let is_xo = input.source == XcpNgEventSource::XenOrchestra;
-
-    let mut records: Vec<Value> = Vec::new();
-    let mut feed: Vec<XcpNgFeedLine> = Vec::new();
-    let mut vm_backup_updates: Vec<XcpNgVmBackupUpdate> = Vec::new();
-    let mut vm_interval_updates: Vec<XcpNgVmIntervalUpdate> = Vec::new();
-    let mut host_patch_updates: Vec<XcpNgHostPatches> = Vec::new();
-    let mut derived = XcpNgDerivedReadings {
-        at: now,
-        ha: None,
-        vm_backups: Vec::new(),
-        host_patches: Vec::new(),
-    };
-
-    let mut columns = XcpNgPoolEventColumns {
-        is_ha_enabled: ColumnPatch::Unchanged,
-        ha_host_failures_to_tolerate: ColumnPatch::Unchanged,
-        ha_plan_exists_for: ColumnPatch::Unchanged,
-        is_ha_overcommitted: ColumnPatch::Unchanged,
-        master_host_external_id: ColumnPatch::Unchanged,
-        events_read_at: ColumnPatch::Unchanged,
-        backups_read_at: ColumnPatch::Unchanged,
-        patches_checked_at: ColumnPatch::Unchanged,
-        event_read_status: XcpNgPoolEventReadStatus {
-            source: input.source,
-            problems: input.problems.clone(),
-            backups_watched_since: None,
-        },
-        backup_jobs: ColumnPatch::Unchanged,
-        event_state: XcpNgPoolEventState::default(),
-    };
-
-    // ---- HA and the master ----
-
     let mut master_change_written = false;
     let hosts_up_and_enabled = inventory
         .hosts
@@ -449,10 +427,10 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
         plan_exists_for = read.ha_plan_exists_for;
         overcommitted = read.ha_overcommitted;
 
-        columns.is_ha_enabled = ColumnPatch::Set(ha_enabled);
-        columns.ha_host_failures_to_tolerate = ColumnPatch::Set(host_failures_to_tolerate);
-        columns.ha_plan_exists_for = ColumnPatch::Set(plan_exists_for);
-        columns.is_ha_overcommitted = ColumnPatch::Set(overcommitted);
+        run.columns.is_ha_enabled = ColumnPatch::Set(ha_enabled);
+        run.columns.ha_host_failures_to_tolerate = ColumnPatch::Set(host_failures_to_tolerate);
+        run.columns.ha_plan_exists_for = ColumnPatch::Set(plan_exists_for);
+        run.columns.is_ha_overcommitted = ColumnPatch::Set(overcommitted);
 
         let master = read
             .master_host_uuid
@@ -462,7 +440,7 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
             .map(str::to_ascii_lowercase);
 
         if let Some(master) = master {
-            columns.master_host_external_id = ColumnPatch::Set(Some(master.clone()));
+            run.columns.master_host_external_id = ColumnPatch::Set(Some(master.clone()));
             let previous = pool
                 .master_host_external_id
                 .as_deref()
@@ -473,7 +451,7 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
                 if previous != master {
                     let prev_name = host_name(&inventory.by_id, &previous);
                     let next_name = host_name(&inventory.by_id, &master);
-                    feed.push(XcpNgFeedLine {
+                    run.feed.push(XcpNgFeedLine {
                         event_type: FEED_EVENT_MASTER_CHANGED,
                         markdown: FeedMarkdown::builder()
                             .lit("The pool master moved from **")
@@ -510,7 +488,7 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
                         YELLOW_500,
                     )
                 };
-                feed.push(XcpNgFeedLine {
+                run.feed.push(XcpNgFeedLine {
                     event_type: FEED_EVENT_HA_CHANGED,
                     markdown,
                     color,
@@ -530,7 +508,7 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
 
     if ha_enabled == Some(true) && pool.is_ha_enabled == Some(true) {
         if let (Some(prev_could), Some(now_can)) = (
-            state.ha_could_tolerate_host_failure,
+            run.state.ha_could_tolerate_host_failure,
             verdict.can_tolerate_host_failure,
         ) {
             if prev_could != now_can {
@@ -554,7 +532,7 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
                         RED_500,
                     )
                 };
-                feed.push(XcpNgFeedLine {
+                run.feed.push(XcpNgFeedLine {
                     event_type: FEED_EVENT_HA_CHANGED,
                     markdown,
                     color,
@@ -564,10 +542,10 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
         }
     }
 
-    state.ha_could_tolerate_host_failure = verdict.can_tolerate_host_failure;
+    run.state.ha_could_tolerate_host_failure = verdict.can_tolerate_host_failure;
 
     if let Some(enabled) = ha_enabled {
-        derived.ha = Some(XcpNgDerivedHa {
+        run.derived.ha = Some(XcpNgDerivedHa {
             enabled,
             can_tolerate_host_failure: verdict.can_tolerate_host_failure,
             host_failures_to_tolerate: verdict.host_failures_to_tolerate,
@@ -575,20 +553,31 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
         });
     }
 
-    // ---- Messages ----
+    master_change_written
+}
+
+fn process_pool_messages(
+    input: &XcpNgPoolEventsInput<'_>,
+    inventory: &Inventory,
+    is_xo: bool,
+    master_change_written: bool,
+    run: &mut PoolEventRunState,
+) {
+    let now = input.now;
+    let pool = input.pool;
 
     if input.messages_read {
-        columns.events_read_at = ColumnPatch::Set(now);
+        run.columns.events_read_at = ColumnPatch::Set(now);
     }
 
     if is_xo {
         if let Some(wm) = input.message_watermark {
-            state.message_watermark = Some(wm.clone());
+            run.state.message_watermark = Some(wm.clone());
         }
     }
 
     let mut open_by_id: BTreeMap<String, XcpNgOpenMessage> = BTreeMap::new();
-    for open in state.open_messages.drain(..) {
+    for open in run.state.open_messages.drain(..) {
         open_by_id.insert(open.id.clone(), open);
     }
 
@@ -614,7 +603,7 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
             None
         };
 
-        records.push(build_message_log_record(
+        run.records.push(build_message_log_record(
             message,
             &definition,
             &object,
@@ -650,7 +639,7 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
                         .build()
                         .into_string()
                 };
-                feed.push(XcpNgFeedLine {
+                run.feed.push(XcpNgFeedLine {
                     event_type: FEED_EVENT_POOL_MESSAGE,
                     markdown,
                     color: feed_color(definition.priority),
@@ -678,7 +667,7 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
 
     if feed_lines_left_out > 0 {
         let count_str = feed_lines_left_out.to_string();
-        feed.push(XcpNgFeedLine {
+        run.feed.push(XcpNgFeedLine {
             event_type: FEED_EVENT_POOL_MESSAGE,
             markdown: FeedMarkdown::builder()
                 .text(&count_str)
@@ -710,7 +699,8 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
             }
             cleared_groups.insert(group);
             let priority = get_message_definition(&open.name, None).priority;
-            records.push(build_cleared_log_record(&open, priority, now));
+            run.records
+                .push(build_cleared_log_record(&open, priority, now));
         }
     }
 
@@ -720,250 +710,275 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
         let drop_count = open_messages.len() - XCP_NG_MAX_OPEN_MESSAGES_PER_POOL;
         open_messages.drain(..drop_count);
     }
-    state.open_messages = open_messages;
+    run.state.open_messages = open_messages;
+}
 
-    // ---- Backups ----
+fn ingest_backup_runs(
+    input: &XcpNgPoolEventsInput<'_>,
+    inventory: &Inventory,
+    input_runs: &[XcpNgBackupRun],
+    backup_jobs: &mut Vec<XcpNgPoolBackupJob>,
+    backup_jobs_changed: &mut bool,
+    run: &mut PoolEventRunState,
+) {
+    let now = input.now;
+    let pool = input.pool;
 
-    let mut backup_jobs: Vec<XcpNgPoolBackupJob> = pool.backup_jobs.clone().unwrap_or_default();
+    if input.problems.backups.is_none() {
+        run.columns.backups_read_at = ColumnPatch::Set(now);
+    }
+    if run.state.backups_watched_since.is_none() {
+        run.state.backups_watched_since = Some(now.to_rfc3339_opts(SecondsFormat::Millis, true));
+    }
+    if let Some(wm) = input.backup_watermark {
+        run.state.backup_watermark = Some(wm.clone());
+    }
+
+    let pool_vm_ids: HashSet<String> = inventory
+        .vms
+        .iter()
+        .map(|vm| vm.external_id.to_ascii_lowercase())
+        .collect();
+    let vm_names: HashMap<String, String> = inventory
+        .vms
+        .iter()
+        .filter_map(|vm| {
+            let name = vm.name.as_deref().filter(|s| !s.is_empty())?;
+            Some((vm.external_id.to_ascii_lowercase(), name.to_string()))
+        })
+        .collect();
+    let mut job_vm_ids = run.state.job_vm_ids.take().unwrap_or_default();
+
+    let mut sorted_runs: Vec<&XcpNgBackupRun> = input_runs.iter().collect();
+    sorted_runs.sort_by_key(|backup_run| timestamp_ms_or_zero(&backup_run.started_at));
+
+    for backup_run in sorted_runs {
+        let pool_named = backup_run
+            .included_pool_ids
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&pool.pool_identifier))
+            || input.backup_jobs.is_some_and(|jobs| {
+                jobs.iter().any(|info| {
+                    info.job_id == backup_run.job_id
+                        && info.pool_ids.as_ref().is_some_and(|pids| {
+                            pids.iter()
+                                .any(|p| p.eq_ignore_ascii_case(&pool.pool_identifier))
+                        })
+                })
+            });
+
+        let job_known_here = job_vm_ids.contains_key(&backup_run.job_id)
+            || backup_jobs.iter().any(|j| j.job_id == backup_run.job_id);
+
+        let Some(summary) = summarize_run_for_pool(
+            backup_run,
+            &pool_vm_ids,
+            &vm_names,
+            job_known_here,
+            pool_named,
+        ) else {
+            continue;
+        };
+
+        let job_idx = match backup_jobs
+            .iter()
+            .position(|entry| entry.job_id == backup_run.job_id)
+        {
+            Some(idx) => idx,
+            None => {
+                backup_jobs.push(XcpNgPoolBackupJob {
+                    job_id: backup_run.job_id.clone(),
+                    name: backup_run.job_name.clone(),
+                    mode: None,
+                    job_type: None,
+                    interval_seconds: None,
+                    is_scheduled: false,
+                    runs: Vec::new(),
+                    vm_count: 0,
+                    last_success_at: None,
+                });
+                backup_jobs.len() - 1
+            }
+        };
+
+        let job = &mut backup_jobs[job_idx];
+        let summary_start_ms = timestamp_ms_or_zero(&summary.started_at);
+        let is_newest = job.runs.is_empty()
+            || job
+                .runs
+                .iter()
+                .all(|existing| timestamp_ms_or_zero(&existing.started_at) <= summary_start_ms);
+
+        if !backup_run.job_name.is_empty() {
+            job.name = backup_run.job_name.clone();
+        }
+        if let Some(mode) = backup_run.mode.as_deref().filter(|s| !s.is_empty()) {
+            job.mode = Some(mode.to_string());
+        }
+
+        let mut next_runs = vec![summary.clone()];
+        next_runs.extend(
+            job.runs
+                .drain(..)
+                .filter(|existing| existing.run_id != summary.run_id),
+        );
+        next_runs.sort_by(|left, right| {
+            timestamp_ms_or_zero(&right.started_at).cmp(&timestamp_ms_or_zero(&left.started_at))
+        });
+        next_runs.truncate(XCP_NG_MAX_RUNS_PER_POOL_JOB);
+        job.runs = next_runs;
+
+        if is_newest {
+            job.vm_count = summary.vm_count;
+            let mut included_set = HashSet::new();
+            let mut included = Vec::new();
+            for vm_id in &backup_run.included_vm_ids {
+                let lower = vm_id.to_ascii_lowercase();
+                if pool_vm_ids.contains(&lower) && included_set.insert(lower.clone()) {
+                    included.push(lower);
+                }
+            }
+            for vm in &backup_run.vms {
+                let lower = vm.vm_id.to_ascii_lowercase();
+                if pool_vm_ids.contains(&lower) && included_set.insert(lower.clone()) {
+                    included.push(lower);
+                }
+            }
+            if !included.is_empty() {
+                job_vm_ids.insert(backup_run.job_id.clone(), included);
+            }
+        }
+
+        if summary.status == XcpNgBackupStatus::Success {
+            let ended_at = summary.ended_at.as_deref().unwrap_or(&summary.started_at);
+            let should_update = match job.last_success_at.as_deref() {
+                None => true,
+                Some(existing) => timestamp_ms_or_zero(existing) < timestamp_ms_or_zero(ended_at),
+            };
+            if should_update {
+                job.last_success_at = Some(ended_at.to_string());
+            }
+        }
+        *backup_jobs_changed = true;
+
+        let job_name_snapshot = job.name.clone();
+        let job_mode_snapshot = job.mode.clone();
+
+        run.records.push(build_backup_log_record(
+            &backup_run.job_id,
+            &job_name_snapshot,
+            job_mode_snapshot.as_deref(),
+            &summary,
+            now,
+        ));
+
+        let mut open_failures = run.state.open_backup_failures.take().unwrap_or_default();
+        if summary.status == XcpNgBackupStatus::Failure {
+            let failed_vms = list_failed_vm_names(&summary, 5);
+            if !open_failures
+                .iter()
+                .any(|open| open.job_id == backup_run.job_id && open.failed_vms == failed_vms)
+            {
+                open_failures.push(XcpNgOpenBackupFailure {
+                    job_id: backup_run.job_id.clone(),
+                    job_name: job_name_snapshot.clone(),
+                    failed_vms,
+                    failed_at: summary
+                        .ended_at
+                        .clone()
+                        .unwrap_or_else(|| summary.started_at.clone()),
+                });
+            }
+        } else if summary.status == XcpNgBackupStatus::Success {
+            for open in &open_failures {
+                if open.job_id == backup_run.job_id {
+                    run.records
+                        .push(build_backup_resolved_log_record(open, &summary, now));
+                }
+            }
+            open_failures.retain(|open| open.job_id != backup_run.job_id);
+        }
+        if open_failures.len() > XCP_NG_MAX_OPEN_BACKUP_FAILURES {
+            let drop_count = open_failures.len() - XCP_NG_MAX_OPEN_BACKUP_FAILURES;
+            open_failures.drain(..drop_count);
+        }
+        run.state.open_backup_failures = Some(open_failures);
+
+        if summary.status == XcpNgBackupStatus::Failure {
+            let description = describe_backup_run(&job_name_snapshot, &summary);
+            let posted_at =
+                parse_iso_timestamp(summary.ended_at.as_deref().unwrap_or(&summary.started_at))
+                    .unwrap_or(now);
+            run.feed.push(XcpNgFeedLine {
+                event_type: FEED_EVENT_BACKUP_FAILED,
+                markdown: FeedMarkdown::builder()
+                    .text(&description)
+                    .build()
+                    .into_string(),
+                color: RED_500,
+                posted_at,
+            });
+        }
+
+        for vm in &backup_run.vms {
+            let lower_id = vm.vm_id.to_ascii_lowercase();
+            if !pool_vm_ids.contains(&lower_id) {
+                continue;
+            }
+            let at_text = vm
+                .ended_at
+                .as_deref()
+                .or(backup_run.ended_at.as_deref())
+                .or(vm.started_at.as_deref())
+                .unwrap_or(&backup_run.started_at);
+            let Some(at) = parse_iso_timestamp(at_text) else {
+                continue;
+            };
+            let is_success = vm.status == XcpNgBackupStatus::Success;
+            let bytes = vm
+                .bytes
+                .filter(|b| b.is_finite())
+                .map(|b| (b.max(0.0).trunc()) as i64);
+            run.vm_backup_updates.push(XcpNgVmBackupUpdate {
+                vm_id: lower_id,
+                last_backup_at: at,
+                last_backup_status: vm.status,
+                last_backup_job_name: clip_chars(&job_name_snapshot, MAX_JOB_NAME_LENGTH),
+                last_backup_error: if is_success {
+                    None
+                } else {
+                    vm.error.clone().filter(|s| !s.is_empty())
+                },
+                last_backup_bytes: bytes,
+                last_successful_backup_at: if is_success { Some(at) } else { None },
+            });
+        }
+    }
+
+    run.state.job_vm_ids = Some(job_vm_ids);
+}
+
+fn process_pool_backups(
+    input: &XcpNgPoolEventsInput<'_>,
+    inventory: &mut Inventory,
+    is_xo: bool,
+    run: &mut PoolEventRunState,
+) {
+    let now = input.now;
+    let mut backup_jobs: Vec<XcpNgPoolBackupJob> =
+        input.pool.backup_jobs.clone().unwrap_or_default();
     let mut backup_jobs_changed = false;
 
     if is_xo {
         if let Some(input_runs) = input.backup_runs {
-            if input.problems.backups.is_none() {
-                columns.backups_read_at = ColumnPatch::Set(now);
-            }
-            if state.backups_watched_since.is_none() {
-                state.backups_watched_since =
-                    Some(now.to_rfc3339_opts(SecondsFormat::Millis, true));
-            }
-            if let Some(wm) = input.backup_watermark {
-                state.backup_watermark = Some(wm.clone());
-            }
-
-            let pool_vm_ids: HashSet<String> = inventory
-                .vms
-                .iter()
-                .map(|vm| vm.external_id.to_ascii_lowercase())
-                .collect();
-            let vm_names: HashMap<String, String> = inventory
-                .vms
-                .iter()
-                .filter_map(|vm| {
-                    let name = vm.name.as_deref().filter(|s| !s.is_empty())?;
-                    Some((vm.external_id.to_ascii_lowercase(), name.to_string()))
-                })
-                .collect();
-            let mut job_vm_ids = state.job_vm_ids.take().unwrap_or_default();
-
-            let mut sorted_runs: Vec<&XcpNgBackupRun> = input_runs.iter().collect();
-            sorted_runs.sort_by_key(|run| timestamp_ms_or_zero(&run.started_at));
-
-            for run in sorted_runs {
-                let pool_named = run
-                    .included_pool_ids
-                    .iter()
-                    .any(|p| p.eq_ignore_ascii_case(&pool.pool_identifier))
-                    || input.backup_jobs.is_some_and(|jobs| {
-                        jobs.iter().any(|info| {
-                            info.job_id == run.job_id
-                                && info.pool_ids.as_ref().is_some_and(|pids| {
-                                    pids.iter()
-                                        .any(|p| p.eq_ignore_ascii_case(&pool.pool_identifier))
-                                })
-                        })
-                    });
-
-                let job_known_here = job_vm_ids.contains_key(&run.job_id)
-                    || backup_jobs.iter().any(|j| j.job_id == run.job_id);
-
-                let Some(summary) = summarize_run_for_pool(
-                    run,
-                    &pool_vm_ids,
-                    &vm_names,
-                    job_known_here,
-                    pool_named,
-                ) else {
-                    continue;
-                };
-
-                let job_idx = match backup_jobs
-                    .iter()
-                    .position(|entry| entry.job_id == run.job_id)
-                {
-                    Some(idx) => idx,
-                    None => {
-                        backup_jobs.push(XcpNgPoolBackupJob {
-                            job_id: run.job_id.clone(),
-                            name: run.job_name.clone(),
-                            mode: None,
-                            job_type: None,
-                            interval_seconds: None,
-                            is_scheduled: false,
-                            runs: Vec::new(),
-                            vm_count: 0,
-                            last_success_at: None,
-                        });
-                        backup_jobs.len() - 1
-                    }
-                };
-
-                let job = &mut backup_jobs[job_idx];
-                let summary_start_ms = timestamp_ms_or_zero(&summary.started_at);
-                let is_newest = job.runs.is_empty()
-                    || job.runs.iter().all(|existing| {
-                        timestamp_ms_or_zero(&existing.started_at) <= summary_start_ms
-                    });
-
-                if !run.job_name.is_empty() {
-                    job.name = run.job_name.clone();
-                }
-                if let Some(mode) = run.mode.as_deref().filter(|s| !s.is_empty()) {
-                    job.mode = Some(mode.to_string());
-                }
-
-                let mut next_runs = vec![summary.clone()];
-                next_runs.extend(
-                    job.runs
-                        .drain(..)
-                        .filter(|existing| existing.run_id != summary.run_id),
-                );
-                next_runs.sort_by(|left, right| {
-                    timestamp_ms_or_zero(&right.started_at)
-                        .cmp(&timestamp_ms_or_zero(&left.started_at))
-                });
-                next_runs.truncate(XCP_NG_MAX_RUNS_PER_POOL_JOB);
-                job.runs = next_runs;
-
-                if is_newest {
-                    job.vm_count = summary.vm_count;
-                    let mut included_set = HashSet::new();
-                    let mut included = Vec::new();
-                    for vm_id in &run.included_vm_ids {
-                        let lower = vm_id.to_ascii_lowercase();
-                        if pool_vm_ids.contains(&lower) && included_set.insert(lower.clone()) {
-                            included.push(lower);
-                        }
-                    }
-                    for vm in &run.vms {
-                        let lower = vm.vm_id.to_ascii_lowercase();
-                        if pool_vm_ids.contains(&lower) && included_set.insert(lower.clone()) {
-                            included.push(lower);
-                        }
-                    }
-                    if !included.is_empty() {
-                        job_vm_ids.insert(run.job_id.clone(), included);
-                    }
-                }
-
-                if summary.status == XcpNgBackupStatus::Success {
-                    let ended_at = summary.ended_at.as_deref().unwrap_or(&summary.started_at);
-                    let should_update = match job.last_success_at.as_deref() {
-                        None => true,
-                        Some(existing) => {
-                            timestamp_ms_or_zero(existing) < timestamp_ms_or_zero(ended_at)
-                        }
-                    };
-                    if should_update {
-                        job.last_success_at = Some(ended_at.to_string());
-                    }
-                }
-                backup_jobs_changed = true;
-
-                let job_name_snapshot = job.name.clone();
-                let job_mode_snapshot = job.mode.clone();
-
-                records.push(build_backup_log_record(
-                    &run.job_id,
-                    &job_name_snapshot,
-                    job_mode_snapshot.as_deref(),
-                    &summary,
-                    now,
-                ));
-
-                let mut open_failures = state.open_backup_failures.take().unwrap_or_default();
-                if summary.status == XcpNgBackupStatus::Failure {
-                    let failed_vms = list_failed_vm_names(&summary, 5);
-                    if !open_failures
-                        .iter()
-                        .any(|open| open.job_id == run.job_id && open.failed_vms == failed_vms)
-                    {
-                        open_failures.push(XcpNgOpenBackupFailure {
-                            job_id: run.job_id.clone(),
-                            job_name: job_name_snapshot.clone(),
-                            failed_vms,
-                            failed_at: summary
-                                .ended_at
-                                .clone()
-                                .unwrap_or_else(|| summary.started_at.clone()),
-                        });
-                    }
-                } else if summary.status == XcpNgBackupStatus::Success {
-                    for open in &open_failures {
-                        if open.job_id == run.job_id {
-                            records.push(build_backup_resolved_log_record(open, &summary, now));
-                        }
-                    }
-                    open_failures.retain(|open| open.job_id != run.job_id);
-                }
-                if open_failures.len() > XCP_NG_MAX_OPEN_BACKUP_FAILURES {
-                    let drop_count = open_failures.len() - XCP_NG_MAX_OPEN_BACKUP_FAILURES;
-                    open_failures.drain(..drop_count);
-                }
-                state.open_backup_failures = Some(open_failures);
-
-                if summary.status == XcpNgBackupStatus::Failure {
-                    let description = describe_backup_run(&job_name_snapshot, &summary);
-                    let posted_at = parse_iso_timestamp(
-                        summary.ended_at.as_deref().unwrap_or(&summary.started_at),
-                    )
-                    .unwrap_or(now);
-                    feed.push(XcpNgFeedLine {
-                        event_type: FEED_EVENT_BACKUP_FAILED,
-                        markdown: FeedMarkdown::builder()
-                            .text(&description)
-                            .build()
-                            .into_string(),
-                        color: RED_500,
-                        posted_at,
-                    });
-                }
-
-                for vm in &run.vms {
-                    let lower_id = vm.vm_id.to_ascii_lowercase();
-                    if !pool_vm_ids.contains(&lower_id) {
-                        continue;
-                    }
-                    let at_text = vm
-                        .ended_at
-                        .as_deref()
-                        .or(run.ended_at.as_deref())
-                        .or(vm.started_at.as_deref())
-                        .unwrap_or(&run.started_at);
-                    let Some(at) = parse_iso_timestamp(at_text) else {
-                        continue;
-                    };
-                    let is_success = vm.status == XcpNgBackupStatus::Success;
-                    let bytes = vm
-                        .bytes
-                        .filter(|b| b.is_finite())
-                        .map(|b| (b.max(0.0).trunc()) as i64);
-                    vm_backup_updates.push(XcpNgVmBackupUpdate {
-                        vm_id: lower_id,
-                        last_backup_at: at,
-                        last_backup_status: vm.status,
-                        last_backup_job_name: clip_chars(&job_name_snapshot, MAX_JOB_NAME_LENGTH),
-                        last_backup_error: if is_success {
-                            None
-                        } else {
-                            vm.error.clone().filter(|s| !s.is_empty())
-                        },
-                        last_backup_bytes: bytes,
-                        last_successful_backup_at: if is_success { Some(at) } else { None },
-                    });
-                }
-            }
-
-            state.job_vm_ids = Some(job_vm_ids);
+            ingest_backup_runs(
+                input,
+                inventory,
+                input_runs,
+                &mut backup_jobs,
+                &mut backup_jobs_changed,
+                run,
+            );
         }
 
         // Reconcile backup job metadata & schedules when backupJobs were read.
@@ -979,10 +994,10 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
                 let job_id = backup_jobs[idx].job_id.clone();
                 let Some(&info) = known.get(job_id.as_str()) else {
                     backup_jobs.remove(idx);
-                    if let Some(map) = state.job_vm_ids.as_mut() {
+                    if let Some(map) = run.state.job_vm_ids.as_mut() {
                         map.remove(&job_id);
                     }
-                    if let Some(open) = state.open_backup_failures.as_mut() {
+                    if let Some(open) = run.state.open_backup_failures.as_mut() {
                         open.retain(|entry| entry.job_id != job_id);
                     }
                     backup_jobs_changed = true;
@@ -1029,7 +1044,7 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
     if backup_jobs_changed {
         backup_jobs.sort_by(|left, right| left.name.cmp(&right.name));
         backup_jobs.truncate(XCP_NG_MAX_POOL_BACKUP_JOBS);
-        columns.backup_jobs = ColumnPatch::Set(backup_jobs.clone());
+        run.columns.backup_jobs = ColumnPatch::Set(backup_jobs.clone());
     }
 
     // Recompute each VM's shortest scheduled backup interval.
@@ -1042,7 +1057,12 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
             let Some(interval) = job.interval_seconds.filter(|&v| v > 0) else {
                 continue;
             };
-            if let Some(vm_ids) = state.job_vm_ids.as_ref().and_then(|m| m.get(&job.job_id)) {
+            if let Some(vm_ids) = run
+                .state
+                .job_vm_ids
+                .as_ref()
+                .and_then(|m| m.get(&job.job_id))
+            {
                 for vm_id in vm_ids {
                     let lower = vm_id.to_ascii_lowercase();
                     intervals
@@ -1061,7 +1081,7 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
             let vm_id = vm.external_id.to_ascii_lowercase();
             let next = intervals.get(&vm_id).copied();
             if vm.backup_interval_seconds != next {
-                vm_interval_updates.push(XcpNgVmIntervalUpdate {
+                run.vm_interval_updates.push(XcpNgVmIntervalUpdate {
                     vm_id,
                     interval_seconds: next,
                 });
@@ -1073,7 +1093,7 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
     // Overdue backup derived gauges.
     if is_xo {
         let mut newest_success: HashMap<String, DateTime<Utc>> = HashMap::new();
-        for update in &vm_backup_updates {
+        for update in &run.vm_backup_updates {
             if let Some(success_at) = update.last_successful_backup_at {
                 newest_success
                     .entry(update.vm_id.clone())
@@ -1086,7 +1106,8 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
             }
         }
 
-        let watched_since = state
+        let watched_since = run
+            .state
             .backups_watched_since
             .as_deref()
             .and_then(parse_iso_timestamp);
@@ -1102,7 +1123,7 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
                 (Some(f), None) => Some(f),
                 (_, prev) => prev,
             };
-            derived.vm_backups.push(XcpNgDerivedVmBackup {
+            run.derived.vm_backups.push(XcpNgDerivedVmBackup {
                 vm_name: vm
                     .name
                     .as_deref()
@@ -1114,11 +1135,16 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
             });
         }
     }
+}
 
-    // ---- Patches ----
-
+fn process_pool_patches(
+    input: &XcpNgPoolEventsInput<'_>,
+    inventory: &Inventory,
+    is_xo: bool,
+    run: &mut PoolEventRunState,
+) {
     if is_xo && input.patches_checked {
-        columns.patches_checked_at = ColumnPatch::Set(now);
+        run.columns.patches_checked_at = ColumnPatch::Set(input.now);
     }
 
     let mut patch_counts: HashMap<String, i64> = HashMap::new();
@@ -1138,7 +1164,7 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
                 if row.kind != "Host" {
                     continue;
                 }
-                host_patch_updates.push(checked.clone());
+                run.host_patch_updates.push(checked.clone());
                 patch_counts.insert(host_id, checked.patch_count);
             }
         }
@@ -1147,7 +1173,7 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
     for host in &inventory.hosts {
         let host_id = host.external_id.to_ascii_lowercase();
         if let Some(&count) = patch_counts.get(&host_id) {
-            derived.host_patches.push(XcpNgDerivedHostPatches {
+            run.derived.host_patches.push(XcpNgDerivedHostPatches {
                 host_name: host
                     .name
                     .as_deref()
@@ -1159,19 +1185,62 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
             });
         }
     }
+}
 
-    if let Some(since) = state.backups_watched_since.clone() {
-        columns.event_read_status.backups_watched_since = Some(since);
+/// Processes one collection's events for a single pool (`processXcpNgPoolEvents`).
+pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOutput {
+    let mut inventory = index_inventory(input.inventory);
+    let is_xo = input.source == XcpNgEventSource::XenOrchestra;
+
+    let mut run = PoolEventRunState {
+        records: Vec::new(),
+        feed: Vec::new(),
+        vm_backup_updates: Vec::new(),
+        vm_interval_updates: Vec::new(),
+        host_patch_updates: Vec::new(),
+        derived: XcpNgDerivedReadings {
+            at: input.now,
+            ha: None,
+            vm_backups: Vec::new(),
+            host_patches: Vec::new(),
+        },
+        columns: XcpNgPoolEventColumns {
+            is_ha_enabled: ColumnPatch::Unchanged,
+            ha_host_failures_to_tolerate: ColumnPatch::Unchanged,
+            ha_plan_exists_for: ColumnPatch::Unchanged,
+            is_ha_overcommitted: ColumnPatch::Unchanged,
+            master_host_external_id: ColumnPatch::Unchanged,
+            events_read_at: ColumnPatch::Unchanged,
+            backups_read_at: ColumnPatch::Unchanged,
+            patches_checked_at: ColumnPatch::Unchanged,
+            event_read_status: XcpNgPoolEventReadStatus {
+                source: input.source,
+                problems: input.problems.clone(),
+                backups_watched_since: None,
+            },
+            backup_jobs: ColumnPatch::Unchanged,
+            event_state: XcpNgPoolEventState::default(),
+        },
+        state: read_pool_event_state(input.pool.event_state.as_ref()),
+    };
+
+    let master_change_written = process_pool_ha_and_master(&input, &inventory, &mut run);
+    process_pool_messages(&input, &inventory, is_xo, master_change_written, &mut run);
+    process_pool_backups(&input, &mut inventory, is_xo, &mut run);
+    process_pool_patches(&input, &inventory, is_xo, &mut run);
+
+    if let Some(since) = run.state.backups_watched_since.clone() {
+        run.columns.event_read_status.backups_watched_since = Some(since);
     }
-    columns.event_state = state;
+    run.columns.event_state = run.state;
 
     XcpNgPoolEventsOutput {
-        records,
-        feed,
-        columns,
-        vm_backup_updates,
-        vm_interval_updates,
-        host_patch_updates,
-        derived,
+        records: run.records,
+        feed: run.feed,
+        columns: run.columns,
+        vm_backup_updates: run.vm_backup_updates,
+        vm_interval_updates: run.vm_interval_updates,
+        host_patch_updates: run.host_patch_updates,
+        derived: run.derived,
     }
 }
