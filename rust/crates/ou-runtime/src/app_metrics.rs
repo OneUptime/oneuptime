@@ -1236,6 +1236,10 @@ pub mod cron {
         if outcome != Outcome::Skipped {
             RUN_DURATION.record(took.as_secs_f64() * 1000.0, &attributes);
         }
+        // Scheduled jobs taken from the BullMQ queue are already counted once by `CountedJob`.
+        if runner == Runner::Timer && outcome == Outcome::Error {
+            super::health::record_fault(super::health::FaultClass::CodeFault, "CronJobError");
+        }
     }
 
     /// Records a run of `job` the workers skipped because the previous run still held the

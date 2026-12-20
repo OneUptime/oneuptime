@@ -281,6 +281,21 @@ impl Datastores {
     /// when configured, or initializing single-node in-process [`LocalCacheBackend`]
     /// when `VALKEY_HOST` and `REDIS_HOST` are unset.
     pub async fn connect(env: &EnvSource, valkey_wait: Duration) -> Result<Self, AppError> {
+        // Tell outbound HTTP client metrics which hosts belong to this OneUptime deployment
+        // (`http.client.target = internal` vs `external`, matching Node's `TraceContextPropagation`).
+        let mut internal_pairs: Vec<(&str, String)> = Vec::new();
+        for key in ou_http_kit::metrics::INTERNAL_URL_ENV_VARS
+            .iter()
+            .chain(ou_http_kit::metrics::INTERNAL_HOSTNAME_ENV_VARS.iter())
+        {
+            if let Some(value) = env.get_non_empty(key) {
+                internal_pairs.push((*key, value.to_string()));
+            }
+        }
+        ou_http_kit::metrics::configure_internal_hosts_from_pairs(
+            internal_pairs.iter().map(|(k, v)| (*k, v.as_str())),
+        );
+
         let mut settings = DatastoreConfig::from_env(env);
         let pool_size =
             ou_config::postgres_pool_size(env, POSTGRES_POOL_SIZE, &mut settings.warnings);

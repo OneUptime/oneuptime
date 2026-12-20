@@ -10,7 +10,9 @@
 //! 4. HTTP redirects are disabled (`reqwest::redirect::Policy::none()`) so a redirect
 //!    can never carry the cluster-key header to another host.
 
+use crate::metrics::MeasuredRequestExt;
 use crate::tls::trusting_process_roots;
+use ou_runtime::app_metrics::http::ClientTarget;
 use serde_json::Value;
 use std::time::Duration;
 use thiserror::Error;
@@ -109,7 +111,10 @@ pub async fn post_internal_with_cluster_key(
         req = req.header(CLUSTER_KEY_HEADER, encoded);
     }
 
-    let resp = req.send().await.map_err(map_transport)?;
+    let resp = req
+        .send_measured_as(ClientTarget::Internal)
+        .await
+        .map_err(map_transport)?;
 
     if resp.status().is_success() {
         Ok(())
@@ -185,7 +190,7 @@ pub async fn post_internal_with_cluster_key_for_answer(
         .post(endpoint)
         .json(payload)
         .header(CLUSTER_KEY_HEADER, encoded_key)
-        .send()
+        .send_measured_as(ClientTarget::Internal)
         .await
         .map_err(map_transport)
 }

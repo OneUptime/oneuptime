@@ -25,6 +25,7 @@ use ou_db_pg::{
     CreateBy, DatabaseRequestType, DbError, DeleteBy, FindBy, InteractionProps, OwnerTableRegistry,
     PgExecutor, PgHooks, PgService, PgServiceConfig, ReadReplicaRouter, UpdateBy,
 };
+use ou_runtime::app_metrics::health::{self as fault_metrics, FaultClass, RecordedFault};
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use ou_security::LARGE_REQUEST_BODY_BYTES;
 use ou_wire::{
@@ -738,17 +739,52 @@ fn wire_response(wire: WireErrorResponse) -> Response {
     json_response(status, wire.body, retry_after.into_iter().collect())
 }
 
+fn fault_of_db_error(err: &DbError) -> (FaultClass, &'static str) {
+    match err {
+        DbError::BadData(_) => (FaultClass::UserError, "BadDataException"),
+        DbError::ReauthenticationRequired { .. } => (
+            FaultClass::ExpectedDenial,
+            "ReauthenticationRequiredException",
+        ),
+        DbError::NameTaken { .. } => (FaultClass::UserError, "NameTakenException"),
+        DbError::ValueTaken { .. } => (FaultClass::UserError, "ValueTakenException"),
+        DbError::NotAuthenticated(_) => (FaultClass::ExpectedDenial, "NotAuthenticatedException"),
+        DbError::PaymentRequired(_) => (FaultClass::ExpectedDenial, "PaymentRequiredException"),
+        DbError::Forbidden(_) => (FaultClass::ExpectedDenial, "ForbiddenException"),
+        DbError::NotFound(_) => (FaultClass::UserError, "NotFoundException"),
+        DbError::TenantNotFound(_) => (FaultClass::UserError, "TenantNotFoundException"),
+        DbError::SsoRequired(_) => (FaultClass::ExpectedDenial, "SsoAuthorizationException"),
+        DbError::Conflict(_) => (FaultClass::ExpectedDenial, "ConflictException"),
+        DbError::NotAuthorized(_) => (FaultClass::ExpectedDenial, "NotAuthorizedException"),
+        DbError::TooManyRequests(_) => (FaultClass::ExpectedDenial, "TooManyRequestsException"),
+        DbError::Database(_) => (FaultClass::CodeFault, "ServerException"),
+        DbError::ServiceUnavailable(_) => {
+            (FaultClass::Infrastructure, "ServiceUnavailableException")
+        }
+        DbError::QueryTimeout(_) => (FaultClass::Infrastructure, "QueryTimeoutException"),
+    }
+}
+
+fn wire_response_for_fault(err: &DbError, wire: WireErrorResponse) -> Response {
+    let (class, error_type) = fault_of_db_error(err);
+    fault_metrics::record_fault(class, error_type);
+    let mut resp = wire_response(wire);
+    resp.extensions_mut().insert(RecordedFault);
+    resp
+}
+
 /// An error of the route's own, or of the service it asked: `next(err)`.
 fn error_response(err: &DbError, request_id: Option<&str>) -> Response {
-    wire_response(route_error_answer(err, request_id))
+    wire_response_for_fault(err, route_error_answer(err, request_id))
 }
 
 /// A refusal of the middleware the route runs behind, answered by whoever refused it.
 fn refusal_response(refusal: &AuthRefusal, request_id: Option<&str>) -> Response {
-    wire_response(match refusal.refused_by {
+    let wire = match refusal.refused_by {
         RefusedBy::Middleware => middleware_error_answer(&refusal.error, request_id),
         RefusedBy::ErrorHandler => route_error_answer(&refusal.error, request_id),
-    })
+    };
+    wire_response_for_fault(&refusal.error, wire)
 }
 
 /// `UserMiddleware.AUTHENTICATION_REQUIRED_MESSAGE` and

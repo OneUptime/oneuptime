@@ -23,6 +23,8 @@
 //! and they never see a socket.
 
 use std::collections::BTreeMap;
+
+use ou_http_kit::MeasuredRequestExt;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -630,7 +632,7 @@ impl CodeHostTransport for UnguardedTransportForTests {
         if let Some(body) = body {
             sent = sent.body(body);
         }
-        let answer = sent.send().await.map_err(|error| {
+        let answer = sent.send_measured().await.map_err(|error| {
             CodeHostHttpError::new(
                 CodeHostHttpErrorKind::Unavailable,
                 if error.is_timeout() {

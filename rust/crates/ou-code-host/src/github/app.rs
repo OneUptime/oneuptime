@@ -26,6 +26,7 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
+use ou_http_kit::MeasuredRequestExt;
 use serde_json::{json, Map, Value};
 
 pub mod check_runs;
@@ -386,7 +387,7 @@ impl GitHubApp {
         let response = request
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-            .send()
+            .send_measured()
             .await
             .map_err(|error| {
                 GitHubAppError::Failed(format!("{doing} GitHub could not be reached: {error}"))

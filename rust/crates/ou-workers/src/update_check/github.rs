@@ -26,6 +26,7 @@ use super::version;
 use crate::execution::JobDeadline;
 use chrono::{DateTime, Utc};
 use ou_config::js;
+use ou_http_kit::MeasuredRequestExt;
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
 use std::time::Duration;
@@ -376,7 +377,7 @@ impl GitHubUpdateCheck {
         let response = tokio::select! {
             biased;
             () = self.deadline.cancelled() => return Err(out_of_time()),
-            response = request.send() => response.map_err(|err| no_response(&url, &err))?,
+            response = request.send_measured() => response.map_err(|err| no_response(&url, &err))?,
         };
         let status = response.status();
         let header = |name: &str| {
