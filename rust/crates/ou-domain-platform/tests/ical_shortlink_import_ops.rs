@@ -29,6 +29,11 @@ use ou_domain_platform::ical_shortlink_import_ops::{
     ICALENDAR_MAX_LINE_OCTETS, MAX_ON_CALL_FUTURE_DAYS, MAX_ON_CALL_PAST_DAYS,
     STALE_WARNING_HEADER,
 };
+use ou_domain_platform::maintenance_calendar::{
+    TeamMaintenanceCalendarData, TeamMaintenanceCalendarEvent, MAINTENANCE_CALENDAR_MAX_EVENTS,
+    MAINTENANCE_CALENDAR_TRUNCATED_NOTE, TEAM_CALENDAR_REPLACED_REASON,
+    TEAM_CALENDAR_TURNED_OFF_REASON,
+};
 use ou_domain_platform::oncall_calendar_feed::my_shifts_window;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
@@ -2089,7 +2094,7 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
     .await?;
     assert_eq!(
         maintenances.header("content-disposition"),
-        Some("inline; filename=\"oneuptime-maintenance.ics\"")
+        Some("inline; filename=\"maintenance.ics\"")
     );
     let text = maintenances.text()?;
     let sooner = text.find("SUMMARY:Sooner").ok_or("sooner")?;
@@ -2099,14 +2104,14 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
     Ok(())
 }
 
-/// A stored maintenance feed whose refresh interval is not a duration cannot be serialized:
-/// a disabled one still answers an empty calendar, an enabled one answers an error, as a
-/// render that threw did in Node. An on-call feed is always refreshed hourly
-/// (`OnCallCalendarFeedUtil.REFRESH_INTERVAL`).
+/// A maintenance feed whose render fails returns 500 with no stale warning; when the same
+/// link is turned off, it answers 200 with Node's exact `TEAM_CALENDAR_TURNED_OFF_REASON`
+/// empty calendar without invoking the renderer (maintenance feeds always use `PT1H`).
 #[tokio::test]
 async fn a_feed_with_a_broken_refresh_interval_answers_what_it_can() -> TestResult {
-    let (state, _) = common::platform();
+    let (state, store) = common::platform();
     let project_id = Uuid::new_v4().to_string();
+    store.seed_project_name(&project_id, "Acme Ops");
     let router = common::router(Arc::clone(&state));
     let published = send(
         &router,
@@ -2129,7 +2134,7 @@ async fn a_feed_with_a_broken_refresh_interval_answers_what_it_can() -> TestResu
         .find_calendar_feed_by_token_hash(CalendarFeedKind::ScheduledMaintenanceProject, &hash)
         .await?
         .ok_or("feed")?;
-    feed.refresh_interval = "hourly".to_string();
+    feed.simulate_render_error = true;
     state.store.upsert_calendar_feed(feed.clone()).await?;
 
     let enabled = send(&router, Method::GET, &url, &[], None).await?;
@@ -2140,9 +2145,16 @@ async fn a_feed_with_a_broken_refresh_interval_answers_what_it_can() -> TestResu
     state.store.upsert_calendar_feed(feed).await?;
     let disabled = send(&router, Method::GET, &url, &[], None).await?;
     assert_eq!(disabled.status, StatusCode::OK);
-    assert_eq!(
-        disabled.text()?,
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nCALSCALE:GREGORIAN\r\nEND:VCALENDAR\r\n"
+    let unfolded = ics_unfold(&disabled.text()?);
+    assert!(
+        unfolded.contains("NAME:Acme Ops · Maintenance\r\n"),
+        "{unfolded}"
+    );
+    assert!(!unfolded.contains("BEGIN:VEVENT"), "{unfolded}");
+    assert!(!unfolded.contains("LAST-MODIFIED:"), "{unfolded}");
+    assert!(
+        unfolded.contains(&ics_escape_text(TEAM_CALENDAR_TURNED_OFF_REASON)),
+        "{unfolded}"
     );
     Ok(())
 }
@@ -3950,6 +3962,491 @@ async fn feed_status_returns_node_urls_warnings_absent_fields_and_iso_dates() ->
         json!(ON_CALL_PROTOCOL_WARNING)
     );
     assert_eq!(loopback_status["privateHost"], Value::Null);
+
+    pool.close().await;
+    drop(database);
+    Ok(())
+}
+
+/// `#15929`: A project's maintenance calendar link renders through Node's
+/// `TeamMaintenanceCalendar` + `MaintenanceCalendar.render` (Team audience) over real
+/// PostgreSQL rows: project name, PRODID, 90-day-back to end-of-365th-day-ahead window,
+/// Markdown-to-plain-text descriptions, state name, called-off detection (including custom
+/// in-progress states), affected monitors, status pages, naturally-sorted labels, dashboard
+/// URL, `SEQUENCE`, `TRANSP:TRANSPARENT`, empty-calendar reasons, and truncation note.
+#[tokio::test]
+async fn maintenance_calendar_feed_matches_node_on_postgres() -> TestResult {
+    let (database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let now = dt(2026, 10, 15, 10, 20, 0)?;
+    let project_id = Uuid::new_v4();
+    ensure_project(&pool, project_id).await?;
+    sqlx::query(r#"UPDATE "Project" SET "name" = 'Acme Production' WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+    // States: Scheduled(1) -> Ongoing(2) -> Verifying(3, custom in-progress) -> Ended(4) -> Completed(5)
+    let st_sched = Uuid::new_v4();
+    let st_ongoing = Uuid::new_v4();
+    let st_verifying = Uuid::new_v4();
+    let st_ended = Uuid::new_v4();
+    let st_completed = Uuid::new_v4();
+    for (id, name, slug, order, sched, ongoing, ended, resolved) in [
+        (
+            st_sched,
+            "Scheduled",
+            "scheduled",
+            1i16,
+            true,
+            false,
+            false,
+            false,
+        ),
+        (
+            st_ongoing, "Ongoing", "ongoing", 2, false, true, false, false,
+        ),
+        (
+            st_verifying,
+            "Verifying",
+            "verifying",
+            3,
+            false,
+            false,
+            false,
+            false,
+        ),
+        (st_ended, "Ended", "ended", 4, false, false, true, false),
+        (
+            st_completed,
+            "Completed",
+            "completed",
+            5,
+            false,
+            false,
+            false,
+            true,
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceState"
+                   ("_id", "projectId", "name", "slug", "color", "order",
+                    "isScheduledState", "isOngoingState", "isEndedState", "isResolvedState", "version")
+               VALUES ($1, $2, $3, $4, '#000000', $5, $6, $7, $8, $9, 1)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(slug)
+        .bind(order)
+        .bind(sched)
+        .bind(ongoing)
+        .bind(ended)
+        .bind(resolved)
+        .execute(&pool)
+        .await?;
+    }
+
+    // MonitorStatus, Monitors, StatusPage, Labels
+    let mon_status = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus"
+               ("_id", "projectId", "name", "slug", "color", "isOperationalState", "priority", "version")
+           VALUES ($1, $2, 'Operational', 'operational', '#00cc00', TRUE, 1, 1)"#,
+    )
+    .bind(mon_status)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let mon_api = Uuid::new_v4();
+    let mon_web = Uuid::new_v4();
+    for (id, name, slug) in [(mon_api, "API", "api"), (mon_web, "Website", "website")] {
+        sqlx::query(
+            r#"INSERT INTO "Monitor"
+                   ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "version")
+               VALUES ($1, $2, $3, $4, 'Website', $5, 1)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(slug)
+        .bind(mon_status)
+        .execute(&pool)
+        .await?;
+    }
+    let sp_public = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "slug", "version")
+           VALUES ($1, $2, 'Public status', 'public-status', 1)"#,
+    )
+    .bind(sp_public)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let lbl_10 = Uuid::new_v4();
+    let lbl_2 = Uuid::new_v4();
+    let lbl_1 = Uuid::new_v4();
+    for (id, name, slug) in [
+        (lbl_10, "10. Owner", "10-owner"),
+        (lbl_2, "2. SubCategory", "2-subcategory"),
+        (lbl_1, "1. Category", "1-category"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version")
+               VALUES ($1, $2, $3, $4, '#111111', 1)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(slug)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Event 1: Scheduled, with Markdown, monitors, status page, labels, version=3.
+    let ev_active = Uuid::parse_str("6c1f8e2a-4b3d-4e5f-8a9b-0c1d2e3f4a5b")?;
+    let ev_active_created = dt(2026, 10, 10, 12, 0, 0)?;
+    let ev_active_updated = dt(2026, 10, 12, 9, 30, 0)?;
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenance"
+               ("_id", "projectId", "title", "description", "slug",
+                "currentScheduledMaintenanceStateId", "startsAt", "endsAt",
+                "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Database upgrade',
+                   'We move to **Postgres 18**. See [the runbook](https://example.com/rb).',
+                   'db-upgrade', $3, $4, $5, $6, $7, 3)"#,
+    )
+    .bind(ev_active)
+    .bind(project_id)
+    .bind(st_sched)
+    .bind(dt(2026, 10, 20, 22, 0, 0)?)
+    .bind(dt(2026, 10, 21, 1, 0, 0)?)
+    .bind(ev_active_created)
+    .bind(ev_active_updated)
+    .execute(&pool)
+    .await?;
+    for mon in [mon_api, mon_web] {
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceMonitor" ("scheduledMaintenanceId", "monitorId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(ev_active)
+        .bind(mon)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceStatusPage" ("scheduledMaintenanceId", "statusPageId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(ev_active)
+    .bind(sp_public)
+    .execute(&pool)
+    .await?;
+    for lbl in [lbl_10, lbl_2, lbl_1] {
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceLabel" ("scheduledMaintenanceId", "labelId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(ev_active)
+        .bind(lbl)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Event 2: Called off (Scheduled -> Completed without ever entering Ongoing/Verifying).
+    let ev_cancelled = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenance"
+               ("_id", "projectId", "title", "description", "slug",
+                "currentScheduledMaintenanceStateId", "startsAt", "endsAt",
+                "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Cancelled work', 'No longer needed.', 'cancelled-work',
+                   $3, $4, $5, $6, $6, 2)"#,
+    )
+    .bind(ev_cancelled)
+    .bind(project_id)
+    .bind(st_completed)
+    .bind(dt(2026, 10, 25, 10, 0, 0)?)
+    .bind(dt(2026, 10, 25, 11, 0, 0)?)
+    .bind(dt(2026, 10, 11, 8, 0, 0)?)
+    .execute(&pool)
+    .await?;
+    for (st, at) in [
+        (st_sched, dt(2026, 10, 10, 8, 0, 0)?),
+        (st_completed, dt(2026, 10, 11, 8, 0, 0)?),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceStateTimeline"
+                   ("_id", "projectId", "scheduledMaintenanceId", "scheduledMaintenanceStateId",
+                    "startsAt", "version")
+               VALUES ($1, $2, $3, $4, $5, 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(ev_cancelled)
+        .bind(st)
+        .bind(at)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Event 3: Completed AFTER entering custom in-progress state Verifying (NOT called off).
+    let ev_completed_real = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenance"
+               ("_id", "projectId", "title", "description", "slug",
+                "currentScheduledMaintenanceStateId", "startsAt", "endsAt",
+                "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Completed after verify', NULL, 'completed-verify',
+                   $3, $4, $5, $6, $6, 1)"#,
+    )
+    .bind(ev_completed_real)
+    .bind(project_id)
+    .bind(st_completed)
+    .bind(dt(2026, 10, 1, 10, 0, 0)?)
+    .bind(dt(2026, 10, 1, 11, 0, 0)?)
+    .bind(dt(2026, 10, 1, 11, 5, 0)?)
+    .execute(&pool)
+    .await?;
+    for (st, at) in [
+        (st_sched, dt(2026, 9, 30, 10, 0, 0)?),
+        (st_verifying, dt(2026, 10, 1, 10, 0, 0)?),
+        (st_completed, dt(2026, 10, 1, 11, 0, 0)?),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceStateTimeline"
+                   ("_id", "projectId", "scheduledMaintenanceId", "scheduledMaintenanceStateId",
+                    "startsAt", "version")
+               VALUES ($1, $2, $3, $4, $5, 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(ev_completed_real)
+        .bind(st)
+        .bind(at)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Event 4: On day +365 at 23:30Z (inside Node's today + 366d window; old midnight + 365d missed it!).
+    let ev_day_365 = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenance"
+               ("_id", "projectId", "title", "description", "slug",
+                "currentScheduledMaintenanceStateId", "startsAt", "endsAt",
+                "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Year-ahead work', NULL, 'year-ahead',
+                   $3, $4, $5, $6, $6, 1)"#,
+    )
+    .bind(ev_day_365)
+    .bind(project_id)
+    .bind(st_sched)
+    .bind(dt(2027, 10, 15, 23, 30, 0)?)
+    .bind(dt(2027, 10, 16, 0, 30, 0)?)
+    .bind(dt(2026, 10, 10, 12, 0, 0)?)
+    .execute(&pool)
+    .await?;
+
+    // Event 5: Out of window (day +366 at 00:00:01Z) — excluded.
+    let ev_outside = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenance"
+               ("_id", "projectId", "title", "description", "slug",
+                "currentScheduledMaintenanceStateId", "startsAt", "endsAt",
+                "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Too far ahead', NULL, 'too-far',
+                   $3, $4, $5, $6, $6, 1)"#,
+    )
+    .bind(ev_outside)
+    .bind(project_id)
+    .bind(st_sched)
+    .bind(dt(2027, 10, 16, 0, 0, 1)?)
+    .bind(dt(2027, 10, 16, 1, 0, 1)?)
+    .bind(dt(2026, 10, 10, 12, 0, 0)?)
+    .execute(&pool)
+    .await?;
+
+    let state = feeds_on_host(&pool, now, "oneuptime.example.com", "https");
+    let router = common::router(Arc::clone(&state));
+    let user_id_str = Uuid::new_v4().to_string();
+    let project_id_str = project_id.to_string();
+    let auth = user_headers(&user_id_str, &project_id_str);
+
+    let published = send(
+        &router,
+        Method::POST,
+        "/api/scheduled-maintenance-calendar/project-feed/publish",
+        &auth,
+        None,
+    )
+    .await?
+    .json()?;
+    let feed_path = published["urls"]["https"]
+        .as_str()
+        .and_then(|u| u.split("/api").nth(1))
+        .map(|p| format!("/api{p}"))
+        .ok_or("maintenance feed path")?;
+
+    let resp = send(&router, Method::GET, &feed_path, &[], None).await?;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(
+        resp.header("content-disposition"),
+        Some("inline; filename=\"maintenance.ics\"")
+    );
+    let unfolded = ics_unfold(&resp.text()?);
+
+    // Calendar headers match Node byte-for-byte.
+    assert!(unfolded.contains("PRODID:-//OneUptime//Scheduled Maintenance//EN\r\n"));
+    assert!(unfolded.contains("NAME:Acme Production · Maintenance\r\n"));
+    assert!(unfolded.contains("X-WR-CALNAME:Acme Production · Maintenance\r\n"));
+    assert!(unfolded.contains("X-WR-TIMEZONE:UTC\r\n"));
+    assert!(unfolded.contains("REFRESH-INTERVAL;VALUE=DURATION:PT1H\r\n"));
+    assert!(unfolded.contains("X-PUBLISHED-TTL:PT1H\r\n"));
+    assert!(unfolded.contains("LAST-MODIFIED:20261012T093000Z\r\n"));
+
+    // Event 1 lines: UID, SEQUENCE:2, Markdown->plain text, Status, Affects, Status pages,
+    // Details URL, URL property, STATUS:CONFIRMED, TRANSP:TRANSPARENT, naturally-sorted CATEGORIES.
+    let expected_url = format!(
+        "https://oneuptime.example.com/dashboard/{project_id}/scheduled-maintenance-events/{ev_active}"
+    );
+    assert!(unfolded.contains(&format!(
+        "UID:scheduled-maintenance-{ev_active}@oneuptime\r\n"
+    )));
+    assert!(unfolded.contains("SEQUENCE:2\r\n"));
+    assert!(unfolded.contains(&format!(
+        "DESCRIPTION:We move to Postgres 18. See the runbook.\\n\\nStatus: Scheduled\\nAffects: API\\, Website\\nStatus pages: Public status\\nDetails: {expected_url}\r\n"
+    )), "{unfolded}");
+    assert!(unfolded.contains(&format!("URL:{expected_url}\r\n")));
+    assert!(unfolded.contains("TRANSP:TRANSPARENT\r\n"));
+    assert!(!unfolded.contains("TRANSP:OPAQUE"));
+    assert!(unfolded.contains("CATEGORIES:1. Category,2. SubCategory,10. Owner\r\n"));
+
+    // Event 2 (called off): STATUS:CANCELLED and leading called-off sentence.
+    let cancelled_block = unfolded
+        .split("BEGIN:VEVENT\r\n")
+        .find(|block| block.contains("SUMMARY:Cancelled work\r\n"))
+        .ok_or("cancelled event block")?;
+    assert!(
+        cancelled_block.contains("STATUS:CANCELLED\r\n"),
+        "{cancelled_block}"
+    );
+    assert!(
+        cancelled_block.contains("DESCRIPTION:This maintenance was called off.\\n\\nNo longer needed.\\n\\nStatus: Completed\\nDetails:"),
+        "{cancelled_block}"
+    );
+
+    // Event 3 (completed after Verifying): STATUS:CONFIRMED, no called-off line.
+    let verified_block = unfolded
+        .split("BEGIN:VEVENT\r\n")
+        .find(|block| block.contains("SUMMARY:Completed after verify\r\n"))
+        .ok_or("verified event block")?;
+    assert!(
+        verified_block.contains("STATUS:CONFIRMED\r\n"),
+        "{verified_block}"
+    );
+    assert!(!verified_block.contains("called off"), "{verified_block}");
+
+    // Event 4 (+365d 23:30Z) included; Event 5 (+366d 00:00:01Z) excluded.
+    assert!(unfolded.contains("SUMMARY:Year-ahead work\r\n"));
+    assert!(!unfolded.contains("SUMMARY:Too far ahead\r\n"));
+
+    // Rotate link -> old link within 30d grace serves empty calendar with TEAM_CALENDAR_REPLACED_REASON.
+    let _rotated = send(
+        &router,
+        Method::POST,
+        "/api/scheduled-maintenance-calendar/project-feed/rotate",
+        &auth,
+        None,
+    )
+    .await?
+    .json()?;
+    let replaced_resp = send(&router, Method::GET, &feed_path, &[], None).await?;
+    assert_eq!(replaced_resp.status, StatusCode::OK);
+    let replaced_unfolded = ics_unfold(&replaced_resp.text()?);
+    assert!(!replaced_unfolded.contains("BEGIN:VEVENT"));
+    assert!(!replaced_unfolded.contains("LAST-MODIFIED:"));
+    assert!(replaced_unfolded.contains("NAME:Acme Production · Maintenance\r\n"));
+    assert!(
+        replaced_unfolded.contains(&ics_escape_text(TEAM_CALENDAR_REPLACED_REASON)),
+        "{replaced_unfolded}"
+    );
+
+    // Disable feed -> current link serves empty calendar with TEAM_CALENDAR_TURNED_OFF_REASON.
+    sqlx::query(
+        r#"UPDATE "ScheduledMaintenanceCalendarFeed" SET "isEnabled" = FALSE WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let current = send(
+        &router,
+        Method::GET,
+        "/api/scheduled-maintenance-calendar/project-feed/current",
+        &auth,
+        None,
+    )
+    .await?
+    .json()?;
+    let new_path = current["urls"]["https"]
+        .as_str()
+        .and_then(|u| u.split("/api").nth(1))
+        .map(|p| format!("/api{p}"))
+        .ok_or("rotated feed path")?;
+    let disabled_resp = send(&router, Method::GET, &new_path, &[], None).await?;
+    assert_eq!(disabled_resp.status, StatusCode::OK);
+    let disabled_unfolded = ics_unfold(&disabled_resp.text()?);
+    assert!(!disabled_unfolded.contains("BEGIN:VEVENT"));
+    assert!(!disabled_unfolded.contains("LAST-MODIFIED:"));
+    assert!(disabled_unfolded.contains("NAME:Acme Production · Maintenance\r\n"));
+    assert!(
+        disabled_unfolded.contains(&ics_escape_text(TEAM_CALENDAR_TURNED_OFF_REASON)),
+        "{disabled_unfolded}"
+    );
+
+    // Truncated (> 1000 events) calendar carries Node's truncation note and caps at 1000 VEVENTs.
+    let (mem_state, mem_store) = common::platform();
+    mem_state.config.set_now(Some(now));
+    let mem_project = Uuid::new_v4().to_string();
+    let many_events: Vec<TeamMaintenanceCalendarEvent> = (0..=MAINTENANCE_CALENDAR_MAX_EVENTS)
+        .map(|i| TeamMaintenanceCalendarEvent {
+            id: format!("ev-{i:04}"),
+            title: format!("Maint {i}"),
+            description: None,
+            starts_at: now + Duration::hours(i64::try_from(i).unwrap_or(0)),
+            ends_at: Some(now + Duration::hours(i64::try_from(i).unwrap_or(0) + 1)),
+            state_name: Some("Scheduled".into()),
+            is_called_off: false,
+            created_at: Some(now),
+            updated_at: Some(now),
+            version: Some(1),
+            monitors: Vec::new(),
+            status_pages: Vec::new(),
+            labels: Vec::new(),
+        })
+        .collect();
+    mem_store.seed_team_maintenance_calendar(
+        &mem_project,
+        TeamMaintenanceCalendarData {
+            project_name: "Busy Project".into(),
+            events: many_events,
+            is_truncated: false,
+        },
+    );
+    let mem_router = common::router(Arc::clone(&mem_state));
+    let mem_url = maintenance_link(&mem_router, &mem_project, "publish").await?;
+    let trunc_resp = send(&mem_router, Method::GET, &mem_url, &[], None).await?;
+    assert_eq!(trunc_resp.status, StatusCode::OK);
+    let trunc_body = ics_unfold(&trunc_resp.text()?);
+    assert_eq!(
+        trunc_body.matches("BEGIN:VEVENT\r\n").count(),
+        MAINTENANCE_CALENDAR_MAX_EVENTS
+    );
+    assert!(
+        trunc_body.contains(&ics_escape_text(MAINTENANCE_CALENDAR_TRUNCATED_NOTE)),
+        "{trunc_body}"
+    );
 
     pool.close().await;
     drop(database);

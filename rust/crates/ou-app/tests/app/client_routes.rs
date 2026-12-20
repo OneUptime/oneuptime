@@ -79,11 +79,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-case/{}/ai-response/actions/{}/decline", "#14511"),
     ("POST", "/api/security-case/{}/ai-response/start", "#14511"),
     ("POST", "/api/security-case/{}/ai-triage/start", "#14511"),
-    ("POST", "/api/security-event-connection/{}/blocking/check", "#14511"),
-    ("POST", "/api/security-event-connection/{}/blocking/put-back", "#14511"),
-    ("POST", "/api/security-event-connection/{}/blocking/turn-off", "#14511"),
-    ("POST", "/api/security-event-connection/{}/blocking/turn-on", "#14511"),
-    ("POST", "/api/security-event-connection/{}/crowdsec/lift-ban", "#14511"),
     ("POST", "/api/security-event/attack-campaigns", "#14511"),
     ("POST", "/api/security-event/attack-campaigns/block", "#14511"),
     ("POST", "/api/security-event/attack-campaigns/block-check", "#14511"),
@@ -91,8 +86,7 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-event/attack-campaigns/network-check", "#14511"),
     ("POST", "/api/security-event/attack-campaigns/of-case-address", "#14511"),
     ("POST", "/api/security-trusted-proxies/automatic", "#14511"),
-    // #14516: Data Observability and Data Security, which refuse (ou_app::not_ported).
-    ("POST", "/api/data-observability/alerts/{}/explanation", "#14516"),
+    // #14516: Data Security, which refuses (ou_app::not_ported).
     ("POST", "/api/data-security-custom-data-type/draft-with-ai", "#14516"),
     ("POST", "/api/data-security-issue-group/{}/fix", "#14516"),
     ("POST", "/api/data-security-issue-group/{}/fix-plan", "#14516"),

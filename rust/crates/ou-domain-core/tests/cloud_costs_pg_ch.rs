@@ -410,6 +410,20 @@ async fn handle(
             }}}),
         );
     }
+    // AWS Savings Plans REST API.
+    if path.ends_with("/DescribeSavingsPlans") {
+        return json_response(StatusCode::OK, json!({"savingsPlans": []}));
+    }
+    // Azure tenant commitments.
+    if path == "/azure/providers/Microsoft.Capacity/reservations"
+        || path == "/azure/providers/Microsoft.BillingBenefits/savingsPlans"
+    {
+        return json_response(StatusCode::OK, json!({"value": []}));
+    }
+    // Google Cloud Asset Inventory (Compute Engine commitments).
+    if path.starts_with("/gcp-asset/projects/") && path.ends_with("/assets") {
+        return json_response(StatusCode::OK, json!({"assets": []}));
+    }
     // Azure Advisor.
     if path.starts_with("/azure/subscriptions/")
         && path.ends_with("/providers/Microsoft.Advisor/recommendations")

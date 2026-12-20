@@ -18,7 +18,7 @@ use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
 use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::security_data_hooks::egress::Egress;
 use ou_domain_platform::security_data_hooks::threat_intel_feed::ThreatIntelFeedHooks;
-use ou_domain_platform::threat_intel::poller::{ThreatIntelPolls, SOURCE_NOT_READ};
+use ou_domain_platform::threat_intel::poller::ThreatIntelPolls;
 use ou_notifications::smtp_egress::{EgressPolicy, HostResolver};
 use ou_security_connectors::testing::{path_of, query_of, FakeApi};
 use ou_security_connectors::transport::HttpResponse as Answer;
@@ -509,28 +509,6 @@ async fn a_poll_that_fails_says_why_on_the_feed() -> TestResult {
             .is_some());
         assert!(identities(&ch, feed).await?.is_empty());
     }
-    // A CrowdSec feed's page says it is not read yet; nothing is asked.
-    sqlx::query(
-        r#"INSERT INTO "ThreatIntelFeed" ("_id", "version", "projectId", "name", "feedType", "isEnabled",
-               "minimumConfidence", "pollIntervalInMinutes", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, 'CrowdSec', 'crowdsec', true, 0, 60, NOW(), NOW())"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project)
-    .execute(&pool)
-    .await?;
-    let before = api.requests().len();
-    polls(&pool, &service, &ch, &api)
-        .poll_due_feeds(Utc::now(), StdDuration::from_secs(120))
-        .await?;
-    let error: Option<String> = sqlx::query_scalar(
-        r#"SELECT "lastError" FROM "ThreatIntelFeed" WHERE "projectId" = $1 AND "feedType" = 'crowdsec'"#,
-    )
-    .bind(project)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(error.as_deref(), Some(SOURCE_NOT_READ));
-    assert_eq!(api.requests().len(), before);
     Ok(())
 }
 
@@ -855,5 +833,169 @@ async fn a_google_secops_feed_records_missing_deleted_and_wrong_provider_connect
             .as_deref(),
         Some("The connection this feed reads through is not a Google SecOps connection. Edit the feed and choose a Google SecOps connection.")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_crowdsec_feed_reads_decisions_revokes_ended_and_clears_cursor_on_error() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["ThreatIntelIndicatorItemV1"]).await?);
+    let service = service(&pool)?;
+    let project = seed_project(&pool).await?;
+
+    let feed = create_feed(
+        &service,
+        project,
+        json!({
+            "name": "CrowdSec LAPI",
+            "feedType": "crowdsec",
+            "apiRootUrl": "https://lapi.example.com:8080/v1/",
+            "apiToken": "bouncer-secret-key-123456",
+            "indicatorConfidence": 80,
+            "pollIntervalInMinutes": 5,
+        }),
+    )
+    .await?;
+
+    // 1. First poll -> full read (startup=true): ingests valid IP and /24 range, skips own/broad/unsupported/simulated/expired.
+    let api_full = FakeApi::new(|request, _| {
+        assert_eq!(path_of(request), "/v1/decisions/stream");
+        assert_eq!(
+            request.header_value("X-Api-Key"),
+            Some("bouncer-secret-key-123456")
+        );
+        assert_eq!(query_of(request, "startup").as_deref(), Some("true"));
+        assert_eq!(query_of(request, "dedup").as_deref(), Some("false"));
+        assert_eq!(query_of(request, "scopes").as_deref(), Some("ip,range"));
+        assert_eq!(
+            query_of(request, "scenarios_not_containing").as_deref(),
+            Some("oneuptime/")
+        );
+        Ok(answer(
+            200,
+            &json!({
+                "new": [
+                    { "id": 101, "origin": "crowdsec", "scenario": "crowdsecurity/ssh-bf", "scope": "Ip", "type": "ban", "value": "203.0.113.9", "duration": "4h", "simulated": false },
+                    { "id": 102, "origin": "CAPI", "scenario": "lists:firehol", "scope": "Range", "type": "ban", "value": "198.51.100.7/24", "duration": "2h", "simulated": false },
+                    { "id": 103, "origin": "cscli", "scenario": "oneuptime/blocklist", "scope": "Ip", "type": "ban", "value": "192.0.2.5", "duration": "1h", "simulated": false },
+                    { "id": 104, "origin": "crowdsec", "scenario": "broad", "scope": "Range", "type": "ban", "value": "10.0.0.0/7", "duration": "1h", "simulated": false },
+                    { "id": 105, "origin": "crowdsec", "scenario": "country", "scope": "Country", "type": "ban", "value": "FR", "duration": "1h", "simulated": false },
+                    { "id": 106, "origin": "crowdsec", "scenario": "sim", "scope": "Ip", "type": "ban", "value": "192.0.2.6", "duration": "1h", "simulated": true },
+                    { "id": 107, "origin": "crowdsec", "scenario": "ended", "scope": "Ip", "type": "ban", "value": "192.0.2.7", "duration": "-5m", "simulated": false }
+                ],
+                "deleted": null
+            })
+            .to_string(),
+            &[],
+        ))
+    });
+    let pass = polls(&pool, &service, &ch, &api_full)
+        .poll_due_feeds(Utc::now(), StdDuration::from_secs(120))
+        .await?;
+    assert_eq!((pass.polled, pass.failed), (1, 0));
+
+    let row = feed_of(&pool, feed).await?;
+    assert_eq!(row.try_get::<Option<String>, _>("lastError")?, None);
+    let cursor1 = row
+        .try_get::<Option<String>, _>("cursor")?
+        .unwrap_or_default();
+    assert!(
+        cursor1.starts_with("crowdsec-stream:full-read@"),
+        "{cursor1}"
+    );
+    assert_eq!(
+        row.try_get::<Option<String>, _>("lastPollSummary")?.as_deref(),
+        Some("Read every decision in force from CrowdSec: 2 indicators (1 address range), left out 1 decision OneUptime made, skipped 1 address range too broad to match, skipped 1 decision OneUptime cannot match (not an address or a range), skipped 2 decisions in simulation or with no time left.")
+    );
+    let stored = identities(&ch, feed).await?;
+    assert_eq!(stored.len(), 2);
+    assert_eq!(
+        stored.get(&(
+            "crowdsec-decision:101".to_string(),
+            "203.0.113.9".to_string()
+        )),
+        Some(&("ipv4-addr".to_string(), false))
+    );
+    assert_eq!(
+        stored.get(&(
+            "crowdsec-decision:102".to_string(),
+            "198.51.100.0/24".to_string()
+        )),
+        Some(&("ipv4-addr".to_string(), false))
+    );
+
+    // 2. Second poll within 24h -> incremental read (startup=false): adds 108, deletes 101, keeps cursor1.
+    make_due(&pool, feed).await?;
+    let api_delta = FakeApi::new(|request, _| {
+        assert_eq!(query_of(request, "startup").as_deref(), Some("false"));
+        Ok(answer(
+            200,
+            &json!({
+                "new": [
+                    { "id": 108, "origin": "crowdsec", "scenario": "crowdsecurity/http-probing", "scope": "Ip", "type": "captcha", "value": "2001:db8::1", "duration": "1h", "simulated": false }
+                ],
+                "deleted": [
+                    { "id": 101, "origin": "crowdsec", "scenario": "crowdsecurity/ssh-bf", "scope": "Ip", "type": "ban", "value": "203.0.113.9", "duration": "-1s" }
+                ]
+            })
+            .to_string(),
+            &[],
+        ))
+    });
+    let pass = polls(&pool, &service, &ch, &api_delta)
+        .poll_due_feeds(Utc::now(), StdDuration::from_secs(120))
+        .await?;
+    assert_eq!((pass.polled, pass.failed), (1, 0));
+
+    let row = feed_of(&pool, feed).await?;
+    assert_eq!(
+        row.try_get::<Option<String>, _>("cursor")?.as_deref(),
+        Some(cursor1.as_str())
+    );
+    assert_eq!(
+        row.try_get::<Option<String>, _>("lastPollSummary")?
+            .as_deref(),
+        Some("Read 1 new decision from CrowdSec, let go 1 indicator whose decision ended.")
+    );
+    let stored = identities(&ch, feed).await?;
+    assert_eq!(
+        stored.get(&(
+            "crowdsec-decision:101".to_string(),
+            "203.0.113.9".to_string()
+        )),
+        Some(&("ipv4-addr".to_string(), true))
+    );
+    assert_eq!(
+        stored.get(&(
+            "crowdsec-decision:108".to_string(),
+            "2001:db8::1".to_string()
+        )),
+        Some(&("ipv6-addr".to_string(), false))
+    );
+
+    // 3. A failed poll (403) records scrubbed error AND clears cursor so the next poll does a full read.
+    make_due(&pool, feed).await?;
+    let api_refused = FakeApi::new(|_, _| {
+        Ok(answer(
+            403,
+            r#"{"message":"access forbidden for bouncer-secret-key-123456"}"#,
+            &[],
+        ))
+    });
+    let pass = polls(&pool, &service, &ch, &api_refused)
+        .poll_due_feeds(Utc::now(), StdDuration::from_secs(120))
+        .await?;
+    assert_eq!((pass.polled, pass.failed), (1, 1));
+    let failed_row = feed_of(&pool, feed).await?;
+    let last_err = failed_row
+        .try_get::<Option<String>, _>("lastError")?
+        .unwrap_or_default();
+    assert!(last_err.contains("HTTP 403"), "{last_err}");
+    assert!(
+        !last_err.contains("bouncer-secret-key-123456"),
+        "{last_err}"
+    );
+    assert_eq!(failed_row.try_get::<Option<String>, _>("cursor")?, None);
     Ok(())
 }
