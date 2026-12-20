@@ -2522,7 +2522,8 @@ fn ai(
     // `ServerProductRoutes` refuse them (#14462).
     state_builder = state_builder
         .with_server_products(products)
-        .with_suggested_fixes(suggested_fixes);
+        .with_suggested_fixes(suggested_fixes)
+        .with_code_tasks(Arc::clone(&code_state));
     if let Some(ch_client) =
         ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
     {

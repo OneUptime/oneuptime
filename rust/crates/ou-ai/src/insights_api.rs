@@ -4,8 +4,10 @@
 //! - `POST /ai-insight/highlights` (`AIInsightAPI`, `InsightHighlights`): what the AI Insights
 //!   inbox leads with - the open finding to look at first, the service behind the most open
 //!   findings, and what is new this week - read under the caller's own permissions.
-//! - `POST /ai-insight/deploy-regression-revert`: Node opened a revert pull request
-//!   (`DeployRegressionResponder`); this server cannot, so it refuses and changes nothing.
+//! - `POST /ai-insight/deploy-regression-revert` (`AIInsightAPI`, `DeployRegressionResponder`):
+//!   human-triggered one-click Git revert pull request creation for a `DeployRegression` insight,
+//!   enforcing user read access on the insight, repository read/edit access, `CodeTaskGate`,
+//!   hidden-task privacy, and idempotent dedupe.
 //! - `POST /llm-observability-connection/test` (`LlmObservabilityConnectionAPI`): a test of an
 //!   OpenAI or Anthropic organization's admin key, an Azure subscription's app registration, a
 //!   Google Cloud project's service account, an AWS access key or a Cursor team's Admin API key
@@ -70,9 +72,6 @@ pub const INSIGHT_ALREADY_DISMISSED_MESSAGE: &str =
 
 /// A verdict other than the two the inbox records.
 pub const INVALID_VERDICT_MESSAGE: &str = "verdict must be \"Confirmed\" or \"Dismissed\".";
-
-/// What `/ai-insight/deploy-regression-revert` answers on this server.
-pub const DEPLOY_REGRESSION_REVERT_NOT_AVAILABLE_MESSAGE: &str = "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet. The insight was not changed.";
 
 /// Who may test and read AI connections (`LlmObservabilityConnectionAPI.assertCanOperate`).
 pub const LLM_CONNECTION_OPERATE_FORBIDDEN_MESSAGE: &str =
@@ -659,23 +658,66 @@ pub(crate) fn flatten_summary(text: &str) -> Option<String> {
 }
 
 // ============================================================================
-// Refusals
+// Deploy regression revert
 // ============================================================================
 
-/// `POST /ai-insight/deploy-regression-revert`: Node opened a revert pull request for the
-/// insight's deploy (`DeployRegressionResponder.createRevertPullRequestForInsight`). This server
-/// cannot, so after the caller and the insight are checked it refuses with
-/// [`DEPLOY_REGRESSION_REVERT_NOT_AVAILABLE_MESSAGE`] and changes nothing.
+/// `POST /ai-insight/deploy-regression-revert`
+/// (`AIInsightAPI` -> `DeployRegressionResponder.createRevertPullRequestForInsight`):
+/// starts (or idempotently returns) a Git revert pull request task for a non-Kubernetes
+/// `DeployRegression` insight.
+///
+/// Body: `{ insightId, codeRepositoryId? }`. Response: `{ runId, alreadyExisted }`.
 pub(crate) async fn ai_insight_deploy_regression_revert(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    find_accessible_insight(&state, caller.as_ref(), &body).await?;
-    Err(AiError::BadData(
-        DEPLOY_REGRESSION_REVERT_NOT_AVAILABLE_MESSAGE.to_string(),
-    ))
+    if let Some(products) = state.server_products() {
+        products
+            .assert_product_is_on(ProductKey::AIInsights)
+            .await?;
+    }
+    let insight = find_accessible_insight(&state, caller.as_ref(), &body).await?;
+    if insight.insight_type != crate::insight_scan::DEPLOY_REGRESSION {
+        return Err(AiError::BadData(
+            "A Git revert pull request can only be started from a deploy regression insight."
+                .to_string(),
+        ));
+    }
+
+    let props = caller.ok_or_else(|| AiError::Unauthorized(NOT_A_USER_MESSAGE.to_string()))?;
+    let user_id = props
+        .user_id
+        .as_deref()
+        .and_then(|raw| Uuid::parse_str(raw.trim()).ok())
+        .ok_or_else(|| AiError::Forbidden(NOT_A_USER_MESSAGE.to_string()))?;
+    let project_id = Uuid::parse_str(&insight.project_id)
+        .map_err(|_| AiError::BadData(INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE.to_string()))?;
+    let insight_id = Uuid::parse_str(&insight.id)
+        .map_err(|_| AiError::BadData(INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE.to_string()))?;
+
+    let code_tasks = state.code_tasks().ok_or_else(|| {
+        AiError::Internal("Code tasks are not configured on this server.".to_string())
+    })?;
+    let code_repository_id = body.get("codeRepositoryId").and_then(Value::as_str);
+
+    let result =
+        crate::insight_scan::deploy_regression_responder::create_revert_pull_request_for_insight(
+            code_tasks,
+            code_tasks.clickhouse(),
+            &props,
+            project_id,
+            insight_id,
+            user_id,
+            code_repository_id,
+        )
+        .await?;
+
+    Ok(Json(json!({
+        "runId": result.ai_run_id.to_string(),
+        "alreadyExisted": result.already_existed,
+    })))
 }
 
 /// The project a caller may test and read AI connections in (`requireUserAuthentication`,

@@ -5,19 +5,23 @@
 //! to it, and no project is started once the run is out of time: a large server is gone round
 //! over several runs, each project once a round.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures::stream::{self, StreamExt};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use parking_lot::Mutex;
+use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use super::correlator::{is_duplicate_fix_suppressed, read_episode_key};
 use super::data_drift::{DataDriftDetector, DATA_DRIFT_LOOK};
+use super::deploy_regression_responder::respond_to_deploy_regression;
 use super::deploys::DeployRegressionDetector;
 use super::error_logs::ErrorLogSpikeDetector;
 use super::exceptions::{ExceptionSpikeDetector, NewExceptionDetector};
@@ -31,18 +35,22 @@ use super::logs::LogLook;
 use super::looks::{claim_look, LookSchedule};
 use super::metric_drift::{MetricDriftDetector, METRIC_DRIFT_LOOK};
 use super::metrics::MetricLook;
+use super::priority_ranker::rank_candidates_for_scan;
 use super::product_funnel::ProductFunnelDropDetector;
 use super::profiles::ProfileHotspotDetector;
 use super::rum_frustration::RumFrustrationSpikeDetector;
 use super::rum_web_vitals::RumWebVitalsRegressionDetector;
 use super::stack_traces::ExceptionMissingStackTraceDetector;
-use super::store::{reroute_stranded_insights, route_new_insight, upsert_candidates};
+use super::store::{
+    find_stranded_detected_insights, route_new_insight, upsert_candidates, STATUS_DETECTED,
+    STATUS_FIX_OPENED,
+};
 use super::traces::TraceLook;
 use super::{
-    DetectorContext, InsightCandidate, InsightDetector, LOG_ERROR_PATTERN, LOG_MISSING_LOGGING,
-    LOG_NOISY_PATTERN, METRIC_HIGH_CARDINALITY, METRIC_HISTOGRAM_BUCKETS, METRIC_MISSING_METRICS,
-    METRIC_MISSING_REQUEST_METRICS, TRACE_FAILING_OPERATION, TRACE_MISSING_TRACING,
-    TRACE_SLOW_OPERATION,
+    DetectorContext, InsightCandidate, InsightDetector, DEPLOY_REGRESSION, LOG_ERROR_PATTERN,
+    LOG_MISSING_LOGGING, LOG_NOISY_PATTERN, METRIC_HIGH_CARDINALITY, METRIC_HISTOGRAM_BUCKETS,
+    METRIC_MISSING_METRICS, METRIC_MISSING_REQUEST_METRICS, TRACE_FAILING_OPERATION,
+    TRACE_LATENCY_REGRESSION, TRACE_MISSING_TRACING, TRACE_SLOW_OPERATION,
 };
 use crate::adaptive_autonomy::detectors::LOWEST_BAR;
 use crate::adaptive_autonomy::kept::Kept;
@@ -575,8 +583,24 @@ impl InsightScanner {
         run_started_at: chrono::DateTime<Utc>,
     ) -> (ProjectScanSummary, Vec<LookSchedule>) {
         let mut summary = ProjectScanSummary::default();
-        match reroute_stranded_insights(&self.pool, project.id).await {
-            Ok(routed) => summary.routed += routed,
+        let now = Utc::now();
+        let mut dispatched_fix_episodes: HashSet<String> = HashSet::new();
+        let project_flags = self.read_project_response_flags(project.id).await;
+
+        match find_stranded_detected_insights(&self.pool, project.id).await {
+            Ok(stranded_ids) => {
+                for insight_id in stranded_ids {
+                    self.route_single_insight(
+                        project.id,
+                        insight_id,
+                        project_flags,
+                        now,
+                        &mut dispatched_fix_episodes,
+                        &mut summary,
+                    )
+                    .await;
+                }
+            }
             Err(error) => tracing::error!(
                 project_id = %project.id,
                 error = %error,
@@ -584,7 +608,6 @@ impl InsightScanner {
             ),
         }
 
-        let now = Utc::now();
         // A look that runs less often than every scan runs on the project's first scan of its
         // period (`claimDueLooks`).
         let mut due: Vec<LookSchedule> = Vec::new();
@@ -657,41 +680,189 @@ impl InsightScanner {
             return (summary, due);
         }
 
-        let result = upsert_candidates(&self.pool, project.id, &candidates, now).await;
+        // Rank candidate findings by business & user impact priority before applying
+        // the per-scan cap so highest-impact findings survive and carry `evidence.impactPriority`.
+        let ranked_candidates = rank_candidates_for_scan(
+            &self.pool,
+            self.clickhouse.as_ref(),
+            project.id,
+            &candidates,
+            now,
+        )
+        .await;
+
+        let result = upsert_candidates(&self.pool, project.id, &ranked_candidates, now).await;
         summary.created = result.created.len() as u64;
         summary.refreshed = result.refreshed;
         summary.suppressed = result.suppressed;
         summary.dropped_by_cap = result.dropped_by_cap;
         for insight_id in result.created {
-            match route_new_insight(&self.pool, insight_id).await {
-                Ok(true) => summary.routed += 1,
-                Ok(false) => continue,
-                Err(error) => {
-                    tracing::error!(
-                        project_id = %project.id,
-                        insight_id = %insight_id,
-                        error = %error,
-                        "AI Insights: could not route a new insight; the next scan routes it"
-                    );
-                    continue;
-                }
-            }
-            // A latency regression's fix is decided as it is filed, by its own evidence.
-            let Some(code) = &self.code else {
-                continue;
-            };
-            match route_new_latency_fix(code, project.id, insight_id).await {
-                Ok(Some(_)) => summary.fixes += 1,
-                Ok(None) => {}
-                Err(error) => tracing::error!(
-                    project_id = %project.id,
-                    insight_id = %insight_id,
-                    error = %error,
-                    "AI Insights: could not open a latency regression's fix"
-                ),
-            }
+            self.route_single_insight(
+                project.id,
+                insight_id,
+                project_flags,
+                now,
+                &mut dispatched_fix_episodes,
+                &mut summary,
+            )
+            .await;
         }
         (summary, due)
+    }
+
+    async fn read_project_response_flags(&self, project_id: Uuid) -> (bool, bool) {
+        let row = sqlx::query(
+            r#"SELECT COALESCE("enableAi", TRUE) AS "enableAi",
+                      COALESCE("enableInsightFixTasks", FALSE) AS "enableInsightFixTasks"
+               FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await;
+        match row {
+            Ok(Some(row)) => (
+                row.try_get::<bool, _>("enableAi").unwrap_or(true),
+                row.try_get::<bool, _>("enableInsightFixTasks")
+                    .unwrap_or(false),
+            ),
+            _ => (true, false),
+        }
+    }
+
+    /// Routes one newly created or stranded `Detected` insight (Node's `routeNewInsight`):
+    /// respects correlated-episode duplicate suppression, dispatches `DeployRegressionResponder`
+    /// for `DeployRegression` insights and `route_new_latency_fix` for `TraceLatencyRegression`,
+    /// and transitions `Detected -> FixOpened` (if a fix run was queued) or `ActionRequired`.
+    async fn route_single_insight(
+        &self,
+        project_id: Uuid,
+        insight_id: Uuid,
+        (enable_ai, enable_insight_fix_tasks): (bool, bool),
+        now: DateTime<Utc>,
+        dispatched_fix_episodes: &mut HashSet<String>,
+        summary: &mut ProjectScanSummary,
+    ) {
+        let row = match sqlx::query(
+            r#"SELECT "insightType", "evidence"
+               FROM "AIInsight"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "status" = $3 AND "deletedAt" IS NULL"#,
+        )
+        .bind(insight_id)
+        .bind(project_id)
+        .bind(STATUS_DETECTED)
+        .fetch_optional(&self.pool)
+        .await
+        {
+            Ok(Some(row)) => row,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::error!(
+                    project_id = %project_id,
+                    insight_id = %insight_id,
+                    error = %error,
+                    "AI Insights: could not read a new insight before routing"
+                );
+                return;
+            }
+        };
+
+        let insight_type: String = row
+            .try_get::<Option<String>, _>("insightType")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let evidence: Option<Value> = row.try_get("evidence").ok().flatten();
+        let episode_key = read_episode_key(evidence.as_ref());
+        let suppressed_by_correlation = is_duplicate_fix_suppressed(evidence.as_ref())
+            || episode_key
+                .as_deref()
+                .is_some_and(|key| dispatched_fix_episodes.contains(key));
+
+        if !suppressed_by_correlation && insight_type == DEPLOY_REGRESSION {
+            let response = respond_to_deploy_regression(
+                &self.pool,
+                self.clickhouse.as_ref(),
+                self.code.as_deref(),
+                self.look_claims.as_deref(),
+                project_id,
+                insight_id,
+                enable_ai,
+                enable_insight_fix_tasks,
+                now,
+            )
+            .await;
+
+            if let Some(fix_run_id) = response.fix_ai_run_id {
+                if let Some(key) = episode_key {
+                    dispatched_fix_episodes.insert(key);
+                }
+                match sqlx::query(
+                    r#"UPDATE "AIInsight"
+                       SET "status" = $2, "fixAiRunId" = $3, "updatedAt" = NOW()
+                       WHERE "_id" = $1 AND "status" = $4 AND "deletedAt" IS NULL"#,
+                )
+                .bind(insight_id)
+                .bind(STATUS_FIX_OPENED)
+                .bind(fix_run_id)
+                .bind(STATUS_DETECTED)
+                .execute(&self.pool)
+                .await
+                {
+                    Ok(updated) if updated.rows_affected() > 0 => {
+                        summary.routed += 1;
+                        summary.fixes += 1;
+                        return;
+                    }
+                    Ok(_) => return,
+                    Err(error) => {
+                        tracing::error!(
+                            project_id = %project_id,
+                            insight_id = %insight_id,
+                            error = %error,
+                            "AI Insights: could not move deploy regression insight to FixOpened"
+                        );
+                        return;
+                    }
+                }
+            }
+        }
+
+        match route_new_insight(&self.pool, insight_id).await {
+            Ok(true) => summary.routed += 1,
+            Ok(false) => return,
+            Err(error) => {
+                tracing::error!(
+                    project_id = %project_id,
+                    insight_id = %insight_id,
+                    error = %error,
+                    "AI Insights: could not route a new insight; the next scan routes it"
+                );
+                return;
+            }
+        }
+
+        if suppressed_by_correlation || insight_type != TRACE_LATENCY_REGRESSION {
+            return;
+        }
+        let Some(code) = &self.code else {
+            return;
+        };
+        match route_new_latency_fix(code, project_id, insight_id).await {
+            Ok(Some(_)) => {
+                if let Some(key) = episode_key {
+                    dispatched_fix_episodes.insert(key);
+                }
+                summary.fixes += 1;
+            }
+            Ok(None) => {}
+            Err(error) => tracing::error!(
+                project_id = %project_id,
+                insight_id = %insight_id,
+                error = %error,
+                "AI Insights: could not open a latency regression's fix"
+            ),
+        }
     }
 
     async fn read_cursor(&self) -> Option<Uuid> {

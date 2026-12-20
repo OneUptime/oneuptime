@@ -712,6 +712,9 @@ pub struct AiState {
     /// Resolves which services a code-fix run's repository serves and caches per-run telemetry
     /// offers (`CodeAgentTelemetryScope`, #14464).
     telemetry_scope: Option<Arc<TelemetryScope>>,
+    /// Code tasks state used to start human-triggered deploy regression revert PRs
+    /// (`POST /api/ai-insight/deploy-regression-revert`, #14466).
+    code_tasks: Option<Arc<crate::code_task::CodeTaskApiState>>,
 }
 
 impl std::fmt::Debug for AiState {
@@ -880,7 +883,21 @@ impl AiState {
             round_counters: None,
             telemetry_read_scopes: None,
             telemetry_scope,
+            code_tasks: None,
         }
+    }
+
+    /// Starts human-triggered deploy regression revert tasks with `code_tasks`
+    /// (`POST /api/ai-insight/deploy-regression-revert`, #14466).
+    #[must_use]
+    pub fn with_code_tasks(mut self, code_tasks: Arc<crate::code_task::CodeTaskApiState>) -> Self {
+        self.code_tasks = Some(code_tasks);
+        self
+    }
+
+    /// Code tasks state for starting deploy regression revert tasks.
+    pub(crate) fn code_tasks(&self) -> Option<&Arc<crate::code_task::CodeTaskApiState>> {
+        self.code_tasks.as_ref()
     }
 
     /// Resolves which services a code-fix run's repository serves (`CodeAgentTelemetryScope`,
