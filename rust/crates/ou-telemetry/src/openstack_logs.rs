@@ -873,15 +873,18 @@ fn set_if_present(attributes: &mut BTreeMap<String, String>, key: &str, value: &
     }
 }
 
-/// Reads one record of an OpenStack cloud (`stampOpenStackLogRecord`): what it says as
-/// attributes, the severity it is stored with, its body with its secrets gone, and the event it
-/// holds if it is a notification. A record it cannot read keeps what it came with, its secrets
-/// gone.
-pub fn stamp_openstack_log_record(
+struct ParsedOpenStackSource {
+    body: String,
+    was_cut: bool,
+    removed_attributes: Vec<String>,
+    line: Option<OpenStackLogLine>,
+    notification: Option<Value>,
+}
+
+fn parse_openstack_log_source(
     record: &BTreeMap<String, String>,
     body: &str,
-    severity_number: i32,
-) -> OpenStackLogStamp {
+) -> ParsedOpenStackSource {
     let mut removed_attributes = Vec::new();
     let mut source = body.to_string();
 
@@ -950,7 +953,7 @@ pub fn stamp_openstack_log_record(
         let mut journal_line = OpenStackLogLine::empty(OpenStackLogFormat::Oslo);
         journal_line.message = body.clone();
         line = Some(journal_line);
-        raw_message = written.clone();
+        raw_message = written;
     }
     if let Some(line) = line.as_mut() {
         fill_from_journal(line, record);
@@ -990,6 +993,152 @@ pub fn stamp_openstack_log_record(
             }
         }
     }
+
+    ParsedOpenStackSource {
+        body,
+        was_cut,
+        removed_attributes,
+        line,
+        notification,
+    }
+}
+
+fn stamp_line_attributes(
+    line: &OpenStackLogLine,
+    logger: &str,
+    body: &str,
+    event: Option<&OpenStackEvent>,
+    attributes: &mut BTreeMap<String, String>,
+) -> Option<i32> {
+    let from_event = |read: fn(&OpenStackEvent) -> &str| event.map(read).unwrap_or("");
+    set_if_present(attributes, attribute::LOGGER, logger);
+    set_if_present(attributes, attribute::LEVEL, &line.level);
+    let request_id = if line.request_id.is_empty() {
+        from_event(|event| &event.request_id).to_string()
+    } else {
+        line.request_id.clone()
+    };
+    set_if_present(attributes, attribute::REQUEST_ID, &request_id);
+    set_if_present(
+        attributes,
+        attribute::GLOBAL_REQUEST_ID,
+        &line.global_request_id,
+    );
+    let root = if line.global_request_id.is_empty() {
+        &request_id
+    } else {
+        &line.global_request_id
+    };
+    set_if_present(attributes, attribute::REQUEST_ROOT_ID, root);
+    let or_event = |own: &str, read: fn(&OpenStackEvent) -> &str| {
+        if own.is_empty() {
+            from_event(read).to_string()
+        } else {
+            own.to_string()
+        }
+    };
+    set_if_present(
+        attributes,
+        attribute::USER_ID,
+        &or_event(&line.user_id, |event| &event.user_id),
+    );
+    set_if_present(attributes, attribute::USER_NAME, &line.user_name);
+    set_if_present(
+        attributes,
+        attribute::PROJECT_ID,
+        &or_event(&line.project_id, |event| &event.project_id),
+    );
+    set_if_present(attributes, attribute::PROJECT_NAME, &line.project_name);
+    set_if_present(
+        attributes,
+        attribute::INSTANCE_ID,
+        &or_event(&line.instance_id, |event| &event.instance_id),
+    );
+
+    let level = match event {
+        Some(event) if line.level.is_empty() => event.priority.clone(),
+        _ => line.level.clone(),
+    };
+    let upper = level.to_uppercase();
+    // A TRACE line with no [context] is a traceback's own line, in the format oslo.log's
+    // exception prefix once wrote. With one, it is oslo.log's lowest level.
+    let stamped_severity = severity_of_level(&upper).map(|known| {
+        if level == "TRACE" && line.request_id.is_empty() && line.format == OpenStackLogFormat::Oslo
+        {
+            17
+        } else {
+            known
+        }
+    });
+    if let Some(signal) = read_openstack_log_signal(&upper, body) {
+        attributes.insert(attribute::SIGNAL.to_string(), signal.to_string());
+    }
+    if is_health_check_line(line) {
+        attributes.insert(
+            attribute::NOISE.to_string(),
+            OPENSTACK_LOG_NOISE_HEALTH_CHECK.to_string(),
+        );
+    }
+    stamped_severity
+}
+
+fn stamp_event_attributes(event: &OpenStackEvent, attributes: &mut BTreeMap<String, String>) {
+    attributes.insert(
+        event_attribute::TYPE.to_string(),
+        cut(&event.event_type, MAX_ATTRIBUTE_LENGTH),
+    );
+    set_if_present(attributes, event_attribute::PRIORITY, &event.priority);
+    attributes.insert(
+        event_attribute::OUTCOME.to_string(),
+        event.outcome.as_str().to_string(),
+    );
+    attributes.insert(
+        event_attribute::IMPORTANCE.to_string(),
+        event.importance.as_str().to_string(),
+    );
+    set_if_present(attributes, event_attribute::PUBLISHER, &event.publisher);
+    set_if_present(attributes, event_attribute::MESSAGE_ID, &event.message_id);
+    if !event.reason.is_empty() {
+        attributes.insert(event_attribute::REASON.to_string(), event.reason.clone());
+    }
+    set_if_present(attributes, event_attribute::EXCEPTION, &event.exception);
+    if let Some(failure) = event.failure {
+        attributes.insert(
+            event_attribute::FAILURE.to_string(),
+            failure.as_str().to_string(),
+        );
+    }
+    if let Some(part) = event.part.as_ref() {
+        attributes.insert(
+            event_attribute::PART_KIND.to_string(),
+            part.kind.to_string(),
+        );
+        set_if_present(attributes, event_attribute::PART_ID, &part.id);
+        set_if_present(attributes, event_attribute::PART_NAME, &part.name);
+    }
+}
+
+/// Reads one record of an OpenStack cloud (`stampOpenStackLogRecord`): what it says as
+/// attributes, the severity it is stored with, its body with its secrets gone, and the event it
+/// holds if it is a notification. A record it cannot read keeps what it came with, its secrets
+/// gone.
+pub fn stamp_openstack_log_record(
+    record: &BTreeMap<String, String>,
+    body: &str,
+    severity_number: i32,
+) -> OpenStackLogStamp {
+    let ParsedOpenStackSource {
+        body,
+        was_cut,
+        removed_attributes,
+        line,
+        notification,
+    } = parse_openstack_log_source(record, body);
+
+    let logger = line
+        .as_ref()
+        .map(|line| line.logger.clone())
+        .unwrap_or_default();
 
     let event = notification.as_ref().and_then(|message| {
         let field = |read: fn(&OpenStackLogLine) -> &str| line.as_ref().map(read).unwrap_or("");
@@ -1049,82 +1198,9 @@ pub fn stamp_openstack_log_record(
             .to_string(),
     );
 
-    let mut stamped_severity: Option<i32> = None;
-    if let Some(line) = line.as_ref() {
-        let from_event = |read: fn(&OpenStackEvent) -> &str| event.as_ref().map(read).unwrap_or("");
-        set_if_present(&mut attributes, attribute::LOGGER, &logger);
-        set_if_present(&mut attributes, attribute::LEVEL, &line.level);
-        let request_id = if line.request_id.is_empty() {
-            from_event(|event| &event.request_id).to_string()
-        } else {
-            line.request_id.clone()
-        };
-        set_if_present(&mut attributes, attribute::REQUEST_ID, &request_id);
-        set_if_present(
-            &mut attributes,
-            attribute::GLOBAL_REQUEST_ID,
-            &line.global_request_id,
-        );
-        let root = if line.global_request_id.is_empty() {
-            &request_id
-        } else {
-            &line.global_request_id
-        };
-        set_if_present(&mut attributes, attribute::REQUEST_ROOT_ID, root);
-        let or_event = |own: &str, read: fn(&OpenStackEvent) -> &str| {
-            if own.is_empty() {
-                from_event(read).to_string()
-            } else {
-                own.to_string()
-            }
-        };
-        set_if_present(
-            &mut attributes,
-            attribute::USER_ID,
-            &or_event(&line.user_id, |event| &event.user_id),
-        );
-        set_if_present(&mut attributes, attribute::USER_NAME, &line.user_name);
-        set_if_present(
-            &mut attributes,
-            attribute::PROJECT_ID,
-            &or_event(&line.project_id, |event| &event.project_id),
-        );
-        set_if_present(&mut attributes, attribute::PROJECT_NAME, &line.project_name);
-        set_if_present(
-            &mut attributes,
-            attribute::INSTANCE_ID,
-            &or_event(&line.instance_id, |event| &event.instance_id),
-        );
-
-        let level = match event.as_ref() {
-            Some(event) if line.level.is_empty() => event.priority.clone(),
-            _ => line.level.clone(),
-        };
-        let upper = level.to_uppercase();
-        // A TRACE line with no [context] is a traceback's own line, in the format oslo.log's
-        // exception prefix once wrote. With one, it is oslo.log's lowest level.
-        if let Some(known) = severity_of_level(&upper) {
-            stamped_severity = Some(
-                if level == "TRACE"
-                    && line.request_id.is_empty()
-                    && line.format == OpenStackLogFormat::Oslo
-                {
-                    17
-                } else {
-                    known
-                },
-            );
-        }
-        if let Some(signal) = read_openstack_log_signal(&upper, &body) {
-            attributes.insert(attribute::SIGNAL.to_string(), signal.to_string());
-        }
-        if is_health_check_line(line) {
-            attributes.insert(
-                attribute::NOISE.to_string(),
-                OPENSTACK_LOG_NOISE_HEALTH_CHECK.to_string(),
-            );
-        }
-    }
+    let mut stamped_severity = line.as_ref().and_then(|line| {
+        stamp_line_attributes(line, &logger, &body, event.as_ref(), &mut attributes)
+    });
 
     if line.is_none() && is_uwsgi_request_line(&body) && is_health_check_message(&body) {
         attributes.insert(
@@ -1139,51 +1215,7 @@ pub fn stamp_openstack_log_record(
     }
 
     if let Some(event) = event.as_ref() {
-        attributes.insert(
-            event_attribute::TYPE.to_string(),
-            cut(&event.event_type, MAX_ATTRIBUTE_LENGTH),
-        );
-        set_if_present(&mut attributes, event_attribute::PRIORITY, &event.priority);
-        attributes.insert(
-            event_attribute::OUTCOME.to_string(),
-            event.outcome.as_str().to_string(),
-        );
-        attributes.insert(
-            event_attribute::IMPORTANCE.to_string(),
-            event.importance.as_str().to_string(),
-        );
-        set_if_present(
-            &mut attributes,
-            event_attribute::PUBLISHER,
-            &event.publisher,
-        );
-        set_if_present(
-            &mut attributes,
-            event_attribute::MESSAGE_ID,
-            &event.message_id,
-        );
-        if !event.reason.is_empty() {
-            attributes.insert(event_attribute::REASON.to_string(), event.reason.clone());
-        }
-        set_if_present(
-            &mut attributes,
-            event_attribute::EXCEPTION,
-            &event.exception,
-        );
-        if let Some(failure) = event.failure {
-            attributes.insert(
-                event_attribute::FAILURE.to_string(),
-                failure.as_str().to_string(),
-            );
-        }
-        if let Some(part) = event.part.as_ref() {
-            attributes.insert(
-                event_attribute::PART_KIND.to_string(),
-                part.kind.to_string(),
-            );
-            set_if_present(&mut attributes, event_attribute::PART_ID, &part.id);
-            set_if_present(&mut attributes, event_attribute::PART_NAME, &part.name);
-        }
+        stamp_event_attributes(event, &mut attributes);
     }
 
     let time = event

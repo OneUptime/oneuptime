@@ -582,307 +582,361 @@ pub fn parse(line: &SecurityLogLine) -> Vec<NormalizedEvent> {
     }
 }
 
+struct PaloAltoEventContext<'a> {
+    line: &'a SecurityLogLine,
+    record: &'a PaloAltoRecord,
+    source_ip: String,
+    destination_ip: String,
+    destination_port: i32,
+    place: String,
+    device: String,
+    from_source: String,
+    to_place: String,
+    attributes: Map<String, Value>,
+}
+
+impl<'a> PaloAltoEventContext<'a> {
+    fn new(line: &'a SecurityLogLine, record: &'a PaloAltoRecord) -> Self {
+        let source_ip = read_remote_ip_address(record.field("src"));
+        let destination_ip = read_ip_address(record.field("dst"));
+        let destination_port = read_port(record.field("dport"));
+        let place = if destination_ip.is_empty() {
+            String::new()
+        } else if destination_port != 0 {
+            format!("{destination_ip}:{destination_port}")
+        } else {
+            destination_ip.clone()
+        };
+        let device = record.field("serial").to_owned();
+        let mut attributes = Map::new();
+        for (name, value) in &record.fields {
+            attributes.insert(format!("panos.{name}"), Value::String(value.clone()));
+        }
+        let from_source = prefixed(" from ", &source_ip);
+        let to_place = prefixed(" to ", &place);
+        Self {
+            line,
+            record,
+            source_ip,
+            destination_ip,
+            destination_port,
+            place,
+            device,
+            from_source,
+            to_place,
+            attributes,
+        }
+    }
+
+    fn field(&self, name: &str) -> String {
+        self.record.field(name).to_owned()
+    }
+
+    fn new_input(&self, class_uid: i32, severity: OcsfSeverity) -> LogSecurityEventInput<'a> {
+        let mut input =
+            LogSecurityEventInput::new(self.line, SecurityLogFormat::PaloAlto, class_uid, severity);
+        input.vendor_name = PALO_ALTO_VENDOR_NAME.to_owned();
+        input.product_name = PALO_ALTO_PRODUCT_NAME.to_owned();
+        input.attributes = self.attributes.clone();
+
+        if !self.device.is_empty() && !self.field("seqno").is_empty() {
+            input.event_uid = format!(
+                "panos:{}:{}:{}",
+                self.device,
+                self.record.log_type,
+                self.field("seqno")
+            );
+        }
+
+        input
+    }
+}
+
+fn palo_alto_threat_input<'a>(ctx: &PaloAltoEventContext<'a>) -> LogSecurityEventInput<'a> {
+    let (threat_name, threat_id) = read_pan_os_threat(&ctx.field("threatid"));
+    let severity = pan_severity(&ctx.record.lower("severity")).unwrap_or(OcsfSeverity::Medium);
+    let name = if threat_name.is_empty() {
+        let subtype = ctx.field("subtype");
+        format!(
+            "{} detected",
+            if subtype.is_empty() {
+                "Threat"
+            } else {
+                subtype.as_str()
+            }
+        )
+    } else {
+        threat_name
+    };
+    let action = ctx.field("action");
+    let mut input = ctx.new_input(DETECTION_FINDING, severity);
+    input.activity_name = "Create".to_owned();
+    input.status_name = {
+        let status = read_action_status(&action);
+        if status.is_empty() {
+            "Detected".to_owned()
+        } else {
+            status
+        }
+    };
+    input.message = format!(
+        "{name}{}{}{}",
+        ctx.from_source,
+        ctx.to_place,
+        if action.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", js_lower(&action))
+        }
+    );
+    input.rule_name = name;
+    input.rule_id = threat_id;
+    input.principal_user = ctx.field("srcuser");
+    input.principal_ip = ctx.source_ip.clone();
+    input.target_user = ctx.field("dstuser");
+    input.target_ip = ctx.destination_ip.clone();
+    input.target_port = ctx.destination_port;
+    input.target_resource = ctx.field("misc");
+    input
+}
+
+fn palo_alto_blocked_input<'a>(ctx: &PaloAltoEventContext<'a>) -> LogSecurityEventInput<'a> {
+    let is_url = ctx.record.log_type == "THREAT" && ctx.record.lower("subtype") == "url";
+    let is_file_or_data = ctx.record.log_type == "THREAT" && !is_url;
+    let app = ctx.field("app");
+    let rule = ctx.field("rule");
+
+    if is_file_or_data {
+        let (threat_name, threat_id) = read_pan_os_threat(&ctx.field("threatid"));
+        let mut input = ctx.new_input(
+            DETECTION_FINDING,
+            pan_severity(&ctx.record.lower("severity")).unwrap_or(OcsfSeverity::Low),
+        );
+        input.activity_name = "Create".to_owned();
+        input.status_name = "Blocked".to_owned();
+        input.message = format!(
+            "{} blocked{}{}{}",
+            if threat_name.is_empty() {
+                "A file"
+            } else {
+                threat_name.as_str()
+            },
+            ctx.from_source,
+            ctx.to_place,
+            prefixed(": ", &ctx.field("misc"))
+        );
+        input.rule_name = threat_name;
+        input.rule_id = threat_id;
+        input.principal_user = ctx.field("srcuser");
+        input.principal_ip = ctx.source_ip.clone();
+        input.target_ip = ctx.destination_ip.clone();
+        input.target_port = ctx.destination_port;
+        input.target_resource = ctx.field("misc");
+        return input;
+    }
+
+    let mut input = ctx.new_input(
+        if is_url {
+            HTTP_ACTIVITY
+        } else {
+            NETWORK_ACTIVITY
+        },
+        OcsfSeverity::Low,
+    );
+    input.activity_name = if is_url { "Request" } else { "Refuse" }.to_owned();
+    input.status_name = "Blocked".to_owned();
+    input.message = if is_url {
+        let misc = ctx.field("misc");
+        let to = if !misc.is_empty() {
+            misc
+        } else if !ctx.place.is_empty() {
+            ctx.place.clone()
+        } else {
+            "a URL".to_owned()
+        };
+        format!(
+            "Request to {to} blocked{}{}",
+            ctx.from_source,
+            if ctx.field("category").is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", ctx.field("category"))
+            }
+        )
+    } else {
+        let what = if !app.is_empty() && app != "incomplete" {
+            app.as_str()
+        } else {
+            "Connection"
+        };
+        let how = [ctx.field("action"), ctx.field("subtype")]
+            .into_iter()
+            .find(|value| !value.is_empty())
+            .unwrap_or_else(|| "deny".to_owned());
+        format!(
+            "{what}{}{} blocked ({}{})",
+            ctx.from_source,
+            ctx.to_place,
+            js_lower(&how),
+            prefixed(", rule ", &rule)
+        )
+    };
+    input.principal_user = ctx.field("srcuser");
+    input.principal_ip = ctx.source_ip.clone();
+    input.target_user = ctx.field("dstuser");
+    input.target_ip = ctx.destination_ip.clone();
+    input.target_port = ctx.destination_port;
+    input.target_resource = if is_url { ctx.field("misc") } else { rule };
+    input
+}
+
+fn palo_alto_sign_in_input<'a>(ctx: &PaloAltoEventContext<'a>) -> LogSecurityEventInput<'a> {
+    let failed = ctx.record.lower("status") == "failure";
+    let user = ctx.field("srcuser");
+    let ip = read_remote_ip_address(&ctx.field("public_ip"));
+    let why = [ctx.field("error"), ctx.field("reason")]
+        .into_iter()
+        .find(|value| !value.is_empty())
+        .unwrap_or_default();
+    let mut input = ctx.new_input(
+        AUTHENTICATION,
+        if failed {
+            OcsfSeverity::Low
+        } else {
+            OcsfSeverity::Informational
+        },
+    );
+    input.activity_name = "Logon".to_owned();
+    input.status_name = if failed { "Failure" } else { "Success" }.to_owned();
+    input.message = format!(
+        "{}{}{}{}{}",
+        if failed {
+            "Failed GlobalProtect sign-in"
+        } else {
+            "GlobalProtect sign-in"
+        },
+        prefixed(" for ", &user),
+        prefixed(" from ", &ip),
+        prefixed(" to ", &ctx.field("portal")),
+        if failed && !why.is_empty() {
+            format!(": {}", cut_text(&why, 300))
+        } else {
+            String::new()
+        }
+    );
+    input.principal_user = user;
+    input.principal_ip = ip;
+    input.principal_host = ctx.field("machinename");
+    input.target_host = if ctx.field("portal").is_empty() {
+        ctx.device.clone()
+    } else {
+        ctx.field("portal")
+    };
+    input
+}
+
+fn palo_alto_admin_sign_in_input<'a>(ctx: &PaloAltoEventContext<'a>) -> LogSecurityEventInput<'a> {
+    let description = ctx.field("opaque");
+    let said = format!("{} {}", ctx.record.lower("eventid"), js_lower(&description));
+    let failed = SYSTEM_SIGN_IN_FAILED_WORDS
+        .iter()
+        .any(|word| said.contains(word));
+    let user = if ctx.field("object").is_empty() {
+        user_in_description(&description)
+    } else {
+        ctx.field("object")
+    };
+    let ip = address_in_description(&description);
+    let mut input = ctx.new_input(
+        AUTHENTICATION,
+        if failed {
+            OcsfSeverity::Low
+        } else {
+            OcsfSeverity::Informational
+        },
+    );
+    input.activity_name = "Logon".to_owned();
+    input.status_name = if failed { "Failure" } else { "Success" }.to_owned();
+    input.message = format!(
+        "{}{}{} on the firewall{}",
+        if failed {
+            "Failed administrator sign-in"
+        } else {
+            "Administrator sign-in"
+        },
+        prefixed(" for ", &user),
+        prefixed(" from ", &ip),
+        prefixed(" ", &ctx.device)
+    );
+    input.principal_user = user;
+    input.principal_ip = ip;
+    input.target_host = ctx.device.clone();
+    input
+}
+
+fn palo_alto_config_change_input<'a>(ctx: &PaloAltoEventContext<'a>) -> LogSecurityEventInput<'a> {
+    let result = ctx.record.lower("result");
+    let failed = result == "failed" || result == "unauthorized";
+    let admin = ctx.field("admin");
+    let host = read_remote_ip_address(&ctx.field("host"));
+    let command = if ctx.field("cmd").is_empty() {
+        "change".to_owned()
+    } else {
+        ctx.field("cmd")
+    };
+    let mut input = ctx.new_input(
+        API_ACTIVITY,
+        if failed {
+            OcsfSeverity::Low
+        } else {
+            OcsfSeverity::Informational
+        },
+    );
+    input.activity_name = cut_text(&command, 64);
+    input.status_name = if failed { "Failure" } else { "Success" }.to_owned();
+    input.message = format!(
+        "{} ran {command}{}{}{}{}",
+        if admin.is_empty() {
+            "An administrator"
+        } else {
+            admin.as_str()
+        },
+        if ctx.field("path").is_empty() {
+            String::new()
+        } else {
+            format!(" on {}", cut_text(&ctx.field("path"), 300))
+        },
+        prefixed(" from ", &host),
+        if ctx.field("client").is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", ctx.field("client"))
+        },
+        if failed {
+            format!(": {}", js_lower(&ctx.field("result")))
+        } else {
+            String::new()
+        }
+    );
+    input.principal_user = admin;
+    input.principal_ip = host;
+    input.target_host = ctx.device.clone();
+    input.target_resource = ctx.field("path");
+    input
+}
+
 fn to_event(
     line: &SecurityLogLine,
     record: &PaloAltoRecord,
     reason: PaloAltoReason,
 ) -> NormalizedEvent {
-    let field = |name: &str| record.field(name).to_owned();
-    let source_ip = read_remote_ip_address(&field("src"));
-    let destination_ip = read_ip_address(&field("dst"));
-    let destination_port = read_port(&field("dport"));
-    let place = if destination_ip.is_empty() {
-        String::new()
-    } else if destination_port != 0 {
-        format!("{destination_ip}:{destination_port}")
-    } else {
-        destination_ip.clone()
-    };
-    let device = field("serial");
-    let mut attributes = Map::new();
-
-    for (name, value) in &record.fields {
-        attributes.insert(format!("panos.{name}"), Value::String(value.clone()));
-    }
-
-    let new_input = |class_uid: i32, severity: OcsfSeverity| {
-        let mut input =
-            LogSecurityEventInput::new(line, SecurityLogFormat::PaloAlto, class_uid, severity);
-        input.vendor_name = PALO_ALTO_VENDOR_NAME.to_owned();
-        input.product_name = PALO_ALTO_PRODUCT_NAME.to_owned();
-        input.attributes = attributes.clone();
-
-        if !device.is_empty() && !field("seqno").is_empty() {
-            input.event_uid = format!("panos:{device}:{}:{}", record.log_type, field("seqno"));
-        }
-
-        input
-    };
-    let from_source = prefixed(" from ", &source_ip);
-    let to_place = prefixed(" to ", &place);
-
+    let ctx = PaloAltoEventContext::new(line, record);
     let input = match reason {
-        PaloAltoReason::Threat => {
-            let (threat_name, threat_id) = read_pan_os_threat(&field("threatid"));
-            let severity = pan_severity(&record.lower("severity")).unwrap_or(OcsfSeverity::Medium);
-            let name = if threat_name.is_empty() {
-                let subtype = field("subtype");
-                format!(
-                    "{} detected",
-                    if subtype.is_empty() {
-                        "Threat"
-                    } else {
-                        subtype.as_str()
-                    }
-                )
-            } else {
-                threat_name
-            };
-            let action = field("action");
-            let mut input = new_input(DETECTION_FINDING, severity);
-            input.activity_name = "Create".to_owned();
-            input.status_name = {
-                let status = read_action_status(&action);
-                if status.is_empty() {
-                    "Detected".to_owned()
-                } else {
-                    status
-                }
-            };
-            input.message = format!(
-                "{name}{from_source}{to_place}{}",
-                if action.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({})", js_lower(&action))
-                }
-            );
-            input.rule_name = name;
-            input.rule_id = threat_id;
-            input.principal_user = field("srcuser");
-            input.principal_ip = source_ip.clone();
-            input.target_user = field("dstuser");
-            input.target_ip = destination_ip.clone();
-            input.target_port = destination_port;
-            input.target_resource = field("misc");
-            input
-        }
-        PaloAltoReason::Blocked => {
-            let is_url = record.log_type == "THREAT" && record.lower("subtype") == "url";
-            let is_file_or_data = record.log_type == "THREAT" && !is_url;
-            let app = field("app");
-            let rule = field("rule");
-
-            if is_file_or_data {
-                let (threat_name, threat_id) = read_pan_os_threat(&field("threatid"));
-                let mut input = new_input(
-                    DETECTION_FINDING,
-                    pan_severity(&record.lower("severity")).unwrap_or(OcsfSeverity::Low),
-                );
-                input.activity_name = "Create".to_owned();
-                input.status_name = "Blocked".to_owned();
-                input.message = format!(
-                    "{} blocked{from_source}{to_place}{}",
-                    if threat_name.is_empty() {
-                        "A file"
-                    } else {
-                        threat_name.as_str()
-                    },
-                    prefixed(": ", &field("misc"))
-                );
-                input.rule_name = threat_name;
-                input.rule_id = threat_id;
-                input.principal_user = field("srcuser");
-                input.principal_ip = source_ip.clone();
-                input.target_ip = destination_ip.clone();
-                input.target_port = destination_port;
-                input.target_resource = field("misc");
-                input
-            } else {
-                let mut input = new_input(
-                    if is_url {
-                        HTTP_ACTIVITY
-                    } else {
-                        NETWORK_ACTIVITY
-                    },
-                    OcsfSeverity::Low,
-                );
-                input.activity_name = if is_url { "Request" } else { "Refuse" }.to_owned();
-                input.status_name = "Blocked".to_owned();
-                input.message = if is_url {
-                    let misc = field("misc");
-                    let to = if !misc.is_empty() {
-                        misc
-                    } else if !place.is_empty() {
-                        place.clone()
-                    } else {
-                        "a URL".to_owned()
-                    };
-                    format!(
-                        "Request to {to} blocked{from_source}{}",
-                        if field("category").is_empty() {
-                            String::new()
-                        } else {
-                            format!(" ({})", field("category"))
-                        }
-                    )
-                } else {
-                    let what = if !app.is_empty() && app != "incomplete" {
-                        app.as_str()
-                    } else {
-                        "Connection"
-                    };
-                    let how = [field("action"), field("subtype")]
-                        .into_iter()
-                        .find(|value| !value.is_empty())
-                        .unwrap_or_else(|| "deny".to_owned());
-                    format!(
-                        "{what}{from_source}{to_place} blocked ({}{})",
-                        js_lower(&how),
-                        prefixed(", rule ", &rule)
-                    )
-                };
-                input.principal_user = field("srcuser");
-                input.principal_ip = source_ip.clone();
-                input.target_user = field("dstuser");
-                input.target_ip = destination_ip.clone();
-                input.target_port = destination_port;
-                input.target_resource = if is_url { field("misc") } else { rule.clone() };
-                input
-            }
-        }
-        PaloAltoReason::SignIn => {
-            let failed = record.lower("status") == "failure";
-            let user = field("srcuser");
-            let ip = read_remote_ip_address(&field("public_ip"));
-            let why = [field("error"), field("reason")]
-                .into_iter()
-                .find(|value| !value.is_empty())
-                .unwrap_or_default();
-            let mut input = new_input(
-                AUTHENTICATION,
-                if failed {
-                    OcsfSeverity::Low
-                } else {
-                    OcsfSeverity::Informational
-                },
-            );
-            input.activity_name = "Logon".to_owned();
-            input.status_name = if failed { "Failure" } else { "Success" }.to_owned();
-            input.message = format!(
-                "{}{}{}{}{}",
-                if failed {
-                    "Failed GlobalProtect sign-in"
-                } else {
-                    "GlobalProtect sign-in"
-                },
-                prefixed(" for ", &user),
-                prefixed(" from ", &ip),
-                prefixed(" to ", &field("portal")),
-                if failed && !why.is_empty() {
-                    format!(": {}", cut_text(&why, 300))
-                } else {
-                    String::new()
-                }
-            );
-            input.principal_user = user;
-            input.principal_ip = ip;
-            input.principal_host = field("machinename");
-            input.target_host = if field("portal").is_empty() {
-                device.clone()
-            } else {
-                field("portal")
-            };
-            input
-        }
-        PaloAltoReason::AdminSignIn => {
-            let description = field("opaque");
-            let said = format!("{} {}", record.lower("eventid"), js_lower(&description));
-            let failed = SYSTEM_SIGN_IN_FAILED_WORDS
-                .iter()
-                .any(|word| said.contains(word));
-            let user = if field("object").is_empty() {
-                user_in_description(&description)
-            } else {
-                field("object")
-            };
-            let ip = address_in_description(&description);
-            let mut input = new_input(
-                AUTHENTICATION,
-                if failed {
-                    OcsfSeverity::Low
-                } else {
-                    OcsfSeverity::Informational
-                },
-            );
-            input.activity_name = "Logon".to_owned();
-            input.status_name = if failed { "Failure" } else { "Success" }.to_owned();
-            input.message = format!(
-                "{}{}{} on the firewall{}",
-                if failed {
-                    "Failed administrator sign-in"
-                } else {
-                    "Administrator sign-in"
-                },
-                prefixed(" for ", &user),
-                prefixed(" from ", &ip),
-                prefixed(" ", &device)
-            );
-            input.principal_user = user;
-            input.principal_ip = ip;
-            input.target_host = device.clone();
-            input
-        }
-        PaloAltoReason::ConfigChange => {
-            let result = record.lower("result");
-            let failed = result == "failed" || result == "unauthorized";
-            let admin = field("admin");
-            let host = read_remote_ip_address(&field("host"));
-            let command = if field("cmd").is_empty() {
-                "change".to_owned()
-            } else {
-                field("cmd")
-            };
-            let mut input = new_input(
-                API_ACTIVITY,
-                if failed {
-                    OcsfSeverity::Low
-                } else {
-                    OcsfSeverity::Informational
-                },
-            );
-            input.activity_name = cut_text(&command, 64);
-            input.status_name = if failed { "Failure" } else { "Success" }.to_owned();
-            input.message = format!(
-                "{} ran {command}{}{}{}{}",
-                if admin.is_empty() {
-                    "An administrator"
-                } else {
-                    admin.as_str()
-                },
-                if field("path").is_empty() {
-                    String::new()
-                } else {
-                    format!(" on {}", cut_text(&field("path"), 300))
-                },
-                prefixed(" from ", &host),
-                if field("client").is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({})", field("client"))
-                },
-                if failed {
-                    format!(": {}", js_lower(&field("result")))
-                } else {
-                    String::new()
-                }
-            );
-            input.principal_user = admin;
-            input.principal_ip = host;
-            input.target_host = device.clone();
-            input.target_resource = field("path");
-            input
-        }
+        PaloAltoReason::Threat => palo_alto_threat_input(&ctx),
+        PaloAltoReason::Blocked => palo_alto_blocked_input(&ctx),
+        PaloAltoReason::SignIn => palo_alto_sign_in_input(&ctx),
+        PaloAltoReason::AdminSignIn => palo_alto_admin_sign_in_input(&ctx),
+        PaloAltoReason::ConfigChange => palo_alto_config_change_input(&ctx),
     };
 
     build_log_security_event(input)

@@ -540,8 +540,369 @@ fn place_of(ip: &str, port: i32) -> String {
     }
 }
 
-fn to_event(line: &SecurityLogLine, message: &CiscoAsaMessage) -> NormalizedEvent {
+fn new_asa_input<'a>(
+    line: &'a SecurityLogLine,
+    message: &CiscoAsaMessage,
+    class_uid: i32,
+    severity: OcsfSeverity,
+    attributes: Map<String, Value>,
+) -> LogSecurityEventInput<'a> {
+    let mut input =
+        LogSecurityEventInput::new(line, SecurityLogFormat::CiscoAsa, class_uid, severity);
+    input.vendor_name = CISCO_VENDOR_NAME.to_owned();
+    input.product_name = message.product_name.to_owned();
+    input.rule_id = message.id.clone();
+    input.attributes = attributes;
+    input
+}
+
+fn asa_denied_or_attack_input<'a>(
+    line: &'a SecurityLogLine,
+    message: &CiscoAsaMessage,
+    device: &str,
+    mut attributes: Map<String, Value>,
+) -> LogSecurityEventInput<'a> {
+    let connection = read_connection(message);
+    let source_ip = read_remote_ip_address(&connection.source.ip);
+    let destination_ip = connection.destination.ip.clone();
+    let place = place_of(&destination_ip, connection.destination.port);
+    let is_attack = message.kind == CiscoAsaKind::Attack;
+
+    if !connection.protocol.is_empty() {
+        attributes.insert(
+            "asa.protocol".to_owned(),
+            Value::String(connection.protocol.clone()),
+        );
+    }
+
+    if !connection.acl.is_empty() {
+        attributes.insert("asa.acl".to_owned(), Value::String(connection.acl.clone()));
+    }
+
+    for (key, endpoint) in [
+        ("src", &connection.source),
+        ("dst", &connection.destination),
+    ] {
+        if !endpoint.interface.is_empty() {
+            attributes.insert(
+                format!("asa.{key}_interface"),
+                Value::String(endpoint.interface.clone()),
+            );
+        }
+
+        if !read_ip_address_only(&endpoint.ip).is_empty() {
+            attributes.insert(format!("asa.{key}_ip"), Value::String(endpoint.ip.clone()));
+        }
+
+        if endpoint.port != 0 {
+            attributes.insert(
+                format!("asa.{key}_port"),
+                Value::String(endpoint.port.to_string()),
+            );
+        }
+    }
+
+    let mut input = new_asa_input(
+        line,
+        message,
+        NETWORK_ACTIVITY,
+        if is_attack {
+            OcsfSeverity::Medium
+        } else {
+            OcsfSeverity::Low
+        },
+        attributes,
+    );
+    input.activity_name = "Refuse".to_owned();
+    input.status_name = "Blocked".to_owned();
+    input.message = if is_attack {
+        format!(
+            "The {device} denied {}{}{}",
+            attack_words(&message.id).unwrap_or("an attack"),
+            prefixed(" from ", &source_ip),
+            prefixed(" to ", &place)
+        )
+    } else {
+        format!(
+            "{}{}{} denied{}",
+            if connection.protocol.is_empty() {
+                "Connection".to_owned()
+            } else {
+                format!("{} connection", connection.protocol.to_uppercase())
+            },
+            prefixed(" from ", &source_ip),
+            prefixed(" to ", &place),
+            prefixed(" by ", &connection.acl)
+        )
+    };
+    input.rule_name = connection.acl.clone();
+    input.principal_ip = source_ip;
+    input.target_ip = destination_ip;
+    input.target_port = connection.destination.port;
+    input.target_resource = connection.acl;
+    input
+}
+
+fn asa_finding_input<'a>(
+    line: &'a SecurityLogLine,
+    message: &CiscoAsaMessage,
+    mut attributes: Map<String, Value>,
+) -> LogSecurityEventInput<'a> {
     let text = message.text.as_str();
+    let is_botnet = message.id.starts_with("338");
+    let is_ips = message.id.starts_with("4000");
+    let level = js_lower(&after_label(text, "threat-level: "));
+    let severity = is_botnet
+        .then(|| threat_level(&level))
+        .flatten()
+        .or_else(|| LEVEL_SEVERITIES.get(usize::from(message.level)).copied())
+        .unwrap_or(OcsfSeverity::Medium);
+    let from = read_asa_endpoint(word_after(text, " from "));
+    let to = read_asa_endpoint(word_after(text, " to "));
+    let is_targeted = message.id == "733101" && text.contains(" is targeted");
+    let named = read_remote_ip_address(&first_of(&[
+        word_after(text, "Host "),
+        word_after(text, "Subnet "),
+        word_after(text, "adds host "),
+    ]));
+    let attacker = pick_address(&[
+        read_remote_ip_address(&from.ip),
+        if is_targeted {
+            String::new()
+        } else {
+            named.clone()
+        },
+    ]);
+    let target = if !to.ip.is_empty() || !is_targeted {
+        to
+    } else {
+        AsaEndpoint {
+            interface: String::new(),
+            ip: named,
+            port: 0,
+        }
+    };
+    let name = if is_ips {
+        let head = match text.find(" from ") {
+            Some(at) if at > 0 => &text[..at],
+            _ => text,
+        };
+
+        cut_text(head, 120)
+    } else if is_botnet {
+        let category = after_label(text, "category: ");
+
+        format!(
+            "Botnet traffic filter: {}",
+            if category.is_empty() {
+                "blacklisted traffic"
+            } else {
+                category.as_str()
+            }
+        )
+    } else {
+        read_threat_detection_name(&message.id, text)
+    };
+    let lower_text = js_lower(text);
+    let dropped = lower_text.contains("dropped") || lower_text.contains("shun");
+
+    if !level.is_empty() {
+        attributes.insert("asa.threat_level".to_owned(), Value::String(level));
+    }
+
+    let mut input = new_asa_input(line, message, DETECTION_FINDING, severity, attributes);
+    input.activity_name = "Create".to_owned();
+    input.status_name = if dropped { "Blocked" } else { "Detected" }.to_owned();
+    input.message = format!(
+        "{name}{}{}",
+        prefixed(" from ", &attacker),
+        prefixed(" to ", &place_of(&target.ip, target.port))
+    );
+    input.rule_name = name;
+    input.principal_ip = attacker;
+    input.target_ip = target.ip;
+    input.target_port = target.port;
+    input
+}
+
+fn asa_sign_in_input<'a>(
+    line: &'a SecurityLogLine,
+    message: &CiscoAsaMessage,
+    device: &str,
+    mut attributes: Map<String, Value>,
+) -> LogSecurityEventInput<'a> {
+    let text = message.text.as_str();
+    let failed = !SUCCESSFUL_SIGN_INS.contains(&message.id.as_str());
+    let mut user = [
+        quoted_after(text, "for user "),
+        after_label(text, "user = "),
+        after_label(text, "Uname: "),
+        bracketed(text, "User"),
+    ]
+    .into_iter()
+    .find(|value| !value.is_empty())
+    .unwrap_or_default();
+
+    if user.starts_with('*') {
+        user = String::new();
+    }
+
+    let ip = read_remote_ip_address(
+        &[
+            read_asa_endpoint(word_after(text, "from ")).ip,
+            after_label(text, "user IP = "),
+            after_label(text, "IP address: "),
+            bracketed(text, "IP"),
+        ]
+        .into_iter()
+        .find(|value| !value.is_empty())
+        .unwrap_or_default(),
+    );
+    let reason = after_label(text, "reason = ");
+    let how = if message.id == "113039" {
+        "AnyConnect"
+    } else if message.id.starts_with("113") {
+        "AAA"
+    } else {
+        "management"
+    };
+
+    if !user.is_empty() {
+        attributes.insert("asa.user".to_owned(), Value::String(user.clone()));
+    }
+
+    let mut input = new_asa_input(
+        line,
+        message,
+        AUTHENTICATION,
+        if failed {
+            OcsfSeverity::Low
+        } else {
+            OcsfSeverity::Informational
+        },
+        attributes,
+    );
+    input.activity_name = "Logon".to_owned();
+    input.status_name = if failed { "Failure" } else { "Success" }.to_owned();
+    input.message = format!(
+        "{}{}{} on the {device}{}",
+        if failed {
+            format!("Failed {how} sign-in")
+        } else if how == "management" {
+            "Management sign-in".to_owned()
+        } else {
+            format!("{how} sign-in")
+        },
+        prefixed(" for ", &user),
+        prefixed(" from ", &ip),
+        if failed {
+            prefixed(": ", &reason)
+        } else {
+            String::new()
+        }
+    );
+    input.principal_user = user;
+    input.principal_ip = ip;
+    input
+}
+
+fn asa_command_input<'a>(
+    line: &'a SecurityLogLine,
+    message: &CiscoAsaMessage,
+    device: &str,
+    mut attributes: Map<String, Value>,
+) -> LogSecurityEventInput<'a> {
+    let text = message.text.as_str();
+    let user = quoted_after(text, "User ");
+    let command = [
+        quoted_after(text, "executed the "),
+        quoted_after(text, "executed "),
+    ]
+    .into_iter()
+    .find(|value| !value.is_empty())
+    .unwrap_or_default();
+    let ip = read_remote_ip_address(&read_asa_endpoint(word_after(text, "from IP ")).ip);
+
+    if !user.is_empty() {
+        attributes.insert("asa.user".to_owned(), Value::String(user.clone()));
+    }
+
+    if !command.is_empty() {
+        attributes.insert("asa.command".to_owned(), Value::String(command.clone()));
+    }
+
+    let mut input = new_asa_input(
+        line,
+        message,
+        API_ACTIVITY,
+        OcsfSeverity::Informational,
+        attributes,
+    );
+    input.activity_name = "Execute".to_owned();
+    input.status_name = "Success".to_owned();
+    input.message = format!(
+        "{} ran {} on the {device}{}",
+        if user.is_empty() {
+            "An administrator"
+        } else {
+            user.as_str()
+        },
+        if command.is_empty() {
+            "a command".to_owned()
+        } else {
+            format!("'{}'", cut_text(&command, 300))
+        },
+        prefixed(" from ", &ip)
+    );
+    input.principal_user = user;
+    input.principal_ip = ip;
+    input.target_resource = command;
+    input
+}
+
+fn asa_privilege_input<'a>(
+    line: &'a SecurityLogLine,
+    message: &CiscoAsaMessage,
+    device: &str,
+    mut attributes: Map<String, Value>,
+) -> LogSecurityEventInput<'a> {
+    let text = message.text.as_str();
+    let label = after_label(text, "Uname: ");
+    let user = label.split(' ').next().unwrap_or("").to_owned();
+    let to = word_after(text, "To: ").to_owned();
+
+    if !user.is_empty() {
+        attributes.insert("asa.user".to_owned(), Value::String(user.clone()));
+    }
+
+    let mut input = new_asa_input(
+        line,
+        message,
+        USER_ACCESS_MANAGEMENT,
+        if to == "15" {
+            OcsfSeverity::Low
+        } else {
+            OcsfSeverity::Informational
+        },
+        attributes,
+    );
+    input.activity_name = "Assign Privileges".to_owned();
+    input.status_name = "Success".to_owned();
+    input.message = format!(
+        "{}'s privilege level on the {device} changed{}",
+        if user.is_empty() {
+            "An administrator"
+        } else {
+            user.as_str()
+        },
+        prefixed(" to ", &to)
+    );
+    input.principal_user = user.clone();
+    input.target_user = user;
+    input
+}
+
+fn to_event(line: &SecurityLogLine, message: &CiscoAsaMessage) -> NormalizedEvent {
     let mut attributes = Map::new();
 
     attributes.insert(
@@ -552,325 +913,25 @@ fn to_event(line: &SecurityLogLine, message: &CiscoAsaMessage) -> NormalizedEven
         "asa.severity".to_owned(),
         Value::String(message.level.to_string()),
     );
-    attributes.insert("asa.message".to_owned(), Value::String(text.to_owned()));
+    attributes.insert(
+        "asa.message".to_owned(),
+        Value::String(message.text.clone()),
+    );
 
     let device = if message.product_name == CISCO_FTD_PRODUCT_NAME {
         "FTD"
     } else {
         "ASA"
     };
-    let new_input = |class_uid: i32, severity: OcsfSeverity, attributes: Map<String, Value>| {
-        let mut input =
-            LogSecurityEventInput::new(line, SecurityLogFormat::CiscoAsa, class_uid, severity);
-        input.vendor_name = CISCO_VENDOR_NAME.to_owned();
-        input.product_name = message.product_name.to_owned();
-        input.rule_id = message.id.clone();
-        input.attributes = attributes;
-        input
-    };
 
     let input = match message.kind {
         CiscoAsaKind::Denied | CiscoAsaKind::Attack => {
-            let connection = read_connection(message);
-            let source_ip = read_remote_ip_address(&connection.source.ip);
-            let destination_ip = connection.destination.ip.clone();
-            let place = place_of(&destination_ip, connection.destination.port);
-            let is_attack = message.kind == CiscoAsaKind::Attack;
-
-            if !connection.protocol.is_empty() {
-                attributes.insert(
-                    "asa.protocol".to_owned(),
-                    Value::String(connection.protocol.clone()),
-                );
-            }
-
-            if !connection.acl.is_empty() {
-                attributes.insert("asa.acl".to_owned(), Value::String(connection.acl.clone()));
-            }
-
-            for (key, endpoint) in [
-                ("src", &connection.source),
-                ("dst", &connection.destination),
-            ] {
-                if !endpoint.interface.is_empty() {
-                    attributes.insert(
-                        format!("asa.{key}_interface"),
-                        Value::String(endpoint.interface.clone()),
-                    );
-                }
-
-                if !read_ip_address_only(&endpoint.ip).is_empty() {
-                    attributes.insert(format!("asa.{key}_ip"), Value::String(endpoint.ip.clone()));
-                }
-
-                if endpoint.port != 0 {
-                    attributes.insert(
-                        format!("asa.{key}_port"),
-                        Value::String(endpoint.port.to_string()),
-                    );
-                }
-            }
-
-            let mut input = new_input(
-                NETWORK_ACTIVITY,
-                if is_attack {
-                    OcsfSeverity::Medium
-                } else {
-                    OcsfSeverity::Low
-                },
-                attributes,
-            );
-            input.activity_name = "Refuse".to_owned();
-            input.status_name = "Blocked".to_owned();
-            input.message = if is_attack {
-                format!(
-                    "The {device} denied {}{}{}",
-                    attack_words(&message.id).unwrap_or("an attack"),
-                    prefixed(" from ", &source_ip),
-                    prefixed(" to ", &place)
-                )
-            } else {
-                format!(
-                    "{}{}{} denied{}",
-                    if connection.protocol.is_empty() {
-                        "Connection".to_owned()
-                    } else {
-                        format!("{} connection", connection.protocol.to_uppercase())
-                    },
-                    prefixed(" from ", &source_ip),
-                    prefixed(" to ", &place),
-                    prefixed(" by ", &connection.acl)
-                )
-            };
-            input.rule_name = connection.acl.clone();
-            input.principal_ip = source_ip;
-            input.target_ip = destination_ip;
-            input.target_port = connection.destination.port;
-            input.target_resource = connection.acl;
-            input
+            asa_denied_or_attack_input(line, message, device, attributes)
         }
-        CiscoAsaKind::Finding => {
-            let is_botnet = message.id.starts_with("338");
-            let is_ips = message.id.starts_with("4000");
-            let level = js_lower(&after_label(text, "threat-level: "));
-            let severity = is_botnet
-                .then(|| threat_level(&level))
-                .flatten()
-                .or_else(|| LEVEL_SEVERITIES.get(usize::from(message.level)).copied())
-                .unwrap_or(OcsfSeverity::Medium);
-            let from = read_asa_endpoint(word_after(text, " from "));
-            let to = read_asa_endpoint(word_after(text, " to "));
-            let is_targeted = message.id == "733101" && text.contains(" is targeted");
-            let named = read_remote_ip_address(&first_of(&[
-                word_after(text, "Host "),
-                word_after(text, "Subnet "),
-                word_after(text, "adds host "),
-            ]));
-            let attacker = pick_address(&[
-                read_remote_ip_address(&from.ip),
-                if is_targeted {
-                    String::new()
-                } else {
-                    named.clone()
-                },
-            ]);
-            let target = if !to.ip.is_empty() || !is_targeted {
-                to
-            } else {
-                AsaEndpoint {
-                    interface: String::new(),
-                    ip: named,
-                    port: 0,
-                }
-            };
-            let name = if is_ips {
-                let head = match text.find(" from ") {
-                    Some(at) if at > 0 => &text[..at],
-                    _ => text,
-                };
-
-                cut_text(head, 120)
-            } else if is_botnet {
-                let category = after_label(text, "category: ");
-
-                format!(
-                    "Botnet traffic filter: {}",
-                    if category.is_empty() {
-                        "blacklisted traffic"
-                    } else {
-                        category.as_str()
-                    }
-                )
-            } else {
-                read_threat_detection_name(&message.id, text)
-            };
-            let lower_text = js_lower(text);
-            let dropped = lower_text.contains("dropped") || lower_text.contains("shun");
-
-            if !level.is_empty() {
-                attributes.insert("asa.threat_level".to_owned(), Value::String(level));
-            }
-
-            let mut input = new_input(DETECTION_FINDING, severity, attributes);
-            input.activity_name = "Create".to_owned();
-            input.status_name = if dropped { "Blocked" } else { "Detected" }.to_owned();
-            input.message = format!(
-                "{name}{}{}",
-                prefixed(" from ", &attacker),
-                prefixed(" to ", &place_of(&target.ip, target.port))
-            );
-            input.rule_name = name;
-            input.principal_ip = attacker;
-            input.target_ip = target.ip;
-            input.target_port = target.port;
-            input
-        }
-        CiscoAsaKind::SignIn => {
-            let failed = !SUCCESSFUL_SIGN_INS.contains(&message.id.as_str());
-            let mut user = [
-                quoted_after(text, "for user "),
-                after_label(text, "user = "),
-                after_label(text, "Uname: "),
-                bracketed(text, "User"),
-            ]
-            .into_iter()
-            .find(|value| !value.is_empty())
-            .unwrap_or_default();
-
-            if user.starts_with('*') {
-                user = String::new();
-            }
-
-            let ip = read_remote_ip_address(
-                &[
-                    read_asa_endpoint(word_after(text, "from ")).ip,
-                    after_label(text, "user IP = "),
-                    after_label(text, "IP address: "),
-                    bracketed(text, "IP"),
-                ]
-                .into_iter()
-                .find(|value| !value.is_empty())
-                .unwrap_or_default(),
-            );
-            let reason = after_label(text, "reason = ");
-            let how = if message.id == "113039" {
-                "AnyConnect"
-            } else if message.id.starts_with("113") {
-                "AAA"
-            } else {
-                "management"
-            };
-
-            if !user.is_empty() {
-                attributes.insert("asa.user".to_owned(), Value::String(user.clone()));
-            }
-
-            let mut input = new_input(
-                AUTHENTICATION,
-                if failed {
-                    OcsfSeverity::Low
-                } else {
-                    OcsfSeverity::Informational
-                },
-                attributes,
-            );
-            input.activity_name = "Logon".to_owned();
-            input.status_name = if failed { "Failure" } else { "Success" }.to_owned();
-            input.message = format!(
-                "{}{}{} on the {device}{}",
-                if failed {
-                    format!("Failed {how} sign-in")
-                } else if how == "management" {
-                    "Management sign-in".to_owned()
-                } else {
-                    format!("{how} sign-in")
-                },
-                prefixed(" for ", &user),
-                prefixed(" from ", &ip),
-                if failed {
-                    prefixed(": ", &reason)
-                } else {
-                    String::new()
-                }
-            );
-            input.principal_user = user;
-            input.principal_ip = ip;
-            input
-        }
-        CiscoAsaKind::Command => {
-            let user = quoted_after(text, "User ");
-            let command = [
-                quoted_after(text, "executed the "),
-                quoted_after(text, "executed "),
-            ]
-            .into_iter()
-            .find(|value| !value.is_empty())
-            .unwrap_or_default();
-            let ip = read_remote_ip_address(&read_asa_endpoint(word_after(text, "from IP ")).ip);
-
-            if !user.is_empty() {
-                attributes.insert("asa.user".to_owned(), Value::String(user.clone()));
-            }
-
-            if !command.is_empty() {
-                attributes.insert("asa.command".to_owned(), Value::String(command.clone()));
-            }
-
-            let mut input = new_input(API_ACTIVITY, OcsfSeverity::Informational, attributes);
-            input.activity_name = "Execute".to_owned();
-            input.status_name = "Success".to_owned();
-            input.message = format!(
-                "{} ran {} on the {device}{}",
-                if user.is_empty() {
-                    "An administrator"
-                } else {
-                    user.as_str()
-                },
-                if command.is_empty() {
-                    "a command".to_owned()
-                } else {
-                    format!("'{}'", cut_text(&command, 300))
-                },
-                prefixed(" from ", &ip)
-            );
-            input.principal_user = user;
-            input.principal_ip = ip;
-            input.target_resource = command;
-            input
-        }
-        CiscoAsaKind::Privilege => {
-            let label = after_label(text, "Uname: ");
-            let user = label.split(' ').next().unwrap_or("").to_owned();
-            let to = word_after(text, "To: ").to_owned();
-
-            if !user.is_empty() {
-                attributes.insert("asa.user".to_owned(), Value::String(user.clone()));
-            }
-
-            let mut input = new_input(
-                USER_ACCESS_MANAGEMENT,
-                if to == "15" {
-                    OcsfSeverity::Low
-                } else {
-                    OcsfSeverity::Informational
-                },
-                attributes,
-            );
-            input.activity_name = "Assign Privileges".to_owned();
-            input.status_name = "Success".to_owned();
-            input.message = format!(
-                "{}'s privilege level on the {device} changed{}",
-                if user.is_empty() {
-                    "An administrator"
-                } else {
-                    user.as_str()
-                },
-                prefixed(" to ", &to)
-            );
-            input.principal_user = user.clone();
-            input.target_user = user;
-            input
-        }
+        CiscoAsaKind::Finding => asa_finding_input(line, message, attributes),
+        CiscoAsaKind::SignIn => asa_sign_in_input(line, message, device, attributes),
+        CiscoAsaKind::Command => asa_command_input(line, message, device, attributes),
+        CiscoAsaKind::Privilege => asa_privilege_input(line, message, device, attributes),
     };
 
     build_log_security_event(input)

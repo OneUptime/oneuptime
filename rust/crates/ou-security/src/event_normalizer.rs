@@ -793,6 +793,460 @@ fn push_observable(obs: &mut Vec<String>, val: &str) {
     }
 }
 
+struct ExtractedEventFields {
+    event_time_ms: Option<i64>,
+    event_uid: String,
+    category_uid: i32,
+    category_name: String,
+    class_uid: i32,
+    class_name: String,
+    activity_name: String,
+    severity_id: i32,
+    severity_name: String,
+    status_name: String,
+    message: String,
+    vendor_name: String,
+    product_name: String,
+    rule_id: String,
+    rule_name: String,
+    mitre_tactics: Vec<String>,
+    mitre_techniques: Vec<String>,
+    principal_user: String,
+    principal_host: String,
+    principal_ip: String,
+    principal_process: String,
+    process_name: String,
+    process_path: String,
+    process_command_line: String,
+    parent_process_name: String,
+    parent_process_path: String,
+    parent_process_command_line: String,
+    target_user: String,
+    target_host: String,
+    target_ip: String,
+    target_port: i32,
+    target_resource: String,
+    observables: Vec<String>,
+    trace_id: String,
+    span_id: String,
+    session_id: String,
+    request_outcome: String,
+    attributes: BTreeMap<String, String>,
+}
+
+impl ExtractedEventFields {
+    fn new() -> Self {
+        Self {
+            event_time_ms: None,
+            event_uid: String::new(),
+            category_uid: 0,
+            category_name: String::new(),
+            class_uid: 0,
+            class_name: String::new(),
+            activity_name: String::new(),
+            severity_id: 1,
+            severity_name: "Informational".to_string(),
+            status_name: "Unknown".to_string(),
+            message: String::new(),
+            vendor_name: String::new(),
+            product_name: String::new(),
+            rule_id: String::new(),
+            rule_name: String::new(),
+            mitre_tactics: Vec::new(),
+            mitre_techniques: Vec::new(),
+            principal_user: String::new(),
+            principal_host: String::new(),
+            principal_ip: String::new(),
+            principal_process: String::new(),
+            process_name: String::new(),
+            process_path: String::new(),
+            process_command_line: String::new(),
+            parent_process_name: String::new(),
+            parent_process_path: String::new(),
+            parent_process_command_line: String::new(),
+            target_user: String::new(),
+            target_host: String::new(),
+            target_ip: String::new(),
+            target_port: 0,
+            target_resource: String::new(),
+            observables: Vec::new(),
+            trace_id: String::new(),
+            span_id: String::new(),
+            session_id: String::new(),
+            request_outcome: String::new(),
+            attributes: BTreeMap::new(),
+        }
+    }
+}
+
+fn stringify_value_attributes(
+    attrs: impl IntoIterator<Item = (String, Value)>,
+) -> BTreeMap<String, String> {
+    attrs
+        .into_iter()
+        .map(|(key, value)| {
+            let text = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_string);
+            (key, text)
+        })
+        .collect()
+}
+
+fn extract_ocsf_fields(raw: &Value, f: &mut ExtractedEventFields) {
+    f.event_time_ms = parse_event_timestamp_ms(raw.get("time"))
+        .or_else(|| parse_event_timestamp_ms(raw.get("time_dt")));
+    f.event_uid = str_at(raw, &["metadata", "uid"])
+        .or_else(|| str_at(raw, &["uid"]))
+        .or_else(|| str_at(raw, &["eventUid"]))
+        .unwrap_or("")
+        .to_string();
+    f.category_uid = i64_at(raw, &["category_uid"]).unwrap_or(0) as i32;
+    f.category_name = str_at(raw, &["category_name"]).unwrap_or("").to_string();
+    f.class_uid = i64_at(raw, &["class_uid"]).unwrap_or(0) as i32;
+    f.class_name = str_at(raw, &["class_name"]).unwrap_or("").to_string();
+    f.activity_name = str_at(raw, &["activity_name"]).unwrap_or("").to_string();
+    let (sid, sname) =
+        normalize_severity(i64_at(raw, &["severity_id"]), str_at(raw, &["severity"]));
+    f.severity_id = sid;
+    f.severity_name = sname;
+    f.status_name = str_at(raw, &["status"]).unwrap_or("Unknown").to_string();
+    f.message = str_at(raw, &["message"])
+        .or_else(|| str_at(raw, &["finding_info", "title"]))
+        .or_else(|| str_at(raw, &["finding", "title"]))
+        .or_else(|| str_at(raw, &["title"]))
+        .unwrap_or("")
+        .to_string();
+    f.vendor_name = str_at(raw, &["metadata", "product", "vendor_name"])
+        .unwrap_or("")
+        .to_string();
+    f.product_name = str_at(raw, &["metadata", "product", "name"])
+        .unwrap_or("")
+        .to_string();
+    f.rule_id = str_at(raw, &["finding_info", "uid"])
+        .or_else(|| str_at(raw, &["analytic", "uid"]))
+        .unwrap_or("")
+        .to_string();
+    f.rule_name = str_at(raw, &["finding_info", "title"])
+        .or_else(|| str_at(raw, &["analytic", "name"]))
+        .unwrap_or("")
+        .to_string();
+    f.principal_user = str_at(raw, &["actor", "user", "name"])
+        .or_else(|| str_at(raw, &["actor", "user", "email_addr"]))
+        .or_else(|| str_at(raw, &["user", "name"]))
+        .or_else(|| str_at(raw, &["user", "email_addr"]))
+        .unwrap_or("")
+        .to_string();
+    f.principal_host = str_at(raw, &["src_endpoint", "hostname"])
+        .or_else(|| str_at(raw, &["device", "hostname"]))
+        .unwrap_or("")
+        .to_string();
+    f.principal_ip = str_at(raw, &["src_endpoint", "ip"])
+        .or_else(|| str_at(raw, &["device", "ip"]))
+        .unwrap_or("")
+        .to_string();
+    f.principal_process = str_at(raw, &["actor", "process", "name"])
+        .unwrap_or("")
+        .to_string();
+    f.process_name = str_at(raw, &["process", "name"]).unwrap_or("").to_string();
+    f.process_path = str_at(raw, &["process", "file", "path"])
+        .or_else(|| str_at(raw, &["process", "path"]))
+        .unwrap_or("")
+        .to_string();
+    f.process_command_line = str_at(raw, &["process", "cmd_line"])
+        .unwrap_or("")
+        .to_string();
+    f.parent_process_name = str_at(raw, &["process", "parent_process", "name"])
+        .unwrap_or("")
+        .to_string();
+    f.parent_process_path = str_at(raw, &["process", "parent_process", "file", "path"])
+        .unwrap_or("")
+        .to_string();
+    f.parent_process_command_line = str_at(raw, &["process", "parent_process", "cmd_line"])
+        .unwrap_or("")
+        .to_string();
+    f.target_user = str_at(raw, &["target", "user", "name"])
+        .or_else(|| str_at(raw, &["dst_endpoint", "user", "name"]))
+        .unwrap_or("")
+        .to_string();
+    f.target_host = str_at(raw, &["dst_endpoint", "hostname"])
+        .unwrap_or("")
+        .to_string();
+    f.target_ip = str_at(raw, &["dst_endpoint", "ip"])
+        .unwrap_or("")
+        .to_string();
+    f.target_port = i64_at(raw, &["dst_endpoint", "port"]).unwrap_or(0) as i32;
+    f.target_resource = str_at(raw, &["http_request", "url", "url_string"])
+        .or_else(|| str_at(raw, &["resource", "name"]))
+        .unwrap_or("")
+        .to_string();
+    if let Some(arr) = raw.get("observables").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(v) = item
+                .get("value")
+                .and_then(Value::as_str)
+                .or_else(|| item.as_str())
+            {
+                push_observable(&mut f.observables, v);
+            }
+        }
+    }
+    if let Some(arr) = raw.get("attacks").and_then(Value::as_array) {
+        for atk in arr {
+            if let Some(t) =
+                str_at(atk, &["tactic", "uid"]).or_else(|| str_at(atk, &["tactic", "name"]))
+            {
+                f.mitre_tactics.push(t.to_string());
+            }
+            if let Some(tech) = str_at(atk, &["technique", "uid"]) {
+                f.mitre_techniques.push(tech.to_string());
+            }
+        }
+    }
+    flatten_attributes("", raw, &mut f.attributes, 0);
+}
+
+fn apply_common_normalized_event(event: &mut NormalizedEvent, f: &mut ExtractedEventFields) {
+    f.event_time_ms = (event.stored_time_range != StoredTimeRange::Anywhere)
+        .then(|| event.time.timestamp_millis());
+    f.event_uid = std::mem::take(&mut event.event_uid);
+    f.category_uid = event.category_uid;
+    f.category_name = std::mem::take(&mut event.category_name);
+    f.class_uid = event.class_uid;
+    f.class_name = std::mem::take(&mut event.class_name);
+    f.activity_name = std::mem::take(&mut event.activity_name);
+    f.severity_id = event.severity_id;
+    f.severity_name = std::mem::take(&mut event.severity_name);
+    f.status_name = std::mem::take(&mut event.status_name);
+    f.message = std::mem::take(&mut event.message);
+    f.vendor_name = std::mem::take(&mut event.vendor_name);
+    f.product_name = std::mem::take(&mut event.product_name);
+    f.rule_id = std::mem::take(&mut event.rule_id);
+    f.rule_name = std::mem::take(&mut event.rule_name);
+    f.mitre_tactics = std::mem::take(&mut event.mitre_tactics);
+    f.mitre_techniques = std::mem::take(&mut event.mitre_techniques);
+    f.principal_ip = std::mem::take(&mut event.principal_ip);
+    f.target_user = std::mem::take(&mut event.target_user);
+    f.target_host = std::mem::take(&mut event.target_host);
+    f.target_ip = std::mem::take(&mut event.target_ip);
+    f.target_port = event.target_port;
+    f.target_resource = std::mem::take(&mut event.target_resource);
+    f.observables = std::mem::take(&mut event.observables);
+    f.attributes = stringify_value_attributes(std::mem::take(&mut event.attributes));
+}
+
+fn apply_secops_event(mut event: NormalizedEvent, f: &mut ExtractedEventFields) {
+    apply_common_normalized_event(&mut event, f);
+    f.principal_user = event.principal_user;
+    f.principal_host = event.principal_host;
+    f.principal_process = event.principal_process;
+    f.process_name = event.process_name;
+    f.process_path = event.process_path;
+    f.process_command_line = event.process_command_line;
+    f.parent_process_name = event.parent_process_name;
+    f.parent_process_path = event.parent_process_path;
+    f.parent_process_command_line = event.parent_process_command_line;
+    f.trace_id = event.trace_id.unwrap_or_default();
+    f.span_id = event.span_id.unwrap_or_default();
+    f.session_id = event.session_id.unwrap_or_default();
+    f.request_outcome = event.request_outcome.unwrap_or_default();
+}
+
+fn apply_neuvector_event(mut event: NormalizedEvent, f: &mut ExtractedEventFields) {
+    apply_common_normalized_event(&mut event, f);
+    f.principal_user = event.principal_user;
+    f.principal_host = event.principal_host;
+    f.principal_process = event.principal_process;
+    f.process_name = event.process_name;
+    f.process_path = event.process_path;
+    f.process_command_line = event.process_command_line;
+    f.parent_process_name = event.parent_process_name;
+    f.parent_process_path = event.parent_process_path;
+}
+
+fn extract_cef_fields(raw: &Value, f: &mut ExtractedEventFields) {
+    let line = raw
+        .as_str()
+        .or_else(|| str_at(raw, &["raw"]))
+        .or_else(|| str_at(raw, &["message"]))
+        .unwrap_or("");
+    let body = line.trim().strip_prefix("CEF:").unwrap_or(line.trim());
+    let parts: Vec<&str> = body.splitn(8, '|').collect();
+    if parts.len() >= 7 {
+        f.vendor_name = parts[1].trim().to_string();
+        f.product_name = parts[2].trim().to_string();
+        f.rule_id = parts[4].trim().to_string();
+        f.rule_name = parts[5].trim().to_string();
+        let (sid, sname) = normalize_severity(None, Some(parts[6].trim()));
+        f.severity_id = sid;
+        f.severity_name = sname;
+        f.message = parts[5].trim().to_string();
+        if let Some(ext_str) = parts.get(7) {
+            let ext = parse_cef_extensions(ext_str);
+            if let Some(m) = ext.get("msg") {
+                f.message = m.clone();
+            }
+            if let Some(u) = ext.get("suser") {
+                f.principal_user = u.clone();
+            }
+            if let Some(h) = ext.get("shost") {
+                f.principal_host = h.clone();
+            }
+            if let Some(ip) = ext.get("src") {
+                f.principal_ip = ip.clone();
+            }
+            if let Some(u) = ext.get("duser") {
+                f.target_user = u.clone();
+            }
+            if let Some(h) = ext.get("dhost") {
+                f.target_host = h.clone();
+            }
+            if let Some(ip) = ext.get("dst") {
+                f.target_ip = ip.clone();
+            }
+            if let Some(p) = ext.get("dpt").and_then(|s| s.parse::<i32>().ok()) {
+                f.target_port = p;
+            }
+            if let Some(rt) = ext.get("rt") {
+                f.event_time_ms = parse_timestamp_str_ms(rt);
+            }
+            for (k, v) in ext {
+                f.attributes.insert(k, v);
+            }
+        }
+    }
+    f.class_name = "CEF".to_string();
+}
+
+fn extract_leef_fields(raw: &Value, f: &mut ExtractedEventFields) {
+    let line = raw
+        .as_str()
+        .or_else(|| str_at(raw, &["raw"]))
+        .or_else(|| str_at(raw, &["message"]))
+        .unwrap_or("");
+    let body = line.trim().strip_prefix("LEEF:").unwrap_or(line.trim());
+    let parts: Vec<&str> = body.splitn(6, '|').collect();
+    if parts.len() >= 5 {
+        f.vendor_name = parts[1].trim().to_string();
+        f.product_name = parts[2].trim().to_string();
+        f.rule_id = parts[4].trim().to_string();
+        f.rule_name = parts[4].trim().to_string();
+        f.message = parts[4].trim().to_string();
+        if let Some(kv_str) = parts.get(5) {
+            for pair in kv_str.split('\t') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    let key = k.trim();
+                    let val = v.trim();
+                    match key {
+                        "usrName" => f.principal_user = val.to_string(),
+                        "src" => f.principal_ip = val.to_string(),
+                        "dst" => f.target_ip = val.to_string(),
+                        "dstPort" => f.target_port = val.parse().unwrap_or(0),
+                        "sev" => {
+                            let (sid, sname) = normalize_severity(None, Some(val));
+                            f.severity_id = sid;
+                            f.severity_name = sname;
+                        }
+                        "msg" => f.message = val.to_string(),
+                        _ => {}
+                    }
+                    f.attributes.insert(key.to_string(), val.to_string());
+                }
+            }
+        }
+    }
+    f.class_name = "LEEF".to_string();
+}
+
+fn extract_generic_fields(raw: &Value, f: &mut ExtractedEventFields) {
+    f.event_time_ms = parse_event_timestamp_ms(raw.get("time"))
+        .or_else(|| parse_event_timestamp_ms(raw.get("timestamp")))
+        .or_else(|| parse_event_timestamp_ms(raw.get("@timestamp")));
+    f.event_uid = str_at(raw, &["eventUid"])
+        .or_else(|| str_at(raw, &["event_uid"]))
+        .or_else(|| str_at(raw, &["id"]))
+        .unwrap_or("")
+        .to_string();
+    let (sid, sname) = normalize_severity(
+        i64_at(raw, &["severityId"]).or_else(|| i64_at(raw, &["severity_id"])),
+        str_at(raw, &["severityName"])
+            .or_else(|| str_at(raw, &["severity"]))
+            .or_else(|| str_at(raw, &["level"])),
+    );
+    f.severity_id = sid;
+    f.severity_name = sname;
+    f.status_name = str_at(raw, &["statusName"])
+        .or_else(|| str_at(raw, &["status_name"]))
+        .or_else(|| str_at(raw, &["status"]))
+        .or_else(|| str_at(raw, &["outcome"]))
+        .unwrap_or("Unknown")
+        .to_string();
+    f.activity_name = str_at(raw, &["activityName"])
+        .or_else(|| str_at(raw, &["activity_name"]))
+        .or_else(|| str_at(raw, &["activity"]))
+        .or_else(|| str_at(raw, &["action"]))
+        .unwrap_or("")
+        .to_string();
+    f.category_name = str_at(raw, &["categoryName"])
+        .or_else(|| str_at(raw, &["category_name"]))
+        .or_else(|| str_at(raw, &["category"]))
+        .unwrap_or("")
+        .to_string();
+    f.message = str_at(raw, &["message"])
+        .or_else(|| str_at(raw, &["msg"]))
+        .or_else(|| str_at(raw, &["title"]))
+        .unwrap_or("")
+        .to_string();
+    f.vendor_name = str_at(raw, &["vendorName"])
+        .or_else(|| str_at(raw, &["vendor"]))
+        .unwrap_or("")
+        .to_string();
+    f.product_name = str_at(raw, &["productName"])
+        .or_else(|| str_at(raw, &["product"]))
+        .unwrap_or("")
+        .to_string();
+    f.class_name = str_at(raw, &["className"])
+        .or_else(|| str_at(raw, &["type"]))
+        .unwrap_or("Security Event")
+        .to_string();
+    f.principal_user = str_at(raw, &["principalUser"])
+        .or_else(|| str_at(raw, &["user"]))
+        .or_else(|| str_at(raw, &["username"]))
+        .unwrap_or("")
+        .to_string();
+    f.principal_host = str_at(raw, &["principalHost"])
+        .or_else(|| str_at(raw, &["host"]))
+        .or_else(|| str_at(raw, &["hostname"]))
+        .unwrap_or("")
+        .to_string();
+    f.principal_ip = str_at(raw, &["principalIp"])
+        .or_else(|| str_at(raw, &["src_ip"]))
+        .or_else(|| str_at(raw, &["sourceIp"]))
+        .or_else(|| str_at(raw, &["ip"]))
+        .unwrap_or("")
+        .to_string();
+    f.target_user = str_at(raw, &["targetUser"]).unwrap_or("").to_string();
+    f.target_host = str_at(raw, &["targetHost"]).unwrap_or("").to_string();
+    f.target_ip = str_at(raw, &["targetIp"])
+        .or_else(|| str_at(raw, &["dst_ip"]))
+        .unwrap_or("")
+        .to_string();
+    f.target_port = i64_at(raw, &["targetPort"])
+        .or_else(|| i64_at(raw, &["dst_port"]))
+        .unwrap_or(0) as i32;
+    f.rule_id = str_at(raw, &["ruleId"]).unwrap_or("").to_string();
+    f.rule_name = str_at(raw, &["ruleName"]).unwrap_or("").to_string();
+    f.process_command_line = str_at(raw, &["processCommandLine"])
+        .or_else(|| str_at(raw, &["commandLine"]))
+        .unwrap_or("")
+        .to_string();
+    f.trace_id = str_at(raw, &["traceId"]).unwrap_or("").to_string();
+    f.span_id = str_at(raw, &["spanId"]).unwrap_or("").to_string();
+    f.session_id = str_at(raw, &["sessionId"]).unwrap_or("").to_string();
+    f.request_outcome = str_at(raw, &["requestOutcome"]).unwrap_or("").to_string();
+    flatten_attributes("", raw, &mut f.attributes, 0);
+}
+
 /// Normalizes one security event payload in any supported dialect (OCSF, UDM, CEF, LEEF,
 /// CrowdSec, NeuVector, Generic JSON) into a complete ClickHouse `SecurityEventItemV1` row.
 pub fn normalize_security_event(
@@ -831,503 +1285,55 @@ pub fn normalize_security_event(
     } else {
         fmt
     };
-    let mut event_time_ms: Option<i64> = None;
-    let mut event_uid = String::new();
-    let mut category_uid = 0i32;
-    let mut category_name = String::new();
-    let mut class_uid = 0i32;
-    let class_name;
-    let mut activity_name = String::new();
-    let mut severity_id = 1i32;
-    let mut severity_name = "Informational".to_string();
-    let mut status_name = "Unknown".to_string();
-    let mut message = String::new();
-    let mut vendor_name = String::new();
-    let mut product_name = String::new();
-    let mut rule_id = String::new();
-    let mut rule_name = String::new();
-    let mut mitre_tactics: Vec<String> = Vec::new();
-    let mut mitre_techniques: Vec<String> = Vec::new();
-    let mut principal_user = String::new();
-    let mut principal_host = String::new();
-    let mut principal_ip = String::new();
-    let mut principal_process = String::new();
-    let mut process_name = String::new();
-    let mut process_path = String::new();
-    let mut process_command_line = String::new();
-    let mut parent_process_name = String::new();
-    let mut parent_process_path = String::new();
-    let mut parent_process_command_line = String::new();
-    let mut target_user = String::new();
-    let mut target_host = String::new();
-    let mut target_ip = String::new();
-    let mut target_port = 0i32;
-    let mut target_resource = String::new();
-    let mut observables: Vec<String> = Vec::new();
-    let mut trace_id = String::new();
-    let mut span_id = String::new();
-    let mut session_id = String::new();
-    let mut request_outcome = String::new();
-    let mut attributes: BTreeMap<String, String> = BTreeMap::new();
 
+    let mut f = ExtractedEventFields::new();
     match fmt {
-        SecurityEventFormat::Ocsf => {
-            event_time_ms = parse_event_timestamp_ms(raw.get("time"))
-                .or_else(|| parse_event_timestamp_ms(raw.get("time_dt")));
-            event_uid = str_at(raw, &["metadata", "uid"])
-                .or_else(|| str_at(raw, &["uid"]))
-                .or_else(|| str_at(raw, &["eventUid"]))
-                .unwrap_or("")
-                .to_string();
-            category_uid = i64_at(raw, &["category_uid"]).unwrap_or(0) as i32;
-            category_name = str_at(raw, &["category_name"]).unwrap_or("").to_string();
-            class_uid = i64_at(raw, &["class_uid"]).unwrap_or(0) as i32;
-            class_name = str_at(raw, &["class_name"]).unwrap_or("").to_string();
-            activity_name = str_at(raw, &["activity_name"]).unwrap_or("").to_string();
-            let (sid, sname) =
-                normalize_severity(i64_at(raw, &["severity_id"]), str_at(raw, &["severity"]));
-            severity_id = sid;
-            severity_name = sname;
-            status_name = str_at(raw, &["status"]).unwrap_or("Unknown").to_string();
-            message = str_at(raw, &["message"])
-                .or_else(|| str_at(raw, &["finding_info", "title"]))
-                .or_else(|| str_at(raw, &["finding", "title"]))
-                .or_else(|| str_at(raw, &["title"]))
-                .unwrap_or("")
-                .to_string();
-            vendor_name = str_at(raw, &["metadata", "product", "vendor_name"])
-                .unwrap_or("")
-                .to_string();
-            product_name = str_at(raw, &["metadata", "product", "name"])
-                .unwrap_or("")
-                .to_string();
-            rule_id = str_at(raw, &["finding_info", "uid"])
-                .or_else(|| str_at(raw, &["analytic", "uid"]))
-                .unwrap_or("")
-                .to_string();
-            rule_name = str_at(raw, &["finding_info", "title"])
-                .or_else(|| str_at(raw, &["analytic", "name"]))
-                .unwrap_or("")
-                .to_string();
-            principal_user = str_at(raw, &["actor", "user", "name"])
-                .or_else(|| str_at(raw, &["actor", "user", "email_addr"]))
-                .or_else(|| str_at(raw, &["user", "name"]))
-                .or_else(|| str_at(raw, &["user", "email_addr"]))
-                .unwrap_or("")
-                .to_string();
-            principal_host = str_at(raw, &["src_endpoint", "hostname"])
-                .or_else(|| str_at(raw, &["device", "hostname"]))
-                .unwrap_or("")
-                .to_string();
-            principal_ip = str_at(raw, &["src_endpoint", "ip"])
-                .or_else(|| str_at(raw, &["device", "ip"]))
-                .unwrap_or("")
-                .to_string();
-            principal_process = str_at(raw, &["actor", "process", "name"])
-                .unwrap_or("")
-                .to_string();
-            process_name = str_at(raw, &["process", "name"]).unwrap_or("").to_string();
-            process_path = str_at(raw, &["process", "file", "path"])
-                .or_else(|| str_at(raw, &["process", "path"]))
-                .unwrap_or("")
-                .to_string();
-            process_command_line = str_at(raw, &["process", "cmd_line"])
-                .unwrap_or("")
-                .to_string();
-            parent_process_name = str_at(raw, &["process", "parent_process", "name"])
-                .unwrap_or("")
-                .to_string();
-            parent_process_path = str_at(raw, &["process", "parent_process", "file", "path"])
-                .unwrap_or("")
-                .to_string();
-            parent_process_command_line = str_at(raw, &["process", "parent_process", "cmd_line"])
-                .unwrap_or("")
-                .to_string();
-            target_user = str_at(raw, &["target", "user", "name"])
-                .or_else(|| str_at(raw, &["dst_endpoint", "user", "name"]))
-                .unwrap_or("")
-                .to_string();
-            target_host = str_at(raw, &["dst_endpoint", "hostname"])
-                .unwrap_or("")
-                .to_string();
-            target_ip = str_at(raw, &["dst_endpoint", "ip"])
-                .unwrap_or("")
-                .to_string();
-            target_port = i64_at(raw, &["dst_endpoint", "port"]).unwrap_or(0) as i32;
-            target_resource = str_at(raw, &["http_request", "url", "url_string"])
-                .or_else(|| str_at(raw, &["resource", "name"]))
-                .unwrap_or("")
-                .to_string();
-            if let Some(arr) = raw.get("observables").and_then(Value::as_array) {
-                for item in arr {
-                    if let Some(v) = item
-                        .get("value")
-                        .and_then(Value::as_str)
-                        .or_else(|| item.as_str())
-                    {
-                        push_observable(&mut observables, v);
-                    }
-                }
-            }
-            if let Some(arr) = raw.get("attacks").and_then(Value::as_array) {
-                for atk in arr {
-                    if let Some(t) =
-                        str_at(atk, &["tactic", "uid"]).or_else(|| str_at(atk, &["tactic", "name"]))
-                    {
-                        mitre_tactics.push(t.to_string());
-                    }
-                    if let Some(tech) = str_at(atk, &["technique", "uid"]) {
-                        mitre_techniques.push(tech.to_string());
-                    }
-                }
-            }
-            flatten_attributes("", raw, &mut attributes, 0);
-        }
+        SecurityEventFormat::Ocsf => extract_ocsf_fields(raw, &mut f),
         SecurityEventFormat::Udm | SecurityEventFormat::GoogleSecOpsAlert => {
             // Read as a Google SecOps connection reads it (`UdmNormalizer`,
             // `GoogleSecOpsAlertNormalizer`): a UDM event's class, its worst result's severity,
             // its process and target; a detection's rule and the events it matched.
-            let event = secops_event_of(raw, fmt).unwrap_or_default();
-            event_time_ms = (event.stored_time_range != StoredTimeRange::Anywhere)
-                .then(|| event.time.timestamp_millis());
-            event_uid = event.event_uid;
-            category_uid = event.category_uid;
-            category_name = event.category_name;
-            class_uid = event.class_uid;
-            class_name = event.class_name;
-            activity_name = event.activity_name;
-            severity_id = event.severity_id;
-            severity_name = event.severity_name;
-            status_name = event.status_name;
-            message = event.message;
-            vendor_name = event.vendor_name;
-            product_name = event.product_name;
-            rule_id = event.rule_id;
-            rule_name = event.rule_name;
-            mitre_tactics = event.mitre_tactics;
-            mitre_techniques = event.mitre_techniques;
-            principal_user = event.principal_user;
-            principal_host = event.principal_host;
-            principal_ip = event.principal_ip;
-            principal_process = event.principal_process;
-            process_name = event.process_name;
-            process_path = event.process_path;
-            process_command_line = event.process_command_line;
-            parent_process_name = event.parent_process_name;
-            parent_process_path = event.parent_process_path;
-            parent_process_command_line = event.parent_process_command_line;
-            target_user = event.target_user;
-            target_host = event.target_host;
-            target_ip = event.target_ip;
-            target_port = event.target_port;
-            target_resource = event.target_resource;
-            observables = event.observables;
-            trace_id = event.trace_id.unwrap_or_default();
-            span_id = event.span_id.unwrap_or_default();
-            session_id = event.session_id.unwrap_or_default();
-            request_outcome = event.request_outcome.unwrap_or_default();
-            attributes = event
-                .attributes
-                .into_iter()
-                .map(|(key, value)| {
-                    let text = value
-                        .as_str()
-                        .map_or_else(|| value.to_string(), str::to_string);
-                    (key, text)
-                })
-                .collect();
+            apply_secops_event(secops_event_of(raw, fmt).unwrap_or_default(), &mut f);
         }
-        SecurityEventFormat::Cef => {
-            let line = raw
-                .as_str()
-                .or_else(|| str_at(raw, &["raw"]))
-                .or_else(|| str_at(raw, &["message"]))
-                .unwrap_or("");
-            let body = line.trim().strip_prefix("CEF:").unwrap_or(line.trim());
-            let parts: Vec<&str> = body.splitn(8, '|').collect();
-            if parts.len() >= 7 {
-                vendor_name = parts[1].trim().to_string();
-                product_name = parts[2].trim().to_string();
-                rule_id = parts[4].trim().to_string();
-                rule_name = parts[5].trim().to_string();
-                let (sid, sname) = normalize_severity(None, Some(parts[6].trim()));
-                severity_id = sid;
-                severity_name = sname;
-                message = parts[5].trim().to_string();
-                if let Some(ext_str) = parts.get(7) {
-                    let ext = parse_cef_extensions(ext_str);
-                    if let Some(m) = ext.get("msg") {
-                        message = m.clone();
-                    }
-                    if let Some(u) = ext.get("suser") {
-                        principal_user = u.clone();
-                    }
-                    if let Some(h) = ext.get("shost") {
-                        principal_host = h.clone();
-                    }
-                    if let Some(ip) = ext.get("src") {
-                        principal_ip = ip.clone();
-                    }
-                    if let Some(u) = ext.get("duser") {
-                        target_user = u.clone();
-                    }
-                    if let Some(h) = ext.get("dhost") {
-                        target_host = h.clone();
-                    }
-                    if let Some(ip) = ext.get("dst") {
-                        target_ip = ip.clone();
-                    }
-                    if let Some(p) = ext.get("dpt").and_then(|s| s.parse::<i32>().ok()) {
-                        target_port = p;
-                    }
-                    if let Some(rt) = ext.get("rt") {
-                        event_time_ms = parse_timestamp_str_ms(rt);
-                    }
-                    for (k, v) in ext {
-                        attributes.insert(k, v);
-                    }
-                }
-            }
-            class_name = "CEF".to_string();
-        }
-        SecurityEventFormat::Leef => {
-            let line = raw
-                .as_str()
-                .or_else(|| str_at(raw, &["raw"]))
-                .or_else(|| str_at(raw, &["message"]))
-                .unwrap_or("");
-            let body = line.trim().strip_prefix("LEEF:").unwrap_or(line.trim());
-            let parts: Vec<&str> = body.splitn(6, '|').collect();
-            if parts.len() >= 5 {
-                vendor_name = parts[1].trim().to_string();
-                product_name = parts[2].trim().to_string();
-                rule_id = parts[4].trim().to_string();
-                rule_name = parts[4].trim().to_string();
-                message = parts[4].trim().to_string();
-                if let Some(kv_str) = parts.get(5) {
-                    for pair in kv_str.split('\t') {
-                        if let Some((k, v)) = pair.split_once('=') {
-                            let key = k.trim();
-                            let val = v.trim();
-                            match key {
-                                "usrName" => principal_user = val.to_string(),
-                                "src" => principal_ip = val.to_string(),
-                                "dst" => target_ip = val.to_string(),
-                                "dstPort" => target_port = val.parse().unwrap_or(0),
-                                "sev" => {
-                                    let (sid, sname) = normalize_severity(None, Some(val));
-                                    severity_id = sid;
-                                    severity_name = sname;
-                                }
-                                "msg" => message = val.to_string(),
-                                _ => {}
-                            }
-                            attributes.insert(key.to_string(), val.to_string());
-                        }
-                    }
-                }
-            }
-            class_name = "LEEF".to_string();
-        }
+        SecurityEventFormat::Cef => extract_cef_fields(raw, &mut f),
+        SecurityEventFormat::Leef => extract_leef_fields(raw, &mut f),
         SecurityEventFormat::CrowdSec => {
             // Read as a CrowdSec connection reads it (`CrowdSecNormalizer`): its scenario's
             // severity and MITRE techniques, what kind of alert it is, and its fields.
-            let event = crowdsec_alert
+            let mut event = crowdsec_alert
                 .as_ref()
                 .map(crowdsec::normalize)
                 .unwrap_or_default();
-            event_time_ms = (event.stored_time_range != StoredTimeRange::Anywhere)
-                .then(|| event.time.timestamp_millis());
-            event_uid = event.event_uid;
-            category_uid = event.category_uid;
-            category_name = event.category_name;
-            class_uid = event.class_uid;
-            class_name = event.class_name;
-            activity_name = event.activity_name;
-            severity_id = event.severity_id;
-            severity_name = event.severity_name;
-            status_name = event.status_name;
-            message = event.message;
-            vendor_name = event.vendor_name;
-            product_name = event.product_name;
-            rule_id = event.rule_id;
-            rule_name = event.rule_name;
-            mitre_tactics = event.mitre_tactics;
-            mitre_techniques = event.mitre_techniques;
-            principal_ip = event.principal_ip;
-            target_user = event.target_user;
-            target_host = event.target_host;
-            target_ip = event.target_ip;
-            target_port = event.target_port;
-            target_resource = event.target_resource;
-            observables = event.observables;
-            attributes = event
-                .attributes
-                .into_iter()
-                .map(|(key, value)| {
-                    let text = value
-                        .as_str()
-                        .map_or_else(|| value.to_string(), str::to_string);
-                    (key, text)
-                })
-                .collect();
+            apply_common_normalized_event(&mut event, &mut f);
         }
         SecurityEventFormat::NeuVector => {
             // Read as a NeuVector connection reads it (`NeuVectorNormalizer`).
-            let event = neuvector_event.unwrap_or_default();
-            event_time_ms = (event.stored_time_range != StoredTimeRange::Anywhere)
-                .then(|| event.time.timestamp_millis());
-            event_uid = event.event_uid;
-            category_uid = event.category_uid;
-            category_name = event.category_name;
-            class_uid = event.class_uid;
-            class_name = event.class_name;
-            activity_name = event.activity_name;
-            severity_id = event.severity_id;
-            severity_name = event.severity_name;
-            status_name = event.status_name;
-            message = event.message;
-            vendor_name = event.vendor_name;
-            product_name = event.product_name;
-            rule_id = event.rule_id;
-            rule_name = event.rule_name;
-            mitre_tactics = event.mitre_tactics;
-            mitre_techniques = event.mitre_techniques;
-            principal_user = event.principal_user;
-            principal_host = event.principal_host;
-            principal_ip = event.principal_ip;
-            principal_process = event.principal_process;
-            process_name = event.process_name;
-            process_path = event.process_path;
-            process_command_line = event.process_command_line;
-            parent_process_name = event.parent_process_name;
-            parent_process_path = event.parent_process_path;
-            target_user = event.target_user;
-            target_host = event.target_host;
-            target_ip = event.target_ip;
-            target_port = event.target_port;
-            target_resource = event.target_resource;
-            observables = event.observables;
-            attributes = event
-                .attributes
-                .into_iter()
-                .map(|(key, value)| {
-                    let text = value
-                        .as_str()
-                        .map_or_else(|| value.to_string(), str::to_string);
-                    (key, text)
-                })
-                .collect();
+            apply_neuvector_event(neuvector_event.unwrap_or_default(), &mut f);
         }
-        SecurityEventFormat::Generic => {
-            event_time_ms = parse_event_timestamp_ms(raw.get("time"))
-                .or_else(|| parse_event_timestamp_ms(raw.get("timestamp")))
-                .or_else(|| parse_event_timestamp_ms(raw.get("@timestamp")));
-            event_uid = str_at(raw, &["eventUid"])
-                .or_else(|| str_at(raw, &["event_uid"]))
-                .or_else(|| str_at(raw, &["id"]))
-                .unwrap_or("")
-                .to_string();
-            let (sid, sname) = normalize_severity(
-                i64_at(raw, &["severityId"]).or_else(|| i64_at(raw, &["severity_id"])),
-                str_at(raw, &["severityName"])
-                    .or_else(|| str_at(raw, &["severity"]))
-                    .or_else(|| str_at(raw, &["level"])),
-            );
-            severity_id = sid;
-            severity_name = sname;
-            status_name = str_at(raw, &["statusName"])
-                .or_else(|| str_at(raw, &["status_name"]))
-                .or_else(|| str_at(raw, &["status"]))
-                .or_else(|| str_at(raw, &["outcome"]))
-                .unwrap_or("Unknown")
-                .to_string();
-            activity_name = str_at(raw, &["activityName"])
-                .or_else(|| str_at(raw, &["activity_name"]))
-                .or_else(|| str_at(raw, &["activity"]))
-                .or_else(|| str_at(raw, &["action"]))
-                .unwrap_or("")
-                .to_string();
-            category_name = str_at(raw, &["categoryName"])
-                .or_else(|| str_at(raw, &["category_name"]))
-                .or_else(|| str_at(raw, &["category"]))
-                .unwrap_or("")
-                .to_string();
-            message = str_at(raw, &["message"])
-                .or_else(|| str_at(raw, &["msg"]))
-                .or_else(|| str_at(raw, &["title"]))
-                .unwrap_or("")
-                .to_string();
-            vendor_name = str_at(raw, &["vendorName"])
-                .or_else(|| str_at(raw, &["vendor"]))
-                .unwrap_or("")
-                .to_string();
-            product_name = str_at(raw, &["productName"])
-                .or_else(|| str_at(raw, &["product"]))
-                .unwrap_or("")
-                .to_string();
-            class_name = str_at(raw, &["className"])
-                .or_else(|| str_at(raw, &["type"]))
-                .unwrap_or("Security Event")
-                .to_string();
-            principal_user = str_at(raw, &["principalUser"])
-                .or_else(|| str_at(raw, &["user"]))
-                .or_else(|| str_at(raw, &["username"]))
-                .unwrap_or("")
-                .to_string();
-            principal_host = str_at(raw, &["principalHost"])
-                .or_else(|| str_at(raw, &["host"]))
-                .or_else(|| str_at(raw, &["hostname"]))
-                .unwrap_or("")
-                .to_string();
-            principal_ip = str_at(raw, &["principalIp"])
-                .or_else(|| str_at(raw, &["src_ip"]))
-                .or_else(|| str_at(raw, &["sourceIp"]))
-                .or_else(|| str_at(raw, &["ip"]))
-                .unwrap_or("")
-                .to_string();
-            target_user = str_at(raw, &["targetUser"]).unwrap_or("").to_string();
-            target_host = str_at(raw, &["targetHost"]).unwrap_or("").to_string();
-            target_ip = str_at(raw, &["targetIp"])
-                .or_else(|| str_at(raw, &["dst_ip"]))
-                .unwrap_or("")
-                .to_string();
-            target_port = i64_at(raw, &["targetPort"])
-                .or_else(|| i64_at(raw, &["dst_port"]))
-                .unwrap_or(0) as i32;
-            rule_id = str_at(raw, &["ruleId"]).unwrap_or("").to_string();
-            rule_name = str_at(raw, &["ruleName"]).unwrap_or("").to_string();
-            process_command_line = str_at(raw, &["processCommandLine"])
-                .or_else(|| str_at(raw, &["commandLine"]))
-                .unwrap_or("")
-                .to_string();
-            trace_id = str_at(raw, &["traceId"]).unwrap_or("").to_string();
-            span_id = str_at(raw, &["spanId"]).unwrap_or("").to_string();
-            session_id = str_at(raw, &["sessionId"]).unwrap_or("").to_string();
-            request_outcome = str_at(raw, &["requestOutcome"]).unwrap_or("").to_string();
-            flatten_attributes("", raw, &mut attributes, 0);
-        }
+        SecurityEventFormat::Generic => extract_generic_fields(raw, &mut f),
     }
 
-    let final_time_ms = event_time_ms.unwrap_or(arrived_ms);
-    if event_uid.is_empty() {
-        let seed =
-            format!("{project_id}|{final_time_ms}|{message}|{principal_ip}|{principal_user}|{raw}");
-        event_uid = deterministic_uuid(&seed);
+    let final_time_ms = f.event_time_ms.unwrap_or(arrived_ms);
+    if f.event_uid.is_empty() {
+        let seed = format!(
+            "{project_id}|{final_time_ms}|{}|{}|{}|{raw}",
+            f.message, f.principal_ip, f.principal_user
+        );
+        f.event_uid = deterministic_uuid(&seed);
     }
 
     for v in [
-        &principal_ip,
-        &target_ip,
-        &principal_user,
-        &target_user,
-        &principal_host,
-        &target_host,
+        &f.principal_ip,
+        &f.target_ip,
+        &f.principal_user,
+        &f.target_user,
+        &f.principal_host,
+        &f.target_host,
     ] {
-        push_observable(&mut observables, v);
+        push_observable(&mut f.observables, v);
     }
 
-    let id = deterministic_uuid(&format!("row|{project_id}|{event_uid}|{arrived_ms}"));
+    let id = deterministic_uuid(&format!("row|{project_id}|{}|{arrived_ms}", f.event_uid));
     NormalizedSecurityEvent {
         id,
         project_id: project_id.to_string(),
@@ -1335,43 +1341,43 @@ pub fn normalize_security_event(
         primary_entity_type: Some("Service".to_string()),
         time: format_clickhouse_datetime64_ms(final_time_ms),
         time_unix_ms: final_time_ms,
-        event_uid,
-        category_uid,
-        category_name,
-        class_uid,
-        class_name,
-        activity_name,
-        severity_id,
-        severity_name,
-        status_name,
-        message,
-        vendor_name,
-        product_name,
-        rule_id,
-        rule_name,
-        mitre_tactics,
-        mitre_techniques,
-        principal_user,
-        principal_host,
-        principal_ip,
-        principal_process,
-        process_name,
-        process_path,
-        process_command_line,
-        parent_process_name,
-        parent_process_path,
-        parent_process_command_line,
-        target_user,
-        target_host,
-        target_ip,
-        target_port,
-        target_resource,
-        observables,
-        trace_id,
-        span_id,
-        session_id,
-        request_outcome,
-        attributes,
+        event_uid: f.event_uid,
+        category_uid: f.category_uid,
+        category_name: f.category_name,
+        class_uid: f.class_uid,
+        class_name: f.class_name,
+        activity_name: f.activity_name,
+        severity_id: f.severity_id,
+        severity_name: f.severity_name,
+        status_name: f.status_name,
+        message: f.message,
+        vendor_name: f.vendor_name,
+        product_name: f.product_name,
+        rule_id: f.rule_id,
+        rule_name: f.rule_name,
+        mitre_tactics: f.mitre_tactics,
+        mitre_techniques: f.mitre_techniques,
+        principal_user: f.principal_user,
+        principal_host: f.principal_host,
+        principal_ip: f.principal_ip,
+        principal_process: f.principal_process,
+        process_name: f.process_name,
+        process_path: f.process_path,
+        process_command_line: f.process_command_line,
+        parent_process_name: f.parent_process_name,
+        parent_process_path: f.parent_process_path,
+        parent_process_command_line: f.parent_process_command_line,
+        target_user: f.target_user,
+        target_host: f.target_host,
+        target_ip: f.target_ip,
+        target_port: f.target_port,
+        target_resource: f.target_resource,
+        observables: f.observables,
+        trace_id: f.trace_id,
+        span_id: f.span_id,
+        session_id: f.session_id,
+        request_outcome: f.request_outcome,
+        attributes: f.attributes,
         retention_date: format_clickhouse_datetime_secs(retention_secs),
         created_at: format_clickhouse_datetime_secs(arrived_secs),
     }
