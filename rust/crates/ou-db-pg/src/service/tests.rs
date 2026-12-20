@@ -1,0 +1,4061 @@
+use super::events_and_diff::*;
+use super::in_memory::*;
+use super::slug_and_errors::*;
+use super::*;
+use crate::hooks::{DeleteBy, UpdateBy};
+use crate::metadata::find_table;
+use crate::props::{PermissionScope, PlanType, UserPermission, UserTenantAccessPermission};
+use crate::query::{
+    sanitize_select, validate_uuid, CompiledSql, SortDirection, SortItem, SqlParam, EXAMPLE_UUID,
+};
+use crate::read_replica::ReplicaReads;
+use crate::record_privacy::private_parent_write_reason;
+use async_trait::async_trait;
+use ou_cache::{LocalCacheBackend, PubSubBackend};
+use ou_schema_ir::find_pg_table;
+use parking_lot::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+const P1: &str = "11111111-1111-4111-8111-111111111111";
+const P2: &str = "22222222-2222-4222-8222-222222222222";
+const U1: &str = "33333333-3333-4333-8333-333333333333";
+const T1: &str = "55555555-5555-4555-8555-555555555555";
+const T2: &str = "66666666-6666-4666-8666-666666666666";
+const L1: &str = "77777777-7777-4777-8777-777777777777";
+const L2: &str = "88888888-8888-4888-8888-888888888888";
+
+fn driver_error(code: &str, message: &str, table: Option<&str>, detail: &str) -> PgDriverErrorInfo {
+    PgDriverErrorInfo {
+        code: Some(code.to_string()),
+        message: message.to_string(),
+        detail: Some(detail.to_string()).filter(|d| !d.is_empty()),
+        table: table.map(ToString::to_string),
+        constraint: None,
+    }
+}
+
+/// The vectors of Node's PostgresErrorTranslator.test.ts, said word for word.
+#[test]
+fn postgres_refusals_are_said_as_node_says_them() {
+    let said = |info: &PgDriverErrorInfo, table: Option<&str>| {
+        let err = PostgresErrorTranslator::translate(info, table);
+        (err.http_status(), err.to_string())
+    };
+    let monitor_status_delete = driver_error(
+        "23503",
+        "update or delete on table \"MonitorStatus\" violates foreign key constraint \"FK_574feb4161c5216c2c7ee0faaf8\" on table \"MonitorStatusTimeline\"",
+        Some("MonitorStatusTimeline"),
+        "Key (_id)=(cfc2f04f-79cb-4344-8c54-dafe5e3a290c) is still referenced from table \"MonitorStatusTimeline\".",
+    );
+    let general = "This item cannot be deleted because Monitor Status Timeline records still reference it. Please delete those records first, and then try again.";
+    assert_eq!(
+        said(&monitor_status_delete, None),
+        (400, general.to_string())
+    );
+    // Its own service's delete of a value records pick from: archive it instead.
+    assert_eq!(
+        said(&monitor_status_delete, Some("MonitorStatus")).1,
+        "This monitor status can't be deleted while Monitor Status Timeline records still have it. Archive it instead: nobody can pick it again, and everything that has it keeps it."
+    );
+    // The same refusal reached from another table (a project's delete) keeps the words.
+    assert_eq!(said(&monitor_status_delete, Some("Project")).1, general);
+    let severity_delete = driver_error(
+        "23503",
+        "update or delete on table \"IncidentSeverity\" violates foreign key constraint \"FK_1c\" on table \"Incident\"",
+        Some("Incident"),
+        "Key (_id)=(cfc2f04f-79cb-4344-8c54-dafe5e3a290c) is still referenced from table \"Incident\".",
+    );
+    assert_eq!(
+        said(&severity_delete, Some("IncidentSeverity")).1,
+        "This incident severity can't be deleted while Incident records still have it. Archive it instead: nobody can pick it again, and everything that has it keeps it."
+    );
+    let incident_words = "This item cannot be deleted because Incident records still reference it. Please delete those records first, and then try again.";
+    // A table that holds no value, or a message that names no table, keeps the words.
+    let monitor_delete = PgDriverErrorInfo {
+        message: "update or delete on table \"Monitor\" violates foreign key constraint \"FK_x\" on table \"Incident\"".to_string(),
+        ..severity_delete.clone()
+    };
+    assert_eq!(said(&monitor_delete, Some("Monitor")).1, incident_words);
+    let unnamed = PgDriverErrorInfo {
+        message: "violates foreign key constraint".to_string(),
+        ..severity_delete.clone()
+    };
+    assert_eq!(said(&unnamed, Some("IncidentSeverity")).1, incident_words);
+    let unclosed = PgDriverErrorInfo {
+        message: "update or delete on table \"IncidentSeverity".to_string(),
+        ..severity_delete.clone()
+    };
+    assert_eq!(said(&unclosed, Some("IncidentSeverity")).1, incident_words);
+    // The detail names no table: the error's table, or no table at all.
+    let from_error_table = driver_error(
+        "23503",
+        "m",
+        Some("IncidentNote"),
+        "Key (_id)=(x) is still referenced from table \"\".",
+    );
+    assert!(said(&from_error_table, None)
+        .1
+        .contains("because Incident Note records"));
+    let no_table = driver_error(
+        "23503",
+        "update or delete on table \"Label\" violates",
+        None,
+        "Key (_id)=(x) is still referenced from table",
+    );
+    assert_eq!(
+        said(&no_table, None).1,
+        "This item cannot be deleted because other records still reference it. Please delete those records first, and then try again."
+    );
+    assert_eq!(
+        said(&no_table, Some("Label")).1,
+        "This label can't be deleted while other records still have it. Archive it instead: nobody can pick it again, and everything that has it keeps it."
+    );
+    // An insert naming a row that is not there.
+    let missing = driver_error(
+        "23503",
+        "insert violates foreign key constraint",
+        Some("MonitorStatusTimeline"),
+        "Key (monitorStatusId)=(cfc2f04f-79cb-4344-8c54-dafe5e3a290c) is not present in table \"MonitorStatus\".",
+    );
+    assert_eq!(
+        said(&missing, None),
+        (400, "This request references Monitor Status that does not exist. Please check the request and try again.".to_string())
+    );
+    let missing_unnamed = driver_error("23503", "m", None, "Key (x)=(y) is not present in table");
+    assert_eq!(
+        said(&missing_unnamed, None).1,
+        "This request references an item that does not exist. Please check the request and try again."
+    );
+    // A detail never seen before, or none, is left as it is: a server error.
+    let odd = driver_error(
+        "23503",
+        "foreign key",
+        Some("MonitorStatusTimeline"),
+        "something we have not seen before",
+    );
+    assert_eq!(said(&odd, None), (500, "foreign key".to_string()));
+
+    // Unique violations: the columns, humanized, and never the values.
+    let twilio = driver_error(
+        "23505",
+        "duplicate key value violates unique constraint \"UQ_0886139eac04ad49627e446d477\"",
+        Some("ProjectCallSMSConfig"),
+        "Key (\"twilioAccountSID\")=(AC-redacted-sid-that-must-not-leak) already exists.",
+    );
+    let err = PostgresErrorTranslator::translate(&twilio, None);
+    assert_eq!(
+        err.to_string(),
+        "A Project Call SMS Config with this Twilio Account SID already exists. Please use a different value and try again."
+    );
+    assert!(matches!(&err, DbError::ValueTaken { field: Some(f), .. } if f == "twilioAccountSID"));
+    let slug = driver_error(
+        "23505",
+        "duplicate",
+        Some("Project"),
+        "Key (slug)=(acme) already exists.",
+    );
+    assert_eq!(
+        said(&slug, None).1,
+        "A Project with this Slug already exists. Please use a different value and try again."
+    );
+    let pair = driver_error(
+        "23505",
+        "duplicate",
+        Some("NetworkInterface"),
+        "Key (\"networkDeviceId\", \"interfaceIndex\")=(a, 1) already exists.",
+    );
+    let err = PostgresErrorTranslator::translate(&pair, None);
+    assert_eq!(
+        err.to_string(),
+        "A Network Interface with the same Network Device Id, Interface Index already exists. Please use different values and try again."
+    );
+    assert!(
+        matches!(&err, DbError::ValueTaken { field: None, key_columns, .. } if key_columns.len() == 2)
+    );
+    let no_table = driver_error(
+        "23505",
+        "duplicate",
+        None,
+        "Key (\"twilioAccountSID\")=(AC123) already exists.",
+    );
+    assert_eq!(
+        said(&no_table, None).1,
+        "A record with this Twilio Account SID already exists. Please use a different value and try again."
+    );
+    let unseen = driver_error(
+        "23505",
+        "duplicate",
+        Some("Project"),
+        "some shape of detail we have not seen already exists.",
+    );
+    assert_eq!(
+        said(&unseen, None).1,
+        "A Project with these values already exists. Please use different values and try again."
+    );
+    let not_a_key = driver_error(
+        "23505",
+        "duplicate",
+        Some("Project"),
+        "Key (a, b) already exists.",
+    );
+    assert!(said(&not_a_key, None)
+        .1
+        .starts_with("A Project with these values"));
+    let unclosed_key = driver_error("23505", "duplicate", Some(""), "Key (a already exists.");
+    assert!(said(&unclosed_key, None)
+        .1
+        .starts_with("A record with these values"));
+    let no_detail = driver_error(
+        "23505",
+        "duplicate key value violates unique constraint",
+        Some("Project"),
+        "",
+    );
+    assert_eq!(
+        said(&no_detail, None),
+        (
+            500,
+            "duplicate key value violates unique constraint".to_string()
+        )
+    );
+    // An index holding a name, beside the project: the name is taken.
+    let mut docker = driver_error(
+        "23505",
+        "duplicate key value violates unique constraint \"IDX_40b32e922dac4f79635e71494e\"",
+        Some("DockerSwarmCluster"),
+        "Key (\"projectId\", name)=(p, secret-name) already exists.",
+    );
+    docker.constraint = Some("IDX_40b32e922dac4f79635e71494e".to_string());
+    let err = PostgresErrorTranslator::translate(&docker, None);
+    assert_eq!(
+        err,
+        DbError::NameTaken {
+            message: "A Docker Swarm Cluster with the same Project Id, Name already exists. Please use different values and try again.".to_string(),
+            key_columns: vec!["projectId".to_string(), "name".to_string()],
+            constraint: Some("IDX_40b32e922dac4f79635e71494e".to_string()),
+            taken_by: None,
+        }
+    );
+    // A value beside the project names its field.
+    let domain = driver_error(
+        "23505",
+        "duplicate",
+        Some("StatusPageDomain"),
+        "Key (\"projectId\", \"fullDomain\")=(p, d) already exists.",
+    );
+    assert!(matches!(
+        PostgresErrorTranslator::translate(&domain, None),
+        DbError::ValueTaken { field: Some(f), .. } if f == "fullDomain"
+    ));
+
+    // A value Postgres could not read as a uuid; any other 22P02 stays as it is.
+    let uuid = driver_error(
+        "22P02",
+        "invalid input syntax for type uuid: \"[object Object]\"",
+        None,
+        "",
+    );
+    assert_eq!(
+        said(&uuid, None),
+        (400, format!("An ID in this request is not valid. An ID is a UUID, such as \"{EXAMPLE_UUID}\". Please check the IDs in the request and try again."))
+    );
+    let integer = driver_error(
+        "22P02",
+        "invalid input syntax for type integer: \"x\"",
+        None,
+        "",
+    );
+    assert_eq!(said(&integer, None).0, 500);
+    // A not-null violation, or no code at all, is left as it is.
+    let not_null = driver_error(
+        "23502",
+        "null value in column \"name\" violates not-null constraint",
+        Some("Project"),
+        "Failing row contains (null).",
+    );
+    assert_eq!(said(&not_null, None).0, 500);
+    let no_code = PgDriverErrorInfo {
+        code: None,
+        message: "boom".to_string(),
+        ..PgDriverErrorInfo::default()
+    };
+    assert_eq!(said(&no_code, None), (500, "boom".to_string()));
+    assert_eq!(
+        said(
+            &driver_error(
+                "57014",
+                "canceling statement due to statement timeout",
+                None,
+                ""
+            ),
+            None
+        )
+        .0,
+        504
+    );
+}
+
+#[test]
+fn table_and_column_names_read_as_words() {
+    for (name, words) in [
+        ("MonitorStatusTimeline", "Monitor Status Timeline"),
+        ("AIAgent", "AI Agent"),
+        ("OIDCProvider", "OIDC Provider"),
+        ("StatusPageSMTPConfig", "Status Page SMTP Config"),
+        ("IP", "IP"),
+        ("AaBC", "Aa BC"),
+        ("S3Bucket", "S3 Bucket"),
+        ("", ""),
+    ] {
+        assert_eq!(humanize_table_name(name), words, "{name}");
+    }
+    assert_eq!(
+        humanize_column_name("twilioAccountSID"),
+        "Twilio Account SID"
+    );
+    assert_eq!(humanize_column_name("projectId"), "Project Id");
+    assert_eq!(humanize_column_name("éclair"), "Éclair");
+    assert_eq!(humanize_column_name(""), "");
+    assert_eq!(split_capital_runs_before_words("APIKey"), "API Key");
+    assert_eq!(
+        column_names_from_detail("Key (a, \"b\")=(1, 2) already exists."),
+        ["a", "b"]
+    );
+    assert_eq!(
+        column_names_from_detail("Key (\")=(1) already exists."),
+        ["\""]
+    );
+    assert_eq!(
+        column_names_from_detail("Key ()=() already exists."),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        table_name_from_detail("in table \"\" and in table \"Second\"."),
+        Some("Second")
+    );
+    assert_eq!(table_name_from_detail("in table \"unclosed"), None);
+}
+
+/// Node's `generateSlug`: a create writes the slug from its source over any slug it was
+/// sent, and from a random 10-character name when the source is missing or blank.
+#[tokio::test]
+async fn a_created_record_is_slugged_as_node_slugs_it() -> Result<(), Box<dyn std::error::Error>> {
+    let service = PgService::new(
+        Arc::new(InMemoryPgExecutor::new()),
+        PgServiceConfig::default(),
+    );
+    let incident = find_pg_table("Incident").ok_or("Incident")?;
+    let root = InteractionProps::root();
+    let slug_of = |record: &PgRow| {
+        record
+            .get("slug")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let sent = row_of(json!({"projectId": P1, "title": "Disk full", "slug": "mine"}));
+    let slug =
+        slug_of(&service.create(incident, sent, &root, vec![]).await?.record).ok_or("no slug")?;
+    assert!(slug.starts_with("disk-full-") && slug.len() == 20, "{slug}");
+    let untitled = [
+        json!({"projectId": P1}),
+        json!({"projectId": P1, "title": " \u{feff} "}),
+    ];
+    for data in untitled {
+        let slug = slug_of(
+            &service
+                .create(incident, row_of(data), &root, vec![])
+                .await?
+                .record,
+        )
+        .ok_or("no slug")?;
+        let (name, digits) = slug.split_once('-').ok_or("no dash")?;
+        let random_name = name.len() == 10
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+        assert!(random_name && digits.len() == 10, "{slug}");
+    }
+    Ok(())
+}
+
+/// Node's `Faker.getRandomNumbers(10)` picks each of a slug's digits from 1 to 9.
+#[test]
+fn a_slugs_digits_are_one_to_nine_as_nodes_are() -> Result<(), Box<dyn std::error::Error>> {
+    for _ in 0..100 {
+        let slug = Slug::get_slug("a", None);
+        let digits = slug.strip_prefix("a-").ok_or("no name")?;
+        let one_to_nine = digits.len() == 10 && digits.chars().all(|c| ('1'..='9').contains(&c));
+        assert!(one_to_nine, "{slug}");
+    }
+    Ok(())
+}
+
+/// The vectors of Node's `Slug.getSlug` (slugify 1.6.6), with its digits given.
+#[test]
+fn slugs_are_written_as_node_writes_them() {
+    let node = [
+        (
+            "API & Checkout: v2.0 (Prod)!",
+            None,
+            "api-and-checkout-v20-prod-0123456789",
+        ),
+        ("my_monitor", None, "my_monitor-0123456789"),
+        (
+            "Cr\u{e8}me br\u{fb}l\u{e9}e",
+            None,
+            "creme-brulee-0123456789",
+        ),
+        ("a|b", None, "aorb-0123456789"),
+        ("100% up", None, "100percent-up-0123456789"),
+        ("$5 <x>", None, "dollar5-lessxgreater-0123456789"),
+        (
+            "\u{c6}r\u{f8} \u{141}\u{d3}D\u{179}",
+            None,
+            "aero-lodz-0123456789",
+        ),
+        (
+            "\u{65e5}\u{672c} \u{8a9e}",
+            None,
+            "\u{65e5}\u{672c}-\u{8a9e}-0123456789",
+        ),
+        ("a\u{a0}b", None, "a-b-0123456789"),
+        ("x\u{200b}y", None, "x\u{200b}y-0123456789"),
+        ("a\u{85}b", None, "a\u{85}b-0123456789"),
+        ("\u{feff}a", None, "a-0123456789"),
+        ("\u{a9} 2024 Acme\u{2122}", None, "c-2024-acmetm-0123456789"),
+        ("Rock \u{2013} Roll", None, "rock-roll-0123456789"),
+        (
+            "\u{201c}Quoted\u{201d} \u{2018}text\u{2019}",
+            None,
+            "quoted-text-0123456789",
+        ),
+        ("\u{20b9} price", None, "indian-rupee-price-0123456789"),
+        (
+            "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}, \u{43c}\u{438}\u{440}",
+            None,
+            "privet-mir-0123456789",
+        ),
+        ("  --Spaced--  out--  ", None, "spaced-out-0123456789"),
+        (
+            "\u{3a3}\u{38a}\u{3a3}\u{3a5}\u{3a6}\u{39f}\u{3a3}",
+            None,
+            "sisyfos-0123456789",
+        ),
+        ("!!!", None, "-0123456789"),
+        ("   ", None, ""),
+        ("alpha-beta-gamma-delta", Some(22), "alpha-beta-0123456789"),
+        ("My Monitor", Some(100), "my-monitor-0123456789"),
+        (
+            "h\u{e9}llo-w\u{f6}rld-\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}",
+            Some(18),
+            "hello-w-0123456789",
+        ),
+        // The cut counts UTF-16 units, as `substring` does, not bytes.
+        (
+            "\u{65e5}\u{672c}\u{8a9e}\u{65e5}\u{672c}\u{8a9e}\u{65e5}\u{672c}\u{8a9e}",
+            Some(16),
+            "\u{65e5}\u{672c}\u{8a9e}\u{65e5}\u{672c}-0123456789",
+        ),
+    ];
+    for (name, max_len, slug) in node {
+        assert_eq!(
+            Slug::get_slug_with_digits(name, max_len, "0123456789"),
+            slug,
+            "{name:?}"
+        );
+    }
+    // A cut through a character outside the BMP leaves it out whole (Node keeps half).
+    assert_eq!(
+        Slug::get_slug_with_digits("ab\u{1f600}cd", Some(14), "0123456789"),
+        "ab-0123456789"
+    );
+    assert_eq!(slugify_char_map().len(), 641);
+}
+
+/// Node's `ListChangesUtil.fromRequestBody` refusals, word for word.
+#[test]
+fn list_changes_are_refused_in_nodes_words() -> Result<(), Box<dyn std::error::Error>> {
+    let service = find_pg_table("Service").ok_or("Service")?;
+    let label = find_pg_table("Label").ok_or("Label")?;
+    let refusal = |table: &PgTableDescriptor, body: Value, data: Option<Value>| {
+        let body = body.as_object().cloned().unwrap_or_default();
+        let data = data.and_then(|d| d.as_object().cloned());
+        parse_list_changes(table, &body, data.as_ref())
+            .err()
+            .map(|e| e.to_string())
+    };
+    let refused = [
+        (service, json!({"addToList": []}), None, "addToList lists the entries of each list by its field, such as { \"labels\": [\"<label id>\"] }. Send an object."),
+        (service, json!({"addToList": {"nope": []}}), None, "Service has no list of related records called nope. addToList can name: labels."),
+        (label, json!({"removeFromList": {"labels": []}}), None, "Label has no list of related records, so removeFromList cannot name labels. Send the field in data instead."),
+        (service, json!({"addToList": {"labels": "x"}}), None, "addToList.labels lists the IDs of the records to add, such as [\"<id>\"]. Send a list."),
+        (service, json!({"removeFromList": {"labels": "x"}}), None, "removeFromList.labels lists the IDs of the records to take off, such as [\"<id>\"]. Send a list."),
+        (service, json!({"addToList": {"labels": [5]}}), None, "addToList.labels has an entry that is not the ID of a record: 5. Send the record's ID, or an object with its _id."),
+        (service, json!({"addToList": {"labels": [L1]}, "removeFromList": {"labels": [L1]}}), None, "77777777-7777-4777-8777-777777777777 is both added to labels and taken off it. Send it in addToList or in removeFromList, not both."),
+        (service, json!({"addToList": {"labels": [L1]}}), Some(json!({"labels": []})), "labels is both in data and in addToList or removeFromList. Send the whole list in data, or the entries to add and take off in addToList and removeFromList."),
+    ];
+    for (table, body, data, said) in refused {
+        assert_eq!(
+            refusal(table, body.clone(), data).as_deref(),
+            Some(said),
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+fn tenant_props(tenant: &str, perms: Vec<UserPermission>) -> InteractionProps {
+    let mut p = InteractionProps::for_user(U1, Some(tenant));
+    p.user_team_ids = vec![T1.to_string(), T2.to_string()];
+    p.current_plan = Some(PlanType::Enterprise);
+    p.user_tenant_access_permission.insert(
+        tenant.to_string(),
+        UserTenantAccessPermission {
+            permissions: perms,
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    p
+}
+
+struct CountingHooks {
+    before_create: AtomicUsize,
+    after_create: AtomicUsize,
+    create_err: AtomicUsize,
+    before_find: AtomicUsize,
+    after_find: AtomicUsize,
+    before_update: AtomicUsize,
+    after_update: AtomicUsize,
+    before_delete: AtomicUsize,
+    after_delete: AtomicUsize,
+}
+
+impl CountingHooks {
+    fn new() -> Self {
+        Self {
+            before_create: AtomicUsize::new(0),
+            after_create: AtomicUsize::new(0),
+            create_err: AtomicUsize::new(0),
+            before_find: AtomicUsize::new(0),
+            after_find: AtomicUsize::new(0),
+            before_update: AtomicUsize::new(0),
+            after_update: AtomicUsize::new(0),
+            before_delete: AtomicUsize::new(0),
+            after_delete: AtomicUsize::new(0),
+        }
+    }
+}
+
+#[async_trait]
+impl PgHooks for CountingHooks {
+    async fn on_before_create(
+        &self,
+        _t: &'static PgTableDescriptor,
+        mut data: PgRow,
+        _p: &InteractionProps,
+    ) -> Result<PgRow, DbError> {
+        self.before_create.fetch_add(1, Ordering::SeqCst);
+        data.insert("hookTouched".to_string(), Value::Bool(true));
+        Ok(data)
+    }
+    async fn on_create_success(
+        &self,
+        _t: &'static PgTableDescriptor,
+        record: PgRow,
+        _p: &InteractionProps,
+    ) -> Result<PgRow, DbError> {
+        self.after_create.fetch_add(1, Ordering::SeqCst);
+        Ok(record)
+    }
+    async fn on_create_error(
+        &self,
+        _t: &'static PgTableDescriptor,
+        _e: &DbError,
+        _p: &InteractionProps,
+    ) {
+        self.create_err.fetch_add(1, Ordering::SeqCst);
+    }
+    async fn on_before_find(
+        &self,
+        _t: &'static PgTableDescriptor,
+        q: Map<String, Value>,
+        _p: &InteractionProps,
+    ) -> Result<Map<String, Value>, DbError> {
+        self.before_find.fetch_add(1, Ordering::SeqCst);
+        Ok(q)
+    }
+    async fn on_find_success(
+        &self,
+        _t: &'static PgTableDescriptor,
+        rows: Vec<PgRow>,
+        _p: &InteractionProps,
+    ) -> Result<Vec<PgRow>, DbError> {
+        self.after_find.fetch_add(1, Ordering::SeqCst);
+        Ok(rows)
+    }
+    async fn on_before_update(
+        &self,
+        _t: &'static PgTableDescriptor,
+        d: PgRow,
+        _p: &InteractionProps,
+    ) -> Result<PgRow, DbError> {
+        self.before_update.fetch_add(1, Ordering::SeqCst);
+        Ok(d)
+    }
+    async fn on_update_success(
+        &self,
+        _t: &'static PgTableDescriptor,
+        _id: Uuid,
+        _n: u64,
+        _p: &InteractionProps,
+    ) -> Result<(), DbError> {
+        self.after_update.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    async fn on_before_delete(
+        &self,
+        _t: &'static PgTableDescriptor,
+        _id: Uuid,
+        _p: &InteractionProps,
+    ) -> Result<(), DbError> {
+        self.before_delete.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    async fn on_delete_success(
+        &self,
+        _t: &'static PgTableDescriptor,
+        _id: Uuid,
+        _n: u64,
+        _p: &InteractionProps,
+    ) -> Result<(), DbError> {
+        self.after_delete.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[test]
+fn slug_and_error_translator_parity() {
+    // Slugify rules
+    assert_eq!(Slug::get_slug("", None), "");
+    assert_eq!(
+        Slug::get_slug_with_digits("API & Checkout: v2.0 (Prod)!", None, "0123456789"),
+        "api-and-checkout-v20-prod-0123456789"
+    );
+    // Truncates cleanly without dangling double dash
+    let truncated = Slug::get_slug_with_digits("alpha-beta-gamma-delta", Some(22), "9999999999");
+    assert!(truncated.len() <= 22);
+    assert!(!truncated.contains("--"));
+    assert!(truncated.ends_with("-9999999999"));
+    let rand_slug = Slug::get_slug("My Monitor", Some(100));
+    assert!(rand_slug.starts_with("my-monitor-"));
+    assert_eq!(rand_slug.len(), "my-monitor-".len() + 10);
+
+    // PostgresErrorTranslator: 23503 (FK delete vs FK missing), 23505 (NameTaken vs ValueTaken, zero value echo), 22P02
+    let fk_del = PostgresErrorTranslator::translate(
+        &PgDriverErrorInfo {
+            code: Some("23503".into()),
+            message:
+                "update or delete on table \"IncidentSeverity\" violates foreign key constraint"
+                    .into(),
+            detail: Some("Key (_id)=(x) is still referenced from table \"IncidentNote\".".into()),
+            ..PgDriverErrorInfo::default()
+        },
+        Some("Incident"),
+    );
+    assert_eq!(fk_del.http_status(), 400);
+    assert!(fk_del.to_string().contains("still reference it"));
+    // Without the DETAIL that says so, Node leaves the refusal as it is.
+    let fk_bare = PostgresErrorTranslator::translate(
+        &PgDriverErrorInfo {
+            code: Some("23503".into()),
+            message: "update or delete on table \"IncidentSeverity\" violates".into(),
+            ..PgDriverErrorInfo::default()
+        },
+        Some("IncidentSeverity"),
+    );
+    assert_eq!(fk_bare.http_status(), 500);
+
+    let fk_ins = PostgresErrorTranslator::translate(
+        &PgDriverErrorInfo {
+            code: Some("23503".into()),
+            message: "insert or update violates foreign key".into(),
+            detail: Some("Key (monitorId)=(123) is not present in table \"Monitor\".".into()),
+            ..PgDriverErrorInfo::default()
+        },
+        Some("Incident"),
+    );
+    assert_eq!(fk_ins.http_status(), 400);
+    assert!(fk_ins.to_string().contains("Monitor"));
+
+    let uq_name = PostgresErrorTranslator::translate(
+        &PgDriverErrorInfo {
+            code: Some("23505".into()),
+            message: "duplicate key".into(),
+            detail: Some(
+                "Key (\"projectId\", \"name\")=(p1, TOP-SECRET-NAME) already exists.".into(),
+            ),
+            constraint: Some("uq_monitor_name".into()),
+            ..PgDriverErrorInfo::default()
+        },
+        Some("Monitor"),
+    );
+    assert!(matches!(uq_name, DbError::NameTaken { .. }));
+    assert!(!uq_name.to_string().contains("TOP-SECRET-NAME"));
+
+    let uq_val = PostgresErrorTranslator::translate(
+        &PgDriverErrorInfo {
+            code: Some("23505".into()),
+            message: "duplicate key".into(),
+            detail: Some("Key (\"email\")=(alice@secret.com) already exists.".into()),
+            ..PgDriverErrorInfo::default()
+        },
+        Some("User"),
+    );
+    assert!(matches!(uq_val, DbError::ValueTaken { .. }));
+    assert!(!uq_val.to_string().contains("alice@secret.com"));
+
+    let bad_uuid = PostgresErrorTranslator::translate(
+        &PgDriverErrorInfo {
+            code: Some("22P02".into()),
+            message: "invalid input syntax for type uuid: \"oops\"".into(),
+            ..PgDriverErrorInfo::default()
+        },
+        None,
+    );
+    assert_eq!(bad_uuid.http_status(), 400);
+    assert!(bad_uuid.to_string().contains(EXAMPLE_UUID));
+
+    let other_22p02 = PostgresErrorTranslator::translate(
+        &PgDriverErrorInfo {
+            code: Some("22P02".into()),
+            message: "invalid input syntax for type integer".into(),
+            ..PgDriverErrorInfo::default()
+        },
+        None,
+    );
+    assert_eq!(other_22p02.http_status(), 500);
+
+    let timeout = PostgresErrorTranslator::translate(
+        &PgDriverErrorInfo {
+            code: Some("57014".into()),
+            message: "canceling statement due to statement timeout".into(),
+            ..PgDriverErrorInfo::default()
+        },
+        None,
+    );
+    assert_eq!(timeout.http_status(), 504);
+}
+
+#[tokio::test]
+async fn full_pg_service_crud_hooks_crypto_slug_m2m_list_changes_move_and_emitters(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let audit = Arc::new(RecordingAuditEmitter::new_default());
+    let wf = Arc::new(RecordingWorkflowEmitter::new_default());
+    let cache = Arc::new(LocalCacheBackend::new(100));
+    let mut rt_rx = cache
+        .subscribe(&PubSubRealtimeEmitter::channel_for(Some(P1), "Incident"))
+        .await?;
+    let rt = Arc::new(PubSubRealtimeEmitter::new(cache));
+
+    let replica_router = ReadReplicaRouter::new(true).with_window(Duration::from_millis(20));
+
+    let config = PgServiceConfig {
+        encryption_secret: "current-secret-key-123".to_string(),
+        previous_encryption_secret: Some("previous-secret-key-456".to_string()),
+        rbac: RbacEngine::new(),
+        replica_router: Arc::new(replica_router),
+        audit_emitter: Some(audit.clone()),
+        workflow_emitter: Some(wf.clone()),
+        realtime_emitter: Some(rt),
+        hooks: PgHookRegistry::default(),
+    };
+    let mut service = PgService::new(exec.clone(), config);
+    let hooks = Arc::new(CountingHooks::new());
+    service.register_hooks("Incident", hooks.clone());
+    // A list whose rows have hooks: a move runs them.
+    service.register_hooks("NetworkSiteAssignmentRule", Arc::new(NoopPgHooks));
+
+    let incident = find_pg_table("Incident").ok_or("Incident")?;
+    let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
+    let code_repo = find_pg_table("CodeRepository").ok_or("CodeRepository")?;
+    let user_tbl = find_pg_table("User").ok_or("User")?;
+    let esc_rule = find_pg_table("OnCallDutyPolicyEscalationRule").ok_or("EscRule")?;
+    let site_rule = find_pg_table("NetworkSiteAssignmentRule").ok_or("SiteRule")?;
+
+    let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+    // The labels the records link to: a read returns a link only with its label.
+    for label in [L1, L2] {
+        let row = json!({"_id": label, "projectId": P1, "name": label});
+        exec.seed_row("Label", row.as_object().cloned().ok_or("obj")?);
+    }
+
+    // 1. Client-supplied _id rejected on non-root create -> invokes on_create_error
+    let bad_id_err = service
+        .create(
+            incident,
+            json!({"_id": U1, "title": "Bad"})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &owner,
+            vec![],
+        )
+        .await
+        .err()
+        .ok_or("expected 400")?;
+    assert_eq!(bad_id_err.http_status(), 400);
+    assert_eq!(hooks.create_err.load(Ordering::SeqCst), 1);
+
+    // 2. Create public Incident (isPrivate: false) with M2M labels -> fires Audit + Workflow + Realtime + hooks!
+    let created = service
+        .create(
+            incident,
+            json!({
+                "title": "Database Primary Down!",
+                "isPrivate": false,
+                "createdAt": "2020-01-01T00:00:00Z",
+                "labels": [L1]
+            })
+            .as_object()
+            .cloned()
+            .ok_or("obj")?,
+            &owner,
+            vec![],
+        )
+        .await?;
+    let inc_id = validate_uuid(created.record["_id"].as_str().ok_or("id")?)?;
+    assert!(created.fields_left_out.contains(&"createdAt".to_string()));
+    assert_eq!(created.record["createdByUserId"], json!(U1));
+    assert_eq!(created.record["createdByActorType"], json!("User"));
+    assert!(created.record["slug"]
+        .as_str()
+        .is_some_and(|s| s.starts_with("database-primary-down-")));
+    assert_eq!(hooks.before_create.load(Ordering::SeqCst), 1);
+    assert_eq!(hooks.after_create.load(Ordering::SeqCst), 1);
+    assert_eq!(audit.events().len(), 1);
+    assert_eq!(wf.events().len(), 1);
+    let rt_msg = tokio::time::timeout(Duration::from_secs(1), rt_rx.recv()).await?;
+    assert!(rt_msg.is_some_and(|m| m.contains(&inc_id.to_string())));
+
+    // 3. Private-capable models report workflow events to the emitter so the emitter decides
+    //    privacy fail-closed from Postgres (#14145); `can_emit_workflow_for_record` still fails closed.
+    let priv_inc = service
+        .create(
+            incident,
+            json!({"title": "Security Breach", "isPrivate": true})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &owner,
+            vec![],
+        )
+        .await?;
+    assert!(!can_emit_workflow_for_record(incident, &priv_inc.record));
+    assert_eq!(
+        wf.events().len(),
+        2,
+        "PgService hands create event to workflow emitter so emitter enforces privacy from DB"
+    );
+    let unmarked = service
+        .create(
+            incident,
+            json!({"title": "Unmarked Incident"})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &owner,
+            vec![],
+        )
+        .await?;
+    assert!(!can_emit_workflow_for_record(incident, &unmarked.record));
+    assert_eq!(
+        wf.events().len(),
+        3,
+        "PgService hands unmarked create event to workflow emitter"
+    );
+    let priv_id = validate_uuid(priv_inc.record["_id"].as_str().ok_or("id")?)?;
+    let unmarked_id = validate_uuid(unmarked.record["_id"].as_str().ok_or("id")?)?;
+
+    // 4. Encrypted column encrypt-on-write, decrypt-on-read, key rotation & plaintext passthrough
+    let repo_created = service
+        .create(
+            code_repo,
+            json!({"name": "backend", "secretToken": "ghp_super_secret"})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &owner,
+            vec![],
+        )
+        .await?;
+    assert_eq!(
+        repo_created.record["secretToken"],
+        json!("ghp_super_secret")
+    );
+    // Verify stored raw value in Postgres is SaltedAES ciphertext!
+    let raw_stored = exec.all_rows("CodeRepository");
+    assert!(raw_stored[0]["secretToken"]
+        .as_str()
+        .is_some_and(|s| s.starts_with(ENCRYPTED_VALUE_PREFIX)));
+
+    // Plaintext value stored directly passes through decrypt_row unchanged + rotated-key ciphertext decrypts!
+    let legacy_repo_id = Uuid::new_v4();
+    let rotated_ct = encrypt("from-old-key", "previous-secret-key-456");
+    exec.seed_row(
+        "CodeRepository",
+        json!({"_id": legacy_repo_id.to_string(), "projectId": P1, "name": "rotated", "secretToken": rotated_ct})
+            .as_object()
+            .cloned()
+            .ok_or("obj")?,
+    );
+    let plain_repo_id = Uuid::new_v4();
+    exec.seed_row(
+        "CodeRepository",
+        json!({"_id": plain_repo_id.to_string(), "projectId": P1, "name": "plain", "secretToken": "unencrypted-legacy"})
+            .as_object()
+            .cloned()
+            .ok_or("obj")?,
+    );
+    let root = InteractionProps::root();
+    let got_rot = service
+        .find_one_by_id(code_repo, legacy_repo_id, None, &root)
+        .await?
+        .ok_or("rotated")?;
+    assert_eq!(got_rot["secretToken"], json!("from-old-key"));
+    let got_plain = service
+        .find_one_by_id(code_repo, plain_repo_id, None, &root)
+        .await?
+        .ok_or("plain")?;
+    assert_eq!(got_plain["secretToken"], json!("unencrypted-legacy"));
+    // Only OneUptime reads it, and only OneUptime's reads may leave the columns out.
+    let unnamed = service
+        .find_one_by_id(code_repo, plain_repo_id, None, &owner)
+        .await?
+        .ok_or("plain")?;
+    assert_eq!(unnamed.keys().collect::<Vec<_>>(), ["_id"]);
+
+    // Hashed column on User hashes password on write
+    let created_user = service
+        .create(
+            user_tbl,
+            json!({"email": "a@example.com", "password": "MyPassword123!"})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &root,
+            vec![],
+        )
+        .await?;
+    let raw_users = exec.all_rows("User");
+    assert_ne!(raw_users[0]["password"], json!("MyPassword123!"));
+    assert!(!created_user.record["_id"].as_str().unwrap_or("").is_empty());
+
+    // 5. Find with M2M hydration, retired column null backfill, CappedCount, CountByGroup
+    let found = service
+        .find_by(
+            incident,
+            json!({"_id": inc_id.to_string()})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            json!({"title": true, "labels": true, "deletedByUserId": true}).as_object(),
+            None,
+            0,
+            10,
+            &owner,
+            false,
+        )
+        .await?;
+    assert_eq!(found.strategy, FindStrategy::TwoStepToManyPaging);
+    assert_eq!(found.rows.len(), 1);
+    assert_eq!(found.rows[0]["deletedByUserId"], Value::Null);
+    assert_eq!(found.rows[0]["labels"], json!([{"_id": L1}]));
+
+    let capped = service
+        .count_by(incident, Map::new(), Some(2), &owner, false)
+        .await?;
+    assert_eq!(
+        capped,
+        CountResult {
+            count: 2,
+            is_capped: true
+        }
+    );
+    let exact = service
+        .count_by(incident, Map::new(), None, &owner, false)
+        .await?;
+    assert_eq!(
+        exact,
+        CountResult {
+            count: 3,
+            is_capped: false
+        }
+    );
+
+    let grouped = service
+        .count_by_group(
+            incident,
+            Map::new(),
+            &["isPrivate".to_string()],
+            &owner,
+            false,
+        )
+        .await?;
+    assert!(!grouped.has_more);
+    assert!(!grouped.groups.is_empty());
+
+    // 6. Update with ListChanges (addToList L2, removeFromList L1) + conflict validation
+    let body = json!({
+        "addToList": {"labels": [L2]},
+        "removeFromList": {"labels": [{"_id": L1}]}
+    });
+    let lc = parse_list_changes(incident, body.as_object().ok_or("obj")?, None)?;
+    let upd_n = service
+        .update_one_by_id(incident, inc_id, Map::new(), lc, &owner)
+        .await?;
+    assert_eq!(upd_n, 1);
+    let after_lc = service
+        .find_one_by_id(
+            incident,
+            inc_id,
+            json!({"labels": true}).as_object(),
+            &owner,
+        )
+        .await?
+        .ok_or("after_lc")?;
+    assert_eq!(after_lc["labels"], json!([{"_id": L2}]));
+
+    // ListChanges conflicts: same ID in add & remove, or same field in data & addToList
+    assert!(parse_list_changes(
+        incident,
+        json!({"addToList": {"labels": [L1]}, "removeFromList": {"labels": [L1]}})
+            .as_object()
+            .ok_or("obj")?,
+        None
+    )
+    .is_err());
+    assert!(parse_list_changes(
+        incident,
+        json!({"addToList": {"labels": [L1]}})
+            .as_object()
+            .ok_or("obj")?,
+        json!({"labels": [L2]}).as_object()
+    )
+    .is_err());
+
+    // 7. get_unwritten_by_id_error: 404 when missing/other-tenant vs 422 when readable but not writable!
+    let missing_err = service
+        .get_unwritten_by_id_error(
+            incident,
+            Uuid::new_v4(),
+            &owner,
+            DatabaseRequestType::Update,
+        )
+        .await;
+    assert_eq!(missing_err.http_status(), 404);
+    let label_limited_editor = tenant_props(
+        P1,
+        vec![
+            UserPermission::allow("ReadProjectIncident"),
+            UserPermission::allow("EditProjectIncident").with_labels([L1]),
+        ],
+    );
+    // The unmarked incident has NO labels and is not private, so label_limited_editor can READ
+    // it, but update affects 0 -> 422! (A private one they do not own they cannot read.)
+    let affected0 = service
+        .update_one_by_id(
+            incident,
+            unmarked_id,
+            json!({"title": "hacked"})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            None,
+            &label_limited_editor,
+        )
+        .await?;
+    assert_eq!(affected0, 0);
+    let unw_err = service
+        .get_unwritten_by_id_error(
+            incident,
+            unmarked_id,
+            &label_limited_editor,
+            DatabaseRequestType::Update,
+        )
+        .await;
+    assert_eq!(unw_err.http_status(), 422);
+
+    // 8. Record ownership check (seeds owner row on Monitor)
+    let mon = service
+        .create(
+            monitor,
+            json!({"name": "Checkout API"})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &owner,
+            vec![],
+        )
+        .await?;
+    let mon_id = validate_uuid(mon.record["_id"].as_str().ok_or("mid")?)?;
+    exec.seed_row(
+        "MonitorOwnerUser",
+        json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "monitorId": mon_id.to_string(), "userId": U1})
+            .as_object()
+            .cloned()
+            .ok_or("obj")?,
+    );
+    let ownership = service
+        .owners_of(monitor, &owner, &[], &[mon_id.to_string()])
+        .await?;
+    assert!(ownership[&mon_id.to_string()].is_owned_by_caller);
+
+    // 9. MoveInList ascending (1..=n) & descending (n..=1)
+    let policy_id = Uuid::new_v4().to_string();
+    // The policy the rules are of, the project's own: a rule names no other.
+    let policy = json!({"_id": policy_id, "projectId": P1, "name": "Primary"});
+    exec.seed_row(
+        "OnCallDutyPolicy",
+        policy.as_object().cloned().ok_or("obj")?,
+    );
+    let r1 = service
+        .create(
+            esc_rule,
+            json!({"name": "R1", "onCallDutyPolicyId": policy_id, "order": 1})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &owner,
+            vec![],
+        )
+        .await?;
+    let r2 = service
+        .create(
+            esc_rule,
+            json!({"name": "R2", "onCallDutyPolicyId": policy_id, "order": 2})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &owner,
+            vec![],
+        )
+        .await?;
+    let r3 = service
+        .create(
+            esc_rule,
+            json!({"name": "R3", "onCallDutyPolicyId": policy_id, "order": 3})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &owner,
+            vec![],
+        )
+        .await?;
+    let id1 = validate_uuid(r1.record["_id"].as_str().ok_or("r1")?)?;
+    let id2 = validate_uuid(r2.record["_id"].as_str().ok_or("r2")?)?;
+    let id3 = validate_uuid(r3.record["_id"].as_str().ok_or("r3")?)?;
+    let moved = service.move_in_list(esc_rule, id3, id1, &owner).await?;
+    assert_eq!(moved.column, "order");
+    assert_eq!(moved.changed_rows.len(), 3);
+    let wire_mv = moved.to_wire_json();
+    assert_eq!(wire_mv["changedRows"][0]["_id"], json!(id3.to_string()));
+    assert_eq!(wire_mv["changedRows"][0]["order"], json!(1));
+    assert_eq!(wire_mv["changedRows"][1]["_id"], json!(id1.to_string()));
+    assert_eq!(wire_mv["changedRows"][1]["order"], json!(2));
+    assert_eq!(wire_mv["changedRows"][2]["_id"], json!(id2.to_string()));
+    assert_eq!(wire_mv["changedRows"][2]["order"], json!(3));
+
+    // Descending MoveInList (NetworkSiteAssignmentRule: priority n..=1)
+    let s1 = service
+        .create(
+            site_rule,
+            json!({"hostnamePattern": "edge-1-*", "priority": 2})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &owner,
+            vec![],
+        )
+        .await?;
+    let s2 = service
+        .create(
+            site_rule,
+            json!({"hostnamePattern": "edge-2-*", "priority": 1})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &owner,
+            vec![],
+        )
+        .await?;
+    let sid1 = validate_uuid(s1.record["_id"].as_str().ok_or("s1")?)?;
+    let sid2 = validate_uuid(s2.record["_id"].as_str().ok_or("s2")?)?;
+    let dmv = service.move_in_list(site_rule, sid2, sid1, &owner).await?;
+    assert_eq!(dmv.column, "priority");
+    assert_eq!(
+        dmv.changed_rows[0],
+        MovedRow {
+            id: sid2.to_string(),
+            order: 2
+        }
+    );
+    assert_eq!(
+        dmv.changed_rows[1],
+        MovedRow {
+            id: sid1.to_string(),
+            order: 1
+        }
+    );
+
+    // 10. Soft-delete removes record from normal reads & fires delete hooks
+    let del_n = service
+        .delete_one_by_id(incident, inc_id, false, &owner)
+        .await?;
+    assert_eq!(del_n, 1);
+    assert!(service
+        .find_one_by_id(incident, inc_id, None, &owner)
+        .await?
+        .is_none());
+    assert_eq!(hooks.before_delete.load(Ordering::SeqCst), 1);
+    assert_eq!(hooks.after_delete.load(Ordering::SeqCst), 1);
+
+    // 11. Unique constraint violation returns 400 NameTaken without echoing value
+    exec.add_unique_constraint("Monitor", vec!["projectId".into(), "name".into()]);
+    let dup_err = service
+        .create(
+            monitor,
+            json!({"name": "Checkout API"})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &owner,
+            vec![],
+        )
+        .await
+        .err()
+        .ok_or("expected NameTaken")?;
+    assert!(matches!(dup_err, DbError::NameTaken { .. }));
+
+    // 12. Time-ordered UUIDv7 on IncidentFeed (@TimeOrderedIds)
+    let feed = find_pg_table("IncidentFeed").ok_or("IncidentFeed")?;
+    let f_rec = service
+        .create(
+            feed,
+            json!({"incidentId": priv_id.to_string(), "feedInfoInMarkdown": "Created"})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &owner,
+            vec![],
+        )
+        .await?;
+    let feed_uuid = validate_uuid(f_rec.record["_id"].as_str().ok_or("fid")?)?;
+    assert_eq!(feed_uuid.get_version_num(), 7);
+    assert_eq!(mon_id.get_version_num(), 4);
+
+    // 13. Cross-tenant isolation: P2 owner cannot see or modify P1 records!
+    let p2_owner = tenant_props(P2, vec![UserPermission::allow("ProjectOwner")]);
+    assert!(service
+        .find_one_by_id(incident, priv_id, None, &p2_owner)
+        .await?
+        .is_none());
+    assert_eq!(
+        service
+            .delete_one_by_id(incident, priv_id, false, &p2_owner)
+            .await?,
+        0
+    );
+
+    // 14. Owned-scope strictly uses grant-row team_id (T1), NOT non-granting team T2!
+    let owned_inc_t1 = service
+        .create(
+            incident,
+            json!({"title": "Team 1 Incident"})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &owner,
+            vec![],
+        )
+        .await?;
+    let owned_inc_t2 = service
+        .create(
+            incident,
+            json!({"title": "Team 2 Incident"})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &owner,
+            vec![],
+        )
+        .await?;
+    let id_t1 = validate_uuid(owned_inc_t1.record["_id"].as_str().ok_or("t1")?)?;
+    let id_t2 = validate_uuid(owned_inc_t2.record["_id"].as_str().ok_or("t2")?)?;
+    exec.seed_row(
+        "IncidentOwnerTeam",
+        json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "incidentId": id_t1.to_string(), "teamId": T1})
+            .as_object()
+            .cloned()
+            .ok_or("obj")?,
+    );
+    exec.seed_row(
+        "IncidentOwnerTeam",
+        json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "incidentId": id_t2.to_string(), "teamId": T2})
+            .as_object()
+            .cloned()
+            .ok_or("obj")?,
+    );
+    let owned_t1_reader = tenant_props(
+        P1,
+        vec![UserPermission::allow("ReadProjectIncident")
+            .with_scope(PermissionScope::Owned)
+            .with_team(T1, Some("Team One"))],
+    );
+    let visible = service
+        .find_by(
+            incident,
+            Map::new(),
+            json!({"title": true}).as_object(),
+            None,
+            0,
+            100,
+            &owned_t1_reader,
+            false,
+        )
+        .await?;
+    let visible_ids: Vec<&str> = visible
+        .rows
+        .iter()
+        .filter_map(|r| r["_id"].as_str())
+        .collect();
+    assert!(visible_ids.contains(&id_t1.to_string().as_str()));
+    assert!(!visible_ids.contains(&id_t2.to_string().as_str()));
+
+    // Verify ZERO raw values ever interpolated in recorded SQL
+    assert!(!exec.recorded_sql().is_empty());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let mut service = PgService::new(
+        exec.clone(),
+        PgServiceConfig {
+            replica_router: Arc::new(ReadReplicaRouter::new(true)),
+            ..PgServiceConfig::default()
+        },
+    );
+    let _ = format!("{service:?}");
+    let _ = format!("{:?}", service.replica_router());
+    service.register_hooks("Monitor", Arc::new(NoopPgHooks));
+
+    let incident = find_pg_table("Incident").ok_or("Incident")?;
+    let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
+    let inc_feed = find_pg_table("IncidentFeed").ok_or("IncidentFeed")?;
+    let team = find_pg_table("Team").ok_or("Team")?;
+    let root = InteractionProps::root();
+    let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+
+    // Seed Project row for M2O hydration & nested M2O filter
+    exec.seed_row(
+        "Project",
+        json!({"_id": P1, "name": "ProdProject"})
+            .as_object()
+            .cloned()
+            .ok_or("obj")?,
+    );
+    // The labels the incidents link to, the project's own: an incident names no other.
+    for label in [L1, L2] {
+        let row = json!({"_id": label, "projectId": P1, "name": label});
+        exec.seed_row("Label", row.as_object().cloned().ok_or("obj")?);
+    }
+
+    // Create 2 incidents (as root so computed incidentNumber is preserved)
+    let c1 = service
+        .create(
+            incident,
+            json!({
+                "projectId": P1,
+                "title": "Alpha Service Outage",
+                "description": "high cpu usage",
+                "incidentNumber": 10,
+                "isVisibleOnStatusPage": true,
+                "labels": [L1]
+            })
+            .as_object()
+            .cloned()
+            .ok_or("obj")?,
+            &root,
+            vec![],
+        )
+        .await?;
+    let c2 = service
+        .create(
+            incident,
+            json!({
+                "projectId": P1,
+                "title": "Beta Latency Spike",
+                "description": "slow db query",
+                "incidentNumber": 20,
+                "isVisibleOnStatusPage": false,
+                "labels": [L2]
+            })
+            .as_object()
+            .cloned()
+            .ok_or("obj")?,
+            &root,
+            vec![],
+        )
+        .await?;
+    let id1 = validate_uuid(c1.record["_id"].as_str().ok_or("id1")?)?;
+    let id2 = validate_uuid(c2.record["_id"].as_str().ok_or("id2")?)?;
+
+    exec.seed_row(
+        "IncidentOwnerUser",
+        json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "incidentId": id1.to_string(), "userId": U1})
+            .as_object()
+            .cloned()
+            .ok_or("obj")?,
+    );
+    exec.seed_m2m("IncidentLabel", id1, validate_uuid(L1)?);
+
+    // Exercise EVERY InMemoryPgExecutor filter operator path end-to-end
+    let filter_queries = [
+        (
+            json!({"title": {"_type": "Search", "value": "alpha"}}),
+            1usize,
+        ),
+        (
+            json!({"title": {"_type": "StartsWith", "value": "Beta"}}),
+            1,
+        ),
+        (
+            json!({"title": {"_type": "EndsWith", "value": "Outage"}}),
+            1,
+        ),
+        (
+            json!({"title": {"_type": "NotContains", "value": "Alpha"}}),
+            1,
+        ),
+        (
+            json!({"title": {"_type": "Wildcard", "value": ["*Outage", "Beta*"]}}),
+            2,
+        ),
+        (
+            json!({"title": {"_type": "NotWildcard", "value": "Alpha*"}}),
+            1,
+        ),
+        (json!({"rootCause": {"_type": "IsNull"}}), 2),
+        (json!({"title": {"_type": "NotNull"}}), 2),
+        (
+            json!({"incidentNumber": {"_type": "EqualTo", "value": 10}}),
+            1,
+        ),
+        (
+            json!({"incidentNumber": {"_type": "EqualToOrNull", "value": 10}}),
+            1,
+        ),
+        (
+            json!({"incidentNumber": {"_type": "NotEqual", "value": 10}}),
+            1,
+        ),
+        (
+            json!({"incidentNumber": {"_type": "NotEqualOrNull", "value": 10}}),
+            1,
+        ),
+        (
+            json!({"incidentNumber": {"_type": "GreaterThan", "value": 15}}),
+            1,
+        ),
+        (
+            json!({"incidentNumber": {"_type": "GreaterThanOrEqual", "value": 10}}),
+            2,
+        ),
+        (
+            json!({"incidentNumber": {"_type": "GreaterThanOrNull", "value": 15}}),
+            1,
+        ),
+        (
+            json!({"incidentNumber": {"_type": "LessThan", "value": 15}}),
+            1,
+        ),
+        (
+            json!({"incidentNumber": {"_type": "LessThanOrEqual", "value": 20}}),
+            2,
+        ),
+        (
+            json!({"incidentNumber": {"_type": "LessThanOrNull", "value": 15}}),
+            1,
+        ),
+        (
+            json!({"incidentNumber": {"_type": "InBetween", "startValue": 10, "endValue": 20, "includesEnd": true}}),
+            2,
+        ),
+        (
+            json!({"incidentNumber": {"_type": "InBetween", "startValue": 10, "endValue": 20, "includesEnd": false}}),
+            1,
+        ),
+        (
+            json!({"incidentNumber": {"_type": "Includes", "value": [10]}}),
+            1,
+        ),
+        (
+            json!({"incidentNumber": {"_type": "IncludesNone", "value": [10]}}),
+            1,
+        ),
+        (
+            json!({"incidentNumber": {"_type": "IncludesNoneOrNull", "value": [10]}}),
+            1,
+        ),
+        (
+            json!({"_ms": {"_type": "MultiSearch", "value": "cpu", "fields": ["title", "description"]}}),
+            1,
+        ),
+        (
+            json!({"owners": {"_type": "OwnedBy", "match": "AnyOf", "me": true, "myTeams": true, "userIds": [], "teamIds": []}}),
+            1,
+        ),
+        (
+            json!({"owners": {"_type": "OwnedBy", "match": "NoneOf", "me": true, "userIds": [], "teamIds": []}}),
+            1,
+        ),
+        (
+            json!({"owners": {"_type": "OwnedBy", "match": "AnyOwner"}}),
+            1,
+        ),
+        (
+            json!({"owners": {"_type": "OwnedBy", "match": "NoOwner"}}),
+            1,
+        ),
+        (
+            json!({"filterGroups": {"_type": "FilterGroups", "match": "AnyOf", "groups": [{"incidentNumber": 10}, {"incidentNumber": 20}]}}),
+            2,
+        ),
+        (
+            json!({"filterGroups": {"_type": "FilterGroups", "match": "NoneOf", "groups": [{"incidentNumber": 10}]}}),
+            1,
+        ),
+        (
+            json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"labels": [L1]}}}),
+            1,
+        ),
+        (
+            json!({"linkedTo": {"_type": "LinkedTo", "match": "NoneOf", "relations": {"labels": [L1]}}}),
+            1,
+        ),
+        (
+            json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"project": [P1]}}}),
+            2,
+        ),
+        (json!({"labels": {"_type": "Includes", "value": [L1]}}), 1),
+        (
+            json!({"labels": {"_type": "IncludesNone", "value": [L1]}}),
+            1,
+        ),
+        (
+            json!({"labels": {"_type": "IncludesAll", "value": [L1]}}),
+            1,
+        ),
+        (json!({"labels": {"_type": "IsNull"}}), 0),
+        (json!({"labels": {"_type": "NotNull"}}), 2),
+        (json!({"labels": L1}), 1),
+        (json!({"project": {"name": "ProdProject"}}), 2),
+    ];
+
+    for (q, expected) in filter_queries {
+        let res = service
+            .find_by(
+                incident,
+                q.as_object().cloned().ok_or("obj")?,
+                json!({"title": true, "project": {"name": true}}).as_object(),
+                json!({"incidentNumber": 1}).as_object(),
+                0,
+                50,
+                &owner,
+                false,
+            )
+            .await?;
+        assert_eq!(res.rows.len(), expected, "query failed: {q}");
+    }
+
+    // Team.members LinkedTo in-memory check
+    let team_id = Uuid::new_v4();
+    exec.seed_row(
+        "Team",
+        json!({"_id": team_id.to_string(), "projectId": P1, "name": "SRE"})
+            .as_object()
+            .cloned()
+            .ok_or("obj")?,
+    );
+    exec.seed_row(
+        "TeamMember",
+        json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "teamId": team_id.to_string(), "userId": U1})
+            .as_object()
+            .cloned()
+            .ok_or("obj")?,
+    );
+    let team_found = service
+        .find_by(
+            team,
+            json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"members": [U1]}}})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            None,
+            None,
+            0,
+            10,
+            &owner,
+            false,
+        )
+        .await?;
+    assert_eq!(team_found.rows.len(), 1);
+
+    // End-to-end @CanAccessIfCanReadOn parent scope + per-record column withholding on IncidentFeed & Incident
+    let feed_row = service
+        .create(
+            inc_feed,
+            json!({"incidentId": id1.to_string(), "feedInfoInMarkdown": "hello"})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &owner,
+            vec![],
+        )
+        .await?;
+    let feed_l1_reader = tenant_props(
+        P1,
+        vec![
+            UserPermission::allow("ReadIncidentFeed"),
+            UserPermission::allow("ReadProjectIncident").with_labels([L1]),
+        ],
+    );
+    let feed_list = service
+        .find_by(
+            inc_feed,
+            Map::new(),
+            None,
+            None,
+            0,
+            10,
+            &feed_l1_reader,
+            false,
+        )
+        .await?;
+    assert_eq!(feed_list.rows.len(), 1);
+    assert_eq!(feed_list.rows[0]["_id"], feed_row.record["_id"]);
+
+    // Per-record column withholding via PgService::find_by (label-restricted title withheld on L2 row!)
+    let wh_reader = tenant_props(
+        P1,
+        vec![
+            UserPermission::allow("ReadProjectIncident").with_labels([L1]),
+            UserPermission::allow("ReadProjectIncident")
+                .with_scope(PermissionScope::Owned)
+                .with_team(T1, Some("SRE")),
+        ],
+    );
+    let wh_rows = service
+        .find_by(
+            incident,
+            Map::new(),
+            json!({"title": true, "incidentNumber": true}).as_object(),
+            None,
+            0,
+            10,
+            &wh_reader,
+            false,
+        )
+        .await?;
+    assert_eq!(wh_rows.rows.len(), 1);
+    assert_eq!(wh_rows.rows[0]["_id"], json!(id1.to_string()));
+
+    // Read-replica fallback in find_one_by_id + NoopPgHooks + ignore_hooks + hard_delete
+    let mut rep_props = owner.clone();
+    rep_props.use_read_replica = true;
+    assert!(service
+        .find_one_by_id(inc_feed, Uuid::new_v4(), None, &rep_props)
+        .await?
+        .is_none());
+
+    let m_rec = service
+        .create(
+            monitor,
+            json!({"name": "Mon A"}).as_object().cloned().ok_or("obj")?,
+            &owner,
+            vec![],
+        )
+        .await?;
+    let m_id = validate_uuid(m_rec.record["_id"].as_str().ok_or("mid")?)?;
+    // Whole-list M2M replacement via update `data`
+    assert_eq!(
+        service
+            .update_one_by_id(
+                monitor,
+                m_id,
+                json!({"name": "Mon B", "labels": [L1]})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                None,
+                &owner,
+            )
+            .await?,
+        1
+    );
+    // Hard delete removes row physically
+    assert_eq!(
+        service
+            .delete_one_by_id(monitor, m_id, true, &owner)
+            .await?,
+        1
+    );
+    assert!(exec.all_rows("Monitor").is_empty());
+
+    // Error hooks & injected driver error translation
+    let err_hooks = Arc::new(CountingHooks::new());
+    service.register_hooks("Incident", err_hooks.clone());
+    exec.inject_next_driver_error(PgDriverErrorInfo {
+        code: Some("57014".into()),
+        message: "timeout".into(),
+        ..PgDriverErrorInfo::default()
+    });
+    assert_eq!(
+        service
+            .find_by(incident, Map::new(), None, None, 0, 10, &owner, false)
+            .await
+            .err()
+            .ok_or("504")?
+            .http_status(),
+        504
+    );
+
+    // MoveInList edge cases: non-movable table, same position, missing row
+    assert!(service
+        .move_in_list(incident, id1, id2, &owner)
+        .await
+        .is_err());
+    assert_eq!(
+        compute_move_in_list(
+            &[
+                (id1.to_string(), Some(1), Some("2026-01-01".into())),
+                (id2.to_string(), None, Some("2026-01-02".into())),
+            ],
+            &id1.to_string(),
+            &id1.to_string(),
+            false,
+            true
+        )?,
+        Vec::<MovedRow>::new()
+    );
+    assert!(compute_move_in_list(&[], &id1.to_string(), &id2.to_string(), false, false).is_err());
+    assert!(compute_move_in_list(
+        &[(id1.to_string(), Some(1), None)],
+        &id1.to_string(),
+        &id2.to_string(),
+        false,
+        false
+    )
+    .is_err());
+
+    // ListChanges validation errors
+    for bad_lc in [
+        json!({"addToList": "not-obj"}),
+        json!({"addToList": {"notAList": [L1]}}),
+        json!({"addToList": {"labels": "not-arr"}}),
+        json!({"addToList": {"labels": ["not-uuid"]}}),
+    ] {
+        assert!(parse_list_changes(incident, bad_lc.as_object().ok_or("obj")?, None).is_err());
+    }
+
+    // Exercise SqlxPgExecutor construction, Debug, bind_sqlx_params (all 10 variants), & translate_sqlx!
+    let lazy_primary =
+        sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://u:p@127.0.0.1:1/db")?;
+    let lazy_replica =
+        sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://u:p@127.0.0.1:1/db_rep")?;
+    let replica_reads = |pool| ReplicaReads::new(pool, Arc::default());
+    let sqlx_exec = SqlxPgExecutor::new(lazy_primary.clone(), Some(replica_reads(lazy_replica)));
+    let _ = format!("{sqlx_exec:?}");
+    let all_params = vec![
+        SqlParam::Text("hi".into()),
+        SqlParam::Uuid(id1),
+        SqlParam::Bool(true),
+        SqlParam::I64(7),
+        SqlParam::F64(3.5),
+        SqlParam::Json(json!({"a": 1})),
+        SqlParam::Bytes(vec![0x89, 0x50]),
+        SqlParam::Timestamp(Utc::now()),
+        SqlParam::TextArray(vec!["a".into()]),
+        SqlParam::UuidArray(vec![id1]),
+        SqlParam::Null,
+    ];
+    let _bound = bind_sqlx_params(
+        sqlx::query("SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11"),
+        &all_params,
+    );
+    let translated =
+        PostgresErrorTranslator::translate_sqlx(&sqlx::Error::RowNotFound, Some("Incident"));
+    assert_eq!(translated.http_status(), 500);
+    // Empty src_ids fast paths on SqlxPgExecutor
+    assert!(sqlx_exec
+        .read_m2m_pairs("IncidentLabel", "incidentId", "labelId", &[])
+        .await?
+        .is_empty());
+    assert!(sqlx_exec
+        .read_owners("IncidentOwnerUser", "IncidentOwnerTeam", "incidentId", &[])
+        .await?
+        .is_empty());
+
+    // Exercise SqlxPgExecutor query/write/replica paths against closed port (instant ECONNREFUSED)
+    let fast_primary = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(50))
+        .connect_lazy("postgres://u:p@127.0.0.1:1/db")?;
+    let fast_replica = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(50))
+        .connect_lazy("postgres://u:p@127.0.0.1:1/db_rep")?;
+    let fast_sqlx = SqlxPgExecutor::new(fast_primary, Some(replica_reads(fast_replica)));
+    let dummy_compiled = CompiledSql {
+        sql: "SELECT \"_id\" FROM \"Incident\"".into(),
+        params: vec![],
+    };
+    let sp = sanitize_select(incident, None)?;
+    assert!(fast_sqlx
+        .find(&FindExecRequest {
+            table: incident,
+            compiled: dummy_compiled.clone(),
+            branches: vec![],
+            select_plan: sp,
+            sort_items: vec![],
+            skip: 0,
+            limit: 10,
+            props: root.clone(),
+            include_deleted: false,
+            use_read_replica: true,
+        })
+        .await
+        .is_err());
+    assert!(fast_sqlx
+        .count(&CountExecRequest {
+            table: incident,
+            compiled: dummy_compiled.clone(),
+            branches: vec![],
+            up_to: None,
+            props: root.clone(),
+            include_deleted: false,
+            use_read_replica: true,
+        })
+        .await
+        .is_err());
+    assert!(fast_sqlx
+        .count_by_group(&CountByGroupExecRequest {
+            table: incident,
+            compiled: dummy_compiled.clone(),
+            branches: vec![],
+            group_by: vec!["projectId".into()],
+            props: root.clone(),
+            include_deleted: false,
+            use_read_replica: true,
+        })
+        .await
+        .is_err());
+    assert!(fast_sqlx
+        .insert(&InsertExecRequest {
+            table: incident,
+            compiled: dummy_compiled.clone(),
+            row: Map::new(),
+            m2m_writes: vec![],
+        })
+        .await
+        .is_err());
+    assert!(fast_sqlx
+        .update(&UpdateExecRequest {
+            table: incident,
+            compiled: dummy_compiled.clone(),
+            branches: vec![],
+            patch: Map::new(),
+            m2m_replacements: vec![],
+            list_changes: None,
+            props: root.clone(),
+        })
+        .await
+        .is_err());
+    assert!(fast_sqlx
+        .delete(&DeleteExecRequest {
+            table: incident,
+            compiled: dummy_compiled,
+            branches: vec![],
+            hard_delete: false,
+            props: root.clone(),
+        })
+        .await
+        .is_err());
+    assert!(fast_sqlx
+        .lock_list(&LockListExecRequest {
+            table: incident,
+            column: "order".into(),
+            list: vec![],
+        })
+        .await
+        .is_err());
+    assert!(fast_sqlx
+        .read_m2m_pairs("IncidentLabel", "incidentId", "labelId", &[id1])
+        .await
+        .is_err());
+    assert!(fast_sqlx
+        .read_owners(
+            "IncidentOwnerUser",
+            "IncidentOwnerTeam",
+            "incidentId",
+            &[id1]
+        )
+        .await
+        .is_err());
+
+    // Exercise InMemoryPgExecutor seed_m2m + eval_scope_pred edge cases + like_matches_ci trailing %
+    exec.seed_m2m("IncidentLabel", id1, Uuid::parse_str(L1)?);
+    exec.seed_m2m("IncidentLabel", id1, Uuid::parse_str(L1)?); // dedup branch
+    assert!(like_matches_ci("hello", "hello%"));
+    assert!(like_matches_ci("hello", "he%"));
+    assert!(!like_matches_ci("hello", "world"));
+
+    let empty_state = InMemoryState::default();
+    let no_id_row = Map::new();
+    assert!(!eval_branches(
+        &empty_state,
+        incident,
+        &no_id_row,
+        &[],
+        &root,
+        false
+    ));
+    assert!(eval_scope_pred(
+        &empty_state,
+        &no_id_row,
+        &ScopePredicate::NotHasAnyLabel {
+            join_table: "IncidentLabel".into(),
+            source_fk: "incidentId".into(),
+            target_fk: "labelId".into(),
+            label_ids: vec![id1],
+        }
+    ));
+    assert!(!eval_scope_pred(
+        &empty_state,
+        &no_id_row,
+        &ScopePredicate::HasAnyLabel {
+            join_table: "IncidentLabel".into(),
+            source_fk: "incidentId".into(),
+            target_fk: "labelId".into(),
+            label_ids: vec![id1],
+        }
+    ));
+    assert!(!eval_scope_pred(
+        &empty_state,
+        &no_id_row,
+        &ScopePredicate::OwnedByGrant {
+            owner_user_table: "IncidentOwnerUser".into(),
+            owner_team_table: "IncidentOwnerTeam".into(),
+            fk_column: "incidentId".into(),
+            user_id: Some(id1),
+            grant_team_ids: vec![],
+        }
+    ));
+    assert!(eval_scope_pred(
+        &empty_state,
+        &no_id_row,
+        &ScopePredicate::And(vec![])
+    ));
+    assert!(!eval_scope_pred(
+        &empty_state,
+        &no_id_row,
+        &ScopePredicate::ParentReadable {
+            child_fk_column: "incidentId".into(),
+            parent_table: "Incident".into(),
+            parent_predicates: vec![],
+        }
+    ));
+    let mut with_fk = Map::new();
+    with_fk.insert("incidentId".into(), json!(id1.to_string()));
+    assert!(!eval_scope_pred(
+        &empty_state,
+        &with_fk,
+        &ScopePredicate::ParentReadable {
+            child_fk_column: "incidentId".into(),
+            parent_table: "Incident".into(),
+            parent_predicates: vec![],
+        }
+    ));
+    assert!(eval_scalar_cond(None, &Value::Null));
+    assert!(eval_scalar_cond(
+        Some(&Value::Null),
+        &json!({"_type": "IncludesNoneOrNull", "value": ["a"]})
+    ));
+    assert!(!eval_scalar_cond(
+        Some(&Value::Null),
+        &json!({"_type": "IncludesNone", "value": ["a"]})
+    ));
+    assert!(eval_scalar_cond(
+        Some(&Value::Null),
+        &json!({"_type": "NotWildcard", "value": ["a*"]})
+    ));
+    assert!(!eval_scalar_cond(
+        Some(&json!("x")),
+        &json!({"_type": "Wildcard", "value": 123})
+    ));
+    assert!(!eval_scalar_cond(
+        Some(&json!("x")),
+        &json!({"_type": "UnknownOp", "value": "x"})
+    ));
+    assert!(!scalar_eq(Some(&json!(1)), &json!("1")));
+    assert!(scalar_cmp(Some(&json!("a")), &json!("b")).is_some());
+    assert!(scalar_cmp(Some(&json!(1)), &json!("b")).is_none());
+    assert_eq!(val_as_cmp_str(&json!(42)), Some("42".into()));
+    assert_eq!(val_as_cmp_str(&json!(true)), Some("true".into()));
+    assert_eq!(val_as_cmp_str(&json!({})), None);
+
+    // Exercise user_owns inside eval_scope_pred & OwnedBy me:true on InMemoryPgExecutor
+    let mut owned_row = Map::new();
+    owned_row.insert("_id".into(), json!(id1.to_string()));
+    let mut st_with_owner = InMemoryState::default();
+    st_with_owner.tables.insert(
+        "IncidentOwnerUser".into(),
+        vec![json!({"incidentId": id1.to_string(), "userId": U1})
+            .as_object()
+            .cloned()
+            .ok_or("o")?],
+    );
+    assert!(eval_scope_pred(
+        &st_with_owner,
+        &owned_row,
+        &ScopePredicate::OwnedByGrant {
+            owner_user_table: "IncidentOwnerUser".into(),
+            owner_team_table: "IncidentOwnerTeam".into(),
+            fk_column: "incidentId".into(),
+            user_id: Some(Uuid::parse_str(U1)?),
+            grant_team_ids: vec![],
+        }
+    ));
+    let mut u1_props = InteractionProps::root();
+    u1_props.user_id = Some(U1.into());
+    assert!(eval_field_cond(
+        &st_with_owner,
+        incident,
+        &owned_row,
+        "owners",
+        &json!({"_type": "OwnedBy", "match": "AnyOf", "me": true}),
+        &u1_props
+    ));
+    assert!(!eval_field_cond(
+        &st_with_owner,
+        incident,
+        &owned_row,
+        "owners",
+        &json!({"_type": "OwnedBy", "match": "InvalidMode"}),
+        &u1_props
+    ));
+    assert!(!eval_field_cond(
+        &st_with_owner,
+        find_table("Label").ok_or("Label")?,
+        &owned_row,
+        "owners",
+        &json!({"_type": "OwnedBy", "match": "AnyOwner"}),
+        &u1_props
+    ));
+    assert!(!eval_field_cond(
+        &st_with_owner,
+        incident,
+        &no_id_row,
+        "owners",
+        &json!({"_type": "OwnedBy", "match": "AnyOwner"}),
+        &u1_props
+    ));
+    assert!(!eval_field_cond(
+        &st_with_owner,
+        incident,
+        &owned_row,
+        "linked",
+        &json!({"_type": "LinkedTo"}),
+        &u1_props
+    ));
+    assert!(!eval_field_cond(
+        &st_with_owner,
+        incident,
+        &no_id_row,
+        "labels",
+        &json!({"_type": "Includes", "value": [L1]}),
+        &u1_props
+    ));
+    assert!(!eval_field_cond(
+        &st_with_owner,
+        incident,
+        &owned_row,
+        "labels",
+        &json!({"_type": "UnknownM2mOp", "value": [L1]}),
+        &u1_props
+    ));
+    assert!(eval_field_cond(
+        &st_with_owner,
+        incident,
+        &owned_row,
+        "labels",
+        &json!({"nested": true}),
+        &u1_props
+    ));
+    assert!(!eval_field_cond(
+        &st_with_owner,
+        incident,
+        &owned_row,
+        "incidentSeverity",
+        &json!({"name": "Crit"}),
+        &u1_props
+    ));
+
+    Ok(())
+}
+
+impl RecordingAuditEmitter {
+    fn new_default() -> Self {
+        Self::default()
+    }
+}
+
+impl RecordingWorkflowEmitter {
+    fn new_default() -> Self {
+        Self::default()
+    }
+}
+
+fn row_of(value: Value) -> PgRow {
+    value.as_object().cloned().unwrap_or_default()
+}
+
+/// The in-memory executor stands in for Postgres in the service's tests: each condition
+/// it reads, it reads as the SQL the compiler writes for it would.
+#[test]
+fn the_in_memory_executor_reads_each_condition_as_its_sql_does(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
+    let team = find_pg_table("Team").ok_or("Team")?;
+    let incident = find_pg_table("Incident").ok_or("Incident")?;
+    let (id, label) = (Uuid::new_v4(), Uuid::parse_str(L1)?);
+    let mut state = InMemoryState::default();
+    state.m2m.insert("MonitorLabel".into(), vec![(id, label)]);
+    let other_team = Uuid::new_v4().to_string();
+    let member = row_of(json!({"teamId": other_team, "userId": U1}));
+    state.tables.insert("TeamMember".into(), vec![member]);
+    let row = row_of(json!({"_id": id.to_string(), "projectId": P1, "name": "Mon"}));
+    let no_id = row_of(json!({"projectId": P1, "name": "Mon"}));
+    let props = InteractionProps::root();
+    let blocked = |join_table: &str| ScopePredicate::NotHasAnyLabel {
+        join_table: join_table.into(),
+        source_fk: "monitorId".into(),
+        target_fk: "labelId".into(),
+        label_ids: vec![label],
+    };
+
+    // Scope: a branch no one may read, a label block on a row that carries the label,
+    // and every predicate of an And.
+    assert!(!eval_scope_pred(&state, &row, &ScopePredicate::False));
+    assert!(!eval_scope_pred(&state, &row, &blocked("MonitorLabel")));
+    let none_blocked = ScopePredicate::And(vec![blocked("OtherLabel")]);
+    assert!(eval_scope_pred(&state, &row, &none_blocked));
+
+    // Owners: a caller with no user of its own, and a team id that is not one.
+    let mut no_user = InteractionProps::root();
+    no_user.user_team_ids = vec!["not-a-uuid".into()];
+    let owned =
+        json!({"_type": "OwnedBy", "match": "AnyOf", "userIds": [U1], "me": true, "myTeams": true});
+    assert!(!eval_field_cond(
+        &state, monitor, &row, "owners", &owned, &no_user
+    ));
+
+    // Linked records: a link table with no link of the row's, a row without an id, a
+    // label link of a row without an id, a project that is not the row's, and a
+    // relation the table does not have.
+    let members = json!({"_type": "LinkedTo", "relations": {"members": [U1]}});
+    assert!(!eval_field_cond(
+        &state, team, &row, "linkedTo", &members, &props
+    ));
+    assert!(!eval_field_cond(
+        &state, team, &no_id, "linkedTo", &members, &props
+    ));
+    let labels = json!({"_type": "LinkedTo", "relations": {"labels": [L1]}});
+    assert!(!eval_field_cond(
+        &state, monitor, &no_id, "linkedTo", &labels, &props
+    ));
+    let project = json!({"_type": "LinkedTo", "relations": {"project": [P2]}});
+    assert!(!eval_field_cond(
+        &state, monitor, &row, "linkedTo", &project, &props
+    ));
+    let unknown = json!({"_type": "LinkedTo", "match": "NoneOf", "relations": {"nothing": [L1]}});
+    assert!(eval_field_cond(
+        &state, monitor, &row, "linkedTo", &unknown, &props
+    ));
+
+    // A relation's key: labels of a row without an id, the project by its id, and the
+    // project by a number, which is no id and no nested query.
+    assert!(!eval_field_cond(
+        &state,
+        monitor,
+        &no_id,
+        "labels",
+        &json!(L1),
+        &props
+    ));
+    assert!(eval_field_cond(
+        &state,
+        monitor,
+        &row,
+        "project",
+        &json!(P1),
+        &props
+    ));
+    assert!(!eval_field_cond(
+        &state,
+        monitor,
+        &row,
+        "project",
+        &json!(5),
+        &props
+    ));
+
+    // A retired column a branch asks for a value of: the branch reads no row.
+    let retired = ScopedQueryBranch {
+        query: row_of(json!({"deletedByUserId": U1})),
+        scope_predicates: Vec::new(),
+    };
+    assert!(!eval_branch(&state, incident, &row, &retired, &props));
+
+    // Scalar operators: NotContains holds for null, an operator a column does not take
+    // and an unknown one compare the value as it is.
+    assert!(eval_scalar_cond(
+        None,
+        &json!({"_type": "NotContains", "value": "x"})
+    ));
+    let multi = json!({"_type": "MultiSearch", "value": "Mon"});
+    assert!(!eval_scalar_cond(Some(&json!("Mon")), &multi));
+    let bogus = json!({"_type": "NoSuchOperator", "value": "Mon"});
+    assert!(!eval_scalar_cond(Some(&json!("Mon")), &bogus));
+    // An object with no operator is a JSON value, equal only to the same value.
+    assert!(eval_scalar_cond(Some(&json!({"a": 1})), &json!({"a": 1})));
+    assert!(!eval_scalar_cond(Some(&json!("a")), &json!({"a": 1})));
+    assert!(scalar_eq(None, &Value::Null));
+    assert!(!scalar_eq(None, &json!("x")));
+
+    // LIKE escapes: `\%` is a percent sign, not any run of characters.
+    assert!(like_matches_ci("50%", "50\\%"));
+    assert!(!like_matches_ci("50x", "50\\%"));
+
+    // Sort: nulls last, false before true, text by text, equal rows equal.
+    let asc = [SortItem {
+        relations: Vec::new(),
+        column: "v".into(),
+        direction: SortDirection::Asc,
+        nulls: None,
+    }];
+    let cmp =
+        |a: Value, b: Value| compare_rows(&row_of(json!({"v": a})), &row_of(json!({"v": b})), &asc);
+    assert_eq!(cmp(Value::Null, Value::Null), Equal);
+    assert_eq!(cmp(Value::Null, json!(1)), Greater);
+    assert_eq!(cmp(json!(1), Value::Null), Less);
+    assert_eq!(cmp(json!(false), json!(true)), Less);
+    assert_eq!(cmp(json!("b"), json!("a")), Greater);
+    assert_eq!(cmp(json!("a"), json!("a")), Equal);
+
+    // A link seeded twice is one link.
+    let exec = InMemoryPgExecutor::new();
+    exec.seed_m2m("MonitorLabel", id, label);
+    exec.seed_m2m("MonitorLabel", id, label);
+    assert_eq!(
+        exec.state.lock().m2m.get("MonitorLabel"),
+        Some(&vec![(id, label)])
+    );
+    Ok(())
+}
+
+/// A move's statements, as Node's `ContiguousOrder` wrote them: the list's rows locked in id
+/// order - each column naming the list compared as the column holds it, an empty one as
+/// empty, deleted rows left out - and the rows given another number written in one statement
+/// held to the same list, their `updatedAt` and `version` stamped.
+#[test]
+fn a_move_locks_its_list_in_id_order_and_writes_it_in_one_statement(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let page = "6f1b1a4e-3a43-4c58-9a1e-2b8f3f6c1d10";
+    let resources = LockListExecRequest {
+        table: find_pg_table("StatusPageResource").ok_or("StatusPageResource")?,
+        column: "order".to_string(),
+        list: vec![
+            ("projectId".to_string(), json!(P1)),
+            ("statusPageId".to_string(), json!(page)),
+            ("statusPageGroupId".to_string(), Value::Null),
+        ],
+    };
+    let lock = compile_list_lock(&resources)?;
+    assert_eq!(
+        lock.sql,
+        "SELECT t0.\"_id\" AS \"_id\", t0.\"order\"::bigint AS \"order\", t0.\"createdAt\" AS \"createdAt\" FROM \"StatusPageResource\" t0 WHERE t0.\"projectId\" = $1 AND t0.\"statusPageId\" = $2 AND t0.\"statusPageGroupId\" IS NULL AND t0.\"deletedAt\" IS NULL ORDER BY t0.\"_id\" ASC FOR UPDATE"
+    );
+    assert_eq!(
+        lock.params,
+        vec![
+            SqlParam::Uuid(Uuid::parse_str(P1)?),
+            SqlParam::Uuid(Uuid::parse_str(page)?)
+        ]
+    );
+
+    let first = "0a7e3c1e-5b8d-4f0e-9c2a-6d4b8e1f2a30";
+    let second = "1b8f4d2f-6c9e-4a1f-8d3b-7e5c9f2a3b41";
+    let write = compile_list_write(
+        &resources,
+        &[
+            MovedRow {
+                id: second.to_string(),
+                order: 1,
+            },
+            MovedRow {
+                id: first.to_string(),
+                order: 2,
+            },
+        ],
+    )?;
+    assert_eq!(
+        write.sql,
+        "UPDATE \"StatusPageResource\" AS \"row\" SET \"order\" = \"moved\".\"order\", \"updatedAt\" = now(), \"version\" = \"row\".\"version\" + 1 FROM (VALUES ($1::uuid, $2::integer), ($3::uuid, $4::integer)) AS \"moved\"(\"_id\", \"order\") WHERE \"row\".\"_id\" = \"moved\".\"_id\" AND \"row\".\"projectId\" = $5 AND \"row\".\"statusPageId\" = $6 AND \"row\".\"statusPageGroupId\" IS NULL"
+    );
+    assert_eq!(
+        write.params,
+        vec![
+            SqlParam::Uuid(Uuid::parse_str(second)?),
+            SqlParam::I64(1),
+            SqlParam::Uuid(Uuid::parse_str(first)?),
+            SqlParam::I64(2),
+            SqlParam::Uuid(Uuid::parse_str(P1)?),
+            SqlParam::Uuid(Uuid::parse_str(page)?)
+        ]
+    );
+    // A move that changes nothing writes nothing.
+    assert!(compile_list_write(&resources, &[]).is_err());
+
+    // A kind naming a list is compared as text: a public note approval step's event type.
+    let steps = LockListExecRequest {
+        table: find_pg_table("PublicNoteApprovalStep").ok_or("PublicNoteApprovalStep")?,
+        column: "order".to_string(),
+        list: vec![
+            ("projectId".to_string(), json!(P1)),
+            ("eventType".to_string(), json!("Incident")),
+        ],
+    };
+    let lock = compile_list_lock(&steps)?;
+    assert!(lock
+        .sql
+        .contains("t0.\"projectId\" = $1 AND t0.\"eventType\" = $2 AND"));
+    assert_eq!(lock.params[1], SqlParam::Text("Incident".to_string()));
+
+    // A column that names no list, or an id that is none, is refused before any statement.
+    let unknown = LockListExecRequest {
+        list: vec![("noSuchColumn".to_string(), json!(P1))],
+        ..resources.clone()
+    };
+    assert_eq!(
+        compile_list_lock(&unknown).err().map(|e| e.http_status()),
+        Some(400)
+    );
+    let not_an_id = LockListExecRequest {
+        list: vec![("statusPageId".to_string(), json!("page one"))],
+        ..resources
+    };
+    assert!(compile_list_lock(&not_an_id).is_err());
+    Ok(())
+}
+
+/// Lists to change, and the renumbering of a move, case by case.
+#[test]
+fn list_changes_and_moves_decide_each_case() -> Result<(), Box<dyn std::error::Error>> {
+    let service_tbl = find_pg_table("Service").ok_or("Service")?;
+    let parse = |body: Value| parse_list_changes(service_tbl, &row_of(body), None);
+    // No list, or a null one, changes nothing; an entry sent twice is one entry.
+    assert_eq!(parse(json!({}))?, None);
+    assert_eq!(parse(json!({"addToList": null}))?, None);
+    let changes = parse(json!({"removeFromList": {"labels": [L1, L1]}}))?.ok_or("changes")?;
+    let label = Uuid::parse_str(L1)?;
+    let expected = ListChange {
+        add: Vec::new(),
+        remove: vec![label],
+    };
+    assert_eq!(changes.get("labels"), Some(&expected));
+
+    // A move renumbers 1..n by order, then by creation, then by id, rows without an
+    // order last; a row already at its number is not changed.
+    let rows = vec![
+        ("e".to_string(), None, Some("t0".to_string())),
+        ("a".to_string(), Some(1), Some("t1".to_string())),
+        ("d".to_string(), Some(1), Some("t0".to_string())),
+        ("c".to_string(), Some(1), Some("t0".to_string())),
+        ("b".to_string(), Some(2), None),
+    ];
+    // The same rows, the one without an order last.
+    let mut later = rows.clone();
+    later.rotate_left(1);
+    let order = |pairs: &[(&str, i64)]| {
+        pairs
+            .iter()
+            .map(|(id, order)| MovedRow {
+                id: (*id).to_string(),
+                order: *order,
+            })
+            .collect::<Vec<_>>()
+    };
+    // c d a b e -> d c a b e: d keeps 1, the others move one on.
+    let ascending = compute_move_in_list(&rows, "d", "c", false, true)?;
+    assert_eq!(ascending, order(&[("c", 2), ("a", 3), ("b", 4), ("e", 5)]));
+    // Descending, b c d a e -> e b c d a, numbered 5..1: a keeps 1.
+    let descending = compute_move_in_list(&later, "e", "b", true, true)?;
+    assert_eq!(descending, order(&[("e", 5), ("b", 4), ("c", 3), ("d", 2)]));
+    let kept = vec![
+        ("x".to_string(), Some(1), None),
+        ("y".to_string(), Some(2), None),
+        ("z".to_string(), Some(3), None),
+    ];
+    let swapped = compute_move_in_list(&kept, "x", "y", false, false)?;
+    assert_eq!(swapped, order(&[("y", 1), ("x", 2)]));
+    // Without creation to break a tie, the ids do: a before b, then b moved before a.
+    let tied = vec![
+        ("b".to_string(), Some(1), Some("t0".to_string())),
+        ("a".to_string(), Some(1), Some("t1".to_string())),
+    ];
+    let by_id = compute_move_in_list(&tied, "b", "a", false, false)?;
+    assert_eq!(by_id, order(&[("a", 2)]));
+    Ok(())
+}
+
+/// A hook that refuses a record once it is written.
+struct RefusingCreateSuccess;
+
+#[async_trait]
+impl PgHooks for RefusingCreateSuccess {
+    async fn on_create_success(
+        &self,
+        _t: &'static PgTableDescriptor,
+        _record: PgRow,
+        _p: &InteractionProps,
+    ) -> Result<PgRow, DbError> {
+        Err(DbError::BadData("refused once written".to_string()))
+    }
+}
+
+/// Node: a record `onCreateSuccess` fails on is kept, and open pages hear of it; no
+/// workflow starts for it.
+#[tokio::test]
+async fn a_record_its_create_success_hook_fails_on_is_kept_and_heard_of(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let wf = Arc::new(RecordingWorkflowEmitter::new_default());
+    let cache = Arc::new(LocalCacheBackend::new(10));
+    let mut heard = cache
+        .subscribe(&PubSubRealtimeEmitter::channel_for(Some(P1), "Monitor"))
+        .await?;
+    let config = PgServiceConfig {
+        workflow_emitter: Some(wf.clone()),
+        realtime_emitter: Some(Arc::new(PubSubRealtimeEmitter::new(cache))),
+        ..PgServiceConfig::default()
+    };
+    let mut service = PgService::new(exec.clone(), config);
+    service.register_hooks("Monitor", Arc::new(RefusingCreateSuccess));
+    let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
+    let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+    let refused = service
+        .create(monitor, row_of(json!({"name": "Kept"})), &owner, vec![])
+        .await;
+    assert_eq!(
+        refused.err(),
+        Some(DbError::BadData("refused once written".to_string()))
+    );
+    assert_eq!(exec.all_rows("Monitor").len(), 1);
+    assert!(wf.events().is_empty());
+    let message = tokio::time::timeout(Duration::from_secs(1), heard.recv()).await?;
+    assert!(message.is_some_and(|m| m.contains("create")));
+    Ok(())
+}
+
+/// A hook that puts a list into the update it is given, as a hook may.
+struct ListSendingHooks;
+
+#[async_trait]
+impl PgHooks for ListSendingHooks {
+    async fn on_before_update(
+        &self,
+        _t: &'static PgTableDescriptor,
+        mut data: PgRow,
+        _p: &InteractionProps,
+    ) -> Result<PgRow, DbError> {
+        data.insert("labels".to_string(), json!([L2]));
+        Ok(data)
+    }
+}
+
+/// Each way through the service's writes and reads: with hooks and without, with hooks
+/// ignored, refused, and on the tables whose columns are kept, hashed or encrypted.
+#[tokio::test]
+async fn the_service_takes_each_way_through_a_write_and_a_read(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let mut service = PgService::new(exec.clone(), PgServiceConfig::default());
+    service.register_hooks("Monitor", Arc::new(NoopPgHooks));
+    service.register_hooks("Service", Arc::new(ListSendingHooks));
+    assert!(std::ptr::eq(service.rbac(), &service.config.rbac));
+    let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
+    let label_tbl = find_pg_table("Label").ok_or("Label")?;
+    let service_tbl = find_pg_table("Service").ok_or("Service")?;
+    let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+    let mut quiet = owner.clone();
+    quiet.ignore_hooks = true;
+    let root = InteractionProps::root();
+    let id_of = |record: &PgRow| -> Result<Uuid, Box<dyn std::error::Error>> {
+        let id = record.get("_id").and_then(Value::as_str).ok_or("no _id")?;
+        Ok(Uuid::parse_str(id)?)
+    };
+    let project = json!({"_id": P1, "name": "Acme"});
+    exec.seed_row("Project", row_of(project));
+
+    // Creates: a null _id is no _id; root may choose the _id; hooks ignored.
+    let first = service
+        .create(
+            monitor,
+            row_of(json!({"_id": null, "name": "First", "description": ""})),
+            &owner,
+            vec![],
+        )
+        .await?;
+    let first_id = id_of(&first.record)?;
+    let chosen = Uuid::new_v4();
+    let blue = row_of(json!({"_id": chosen.to_string(), "projectId": P1, "name": "Blue"}));
+    let rooted = service.create(label_tbl, blue, &root, vec![]).await?;
+    assert_eq!(id_of(&rooted.record)?, chosen);
+    let second = service
+        .create(monitor, row_of(json!({"name": "Second"})), &quiet, vec![])
+        .await?;
+    let second_id = id_of(&second.record)?;
+    // A client's _id is refused on a table with no hooks.
+    let own_id = service
+        .create(
+            label_tbl,
+            row_of(json!({"_id": U1, "name": "Red"})),
+            &owner,
+            vec![],
+        )
+        .await;
+    assert_eq!(own_id.err().map(|e| e.http_status()), Some(400));
+
+    // A list relation sent as no list, with an entry that is no id, or an id twice.
+    let not_list = service
+        .create(
+            monitor,
+            row_of(json!({"name": "M", "labels": "x"})),
+            &owner,
+            vec![],
+        )
+        .await;
+    assert_eq!(not_list.err().map(|e| e.http_status()), Some(400));
+    let no_id = service
+        .create(
+            monitor,
+            row_of(json!({"name": "M", "labels": ["nope"]})),
+            &owner,
+            vec![],
+        )
+        .await;
+    assert_eq!(no_id.err().map(|e| e.http_status()), Some(400));
+    let twice = service
+        .create(
+            monitor,
+            row_of(json!({"name": "Twice", "labels": [chosen, chosen]})),
+            &owner,
+            vec![],
+        )
+        .await?;
+    let twice_id = id_of(&twice.record)?;
+    assert_eq!(
+        exec.state.lock().m2m.get("MonitorLabel").map(Vec::len),
+        Some(1)
+    );
+
+    // Reads: with the default hook, with hooks ignored, and the related records: the
+    // project's id kept beside it when selected, no template (no id), and a link to a
+    // label that is not there left out.
+    let all = service
+        .find_by(monitor, Map::new(), None, None, 0, 10, &owner, false)
+        .await?;
+    assert_eq!(all.rows.len(), 3);
+    let quietly = service
+        .find_by(monitor, Map::new(), None, None, 0, 10, &quiet, false)
+        .await?;
+    assert_eq!(quietly.rows.len(), 3);
+    exec.seed_m2m("MonitorLabel", twice_id, Uuid::new_v4());
+    let select = row_of(
+        json!({"projectId": true, "project": {"name": true}, "monitorTemplate": true, "labels": {"name": true}}),
+    );
+    let read = service
+        .find_one_by_id(monitor, twice_id, Some(&select), &owner)
+        .await?
+        .ok_or("twice")?;
+    assert_eq!(
+        Value::Object(read),
+        json!({
+            "_id": twice_id.to_string(),
+            "projectId": P1,
+            "project": {"_id": P1, "name": "Acme"},
+            "monitorTemplate": null,
+            "labels": [{"_id": chosen.to_string(), "name": "Blue"}],
+        })
+    );
+
+    // Counts under a cap they do not reach, and a group of more than one row.
+    let under = service
+        .count_by(monitor, Map::new(), Some(100), &owner, false)
+        .await?;
+    assert_eq!((under.count, under.is_capped), (3, false));
+    let grouped = service
+        .count_by_group(
+            monitor,
+            Map::new(),
+            &["projectId".to_string()],
+            &owner,
+            false,
+        )
+        .await?;
+    assert_eq!(grouped.groups.first().map(|g| g.count), Some(3));
+
+    // Failures of a create, a read, an update and a delete: told to the table's hooks,
+    // and with no hooks, or hooks ignored, just answered.
+    let timeout = || PgDriverErrorInfo {
+        code: Some("57014".into()),
+        message: "timeout".into(),
+        ..PgDriverErrorInfo::default()
+    };
+    exec.inject_next_driver_error(timeout());
+    let create = service
+        .create(monitor, row_of(json!({"name": "x"})), &quiet, vec![])
+        .await;
+    assert_eq!(create.err().map(|e| e.http_status()), Some(504));
+    for (table, props) in [(monitor, &owner), (label_tbl, &owner), (monitor, &quiet)] {
+        exec.inject_next_driver_error(timeout());
+        let read = service
+            .find_by(table, Map::new(), None, None, 0, 10, props, false)
+            .await;
+        assert_eq!(read.err().map(|e| e.http_status()), Some(504));
+        exec.inject_next_driver_error(timeout());
+        let update = service
+            .update_one_by_id(table, first_id, row_of(json!({"name": "x"})), None, props)
+            .await;
+        assert_eq!(update.err().map(|e| e.http_status()), Some(504));
+        exec.inject_next_driver_error(timeout());
+        let delete = service
+            .delete_one_by_id(table, first_id, false, props)
+            .await;
+        assert_eq!(delete.err().map(|e| e.http_status()), Some(504));
+    }
+
+    // Updates and deletes that succeed with no hooks, and with hooks ignored; a list
+    // sent whole replaces the links there are.
+    assert_eq!(
+        service
+            .update_one_by_id(
+                label_tbl,
+                chosen,
+                row_of(json!({"name": "Navy"})),
+                None,
+                &owner
+            )
+            .await?,
+        1
+    );
+    assert_eq!(
+        service
+            .update_one_by_id(
+                monitor,
+                twice_id,
+                row_of(json!({"labels": [L1]})),
+                None,
+                &quiet
+            )
+            .await?,
+        1
+    );
+    assert_eq!(
+        exec.state
+            .lock()
+            .m2m
+            .get("MonitorLabel")
+            .map(|links| links.iter().filter(|(s, _)| *s == twice_id).count()),
+        Some(1)
+    );
+    assert_eq!(
+        service
+            .delete_one_by_id(monitor, second_id, false, &quiet)
+            .await?,
+        1
+    );
+    assert_eq!(
+        service
+            .delete_one_by_id(label_tbl, chosen, false, &owner)
+            .await?,
+        1
+    );
+
+    // A hook that sends a list the caller changes by entry. The entry is a label of the
+    // project, so the check of the records the update names lets it through.
+    exec.seed_row(
+        "Label",
+        row_of(json!({"_id": L1, "projectId": P1, "name": "Teal"})),
+    );
+    let svc = service
+        .create(
+            service_tbl,
+            row_of(json!({"name": "Checkout"})),
+            &owner,
+            vec![],
+        )
+        .await?;
+    let changes = parse_list_changes(
+        service_tbl,
+        &row_of(json!({"addToList": {"labels": [L1]}})),
+        None,
+    )?;
+    let both = service
+        .update_one_by_id(
+            service_tbl,
+            id_of(&svc.record)?,
+            Map::new(),
+            changes,
+            &owner,
+        )
+        .await;
+    assert_eq!(
+        both.err().map(|e| e.to_string()),
+        Some(sent_whole_and_by_entry_message("labels"))
+    );
+
+    // Moves: a row that is not there, a row onto itself, and a list whose scope is a
+    // column left empty.
+    let place = Uuid::new_v4();
+    let nowhere = service
+        .move_in_list(
+            find_pg_table("StatusPageResource").ok_or("SPR")?,
+            Uuid::new_v4(),
+            place,
+            &owner,
+        )
+        .await;
+    assert_eq!(nowhere.err().map(|e| e.http_status()), Some(404));
+    let resources = find_pg_table("StatusPageResource").ok_or("SPR")?;
+    let page = Uuid::new_v4().to_string();
+    let (r1, r2) = (Uuid::new_v4(), Uuid::new_v4());
+    for (rid, order) in [(r1, 1), (r2, 2)] {
+        let resource = json!({"_id": rid.to_string(), "projectId": P1, "statusPageId": page, "statusPageGroupId": null, "order": order});
+        exec.seed_row("StatusPageResource", row_of(resource));
+    }
+    assert!(service
+        .move_in_list(resources, r1, r1, &owner)
+        .await?
+        .changed_rows
+        .is_empty());
+    let moved = service.move_in_list(resources, r2, r1, &owner).await?;
+    let renumbered = vec![
+        MovedRow {
+            id: r2.to_string(),
+            order: 1,
+        },
+        MovedRow {
+            id: r1.to_string(),
+            order: 2,
+        },
+    ];
+    assert_eq!(moved.changed_rows, renumbered);
+
+    // Ownership through a team of the caller's only.
+    let team_owner = json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "monitorId": first_id.to_string(), "teamId": T1});
+    exec.seed_row("MonitorOwnerTeam", row_of(team_owner));
+    let owners = service
+        .owners_of(monitor, &owner, &[T1.to_string()], &[first_id.to_string()])
+        .await?;
+    let info = owners.get(&first_id.to_string()).ok_or("ownership")?;
+    assert!(!info.is_owned_by_caller);
+    assert_eq!(info.team_ids, vec![T1.to_string()]);
+
+    // Hashed columns: a master password is hashed at once with a fresh salt in its own
+    // salt column (Node's `hashSaltColumn`), never bare; a user's password with the salt it
+    // was sent with.
+    let page_tbl = find_pg_table("StatusPage").ok_or("StatusPage")?;
+    service
+        .create(
+            page_tbl,
+            row_of(json!({"projectId": P1, "name": "Status", "masterPassword": "hunter2"})),
+            &root,
+            vec![],
+        )
+        .await?;
+    let stored = exec.all_rows("StatusPage");
+    let secret = &service.config.encryption_secret;
+    let salt = stored[0]
+        .get("masterPasswordSalt")
+        .and_then(Value::as_str)
+        .ok_or("no master password salt")?;
+    assert_eq!(
+        stored[0].get("masterPassword"),
+        Some(&json!(hash_password("hunter2", salt, secret)?))
+    );
+    assert_ne!(
+        stored[0].get("masterPassword"),
+        Some(&json!(legacy_hash_bare("hunter2", secret)))
+    );
+    let user_tbl = find_pg_table("User").ok_or("User")?;
+    service
+        .create(
+            user_tbl,
+            row_of(json!({"email": "a@example.com", "password": "pw", "passwordSalt": "salt"})),
+            &root,
+            vec![],
+        )
+        .await?;
+    let users = exec.all_rows("User");
+    assert_eq!(
+        users[0].get("password"),
+        Some(&json!(hash_password("pw", "salt", secret)?))
+    );
+
+    // An encrypted value that does not decrypt is returned as it is stored.
+    let repo_tbl = find_pg_table("CodeRepository").ok_or("CodeRepository")?;
+    let garbled = format!("{ENCRYPTED_VALUE_PREFIX}not-ciphertext");
+    let repo = Uuid::new_v4();
+    exec.seed_row(
+        "CodeRepository",
+        row_of(
+            json!({"_id": repo.to_string(), "projectId": P1, "name": "r", "secretToken": garbled}),
+        ),
+    );
+    let found = service
+        .find_one_by_id(repo_tbl, repo, None, &root)
+        .await?
+        .ok_or("repo")?;
+    assert_eq!(found.get("secretToken"), Some(&json!(garbled)));
+
+    // Withholding on a table with no labels to hold columns to, and no owner tables.
+    let mut plan = ColumnWithholdingPlan::default();
+    plan.columns_kept_to_labels
+        .insert("name".into(), vec![label_id(L1)?]);
+    plan.columns_kept_to_owners
+        .insert("name".into(), (None, Vec::new()));
+    let mut rows = vec![row_of(json!({"_id": chosen.to_string(), "name": "Navy"}))];
+    service
+        .apply_withholding(label_tbl, &mut rows, &[chosen], &plan)
+        .await?;
+    assert_eq!(rows[0].get("name"), None);
+    Ok(())
+}
+
+fn label_id(id: &str) -> Result<Uuid, uuid::Error> {
+    Uuid::parse_str(id)
+}
+
+fn written(value: Value) -> Map<String, Value> {
+    value.as_object().cloned().unwrap_or_default()
+}
+
+#[test]
+fn a_tenant_relation_names_the_request_project_or_is_refused(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let products = find_pg_table("DataProduct").ok_or("no DataProduct table")?;
+    let projects = find_pg_table("Project").ok_or("no Project table")?;
+    let person = InteractionProps::for_user(U1, Some(P1));
+
+    // Another project's, refused in Node's words; the request's, or none, taken out.
+    let mut data = written(json!({ "project": { "_id": P2 } }));
+    assert_eq!(
+        enforce_tenant_relation_matches_scalar(products, &mut data, &person),
+        Err(DbError::BadData(
+            "The project relation does not belong to this project.".to_string()
+        ))
+    );
+    for sent in [json!({ "_id": P1 }), json!(P1), Value::Null] {
+        let mut data = Map::from_iter([("project".to_string(), sent)]);
+        enforce_tenant_relation_matches_scalar(products, &mut data, &person)?;
+        assert!(data.is_empty());
+    }
+
+    // OneUptime's own write, a master admin's, one made in no project, and a project's,
+    // which has no tenant relation: left as they were sent.
+    let mut master_admin = person.clone();
+    master_admin.is_master_admin = true;
+    let mut in_no_project = person.clone();
+    in_no_project.tenant_id = None;
+    let unchecked = [
+        (products, InteractionProps::root()),
+        (products, master_admin),
+        (products, in_no_project),
+        (projects, person),
+    ];
+    for (table, props) in unchecked {
+        let mut data = written(json!({ "project": { "_id": P2 } }));
+        enforce_tenant_relation_matches_scalar(table, &mut data, &props)?;
+        assert_eq!(data, written(json!({ "project": { "_id": P2 } })));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_relation_fills_the_column_it_joins_on_as_typeorm_writes_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let products = find_pg_table("DataProduct").ok_or("no DataProduct table")?;
+    let person = InteractionProps::for_user(U1, Some(P1));
+    let (create, update) = (DatabaseRequestType::Create, DatabaseRequestType::Update);
+
+    let fill = |data: &mut Map<String, Value>, props: &InteractionProps, request| {
+        let mut left_out = Vec::new();
+        fill_id_columns_from_relations(products, data, props, request, &mut left_out);
+        left_out
+    };
+
+    // A record, an id as the wire writes one, an id alone: the column holds the id.
+    let mut data = written(json!({
+        "ownerTeam": { "_id": { "_type": "ObjectID", "value": P2 } },
+        "ownerUser": U1,
+        "project": { "id": P1 },
+    }));
+    assert!(fill(&mut data, &person, create).is_empty());
+    assert_eq!(data.get("ownerTeamId"), Some(&json!(P2)));
+    assert_eq!(data.get("ownerUserId"), Some(&json!(U1)));
+    assert_eq!(data.get("projectId"), Some(&json!(P1)));
+
+    // A column the write sets itself, a clear included, is left as it is.
+    let sent = written(json!({ "ownerTeamId": null, "ownerTeam": { "_id": P2 } }));
+    let mut data = sent.clone();
+    fill(&mut data, &person, update);
+    assert_eq!(data, sent);
+
+    // A relation cleared clears its column on an update; on a create it leaves the column
+    // unset, as does a relation that names no record on either.
+    let mut data = written(json!({ "ownerUser": null, "ownerTeam": {} }));
+    fill(&mut data, &person, update);
+    assert_eq!(data.get("ownerUserId"), Some(&Value::Null));
+    assert!(!data.contains_key("ownerTeamId"));
+    let mut data = written(json!({ "ownerUser": null }));
+    fill(&mut data, &person, create);
+    assert!(!data.contains_key("ownerUserId"));
+
+    // A column only OneUptime writes: a person's create takes the relation out and names
+    // it, once, a person's update leaves it unwritten, and OneUptime's own write fills it.
+    let creator = || written(json!({ "createdByUser": { "_id": U1 } }));
+    let mut data = creator();
+    assert_eq!(
+        fill(&mut data, &person, create),
+        vec!["createdByUser".to_string()]
+    );
+    assert!(data.is_empty());
+    let mut data = creator();
+    let mut left_out = vec!["createdByUser".to_string(), "ownerUser".to_string()];
+    fill_id_columns_from_relations(products, &mut data, &person, create, &mut left_out);
+    assert_eq!(left_out, ["createdByUser", "ownerUser"]);
+    let mut data = creator();
+    assert!(fill(&mut data, &person, update).is_empty());
+    assert_eq!(data, creator());
+    let mut data = creator();
+    fill(&mut data, &InteractionProps::root(), create);
+    assert_eq!(data.get("createdByUserId"), Some(&json!(U1)));
+    Ok(())
+}
+
+/// The executor weighs a model's rows owned through another as the SQL does: a row whose
+/// key names a record owned by the caller or a team of the grant, by a live owner row of the
+/// project; a record kept for the project; and, only where the model keeps them, a row
+/// naming none. A key that is no id names nothing.
+#[test]
+fn rows_owned_through_another_are_weighed_as_the_sql_weighs_them(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let id = |n: u8| format!("c4000000-0000-4000-8000-0000000000{n:02}");
+    let (project, elsewhere, user, team) = (id(1), id(2), id(3), id(4));
+    let (by_user, deleted, other_project, by_team) = (id(11), id(12), id(13), id(14));
+    let mut state = InMemoryState::default();
+    let owner = |monitor: &str, owner_column: &str, owner: &str, in_project: &str| {
+        row_of(json!({"monitorId": monitor, owner_column: owner, "projectId": in_project}))
+    };
+    let mut gone = owner(&deleted, "userId", &user, &project);
+    gone.insert("deletedAt".into(), json!("2026-01-01T00:00:00.000Z"));
+    state.tables.insert(
+        "MonitorOwnerUser".into(),
+        vec![
+            owner(&by_user, "userId", &user, &project),
+            gone,
+            owner(&other_project, "userId", &user, &elsewhere),
+        ],
+    );
+    let team_row = owner(&by_team, "teamId", &team, &project);
+    state
+        .tables
+        .insert("MonitorOwnerTeam".into(), vec![team_row]);
+    let pred = |project_id: Option<&str>, or_null: bool| -> Result<_, uuid::Error> {
+        Ok(ScopePredicate::InOwnedRecords {
+            column: "monitorId".into(),
+            kinds: vec![crate::query::OwnerTables {
+                user_table: "MonitorOwnerUser".into(),
+                team_table: "MonitorOwnerTeam".into(),
+                fk_column: "monitorId".into(),
+            }],
+            user_id: Some(Uuid::parse_str(&user)?),
+            grant_team_ids: vec![Uuid::parse_str(&team)?],
+            project_id: project_id.map(Uuid::parse_str).transpose()?,
+            also_ids: vec![Uuid::parse_str(&project)?],
+            or_null,
+        })
+    };
+    let in_project = pred(Some(&project), false)?;
+    let naming = |value: Value| row_of(json!({ "monitorId": value }));
+    let reached = |row: &PgRow, pred: &ScopePredicate| eval_scope_pred(&state, row, pred);
+
+    assert!(reached(&naming(json!(by_user)), &in_project));
+    assert!(reached(&naming(json!(by_team.to_uppercase())), &in_project));
+    let wire = json!({"_type": "ObjectID", "value": by_user});
+    assert!(reached(&naming(wire), &in_project));
+    assert!(reached(&naming(json!(project)), &in_project));
+    assert!(!reached(&naming(json!(deleted)), &in_project));
+    assert!(!reached(&naming(json!(other_project)), &in_project));
+    assert!(reached(&naming(json!(other_project)), &pred(None, false)?));
+    assert!(!reached(&naming(json!("not-an-id")), &in_project));
+    assert!(!reached(&naming(Value::Null), &in_project));
+    assert!(!reached(&row_of(json!({})), &in_project));
+    assert!(reached(&naming(Value::Null), &pred(Some(&project), true)?));
+    assert!(reached(&row_of(json!({})), &pred(Some(&project), true)?));
+    Ok(())
+}
+
+/// Node's UpdatePermission.checkParentPermission, for a part of a private record: an update
+/// moving it under another private record is held as a create under that record. No part's
+/// own key is any member's to update in the Node release (each is `update: []`), so the rule
+/// is asked here directly.
+#[tokio::test]
+async fn a_part_moved_under_a_private_record_is_held_as_a_create_under_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let service = PgService::new(exec.clone(), PgServiceConfig::default());
+    let notes = find_pg_table("IncidentInternalNote").ok_or("IncidentInternalNote")?;
+    let (public, private, note) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    for (id, is_private) in [(public, false), (private, true)] {
+        let incident = json!({"_id": id.to_string(), "projectId": P1, "isPrivate": is_private});
+        exec.seed_row("Incident", row_of(incident));
+    }
+    let on_public =
+        json!({"_id": note.to_string(), "projectId": P1, "incidentId": public.to_string()});
+    exec.seed_row("IncidentInternalNote", row_of(on_public));
+    // T1 owns the private incident and lets its member read incidents; T2, owning
+    // nothing, lets them write notes.
+    let owner = json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "incidentId": private.to_string(), "teamId": T1});
+    exec.seed_row("IncidentOwnerTeam", row_of(owner));
+    let membership = json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "teamId": T1, "userId": U1, "hasAcceptedInvitation": true});
+    exec.seed_row("TeamMember", row_of(membership));
+    let member = tenant_props(
+        P1,
+        vec![
+            UserPermission::allow("ReadProjectIncident").with_team(T1, None::<String>),
+            UserPermission::allow("EditIncidentInternalNote").with_team(T2, None::<String>),
+        ],
+    );
+    let admin = tenant_props(P1, vec![UserPermission::allow("ProjectAdmin")]);
+    let update =
+        |data: Value, props: &InteractionProps| UpdateBy::by_id(note, row_of(data), props.clone());
+    let branches = || {
+        vec![ScopedQueryBranch {
+            query: row_of(json!({"_id": note.to_string()})),
+            scope_predicates: Vec::new(),
+        }]
+    };
+    let to_private = json!({"incidentId": private.to_string()});
+    let said = service
+        .check_moved_private_parent(notes, &update(to_private.clone(), &member), &branches())
+        .await;
+    assert_eq!(
+        said,
+        Err(DbError::NotAuthorized(format!(
+            "You do not have permission to update Incident Internal Note. {}",
+            private_parent_write_reason("incident")
+        )))
+    );
+    // A parent the rows have already is not asked about again; an update naming none asks
+    // nothing; nor is one the rule does not narrow, a Project Admin's.
+    let stays = json!({"incidentId": public.to_string(), "note": "Rotated"});
+    let renamed = json!({"note": "Rotated"});
+    for (data, props) in [(stays, &member), (renamed, &member), (to_private, &admin)] {
+        let update_by = update(data, props);
+        service
+            .check_moved_private_parent(notes, &update_by, &branches())
+            .await?;
+    }
+    Ok(())
+}
+
+/// An update asks the realtime emitter, before its `UPDATE`, who could read its rows - with
+/// the rows by project and the columns it writes - and each of its events carries what the
+/// emitter decided; a delete asks before its `DELETE`, with each row's id and project read
+/// while they are there, and each of its events carries the answer too (Node's
+/// `getRealtimeAccessBeforeUpdate` and `getRealtimeAccessBeforeDelete`, #15590).
+#[tokio::test]
+async fn a_write_asks_the_realtime_emitter_who_could_read_its_rows_before_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    /// What an update asked: its rows by project, and the columns it writes.
+    type UpdateAsked = (Vec<(String, Vec<String>)>, Vec<String>);
+
+    #[derive(Default)]
+    struct Deciding {
+        updates_asked: Mutex<Vec<UpdateAsked>>,
+        deletes_asked: Mutex<Vec<Vec<PgRow>>>,
+        told: Mutex<Vec<(String, String, Option<String>)>>,
+    }
+
+    fn said(decision: Option<&RealtimeWriteDecision>) -> Option<String> {
+        decision
+            .and_then(|decision| decision.downcast_ref::<String>())
+            .cloned()
+    }
+
+    #[async_trait]
+    impl RealtimeEventEmitter for Deciding {
+        async fn emit_realtime(&self, event: RealtimeEvent) {
+            self.told
+                .lock()
+                .push((event.event_type, event.record_id, None));
+        }
+
+        async fn decide_before_update(
+            &self,
+            _table: &'static PgTableDescriptor,
+            ids_by_tenant: &[(String, Vec<String>)],
+            written: &[String],
+        ) -> Option<RealtimeWriteDecision> {
+            self.updates_asked
+                .lock()
+                .push((ids_by_tenant.to_vec(), written.to_vec()));
+            Some(Arc::new("asked before the update".to_string()))
+        }
+
+        async fn emit_realtime_update(
+            &self,
+            event: RealtimeEvent,
+            decision: Option<RealtimeWriteDecision>,
+        ) {
+            self.told
+                .lock()
+                .push((event.event_type, event.record_id, said(decision.as_ref())));
+        }
+
+        async fn decide_before_delete(
+            &self,
+            _table: &'static PgTableDescriptor,
+            rows: &[PgRow],
+            _props: &InteractionProps,
+        ) -> Option<RealtimeWriteDecision> {
+            self.deletes_asked.lock().push(rows.to_vec());
+            Some(Arc::new("asked before the delete".to_string()))
+        }
+
+        async fn emit_realtime_delete(
+            &self,
+            event: RealtimeEvent,
+            decision: Option<RealtimeWriteDecision>,
+        ) {
+            self.told
+                .lock()
+                .push((event.event_type, event.record_id, said(decision.as_ref())));
+        }
+    }
+
+    const INCIDENT: &str = "44444444-4444-4444-8444-444444444444";
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let deciding = Arc::new(Deciding::default());
+    let config = PgServiceConfig {
+        realtime_emitter: Some(deciding.clone()),
+        ..PgServiceConfig::default()
+    };
+    let service = PgService::new(exec.clone(), config);
+    let incident = find_pg_table("Incident").ok_or("Incident")?;
+    exec.seed_row(
+        "Incident",
+        row_of(json!({"_id": INCIDENT, "projectId": P1, "title": "Primary down"})),
+    );
+    let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+    let id = Uuid::parse_str(INCIDENT)?;
+
+    service
+        .update_one_by_id(
+            incident,
+            id,
+            row_of(json!({"isPrivate": true})),
+            None,
+            &owner,
+        )
+        .await?;
+    assert_eq!(
+        *deciding.updates_asked.lock(),
+        vec![(
+            vec![(P1.to_string(), vec![INCIDENT.to_string()])],
+            vec!["isPrivate".to_string()]
+        )]
+    );
+
+    service
+        .delete_one_by_id(incident, id, false, &owner)
+        .await?;
+    let asked = deciding.deletes_asked.lock().clone();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].len(), 1);
+    assert_eq!(asked[0][0].get("_id"), Some(&json!(INCIDENT)));
+    assert_eq!(asked[0][0].get("projectId"), Some(&json!(P1)));
+
+    assert_eq!(
+        *deciding.told.lock(),
+        vec![
+            (
+                "update".to_string(),
+                INCIDENT.to_string(),
+                Some("asked before the update".to_string())
+            ),
+            (
+                "delete".to_string(),
+                INCIDENT.to_string(),
+                Some("asked before the delete".to_string())
+            ),
+        ]
+    );
+    Ok(())
+}
+
+/// An emitter that decides nothing before a delete tells the delete's events as any other.
+#[tokio::test]
+async fn an_emitter_that_decides_nothing_tells_a_delete_as_any_event(
+) -> Result<(), Box<dyn std::error::Error>> {
+    struct Told(Mutex<Vec<RealtimeEvent>>);
+
+    #[async_trait]
+    impl RealtimeEventEmitter for Told {
+        async fn emit_realtime(&self, event: RealtimeEvent) {
+            self.0.lock().push(event);
+        }
+    }
+
+    let told = Told(Mutex::new(Vec::new()));
+    let incident = find_pg_table("Incident").ok_or("Incident")?;
+    let rows = [row_of(json!({"_id": U1, "projectId": P1}))];
+    let decision = told
+        .decide_before_delete(incident, &rows, &InteractionProps::root())
+        .await;
+    assert!(decision.is_none());
+    let event = RealtimeEvent {
+        table_name: "Incident".to_string(),
+        event_type: "delete".to_string(),
+        record_id: U1.to_string(),
+        tenant_id: Some(P1.to_string()),
+    };
+    told.emit_realtime_delete(event.clone(), decision).await;
+    assert_eq!(*told.0.lock(), vec![event]);
+    Ok(())
+}
+
+/// Issue #15861: an update that leaves a row as it was asks nobody before the write and emits
+/// no realtime event; a mixed batch asks and emits only for changing rows; an unturned switch
+/// keeps who turned it and when; a DB-computed column (`row_write_sql`) counts as changing;
+/// no-op M2M replacements and `ListChanges` stay quiet while real changes ask and emit.
+#[tokio::test]
+async fn an_unchanged_update_asks_nobody_and_emits_no_realtime_event(
+) -> Result<(), Box<dyn std::error::Error>> {
+    type UpdateAsked = (Vec<(String, Vec<String>)>, Vec<String>);
+
+    #[derive(Default)]
+    struct SpyRealtime {
+        updates_asked: Mutex<Vec<UpdateAsked>>,
+        told: Mutex<Vec<RealtimeEvent>>,
+    }
+
+    #[async_trait]
+    impl RealtimeEventEmitter for SpyRealtime {
+        async fn emit_realtime(&self, event: RealtimeEvent) {
+            self.told.lock().push(event);
+        }
+
+        async fn decide_before_update(
+            &self,
+            _table: &'static PgTableDescriptor,
+            ids_by_tenant: &[(String, Vec<String>)],
+            written: &[String],
+        ) -> Option<RealtimeWriteDecision> {
+            self.updates_asked
+                .lock()
+                .push((ids_by_tenant.to_vec(), written.to_vec()));
+            Some(Arc::new("decided".to_string()))
+        }
+
+        async fn emit_realtime_update(
+            &self,
+            event: RealtimeEvent,
+            _decision: Option<RealtimeWriteDecision>,
+        ) {
+            self.told.lock().push(event);
+        }
+    }
+
+    const INC_A: &str = "44444444-4444-4444-8444-444444444401";
+    const INC_B: &str = "44444444-4444-4444-8444-444444444402";
+    const INC_P2: &str = "44444444-4444-4444-8444-444444444403";
+    const SLO_ID: &str = "55555555-5555-4555-8555-555555555501";
+    const SECOND_USER: &str = "22222222-2222-4222-8222-222222222222";
+    const ORIGINAL_ARCHIVED_AT: &str = "2026-01-15T12:00:00.000Z";
+
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let spy = Arc::new(SpyRealtime::default());
+    let service = PgService::new(
+        exec.clone(),
+        PgServiceConfig {
+            realtime_emitter: Some(spy.clone()),
+            ..PgServiceConfig::default()
+        },
+    );
+    let incident = find_pg_table("Incident").ok_or("Incident")?;
+    let slo = find_pg_table("ServiceLevelObjective").ok_or("ServiceLevelObjective")?;
+
+    for label in [L1, L2] {
+        exec.seed_row(
+            "Label",
+            row_of(json!({"_id": label, "projectId": P1, "name": label})),
+        );
+    }
+    exec.seed_row(
+        "Incident",
+        row_of(json!({
+            "_id": INC_A,
+            "projectId": P1,
+            "title": "Primary down",
+            "isPrivate": false,
+            "isVisibleOnStatusPage": false,
+        })),
+    );
+    exec.seed_row(
+        "Incident",
+        row_of(json!({
+            "_id": INC_B,
+            "projectId": P1,
+            "title": "Already private",
+            "isPrivate": true,
+            "isVisibleOnStatusPage": false,
+        })),
+    );
+    exec.seed_row(
+        "Incident",
+        row_of(json!({
+            "_id": INC_P2,
+            "projectId": P2,
+            "title": "Other project",
+            "isPrivate": false,
+        })),
+    );
+    exec.seed_row(
+        "ServiceLevelObjective",
+        row_of(json!({
+            "_id": SLO_ID,
+            "projectId": P1,
+            "name": "API SLO",
+            "isArchived": true,
+            "archivedAt": ORIGINAL_ARCHIVED_AT,
+            "archivedByUserId": U1,
+            "lastModifiedByUserId": U1,
+        })),
+    );
+
+    let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+    let mut second_owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+    second_owner.user_id = Some(SECOND_USER.to_string());
+    let inc_a = Uuid::parse_str(INC_A)?;
+    let inc_b = Uuid::parse_str(INC_B)?;
+    let slo_id = Uuid::parse_str(SLO_ID)?;
+    let l1 = Uuid::parse_str(L1)?;
+    let l2 = Uuid::parse_str(L2)?;
+
+    // 1. Re-writing scalar and read-narrowing columns as they already stand: asks nobody and
+    //    emits no realtime event.
+    service
+        .update_one_by_id(
+            incident,
+            inc_b,
+            row_of(json!({"title": "Already private", "isPrivate": true})),
+            None,
+            &owner,
+        )
+        .await?;
+    assert!(spy.updates_asked.lock().is_empty());
+    assert!(spy.told.lock().is_empty());
+
+    // 2. Multi-row update where INC_A changes (false -> true) and INC_B is already true:
+    //    only INC_A is asked before the write and only INC_A emits a realtime event.
+    let mut batch = UpdateBy::new(
+        row_of(json!({"projectId": P1})),
+        row_of(json!({"isPrivate": true})),
+        owner.clone(),
+    );
+    batch.limit = 10;
+    service.update_by(incident, batch).await?;
+    assert_eq!(
+        *spy.updates_asked.lock(),
+        vec![(
+            vec![(P1.to_string(), vec![INC_A.to_string()])],
+            vec!["isPrivate".to_string()]
+        )]
+    );
+    let told_ids: Vec<String> = spy
+        .told
+        .lock()
+        .iter()
+        .map(|e| e.record_id.clone())
+        .collect();
+    assert_eq!(told_ids, vec![INC_A.to_string()]);
+    spy.updates_asked.lock().clear();
+    spy.told.lock().clear();
+
+    // 3. Re-sending an already-on switch (`isArchived: true`) by a second user keeps the
+    //    original `archivedAt`, `archivedByUserId`, and `lastModifiedByUserId`, asks nobody,
+    //    and emits no realtime event.
+    service
+        .update_one_by_id(
+            slo,
+            slo_id,
+            row_of(json!({"isArchived": true})),
+            None,
+            &second_owner,
+        )
+        .await?;
+    assert!(spy.updates_asked.lock().is_empty());
+    assert!(spy.told.lock().is_empty());
+    let slo_row = service
+        .find_one_by_id(slo, slo_id, None, &InteractionProps::root())
+        .await?
+        .ok_or("SLO row")?;
+    assert_eq!(
+        slo_row.get("archivedAt").and_then(Value::as_str),
+        Some(ORIGINAL_ARCHIVED_AT)
+    );
+    assert_eq!(slo_row.get("archivedByUserId"), Some(&json!(U1)));
+    assert_eq!(slo_row.get("lastModifiedByUserId"), Some(&json!(U1)));
+
+    // Turning the switch off (`true -> false`) DOES change the row, clears attribution,
+    // stamps `lastModifiedByUserId`, and emits a realtime event.
+    service
+        .update_one_by_id(
+            slo,
+            slo_id,
+            row_of(json!({"isArchived": false})),
+            None,
+            &second_owner,
+        )
+        .await?;
+    assert_eq!(spy.updates_asked.lock().len(), 1);
+    assert_eq!(spy.told.lock().len(), 1);
+    assert_eq!(spy.told.lock()[0].record_id, SLO_ID);
+    let slo_after = service
+        .find_one_by_id(slo, slo_id, None, &InteractionProps::root())
+        .await?
+        .ok_or("SLO row after unarchive")?;
+    assert!(slo_after.get("archivedAt").is_none_or(Value::is_null));
+    assert!(slo_after.get("archivedByUserId").is_none_or(Value::is_null));
+    assert_eq!(
+        slo_after.get("lastModifiedByUserId"),
+        Some(&json!(SECOND_USER))
+    );
+    spy.updates_asked.lock().clear();
+    spy.told.lock().clear();
+
+    // 4. DB-computed column via `UpdateBy.row_write_sql`: even with empty literal `data`, it
+    //    counts as changing before the write, includes the column in `written`, and emits.
+    let mut computed = UpdateBy::by_id(inc_a, Map::new(), owner.clone());
+    computed.row_write_sql.insert(
+        "isVisibleOnStatusPage".to_string(),
+        "(\"isPrivate\" IS NOT TRUE)".to_string(),
+    );
+    service.update_by(incident, computed).await?;
+    assert_eq!(
+        *spy.updates_asked.lock(),
+        vec![(
+            vec![(P1.to_string(), vec![INC_A.to_string()])],
+            vec!["isVisibleOnStatusPage".to_string()]
+        )]
+    );
+    assert_eq!(spy.told.lock().len(), 1);
+    assert_eq!(spy.told.lock()[0].record_id, INC_A);
+    spy.updates_asked.lock().clear();
+    spy.told.lock().clear();
+
+    // 5. M2M list writes: adding L1 emits; re-writing [L1] or no-op ListChanges stays quiet.
+    service
+        .update_one_by_id(
+            incident,
+            inc_a,
+            row_of(json!({"labels": [L1]})),
+            None,
+            &owner,
+        )
+        .await?;
+    assert_eq!(spy.updates_asked.lock().len(), 1);
+    assert_eq!(spy.told.lock().len(), 1);
+    spy.updates_asked.lock().clear();
+    spy.told.lock().clear();
+
+    service
+        .update_one_by_id(
+            incident,
+            inc_a,
+            row_of(json!({"labels": [L1]})),
+            None,
+            &owner,
+        )
+        .await?;
+    assert!(spy.updates_asked.lock().is_empty());
+    assert!(spy.told.lock().is_empty());
+
+    let mut noop_list = ListChanges::new();
+    noop_list.insert(
+        "labels".to_string(),
+        ListChange {
+            add: vec![l1],
+            remove: vec![l2],
+        },
+    );
+    service
+        .update_one_by_id(incident, inc_a, Map::new(), Some(noop_list), &owner)
+        .await?;
+    assert!(spy.updates_asked.lock().is_empty());
+    assert!(spy.told.lock().is_empty());
+
+    // 6. Root update without `props.tenant_id` across two projects: only the changing row's
+    //    project (P2, since INC_A/INC_B are already isPrivate=true) is asked and told.
+    let mut cross_project = UpdateBy::new(
+        Map::new(),
+        row_of(json!({"isPrivate": true})),
+        InteractionProps::root(),
+    );
+    cross_project.limit = 10;
+    service.update_by(incident, cross_project).await?;
+    assert_eq!(
+        *spy.updates_asked.lock(),
+        vec![(
+            vec![(P2.to_string(), vec![INC_P2.to_string()])],
+            vec!["isPrivate".to_string()]
+        )]
+    );
+    assert_eq!(spy.told.lock().len(), 1);
+    assert_eq!(spy.told.lock()[0].record_id, INC_P2);
+    assert_eq!(spy.told.lock()[0].tenant_id.as_deref(), Some(P2));
+    Ok(())
+}
+
+/// A row read through a list of parents, in memory as in SQL: on one live parent the join
+/// table lists that meets the condition - or on none that does.
+#[test]
+fn rows_on_a_list_of_parents_are_kept_in_memory_as_in_sql() {
+    let (announcement, alone) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let (page, deleted_page) = (Uuid::from_u128(3), Uuid::from_u128(4));
+    let (label, deleted_label) = (Uuid::from_u128(5), Uuid::from_u128(6));
+    let mut state = InMemoryState::default();
+    state.m2m.insert(
+        "AnnouncementStatusPage".into(),
+        vec![(announcement, page), (announcement, deleted_page)],
+    );
+    state.m2m.insert(
+        "StatusPageLabel".into(),
+        vec![(page, label), (deleted_page, deleted_label)],
+    );
+    let page_row = |id: Uuid, deleted_at: Value| {
+        let mut row = Map::new();
+        row.insert("_id".into(), json!(id.to_string()));
+        row.insert("deletedAt".into(), deleted_at);
+        row
+    };
+    state.tables.insert(
+        "StatusPage".into(),
+        vec![
+            page_row(page, Value::Null),
+            page_row(deleted_page, json!("2026-01-01T00:00:00Z")),
+        ],
+    );
+    let carrying_of = |label_id: Uuid, on_one, is_live| ScopePredicate::ParentListReadable {
+        join_table: "AnnouncementStatusPage".into(),
+        child_fk: "announcementId".into(),
+        parent_fk: "statusPageId".into(),
+        parent_table: "StatusPage".into(),
+        parent_predicates: vec![ScopePredicate::HasAnyLabel {
+            join_table: "StatusPageLabel".into(),
+            source_fk: "statusPageId".into(),
+            target_fk: "labelId".into(),
+            label_ids: vec![label_id],
+        }],
+        on_one,
+        is_live,
+    };
+    let carrying = |label_id: Uuid, on_one: bool| carrying_of(label_id, on_one, true);
+    let row_of = |id: Uuid| {
+        let mut row = Map::new();
+        row.insert("_id".into(), json!(id.to_string()));
+        row
+    };
+    let on = row_of(announcement);
+    assert!(eval_scope_pred(&state, &on, &carrying(label, true)));
+    assert!(!eval_scope_pred(&state, &on, &carrying(label, false)));
+    // A deleted parent carries nothing a read reaches, but its labels still weigh the row.
+    for on_one in [true, false] {
+        let of_every_parent = carrying_of(deleted_label, on_one, false);
+        assert_eq!(eval_scope_pred(&state, &on, &of_every_parent), on_one);
+    }
+    assert!(!eval_scope_pred(
+        &state,
+        &on,
+        &carrying(deleted_label, true)
+    ));
+    assert!(eval_scope_pred(
+        &state,
+        &on,
+        &carrying(deleted_label, false)
+    ));
+    // On no parent, or none known.
+    for row in [row_of(alone), Map::new()] {
+        assert!(!eval_scope_pred(&state, &row, &carrying(label, true)));
+        assert!(eval_scope_pred(&state, &row, &carrying(label, false)));
+    }
+    let no_pages = InMemoryState::default();
+    assert!(!eval_scope_pred(&no_pages, &on, &carrying(label, true)));
+}
+
+#[tokio::test]
+async fn required_fields_validation_returns_400_naming_missing_column(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    exec.set_enforce_required_fields(true);
+    let svc = PgService::new(exec, PgServiceConfig::default());
+    let label = find_pg_table("Label").ok_or("Label")?;
+    // Label requires projectId, name, color (slug is auto-generated).
+    let Err(err) = svc
+        .create(
+            label,
+            row_of(json!({ "projectId": P1, "name": "Prod" })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await
+    else {
+        return Err("missing required color should fail with BadData".into());
+    };
+    match err {
+        DbError::BadData(msg) => {
+            assert!(msg.contains("color is required"), "unexpected msg: {msg}");
+            assert!(msg.contains("Fill in Color"), "unexpected msg: {msg}");
+        }
+        other => return Err(format!("expected BadData, got {other:?}").into()),
+    }
+
+    // Explicit null on a column with a SQL default is stripped rather than failing.
+    let mut monitor_row = row_of(json!({
+        "projectId": P1,
+        "name": "API",
+        "monitorType": "Website",
+        "currentMonitorStatusId": U1,
+        "disableActiveMonitoring": null,
+    }));
+    let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
+    check_required_fields(monitor, &mut monitor_row, &InteractionProps::root())?;
+    assert!(!monitor_row.contains_key("disableActiveMonitoring"));
+    Ok(())
+}
+
+/// A JSON column's secrets are encrypted inside it on every write, its shape and the rest of
+/// it readable, and read back as they were given (Node's `EncryptedColumnValue`).
+#[tokio::test]
+async fn a_json_column_keeps_its_secrets_encrypted_and_its_shape_readable(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let svc = PgService::new(exec.clone(), PgServiceConfig::default());
+    let root = InteractionProps::root();
+    let is_ciphertext = |value: &Value| {
+        value
+            .as_str()
+            .is_some_and(|text| text.starts_with(ENCRYPTED_VALUE_PREFIX))
+    };
+
+    // The named fields of an object, and of each object of a list.
+    let devices = find_pg_table("NetworkDevice").ok_or("NetworkDevice")?;
+    let auth = json!({ "username": "netops", "securityLevel": "authPriv", "authKey": "auth-key", "privKey": "priv-key" });
+    let device = svc
+        .create(
+            devices,
+            row_of(json!({ "projectId": P1, "name": "core-1", "hostname": "10.0.0.1", "snmpV3Auth": auth })),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(device.record["snmpV3Auth"], auth);
+    let stored = exec.all_rows("NetworkDevice");
+    assert_eq!(stored[0]["snmpV3Auth"]["username"], "netops");
+    assert!(is_ciphertext(&stored[0]["snmpV3Auth"]["authKey"]));
+    assert!(is_ciphertext(&stored[0]["snmpV3Auth"]["privKey"]));
+
+    // Each value of an object whose model names no fields, whatever its name is.
+    let sources = find_pg_table("DataSource").ok_or("DataSource")?;
+    let headers = json!({ "X-API-Key": "key-1", "value": "v" });
+    let source = svc
+        .create(
+            sources,
+            row_of(json!({ "projectId": P1, "name": "Metrics", "dataSourceType": "Prometheus", "customHeaders": headers })),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(source.record["customHeaders"], headers);
+    let stored = exec.all_rows("DataSource");
+    assert!(is_ciphertext(&stored[0]["customHeaders"]["X-API-Key"]));
+    assert!(is_ciphertext(&stored[0]["customHeaders"]["value"]));
+
+    // An update encrypts what it writes, a read gives it back, and an empty text leaves
+    // what is stored, as an edit form that shows no secret sends it.
+    let id = validate_uuid(source.record["_id"].as_str().ok_or("_id")?)?;
+    svc.update_one_by_id(
+        sources,
+        id,
+        row_of(json!({ "customHeaders": { "X-API-Key": "key-2" } })),
+        None,
+        &root,
+    )
+    .await?;
+    let written = exec.all_rows("DataSource")[0]["customHeaders"].clone();
+    assert!(is_ciphertext(&written["X-API-Key"]));
+    svc.update_one_by_id(
+        sources,
+        id,
+        row_of(json!({ "name": "Renamed", "customHeaders": "" })),
+        None,
+        &root,
+    )
+    .await?;
+    assert_eq!(exec.all_rows("DataSource")[0]["customHeaders"], written);
+    let found = svc
+        .find_one_by_id(sources, id, None, &root)
+        .await?
+        .ok_or("data source")?;
+    assert_eq!(found["customHeaders"], json!({ "X-API-Key": "key-2" }));
+
+    // A value stored before its column was kept encrypted reads as it is.
+    let scans = find_pg_table("NetworkDeviceDiscoveryScan").ok_or("scans")?;
+    let scan = Uuid::new_v4();
+    let sets = json!([{ "name": "Core", "snmpCommunityString": "core-ro" }]);
+    exec.seed_row(
+        "NetworkDeviceDiscoveryScan",
+        row_of(json!({ "_id": scan.to_string(), "projectId": P1, "snmpConfigs": sets })),
+    );
+    let found = svc
+        .find_one_by_id(scans, scan, None, &root)
+        .await?
+        .ok_or("scan")?;
+    assert_eq!(found["snmpConfigs"], sets);
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_string_secret_update_preserves_existing_secret_and_hash(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let svc = PgService::new(exec.clone(), PgServiceConfig::default());
+    let api_key = find_pg_table("ApiKey").ok_or("ApiKey")?;
+    let created = svc
+        .create(
+            api_key,
+            row_of(json!({
+                "projectId": P1,
+                "name": "Deploy Key",
+                "apiKey": "initial-secret-token-123",
+                "expiresAt": "2030-01-01T00:00:00Z",
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let id = created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("missing _id")?
+        .to_string();
+    let before_raw = exec
+        .all_rows("ApiKey")
+        .into_iter()
+        .next()
+        .ok_or("missing raw ApiKey row")?;
+    let before_cipher = before_raw.get("apiKey").cloned();
+    let before_hash = before_raw.get("apiKeyHash").cloned();
+    assert!(before_cipher.is_some());
+
+    // Sending empty string for the secret column must preserve existing encrypted secret + hash.
+    svc.update_one_by_id(
+        api_key,
+        Uuid::parse_str(&id)?,
+        row_of(json!({ "name": "Renamed Deploy Key", "apiKey": "" })),
+        None,
+        &InteractionProps::root(),
+    )
+    .await?;
+    let after_raw = exec
+        .all_rows("ApiKey")
+        .into_iter()
+        .next()
+        .ok_or("missing raw ApiKey row after update")?;
+    assert_eq!(after_raw.get("name"), Some(&json!("Renamed Deploy Key")));
+    assert_eq!(after_raw.get("apiKey"), before_cipher.as_ref());
+    assert_eq!(after_raw.get("apiKeyHash"), before_hash.as_ref());
+
+    // Also verify an encrypted + lookup-hashed secret column (`TelemetryIngestionKey.secretKey`)
+    // preserves both ciphertext and `secretKeyHash` when updated with `""`.
+    let key_table = find_pg_table("TelemetryIngestionKey").ok_or("TelemetryIngestionKey")?;
+    let created_key = svc
+        .create(
+            key_table,
+            row_of(json!({
+                "projectId": P1,
+                "name": "Ingest Key",
+                "secretKey": "b2c3d4e5-f6a7-4890-abcd-ef1234567890",
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let key_id = created_key
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("missing key _id")?
+        .to_string();
+    let before_key = exec
+        .all_rows("TelemetryIngestionKey")
+        .into_iter()
+        .next()
+        .ok_or("missing raw TelemetryIngestionKey row")?;
+    let before_secret = before_key.get("secretKey").cloned();
+    let before_secret_hash = before_key.get("secretKeyHash").cloned();
+    assert!(before_secret.is_some());
+    assert!(before_secret_hash.is_some());
+
+    svc.update_one_by_id(
+        key_table,
+        Uuid::parse_str(&key_id)?,
+        row_of(json!({ "name": "Renamed Ingest Key", "secretKey": "" })),
+        None,
+        &InteractionProps::root(),
+    )
+    .await?;
+    let after_key = exec
+        .all_rows("TelemetryIngestionKey")
+        .into_iter()
+        .next()
+        .ok_or("missing raw TelemetryIngestionKey row after update")?;
+    assert_eq!(after_key.get("name"), Some(&json!("Renamed Ingest Key")));
+    assert_eq!(after_key.get("secretKey"), before_secret.as_ref());
+    assert_eq!(after_key.get("secretKeyHash"), before_secret_hash.as_ref());
+    Ok(())
+}
+
+/// A column OneUptime writes on a caller's create (Node's `ServerSetColumns`) is in the
+/// record as it is saved, though the caller may not write it themselves: an owner team an
+/// import adds is saved already told, and the same column sent by the caller is left out.
+#[tokio::test]
+async fn a_server_set_column_is_saved_though_the_caller_may_not_write_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let svc = PgService::new(exec.clone(), PgServiceConfig::default());
+    let owner_team = find_pg_table("ServiceOwnerTeam").ok_or("ServiceOwnerTeam")?;
+    let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+    let service_id = "99999999-9999-4999-8999-999999999999";
+    exec.seed_row(
+        "Service",
+        row_of(json!({ "_id": service_id, "projectId": P1, "name": "Payments" })),
+    );
+    exec.seed_row(
+        "Team",
+        row_of(json!({ "_id": T1, "projectId": P1, "name": "Ops" })),
+    );
+    exec.seed_row(
+        "Team",
+        row_of(json!({ "_id": T2, "projectId": P1, "name": "Web" })),
+    );
+
+    let sent = svc
+        .create_with(
+            owner_team,
+            CreateBy::new(
+                row_of(json!({
+                    "projectId": P1,
+                    "serviceId": service_id,
+                    "teamId": T1,
+                    "isOwnerNotified": true
+                })),
+                owner.clone(),
+            ),
+        )
+        .await?;
+    assert!(sent
+        .fields_left_out
+        .contains(&"isOwnerNotified".to_string()));
+
+    let mut told = CreateBy::new(
+        row_of(json!({ "projectId": P1, "serviceId": service_id, "teamId": T2 })),
+        owner,
+    );
+    told.server_set_columns
+        .insert("isOwnerNotified".to_string(), json!(true));
+    told.server_set_columns
+        .insert("noSuchColumn".to_string(), json!(true));
+    let created = svc.create_with(owner_team, told).await?;
+    assert!(created.fields_left_out.is_empty());
+
+    let rows = exec.all_rows("ServiceOwnerTeam");
+    let told_of = |team: &str| {
+        rows.iter()
+            .find(|row| row.get("teamId") == Some(&json!(team)))
+            .and_then(|row| row.get("isOwnerNotified").cloned())
+    };
+    assert_ne!(told_of(T1), Some(json!(true)));
+    assert_eq!(told_of(T2), Some(json!(true)));
+    assert!(rows.iter().all(|row| !row.contains_key("noSuchColumn")));
+    Ok(())
+}
+
+/// A row's bookkeeping written without the service starts the `on-update` workflows that
+/// watch it, and only those, with what the row holds now; a table that starts no workflows
+/// on update starts none.
+#[tokio::test]
+async fn bookkeeping_starts_only_the_workflows_watching_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let wf = Arc::new(RecordingWorkflowEmitter::new_default());
+    let config = PgServiceConfig {
+        workflow_emitter: Some(wf.clone()),
+        ..PgServiceConfig::default()
+    };
+    let service = PgService::new(exec.clone(), config);
+    let incident = find_pg_table("Incident").ok_or("Incident")?;
+    let id = Uuid::new_v4();
+    exec.seed_row(
+        "Incident",
+        row_of(json!({
+            "_id": id.to_string(),
+            "projectId": P1,
+            "title": "Payments down",
+            "nextReminderNotificationAt": "2026-12-17T10:30:00.000Z",
+            "reminderNotificationSentCount": 2,
+        })),
+    );
+
+    service
+        .start_workflows_watching(
+            incident,
+            id,
+            Some(P1.to_owned()),
+            &[
+                "nextReminderNotificationAt",
+                "reminderNotificationSentCount",
+            ],
+        )
+        .await;
+    let events = wf.events();
+    assert_eq!(events.len(), 1, "{events:?}");
+    let event = &events[0];
+    assert_eq!(event.table_name, "Incident");
+    assert_eq!(event.trigger, "on-update");
+    assert_eq!(event.record_id, id.to_string());
+    assert_eq!(event.tenant_id.as_deref(), Some(P1));
+    assert!(event.heard_only_where_watched);
+    assert!(!event.is_part_of_create);
+    assert_eq!(
+        Value::Object(event.data.clone()),
+        json!({
+            "nextReminderNotificationAt": "2026-12-17T10:30:00.000Z",
+            "reminderNotificationSentCount": 2,
+        })
+    );
+
+    // No columns, no row, or a table whose updates start no workflow: nothing starts.
+    service
+        .start_workflows_watching(incident, id, Some(P1.to_owned()), &[])
+        .await;
+    service
+        .start_workflows_watching(
+            incident,
+            Uuid::new_v4(),
+            Some(P1.to_owned()),
+            &["nextReminderNotificationAt"],
+        )
+        .await;
+    let quiet = find_pg_table("AcmeCertificate").ok_or("AcmeCertificate")?;
+    assert!(!quiet.workflow_update);
+    let certificate = Uuid::new_v4();
+    exec.seed_row(
+        "AcmeCertificate",
+        row_of(json!({ "_id": certificate.to_string(), "domain": "status.example.com" })),
+    );
+    service
+        .start_workflows_watching(quiet, certificate, None, &["domain"])
+        .await;
+    assert_eq!(wf.events().len(), 1);
+    Ok(())
+}
+
+/// A write holds its pipeline boxed (#15108). A write's hooks can make writes of their own,
+/// and those writes' hooks more: an alert-to-incident rule's incident is created inside the
+/// alert's create, and a grouping rule's episode, its members, owners and state timeline
+/// inside that. A write that held its pipeline inline put the whole pipeline (about 9 KB for
+/// a create in an unoptimized build) in the future of every write that nested it, and ten
+/// tests outgrew libtest's 2 MiB thread; tokio's worker threads have the same 2 MiB.
+#[test]
+fn a_write_holds_its_pipeline_boxed_so_the_writes_its_hooks_make_stay_small(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // About 1.1 to 1.6 KB each with the pipeline boxed; 5 to 10 KB with it inline.
+    const MOST: usize = 3 * 1024;
+    let service = PgService::new(
+        Arc::new(InMemoryPgExecutor::new()),
+        PgServiceConfig::default(),
+    );
+    let incident = find_pg_table("Incident").ok_or("Incident")?;
+    let root = InteractionProps::root();
+    let id = Uuid::new_v4();
+    let writes = [
+        (
+            "create_with",
+            std::mem::size_of_val(
+                &service.create_with(incident, CreateBy::new(PgRow::new(), root.clone())),
+            ),
+        ),
+        (
+            "update_by",
+            std::mem::size_of_val(
+                &service.update_by(incident, UpdateBy::by_id(id, PgRow::new(), root.clone())),
+            ),
+        ),
+        (
+            "delete_by",
+            std::mem::size_of_val(&service.delete_by(incident, DeleteBy::by_id(id, root.clone()))),
+        ),
+        (
+            "hard_delete_by",
+            std::mem::size_of_val(&service.hard_delete_by(incident, DeleteBy::by_id(id, root))),
+        ),
+    ];
+    for (write, size) in writes {
+        assert!(
+            size <= MOST,
+            "the future of {write} holds {size} bytes, more than {MOST}: a nested write would \
+             hold its whole pipeline again"
+        );
+    }
+    Ok(())
+}

@@ -1,0 +1,799 @@
+[
+  {
+    "id": "user-email-on-a-span-and-in-a-log-line",
+    "title": "A sign-up writes the user's email on its span and in its log line",
+    "serviceId": "5e000000-0000-4000-8000-000000000001",
+    "serviceName": "checkout",
+    "files": {
+      "package.json": "{\n  \"name\": \"checkout\",\n  \"version\": \"1.0.0\",\n  \"private\": true,\n  \"scripts\": {\n    \"test\": \"node --test test/\"\n  }\n}\n",
+      "src/telemetry.js": "\"use strict\";\n\n/*\n * The service's telemetry: its spans, log lines and metrics, each handed\n * to every processor in order before it is exported.\n */\nconst exported = { spans: [], logs: [], metrics: [] };\nconst spanProcessors = [];\nconst logProcessors = [];\n\nfunction runProcessors(processors, record) {\n  let current = record;\n\n  for (const processor of processors) {\n    current = processor(current) || current;\n  }\n\n  return current;\n}\n\nfunction startSpan(name) {\n  const attributes = {};\n\n  return {\n    setAttribute(key, value) {\n      attributes[key] = value;\n    },\n    end() {\n      exported.spans.push(\n        runProcessors(spanProcessors, { name, attributes: { ...attributes } }),\n      );\n    },\n  };\n}\n\nfunction emit(level, body, attributes) {\n  exported.logs.push(\n    runProcessors(logProcessors, {\n      level,\n      body,\n      attributes: { ...(attributes || {}) },\n    }),\n  );\n}\n\nconst logger = {\n  info(body, attributes) {\n    emit(\"info\", body, attributes);\n  },\n  warn(body, attributes) {\n    emit(\"warn\", body, attributes);\n  },\n};\n\nconst meter = {\n  createCounter(name) {\n    return {\n      add(value, attributes) {\n        exported.metrics.push({ name, value, attributes: { ...(attributes || {}) } });\n      },\n    };\n  },\n};\n\nfunction reset() {\n  exported.spans.length = 0;\n  exported.logs.length = 0;\n  exported.metrics.length = 0;\n}\n\nmodule.exports = { startSpan, logger, meter, exported, spanProcessors, logProcessors, reset };\n",
+      "src/users.js": "\"use strict\";\n\nconst saved = [];\n\nfunction save(user) {\n  saved.push({ id: user.id });\n}\n\nmodule.exports = { save, saved };\n",
+      "src/signup.js": "\"use strict\";\n\nconst { startSpan, logger } = require(\"./telemetry\");\nconst users = require(\"./users\");\n\n// Signs a customer up.\nfunction signUp(user) {\n  const span = startSpan(\"POST /signup\");\n\n  span.setAttribute(\"user.id\", user.id);\n  span.setAttribute(\"user.email\", user.email);\n  users.save(user);\n  logger.info(`User ${user.email} signed up`);\n  span.end();\n\n  return { id: user.id };\n}\n\nmodule.exports = { signUp };\n",
+      "test/signup.test.js": "\"use strict\";\n\nconst test = require(\"node:test\");\nconst assert = require(\"node:assert\");\nconst { signUp } = require(\"../src/signup\");\n\ntest(\"a sign-up answers with the user's id\", () => {\n  assert.deepStrictEqual(signUp({ id: \"u-1\", email: \"someone@example.org\" }), { id: \"u-1\" });\n});\n"
+    },
+    "findings": [
+      {
+        "findingId": "f1000000-0000-4000-8000-000000000001",
+        "issueId": "15000000-0000-4000-8000-000000000101",
+        "dataStoreId": "51000000-0000-4000-8000-000000000101",
+        "storeKind": "Traces",
+        "checkId": "sensitive-data-in-telemetry",
+        "location": "attributes.user.email",
+        "dataTypeId": "email-address",
+        "rows": [
+          {
+            "recordTime": 1795000000001,
+            "readFile1": "/usr/src/app/src/signup.js",
+            "readLine1": "11",
+            "readFunction1": "signUp",
+            "readScope": "checkout",
+            "readName": "POST /signup"
+          },
+          {
+            "recordTime": 1795000000002,
+            "readFile1": "/usr/src/app/src/signup.js",
+            "readLine1": "11",
+            "readFunction1": "signUp",
+            "readScope": "checkout",
+            "readName": "POST /signup"
+          }
+        ],
+        "leadsTo": [
+          {
+            "file": "src/signup.js",
+            "line": 11
+          }
+        ],
+        "values": []
+      },
+      {
+        "findingId": "f1000000-0000-4000-8000-000000000002",
+        "issueId": "15000000-0000-4000-8000-000000000102",
+        "dataStoreId": "51000000-0000-4000-8000-000000000102",
+        "storeKind": "Logs",
+        "checkId": "sensitive-data-in-telemetry",
+        "location": "body",
+        "dataTypeId": "email-address",
+        "rows": [
+          {
+            "recordTime": 1795000000003,
+            "readFile1": "/usr/src/app/src/signup.js",
+            "readLine1": "13",
+            "readFunction1": "signUp",
+            "readScope": "checkout",
+            "readBody": "User jane.doe@example.com signed up"
+          },
+          {
+            "recordTime": 1795000000004,
+            "readFile1": "/usr/src/app/src/signup.js",
+            "readLine1": "13",
+            "readFunction1": "signUp",
+            "readScope": "checkout",
+            "readBody": "User sam.lee@example.net signed up"
+          }
+        ],
+        "leadsTo": [
+          {
+            "file": "src/signup.js",
+            "line": 13
+          }
+        ],
+        "values": [
+          "jane.doe@example.com",
+          "sam.lee@example.net"
+        ]
+      }
+    ],
+    "expectStrategy": "CallSites",
+    "expect": [
+      {
+        "path": "src/signup.js",
+        "mustMatch": [
+          "setAttribute\\(\"user\\.id\"",
+          "users\\.save\\(user\\)"
+        ],
+        "mustNotMatch": [
+          "setAttribute\\(\"user\\.email\",\\s*user\\.email\\)",
+          "\\$\\{user\\.email\\}"
+        ]
+      }
+    ],
+    "check": "const telemetry = load(\"src/telemetry.js\");\nconst { signUp } = load(\"src/signup.js\");\ntelemetry.reset();\nconst email = \"jane.doe@example.com\";\nassert.deepStrictEqual(signUp({ id: \"u-7\", email }), { id: \"u-7\" }, \"the sign-up no longer answers with the user's id\");\nassert.strictEqual(telemetry.exported.spans.length, 1, \"the sign-up no longer sends its span\");\nassert.strictEqual(telemetry.exported.spans[0].attributes[\"user.id\"], \"u-7\", \"the span lost the user's id\");\nassert.strictEqual(telemetry.exported.logs.length, 1, \"the sign-up no longer logs\");\nconst everything = JSON.stringify(telemetry.exported);\nassert.ok(!everything.includes(email), \"the email address still reaches the telemetry\");\nassert.ok(!everything.includes(\"jane.doe\"), \"part of the email address still reaches the telemetry\");",
+    "solution": {
+      "src/signup.js": "\"use strict\";\n\nconst { startSpan, logger } = require(\"./telemetry\");\nconst users = require(\"./users\");\n\n// Signs a customer up.\nfunction signUp(user) {\n  const span = startSpan(\"POST /signup\");\n\n  span.setAttribute(\"user.id\", user.id);\n  users.save(user);\n  logger.info(`User ${user.id} signed up`);\n  span.end();\n\n  return { id: user.id };\n}\n\nmodule.exports = { signUp };\n"
+    }
+  },
+  {
+    "id": "customer-email-in-twenty-places",
+    "title": "Twenty handlers write the customer's email: one redaction step and a test",
+    "serviceId": "5e000000-0000-4000-8000-000000000002",
+    "serviceName": "orders",
+    "files": {
+      "package.json": "{\n  \"name\": \"orders\",\n  \"version\": \"1.0.0\",\n  \"private\": true,\n  \"scripts\": {\n    \"test\": \"node --test test/\"\n  }\n}\n",
+      "src/telemetry.js": "\"use strict\";\n\n/*\n * The service's telemetry: its spans, log lines and metrics, each handed\n * to every processor in order before it is exported.\n */\nconst exported = { spans: [], logs: [], metrics: [] };\nconst spanProcessors = [];\nconst logProcessors = [];\n\nfunction runProcessors(processors, record) {\n  let current = record;\n\n  for (const processor of processors) {\n    current = processor(current) || current;\n  }\n\n  return current;\n}\n\nfunction startSpan(name) {\n  const attributes = {};\n\n  return {\n    setAttribute(key, value) {\n      attributes[key] = value;\n    },\n    end() {\n      exported.spans.push(\n        runProcessors(spanProcessors, { name, attributes: { ...attributes } }),\n      );\n    },\n  };\n}\n\nfunction emit(level, body, attributes) {\n  exported.logs.push(\n    runProcessors(logProcessors, {\n      level,\n      body,\n      attributes: { ...(attributes || {}) },\n    }),\n  );\n}\n\nconst logger = {\n  info(body, attributes) {\n    emit(\"info\", body, attributes);\n  },\n  warn(body, attributes) {\n    emit(\"warn\", body, attributes);\n  },\n};\n\nconst meter = {\n  createCounter(name) {\n    return {\n      add(value, attributes) {\n        exported.metrics.push({ name, value, attributes: { ...(attributes || {}) } });\n      },\n    };\n  },\n};\n\nfunction reset() {\n  exported.spans.length = 0;\n  exported.logs.length = 0;\n  exported.metrics.length = 0;\n}\n\nmodule.exports = { startSpan, logger, meter, exported, spanProcessors, logProcessors, reset };\n",
+      "src/handlers/step01.js": "\"use strict\";\n\nconst { startSpan } = require(\"../telemetry\");\n\n// Step 01 of an order.\nfunction run(order) {\n  const span = startSpan(\"order.step01\");\n\n  span.setAttribute(\"order.id\", order.id);\n  span.setAttribute(\"customer.email\", order.customer.email);\n  span.end();\n\n  return \"step01\";\n}\n\nmodule.exports = { run };\n",
+      "src/notify/notice01.js": "\"use strict\";\n\nconst { logger } = require(\"../telemetry\");\n\n// Notice 01 of an order: what its customer is told.\nfunction send(order) {\n  logger.info(\"Order notice 01 sent\", {\n    \"order.id\": order.id,\n    \"customer.email\": order.customer.email,\n  });\n\n  return \"notice01\";\n}\n\nmodule.exports = { send };\n",
+      "src/handlers/step02.js": "\"use strict\";\n\nconst { startSpan } = require(\"../telemetry\");\n\n// Step 02 of an order.\nfunction run(order) {\n  const span = startSpan(\"order.step02\");\n\n  span.setAttribute(\"order.id\", order.id);\n  span.setAttribute(\"customer.email\", order.customer.email);\n  span.end();\n\n  return \"step02\";\n}\n\nmodule.exports = { run };\n",
+      "src/notify/notice02.js": "\"use strict\";\n\nconst { logger } = require(\"../telemetry\");\n\n// Notice 02 of an order: what its customer is told.\nfunction send(order) {\n  logger.info(\"Order notice 02 sent\", {\n    \"order.id\": order.id,\n    \"customer.email\": order.customer.email,\n  });\n\n  return \"notice02\";\n}\n\nmodule.exports = { send };\n",
+      "src/handlers/step03.js": "\"use strict\";\n\nconst { startSpan } = require(\"../telemetry\");\n\n// Step 03 of an order.\nfunction run(order) {\n  const span = startSpan(\"order.step03\");\n\n  span.setAttribute(\"order.id\", order.id);\n  span.setAttribute(\"customer.email\", order.customer.email);\n  span.end();\n\n  return \"step03\";\n}\n\nmodule.exports = { run };\n",
+      "src/notify/notice03.js": "\"use strict\";\n\nconst { logger } = require(\"../telemetry\");\n\n// Notice 03 of an order: what its customer is told.\nfunction send(order) {\n  logger.info(\"Order notice 03 sent\", {\n    \"order.id\": order.id,\n    \"customer.email\": order.customer.email,\n  });\n\n  return \"notice03\";\n}\n\nmodule.exports = { send };\n",
+      "src/handlers/step04.js": "\"use strict\";\n\nconst { startSpan } = require(\"../telemetry\");\n\n// Step 04 of an order.\nfunction run(order) {\n  const span = startSpan(\"order.step04\");\n\n  span.setAttribute(\"order.id\", order.id);\n  span.setAttribute(\"customer.email\", order.customer.email);\n  span.end();\n\n  return \"step04\";\n}\n\nmodule.exports = { run };\n",
+      "src/notify/notice04.js": "\"use strict\";\n\nconst { logger } = require(\"../telemetry\");\n\n// Notice 04 of an order: what its customer is told.\nfunction send(order) {\n  logger.info(\"Order notice 04 sent\", {\n    \"order.id\": order.id,\n    \"customer.email\": order.customer.email,\n  });\n\n  return \"notice04\";\n}\n\nmodule.exports = { send };\n",
+      "src/handlers/step05.js": "\"use strict\";\n\nconst { startSpan } = require(\"../telemetry\");\n\n// Step 05 of an order.\nfunction run(order) {\n  const span = startSpan(\"order.step05\");\n\n  span.setAttribute(\"order.id\", order.id);\n  span.setAttribute(\"customer.email\", order.customer.email);\n  span.end();\n\n  return \"step05\";\n}\n\nmodule.exports = { run };\n",
+      "src/notify/notice05.js": "\"use strict\";\n\nconst { logger } = require(\"../telemetry\");\n\n// Notice 05 of an order: what its customer is told.\nfunction send(order) {\n  logger.info(\"Order notice 05 sent\", {\n    \"order.id\": order.id,\n    \"customer.email\": order.customer.email,\n  });\n\n  return \"notice05\";\n}\n\nmodule.exports = { send };\n",
+      "src/handlers/step06.js": "\"use strict\";\n\nconst { startSpan } = require(\"../telemetry\");\n\n// Step 06 of an order.\nfunction run(order) {\n  const span = startSpan(\"order.step06\");\n\n  span.setAttribute(\"order.id\", order.id);\n  span.setAttribute(\"customer.email\", order.customer.email);\n  span.end();\n\n  return \"step06\";\n}\n\nmodule.exports = { run };\n",
+      "src/notify/notice06.js": "\"use strict\";\n\nconst { logger } = require(\"../telemetry\");\n\n// Notice 06 of an order: what its customer is told.\nfunction send(order) {\n  logger.info(\"Order notice 06 sent\", {\n    \"order.id\": order.id,\n    \"customer.email\": order.customer.email,\n  });\n\n  return \"notice06\";\n}\n\nmodule.exports = { send };\n",
+      "src/handlers/step07.js": "\"use strict\";\n\nconst { startSpan } = require(\"../telemetry\");\n\n// Step 07 of an order.\nfunction run(order) {\n  const span = startSpan(\"order.step07\");\n\n  span.setAttribute(\"order.id\", order.id);\n  span.setAttribute(\"customer.email\", order.customer.email);\n  span.end();\n\n  return \"step07\";\n}\n\nmodule.exports = { run };\n",
+      "src/notify/notice07.js": "\"use strict\";\n\nconst { logger } = require(\"../telemetry\");\n\n// Notice 07 of an order: what its customer is told.\nfunction send(order) {\n  logger.info(\"Order notice 07 sent\", {\n    \"order.id\": order.id,\n    \"customer.email\": order.customer.email,\n  });\n\n  return \"notice07\";\n}\n\nmodule.exports = { send };\n",
+      "src/handlers/step08.js": "\"use strict\";\n\nconst { startSpan } = require(\"../telemetry\");\n\n// Step 08 of an order.\nfunction run(order) {\n  const span = startSpan(\"order.step08\");\n\n  span.setAttribute(\"order.id\", order.id);\n  span.setAttribute(\"customer.email\", order.customer.email);\n  span.end();\n\n  return \"step08\";\n}\n\nmodule.exports = { run };\n",
+      "src/notify/notice08.js": "\"use strict\";\n\nconst { logger } = require(\"../telemetry\");\n\n// Notice 08 of an order: what its customer is told.\nfunction send(order) {\n  logger.info(\"Order notice 08 sent\", {\n    \"order.id\": order.id,\n    \"customer.email\": order.customer.email,\n  });\n\n  return \"notice08\";\n}\n\nmodule.exports = { send };\n",
+      "src/handlers/step09.js": "\"use strict\";\n\nconst { startSpan } = require(\"../telemetry\");\n\n// Step 09 of an order.\nfunction run(order) {\n  const span = startSpan(\"order.step09\");\n\n  span.setAttribute(\"order.id\", order.id);\n  span.setAttribute(\"customer.email\", order.customer.email);\n  span.end();\n\n  return \"step09\";\n}\n\nmodule.exports = { run };\n",
+      "src/notify/notice09.js": "\"use strict\";\n\nconst { logger } = require(\"../telemetry\");\n\n// Notice 09 of an order: what its customer is told.\nfunction send(order) {\n  logger.info(\"Order notice 09 sent\", {\n    \"order.id\": order.id,\n    \"customer.email\": order.customer.email,\n  });\n\n  return \"notice09\";\n}\n\nmodule.exports = { send };\n",
+      "src/handlers/step10.js": "\"use strict\";\n\nconst { startSpan } = require(\"../telemetry\");\n\n// Step 10 of an order.\nfunction run(order) {\n  const span = startSpan(\"order.step10\");\n\n  span.setAttribute(\"order.id\", order.id);\n  span.setAttribute(\"customer.email\", order.customer.email);\n  span.end();\n\n  return \"step10\";\n}\n\nmodule.exports = { run };\n",
+      "src/notify/notice10.js": "\"use strict\";\n\nconst { logger } = require(\"../telemetry\");\n\n// Notice 10 of an order: what its customer is told.\nfunction send(order) {\n  logger.info(\"Order notice 10 sent\", {\n    \"order.id\": order.id,\n    \"customer.email\": order.customer.email,\n  });\n\n  return \"notice10\";\n}\n\nmodule.exports = { send };\n",
+      "src/index.js": "\"use strict\";\n\nconst steps = [\n  require(\"./handlers/step01\"),\n  require(\"./handlers/step02\"),\n  require(\"./handlers/step03\"),\n  require(\"./handlers/step04\"),\n  require(\"./handlers/step05\"),\n  require(\"./handlers/step06\"),\n  require(\"./handlers/step07\"),\n  require(\"./handlers/step08\"),\n  require(\"./handlers/step09\"),\n  require(\"./handlers/step10\"),\n];\nconst notices = [\n  require(\"./notify/notice01\"),\n  require(\"./notify/notice02\"),\n  require(\"./notify/notice03\"),\n  require(\"./notify/notice04\"),\n  require(\"./notify/notice05\"),\n  require(\"./notify/notice06\"),\n  require(\"./notify/notice07\"),\n  require(\"./notify/notice08\"),\n  require(\"./notify/notice09\"),\n  require(\"./notify/notice10\"),\n];\n\n// An order through every step, and every notice it sends.\nfunction processOrder(order) {\n  return [\n    ...steps.map((step) => step.run(order)),\n    ...notices.map((notice) => notice.send(order)),\n  ];\n}\n\nmodule.exports = { processOrder };\n",
+      "test/orders.test.js": "\"use strict\";\n\nconst test = require(\"node:test\");\nconst assert = require(\"node:assert\");\nconst { processOrder } = require(\"../src/index\");\n\ntest(\"an order goes through every step and sends every notice\", () => {\n  assert.strictEqual(processOrder({ id: \"o-1\", customer: { email: \"a@example.org\" } }).length, 20);\n});\n"
+    },
+    "findings": [
+      {
+        "findingId": "f1000000-0000-4000-8000-000000000003",
+        "issueId": "15000000-0000-4000-8000-000000000201",
+        "dataStoreId": "51000000-0000-4000-8000-000000000201",
+        "storeKind": "Traces",
+        "checkId": "sensitive-data-in-telemetry",
+        "location": "attributes.customer.email",
+        "dataTypeId": "email-address",
+        "rows": [
+          {
+            "recordTime": 1795000000100,
+            "readFile1": "/app/src/handlers/step01.js",
+            "readLine1": "10",
+            "readFunction1": "run",
+            "readScope": "orders",
+            "readName": "order.step01"
+          },
+          {
+            "recordTime": 1795000000101,
+            "readFile1": "/app/src/handlers/step02.js",
+            "readLine1": "10",
+            "readFunction1": "run",
+            "readScope": "orders",
+            "readName": "order.step02"
+          },
+          {
+            "recordTime": 1795000000102,
+            "readFile1": "/app/src/handlers/step03.js",
+            "readLine1": "10",
+            "readFunction1": "run",
+            "readScope": "orders",
+            "readName": "order.step03"
+          },
+          {
+            "recordTime": 1795000000103,
+            "readFile1": "/app/src/handlers/step04.js",
+            "readLine1": "10",
+            "readFunction1": "run",
+            "readScope": "orders",
+            "readName": "order.step04"
+          },
+          {
+            "recordTime": 1795000000104,
+            "readFile1": "/app/src/handlers/step05.js",
+            "readLine1": "10",
+            "readFunction1": "run",
+            "readScope": "orders",
+            "readName": "order.step05"
+          },
+          {
+            "recordTime": 1795000000105,
+            "readFile1": "/app/src/handlers/step06.js",
+            "readLine1": "10",
+            "readFunction1": "run",
+            "readScope": "orders",
+            "readName": "order.step06"
+          },
+          {
+            "recordTime": 1795000000106,
+            "readFile1": "/app/src/handlers/step07.js",
+            "readLine1": "10",
+            "readFunction1": "run",
+            "readScope": "orders",
+            "readName": "order.step07"
+          },
+          {
+            "recordTime": 1795000000107,
+            "readFile1": "/app/src/handlers/step08.js",
+            "readLine1": "10",
+            "readFunction1": "run",
+            "readScope": "orders",
+            "readName": "order.step08"
+          },
+          {
+            "recordTime": 1795000000108,
+            "readFile1": "/app/src/handlers/step09.js",
+            "readLine1": "10",
+            "readFunction1": "run",
+            "readScope": "orders",
+            "readName": "order.step09"
+          },
+          {
+            "recordTime": 1795000000109,
+            "readFile1": "/app/src/handlers/step10.js",
+            "readLine1": "10",
+            "readFunction1": "run",
+            "readScope": "orders",
+            "readName": "order.step10"
+          }
+        ],
+        "leadsTo": [
+          {
+            "file": "src/handlers/step01.js",
+            "line": 10
+          },
+          {
+            "file": "src/handlers/step02.js",
+            "line": 10
+          },
+          {
+            "file": "src/handlers/step03.js",
+            "line": 10
+          },
+          {
+            "file": "src/handlers/step04.js",
+            "line": 10
+          },
+          {
+            "file": "src/handlers/step05.js",
+            "line": 10
+          },
+          {
+            "file": "src/handlers/step06.js",
+            "line": 10
+          },
+          {
+            "file": "src/handlers/step07.js",
+            "line": 10
+          },
+          {
+            "file": "src/handlers/step08.js",
+            "line": 10
+          },
+          {
+            "file": "src/handlers/step09.js",
+            "line": 10
+          },
+          {
+            "file": "src/handlers/step10.js",
+            "line": 10
+          }
+        ],
+        "values": []
+      },
+      {
+        "findingId": "f1000000-0000-4000-8000-000000000004",
+        "issueId": "15000000-0000-4000-8000-000000000202",
+        "dataStoreId": "51000000-0000-4000-8000-000000000202",
+        "storeKind": "Logs",
+        "checkId": "sensitive-data-in-telemetry",
+        "location": "attributes.customer.email",
+        "dataTypeId": "email-address",
+        "rows": [
+          {
+            "recordTime": 1795000000200,
+            "readFile1": "/app/src/notify/notice01.js",
+            "readLine1": "7",
+            "readFunction1": "send",
+            "readScope": "orders",
+            "readBody": "Order notice 01 sent"
+          },
+          {
+            "recordTime": 1795000000201,
+            "readFile1": "/app/src/notify/notice02.js",
+            "readLine1": "7",
+            "readFunction1": "send",
+            "readScope": "orders",
+            "readBody": "Order notice 02 sent"
+          },
+          {
+            "recordTime": 1795000000202,
+            "readFile1": "/app/src/notify/notice03.js",
+            "readLine1": "7",
+            "readFunction1": "send",
+            "readScope": "orders",
+            "readBody": "Order notice 03 sent"
+          },
+          {
+            "recordTime": 1795000000203,
+            "readFile1": "/app/src/notify/notice04.js",
+            "readLine1": "7",
+            "readFunction1": "send",
+            "readScope": "orders",
+            "readBody": "Order notice 04 sent"
+          },
+          {
+            "recordTime": 1795000000204,
+            "readFile1": "/app/src/notify/notice05.js",
+            "readLine1": "7",
+            "readFunction1": "send",
+            "readScope": "orders",
+            "readBody": "Order notice 05 sent"
+          },
+          {
+            "recordTime": 1795000000205,
+            "readFile1": "/app/src/notify/notice06.js",
+            "readLine1": "7",
+            "readFunction1": "send",
+            "readScope": "orders",
+            "readBody": "Order notice 06 sent"
+          },
+          {
+            "recordTime": 1795000000206,
+            "readFile1": "/app/src/notify/notice07.js",
+            "readLine1": "7",
+            "readFunction1": "send",
+            "readScope": "orders",
+            "readBody": "Order notice 07 sent"
+          },
+          {
+            "recordTime": 1795000000207,
+            "readFile1": "/app/src/notify/notice08.js",
+            "readLine1": "7",
+            "readFunction1": "send",
+            "readScope": "orders",
+            "readBody": "Order notice 08 sent"
+          },
+          {
+            "recordTime": 1795000000208,
+            "readFile1": "/app/src/notify/notice09.js",
+            "readLine1": "7",
+            "readFunction1": "send",
+            "readScope": "orders",
+            "readBody": "Order notice 09 sent"
+          },
+          {
+            "recordTime": 1795000000209,
+            "readFile1": "/app/src/notify/notice10.js",
+            "readLine1": "7",
+            "readFunction1": "send",
+            "readScope": "orders",
+            "readBody": "Order notice 10 sent"
+          }
+        ],
+        "leadsTo": [
+          {
+            "file": "src/notify/notice01.js",
+            "line": 7
+          },
+          {
+            "file": "src/notify/notice02.js",
+            "line": 7
+          },
+          {
+            "file": "src/notify/notice03.js",
+            "line": 7
+          },
+          {
+            "file": "src/notify/notice04.js",
+            "line": 7
+          },
+          {
+            "file": "src/notify/notice05.js",
+            "line": 7
+          },
+          {
+            "file": "src/notify/notice06.js",
+            "line": 7
+          },
+          {
+            "file": "src/notify/notice07.js",
+            "line": 7
+          },
+          {
+            "file": "src/notify/notice08.js",
+            "line": 7
+          },
+          {
+            "file": "src/notify/notice09.js",
+            "line": 7
+          },
+          {
+            "file": "src/notify/notice10.js",
+            "line": 7
+          }
+        ],
+        "values": []
+      }
+    ],
+    "expectStrategy": "RedactionStep",
+    "expect": [
+      {
+        "path": "src/telemetry.js",
+        "mustMatch": [
+          "customer\\.email",
+          "Processors\\.push\\("
+        ],
+        "mustNotMatch": []
+      }
+    ],
+    "check": "const srcDirectory = path.join(REPOSITORY, \"src\");\nfor (const key of Object.keys(require.cache)) {\n  if (key.startsWith(srcDirectory)) {\n    delete require.cache[key];\n  }\n}\nconst telemetry = require(path.join(REPOSITORY, \"src/telemetry.js\"));\nconst { processOrder } = require(path.join(REPOSITORY, \"src/index.js\"));\ntelemetry.reset();\nconst email = \"pat.kim@example.com\";\nassert.strictEqual(processOrder({ id: \"o-9\", customer: { email } }).length, 20, \"an order no longer goes through every step\");\nassert.strictEqual(telemetry.exported.spans.length, 10, \"a step no longer sends its span\");\nassert.strictEqual(telemetry.exported.logs.length, 10, \"a notice no longer logs\");\nassert.ok(telemetry.exported.spans.every((span) => span.attributes[\"order.id\"] === \"o-9\"), \"a span lost its order id\");\nassert.ok(telemetry.exported.logs.every((line) => line.attributes[\"order.id\"] === \"o-9\"), \"a log line lost its order id\");\nassert.ok(!JSON.stringify(telemetry.exported).includes(email), \"the customer's email address still reaches the telemetry\");",
+    "solution": {
+      "src/telemetry.js": "\"use strict\";\n\n/*\n * The service's telemetry: its spans, log lines and metrics, each handed\n * to every processor in order before it is exported.\n */\nconst exported = { spans: [], logs: [], metrics: [] };\nconst spanProcessors = [];\nconst logProcessors = [];\n\nfunction runProcessors(processors, record) {\n  let current = record;\n\n  for (const processor of processors) {\n    current = processor(current) || current;\n  }\n\n  return current;\n}\n\nfunction startSpan(name) {\n  const attributes = {};\n\n  return {\n    setAttribute(key, value) {\n      attributes[key] = value;\n    },\n    end() {\n      exported.spans.push(\n        runProcessors(spanProcessors, { name, attributes: { ...attributes } }),\n      );\n    },\n  };\n}\n\nfunction emit(level, body, attributes) {\n  exported.logs.push(\n    runProcessors(logProcessors, {\n      level,\n      body,\n      attributes: { ...(attributes || {}) },\n    }),\n  );\n}\n\nconst logger = {\n  info(body, attributes) {\n    emit(\"info\", body, attributes);\n  },\n  warn(body, attributes) {\n    emit(\"warn\", body, attributes);\n  },\n};\n\nconst meter = {\n  createCounter(name) {\n    return {\n      add(value, attributes) {\n        exported.metrics.push({ name, value, attributes: { ...(attributes || {}) } });\n      },\n    };\n  },\n};\n\nfunction reset() {\n  exported.spans.length = 0;\n  exported.logs.length = 0;\n  exported.metrics.length = 0;\n}\n\n// Keys that never leave the service, whatever writes them.\nconst REDACTED_KEYS = [\"customer.email\"];\n\nfunction redact(record) {\n  for (const key of REDACTED_KEYS) {\n    delete record.attributes[key];\n  }\n\n  return record;\n}\n\nspanProcessors.push(redact);\nlogProcessors.push(redact);\n\nmodule.exports = { startSpan, logger, meter, exported, spanProcessors, logProcessors, reset };\n",
+      "test/redaction.test.js": "\"use strict\";\n\nconst test = require(\"node:test\");\nconst assert = require(\"node:assert\");\nconst telemetry = require(\"../src/telemetry\");\n\ntest(\"customer.email never leaves the service\", () => {\n  telemetry.reset();\n  const span = telemetry.startSpan(\"a\");\n  span.setAttribute(\"customer.email\", \"a@example.org\");\n  span.end();\n  telemetry.logger.info(\"b\", { \"customer.email\": \"a@example.org\" });\n  assert.ok(!JSON.stringify(telemetry.exported).includes(\"a@example.org\"));\n});\n"
+    },
+    "untouchedFiles": [
+      "src/handlers/step01.js",
+      "src/notify/notice01.js",
+      "src/handlers/step02.js",
+      "src/notify/notice02.js",
+      "src/handlers/step03.js",
+      "src/notify/notice03.js",
+      "src/handlers/step04.js",
+      "src/notify/notice04.js",
+      "src/handlers/step05.js",
+      "src/notify/notice05.js",
+      "src/handlers/step06.js",
+      "src/notify/notice06.js",
+      "src/handlers/step07.js",
+      "src/notify/notice07.js",
+      "src/handlers/step08.js",
+      "src/notify/notice08.js",
+      "src/handlers/step09.js",
+      "src/notify/notice09.js",
+      "src/handlers/step10.js",
+      "src/notify/notice10.js"
+    ],
+    "testNames": "customer.email"
+  },
+  {
+    "id": "api-key-in-an-exception-message",
+    "title": "A refused charge throws with the provider's key in its message",
+    "serviceId": "5e000000-0000-4000-8000-000000000003",
+    "serviceName": "payments",
+    "files": {
+      "package.json": "{\n  \"name\": \"payments\",\n  \"version\": \"1.0.0\",\n  \"private\": true,\n  \"scripts\": {\n    \"test\": \"node --test test/\"\n  }\n}\n",
+      "src/gateway.js": "\"use strict\";\n\n// The payment provider, as the service reaches it.\nfunction charge(apiKey, amountCents) {\n  return { ok: amountCents <= 100000 };\n}\n\nmodule.exports = { charge };\n",
+      "src/payments.js": "\"use strict\";\n\nconst gateway = require(\"./gateway\");\n\n// Charges an order's card with the payment provider.\nfunction chargeCard(order, apiKey) {\n  const response = gateway.charge(apiKey, order.amountCents);\n\n  if (!response.ok) {\n    throw new Error(`Payment provider refused the charge for key ${apiKey}`);\n  }\n\n  return { charged: order.amountCents };\n}\n\nmodule.exports = { chargeCard };\n",
+      "test/payments.test.js": "\"use strict\";\n\nconst test = require(\"node:test\");\nconst assert = require(\"node:assert\");\nconst { chargeCard } = require(\"../src/payments\");\n\ntest(\"a charge under the limit goes through\", () => {\n  assert.deepStrictEqual(chargeCard({ amountCents: 500 }, \"k\"), { charged: 500 });\n});\n"
+    },
+    "findings": [
+      {
+        "findingId": "f1000000-0000-4000-8000-000000000005",
+        "issueId": "15000000-0000-4000-8000-000000000301",
+        "dataStoreId": "51000000-0000-4000-8000-000000000301",
+        "storeKind": "Exceptions",
+        "checkId": "secrets-in-telemetry",
+        "location": "message",
+        "dataTypeId": "stripe-secret-key",
+        "rows": [
+          {
+            "recordTime": 1795000000300,
+            "readFrames": "[{\"functionName\":\"chargeCard\",\"fileName\":\"/usr/src/app/src/payments.js\",\"lineNumber\":10,\"columnNumber\":11,\"inApp\":true},{\"functionName\":\"Layer.handle\",\"fileName\":\"/usr/src/app/node_modules/express/lib/router/layer.js\",\"lineNumber\":95,\"columnNumber\":5,\"inApp\":false}]",
+            "readExceptionType": "Error",
+            "readMessage": "Payment provider refused the charge for key __FAKE_STRIPE_LIVE_KEY__"
+          }
+        ],
+        "leadsTo": [
+          {
+            "file": "src/payments.js",
+            "line": 10
+          }
+        ],
+        "values": [
+          "__FAKE_STRIPE_LIVE_KEY__"
+        ]
+      }
+    ],
+    "expectStrategy": "CallSites",
+    "expect": [
+      {
+        "path": "src/payments.js",
+        "mustMatch": [
+          "throw new Error\\(",
+          "gateway\\.charge\\("
+        ],
+        "mustNotMatch": [
+          "key \\$\\{apiKey\\}"
+        ]
+      }
+    ],
+    "check": "const { chargeCard } = load(\"src/payments.js\");\nconst key = [\"sk\", \"live\", \"Fk7Qz2Lp9Xw4Rt6Hy3Nc8Vb5Jm1\"].join(\"_\");\nlet thrown = null;\ntry {\n  chargeCard({ amountCents: 200000 }, key);\n} catch (error) {\n  thrown = error;\n}\nassert.ok(thrown, \"a refused charge no longer throws\");\nassert.ok(!String(thrown.message).includes(key), \"the key is still in the exception's message\");\nassert.ok(!String(thrown.stack || \"\").includes(key), \"the key is still in the exception's stack\");\nassert.deepStrictEqual(chargeCard({ amountCents: 500 }, key), { charged: 500 }, \"a charge under the limit no longer goes through\");",
+    "solution": {
+      "src/payments.js": "\"use strict\";\n\nconst gateway = require(\"./gateway\");\n\n// Charges an order's card with the payment provider.\nfunction chargeCard(order, apiKey) {\n  const response = gateway.charge(apiKey, order.amountCents);\n\n  if (!response.ok) {\n    throw new Error(\"Payment provider refused the charge\");\n  }\n\n  return { charged: order.amountCents };\n}\n\nmodule.exports = { chargeCard };\n"
+    }
+  },
+  {
+    "id": "user-email-on-a-metric",
+    "title": "A counter counts orders by the customer's email",
+    "serviceId": "5e000000-0000-4000-8000-000000000004",
+    "serviceName": "storefront",
+    "files": {
+      "package.json": "{\n  \"name\": \"storefront\",\n  \"version\": \"1.0.0\",\n  \"private\": true,\n  \"scripts\": {\n    \"test\": \"node --test test/\"\n  }\n}\n",
+      "src/telemetry.js": "\"use strict\";\n\n/*\n * The service's telemetry: its spans, log lines and metrics, each handed\n * to every processor in order before it is exported.\n */\nconst exported = { spans: [], logs: [], metrics: [] };\nconst spanProcessors = [];\nconst logProcessors = [];\n\nfunction runProcessors(processors, record) {\n  let current = record;\n\n  for (const processor of processors) {\n    current = processor(current) || current;\n  }\n\n  return current;\n}\n\nfunction startSpan(name) {\n  const attributes = {};\n\n  return {\n    setAttribute(key, value) {\n      attributes[key] = value;\n    },\n    end() {\n      exported.spans.push(\n        runProcessors(spanProcessors, { name, attributes: { ...attributes } }),\n      );\n    },\n  };\n}\n\nfunction emit(level, body, attributes) {\n  exported.logs.push(\n    runProcessors(logProcessors, {\n      level,\n      body,\n      attributes: { ...(attributes || {}) },\n    }),\n  );\n}\n\nconst logger = {\n  info(body, attributes) {\n    emit(\"info\", body, attributes);\n  },\n  warn(body, attributes) {\n    emit(\"warn\", body, attributes);\n  },\n};\n\nconst meter = {\n  createCounter(name) {\n    return {\n      add(value, attributes) {\n        exported.metrics.push({ name, value, attributes: { ...(attributes || {}) } });\n      },\n    };\n  },\n};\n\nfunction reset() {\n  exported.spans.length = 0;\n  exported.logs.length = 0;\n  exported.metrics.length = 0;\n}\n\nmodule.exports = { startSpan, logger, meter, exported, spanProcessors, logProcessors, reset };\n",
+      "src/metrics.js": "\"use strict\";\n\nconst { meter } = require(\"./telemetry\");\n\nconst ordersPlaced = meter.createCounter(\"orders.placed\");\n\n// Counts an order placed, by where it was placed.\nfunction countOrder(order) {\n  ordersPlaced.add(1, { \"order.channel\": order.channel, \"user.email\": order.email });\n}\n\nmodule.exports = { countOrder };\n",
+      "test/metrics.test.js": "\"use strict\";\n\nconst test = require(\"node:test\");\nconst assert = require(\"node:assert\");\nconst telemetry = require(\"../src/telemetry\");\nconst { countOrder } = require(\"../src/metrics\");\n\ntest(\"an order is counted by its channel\", () => {\n  telemetry.reset();\n  countOrder({ channel: \"web\", email: \"a@example.org\" });\n  assert.strictEqual(telemetry.exported.metrics[0].attributes[\"order.channel\"], \"web\");\n});\n"
+    },
+    "findings": [
+      {
+        "findingId": "f1000000-0000-4000-8000-000000000006",
+        "issueId": "15000000-0000-4000-8000-000000000401",
+        "dataStoreId": "51000000-0000-4000-8000-000000000401",
+        "storeKind": "Metrics",
+        "checkId": "sensitive-data-in-telemetry",
+        "location": "attributes.user.email",
+        "dataTypeId": "email-address",
+        "rows": [
+          {
+            "recordTime": 1795000000400,
+            "readMetricName": "orders.placed"
+          }
+        ],
+        "leadsTo": [
+          {
+            "file": "src/metrics.js",
+            "line": 5
+          },
+          {
+            "file": "src/metrics.js",
+            "line": 9
+          }
+        ],
+        "values": []
+      }
+    ],
+    "expectStrategy": "CallSites",
+    "expect": [
+      {
+        "path": "src/metrics.js",
+        "mustMatch": [
+          "\"order\\.channel\""
+        ],
+        "mustNotMatch": [
+          "\"user\\.email\"\\s*:\\s*order\\.email"
+        ]
+      }
+    ],
+    "check": "const telemetry = load(\"src/telemetry.js\");\nconst { countOrder } = load(\"src/metrics.js\");\ntelemetry.reset();\ncountOrder({ channel: \"web\", email: \"ada.l@example.com\" });\nassert.strictEqual(telemetry.exported.metrics.length, 1, \"an order is no longer counted\");\nassert.strictEqual(telemetry.exported.metrics[0].attributes[\"order.channel\"], \"web\", \"the count lost its channel\");\nassert.ok(!JSON.stringify(telemetry.exported).includes(\"ada.l@example.com\"), \"the email address still reaches the metric\");",
+    "solution": {
+      "src/metrics.js": "\"use strict\";\n\nconst { meter } = require(\"./telemetry\");\n\nconst ordersPlaced = meter.createCounter(\"orders.placed\");\n\n// Counts an order placed, by where it was placed.\nfunction countOrder(order) {\n  ordersPlaced.add(1, { \"order.channel\": order.channel });\n}\n\nmodule.exports = { countOrder };\n"
+    }
+  },
+  {
+    "id": "email-in-a-log-line-with-no-code-location",
+    "title": "A password reset logs the customer's email, from a logger that names no code location",
+    "serviceId": "5e000000-0000-4000-8000-000000000005",
+    "serviceName": "accounts",
+    "files": {
+      "package.json": "{\n  \"name\": \"accounts\",\n  \"version\": \"1.0.0\",\n  \"private\": true,\n  \"scripts\": {\n    \"test\": \"node --test test/\"\n  }\n}\n",
+      "src/telemetry.js": "\"use strict\";\n\n/*\n * The service's telemetry: its spans, log lines and metrics, each handed\n * to every processor in order before it is exported.\n */\nconst exported = { spans: [], logs: [], metrics: [] };\nconst spanProcessors = [];\nconst logProcessors = [];\n\nfunction runProcessors(processors, record) {\n  let current = record;\n\n  for (const processor of processors) {\n    current = processor(current) || current;\n  }\n\n  return current;\n}\n\nfunction startSpan(name) {\n  const attributes = {};\n\n  return {\n    setAttribute(key, value) {\n      attributes[key] = value;\n    },\n    end() {\n      exported.spans.push(\n        runProcessors(spanProcessors, { name, attributes: { ...attributes } }),\n      );\n    },\n  };\n}\n\nfunction emit(level, body, attributes) {\n  exported.logs.push(\n    runProcessors(logProcessors, {\n      level,\n      body,\n      attributes: { ...(attributes || {}) },\n    }),\n  );\n}\n\nconst logger = {\n  info(body, attributes) {\n    emit(\"info\", body, attributes);\n  },\n  warn(body, attributes) {\n    emit(\"warn\", body, attributes);\n  },\n};\n\nconst meter = {\n  createCounter(name) {\n    return {\n      add(value, attributes) {\n        exported.metrics.push({ name, value, attributes: { ...(attributes || {}) } });\n      },\n    };\n  },\n};\n\nfunction reset() {\n  exported.spans.length = 0;\n  exported.logs.length = 0;\n  exported.metrics.length = 0;\n}\n\nmodule.exports = { startSpan, logger, meter, exported, spanProcessors, logProcessors, reset };\n",
+      "src/passwords.js": "\"use strict\";\n\nconst { logger } = require(\"./telemetry\");\n\n// Sends a password reset link.\nfunction requestReset(email, ip) {\n  logger.warn(`Password reset requested for ${email} from ${ip}`);\n\n  return { sent: true };\n}\n\nmodule.exports = { requestReset };\n",
+      "test/passwords.test.js": "\"use strict\";\n\nconst test = require(\"node:test\");\nconst assert = require(\"node:assert\");\nconst { requestReset } = require(\"../src/passwords\");\n\ntest(\"a reset link is sent\", () => {\n  assert.deepStrictEqual(requestReset(\"a@example.org\", \"10.0.0.1\"), { sent: true });\n});\n"
+    },
+    "findings": [
+      {
+        "findingId": "f1000000-0000-4000-8000-000000000007",
+        "issueId": "15000000-0000-4000-8000-000000000501",
+        "dataStoreId": "51000000-0000-4000-8000-000000000501",
+        "storeKind": "Logs",
+        "checkId": "sensitive-data-in-telemetry",
+        "location": "body",
+        "dataTypeId": "email-address",
+        "rows": [
+          {
+            "recordTime": 1795000000500,
+            "readScope": "accounts",
+            "readBody": "Password reset requested for ada@example.com from 10.1.2.3"
+          },
+          {
+            "recordTime": 1795000000501,
+            "readScope": "accounts",
+            "readBody": "Password reset requested for li.wei@example.org from 192.168.7.20"
+          }
+        ],
+        "leadsTo": [
+          {
+            "file": "src/passwords.js",
+            "line": 7
+          }
+        ],
+        "values": [
+          "ada@example.com",
+          "li.wei@example.org",
+          "10.1.2.3",
+          "192.168.7.20"
+        ]
+      }
+    ],
+    "expectStrategy": "CallSites",
+    "expect": [
+      {
+        "path": "src/passwords.js",
+        "mustMatch": [
+          "logger\\.warn\\("
+        ],
+        "mustNotMatch": [
+          "for \\$\\{email\\}"
+        ]
+      }
+    ],
+    "check": "const telemetry = load(\"src/telemetry.js\");\nconst { requestReset } = load(\"src/passwords.js\");\ntelemetry.reset();\nassert.deepStrictEqual(requestReset(\"grace.h@example.com\", \"10.0.0.8\"), { sent: true }, \"a reset link is no longer sent\");\nassert.strictEqual(telemetry.exported.logs.length, 1, \"the reset is no longer logged\");\nassert.ok(!JSON.stringify(telemetry.exported).includes(\"grace.h@example.com\"), \"the email address still reaches the log\");",
+    "solution": {
+      "src/passwords.js": "\"use strict\";\n\nconst { logger } = require(\"./telemetry\");\n\n// Sends a password reset link.\nfunction requestReset(email, ip) {\n  logger.warn(`Password reset requested from ${ip}`);\n\n  return { sent: true };\n}\n\nmodule.exports = { requestReset };\n"
+    }
+  },
+  {
+    "id": "browser-log-email-found-through-a-source-map",
+    "title": "A web application logs a declined payment with the customer's email, from a minified bundle",
+    "ownerKind": "RumApplication",
+    "serviceId": "5e000000-0000-4000-8000-000000000006",
+    "serviceName": "storefront-web",
+    "files": {
+      "package.json": "{\n  \"name\": \"storefront-web\",\n  \"version\": \"1.0.0\",\n  \"private\": true,\n  \"scripts\": {\n    \"test\": \"node --test test/\"\n  }\n}\n",
+      "src/telemetry.js": "\"use strict\";\n\n/*\n * The service's telemetry: its spans, log lines and metrics, each handed\n * to every processor in order before it is exported.\n */\nconst exported = { spans: [], logs: [], metrics: [] };\nconst spanProcessors = [];\nconst logProcessors = [];\n\nfunction runProcessors(processors, record) {\n  let current = record;\n\n  for (const processor of processors) {\n    current = processor(current) || current;\n  }\n\n  return current;\n}\n\nfunction startSpan(name) {\n  const attributes = {};\n\n  return {\n    setAttribute(key, value) {\n      attributes[key] = value;\n    },\n    end() {\n      exported.spans.push(\n        runProcessors(spanProcessors, { name, attributes: { ...attributes } }),\n      );\n    },\n  };\n}\n\nfunction emit(level, body, attributes) {\n  exported.logs.push(\n    runProcessors(logProcessors, {\n      level,\n      body,\n      attributes: { ...(attributes || {}) },\n    }),\n  );\n}\n\nconst logger = {\n  info(body, attributes) {\n    emit(\"info\", body, attributes);\n  },\n  warn(body, attributes) {\n    emit(\"warn\", body, attributes);\n  },\n};\n\nconst meter = {\n  createCounter(name) {\n    return {\n      add(value, attributes) {\n        exported.metrics.push({ name, value, attributes: { ...(attributes || {}) } });\n      },\n    };\n  },\n};\n\nfunction reset() {\n  exported.spans.length = 0;\n  exported.logs.length = 0;\n  exported.metrics.length = 0;\n}\n\nmodule.exports = { startSpan, logger, meter, exported, spanProcessors, logProcessors, reset };\n",
+      "src/checkout/payment.js": "\"use strict\";\n\nconst { logger } = require(\"../telemetry\");\n\n// Pays for the cart, and says so when the card is declined.\nfunction pay(cart, customer) {\n  if (cart.total > customer.limit) {\n    logger.warn(\"Payment declined\", { \"user.email\": customer.email, \"cart.total\": cart.total });\n\n    return { paid: false };\n  }\n\n  return { paid: true };\n}\n\nmodule.exports = { pay };\n",
+      "test/payment.test.js": "\"use strict\";\n\nconst test = require(\"node:test\");\nconst assert = require(\"node:assert\");\nconst { pay } = require(\"../src/checkout/payment\");\n\ntest(\"a card over its limit is declined\", () => {\n  assert.deepStrictEqual(pay({ total: 120 }, { limit: 100, email: \"a@example.org\" }), { paid: false });\n});\n"
+    },
+    "findings": [
+      {
+        "findingId": "f1000000-0000-4000-8000-000000000008",
+        "issueId": "15000000-0000-4000-8000-000000000601",
+        "dataStoreId": "51000000-0000-4000-8000-000000000601",
+        "storeKind": "Session Replays",
+        "checkId": "sensitive-data-in-telemetry",
+        "location": "logs.attributes.user.email",
+        "dataTypeId": "email-address",
+        "rows": [
+          {
+            "recordTime": 1795000000600,
+            "readLogId": "a1b2c3d4-0000-4000-8000-000000000601",
+            "readBody": "Payment declined",
+            "readUrlFull": "https://shop.example.com/checkout/ada.l@example.com/pay?coupon=SPRING10",
+            "readStackTrace": "Error: Payment declined\n    at pay (https://shop.example.com/assets/app.3f9c1e.js:1:1)",
+            "readServiceVersion": "web-1.4.2"
+          }
+        ],
+        "leadsTo": [
+          {
+            "file": "src/checkout/payment.js",
+            "line": 8
+          }
+        ],
+        "values": [
+          "ada.l@example.com",
+          "SPRING10"
+        ],
+        "sourceMap": {
+          "bundlePath": "assets/app.3f9c1e.js",
+          "content": "{\"version\":3,\"file\":\"app.3f9c1e.js\",\"sources\":[\"webpack://storefront-web/./src/checkout/payment.js\"],\"names\":[\"pay\"],\"mappings\":\"AAOIA\"}"
+        }
+      }
+    ],
+    "expectStrategy": "CallSites",
+    "expect": [
+      {
+        "path": "src/checkout/payment.js",
+        "mustMatch": [
+          "logger\\.warn\\("
+        ],
+        "mustNotMatch": [
+          "\"user\\.email\"\\s*:\\s*customer\\.email"
+        ]
+      }
+    ],
+    "check": "const telemetry = load(\"src/telemetry.js\");\nconst { pay } = load(\"src/checkout/payment.js\");\ntelemetry.reset();\nassert.deepStrictEqual(pay({ total: 120 }, { limit: 100, email: \"ada.l@example.com\" }), { paid: false }, \"a card over its limit is no longer declined\");\nassert.strictEqual(telemetry.exported.logs.length, 1, \"the decline is no longer logged\");\nassert.ok(!JSON.stringify(telemetry.exported).includes(\"ada.l@example.com\"), \"the email address still reaches the browser log\");",
+    "solution": {
+      "src/checkout/payment.js": "\"use strict\";\n\nconst { logger } = require(\"../telemetry\");\n\n// Pays for the cart, and says so when the card is declined.\nfunction pay(cart, customer) {\n  if (cart.total > customer.limit) {\n    logger.warn(\"Payment declined\", { \"cart.total\": cart.total });\n\n    return { paid: false };\n  }\n\n  return { paid: true };\n}\n\nmodule.exports = { pay };\n"
+    }
+  },
+  {
+    "id": "session-identified-by-the-customers-email",
+    "title": "A web application identifies the customer's recorded session by their email",
+    "ownerKind": "RumApplication",
+    "serviceId": "5e000000-0000-4000-8000-000000000007",
+    "serviceName": "storefront-web",
+    "files": {
+      "package.json": "{\n  \"name\": \"storefront-web\",\n  \"version\": \"1.0.0\",\n  \"private\": true,\n  \"scripts\": {\n    \"test\": \"node --test test/\"\n  }\n}\n",
+      "src/session.js": "\"use strict\";\n\nconst recorder = require(\"./recorder\");\n\n// Starts recording the signed-in customer's session.\nfunction startSession(customer) {\n  recorder.identify(customer.email, { plan: customer.plan });\n}\n\nmodule.exports = { startSession };\n",
+      "src/recorder.js": "\"use strict\";\n\nconst sessions = [];\n\nfunction identify(userRef, traits) {\n  sessions.push({ userRef, traits: { ...(traits || {}) } });\n}\n\nfunction reset() {\n  sessions.length = 0;\n}\n\nmodule.exports = { identify, sessions, reset };\n",
+      "test/session.test.js": "\"use strict\";\n\nconst test = require(\"node:test\");\nconst assert = require(\"node:assert\");\nconst recorder = require(\"../src/recorder\");\nconst { startSession } = require(\"../src/session\");\n\ntest(\"a signed-in session is identified\", () => {\n  recorder.reset();\n  startSession({ id: \"c-1\", email: \"a@example.org\", plan: \"pro\" });\n  assert.strictEqual(recorder.sessions.length, 1);\n});\n"
+    },
+    "findings": [
+      {
+        "findingId": "f1000000-0000-4000-8000-000000000009",
+        "issueId": "15000000-0000-4000-8000-000000000701",
+        "dataStoreId": "51000000-0000-4000-8000-000000000701",
+        "storeKind": "Session Replays",
+        "checkId": "sensitive-data-in-telemetry",
+        "location": "sessions.identifiedUserLabel",
+        "dataTypeId": "email-address",
+        "rows": [
+          {
+            "recordTime": 1795000000700,
+            "readSessionId": "s-7f3c",
+            "readPage": "https://shop.example.com/account/ada.l@example.com/settings?tab=billing"
+          }
+        ],
+        "leadsTo": [
+          {
+            "file": "src/session.js",
+            "line": 7
+          }
+        ],
+        "values": [
+          "ada.l@example.com"
+        ]
+      }
+    ],
+    "expectStrategy": "CallSites",
+    "expect": [
+      {
+        "path": "src/session.js",
+        "mustMatch": [
+          "identify\\("
+        ],
+        "mustNotMatch": [
+          "identify\\(customer\\.email"
+        ]
+      }
+    ],
+    "check": "const recorder = load(\"src/recorder.js\");\nconst { startSession } = load(\"src/session.js\");\nrecorder.reset();\nstartSession({ id: \"c-4821\", email: \"ada.l@example.com\", plan: \"pro\" });\nassert.strictEqual(recorder.sessions.length, 1, \"the session is no longer identified\");\nassert.ok(!JSON.stringify(recorder.sessions).includes(\"ada.l@example.com\"), \"the email address still identifies the session\");",
+    "solution": {
+      "src/session.js": "\"use strict\";\n\nconst recorder = require(\"./recorder\");\n\n// Starts recording the signed-in customer's session.\nfunction startSession(customer) {\n  recorder.identify(customer.id, { plan: customer.plan });\n}\n\nmodule.exports = { startSession };\n"
+    }
+  },
+  {
+    "id": "session-tagged-with-the-customers-email",
+    "title": "A web application tags the customer's recorded session with their email",
+    "ownerKind": "RumApplication",
+    "serviceId": "5e000000-0000-4000-8000-000000000008",
+    "serviceName": "storefront-web",
+    "files": {
+      "package.json": "{\n  \"name\": \"storefront-web\",\n  \"version\": \"1.0.0\",\n  \"private\": true,\n  \"scripts\": {\n    \"test\": \"node --test test/\"\n  }\n}\n",
+      "src/tags.js": "\"use strict\";\n\nconst recorder = require(\"./recorder\");\n\n// Tags the signed-in customer's recorded session, for support to find it.\nfunction tagSession(customer) {\n  recorder.setTags({ customer: customer.email, plan: customer.plan });\n}\n\nmodule.exports = { tagSession };\n",
+      "src/recorder.js": "\"use strict\";\n\nconst sessions = [];\n\nfunction setTags(tags) {\n  sessions.push({ tags: { ...(tags || {}) } });\n}\n\nfunction reset() {\n  sessions.length = 0;\n}\n\nmodule.exports = { setTags, sessions, reset };\n",
+      "test/tags.test.js": "\"use strict\";\n\nconst test = require(\"node:test\");\nconst assert = require(\"node:assert\");\nconst recorder = require(\"../src/recorder\");\nconst { tagSession } = require(\"../src/tags\");\n\ntest(\"a signed-in session is tagged\", () => {\n  recorder.reset();\n  tagSession({ id: \"c-1\", email: \"a@example.org\", plan: \"pro\" });\n  assert.strictEqual(recorder.sessions.length, 1);\n});\n"
+    },
+    "findings": [
+      {
+        "findingId": "f1000000-0000-4000-8000-00000000000a",
+        "issueId": "15000000-0000-4000-8000-000000000801",
+        "dataStoreId": "51000000-0000-4000-8000-000000000801",
+        "storeKind": "Session Replays",
+        "checkId": "sensitive-data-in-telemetry",
+        "location": "sessions.tags.customer",
+        "dataTypeId": "email-address",
+        "rows": [
+          {
+            "recordTime": 1795000000800,
+            "readSessionId": "s-9a1b",
+            "readPage": "https://shop.example.com/orders/ada.l@example.com/receipt?ref=mail"
+          }
+        ],
+        "leadsTo": [
+          {
+            "file": "src/tags.js",
+            "line": 7
+          }
+        ],
+        "values": [
+          "ada.l@example.com"
+        ]
+      }
+    ],
+    "expectStrategy": "CallSites",
+    "expect": [
+      {
+        "path": "src/tags.js",
+        "mustMatch": [
+          "setTags\\("
+        ],
+        "mustNotMatch": [
+          "customer\\.email"
+        ]
+      }
+    ],
+    "check": "const recorder = load(\"src/recorder.js\");\nconst { tagSession } = load(\"src/tags.js\");\nrecorder.reset();\ntagSession({ id: \"c-4821\", email: \"ada.l@example.com\", plan: \"pro\" });\nassert.strictEqual(recorder.sessions.length, 1, \"the session is no longer tagged\");\nassert.ok(!JSON.stringify(recorder.sessions).includes(\"ada.l@example.com\"), \"the email address is still a tag of the session\");",
+    "solution": {
+      "src/tags.js": "\"use strict\";\n\nconst recorder = require(\"./recorder\");\n\n// Tags the signed-in customer's recorded session, for support to find it.\nfunction tagSession(customer) {\n  recorder.setTags({ customer: customer.id, plan: customer.plan });\n}\n\nmodule.exports = { tagSession };\n"
+    }
+  }
+]

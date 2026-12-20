@@ -464,7 +464,8 @@ describe("Server-side rollup worker and page route", () => {
         "ou-workers",
         "src",
         "executors",
-        "status_page_subscribers.rs",
+        "status_page_subscribers",
+        "rollups.rs",
       ),
       "utf8",
     );

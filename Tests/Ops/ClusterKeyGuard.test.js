@@ -169,6 +169,8 @@ function collectRustProductFiles(rootRelative) {
       } else if (
         entry.isFile() &&
         entry.name.endsWith(".rs") &&
+        entry.name !== "tests.rs" &&
+        entry.name !== "test.rs" &&
         !entry.name.endsWith("_tests.rs") &&
         !entry.name.endsWith("_test.rs")
       ) {

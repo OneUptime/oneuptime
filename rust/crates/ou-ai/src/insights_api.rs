@@ -456,6 +456,16 @@ fn section_label_line(line: &str) -> Option<(ReportSection, String)> {
     section_of_label(label).map(|section| (section, after.trim().to_string()))
 }
 
+/// Extracts the "Most likely root cause" section of an investigation markdown report, if present
+/// (`parseInvestigationReport(markdown).rootCause`).
+pub fn extract_root_cause_section(markdown: &str) -> Option<String> {
+    if markdown.trim().is_empty() {
+        return None;
+    }
+    let (sections, _) = report_sections(markdown);
+    first_section(&sections, ReportSection::RootCause)
+}
+
 /// `InvestigationReportSummary.fromReport`: a triage report's own summary as plain text - its
 /// Summary section, else its root cause section, else (for a report with neither) its body -
 /// with citation markers dropped, flattened and capped like a TL;DR. `None` when nothing usable
