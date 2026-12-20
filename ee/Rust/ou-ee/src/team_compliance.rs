@@ -676,6 +676,174 @@ fn build_rule_warnings(
     warnings
 }
 
+struct ResolvedRule<'a> {
+    raw: &'a ComplianceRuleInput,
+    def: Option<RuleDefinition>,
+    channels: Vec<ComplianceChannel>,
+    channels_not_checked: Vec<ComplianceChannel>,
+    severities: Vec<TeamComplianceSeverityJson>,
+    severities_deleted: bool,
+    compliant_count: usize,
+    non_compliant_count: usize,
+}
+
+fn resolve_compliance_rules(
+    rules: &[ComplianceRuleInput],
+    custom_unavailable: bool,
+) -> Vec<ResolvedRule<'_>> {
+    rules
+        .iter()
+        .map(|raw| {
+            let def = rule_definition(&raw.rule_type);
+            let channels = match def {
+                Some(RuleDefinition::OnCall { .. }) => {
+                    normalize_channels(&raw.notification_channels)
+                }
+                _ => Vec::new(),
+            };
+            let channels_not_checked = if raw.enabled && custom_unavailable {
+                channels
+                    .iter()
+                    .copied()
+                    .filter(|&c| c == ComplianceChannel::CustomChannel)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let severities = match def {
+                Some(RuleDefinition::OnCall {
+                    severity_kind: SeverityKind::Incident,
+                    ..
+                }) => raw.incident_severities.clone(),
+                Some(RuleDefinition::OnCall {
+                    severity_kind: SeverityKind::Alert,
+                    ..
+                }) => raw.alert_severities.clone(),
+                _ => Vec::new(),
+            };
+            let severities_deleted = raw.severities_deleted
+                && matches!(def, Some(RuleDefinition::OnCall { .. }))
+                && severities.is_empty();
+            ResolvedRule {
+                raw,
+                def,
+                channels,
+                channels_not_checked,
+                severities,
+                severities_deleted,
+                compliant_count: 0,
+                non_compliant_count: 0,
+            }
+        })
+        .collect()
+}
+
+fn evaluate_channel_specific_on_call_findings(
+    member_user_id: Uuid,
+    notification_rule_type: &str,
+    scope: &[TeamComplianceSeverityJson],
+    checked_channels: &[ComplianceChannel],
+    rules_by_key: &HashMap<(Uuid, &str, String), Vec<&NotificationRuleInput>>,
+    input: &TeamComplianceInput,
+) -> Vec<TeamComplianceFindingJson> {
+    let mut out = Vec::new();
+    let mut opted_out_ids = HashSet::new();
+    for &ch in checked_channels {
+        let mut missing = Vec::new();
+        let mut unusable = Vec::new();
+        let mut refused = Vec::new();
+        for sev in scope {
+            let rows = rules_by_key
+                .get(&(member_user_id, notification_rule_type, sev.id.clone()))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let mut covered = false;
+            let mut broken = false;
+            let mut has_refused = false;
+            let mut has_opt_out = false;
+            for row in rows {
+                if row.is_opt_out {
+                    has_opt_out = true;
+                    continue;
+                }
+                let Some(&mid) = row.method_ids.get(&ch) else {
+                    continue;
+                };
+                if method_is_usable(
+                    ch,
+                    mid,
+                    member_user_id,
+                    &input.methods_by_channel,
+                    &input.custom_channels,
+                ) {
+                    if !has_foreign_method(row, &input.methods_by_channel) {
+                        covered = true;
+                        break;
+                    }
+                    has_refused = true;
+                } else if ch != ComplianceChannel::Webhook {
+                    broken = true;
+                }
+            }
+            if covered {
+                continue;
+            }
+            let item = TeamComplianceSeverityJson {
+                id: sev.id.clone(),
+                name: sev.name.clone(),
+                color: None,
+            };
+            if broken {
+                unusable.push(item);
+            } else if has_refused {
+                refused.push(item);
+            } else if has_opt_out {
+                opted_out_ids.insert(sev.id.clone());
+            } else {
+                missing.push(item);
+            }
+        }
+        if !missing.is_empty() {
+            out.push(TeamComplianceFindingJson {
+                kind: "noChannelRule".to_string(),
+                channel: Some(ch.as_str().to_string()),
+                severities: Some(missing),
+            });
+        }
+        if !unusable.is_empty() {
+            out.push(TeamComplianceFindingJson {
+                kind: "unusableChannelRule".to_string(),
+                channel: Some(ch.as_str().to_string()),
+                severities: Some(unusable),
+            });
+        }
+        if !refused.is_empty() {
+            out.push(TeamComplianceFindingJson {
+                kind: "refusedChannelRule".to_string(),
+                channel: Some(ch.as_str().to_string()),
+                severities: Some(refused),
+            });
+        }
+    }
+    if !opted_out_ids.is_empty() {
+        let opted: Vec<TeamComplianceSeverityJson> = scope
+            .iter()
+            .filter(|s| opted_out_ids.contains(&s.id))
+            .map(|s| TeamComplianceSeverityJson {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                color: None,
+            })
+            .collect();
+        out.push(TeamComplianceFindingJson {
+            kind: "optedOut".to_string(),
+            channel: None,
+            severities: Some(opted),
+        });
+    }
+    out
+}
+
 /// Evaluates team compliance purely from pre-loaded data, returning Node's exact
 /// `TeamComplianceStatusJSON`.
 pub fn evaluate_team_compliance(input: &TeamComplianceInput) -> TeamComplianceStatusJson {
@@ -725,63 +893,7 @@ pub fn evaluate_team_compliance(input: &TeamComplianceInput) -> TeamComplianceSt
     let custom_unavailable =
         !input.custom_channels.is_active || input.custom_channels.enabled_ids.is_empty();
 
-    struct ResolvedRule<'a> {
-        raw: &'a ComplianceRuleInput,
-        def: Option<RuleDefinition>,
-        channels: Vec<ComplianceChannel>,
-        channels_not_checked: Vec<ComplianceChannel>,
-        severities: Vec<TeamComplianceSeverityJson>,
-        severities_deleted: bool,
-        compliant_count: usize,
-        non_compliant_count: usize,
-    }
-
-    let mut resolved: Vec<ResolvedRule<'_>> = input
-        .rules
-        .iter()
-        .map(|raw| {
-            let def = rule_definition(&raw.rule_type);
-            let channels = match def {
-                Some(RuleDefinition::OnCall { .. }) => {
-                    normalize_channels(&raw.notification_channels)
-                }
-                _ => Vec::new(),
-            };
-            let channels_not_checked = if raw.enabled && custom_unavailable {
-                channels
-                    .iter()
-                    .copied()
-                    .filter(|&c| c == ComplianceChannel::CustomChannel)
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let severities = match def {
-                Some(RuleDefinition::OnCall {
-                    severity_kind: SeverityKind::Incident,
-                    ..
-                }) => raw.incident_severities.clone(),
-                Some(RuleDefinition::OnCall {
-                    severity_kind: SeverityKind::Alert,
-                    ..
-                }) => raw.alert_severities.clone(),
-                _ => Vec::new(),
-            };
-            let severities_deleted = raw.severities_deleted
-                && matches!(def, Some(RuleDefinition::OnCall { .. }))
-                && severities.is_empty();
-            ResolvedRule {
-                raw,
-                def,
-                channels,
-                channels_not_checked,
-                severities,
-                severities_deleted,
-                compliant_count: 0,
-                non_compliant_count: 0,
-            }
-        })
-        .collect();
+    let mut resolved = resolve_compliance_rules(&input.rules, custom_unavailable);
 
     let mut user_statuses = Vec::with_capacity(members.len());
 
@@ -864,103 +976,14 @@ pub fn evaluate_team_compliance(input: &TeamComplianceInput) -> TeamComplianceSt
                             }]
                         }
                     } else {
-                        // Channel-specific on-call rule: member must have usable rule on EACH channel.
-                        let mut out = Vec::new();
-                        let mut opted_out_ids = HashSet::new();
-                        for &ch in &checked_channels {
-                            let mut missing = Vec::new();
-                            let mut unusable = Vec::new();
-                            let mut refused = Vec::new();
-                            for sev in scope {
-                                let rows = rules_by_key
-                                    .get(&(member.user_id, notification_rule_type, sev.id.clone()))
-                                    .map(Vec::as_slice)
-                                    .unwrap_or(&[]);
-                                let mut covered = false;
-                                let mut broken = false;
-                                let mut has_refused = false;
-                                let mut has_opt_out = false;
-                                for row in rows {
-                                    if row.is_opt_out {
-                                        has_opt_out = true;
-                                        continue;
-                                    }
-                                    let Some(&mid) = row.method_ids.get(&ch) else {
-                                        continue;
-                                    };
-                                    if method_is_usable(
-                                        ch,
-                                        mid,
-                                        member.user_id,
-                                        &input.methods_by_channel,
-                                        &input.custom_channels,
-                                    ) {
-                                        if !has_foreign_method(row, &input.methods_by_channel) {
-                                            covered = true;
-                                            break;
-                                        }
-                                        has_refused = true;
-                                    } else if ch != ComplianceChannel::Webhook {
-                                        broken = true;
-                                    }
-                                }
-                                if covered {
-                                    continue;
-                                }
-                                let item = TeamComplianceSeverityJson {
-                                    id: sev.id.clone(),
-                                    name: sev.name.clone(),
-                                    color: None,
-                                };
-                                if broken {
-                                    unusable.push(item);
-                                } else if has_refused {
-                                    refused.push(item);
-                                } else if has_opt_out {
-                                    opted_out_ids.insert(sev.id.clone());
-                                } else {
-                                    missing.push(item);
-                                }
-                            }
-                            if !missing.is_empty() {
-                                out.push(TeamComplianceFindingJson {
-                                    kind: "noChannelRule".to_string(),
-                                    channel: Some(ch.as_str().to_string()),
-                                    severities: Some(missing),
-                                });
-                            }
-                            if !unusable.is_empty() {
-                                out.push(TeamComplianceFindingJson {
-                                    kind: "unusableChannelRule".to_string(),
-                                    channel: Some(ch.as_str().to_string()),
-                                    severities: Some(unusable),
-                                });
-                            }
-                            if !refused.is_empty() {
-                                out.push(TeamComplianceFindingJson {
-                                    kind: "refusedChannelRule".to_string(),
-                                    channel: Some(ch.as_str().to_string()),
-                                    severities: Some(refused),
-                                });
-                            }
-                        }
-                        if !opted_out_ids.is_empty() {
-                            let opted: Vec<TeamComplianceSeverityJson> = scope
-                                .iter()
-                                .filter(|s| opted_out_ids.contains(&s.id))
-                                .map(|s| TeamComplianceSeverityJson {
-                                    id: s.id.clone(),
-                                    name: s.name.clone(),
-                                    color: None,
-                                })
-                                .collect();
-                            out.push(TeamComplianceFindingJson {
-                                kind: "optedOut".to_string(),
-                                channel: None,
-                                severities: Some(opted),
-                            });
-                        }
-                        out
+                        evaluate_channel_specific_on_call_findings(
+                            member.user_id,
+                            notification_rule_type,
+                            scope,
+                            &checked_channels,
+                            &rules_by_key,
+                            input,
+                        )
                     }
                 }
             };
@@ -1108,62 +1131,11 @@ async fn load_verified_methods_table(
         .collect())
 }
 
-/// Loads all compliance data for `(team_id, project_id)` from PostgreSQL and evaluates it.
-/// Returns `Ok(None)` when the team does not exist or belongs to another project.
-pub async fn evaluate_team_compliance_pg(
+async fn load_team_compliance_rules_pg(
     pool: &PgPool,
     team_id: Uuid,
     project_id: Uuid,
-    custom_channels_active: bool,
-) -> Result<Option<TeamComplianceStatusJson>, sqlx::Error> {
-    let team_name: Option<String> = sqlx::query_scalar(
-        r#"SELECT name FROM "Team"
-           WHERE _id = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(team_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some(team_name) = team_name else {
-        return Ok(None);
-    };
-
-    type MemberRow = (Uuid, Option<String>, String, Option<Uuid>);
-    let member_rows: Vec<MemberRow> = sqlx::query_as(
-        r#"SELECT u._id, u.name, u.email, u."profilePictureId"
-           FROM "TeamMember" tm
-           JOIN "User" u ON u._id = tm."userId" AND u."deletedAt" IS NULL
-           WHERE tm."teamId" = $1 AND tm."projectId" = $2
-             AND tm."hasAcceptedInvitation" = true AND tm."deletedAt" IS NULL
-           ORDER BY tm."createdAt" ASC, tm._id ASC"#,
-    )
-    .bind(team_id)
-    .bind(project_id)
-    .fetch_all(pool)
-    .await?;
-    let members: Vec<ComplianceMemberInput> = member_rows
-        .into_iter()
-        .map(
-            |(user_id, name, email, profile_picture_id)| ComplianceMemberInput {
-                user_id,
-                name,
-                email,
-                profile_picture_id,
-            },
-        )
-        .collect();
-
-    let invited_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "TeamMember"
-           WHERE "teamId" = $1 AND "projectId" = $2
-             AND "hasAcceptedInvitation" = false AND "deletedAt" IS NULL"#,
-    )
-    .bind(team_id)
-    .bind(project_id)
-    .fetch_one(pool)
-    .await?;
-
+) -> Result<Vec<ComplianceRuleInput>, sqlx::Error> {
     type RuleRow = (
         Uuid,
         String,
@@ -1233,7 +1205,7 @@ pub async fn evaluate_team_compliance_pg(
             });
     }
 
-    let rules: Vec<ComplianceRuleInput> = rule_rows
+    Ok(rule_rows
         .into_iter()
         .map(
             |(setting_id, rule_type, enabled, channels_json, legacy_ch, options)| {
@@ -1256,74 +1228,19 @@ pub async fn evaluate_team_compliance_pg(
                 }
             },
         )
-        .collect();
+        .collect())
+}
 
-    let project_incident_severities: Vec<TeamComplianceSeverityJson> =
-        sqlx::query_as::<_, (Uuid, String, String)>(
-            r#"SELECT _id, name, color FROM "IncidentSeverity"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "order" ASC, _id ASC"#,
-        )
-        .bind(project_id)
-        .fetch_all(pool)
-        .await?
-        .into_iter()
-        .map(|(id, name, color)| TeamComplianceSeverityJson {
-            id: id.to_string(),
-            name,
-            color: Some(color),
-        })
-        .collect();
-
-    let project_alert_severities: Vec<TeamComplianceSeverityJson> =
-        sqlx::query_as::<_, (Uuid, String, String)>(
-            r#"SELECT _id, name, color FROM "AlertSeverity"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "order" ASC, _id ASC"#,
-        )
-        .bind(project_id)
-        .fetch_all(pool)
-        .await?
-        .into_iter()
-        .map(|(id, name, color)| TeamComplianceSeverityJson {
-            id: id.to_string(),
-            name,
-            color: Some(color),
-        })
-        .collect();
-
-    let switches_row: Option<(bool, bool, bool, bool)> = sqlx::query_as(
-        r#"SELECT "enableCallNotifications", "enableSmsNotifications",
-                  "enableWhatsAppNotifications", "enableTelegramNotifications"
-           FROM "Project"
-           WHERE _id = $1 AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await?;
-    let project_switches = switches_row
-        .map(|(call, sms, whatsapp, telegram)| ProjectChannelSwitches {
-            call,
-            sms,
-            whatsapp,
-            telegram,
-        })
-        .unwrap_or_default();
-
-    let enabled_custom_ids: HashSet<Uuid> = if custom_channels_active {
-        sqlx::query_scalar::<_, Uuid>(
-            r#"SELECT _id FROM "CustomNotificationChannel"
-               WHERE "isEnabled" = true AND "deletedAt" IS NULL"#,
-        )
-        .fetch_all(pool)
-        .await?
-        .into_iter()
-        .collect()
-    } else {
-        HashSet::new()
-    };
-
+async fn load_project_methods_and_rules_pg(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<
+    (
+        HashMap<ComplianceChannel, HashMap<Uuid, MethodRecord>>,
+        Vec<NotificationRuleInput>,
+    ),
+    sqlx::Error,
+> {
     const METHOD_QUERIES: [(ComplianceChannel, &str); 10] = [
         (
             ComplianceChannel::Call,
@@ -1455,6 +1372,135 @@ pub async fn evaluate_team_compliance_pg(
             },
         )
         .collect();
+    Ok((methods_by_channel, notification_rules))
+}
+
+/// Loads all compliance data for `(team_id, project_id)` from PostgreSQL and evaluates it.
+/// Returns `Ok(None)` when the team does not exist or belongs to another project.
+pub async fn evaluate_team_compliance_pg(
+    pool: &PgPool,
+    team_id: Uuid,
+    project_id: Uuid,
+    custom_channels_active: bool,
+) -> Result<Option<TeamComplianceStatusJson>, sqlx::Error> {
+    let team_name: Option<String> = sqlx::query_scalar(
+        r#"SELECT name FROM "Team"
+           WHERE _id = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(team_name) = team_name else {
+        return Ok(None);
+    };
+
+    type MemberRow = (Uuid, Option<String>, String, Option<Uuid>);
+    let member_rows: Vec<MemberRow> = sqlx::query_as(
+        r#"SELECT u._id, u.name, u.email, u."profilePictureId"
+           FROM "TeamMember" tm
+           JOIN "User" u ON u._id = tm."userId" AND u."deletedAt" IS NULL
+           WHERE tm."teamId" = $1 AND tm."projectId" = $2
+             AND tm."hasAcceptedInvitation" = true AND tm."deletedAt" IS NULL
+           ORDER BY tm."createdAt" ASC, tm._id ASC"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    let members: Vec<ComplianceMemberInput> = member_rows
+        .into_iter()
+        .map(
+            |(user_id, name, email, profile_picture_id)| ComplianceMemberInput {
+                user_id,
+                name,
+                email,
+                profile_picture_id,
+            },
+        )
+        .collect();
+
+    let invited_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "TeamMember"
+           WHERE "teamId" = $1 AND "projectId" = $2
+             AND "hasAcceptedInvitation" = false AND "deletedAt" IS NULL"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .fetch_one(pool)
+    .await?;
+
+    let rules = load_team_compliance_rules_pg(pool, team_id, project_id).await?;
+
+    let project_incident_severities: Vec<TeamComplianceSeverityJson> =
+        sqlx::query_as::<_, (Uuid, String, String)>(
+            r#"SELECT _id, name, color FROM "IncidentSeverity"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "order" ASC, _id ASC"#,
+        )
+        .bind(project_id)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|(id, name, color)| TeamComplianceSeverityJson {
+            id: id.to_string(),
+            name,
+            color: Some(color),
+        })
+        .collect();
+
+    let project_alert_severities: Vec<TeamComplianceSeverityJson> =
+        sqlx::query_as::<_, (Uuid, String, String)>(
+            r#"SELECT _id, name, color FROM "AlertSeverity"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "order" ASC, _id ASC"#,
+        )
+        .bind(project_id)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|(id, name, color)| TeamComplianceSeverityJson {
+            id: id.to_string(),
+            name,
+            color: Some(color),
+        })
+        .collect();
+
+    let switches_row: Option<(bool, bool, bool, bool)> = sqlx::query_as(
+        r#"SELECT "enableCallNotifications", "enableSmsNotifications",
+                  "enableWhatsAppNotifications", "enableTelegramNotifications"
+           FROM "Project"
+           WHERE _id = $1 AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+    let project_switches = switches_row
+        .map(|(call, sms, whatsapp, telegram)| ProjectChannelSwitches {
+            call,
+            sms,
+            whatsapp,
+            telegram,
+        })
+        .unwrap_or_default();
+
+    let enabled_custom_ids: HashSet<Uuid> = if custom_channels_active {
+        sqlx::query_scalar::<_, Uuid>(
+            r#"SELECT _id FROM "CustomNotificationChannel"
+               WHERE "isEnabled" = true AND "deletedAt" IS NULL"#,
+        )
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .collect()
+    } else {
+        HashSet::new()
+    };
+
+    let (methods_by_channel, notification_rules) =
+        load_project_methods_and_rules_pg(pool, project_id).await?;
 
     Ok(Some(evaluate_team_compliance(&TeamComplianceInput {
         team_id,
