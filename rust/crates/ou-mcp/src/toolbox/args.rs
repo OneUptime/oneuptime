@@ -56,6 +56,11 @@ impl<'a> Args<'a> {
         self.now
     }
 
+    /// All raw arguments as a JSON object map.
+    pub(crate) const fn map(&self) -> &'a Map<String, Value> {
+        self.values
+    }
+
     /// The argument as it was sent.
     pub(crate) fn raw(&self, key: &str) -> Option<&'a Value> {
         self.values.get(key)
