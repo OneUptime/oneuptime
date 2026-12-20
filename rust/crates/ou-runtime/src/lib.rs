@@ -618,7 +618,7 @@ pub async fn http_metrics_middleware(mut request: Request, next: Next) -> Respon
                 .as_ref()
                 .map(|p| p.parent_span_id.as_str())
                 .unwrap_or_default();
-            let parent_sampled = parent.as_ref().map_or(true, |p| p.sampled);
+            let parent_sampled = parent.as_ref().is_none_or(|p| p.sampled);
             Some(tracing::info_span!(
                 target: "ou_runtime::http",
                 "http.server.request",

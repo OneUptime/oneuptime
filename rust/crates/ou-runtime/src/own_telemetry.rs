@@ -188,7 +188,7 @@ pub fn is_trace_id_under_ratio(trace_id: &str, ratio: f64) -> bool {
         return false;
     }
     let mut accumulated: u32 = 0;
-    for chunk in trace_id.as_bytes().chunks_exact(8) {
+    for chunk in trace_id.as_bytes().as_chunks::<8>().0 {
         let Ok(hex) = std::str::from_utf8(chunk) else {
             return false;
         };
