@@ -222,15 +222,6 @@ pub async fn sign_in_with_scope(
     key: &GcpKey,
     scope: &str,
 ) -> Result<String, CloudError> {
-    sign_in_with_scope(clouds, settings, key, COMPUTE_SCOPE).await
-}
-
-async fn sign_in_with_scope(
-    clouds: &Clouds,
-    settings: &ConnectionSettings,
-    key: &Key,
-    scope: &str,
-) -> Result<String, CloudError> {
     let cache_key = format!(
         "gcp|{}|{}|{scope}",
         settings.connection_id, key.client_email
