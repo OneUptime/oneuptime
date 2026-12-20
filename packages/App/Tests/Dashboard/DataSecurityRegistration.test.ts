@@ -58,9 +58,11 @@ describe("Data Security registry wiring", () => {
   const schema: string = readRepoSquashed(
     "rust/crates/ou-db-pg/baseline/schema.sql",
   );
-  const platformApi: string = readRepoSquashed(
-    "rust/crates/ou-domain-platform/src/security_data.rs",
-  );
+  const platformApi: string = `${readRepoSquashed(
+    "rust/crates/ou-domain-platform/src/security_data/mod.rs",
+  )}\n${readRepoSquashed(
+    "rust/crates/ou-domain-platform/src/security_data/data_sources_and_unserved.rs",
+  )}`;
   const workersCatalog: string = readRepoSquashed(
     "rust/crates/ou-workers/src/catalog_data.rs",
   );
