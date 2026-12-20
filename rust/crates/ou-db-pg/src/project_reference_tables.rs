@@ -2,6 +2,13 @@
 //! check needs of it. Written by `Scripts/RustCodegen/GenerateProjectReferenceTables.js`
 //! from Node's sources: run it after a model or a service changes (Node's
 //! `RustProjectReferenceTablesGuard` test says when).
+//!
+//! # Why this file exceeds 2,000 lines (`#14410`)
+//!
+//! This file is a single generated static schema-reference table (`PROJECT_REFERENCE_TABLES`)
+//! holding pure declarative table/column descriptors (no control flow or business logic) and
+//! scanned directly by `SiteTypeName.test.ts`. Keeping the sorted static table in one file
+//! keeps schema diffs and lookup auditing mechanical.
 
 use crate::project_references::{ProjectReferenceTable, ReferenceColumn};
 

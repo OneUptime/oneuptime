@@ -288,7 +288,8 @@ describe("a placeholder version means 'not reported'", () => {
       "crates",
       "ou-runbook",
       "src",
-      "runner_runtime.rs",
+      "runner_runtime",
+      "mod.rs",
     );
     expect(runnerRuntime).toContain('.get("APP_VERSION")');
     expect(runnerRuntime).toContain(

@@ -29,7 +29,7 @@ fn escape_tool_result_content(text: &str) -> String {
 }
 
 /// A tool result framed with its citation (`frameToolResult`).
-pub(crate) fn frame(citation_id: &str, row_count: usize, escaped: &str) -> String {
+pub fn frame(citation_id: &str, row_count: usize, escaped: &str) -> String {
     format!(
         "{TOOL_RESULT_FRAME_START}{citation_id}{TOOL_RESULT_FRAME_ROWS}{row_count}{TOOL_RESULT_FRAME_HEADER_END}{escaped}{TOOL_RESULT_FRAME_CLOSE}{citation_id}{TOOL_RESULT_FRAME_END}"
     )
@@ -37,7 +37,7 @@ pub(crate) fn frame(citation_id: &str, row_count: usize, escaped: &str) -> Strin
 
 /// A tool result's text made ready for its frame: escaped, and cut so the framed result fits
 /// what the loop shows the model of one result whole; and whether it was cut.
-pub(crate) fn fit_to_frame(text: &str, citation_id: &str, row_count: usize) -> (String, bool) {
+pub fn fit_to_frame(text: &str, citation_id: &str, row_count: usize) -> (String, bool) {
     let escaped = escape_tool_result_content(text);
     let overhead = frame(citation_id, row_count, "").encode_utf16().count();
     if overhead + escaped.encode_utf16().count() <= MAX_TOOL_RESULT_CHARS {
