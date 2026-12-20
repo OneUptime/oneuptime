@@ -4473,6 +4473,7 @@ impl PgService {
             props,
             mut fields_left_out,
             server_set_columns,
+            caller_holds_follow_up,
         } = create_by;
         enforce_tenant_relation_matches_scalar(table, &mut raw_data, &props)?;
         fill_id_columns_from_relations(
@@ -4514,6 +4515,7 @@ impl PgService {
             props,
             fields_left_out: rbac_res.fields_left_out,
             server_set_columns: PgRow::new(),
+            caller_holds_follow_up,
         };
         normalize_bytea_base64_for_hooks(table, &mut create_by.data);
         // What the create asks for may stand already (Node's `create` overrides).
@@ -4872,6 +4874,9 @@ impl PgService {
         // best effort (a create its owning relied on made them one already, above).
         if !props.ignore_hooks && !is_owned_by_creator_first {
             boxed(|| self.auto_owner_on_create(table, record_id_uuid, &persisted, &props)).await;
+        }
+        if let Some(hooks) = hooks {
+            boxed(|| hooks.after_create_owners(ctx, on_create, &persisted)).await;
         }
         let starts_workflows = table.workflow_create && on_create.starts_workflows;
         boxed(|| {
@@ -6914,6 +6919,7 @@ impl PgService {
             props: props.clone(),
             fields_left_out: checked.fields_left_out,
             server_set_columns: PgRow::new(),
+            caller_holds_follow_up: false,
         };
         self.check_created_under_private_parent(table, &create_by, None)
             .await?;

@@ -3570,10 +3570,9 @@ impl ChannelDispatcher {
                         "Error"
                     },
                     delivery.status_code.map(i32::from),
-                    delivery
-                        .response_body
-                        .as_deref()
-                        .map(|body| truncated_for_webhook_log(body, MAX_LOGGED_WEBHOOK_BODY_LENGTH)),
+                    delivery.response_body.as_deref().map(|body| {
+                        truncated_for_webhook_log(body, MAX_LOGGED_WEBHOOK_BODY_LENGTH)
+                    }),
                     attempts_i32,
                     message,
                 )

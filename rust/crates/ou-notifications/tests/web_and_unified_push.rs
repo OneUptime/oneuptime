@@ -582,7 +582,11 @@ async fn web_push_and_unified_push_carry_tag_icon_badge_and_require_interaction(
         private_key: String::new(),
         pkcs8_der: vapid_pkcs8,
     };
-    let expo = ExpoPushClient::new("http://127.0.0.1:9/send", "http://127.0.0.1:9/receipts", None);
+    let expo = ExpoPushClient::new(
+        "http://127.0.0.1:9/send",
+        "http://127.0.0.1:9/receipts",
+        None,
+    );
     let local_ssrf = SsrfPolicy {
         allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
         ..SsrfPolicy::default()

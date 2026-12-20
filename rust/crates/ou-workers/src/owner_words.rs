@@ -730,7 +730,10 @@ mod tests {
             owner_added_push_tag("XCP-ng pool"),
             "xcp-ng-pool-owner-added"
         );
-        assert_eq!(owner_added_push_tag("on-call policy"), "on-call-policy-owner-added");
+        assert_eq!(
+            owner_added_push_tag("on-call policy"),
+            "on-call-policy-owner-added"
+        );
         let state = push_incident_state_changed(
             "#7",
             "DB down",
