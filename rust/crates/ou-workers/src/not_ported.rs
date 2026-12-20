@@ -184,11 +184,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Handed due cases to the AI agent; nothing here does.",
     ),
     partial(
-        "SecurityEvents:ScanLogsForSecurityEvents",
-        14511,
-        "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, trust the project's own load balancers, or store once what another way reads.",
-    ),
-    partial(
         "SecurityPlaybooks:RunPlaybook",
         14511,
         "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, page on-call and declare an incident (the alert or incident not yet linked to the hosts, clusters and services the case names), post a status page announcement, email people, post to Slack or Microsoft Teams, block or lift an address on the blocklist, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but not OneUptime AI's hold of a page, and fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, data store owners, runbooks, evidence and Fix with AI.",

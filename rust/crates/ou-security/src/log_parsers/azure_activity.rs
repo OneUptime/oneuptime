@@ -111,6 +111,17 @@ pub fn azure_category_markers(category: &str) -> [String; 4] {
     ]
 }
 
+/// Every Activity Log and Entra ID category this parser reads, as prefilter words
+/// (`AZURE_PREFILTER_WORDS`).
+pub fn azure_prefilter_words() -> Vec<String> {
+    AZURE_ACTIVITY_CATEGORIES
+        .iter()
+        .chain(ENTRA_ALL_CATEGORIES.iter())
+        .chain(ENTRA_FAILURE_CATEGORIES.iter())
+        .flat_map(|category| azure_category_markers(category))
+        .collect()
+}
+
 /// `"/subscriptions/{id}/..."` -> the subscription id, else `""` (`subscriptionOf`).
 pub fn subscription_of(resource_id: &str) -> String {
     let lower = js_lower(resource_id);
