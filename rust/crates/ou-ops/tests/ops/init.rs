@@ -6,9 +6,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Output;
 
+use std::time::{Duration as StdDuration, SystemTime};
+
+use chrono::Utc;
 use ou_ops::init::*;
+use ou_ops::memory_budget::*;
+use ou_ops::preflight_checks::*;
 use ou_ops::runner::Finished;
 use ou_ops::settings::Settings;
+use rcgen::{CertificateParams, DnType, KeyPair, SanType};
 use serde_json::{json, Value};
 
 use crate::common::{placeholder, FakeRunner, Terminal, TestResult};
@@ -204,7 +210,7 @@ fn it_writes_the_config_env_the_installer_and_npm_start_write() -> TestResult {
         .mode()
         & 0o777;
     assert_eq!(mode, 0o600);
-    assert!(ran.said.starts_with("✓ Created config.env from config.example.env\n✓ STATUS_PAGE_CNAME_RECORD=oneuptime.example.com in config.env, for custom domains to point their CNAME records at\n✓ DASHBOARD_CNAME_RECORD=oneuptime.example.com in config.env, for custom domains to point their CNAME records at\n✓ HOST=oneuptime.example.com in config.env\n✓ Built-in Let's Encrypt HTTPS enabled (PROVISION_SSL=true, HTTP_PROTOCOL=https)\n\nChecking this server before OneUptime starts:\n  ✓ Docker 27.1.1 with Docker Compose 2.29.1.\n  ✓ 16 GB of memory.\n  ✓ 101 GB free for Docker's images and data.\n  ✓ A new install: PostgreSQL 17 makes its data in the oneuptime_postgres volume, as config.env says now (POSTGRES_VERSION=17).\n  ✓ Gave DATABASE_PASSWORD and ENCRYPTION_SECRET their own random values in config.env, before PostgreSQL creates its database.\n"), "{}", ran.said);
+    assert!(ran.said.starts_with("✓ Created config.env from config.example.env\n✓ STATUS_PAGE_CNAME_RECORD=oneuptime.example.com in config.env, for custom domains to point their CNAME records at\n✓ DASHBOARD_CNAME_RECORD=oneuptime.example.com in config.env, for custom domains to point their CNAME records at\n✓ HOST=oneuptime.example.com in config.env\n✓ Built-in Let's Encrypt HTTPS enabled (PROVISION_SSL=true, HTTP_PROTOCOL=https)\n\nChecking this server before OneUptime starts:\n  ✓ Docker 27.1.1 with Docker Compose 2.29.1.\n  ✓ 16 GB of memory.\n  ✓ 101 GB free for Docker's images and data.\n  ✓ A new install: PostgreSQL 17 makes its data in the oneuptime_postgres volume, as config.env says now (POSTGRES_VERSION=17).\n  ! PROVISION_SSL=true, but LETS_ENCRYPT_NOTIFICATION_EMAIL in config.env is ops@example.com, which Let's Encrypt rejects as an invalid contact address. Set it to a real email address you monitor (or leave it empty).\n  ✓ Gave DATABASE_PASSWORD and ENCRYPTION_SECRET their own random values in config.env, before PostgreSQL creates its database.\n"), "{}", ran.said);
     assert!(ran.said.ends_with("\n  ✓ Made .env a link to config.env, the file docker compose reads its settings from by itself.\n\nconfig.env is ready: docker compose up -d starts OneUptime with it, and so does npm start.\n"), "{}", ran.said);
     assert_eq!(
         fs::read_link(folder.path().join(".env"))?,
@@ -617,7 +623,7 @@ fn postgres_version_is_set_for_a_new_install_only() -> TestResult {
         (vec![], "DATABASE_HOST=db.example.com\n"),
         (
             vec![],
-            "DATABASE_HOST=pgbouncer\nPGBOUNCER_BACKEND_HOST=db.example.com\n",
+            "DATABASE_HOST=pgbouncer\nPGBOUNCER_BACKEND_HOST=db.example.com\nONEUPTIME_TIERS_ON_OTHER_HOSTS=pgbouncer\n",
         ),
         (vec![("docker compose config", ok("{}"))], ""),
         (vec![("docker compose config", image("postgres"))], ""),
@@ -950,6 +956,556 @@ fn a_config_env_that_is_no_text_is_not_read() -> TestResult {
     assert_eq!(
         format!("{context:?}"),
         "InitContext { uid: Some(1000), .. }"
+    );
+    Ok(())
+}
+
+fn init_with_hooks(
+    folder: &Path,
+    args: InitArgs,
+    answers: &[(&str, Finished)],
+    process: &[(&str, &str)],
+    hooks: &InitHooks<'_>,
+    stdin_lines: &str,
+) -> Ran {
+    let runner = FakeRunner::new(answers);
+    let mut made = 0_u32;
+    let mut make_secret = || {
+        made += 1;
+        format!("{made:064x}")
+    };
+    let mut make_vapid_keys = || Ok((format!("pub{:084}", 1), format!("prv{:040}", 1)));
+    let mut context = InitContext {
+        runner: &runner,
+        process: process
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        uid: ou_ops::files::current_uid(),
+        make_secret: &mut make_secret,
+        make_vapid_keys: &mut make_vapid_keys,
+    };
+    let mut terminal = Terminal::answering(stdin_lines);
+    let code = run_with_hooks(
+        &InitArgs {
+            folder: folder.to_path_buf(),
+            ..args
+        },
+        &mut context,
+        hooks,
+        &mut terminal.console(),
+    );
+    Ran {
+        code,
+        said: terminal.said(),
+        warned: terminal.warned(),
+        config: fs::read_to_string(folder.join("config.env")).unwrap_or_default(),
+        commands: runner.shown(),
+    }
+}
+
+#[test]
+fn installer_overlay_profile_admin_smtp_and_signups_work_non_interactively() -> TestResult {
+    let folder = install()?;
+    let ran = init_in(
+        folder.path(),
+        InitArgs {
+            host: Some("status.acme.org".into()),
+            overlay: Some("low-ram".into()),
+            first_admin_email: Some("admin@acme.org".into()),
+            first_admin_password: Some("Tricky&Pass\\#12345!".into()),
+            smtp_host: Some("smtp.acme.org".into()),
+            smtp_port: Some("465".into()),
+            smtp_username: Some("alerts@acme.org".into()),
+            smtp_password: Some("Smtp&Secret\\#999".into()),
+            smtp_from_name: Some("Acme Alerts".into()),
+            disable_signup: Some("true".into()),
+            ..InitArgs::default()
+        },
+        &new_install(),
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{ran:?}");
+    let settings = Settings::parse(&ran.config);
+    assert_eq!(settings.trimmed("ONEUPTIME_COMPOSE_OVERLAY"), "low-ram");
+    assert_eq!(
+        settings.trimmed("SERVER_PRODUCTS"),
+        "monitoring-and-status-pages"
+    );
+    assert_eq!(
+        settings.trimmed("ONEUPTIME_FIRST_ADMIN_EMAIL"),
+        "admin@acme.org"
+    );
+    assert_eq!(
+        settings.trimmed("ONEUPTIME_FIRST_ADMIN_PASSWORD"),
+        "Tricky&Pass\\#12345!"
+    );
+    assert_eq!(settings.trimmed("GLOBAL_EMAIL_SERVER_TYPE"), "custom-smtp");
+    assert_eq!(settings.trimmed("GLOBAL_EMAIL_SMTP_HOST"), "smtp.acme.org");
+    assert_eq!(settings.trimmed("GLOBAL_EMAIL_SMTP_PORT"), "465");
+    assert_eq!(
+        settings.trimmed("GLOBAL_EMAIL_SMTP_USERNAME"),
+        "alerts@acme.org"
+    );
+    assert_eq!(
+        settings.trimmed("GLOBAL_EMAIL_SMTP_PASSWORD"),
+        "Smtp&Secret\\#999"
+    );
+    assert_eq!(
+        settings.trimmed("GLOBAL_EMAIL_FROM_EMAIL"),
+        "alerts@acme.org"
+    );
+    assert_eq!(settings.trimmed("GLOBAL_EMAIL_FROM_NAME"), "Acme Alerts");
+    assert_eq!(settings.trimmed("DISABLE_SIGNUP"), "true");
+
+    // Validation warnings for bad admin password / bad SMTP port / bad signup flag.
+    let folder2 = install()?;
+    let bad = init_in(
+        folder2.path(),
+        InitArgs {
+            host: Some("status.acme.org".into()),
+            first_admin_email: Some("admin@acme.org".into()),
+            first_admin_password: Some("too-short".into()),
+            smtp_host: Some("smtp.acme.org".into()),
+            smtp_port: Some("99999".into()),
+            disable_signup: Some("maybe".into()),
+            ..InitArgs::default()
+        },
+        &new_install(),
+        &[],
+    );
+    assert_eq!(bad.code, 0, "{bad:?}");
+    assert!(
+        bad.said.contains("needs 15 to 100 characters"),
+        "{}",
+        bad.said
+    );
+    assert!(bad.said.contains("\"99999\" is not a port"), "{}", bad.said);
+    assert!(
+        bad.said.contains("ONEUPTIME_DISABLE_SIGNUP=\"maybe\""),
+        "{}",
+        bad.said
+    );
+    Ok(())
+}
+
+#[test]
+fn interactive_wizard_configures_host_https_low_ram_profile_admin_and_smtp() -> TestResult {
+    let folder = install()?;
+    let answers = with(&[(
+        "docker info",
+        ok("27.1.1|4200000000|/var/lib/docker|host|[name=seccomp]\n"),
+    )]);
+    // Also answer `docker info --format {{.MemTotal}}` for the wizard's low-RAM prompt.
+    let mut wizard_answers = vec![("docker info --format {{.MemTotal}}", ok("4200000000\n"))];
+    wizard_answers.extend(answers);
+    let hooks = InitHooks {
+        interactive: true,
+        suggested_address: Some("10.0.0.5".into()),
+        ..InitHooks::default()
+    };
+    // Answers:
+    // 1. Address -> monitor.acme.org
+    // 2. HTTPS mode -> 3 (proxy)
+    // 3. Proxy on this server -> y
+    // 4. Low-RAM profile -> y (auto-sets profile to monitoring-and-status-pages)
+    // 5. Admin email -> boss@acme.org
+    // 6. Admin password -> VeryStrongAdminPass123!
+    // 7. Mail server -> (skip)
+    let input = "monitor.acme.org\n3\ny\ny\nboss@acme.org\nVeryStrongAdminPass123!\n\n";
+    let ran = init_with_hooks(
+        folder.path(),
+        InitArgs::default(),
+        &wizard_answers,
+        &[],
+        &hooks,
+        input,
+    );
+    assert_eq!(ran.code, 0, "{ran:?}");
+    let settings = Settings::parse(&ran.config);
+    assert_eq!(settings.trimmed("HOST"), "monitor.acme.org");
+    assert_eq!(settings.trimmed("HTTP_PROTOCOL"), "https");
+    assert_eq!(settings.trimmed("TRUSTED_PROXY_HOPS"), "2");
+    assert_eq!(settings.trimmed("ONEUPTIME_HTTP_PORT"), "127.0.0.1:8080");
+    assert_eq!(settings.trimmed("ONEUPTIME_COMPOSE_OVERLAY"), "low-ram");
+    assert_eq!(
+        settings.trimmed("SERVER_PRODUCTS"),
+        "monitoring-and-status-pages"
+    );
+    assert_eq!(
+        settings.trimmed("ONEUPTIME_FIRST_ADMIN_EMAIL"),
+        "boss@acme.org"
+    );
+    assert_eq!(
+        settings.trimmed("ONEUPTIME_FIRST_ADMIN_PASSWORD"),
+        "VeryStrongAdminPass123!"
+    );
+    Ok(())
+}
+
+#[test]
+fn memory_budget_sizes_resizes_empties_and_respects_low_ram_and_scale() -> TestResult {
+    // Stock < 15 GB (8.1 GB) sizes ClickHouse, Valkey, probe-1, and records ONEUPTIME_MEMORY_SIZED_FOR.
+    let folder = configured("HOST=status.acme.org\nHTTP_PROTOCOL=http\nDATABASE_HOST=postgres\n")?;
+    let ran = init_in(
+        folder.path(),
+        InitArgs::default(),
+        &with(&[(
+            "docker info",
+            ok("27.1.1|8100000000|/var/lib/docker|host|[name=seccomp]\n"),
+        )]),
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{ran:?}");
+    let s = Settings::parse(&ran.config);
+    assert_eq!(
+        s.trimmed("CLICKHOUSE_MAX_SERVER_MEMORY_USAGE"),
+        "2684354560"
+    );
+    assert_eq!(s.trimmed("VALKEY_MAX_MEMORY"), "448mb");
+    assert_eq!(s.trimmed("GLOBAL_PROBE_1_MEMORY_LIMIT"), "2048m");
+    assert_eq!(s.trimmed("ONEUPTIME_MEMORY_SIZED_FOR"), "8100000000");
+    assert!(
+        ran.said
+            .contains("Sized the memory limits to the 8.1 GB Docker has"),
+        "{}",
+        ran.said
+    );
+
+    // Growing server to 16 GB empties the auto-sized limits and legacy Node heaps.
+    let mut with_heap = ran.config.clone();
+    with_heap.push_str("APP_NODE_MAX_HEAP_MB=1920\n");
+    fs::write(folder.path().join("config.env"), &with_heap)?;
+    let resized = init_in(folder.path(), InitArgs::default(), &new_install(), &[]);
+    assert_eq!(resized.code, 0, "{resized:?}");
+    let s2 = Settings::parse(&resized.config);
+    assert_eq!(s2.trimmed("CLICKHOUSE_MAX_SERVER_MEMORY_USAGE"), "");
+    assert_eq!(s2.trimmed("VALKEY_MAX_MEMORY"), "");
+    assert_eq!(s2.trimmed("GLOBAL_PROBE_1_MEMORY_LIMIT"), "");
+    assert_eq!(s2.trimmed("APP_NODE_MAX_HEAP_MB"), "");
+    assert_eq!(s2.trimmed("ONEUPTIME_MEMORY_SIZED_FOR"), "");
+    assert!(
+        resized.said.contains("Emptied APP_NODE_MAX_HEAP_MB=1920"),
+        "{}",
+        resized.said
+    );
+
+    // Held-by probe synthetic setting prevents GLOBAL_PROBE_1_MEMORY_LIMIT from being set.
+    let held = size_memory_budget(
+        "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=4\n",
+        8_100_000_000,
+        BudgetMode::Stock,
+        None,
+    );
+    assert_eq!(held.held.len(), 1);
+    assert_eq!(held.held[0].setting, "GLOBAL_PROBE_1_MEMORY_LIMIT");
+
+    // Scale overlay sizes on 16+ GB servers using remainder for ClickHouse.
+    let scale = size_memory_budget(
+        "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml\nCOMPOSE_PROFILES=worker,critical-worker,telemetry-writer\n",
+        16_000_000_000,
+        BudgetMode::Scale,
+        Some("worker,critical-worker,telemetry-writer"),
+    );
+    let scale_settings = Settings::parse(&scale.contents);
+    assert!(!scale_settings
+        .trimmed("CLICKHOUSE_MAX_SERVER_MEMORY_USAGE")
+        .is_empty());
+    assert_eq!(
+        scale_settings.trimmed("GLOBAL_PROBE_1_MEMORY_LIMIT"),
+        "2048m"
+    );
+    assert_eq!(scale_settings.trimmed("VALKEY_MAX_MEMORY"), "");
+    Ok(())
+}
+
+#[test]
+fn low_ram_profile_offer_during_preflight_writes_decision() -> TestResult {
+    // Accepting writes ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages
+    // and skips stock memory budget sizing.
+    let folder =
+        configured("HOST=status.acme.org\nHTTP_PROTOCOL=http\nSERVER_PRODUCTS=everything\n")?;
+    let answers = with(&[(
+        "docker info",
+        ok("27.1.1|4200000000|/var/lib/docker|host|[name=seccomp]\n"),
+    )]);
+    let hooks = InitHooks {
+        interactive: true,
+        ..InitHooks::default()
+    };
+    let yes = init_with_hooks(
+        folder.path(),
+        InitArgs::default(),
+        &answers,
+        &[],
+        &hooks,
+        "y\n",
+    );
+    assert_eq!(yes.code, 0, "{yes:?}");
+    let s = Settings::parse(&yes.config);
+    assert_eq!(s.trimmed("ONEUPTIME_COMPOSE_OVERLAY"), "low-ram");
+    assert_eq!(s.trimmed("SERVER_PRODUCTS"), "monitoring-and-status-pages");
+    assert_eq!(s.trimmed("CLICKHOUSE_MAX_SERVER_MEMORY_USAGE"), "");
+    assert!(
+        yes.said.contains("Turned on the low-RAM profile"),
+        "{}",
+        yes.said
+    );
+
+    // Declining writes ONEUPTIME_COMPOSE_OVERLAY=none and sizes stock memory limits.
+    let folder2 = configured("HOST=status.acme.org\nHTTP_PROTOCOL=http\n")?;
+    let no = init_with_hooks(
+        folder2.path(),
+        InitArgs::default(),
+        &answers,
+        &[],
+        &hooks,
+        "n\n",
+    );
+    assert_eq!(no.code, 0, "{no:?}");
+    let s2 = Settings::parse(&no.config);
+    assert_eq!(s2.trimmed("ONEUPTIME_COMPOSE_OVERLAY"), "none");
+    assert!(!s2.trimmed("CLICKHOUSE_MAX_SERVER_MEMORY_USAGE").is_empty());
+    assert!(no.said.contains("Kept the full stack"), "{}", no.said);
+    Ok(())
+}
+
+#[test]
+fn existing_postgres_volume_reads_pg_version_and_aligns_postgres_version() -> TestResult {
+    let folder = configured("HOST=status.acme.org\nHTTP_PROTOCOL=http\nPOSTGRES_VERSION=17\n")?;
+    let mut cfg = rendered();
+    cfg["services"]["postgres"]["image"] = json!("postgres:17");
+    let answers = with(&[
+        ("docker compose config", ok(&cfg.to_string())),
+        ("docker volume inspect", ok("[{}]")),
+        ("docker compose ps --all --quiet postgres", ok("pg-cid\n")),
+        (
+            "docker inspect --format {{.Config.Image}}",
+            ok("postgres:15\n"),
+        ),
+        ("docker run --rm --pull never", ok("15\n")),
+    ]);
+    let ran = init_in(folder.path(), InitArgs::default(), &answers, &[]);
+    assert_eq!(ran.code, 0, "{ran:?}");
+    assert_eq!(
+        Settings::parse(&ran.config).trimmed("POSTGRES_VERSION"),
+        "15"
+    );
+    assert!(
+        ran.said.contains(
+            "The oneuptime_postgres volume holds PostgreSQL 15's data, which PostgreSQL 17 (POSTGRES_VERSION in config.env) does not start on: config.env says POSTGRES_VERSION=15 now."
+        ),
+        "{}",
+        ran.said
+    );
+    Ok(())
+}
+
+#[test]
+fn preflight_checks_boot_disk_proxy_overlays_ports_tiers_tls_settings_and_dns() -> TestResult {
+    // 1. Docker boot disabled + small disk with larger mounted disk + outbound proxy + overlays/overrides + ports + DNS.
+    let folder = configured(
+        "HOST=unresolvable.acme.invalid\nHTTP_PROTOCOL=http\nONEUPTIME_COMPOSE_OVERLAY=unknown-ov\nHTTP_PROXY=http://127.0.0.1:8888\nTRUSTED_PROXY_HOPS=not-a-number\nNODE_TLS_REJECT_UNAUTHORIZED=0\nNODE_EXTRA_CA_CERTS=/tmp/ca.pem\n",
+    )?;
+    fs::write(folder.path().join("compose.override.yml"), "services: {}\n")?;
+    fs::write(
+        folder.path().join("docker-compose.override.yml"),
+        "services: {}\n",
+    )?;
+    let mut cfg = rendered();
+    cfg["services"]["ingress"] = json!({
+        "ports": [{"published": 80, "target": 7849, "host_ip": ""}]
+    });
+    let answers = with(&[
+        ("docker compose config", ok(&cfg.to_string())),
+        (
+            "docker info --format {{.HTTPProxy}}|{{.HTTPSProxy}}",
+            ok("|\n"),
+        ),
+        (
+            "systemctl show docker.service",
+            ok("ActiveState=active\nUnitFileState=disabled\n"),
+        ),
+        (
+            "df -Pk /var/lib/docker",
+            ok("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 50000000 20000000 30000000 40% /\n"),
+        ),
+        (
+            "df -Pkl",
+            ok("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 50000000 20000000 30000000 40% /\n/dev/nvme1n1 400000000 10000000 390000000 3% /mnt/data\n"),
+        ),
+        ("docker compose ps --format json", ok("")),
+        ("docker ps --filter publish=80", ok("other-nginx\n")),
+    ]);
+    let port_busy = |_host: &str, port: u16| Some(port == 80);
+    let dns_missing = |_host: &str| DnsLookup::NotFound;
+    let hooks = InitHooks {
+        interactive: false,
+        host: Some(HostInfo {
+            platform: "linux".into(),
+            hostname: "host".into(),
+            systemd: true,
+        }),
+        is_port_in_use: Some(&port_busy),
+        lookup_host: Some(&dns_missing),
+        suggested_address: None,
+        now: Utc::now(),
+    };
+    let ran = init_with_hooks(
+        folder.path(),
+        InitArgs::default(),
+        &answers,
+        &[("https_proxy", "http://user:pass@proxy.corp:3128")],
+        &hooks,
+        "",
+    );
+    assert_eq!(ran.code, 1, "{ran:?}");
+    assert!(
+        ran.said.contains("Docker does not start at boot"),
+        "{}",
+        ran.said
+    );
+    assert!(ran.said.contains("/mnt/data has"), "{}", ran.said);
+    assert!(
+        ran.said.contains("this server's loopback address"),
+        "{}",
+        ran.said
+    );
+    assert!(
+        ran.said.contains("the Docker daemon has none"),
+        "{}",
+        ran.said
+    );
+    assert!(
+        !ran.said.contains("user:pass"),
+        "must not leak proxy credentials: {}",
+        ran.said
+    );
+    assert!(
+        ran.said.contains("ONEUPTIME_COMPOSE_OVERLAY=unknown-ov"),
+        "{}",
+        ran.said
+    );
+    assert!(
+        ran.said
+            .contains("docker-compose.override.yml is in this folder"),
+        "{}",
+        ran.said
+    );
+    assert!(
+        ran.said
+            .contains("Port 80 is already in use by the container other-nginx"),
+        "{}",
+        ran.said
+    );
+    assert!(
+        ran.said.contains("NODE_TLS_REJECT_UNAUTHORIZED=0"),
+        "{}",
+        ran.said
+    );
+    assert!(
+        ran.said.contains("NODE_EXTRA_CA_CERTS=/tmp/ca.pem"),
+        "{}",
+        ran.said
+    );
+    assert!(
+        ran.said.contains("TRUSTED_PROXY_HOPS=not-a-number"),
+        "{}",
+        ran.said
+    );
+    assert!(
+        ran.said
+            .contains("unresolvable.acme.invalid does not resolve yet"),
+        "{}",
+        ran.said
+    );
+
+    // 2. Trusted CA & Own Certificate checks using generated PEM certificates.
+    let cert_folder = configured(
+        "HOST=status.acme.org\nHTTP_PROTOCOL=https\nPROVISION_SSL=false\nTRUSTED_CA_CERTIFICATES_FILE=./certs/ca.pem\nSSL_CERTIFICATE_FILE=./certs/host.crt\nSSL_CERTIFICATE_KEY_FILE=./certs/host.key\n",
+    )?;
+    fs::create_dir_all(cert_folder.path().join("certs"))?;
+    let mut params = CertificateParams::new(vec!["status.acme.org".to_string()])?;
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "status.acme.org");
+    params.not_before = (SystemTime::now() - StdDuration::from_secs(86_400)).into();
+    params.not_after = (SystemTime::now() + StdDuration::from_secs(60 * 86_400)).into();
+    params.subject_alt_names = vec![SanType::DnsName("status.acme.org".try_into()?)];
+    let key_pair = KeyPair::generate()?;
+    let cert = params.self_signed(&key_pair)?;
+    let ca_path = cert_folder.path().join("certs/ca.pem");
+    let crt_path = cert_folder.path().join("certs/host.crt");
+    let key_path = cert_folder.path().join("certs/host.key");
+    fs::write(&ca_path, cert.pem())?;
+    fs::set_permissions(&ca_path, fs::Permissions::from_mode(0o644))?;
+    fs::write(&crt_path, cert.pem())?;
+    fs::set_permissions(&crt_path, fs::Permissions::from_mode(0o644))?;
+    fs::write(&key_path, key_pair.serialize_pem())?;
+    fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600))?;
+
+    let cert_ran = init_in(cert_folder.path(), InitArgs::default(), &new_install(), &[]);
+    assert_eq!(cert_ran.code, 0, "{cert_ran:?}");
+    assert!(
+        cert_ran
+            .said
+            .contains("OneUptime trusts 1 certificate authority of your own"),
+        "{}",
+        cert_ran.said
+    );
+    assert!(
+        cert_ran
+            .said
+            .contains("HOST (status.acme.org) is served with the certificate in ./certs/host.crt"),
+        "{}",
+        cert_ran.said
+    );
+
+    // 3. Unknown / typo setting names detected when config.example.env & docker-compose.base.yml exist.
+    let names_folder = configured(
+        "HOST=status.acme.org\nHTTP_PROTOCOL=http\nPROVISON_SSL=true\nONEUPTIME_UPDATE_TO=18.8.0\n",
+    )?;
+    fs::write(
+        names_folder.path().join("config.example.env"),
+        "HOST=localhost\nPROVISION_SSL=false\n",
+    )?;
+    fs::write(
+        names_folder.path().join("docker-compose.base.yml"),
+        "x-settings-by-name:\n  HOST:\n  PROVISION_SSL:\n",
+    )?;
+    let names_ran = init_in(
+        names_folder.path(),
+        InitArgs::default(),
+        &new_install(),
+        &[],
+    );
+    assert_eq!(names_ran.code, 0, "{names_ran:?}");
+    assert!(
+        names_ran.said.contains("Did you mean PROVISION_SSL?"),
+        "{}",
+        names_ran.said
+    );
+    assert!(
+        names_ran
+            .said
+            .contains("ONEUPTIME_UPDATE_TO in config.env does nothing"),
+        "{}",
+        names_ran.said
+    );
+
+    // 4. ONEUPTIME_SKIP_PREFLIGHT=true skips all preflight checks.
+    let skip_folder = configured("HOST=status.acme.org\nONEUPTIME_SKIP_PREFLIGHT=true\n")?;
+    let skip_ran = init_in(
+        skip_folder.path(),
+        InitArgs::default(),
+        &[("docker info", Finished::not_run("not-found"))],
+        &[],
+    );
+    assert_eq!(skip_ran.code, 0, "{skip_ran:?}");
+    assert!(
+        skip_ran.said.contains("Not checking this server before OneUptime starts: ONEUPTIME_SKIP_PREFLIGHT is set in config.env."),
+        "{}",
+        skip_ran.said
     );
     Ok(())
 }

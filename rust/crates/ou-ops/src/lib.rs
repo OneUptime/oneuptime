@@ -24,8 +24,10 @@ pub mod in_container_diagnose;
 pub mod ingress;
 pub mod init;
 pub mod install;
+pub mod memory_budget;
 pub mod offsite;
 pub mod postgres;
+pub mod preflight_checks;
 pub mod report;
 pub mod restore;
 pub mod rollback;
@@ -44,7 +46,7 @@ use std::time::Duration;
 #[derive(Debug, clap::Subcommand)]
 pub enum OpsCommand {
     /// Write config.env for a Docker Compose install, as the installer and npm start write it, and link .env to it for docker compose.
-    Init(init::InitArgs),
+    Init(Box<init::InitArgs>),
     /// Check this Docker Compose install, as `npm run doctor` does.
     Doctor(doctor::DoctorArgs),
     /// Back this Docker Compose install up, as `npm run backup` (backup.sh) does.
