@@ -42,6 +42,9 @@ pub const STOREFRONT_LABEL: &str = "f1111111-1111-4111-8111-111111111111";
 pub const USER: &str = "c3333333-3333-4333-8333-333333333333";
 /// The delegation token of a client signed in to project A as `USER`, a member.
 pub const MEMBER_TOKEN: &str = "delegation-token-of-a-member";
+/// The delegation token of a client signed in to project A as `USER`, limited to reading
+/// `OnCallDutyPolicyExecutionLog` without `OnCallDutyPolicyExecutionLogTimeline` (`#14936`).
+pub const ON_CALL_LOGS_ONLY_TOKEN: &str = "delegation-token-of-on-call-logs-only";
 pub const DASHBOARD: &str = "https://oneuptime.test/dashboard";
 
 /// The app's routes as the MCP server calls them in process (`AppRouterApiClient`).
@@ -101,6 +104,8 @@ pub struct Keys {
     pub storefront_member_a: String,
     /// May read project A's incidents and nothing else.
     pub incidents_a: String,
+    /// May read project A's `OnCallDutyPolicyExecutionLog` without its timeline (`#14936`).
+    pub on_call_logs_only_a: String,
     /// A member of project A whose team blocks them from its logs.
     pub blocked_from_logs_a: String,
     /// The key of a project that is blocked.
@@ -160,6 +165,7 @@ pub fn mcp(
         storefront_a: key(),
         storefront_member_a: key(),
         incidents_a: key(),
+        on_call_logs_only_a: key(),
         blocked_from_logs_a: key(),
         blocked_project: key(),
         master: key(),
@@ -182,6 +188,14 @@ pub fn mcp(
             &keys.incidents_a,
             PROJECT_A,
             vec![allow("ReadProjectIncident", &[])],
+        ),
+        (
+            &keys.on_call_logs_only_a,
+            PROJECT_A,
+            vec![
+                allow("ReadProjectOnCallDutyPolicy", &[]),
+                allow("ReadProjectOnCallDutyPolicyExecutionLog", &[]),
+            ],
         ),
         (
             &keys.blocked_from_logs_a,
@@ -220,6 +234,27 @@ pub fn mcp(
             client_id: "client-1".to_string(),
             client_name: "Claude".to_string(),
             user_id: USER.to_string(),
+            project_id: PROJECT_A.to_string(),
+            can_write: false,
+        },
+    );
+    let logs_only_user = "c4444444-4444-4444-8444-444444444444";
+    resolver.set_user_tenant_permissions(
+        logs_only_user,
+        PROJECT_A,
+        access(vec![
+            allow("ReadProjectOnCallDutyPolicy", &[]),
+            allow("ReadProjectOnCallDutyPolicyExecutionLog", &[]),
+        ]),
+        Vec::new(),
+    );
+    resolver.add_mcp_token(
+        ON_CALL_LOGS_ONLY_TOKEN,
+        McpDelegationClaims {
+            grant_id: Uuid::new_v4().to_string(),
+            client_id: "client-2".to_string(),
+            client_name: "Claude".to_string(),
+            user_id: logs_only_user.to_string(),
             project_id: PROJECT_A.to_string(),
             can_write: false,
         },

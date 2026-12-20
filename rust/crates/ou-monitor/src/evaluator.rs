@@ -2353,6 +2353,49 @@ impl PgMonitorEvaluator {
         };
 
         ensure_lock_held(guard)?;
+        // Resolve every breaching series that will open an incident or alert together in one
+        // batched read per resource kind, shared by both incidents and alerts of this evaluation
+        // (Node's `SeriesResourcesOfEvaluation.resolve`, #10315, #15517).
+        if any_opens && !suppression.is_suppressed() {
+            let to_resolve: Vec<&Map<String, Value>> = winning_matches
+                .iter()
+                .filter(|m| !m.labels.is_empty())
+                .filter(|m| {
+                    let criteria = judged
+                        .criteria
+                        .get(m.criteria_id.as_str())
+                        .copied()
+                        .unwrap_or(&m.criteria);
+                    let fp_opt = (m.fingerprint != WHOLE_MONITOR_FINGERPRINT)
+                        .then_some(m.fingerprint.as_str());
+                    self.records.would_open_for_criteria(
+                        RecordKind::Incident,
+                        criteria,
+                        &incidents.open,
+                        &suppression,
+                        fp_opt,
+                    ) || self.records.would_open_for_criteria(
+                        RecordKind::Alert,
+                        criteria,
+                        &alerts.open,
+                        &suppression,
+                        fp_opt,
+                    )
+                })
+                .map(|m| &m.labels)
+                .collect();
+            if !to_resolve.is_empty() {
+                judged
+                    .resources
+                    .resolve_series(
+                        &self.pool,
+                        judged.monitor.project_id,
+                        &judged.monitor.identity.monitor_type,
+                        &to_resolve,
+                    )
+                    .await;
+            }
+        }
         for m in &winning_matches {
             let criteria = judged
                 .criteria
@@ -2622,6 +2665,39 @@ impl PgMonitorEvaluator {
 
         match grouping_decision {
             Some(GroupingDecision::PerKeys(matches)) => {
+                if opens && !suppression.is_suppressed() {
+                    let to_resolve: Vec<&Map<String, Value>> = matches
+                        .iter()
+                        .filter(|per_key| !per_key.labels.is_empty())
+                        .filter(|per_key| {
+                            self.records.would_open_for_criteria(
+                                RecordKind::Incident,
+                                criteria,
+                                &incidents.open,
+                                &suppression,
+                                Some(&per_key.fingerprint),
+                            ) || self.records.would_open_for_criteria(
+                                RecordKind::Alert,
+                                criteria,
+                                &alerts.open,
+                                &suppression,
+                                Some(&per_key.fingerprint),
+                            )
+                        })
+                        .map(|per_key| &per_key.labels)
+                        .collect();
+                    if !to_resolve.is_empty() {
+                        judged
+                            .resources
+                            .resolve_series(
+                                &self.pool,
+                                judged.monitor.project_id,
+                                &judged.monitor.identity.monitor_type,
+                                &to_resolve,
+                            )
+                            .await;
+                    }
+                }
                 for per_key in matches {
                     let combined_cause = format!("{} {}", met.root_cause, per_key.root_cause);
                     let opening = Opening {

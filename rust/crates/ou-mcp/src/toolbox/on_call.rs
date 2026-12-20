@@ -32,6 +32,19 @@ const TEST_PAGE: &str = "Test Page";
 /// A stored status that people read by another word (`getOnCallPageStatusLabel`).
 const PASSED_ON: &str = "Passed On";
 
+/// Shown for a page with no rows for the signed-in caller when falling back to `UserOnCallLog`
+/// (`#14936`): never say "No individual notifications recorded", which implies nobody was paged.
+const NO_OWN_NOTIFICATIONS: &str = "No notifications recorded for your account";
+
+/// Prepended when a signed-in caller cannot read `OnCallDutyPolicyExecutionLogTimeline` and falls
+/// back to their own `UserOnCallLog` rows (`#14936`).
+const OWN_NOTIFICATIONS_ONLY_NOTE: &str = "Only your own notifications are shown because this credential cannot read On-Call Policy Execution Log Timeline; notifications sent to other people are not included.\n";
+
+/// Prepended when a caller cannot read `OnCallDutyPolicyExecutionLogTimeline` and has no user
+/// session for `UserOnCallLog`, so the `notified` column is omitted rather than refusing the tool
+/// (`#14936`).
+const NOTIFIED_OMITTED_NOTE: &str = "Who was notified is omitted because this credential cannot read On-Call Policy Execution Log Timeline.\n";
+
 fn value_of(record: &PgRow, key: &str) -> Value {
     plain(record, key).cloned().unwrap_or(Value::Null)
 }
@@ -642,46 +655,119 @@ pub(super) async fn query_on_call_pages(
         )
         .await?;
 
-    // Whom each page told, and how it went for them.
+    // Whom each page told, and how it went for them (`#14936`):
+    // 1. Prefer `OnCallDutyPolicyExecutionLogTimeline` (readable by both API keys and signed-in
+    //    members under their normal on-call/project/label permissions, showing everyone reached).
+    // 2. If the caller cannot read that timeline, fall back to `UserOnCallLog` for a signed-in
+    //    person (with an explicit note that only their own notifications are shown), or omit the
+    //    `notified` column with an explanation when neither is readable (such as an API key with
+    //    only `ReadProjectOnCallDutyPolicyExecutionLog`), instead of refusing the whole tool.
+    enum NotifiedSource {
+        Timeline(Vec<PgRow>),
+        OwnOnly(Vec<PgRow>),
+        Omitted,
+    }
     let ids: Vec<String> = logs.iter().filter_map(|log| text(log, "_id")).collect();
-    let told = match ids.is_empty() {
-        true => Vec::new(),
-        false => {
-            read.records(
-                "UserOnCallLog",
-                json!({ "onCallDutyPolicyExecutionLogId": { "_type": "Includes", "value": ids } }),
+    let notified_source = if ids.is_empty() {
+        NotifiedSource::Timeline(Vec::new())
+    } else {
+        match read
+            .records(
+                "OnCallDutyPolicyExecutionLogTimeline",
+                json!({ "onCallDutyPolicyExecutionLogId": { "_type": "Includes", "value": &ids } }),
                 json!({
                     "_id": true, "onCallDutyPolicyExecutionLogId": true, "status": true,
-                    "statusMessage": true, "acknowledgedAt": true, "user": person,
+                    "statusMessage": true, "isAcknowledged": true, "acknowledgedAt": true,
+                    "alertSentToUser": &person,
                 }),
                 json!({ "createdAt": "ASC" }),
                 Page::first(LIMIT_PER_PROJECT),
             )
-            .await?
+            .await
+        {
+            Ok(steps) => NotifiedSource::Timeline(steps),
+            Err(err) if err.is_not_allowed() => match read
+                .records(
+                    "UserOnCallLog",
+                    json!({ "onCallDutyPolicyExecutionLogId": { "_type": "Includes", "value": &ids } }),
+                    json!({
+                        "_id": true, "onCallDutyPolicyExecutionLogId": true, "status": true,
+                        "statusMessage": true, "acknowledgedAt": true, "user": &person,
+                    }),
+                    json!({ "createdAt": "ASC" }),
+                    Page::first(LIMIT_PER_PROJECT),
+                )
+                .await
+            {
+                Ok(own) => NotifiedSource::OwnOnly(own),
+                Err(user_err) if user_err.is_not_allowed() => NotifiedSource::Omitted,
+                Err(user_err) => return Err(user_err),
+            },
+            Err(err) => return Err(err),
         }
     };
     let rows: Vec<Row> = logs
         .iter()
         .map(|log| {
             let id = text(log, "_id").unwrap_or_default();
-            let notified: Vec<String> = told
-                .iter()
-                .filter(|person| {
-                    text(person, "onCallDutyPolicyExecutionLogId").is_some_and(|of| same(&of, &id))
-                })
-                .map(|person| {
-                    let status = match text(person, "status") {
-                        Some(status) if status == PASSED_ON => "Escalated".to_owned(),
-                        Some(status) => status,
-                        None => "Unknown".to_owned(),
-                    };
-                    let acknowledged = match plain(person, "acknowledgedAt") {
-                        Some(_) => " (acknowledged)",
-                        None => "",
-                    };
-                    format!("{}: {status}{acknowledged}", user_named(person))
-                })
-                .collect();
+            let notified_value: Option<Value> = match &notified_source {
+                NotifiedSource::Timeline(steps) => {
+                    let entries: Vec<String> = steps
+                        .iter()
+                        .filter(|step| {
+                            text(step, "onCallDutyPolicyExecutionLogId")
+                                .is_some_and(|of| same(&of, &id))
+                                && related(step, "alertSentToUser").is_some()
+                        })
+                        .map(|step| {
+                            let status = match text(step, "status") {
+                                Some(status) if status == PASSED_ON => "Escalated".to_owned(),
+                                Some(status) => status,
+                                None => "Unknown".to_owned(),
+                            };
+                            let acknowledged = match plain(step, "acknowledgedAt").is_some()
+                                || plain(step, "isAcknowledged") == Some(&Value::Bool(true))
+                            {
+                                true => " (acknowledged)",
+                                false => "",
+                            };
+                            let name = name_of(step, "alertSentToUser")
+                                .unwrap_or_else(|| "Unknown user".to_owned());
+                            format!("{name}: {status}{acknowledged}")
+                        })
+                        .collect();
+                    Some(match entries.is_empty() {
+                        true => json!("No individual notifications recorded"),
+                        false => json!(entries.join(", ")),
+                    })
+                }
+                NotifiedSource::OwnOnly(told) => {
+                    let entries: Vec<String> = told
+                        .iter()
+                        .filter(|person| {
+                            text(person, "onCallDutyPolicyExecutionLogId")
+                                .is_some_and(|of| same(&of, &id))
+                        })
+                        .map(|person| {
+                            let status = match text(person, "status") {
+                                Some(status) if status == PASSED_ON => "Escalated".to_owned(),
+                                Some(status) => status,
+                                None => "Unknown".to_owned(),
+                            };
+                            let acknowledged = match plain(person, "acknowledgedAt") {
+                                Some(_) => " (acknowledged)",
+                                None => "",
+                            };
+                            format!("{}: {status}{acknowledged}", user_named(person))
+                        })
+                        .collect();
+                    Some(match entries.is_empty() {
+                        true => json!(NO_OWN_NOTIFICATIONS),
+                        false => json!(entries.join(", ")),
+                    })
+                }
+                NotifiedSource::Omitted => None,
+            };
             // A page with no policy behind it, from a workflow or a chat.
             let is_direct = text(log, "onCallDutyPolicyId").is_none()
                 && related(log, "onCallDutyPolicy").is_none();
@@ -696,7 +782,7 @@ pub(super) async fn query_on_call_pages(
                         )
                     }),
             };
-            vec![
+            let mut row = vec![
                 ("id", json!(id)),
                 ("triggeredAt", moment_text(log, "createdAt")),
                 (
@@ -719,18 +805,24 @@ pub(super) async fn query_on_call_pages(
                 ),
                 ("acknowledgedBy", json!(name_of(log, "acknowledgedByUser"))),
                 ("acknowledgedAt", moment_text(log, "acknowledgedAt")),
-                (
-                    "notified",
-                    match notified.is_empty() {
-                        true => json!("No individual notifications recorded"),
-                        false => json!(notified.join(", ")),
-                    },
-                ),
-            ]
+            ];
+            if let Some(notified) = notified_value {
+                row.push(("notified", notified));
+            }
+            row
         })
         .collect();
 
     let mut result = serialize_rows(&rows, HIDE_ALL);
+    match notified_source {
+        NotifiedSource::Timeline(_) => {}
+        NotifiedSource::OwnOnly(_) => {
+            result.text = format!("{OWN_NOTIFICATIONS_ONLY_NOTE}{}", result.text);
+        }
+        NotifiedSource::Omitted => {
+            result.text = format!("{NOTIFIED_OMITTED_NOTE}{}", result.text);
+        }
+    }
     // Hours for a short window, days for one of whole days.
     let hours = (((window.end - window.start).num_milliseconds() as f64 / 3_600_000.0) + 0.5)
         .floor()

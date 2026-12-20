@@ -6,16 +6,28 @@
 //! identifier can never pull a row in from another project. Lookup only - a monitor naming a
 //! host that never sent data links nothing; ingest makes the rows.
 
-use super::kinds::{ResolvedResources, ResourceKind};
+use super::kinds::{ResolvedResources, ResourceKind, KIND_COUNT};
 use super::refs::{once, series_refs, ResourceRefs};
 use super::steps::{step_refs, steps_on_current_values};
 use crate::affected_resources::read_for_monitors;
+use chrono::{DateTime, Utc};
+use futures::future::try_join_all;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 /// How many rows one lookup reads (`LIMIT_PER_PROJECT`).
 const LIMIT_PER_PROJECT: i64 = 10_000;
+
+/// The most identifiers one batched read names (`MAX_IDENTIFIERS_PER_READ`): each name column
+/// is unique in a project (as an id is), so a chunk never comes back cut at `LIMIT_PER_PROJECT`.
+const MAX_IDENTIFIERS_PER_READ: usize = LIMIT_PER_PROJECT as usize;
+
+/// Longest text Postgres's `uuid` input accepts: 32 hex digits, up to 7 hyphens, and optional
+/// surrounding braces (`UUIDColumnFilter.MAX_UUID_TEXT_LENGTH`).
+const MAX_UUID_TEXT_LENGTH: usize = 32 + 7 + 2;
 
 /// The most network devices one monitor is read as bound to (`MAX_BOUND_NETWORK_DEVICES`): a
 /// device takes its status from one monitor, and a monitor reports on one device.
@@ -161,6 +173,313 @@ pub async fn series_resources(
     resolve_refs(pool, project, &refs, NameMatch::Exact).await
 }
 
+/// Parses text PostgreSQL's `uuid` input (`string_to_uuid`) accepts (`UUIDColumnFilter.isUUIDText`):
+/// 32 ASCII hex digits in any case with an optional hyphen after each group of four (except the
+/// last) and optional matching `{...}` braces.
+pub(crate) fn parse_pg_uuid(raw: &str) -> Option<Uuid> {
+    if raw.len() > MAX_UUID_TEXT_LENGTH {
+        return None;
+    }
+    let body = match raw.strip_prefix('{') {
+        Some(rest) => rest.strip_suffix('}')?,
+        None => {
+            if raw.ends_with('}') {
+                return None;
+            }
+            raw
+        }
+    };
+    let bytes = body.as_bytes();
+    let mut hex = [0u8; 32];
+    let mut hex_len = 0usize;
+    let mut i = 0usize;
+    for group in 0..8 {
+        if i + 4 > bytes.len() {
+            return None;
+        }
+        for _ in 0..4 {
+            let b = bytes[i];
+            if !b.is_ascii_hexdigit() {
+                return None;
+            }
+            hex[hex_len] = b;
+            hex_len += 1;
+            i += 1;
+        }
+        if group < 7 && i < bytes.len() && bytes[i] == b'-' {
+            i += 1;
+        }
+    }
+    if i != bytes.len() {
+        return None;
+    }
+    let hex_str = std::str::from_utf8(&hex).ok()?;
+    Uuid::parse_str(hex_str).ok()
+}
+
+/// Whether a series' extracted identifiers can be read together with every other series'
+/// (`SeriesResourceLinker.isReadTogether`): every id must be a valid Postgres UUID, no name
+/// may contain a NUL byte (which Postgres refuses in text), and there must be no database
+/// endpoint references. A series that fails this check is omitted from [`resolve_many_series`]
+/// so its record falls back to a per-series [`series_resources`] read and isolates any error to
+/// that series alone.
+pub(crate) fn is_read_together(refs: &ResourceRefs) -> bool {
+    if !refs.database_endpoints().is_empty() {
+        return false;
+    }
+    for kind in ResourceKind::ALL {
+        if refs.ids(kind).iter().any(|id| parse_pg_uuid(id).is_none()) {
+            return false;
+        }
+        if refs.names(kind).iter().any(|name| name.contains('\0')) {
+            return false;
+        }
+    }
+    true
+}
+
+#[derive(Debug, Clone)]
+struct BatchRow {
+    id: String,
+    match_key: String,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Default)]
+struct KindBatchRead {
+    rows: Vec<BatchRow>,
+    positions: HashMap<String, Vec<usize>>,
+}
+
+impl KindBatchRead {
+    fn from_chunks(chunks: Vec<Vec<BatchRow>>) -> Self {
+        let multi = chunks.len() > 1;
+        let mut rows: Vec<BatchRow> = chunks.into_iter().flatten().collect();
+        if multi {
+            // Each chunk is already newest-first (`ORDER BY "createdAt" DESC`). A stable sort
+            // merges chunks in newest-first order while keeping read order on timestamp ties.
+            rows.sort_by_key(|a| Reverse(a.created_at));
+        }
+        let mut positions: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, row) in rows.iter().enumerate() {
+            positions
+                .entry(row.match_key.clone())
+                .or_default()
+                .push(idx);
+        }
+        Self { rows, positions }
+    }
+
+    fn ids_for_keys<'a>(&self, keys: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+        let mut at: BTreeSet<usize> = BTreeSet::new();
+        for key in keys {
+            if let Some(indices) = self.positions.get(key) {
+                at.extend(indices.iter().copied());
+            }
+        }
+        at.into_iter()
+            .filter_map(|idx| self.rows.get(idx).map(|row| row.id.clone()))
+            .collect()
+    }
+}
+
+async fn read_kind_by_id(
+    pool: &PgPool,
+    project: Uuid,
+    kind: ResourceKind,
+    ids: &[Uuid],
+) -> Result<KindBatchRead, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(KindBatchRead::default());
+    }
+    let table = kind.table();
+    let sql = format!(
+        r#"SELECT "_id"::text AS id, "createdAt" AS created_at
+           FROM "{table}"
+           WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC
+           LIMIT $3"#
+    );
+    let chunks = try_join_all(ids.chunks(MAX_IDENTIFIERS_PER_READ).map(|chunk| {
+        let sql_ref = sql.as_str();
+        async move {
+            let rows = sqlx::query(sqlx::AssertSqlSafe(sql_ref))
+                .bind(project)
+                .bind(chunk)
+                .bind(LIMIT_PER_PROJECT)
+                .fetch_all(pool)
+                .await?;
+            let mut out = Vec::with_capacity(rows.len());
+            for row in rows {
+                let id: String = row.try_get("id")?;
+                let created_at: DateTime<Utc> = row.try_get("created_at")?;
+                out.push(BatchRow {
+                    match_key: id.clone(),
+                    id,
+                    created_at,
+                });
+            }
+            Ok::<Vec<BatchRow>, sqlx::Error>(out)
+        }
+    }))
+    .await?;
+    Ok(KindBatchRead::from_chunks(chunks))
+}
+
+async fn read_kind_by_name(
+    pool: &PgPool,
+    project: Uuid,
+    kind: ResourceKind,
+    names: &[String],
+) -> Result<KindBatchRead, sqlx::Error> {
+    let Some(column) = kind.name_column() else {
+        return Ok(KindBatchRead::default());
+    };
+    if names.is_empty() {
+        return Ok(KindBatchRead::default());
+    }
+    let table = kind.table();
+    let sql = format!(
+        r#"SELECT "_id"::text AS id, "{column}" AS match_key, "createdAt" AS created_at
+           FROM "{table}"
+           WHERE "projectId" = $1 AND "{column}" = ANY($2) AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC
+           LIMIT $3"#
+    );
+    let chunks = try_join_all(names.chunks(MAX_IDENTIFIERS_PER_READ).map(|chunk| {
+        let sql_ref = sql.as_str();
+        async move {
+            let rows = sqlx::query(sqlx::AssertSqlSafe(sql_ref))
+                .bind(project)
+                .bind(chunk)
+                .bind(LIMIT_PER_PROJECT)
+                .fetch_all(pool)
+                .await?;
+            let mut out = Vec::with_capacity(rows.len());
+            for row in rows {
+                let id: String = row.try_get("id")?;
+                let match_key: Option<String> = row.try_get("match_key")?;
+                let created_at: DateTime<Utc> = row.try_get("created_at")?;
+                if let Some(match_key) = match_key {
+                    out.push(BatchRow {
+                        id,
+                        match_key,
+                        created_at,
+                    });
+                }
+            }
+            Ok::<Vec<BatchRow>, sqlx::Error>(out)
+        }
+    }))
+    .await?;
+    Ok(KindBatchRead::from_chunks(chunks))
+}
+
+/// Resolves the resources of many breaching series together (`SeriesResourceLinker.resolveManySeries`,
+/// #10315, #15517): one read per resource kind by id and one by name (chunked by
+/// `LIMIT_PER_PROJECT`), all kinds concurrently.
+///
+/// Returns a vector aligned 1:1 with `series`:
+/// - `Some(resolved)` holds the exact same database ids in the exact same order as
+///   [`series_resources`] would return for that series alone.
+/// - `None` marks a series whose identifiers failed [`is_read_together`] (non-UUID id, NUL byte
+///   in a name, or database endpoint ref), so the caller falls back to a per-series read and
+///   keeps any error isolated to that series.
+pub async fn resolve_many_series(
+    pool: &PgPool,
+    project: Uuid,
+    series: &[&Map<String, Value>],
+    monitor_type: &str,
+) -> Result<Vec<Option<ResolvedResources>>, sqlx::Error> {
+    if series.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut entries: Vec<Option<ResourceRefs>> = Vec::with_capacity(series.len());
+    let mut id_sets: [HashSet<Uuid>; KIND_COUNT] = std::array::from_fn(|_| HashSet::new());
+    let mut name_sets: [HashSet<String>; KIND_COUNT] = std::array::from_fn(|_| HashSet::new());
+    let mut any_readable = false;
+
+    for labels in series {
+        let refs = series_refs(labels, monitor_type);
+        if !is_read_together(&refs) {
+            entries.push(None);
+            continue;
+        }
+        any_readable = true;
+        for kind in ResourceKind::ALL {
+            let idx = kind.index();
+            for id in refs.ids(kind) {
+                if let Some(parsed) = parse_pg_uuid(id) {
+                    id_sets[idx].insert(parsed);
+                }
+            }
+            if kind.name_column().is_some() {
+                for name in refs.names(kind) {
+                    name_sets[idx].insert(name.clone());
+                }
+            }
+        }
+        entries.push(Some(refs));
+    }
+
+    if !any_readable {
+        return Ok(vec![None; series.len()]);
+    }
+
+    let ids_by_kind: Vec<Vec<Uuid>> = id_sets
+        .into_iter()
+        .map(|set| set.into_iter().collect())
+        .collect();
+    let names_by_kind: Vec<Vec<String>> = name_sets
+        .into_iter()
+        .map(|set| set.into_iter().collect())
+        .collect();
+
+    let kind_reads: Vec<(KindBatchRead, KindBatchRead)> =
+        try_join_all(ResourceKind::ALL.into_iter().map(|kind| {
+            let idx = kind.index();
+            let ids = &ids_by_kind[idx];
+            let names = &names_by_kind[idx];
+            async move {
+                let (by_id, by_name) = tokio::try_join!(
+                    read_kind_by_id(pool, project, kind, ids),
+                    read_kind_by_name(pool, project, kind, names),
+                )?;
+                Ok::<(KindBatchRead, KindBatchRead), sqlx::Error>((by_id, by_name))
+            }
+        }))
+        .await?;
+
+    let mut results = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some(refs) = entry else {
+            results.push(None);
+            continue;
+        };
+        let mut resolved = ResolvedResources::default();
+        for kind in ResourceKind::ALL {
+            let (by_id, by_name) = &kind_reads[kind.index()];
+            let normalized_ids: Vec<String> = refs
+                .ids(kind)
+                .iter()
+                .filter_map(|id| parse_pg_uuid(id).map(|u| u.hyphenated().to_string()))
+                .collect();
+            let id_rows = by_id.ids_for_keys(normalized_ids.iter().map(String::as_str));
+            if !id_rows.is_empty() {
+                resolved.merge(kind, &id_rows);
+            }
+            let name_rows = by_name.ids_for_keys(refs.names(kind).iter().map(String::as_str));
+            if !name_rows.is_empty() {
+                resolved.merge(kind, &name_rows);
+            }
+        }
+        results.push(Some(resolved));
+    }
+
+    Ok(results)
+}
+
 /// What a monitor's configuration names (`resolveResourceContextForMonitor`): its steps on their
 /// resources' current values, the identifiers they name, and the project's rows those are, a name
 /// in any case. None for a monitor whose configuration names nothing, without a read; none when a
@@ -288,4 +607,81 @@ pub async fn linked_resources(pool: &PgPool, project: Uuid, monitor_id: &str) ->
         ),
     }
     linked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_read_together, parse_pg_uuid};
+    use crate::monitor_resources::refs::series_refs;
+    use serde_json::{json, Map, Value};
+    use uuid::Uuid;
+
+    fn labels(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn parse_pg_uuid_matches_postgres_uuid_input_rules() {
+        let canonical = Uuid::parse_str("a1b2c3d4-e5f6-4789-abcd-0123456789ef");
+        assert!(canonical.is_ok());
+        let expected = canonical.ok();
+
+        for valid in [
+            "a1b2c3d4-e5f6-4789-abcd-0123456789ef",
+            "A1B2C3D4-E5F6-4789-ABCD-0123456789EF",
+            "a1b2c3d4e5f64789abcd0123456789ef",
+            "{a1b2c3d4-e5f6-4789-abcd-0123456789ef}",
+            "{A1B2C3D4E5F64789ABCD0123456789EF}",
+            "a1b2-c3d4-e5f6-4789-abcd-0123-4567-89ef",
+            "{a1b2-c3d4-e5f6-4789-abcd-0123-4567-89ef}",
+        ] {
+            assert_eq!(parse_pg_uuid(valid), expected, "should accept {valid}");
+        }
+
+        for invalid in [
+            "",
+            "not-a-uuid",
+            "{a1b2c3d4-e5f6-4789-abcd-0123456789ef",
+            "a1b2c3d4-e5f6-4789-abcd-0123456789ef}",
+            "a1b2c3d4--e5f6-4789-abcd-0123456789ef",
+            "a1b2c3d4-e5f6-4789-abcd-0123456789ef-",
+            "-a1b2c3d4-e5f6-4789-abcd-0123456789ef",
+            "a1b2c3d4-e5f6-4789-abcd-0123456789eg",
+            "a1b-2c3d4-e5f6-4789-abcd-0123456789ef",
+        ] {
+            assert_eq!(parse_pg_uuid(invalid), None, "should reject {invalid}");
+        }
+    }
+
+    #[test]
+    fn is_read_together_excludes_non_uuids_and_nul_names() {
+        let valid = series_refs(
+            &labels(json!({
+                "oneuptime.host.id": "{A1B2C3D4-E5F6-4789-ABCD-0123456789EF}",
+                "host.name": "web-01"
+            })),
+            "Metrics",
+        );
+        assert!(is_read_together(&valid));
+
+        let bad_id = series_refs(
+            &labels(json!({ "oneuptime.host.id": "not-a-uuid" })),
+            "Metrics",
+        );
+        assert!(!is_read_together(&bad_id));
+
+        let nul_name = series_refs(&labels(json!({ "host.name": "web\0bad" })), "Metrics");
+        assert!(!is_read_together(&nul_name));
+
+        // On a Docker monitor, host.name is dropped before the check, so a bad host label does
+        // not force a per-series fallback.
+        let docker_dropped = series_refs(
+            &labels(json!({
+                "host.name": "web\0bad",
+                "oneuptime.docker.host.name": "docker-01"
+            })),
+            "Docker",
+        );
+        assert!(is_read_together(&docker_dropped));
+    }
 }
