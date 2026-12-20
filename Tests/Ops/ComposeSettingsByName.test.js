@@ -68,6 +68,7 @@ const NOT_READ_IN_COMPOSE_APP_FILES = new Set([
 ]);
 
 const NOT_READ_IN_COMPOSE_APP_PATH_PREFIXES = [
+  "rust/crates/ou-runbook/src/code_agent/",
   "rust/crates/ou-runbook/src/runner_runtime/",
 ];
 

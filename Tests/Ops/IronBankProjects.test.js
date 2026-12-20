@@ -123,7 +123,7 @@ const ALLOWED_COMMANDS = [
   /^rm -rf( \/\S+)+$/,
   /^mkdir (-p )?\/\S+$/,
   /^chmod \d+ \/\S+$/,
-  /^chown \d+:\d+ \/\S+$/,
+  /^chown (-R )?\d+:\d+ \/\S+$/,
   /^ln -s \/\S+ \/\S+$/,
   /^npm config set [a-z-]+ \S+( --global)?$/,
   // Playwright's own list of the libraries its browsers need, installed with
