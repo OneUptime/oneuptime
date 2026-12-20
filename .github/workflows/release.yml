@@ -3936,17 +3936,25 @@ jobs:
           cat "$assets_dir/oneuptime-cli-checksums.txt"
 
           pkg_dir="$RUNNER_TEMP/cli-npm-package"
+          platform_pkgs_dir="$RUNNER_TEMP/cli-platform-packages"
           tarball_dir="$RUNNER_TEMP/cli-npm-tarball"
-          mkdir -p "$tarball_dir"
+          platform_tarballs_dir="$RUNNER_TEMP/cli-platform-tarballs"
+          mkdir -p "$tarball_dir" "$platform_tarballs_dir"
           node rust/bins/oneuptime-cli/npm/build-npm-package.cjs \
             --version "$VERSION" \
             --checksums "$assets_dir/oneuptime-cli-checksums.txt" \
+            --assets-dir "$assets_dir" \
+            --platform-out-dir "$platform_pkgs_dir" \
             --out-dir "$pkg_dir"
           (cd "$pkg_dir" && npm pack --pack-destination "$tarball_dir")
+          for platform_dir in "$platform_pkgs_dir"/cli-*; do
+            (cd "$platform_dir" && npm pack --pack-destination "$platform_tarballs_dir")
+          done
           tarball="$(ls "$tarball_dir"/oneuptime-cli-*.tgz)"
           node rust/bins/oneuptime-cli/npm/smoke-test.cjs \
             --tarball "$tarball" \
             --assets-dir "$assets_dir" \
+            --platform-tarballs-dir "$platform_tarballs_dir" \
             --version "$VERSION"
 
       # The package installs and starts on the Linux systems its README and
@@ -3959,7 +3967,8 @@ jobs:
           bash rust/bins/oneuptime-cli/npm/smoke-test-linux-distros.sh \
             "$(ls "$RUNNER_TEMP"/cli-npm-tarball/oneuptime-cli-*.tgz)" \
             "$RUNNER_TEMP/release-oneuptime-cli" \
-            "$VERSION"
+            "$VERSION" \
+            "$RUNNER_TEMP/cli-platform-tarballs"
 
       - name: Keep the CLI binaries and checksums for the GitHub release
         uses: actions/upload-artifact@v4
@@ -4547,6 +4556,7 @@ jobs:
       - name: Publish @oneuptime/cli to npm
         env:
           CLI_CHECKSUMS_FILE: ${{ runner.temp }}/release-oneuptime-cli/oneuptime-cli-checksums.txt
+          CLI_ASSETS_DIR: ${{ runner.temp }}/release-oneuptime-cli
         run: bash ./Scripts/NPM/PublishCliPackage.sh
 
   # Lists this release in the official MCP Registry

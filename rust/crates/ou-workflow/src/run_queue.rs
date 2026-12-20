@@ -10,15 +10,19 @@
 //! carries its values however large they are: Node keeps those over 256 KB out of Valkey
 //! (`WorkflowRunArguments`), which a PostgreSQL queue does not need.
 //!
-//! The runs a plan allows are counted in PostgreSQL each time a run is asked for: Node keeps
-//! the count in Valkey for five minutes (`getMonthlyWorkflowRunCount`), which `ou-cache`
-//! cannot do (it has no `SET NX` nor increment), and reads the same rows when it has none.
+//! The runs a plan allows are cached in Valkey for `WORKFLOW_QUOTA_CACHE_TTL_SECONDS`
+//! (default 300 s, `0` disables caching; Node's `QueueWorkflow.getMonthlyWorkflowRunCount`,
+//! `#14693`): lazily seeded from PostgreSQL with `SET NX` on miss, atomically incremented
+//! with `INCREMENT_IF_EXISTS_LUA` on each scheduled run, and never incremented when refused.
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use ou_base_api::AuthResolver;
+use ou_cache::{AtomicCacheBackend, CacheBackend};
+use ou_config::EnvSource;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService, PlanType};
 use ou_jobs::EnqueueJob;
 use ou_workers::queues::QueueName;
@@ -53,6 +57,151 @@ pub const STATUS_SCHEDULED: &str = "Scheduled";
 
 /// `WorkflowStatus.WorkflowCountExceeded`: a run its project's plan refused.
 pub const STATUS_WORKFLOW_COUNT_EXCEEDED: &str = "Workflow Count Exceeded";
+
+/// Key prefix for each project's cached 30-day workflow run count (`QueueWorkflow.ts`).
+pub const WORKFLOW_QUOTA_KEY_PREFIX: &str = "oneuptime:workflow:quota:30d:";
+
+/// Default TTL in seconds for cached 30-day workflow run counts (5 minutes).
+pub const DEFAULT_WORKFLOW_QUOTA_CACHE_TTL_SECONDS: u64 = 300;
+
+/// Environment variable configuring the workflow quota cache TTL in seconds (`0` disables).
+pub const WORKFLOW_QUOTA_CACHE_TTL_ENV: &str = "WORKFLOW_QUOTA_CACHE_TTL_SECONDS";
+
+/// Cache key storing `project_id`'s cached 30-day workflow run count.
+pub fn workflow_quota_cache_key(project_id: &str) -> String {
+    format!("{WORKFLOW_QUOTA_KEY_PREFIX}{project_id}")
+}
+
+/// Reads `WORKFLOW_QUOTA_CACHE_TTL_SECONDS` (default 300 s; `0` disables caching).
+pub fn workflow_quota_cache_ttl(env: &EnvSource) -> Duration {
+    let mut warnings = Vec::new();
+    let secs = env.parse_int(
+        WORKFLOW_QUOTA_CACHE_TTL_ENV,
+        DEFAULT_WORKFLOW_QUOTA_CACHE_TTL_SECONDS as i64,
+        Some(0),
+        None,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    Duration::from_secs(u64::try_from(secs).unwrap_or(DEFAULT_WORKFLOW_QUOTA_CACHE_TTL_SECONDS))
+}
+
+/// Short-lived Valkey/local cache of each project's rolling 30-day workflow run count
+/// (Node's `QueueWorkflow.getMonthlyWorkflowRunCount` + `incrementMonthlyWorkflowRunCount`, `#14693`).
+#[derive(Clone)]
+pub struct WorkflowQuotaCache {
+    reader: Arc<dyn CacheBackend>,
+    atomic: Arc<dyn AtomicCacheBackend>,
+    ttl: Duration,
+}
+
+impl fmt::Debug for WorkflowQuotaCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkflowQuotaCache")
+            .field("ttl", &self.ttl)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WorkflowQuotaCache {
+    /// Creates a quota cache using `reader` for lookups, `atomic` for `SET NX` seeding and
+    /// `increment_if_exists`, and `ttl` (`Duration::ZERO` disables caching).
+    pub fn new(
+        reader: Arc<dyn CacheBackend>,
+        atomic: Arc<dyn AtomicCacheBackend>,
+        ttl: Duration,
+    ) -> Self {
+        Self {
+            reader,
+            atomic,
+            ttl,
+        }
+    }
+
+    /// Configured cache TTL (`Duration::ZERO` means caching is disabled).
+    pub fn ttl(&self) -> Duration {
+        self.ttl
+    }
+
+    /// Reads `project_id`'s 30-day workflow run count from cache, falling back to PostgreSQL on
+    /// miss or cache error and lazily seeding with `SET NX` so concurrent increments are never
+    /// clobbered.
+    pub async fn get_or_count_30d_runs(
+        &self,
+        pool: &PgPool,
+        project_id: &str,
+    ) -> Result<i64, sqlx::Error> {
+        let key = workflow_quota_cache_key(project_id);
+        if !self.ttl.is_zero() {
+            match self.reader.get(&key).await {
+                Ok(Some(raw)) => {
+                    if let Ok(parsed) = raw.trim().parse::<i64>() {
+                        if parsed >= 0 {
+                            return Ok(parsed);
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::debug!(
+                        project_id = %project_id,
+                        error = %err,
+                        "Workflow quota cache read failed; falling back to Postgres count."
+                    );
+                }
+            }
+        }
+
+        let count = count_30d_workflow_runs(pool, project_id).await?;
+
+        if !self.ttl.is_zero() {
+            if let Err(err) = self
+                .atomic
+                .set_if_absent(&key, count.to_string(), self.ttl)
+                .await
+            {
+                tracing::debug!(
+                    project_id = %project_id,
+                    error = %err,
+                    "Workflow quota cache seed failed."
+                );
+            }
+        }
+        Ok(count)
+    }
+
+    /// Atomically increments `project_id`'s cached 30-day run count if it is currently cached
+    /// (`QueueWorkflow.incrementMonthlyWorkflowRunCount`). Never creates a missing key and
+    /// fails open on cache errors.
+    pub async fn increment(&self, project_id: &str) {
+        if self.ttl.is_zero() {
+            return;
+        }
+        let key = workflow_quota_cache_key(project_id);
+        if let Err(err) = self.atomic.increment_if_exists(&key).await {
+            tracing::debug!(
+                project_id = %project_id,
+                error = %err,
+                "Workflow quota cache increment failed."
+            );
+        }
+    }
+}
+
+/// Counts a project's non-refused workflow runs in the rolling 30-day window from PostgreSQL.
+pub async fn count_30d_workflow_runs(pool: &PgPool, project_id: &str) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM \"WorkflowLog\" WHERE \"projectId\" = $1::uuid \
+         AND \"createdAt\" BETWEEN now() - interval '30 days' AND now() \
+         AND \"workflowStatus\" NOT IN ('Workflow Count Exceeded', 'Not Scheduled') \
+         AND \"deletedAt\" IS NULL",
+    )
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
+}
 
 /// A run to start (`ExecuteWorkflowType`): the workflow, and what its trigger returns.
 #[derive(Debug, Clone, PartialEq)]
@@ -114,12 +263,14 @@ pub struct PgRunQueue {
     service: Arc<PgService>,
     standing: Arc<dyn AuthResolver>,
     jobs: Arc<dyn WorkerQueueBackend>,
+    quota_cache: Option<WorkflowQuotaCache>,
 }
 
 impl fmt::Debug for PgRunQueue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PgRunQueue")
             .field("jobs", &self.jobs)
+            .field("quota_cache", &self.quota_cache)
             .finish_non_exhaustive()
     }
 }
@@ -139,7 +290,14 @@ impl PgRunQueue {
             service,
             standing,
             jobs,
+            quota_cache: None,
         }
+    }
+
+    /// Attaches a [`WorkflowQuotaCache`] honoring `WORKFLOW_QUOTA_CACHE_TTL_SECONDS` (`#14693`).
+    pub fn with_quota_cache(mut self, quota_cache: WorkflowQuotaCache) -> Self {
+        self.quota_cache = Some(quota_cache);
+        self
     }
 
     /// `addWorkflowToQueue`, for a run nobody started by hand: none of a workflow that is not
@@ -177,6 +335,9 @@ impl PgRunQueue {
         let workflow_log_id = self
             .write_run_log(&run, &project_id, STATUS_SCHEDULED, &scheduled)
             .await?;
+        if let Some(cache) = &self.quota_cache {
+            cache.increment(&project_id).await;
+        }
         let job = workflow_run_job(&run, &workflow_log_id, Utc::now());
         self.jobs
             .enqueue(&job)
@@ -203,15 +364,10 @@ impl PgRunQueue {
             )));
         }
         // The runs of the last 30 days: a refusal and a schedule that could not be set are none.
-        let ran: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM \"WorkflowLog\" WHERE \"projectId\" = $1::uuid \
-             AND \"createdAt\" BETWEEN now() - interval '30 days' AND now() \
-             AND \"workflowStatus\" NOT IN ('Workflow Count Exceeded', 'Not Scheduled') \
-             AND \"deletedAt\" IS NULL",
-        )
-        .bind(project_id)
-        .fetch_one(&self.pool)
-        .await?;
+        let ran: i64 = match &self.quota_cache {
+            Some(cache) => cache.get_or_count_30d_runs(&self.pool, project_id).await?,
+            None => count_30d_workflow_runs(&self.pool, project_id).await?,
+        };
         Ok((ran >= allowed).then(|| {
             format!(
                 "Workflow cannot run because it already ran {ran} in the last 30 days. Your current plan limit is {allowed}"
@@ -309,4 +465,66 @@ pub fn workflow_run_job(
     job.max_attempts = queue.policy().retry.max_attempts;
     job.idempotency_key = Some(workflow_log_id.to_string());
     job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+
+    #[test]
+    fn workflow_quota_cache_ttl_reads_default_zero_override_and_rejects_invalid() {
+        let empty = EnvSource::new();
+        assert_eq!(workflow_quota_cache_ttl(&empty), Duration::from_secs(300));
+
+        let mut disabled = EnvSource::new();
+        disabled.set(WORKFLOW_QUOTA_CACHE_TTL_ENV, "0");
+        assert_eq!(workflow_quota_cache_ttl(&disabled), Duration::ZERO);
+
+        let mut custom = EnvSource::new();
+        custom.set(WORKFLOW_QUOTA_CACHE_TTL_ENV, "60");
+        assert_eq!(workflow_quota_cache_ttl(&custom), Duration::from_secs(60));
+
+        let mut negative = EnvSource::new();
+        negative.set(WORKFLOW_QUOTA_CACHE_TTL_ENV, "-5");
+        assert_eq!(
+            workflow_quota_cache_ttl(&negative),
+            Duration::from_secs(300)
+        );
+    }
+
+    #[tokio::test]
+    async fn workflow_quota_cache_increment_updates_seeded_key_and_skips_when_disabled(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let backend = Arc::new(LocalCacheBackend::new(64));
+        let reader: Arc<dyn CacheBackend> = backend.clone();
+        let atomic: Arc<dyn AtomicCacheBackend> = backend.clone();
+        let project_id = "11111111-1111-1111-1111-111111111111";
+        let key = workflow_quota_cache_key(project_id);
+
+        let cache = WorkflowQuotaCache::new(
+            Arc::clone(&reader),
+            Arc::clone(&atomic),
+            Duration::from_secs(60),
+        );
+        // Unseeded key is never created by increment.
+        cache.increment(project_id).await;
+        assert_eq!(reader.get(&key).await?, None);
+
+        // Seeded key increments atomically and resists duplicate NX seeds.
+        assert!(
+            atomic
+                .set_if_absent(&key, "10".to_string(), Duration::from_secs(60))
+                .await?
+        );
+        cache.increment(project_id).await;
+        cache.increment(project_id).await;
+        assert_eq!(reader.get(&key).await?.as_deref(), Some("12"));
+
+        // Disabled cache (TTL = 0) never increments.
+        let disabled = WorkflowQuotaCache::new(reader.clone(), atomic, Duration::ZERO);
+        disabled.increment(project_id).await;
+        assert_eq!(reader.get(&key).await?.as_deref(), Some("12"));
+        Ok(())
+    }
 }

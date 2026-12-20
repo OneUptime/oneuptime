@@ -25,20 +25,22 @@ An incident or alert investigation keeps a recording (`AIRunRecording`) once it 
 takes it: the context it started from, and every tool call it made with the text the tool returned. The text is what
 the model was shown, so it was already redacted and cut to size by the toolbox. A recording is:
 
-- **not kept by the Rust server**: the Node.js releases kept one for the percent of completed incident and alert
-  investigations that `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT` named (0, none, as it shipped), each picked by its
-  run's id. The Rust server of 18.8.0 keeps none and no longer reads the setting (#14400), so a replay can use only the
-  investigations an older release recorded;
+- **off until the server's operator turns it on**: `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT`, a whole number from 0
+  to 100, is the percent of completed incident and alert investigations that keep one, each picked by its run's id.
+  Unset or 0, as it ships, no investigation keeps one: a recording is up to a megabyte of telemetry text that nothing
+  in the product reads. Set it where the investigations run: in `config.env` with Docker Compose, or in `extraEnv` of
+  the Helm chart. A replay can use only the investigations that complete after that;
 - **compressed**: kept as Brotli (`compressedRecording`), about half of what the same recording took as jsonb, which
   Postgres compresses on its own. Recordings written before are jsonb (`recording`), and the replay reads both;
 - **readable only by the server**: the table has no API and no page, and no user can read or write a row;
 - **kept for 30 days** (`INVESTIGATION_RECORDING_RETENTION_IN_DAYS`), and deleted with its run or its project;
 - **capped**: 300 tool calls, 100,000 characters of one result, 1,000,000 characters of results in all
-  (`Types/AI/InvestigationRecording.ts`). A call past the caps is kept without its text, and a replay counts it as
-  _not recorded_ rather than inventing an answer;
+  (`rust/crates/ou-ai/src/investigation_recording.rs`). A call past the caps is kept without its text, and a replay counts
+  it as _not recorded_ rather than inventing an answer;
 - **marked when it was read for its readers**: `readForItsReaders` in its inputs says the run's tools read only what
-  everyone who may see the incident or alert may read. Recordings made before runs read for their readers lack it:
-  they hold what the whole project held, so nothing shown to a record's readers may be replayed from them.
+  everyone who may see the incident or alert may read. Recordings made before runs read for their readers, or in a
+  project where a team, custom role or API key narrows reads by owner or label, lack it: they may hold more than every
+  reader of the record may see, so nothing shown to a record's readers may be replayed from them.
 
 Recording is best effort: a recording that cannot be saved never fails the investigation.
 

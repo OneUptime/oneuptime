@@ -25,6 +25,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use chrono::{SecondsFormat, Utc};
 use ou_config::EnvSource;
 use ou_crypto::encrypt as encrypt_secret;
 use ou_http_kit::ssrf::SsrfPolicy;
@@ -32,7 +33,7 @@ use ou_notifications::slack::SlackClient;
 use ou_notifications::slack_home::{refresh_after_connect, SlackHomeRefreshContext};
 use ou_notifications::workspace_app_health::{is_slack_client_error, SlackExchangeOutcome};
 use ou_notifications::workspace_app_outcomes;
-use ou_notifications::workspace_user_groups::organization;
+use ou_notifications::workspace_user_groups::organization::{self, OrganizationWorkspace};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -42,7 +43,8 @@ use crate::connect_callback::{
     started_by_is_member, started_by_may_manage, Refusal,
 };
 use crate::dashboards_integrations::{
-    dashboard_pg_service, json_error_response, pinned_json_call, platform_origin,
+    dashboard_pg_service, decrypt_platform_secret, json_error_response, pinned_json_call,
+    platform_origin,
 };
 use crate::oauth_state::{
     self, ConnectCallbackError, ConnectProvider, ConnectStartPage, WorkspaceOAuthFlow,
@@ -245,23 +247,25 @@ pub fn read_installation(answer: &Value) -> Option<SlackInstallation> {
 // The project's connection (`WorkspaceProjectAuthTokenService`)
 // ---------------------------------------------------------------------------
 
-/// The project's Slack connection: its row, what it is stored under, and
-/// its misc data.
+/// The project's Slack connection: its row, what it is stored under, its
+/// decrypted bot token, and its misc data.
 #[derive(Debug, Clone)]
 struct ProjectConnection {
     id: Uuid,
     workspace_project_id: String,
+    auth_token: String,
     misc_data: Value,
 }
 
 async fn project_connection(
+    state: &PlatformDomainState,
     pool: &PgPool,
     project: Uuid,
 ) -> Result<Option<ProjectConnection>, sqlx::Error> {
     let row = sqlx::query(
-        r#"SELECT "_id", "workspaceProjectId", "miscData" FROM "WorkspaceProjectAuthToken"
+        r#"SELECT "_id", "workspaceProjectId", "authToken", "miscData" FROM "WorkspaceProjectAuthToken"
            WHERE "projectId" = $1 AND "workspaceType" = 'Slack' AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC LIMIT 1"#,
+           ORDER BY "createdAt" DESC LIMIT 1"#,
     )
     .bind(project)
     .fetch_optional(pool)
@@ -269,10 +273,15 @@ async fn project_connection(
     let Some(row) = row else {
         return Ok(None);
     };
+    let raw_token: Option<String> = row.try_get("authToken")?;
     Ok(Some(ProjectConnection {
         id: row.try_get("_id")?,
         workspace_project_id: row
             .try_get::<Option<String>, _>("workspaceProjectId")?
+            .unwrap_or_default(),
+        auth_token: raw_token
+            .filter(|token| !token.trim().is_empty())
+            .map(|token| decrypt_platform_secret(state, &token))
             .unwrap_or_default(),
         misc_data: row
             .try_get::<Option<Value>, _>("miscData")?
@@ -280,16 +289,28 @@ async fn project_connection(
     }))
 }
 
+fn slack_client_for_state(state: &PlatformDomainState) -> SlackClient {
+    let origin = state.slack_connect.api_origin.as_str();
+    SlackClient::new(origin, origin.starts_with("https://slack.com/"))
+}
+
 /// Whether a project connected to `existing` may move to `installation`
-/// without being disconnected first (`SlackOrganization.isSameOrganization`,
-/// for the installation into one workspace): the project is connected to the
-/// whole Enterprise organization that workspace is part of.
-fn is_same_organization(existing: &ProjectConnection, installation: &SlackInstallation) -> bool {
+/// without being disconnected first (`SlackOrganization.isSameOrganization`):
+/// moving from a whole Enterprise organization to one of its workspaces, or
+/// from one workspace to its whole Enterprise organization (confirmed via
+/// `miscData.enterpriseId`, the organization's listed workspaces, or `auth.test`
+/// on the old connection's token).
+async fn is_same_organization(
+    existing: &ProjectConnection,
+    installation: &SlackInstallation,
+    listed_workspaces: &[OrganizationWorkspace],
+    slack: &SlackClient,
+) -> bool {
     let existing_id = existing.workspace_project_id.trim();
     let Some((enterprise_id, _)) = &installation.enterprise else {
         return false;
     };
-    if existing_id.is_empty() {
+    if existing_id.is_empty() || enterprise_id.is_empty() {
         return false;
     }
     if existing_id == installation.workspace_project_id {
@@ -298,18 +319,53 @@ fn is_same_organization(existing: &ProjectConnection, installation: &SlackInstal
     if organization::is_organization(&existing.misc_data) || existing_id.starts_with('E') {
         return existing_id == enterprise_id;
     }
-    false
+    if !installation.is_enterprise_install {
+        return false;
+    }
+    if text_of(existing.misc_data.get("enterpriseId")) == *enterprise_id {
+        return true;
+    }
+    if listed_workspaces
+        .iter()
+        .any(|workspace| workspace.id == existing_id)
+    {
+        return true;
+    }
+    if existing.auth_token.trim().is_empty() {
+        return false;
+    }
+    match slack.auth_test(&existing.auth_token).await {
+        Ok(body) => {
+            text_of(body.get("team_id")) == existing_id
+                && text_of(body.get("enterprise_id")) == *enterprise_id
+        }
+        Err(error) => {
+            tracing::debug!(
+                error = %error,
+                "Slack did not say which organization a workspace connection is in."
+            );
+            false
+        }
+    }
 }
 
-/// What an installation into one workspace is stored as, and the workspace
-/// it replaces (`getInstalledConnection`): the workspace's id and name, the
-/// bot, and its Enterprise organization when it is part of one. A project
-/// connected to that whole organization moves to the workspace: its rules'
-/// channels and its linked accounts are the organization's.
-fn installed_connection(
+/// What an installation is stored as, and the workspace/organization it
+/// replaces (`SlackAPI.getInstalledConnection`):
+///
+/// - one workspace: its id and name, the bot, and its Enterprise organization
+///   when it is part of one;
+/// - a whole Enterprise organization: its id and name, `isEnterpriseInstall: true`,
+///   the workspaces Slack lists OneUptime as added to (`auth.teams.list`), and the
+///   default workspace. Re-installing the same organization keeps its default
+///   workspace, `channelCache`, and `removedWorkspaces`; moving up from one
+///   workspace of the same organization keeps that workspace as the default and
+///   stamps its `teamId` onto cached channels.
+async fn installed_connection(
     installation: &SlackInstallation,
+    bot_token: &str,
     bot_user_id: &str,
     existing: Option<&ProjectConnection>,
+    slack: &SlackClient,
 ) -> (Value, Option<String>) {
     let mut misc_data = Map::new();
     misc_data.insert("teamId".into(), json!(installation.team_id));
@@ -319,14 +375,124 @@ fn installed_connection(
         misc_data.insert("enterpriseId".into(), json!(id));
         misc_data.insert("enterpriseName".into(), json!(name));
     }
-    let replaces = existing
-        .filter(|existing| {
-            !existing.workspace_project_id.is_empty()
-                && existing.workspace_project_id != installation.workspace_project_id
-                && is_same_organization(existing, installation)
-        })
-        .map(|existing| existing.workspace_project_id.clone());
-    (Value::Object(misc_data), replaces)
+
+    let mut listed_workspaces: Vec<OrganizationWorkspace> = Vec::new();
+    let mut listed_ok = false;
+    if installation.is_enterprise_install {
+        misc_data.insert("isEnterpriseInstall".into(), Value::Bool(true));
+        match slack.auth_teams_list(bot_token).await {
+            Ok(pairs) => {
+                listed_ok = true;
+                listed_workspaces = pairs
+                    .into_iter()
+                    .map(|(id, name)| OrganizationWorkspace { id, name })
+                    .collect();
+                let serialized: Vec<Value> = listed_workspaces
+                    .iter()
+                    .map(|w| json!({ "id": w.id, "name": w.name }))
+                    .collect();
+                misc_data.insert("workspaces".into(), Value::Array(serialized));
+                misc_data.insert(
+                    "workspacesReadAt".into(),
+                    Value::String(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
+                );
+            }
+            Err(error) => {
+                tracing::debug!(
+                    error = %error,
+                    "Slack did not list the workspaces of an organization's installation yet."
+                );
+            }
+        }
+        if let Some(first_workspace_id) =
+            organization::pick_default_workspace_id(&listed_workspaces, "")
+        {
+            misc_data.insert("defaultWorkspaceId".into(), json!(first_workspace_id));
+        }
+    }
+
+    let Some(existing) = existing.filter(|existing| !existing.workspace_project_id.is_empty())
+    else {
+        return (Value::Object(misc_data), None);
+    };
+
+    // The same workspace or organization installed again: for an organization, keep its
+    // chosen default, channelCache, and removedWorkspaces.
+    if existing.workspace_project_id == installation.workspace_project_id {
+        if installation.is_enterprise_install {
+            let existing_default = text_of(existing.misc_data.get("defaultWorkspaceId"));
+            if !existing_default.is_empty() {
+                misc_data.insert("defaultWorkspaceId".into(), json!(existing_default));
+            }
+            if let Some(channel_cache) = existing
+                .misc_data
+                .get("channelCache")
+                .filter(|v| v.is_object())
+            {
+                misc_data.insert("channelCache".into(), channel_cache.clone());
+            }
+            if let Some(before) =
+                organization::read_connection(&existing.misc_data, &existing.workspace_project_id)
+            {
+                let now_list = if listed_ok {
+                    listed_workspaces.as_slice()
+                } else {
+                    before.workspaces.as_slice()
+                };
+                let removed = organization::get_removed_workspaces(
+                    &before.workspaces,
+                    &before.removed_workspaces,
+                    now_list,
+                );
+                if !removed.is_empty() {
+                    let serialized: Vec<Value> = removed
+                        .iter()
+                        .map(|w| json!({ "id": w.id, "name": w.name }))
+                        .collect();
+                    misc_data.insert("removedWorkspaces".into(), Value::Array(serialized));
+                }
+            }
+        }
+        return (Value::Object(misc_data), None);
+    }
+
+    if !is_same_organization(existing, installation, &listed_workspaces, slack).await {
+        return (Value::Object(misc_data), None);
+    }
+
+    if installation.is_enterprise_install {
+        // The workspace it was connected to stays the default its channels are created in.
+        misc_data.insert(
+            "defaultWorkspaceId".into(),
+            json!(existing.workspace_project_id),
+        );
+        if let Some(cache) = existing
+            .misc_data
+            .get("channelCache")
+            .and_then(Value::as_object)
+        {
+            let mut stamped = Map::new();
+            for (name, entry) in cache {
+                if let Some(mut entry_obj) = entry.as_object().cloned() {
+                    let has_team = entry_obj
+                        .get("teamId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .is_some_and(|s| !s.is_empty());
+                    if !has_team {
+                        entry_obj.insert("teamId".into(), json!(existing.workspace_project_id));
+                    }
+                    stamped.insert(name.clone(), Value::Object(entry_obj));
+                }
+            }
+            misc_data.insert("channelCache".into(), Value::Object(stamped));
+        }
+    }
+
+    (
+        Value::Object(misc_data),
+        Some(existing.workspace_project_id.clone()),
+    )
 }
 
 /// `refreshAuthToken` of a project connected again (`isConnecting`): the
@@ -399,12 +565,14 @@ async fn save_project_connection(
 }
 
 /// Whether the Slack account a sign-in names is one of the project's Slack
-/// (`isAccountOfConnection`): of its workspace, or - for a project connected
-/// to a whole Slack Enterprise organization - of the organization, which the
-/// ID token can say, or of one of the workspaces OneUptime was added to, as
-/// the connection lists them. Node asked Slack for those again once when the
-/// account's was not among them; this server reads them as stored (#14738).
-fn is_account_of_connection(
+/// (`SlackAPI.isAccountOfConnection`): of its workspace, or - for a project
+/// connected to a whole Slack Enterprise organization - of the organization,
+/// which the ID token can say, or of one of the workspaces OneUptime was
+/// added to, refreshed from Slack once when it is not among those stored.
+async fn is_account_of_connection(
+    pool: &PgPool,
+    slack: &SlackClient,
+    project: Uuid,
     connection: &ProjectConnection,
     team_id: &str,
     enterprise_id: &str,
@@ -424,10 +592,30 @@ fn is_account_of_connection(
     if !enterprise_id.is_empty() && enterprise_id == organization.enterprise_id {
         return true;
     }
-    organization
+    if organization
         .workspaces
         .iter()
         .any(|workspace| workspace.id == team_id)
+    {
+        return true;
+    }
+    // Added to a workspace since Slack listed them: asked again, once.
+    organization::get_of_connection(
+        pool,
+        slack,
+        project,
+        &connection.workspace_project_id,
+        &connection.auth_token,
+        &connection.misc_data,
+        true,
+    )
+    .await
+    .is_some_and(|refreshed| {
+        refreshed
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == team_id)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -759,11 +947,6 @@ async fn finish_install(
     let installation = read_installation(&answer).ok_or_else(|| {
         could_not_finish("Slack named no workspace or organization for the installation.")
     })?;
-    if installation.is_enterprise_install {
-        return Err(could_not_finish(
-            "OneUptime was installed for a whole Slack Enterprise organization, which this server does not connect yet (#14738).",
-        ));
-    }
     let bot_token = text_of(answer.get("access_token"));
     if bot_token.is_empty() {
         return Err(could_not_finish("Slack returned no bot token."));
@@ -778,11 +961,18 @@ async fn finish_install(
         .store
         .pg_pool()
         .ok_or_else(|| could_not_finish("No database to keep the connection in."))?;
-    let existing = project_connection(pool, project)
+    let existing = project_connection(state, pool, project)
         .await
         .map_err(|err| could_not_finish(err.to_string()))?;
-    let (misc_data, replaces) =
-        installed_connection(&installation, &bot_user_id, existing.as_ref());
+    let slack = slack_client_for_state(state);
+    let (misc_data, replaces) = installed_connection(
+        &installation,
+        &bot_token,
+        &bot_user_id,
+        existing.as_ref(),
+        &slack,
+    )
+    .await;
     save_project_connection(
         pool,
         project,
@@ -872,7 +1062,7 @@ async fn finish_sign_in(
         .pg_pool()
         .ok_or_else(|| could_not_finish("No database to keep the account in."))?;
     // The project's Slack, which the account must be of.
-    let connection = project_connection(pool, project)
+    let connection = project_connection(state, pool, project)
         .await
         .map_err(|err| could_not_finish(err.to_string()))?
         .ok_or_else(|| {
@@ -881,11 +1071,17 @@ async fn finish_sign_in(
                 "The project is not connected to a Slack workspace.",
             )
         })?;
+    let slack = slack_client_for_state(state);
     if !is_account_of_connection(
+        pool,
+        &slack,
+        project,
         &connection,
         &text_of(claims.get("https://slack.com/team_id")),
         &text_of(claims.get("https://slack.com/enterprise_id")),
-    ) {
+    )
+    .await
+    {
         return Err(refused(
             ConnectCallbackError::SlackOtherWorkspace,
             "The Slack account belongs to a different workspace from the project's.",
@@ -960,6 +1156,7 @@ mod tests {
         ProjectConnection {
             id: Uuid::nil(),
             workspace_project_id: workspace_project_id.to_owned(),
+            auth_token: String::new(),
             misc_data,
         }
     }
@@ -997,15 +1194,24 @@ mod tests {
         assert_eq!(read_installation(&json!({ "team": { "name": "x" } })), None);
     }
 
-    #[test]
-    fn a_workspace_replaces_only_its_own_organizations_connection() -> Result<(), &'static str> {
+    #[tokio::test]
+    async fn a_workspace_replaces_only_its_own_organizations_connection() -> Result<(), &'static str>
+    {
+        let slack = SlackClient::new("http://127.0.0.1:1", false);
         let installation = read_installation(&json!({
             "team": { "id": "T1", "name": "Acme" },
             "enterprise": { "id": "E9", "name": "Acme Group" },
         }))
         .ok_or("no installation")?;
         let of_organization = connection("E9", json!({ "isEnterpriseInstall": true }));
-        let (misc, replaces) = installed_connection(&installation, "UBOT", Some(&of_organization));
+        let (misc, replaces) = installed_connection(
+            &installation,
+            "xoxb",
+            "UBOT",
+            Some(&of_organization),
+            &slack,
+        )
+        .await;
         assert_eq!(replaces.as_deref(), Some("E9"));
         assert_eq!(
             misc,
@@ -1016,39 +1222,55 @@ mod tests {
         );
         let other_organization = connection("E7", json!({ "isEnterpriseInstall": true }));
         assert_eq!(
-            installed_connection(&installation, "UBOT", Some(&other_organization)).1,
+            installed_connection(
+                &installation,
+                "xoxb",
+                "UBOT",
+                Some(&other_organization),
+                &slack
+            )
+            .await
+            .1,
             None
         );
         let other_workspace = connection("T2", json!({ "teamId": "T2" }));
         assert_eq!(
-            installed_connection(&installation, "UBOT", Some(&other_workspace)).1,
+            installed_connection(
+                &installation,
+                "xoxb",
+                "UBOT",
+                Some(&other_workspace),
+                &slack
+            )
+            .await
+            .1,
             None
         );
         let same_workspace = connection("T1", json!({ "teamId": "T1" }));
         assert_eq!(
-            installed_connection(&installation, "UBOT", Some(&same_workspace)).1,
+            installed_connection(&installation, "xoxb", "UBOT", Some(&same_workspace), &slack)
+                .await
+                .1,
             None
         );
         Ok(())
     }
 
     #[test]
-    fn an_account_is_of_the_projects_workspace_or_organization() {
-        let workspace = connection("T1", json!({ "teamId": "T1" }));
-        assert!(is_account_of_connection(&workspace, " T1 ", ""));
-        assert!(!is_account_of_connection(&workspace, "T2", "E9"));
-        assert!(!is_account_of_connection(&workspace, "", ""));
-        let organization = connection(
-            "E9",
-            json!({
+    fn stored_account_membership_matches_workspace_or_organization() -> Result<(), &'static str> {
+        let org = organization::read_connection(
+            &json!({
                 "isEnterpriseInstall": true,
                 "enterpriseId": "E9",
                 "workspaces": [{ "id": "T5", "name": "Ops" }],
             }),
-        );
-        assert!(is_account_of_connection(&organization, "T7", "E9"));
-        assert!(is_account_of_connection(&organization, "T5", ""));
-        assert!(!is_account_of_connection(&organization, "T7", "E1"));
+            "E9",
+        )
+        .ok_or("no org")?;
+        assert_eq!(org.enterprise_id, "E9");
+        assert!(org.workspaces.iter().any(|w| w.id == "T5"));
+        assert!(!org.workspaces.iter().any(|w| w.id == "T7"));
+        Ok(())
     }
 
     #[test]

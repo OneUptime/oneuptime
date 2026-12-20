@@ -481,6 +481,26 @@ const PerformanceSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT",
+      type: SettingType.Integer,
+      defaultValue: "0",
+      min: 0,
+      max: 100,
+      helm: null,
+      template: {
+        value: "0",
+        isNewBlock: true,
+        comment: [
+          "Percent of completed incident and alert investigations that keep a",
+          "recording of what they saw (the context they started from, and every tool",
+          "result), so contributors can replay them after a prompt or model change:",
+          "npm run ai-eval -- --replay, see Docs/ai/evals.md. A whole number from 0 to",
+          "100. 0 keeps none: a recording is up to a megabyte of telemetry text that no",
+          "page or API reads. Kept compressed, for 30 days.",
+        ],
+      },
+    },
+    {
       name: "DISABLE_QUEUE_WORKERS",
       type: SettingType.Boolean,
       defaultValue: "false",
@@ -636,6 +656,14 @@ const PerformanceSettings: SettingGroupDefinition = {
       defaultValue: "true",
     },
     {
+      name: "CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS",
+      type: SettingType.Duration,
+      description:
+        "How long a server process keeps a cache generation read from Valkey while subscribed to Pub/Sub generation bump announcements.",
+      defaultValue: "30000",
+      min: 100,
+    },
+    {
       name: "CACHE_GENERATIONS_SHARED_READ_TTL_MS",
       type: SettingType.Duration,
       description:
@@ -675,6 +703,14 @@ const PerformanceSettings: SettingGroupDefinition = {
       min: 1,
     },
     {
+      name: "MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS",
+      type: SettingType.Integer,
+      description:
+        "How often identical steady-state probe responses rewrite MonitorProbe.lastMonitoringLog in PostgreSQL while compact verdict caching is active; 0 writes every check.",
+      defaultValue: "180",
+      min: 0,
+    },
+    {
       name: "MONITOR_SWEEP_INLINE_ONLY",
       type: SettingType.Boolean,
       defaultValue: "false",
@@ -694,9 +730,32 @@ const PerformanceSettings: SettingGroupDefinition = {
       min: 1,
     },
     {
+      name: "RECORDING_RULE_CONCURRENCY",
+      type: SettingType.Integer,
+      description:
+        "How many telemetry recording rules the worker computes concurrently per minute.",
+      defaultValue: "8",
+      min: 1,
+    },
+    {
       name: "RUNBOOK_CONCURRENCY",
       type: SettingType.Integer,
       defaultValue: "25",
+      min: 1,
+    },
+    {
+      name: "SLO_EVALUATION_CONCURRENCY",
+      type: SettingType.Integer,
+      description: "How many due SLOs the worker evaluates concurrently.",
+      defaultValue: "10",
+      min: 1,
+    },
+    {
+      name: "SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT",
+      type: SettingType.Integer,
+      description:
+        "How many subscriber notifications of one project a status page subscriber job may send concurrently, leaving room for other projects.",
+      defaultValue: "2",
       min: 1,
     },
     {
@@ -713,6 +772,14 @@ const PerformanceSettings: SettingGroupDefinition = {
       name: "TELEMETRY_ASYNC_INSERT_MAX_DATA_SIZE_BYTES",
       type: SettingType.Integer,
       defaultValue: "104857600",
+      min: 1,
+    },
+    {
+      name: "TELEMETRY_DECODE_MAX_INFLIGHT_BYTES",
+      type: SettingType.Integer,
+      description:
+        "Per-pod ceiling in bytes on concurrently decoded in-flight OTLP payloads.",
+      defaultValue: "268435456",
       min: 1,
     },
     {
@@ -825,6 +892,14 @@ const PerformanceSettings: SettingGroupDefinition = {
         "What a sleeping workflow run may keep to resume, in bytes: a run whose state is larger fails instead of sleeping.",
       defaultValue: "1048576",
       min: 1024,
+    },
+    {
+      name: "WORKFLOW_QUOTA_CACHE_TTL_SECONDS",
+      type: SettingType.Integer,
+      description:
+        "How long each project's rolling 30-day workflow run count is cached in Valkey; 0 counts in PostgreSQL on every run.",
+      defaultValue: "300",
+      min: 0,
     },
   ] as Array<SettingDefinition>,
 };

@@ -243,8 +243,7 @@ pub fn apply_process_settings(env: &EnvSource) {
     ou_notifications::email::set_max_in_flight_per_config(
         usize::try_from(in_flight).unwrap_or(default),
     );
-    let shared_read_ttl = ou_cache::generations::shared_read_ttl_from_env(env, &mut warnings);
-    ou_cache::generations::set_shared_read_ttl(shared_read_ttl);
+    ou_cache::generations::apply_env_settings(env, &mut warnings);
     warnings.extend(core_domain::setting_warnings(env));
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);

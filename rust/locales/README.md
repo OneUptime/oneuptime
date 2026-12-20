@@ -99,10 +99,10 @@ test report.
   words, the order and the digits the browser's Intl writes them on a page in
   the language (`ou_workers::node_dates::date_in_timezone` adds the reader's
   time zone); percentages and durations from `ou_i18n::figures`, the same way.
-  Rust has no such data of its own, so each language's is kept in
-  `rust/crates/ou-i18n/data`: after you add a language, run
-  `npm run i18n:server-dates`, and `node Scripts/I18n/ServerIntl.js` for the
-  money, percents and days below.
+  Rust has no such data of its own, so each language's digits, number marks,
+  month names, date shapes, durations and money patterns are kept once in
+  `rust/crates/ou-i18n/src/intl.json`: after you add a language, run
+  `npm run i18n:server-intl`.
 - **Text messages** keep a space before every link in every language: a link
   goes out exactly as written (`Common/Utils/Sms/SubscriberSms.ts`), and only a
   word that starts with it is a link.
@@ -135,14 +135,15 @@ test report.
    form equal to English's is read as English left in the file, and French
    would say "0 minutes".
 
-## Money, percents, days and months
+## Dates, numbers, durations and money
 
 The Rust server has no `Intl`. How each language writes an amount of money, a
-percent, a day, a range of days and a month is in
-`rust/crates/ou-i18n/src/intl.json`, which `ou_i18n::intl` reads; a cloud cost
-report's figures are written with it. `node Scripts/I18n/ServerIntl.js` takes
-the patterns from Node's `Intl` and refuses to write one that does not write
-what `Intl` writes. Run it after adding a language here.
+percent, a duration, a day, a range of days, a timestamp and a month is in one
+file, `rust/crates/ou-i18n/src/intl.json`, shared by `ou_i18n::intl`,
+`ou_i18n::dates` and `ou_i18n::figures`. `npm run i18n:server-intl`
+(`node Scripts/I18n/ServerIntl.js`) reads the patterns from Node's `Intl` and
+refuses to write them if any rendered figure differs from `Intl`. Run it after
+adding a language here.
 
 ## Sentences the Dashboard words
 

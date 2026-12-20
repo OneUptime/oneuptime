@@ -38,6 +38,7 @@ mod project_reference_tables;
 pub mod project_references;
 pub mod props;
 pub mod query;
+pub mod query_timeout;
 pub mod rbac;
 pub mod read_audience;
 pub mod read_audience_reader;
@@ -91,6 +92,11 @@ pub use project_references::{
     resolve_reference_id, resolve_reference_ids, unavailable_references,
     validate_references_belong_to_project, ProjectReferenceTable, ProjectReferenceWrite,
     ProjectScopedReference, ReferenceColumn, ReferenceWriteKind,
+};
+pub use query_timeout::{
+    default_query_timeout, is_query_read_timeout, longest_statement_wait_ms,
+    set_default_query_timeout, CancelOnTimeoutPool, CheckedConnection, PgConnFuture,
+    TimedTransaction, CANCEL_ANSWER_WAIT, CANCEL_ANSWER_WAIT_MS, QUERY_READ_TIMEOUT_MESSAGE,
 };
 pub use release::{
     applied_rust_migrations, apply_pending_bridge_migrations, run_release_migrations,

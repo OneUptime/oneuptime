@@ -12,8 +12,10 @@
 //! Settings that cannot be read are OneUptime's defaults.
 
 use crate::enterprise::EnterpriseModule;
+use crate::licensing::{server_features, LicensingRelay};
 use async_trait::async_trait;
 use axum::http::HeaderMap;
+use ou_db_pg::enterprise_features::{help_and_support_is_active, EnterpriseFeatures};
 use ou_domain_core::product_feedback::give_feedback::is_safe_help_link;
 use ou_frontend_host::site_links::{
     ChatKind, ChatLink, DocsSiteLinks, DocsSiteLinksReader, DOCS_DEFAULT_SUPPORT_URL,
@@ -27,6 +29,8 @@ use std::sync::Arc;
 pub struct AppDocsSiteLinks {
     /// Where the Help and Support settings are kept: the Enterprise Edition's.
     module: Option<Arc<dyn EnterpriseModule>>,
+    /// Live Enterprise feature state gating `HelpAndSupport` (`#14825`).
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
     /// Who reads a request's session.
     sessions: Arc<dyn FrontendDomainResolver>,
 }
@@ -43,7 +47,19 @@ impl AppDocsSiteLinks {
         module: Option<Arc<dyn EnterpriseModule>>,
         sessions: Arc<dyn FrontendDomainResolver>,
     ) -> Self {
-        Self { module, sessions }
+        let enterprise_features = server_features(module.is_some(), false, LicensingRelay::new());
+        Self {
+            module,
+            enterprise_features,
+            sessions,
+        }
+    }
+
+    /// Attaches the server's live [`EnterpriseFeatures`] so custom Help & Support links
+    /// apply only while `EnterpriseFeature.HelpAndSupport` is active (`#14825`).
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
+        self
     }
 }
 
@@ -51,13 +67,13 @@ impl AppDocsSiteLinks {
 impl DocsSiteLinksReader for AppDocsSiteLinks {
     async fn links(&self, headers: &HeaderMap) -> Option<DocsSiteLinks> {
         let settings = match &self.module {
-            Some(module) => module
+            Some(module) if help_and_support_is_active(self.enterprise_features.as_ref()) => module
                 .help_and_support_settings()
                 .await
                 .ok()
                 .flatten()
                 .unwrap_or(Value::Null),
-            None => Value::Null,
+            _ => Value::Null,
         };
         // A person's session is read only where it changes what the page links to.
         let is_signed_in = has_own_chat_link(&settings)

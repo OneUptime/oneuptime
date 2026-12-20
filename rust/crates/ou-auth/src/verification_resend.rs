@@ -203,7 +203,7 @@ pub fn verify_sign_up_resend_token(
     // `Email.isValid` reads the text as it is: nothing either side of it.
     let email = claims["e"]
         .as_str()
-        .filter(|e| e.trim() == *e && crate::oidc::is_valid_email(e))?;
+        .filter(|e| ou_config::js::is_valid_email_strict(e))?;
     let attempt_id = claims["n"]
         .as_str()
         .filter(|n| n.len() == ATTEMPT_ID_LENGTH && is_token_text(n))?;

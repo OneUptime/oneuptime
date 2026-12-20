@@ -159,13 +159,17 @@ pub fn router(
     if let Some(runtime) = otlp {
         state = state.with_otlp_service(Arc::clone(&runtime.service));
     }
-    // The most network devices one fetch hands a probe (#14400).
+    // The most network devices one fetch hands a probe (#14400) and when slow probe
+    // requests are logged (#14693).
     let mut warnings = Vec::new();
     let fetch_limit = probe_work::network_device_poll_fetch_limit(env, &mut warnings);
+    let slow_threshold = probe_ingest::slow_probe_request_threshold(env, &mut warnings);
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
-    state = state.with_network_device_poll_fetch_limit(fetch_limit);
+    state = state
+        .with_network_device_poll_fetch_limit(fetch_limit)
+        .with_slow_request_threshold(slow_threshold);
     state.client_ip = ClientIpResolver::from_env(env);
     state.set_register_probe_key(env.get_non_empty("REGISTER_PROBE_KEY"));
     let domain = env.get_non_empty("INBOUND_EMAIL_DOMAIN");

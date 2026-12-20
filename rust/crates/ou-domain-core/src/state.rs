@@ -18,6 +18,7 @@ use crate::welcome_checklist::apply_welcome_checklist_mutation;
 use crate::DomainError;
 use async_trait::async_trait;
 use ou_auth::account_mail::{AccountMailer, InMemoryAccountMailer, UndeliveredAccountMailer};
+use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore, InMemoryChallengeStore};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
@@ -5232,18 +5233,12 @@ impl ChannelStore for InMemoryCoreStore {
             VerificationChannelKind::WhatsApp => "WhatsApp",
             VerificationChannelKind::IncomingCallNumber => return Ok(0),
         };
-        let steps = match default_paging_ladder.and_then(Value::as_array) {
-            Some(entries) if !entries.is_empty() => entries
-                .iter()
-                .filter(|entry| {
-                    entry
-                        .get("channel")
-                        .and_then(Value::as_str)
-                        .is_some_and(|ch| ch.eq_ignore_ascii_case(channel_name))
-                })
-                .count() as u32,
-            _ => 1,
-        };
+        let steps =
+            ou_notifications::user_notification_rule_defaults::default_ladder_steps_for_channel(
+                default_paging_ladder,
+                channel_name,
+            )
+            .map_or(1u32, |steps| u32::try_from(steps.len()).unwrap_or(u32::MAX));
         let added = steps.saturating_add(2);
         let mut guard = self.inner.write();
         if let Some(ch) = guard
@@ -6761,7 +6756,7 @@ impl GitHubAppConfig {
 /// The Enterprise Edition feature where a master admin points Help's items -
 /// Give feedback among them - at the server's own team (Node's
 /// `EnterpriseFeature.HelpAndSupport`, as a license names it).
-pub const HELP_AND_SUPPORT_FEATURE: &str = "help-and-support";
+pub use ou_db_pg::enterprise_features::HELP_AND_SUPPORT_FEATURE;
 
 /// Shared runtime state injected into all Wave 1 & Wave 2 Axum handlers.
 pub struct CoreDomainState {
@@ -6839,6 +6834,9 @@ pub struct CoreDomainState {
     /// How many codes a person may try, and ask for, for their notification methods
     /// (Node's `VerificationCodeRateLimit`): per method, per person and per client address.
     pub verification_rate_limit: Arc<VerificationCodeRateLimit>,
+    /// Public & team message rate limits (Node's `PublicMessageRateLimit`), including
+    /// per-project and global team invitation caps (`assert_project_may_invite`).
+    pub message_limits: Arc<MessageLimits>,
     /// How a request's client address is read (`TRUSTED_PROXY_HOPS`).
     pub client_ip: ClientIpResolver,
     /// The clouds a savings change is made in, and this OneUptime's own AWS identity
@@ -6919,6 +6917,11 @@ impl CoreDomainState {
             verification_rate_limit: Arc::new(VerificationCodeRateLimit::new(
                 Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
                 VerificationCodeRateLimitConfig::default(),
+            )),
+            message_limits: Arc::new(MessageLimits::new(
+                Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
+                MessageLimitConfig::default(),
+                ClientIpResolver::default(),
             )),
             client_ip: ClientIpResolver::default(),
             clouds: None,
@@ -7086,6 +7089,11 @@ impl CoreDomainState {
             verification_rate_limit: Arc::new(VerificationCodeRateLimit::new(
                 Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
                 VerificationCodeRateLimitConfig::from_env(env),
+            )),
+            message_limits: Arc::new(MessageLimits::new(
+                Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
+                MessageLimitConfig::from_env(env),
+                ClientIpResolver::from_env(env),
             )),
             client_ip: ClientIpResolver::from_env(env),
             monitor_locks: cache,

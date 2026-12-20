@@ -10,9 +10,9 @@ use uuid::Uuid;
 
 use super::{
     encode, is_mattermost_id, is_teams_message_gone, matrix_message, matrix_server,
-    mattermost_channel, mattermost_post, mattermost_server, organization_not_added_message,
-    slack_inputs, slack_workspace_not_added, teams_card, teams_thread_of, PostBlock, ServerError,
-    WorkspaceBotPosts,
+    mattermost_channel, mattermost_post, mattermost_server, organization_not_added_message_for,
+    slack_inputs, slack_workspace_not_added_for, teams_card, teams_thread_of, PostBlock,
+    ServerError, WorkspaceBotPosts,
 };
 use crate::slack::{build_slack_blocks, SlackError};
 use crate::teams::TeamsError;
@@ -128,7 +128,7 @@ impl WorkspaceBotPosts {
     ) -> Result<NewChannel, ChannelRefused> {
         match workspace_type {
             WorkspaceType::Slack => {
-                self.create_slack_channel(auth, name, is_private, team_id)
+                self.create_slack_channel(project_id, auth, name, is_private, team_id)
                     .await
             }
             WorkspaceType::MicrosoftTeams => {
@@ -145,25 +145,35 @@ impl WorkspaceBotPosts {
 
     async fn create_slack_channel(
         &self,
+        project_id: Uuid,
         auth: &ProjectAuth,
         name: &str,
         is_private: bool,
         team_id: Option<&str>,
     ) -> Result<NewChannel, ChannelRefused> {
-        let organization =
-            organization::read_connection(&auth.misc_data, &auth.workspace_project_id);
+        let organization = organization::get_of_connection(
+            &self.pool,
+            &self.slack,
+            project_id,
+            &auth.workspace_project_id,
+            &auth.auth_token,
+            &auth.misc_data,
+            false,
+        )
+        .await;
         let mut payload = json!({ "name": name });
         if is_private {
             payload["is_private"] = json!(true);
         }
         let mut created_in = None;
         if let Some(organization) = &organization {
-            let is_added_to_none = organization.workspaces.is_empty()
-                && auth
-                    .misc_data
-                    .get("workspacesReadAt")
-                    .is_some_and(|read_at| !read_at.is_null());
-            let Some(team_id) = team_id.filter(|_| !is_added_to_none) else {
+            let is_added_to_none =
+                organization.workspaces.is_empty() && organization.workspaces_read_at.is_some();
+            let chosen_team = team_id
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .or(organization.default_workspace_id.as_deref());
+            let Some(team_id) = chosen_team.filter(|_| !is_added_to_none) else {
                 let name = if organization.enterprise_name.is_empty() {
                     "Slack Enterprise"
                 } else {
@@ -171,7 +181,7 @@ impl WorkspaceBotPosts {
                 };
                 return Err(ChannelRefused::workspace_not_added(format!("OneUptime is installed for the {name} organization but has not been added to any of its workspaces yet. Add it to a workspace in Slack's organization settings, then try again.")));
             };
-            if let Some(reason) = slack_workspace_not_added(auth, Some(team_id)) {
+            if let Some(reason) = slack_workspace_not_added_for(Some(organization), Some(team_id)) {
                 return Err(ChannelRefused::workspace_not_added(reason));
             }
             payload["team_id"] = json!(team_id);
@@ -185,7 +195,11 @@ impl WorkspaceBotPosts {
                 let not_added = created_in
                     .as_deref()
                     .filter(|_| is_slack_code(&error, &["team_access_not_granted"]))
-                    .and_then(|team_id| organization_not_added_message(auth, team_id));
+                    .and_then(|team_id| {
+                        organization
+                            .as_ref()
+                            .and_then(|org| organization_not_added_message_for(org, team_id))
+                    });
                 ChannelRefused {
                     is_name_taken: is_slack_code(&error, &["name_taken"]),
                     is_workspace_not_added: not_added.is_some(),

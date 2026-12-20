@@ -229,6 +229,7 @@ impl RuleRun<'_, '_> {
             count_arrival: None,
             read_first_seen: false,
             firing: None,
+            is_setup_test: false,
         })
         .await
     }
@@ -244,6 +245,7 @@ impl RuleRun<'_, '_> {
             count_arrival: Some(window.arrival.clone()),
             read_first_seen: false,
             firing: None,
+            is_setup_test: false,
         })
         .await
     }

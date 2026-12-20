@@ -12,10 +12,11 @@ use super::job::{
 use super::limits::{PacketCaptureLimits, HARD_MAX_PACKET_CAPTURE_LIMITS};
 use super::pcap;
 use super::runner::{
-    build_tcpdump_arguments, describe_capture_tool_failure, describe_spawn_error,
-    detect_capture_tool, hold_job_to_limits, run_packet_capture, summarize_tool_output,
+    build_tcpdump_arguments, describe_capture_tool_failure,
+    describe_capture_tool_failure_for_privileges, describe_spawn_error, detect_capture_tool,
+    hold_job_to_limits, parse_proc_status_privileges, run_packet_capture, summarize_tool_output,
     CaptureCommand, CaptureToolInfo, HeldPacketCaptureJob, PacketCaptureEndReason,
-    PacketCaptureRunResult, RunPacketCaptureOptions, TCPDUMP_SNAP_LENGTH,
+    PacketCaptureRunResult, ProcessPrivilegeInfo, RunPacketCaptureOptions, TCPDUMP_SNAP_LENGTH,
 };
 use super::settings::{read_packet_capture_settings, PacketCaptureSettings};
 use crate::client::ProbeApiClient;
@@ -440,14 +441,83 @@ fn what_tcpdump_says_is_cut_short() {
 
 #[test]
 fn a_refused_interface_is_a_capability_to_add() {
+    let stderr = "tcpdump: eth0: You don't have permission to perform this capture on that device\n(socket: Operation not permitted)";
+    let as_root = Some(ProcessPrivilegeInfo {
+        effective_uid: 0,
+        cap_eff: Some(0),
+        cap_bnd: Some(0),
+    });
     assert_eq!(
-        describe_capture_tool_failure(
-            "tcpdump: eth0: You don't have permission to perform this capture on that device\n(socket: Operation not permitted)",
+        describe_capture_tool_failure_for_privileges(stderr, Some(1), "eth0", as_root),
+        "The probe is not allowed to capture packets on eth0. Run it with the NET_RAW capability, as the packet capture docs show. tcpdump said: eth0: You don't have permission to perform this capture on that device (socket: Operation not permitted)"
+    );
+
+    let as_non_root_container = Some(ProcessPrivilegeInfo {
+        effective_uid: 65532,
+        cap_eff: Some(0),
+        cap_bnd: Some(0x0000_0000_a804_25fb),
+    });
+    assert_eq!(
+        describe_capture_tool_failure_for_privileges(
+            stderr,
             Some(1),
-            "eth0"
+            "eth0",
+            as_non_root_container
+        ),
+        "The probe is not allowed to capture packets on eth0. Run it with the NET_RAW capability and as root (--user root with Docker, user: root with Docker Compose, or securityContext.runAsUser: 0 with Kubernetes), as the packet capture docs show. tcpdump said: eth0: You don't have permission to perform this capture on that device (socket: Operation not permitted)"
+    );
+
+    // Non-root that ALREADY holds effective CAP_NET_RAW should not be told to switch to root.
+    let as_non_root_with_eff_cap = Some(ProcessPrivilegeInfo {
+        effective_uid: 65532,
+        cap_eff: Some(1_u64 << 13),
+        cap_bnd: Some(1_u64 << 13),
+    });
+    assert_eq!(
+        describe_capture_tool_failure_for_privileges(
+            stderr,
+            Some(1),
+            "eth0",
+            as_non_root_with_eff_cap
         ),
         "The probe is not allowed to capture packets on eth0. Run it with the NET_RAW capability, as the packet capture docs show. tcpdump said: eth0: You don't have permission to perform this capture on that device (socket: Operation not permitted)"
     );
+}
+
+#[test]
+fn proc_status_parser_reads_effective_uid_and_net_raw_capabilities() {
+    let container_non_root = "\
+Name:\toneuptime-probe
+Uid:\t65532\t65532\t65532\t65532
+Gid:\t65532\t65532\t65532\t65532
+CapInh:\t0000000000000000
+CapPrm:\t0000000000000000
+CapEff:\t0000000000000000
+CapBnd:\t00000000a80425fb
+";
+    let parsed = parse_proc_status_privileges(container_non_root);
+    assert_eq!(
+        parsed,
+        Some(ProcessPrivilegeInfo {
+            effective_uid: 65532,
+            cap_eff: Some(0),
+            cap_bnd: Some(0x0000_0000_a804_25fb),
+        })
+    );
+    assert!(parsed.is_some_and(ProcessPrivilegeInfo::is_non_root_without_effective_net_raw));
+    assert!(parsed.is_some_and(ProcessPrivilegeInfo::has_bounding_net_raw));
+    assert!(!parsed.is_some_and(ProcessPrivilegeInfo::has_effective_net_raw));
+
+    let container_root = "\
+Uid:\t0\t0\t0\t0
+CapEff:\t00000000a80425fb
+CapBnd:\t00000000a80425fb
+";
+    let parsed_root = parse_proc_status_privileges(container_root);
+    assert!(parsed_root.is_some_and(ProcessPrivilegeInfo::has_effective_net_raw));
+    assert!(!parsed_root.is_some_and(ProcessPrivilegeInfo::is_non_root_without_effective_net_raw));
+
+    assert_eq!(parse_proc_status_privileges("Name:\tonly-name\n"), None);
 }
 
 #[test]
@@ -527,6 +597,10 @@ fn the_messages_the_docs_quote_are_the_ones_the_probe_says() -> TestResult {
         .starts_with("The interface does not exist on the probe."));
     assert!(docs.contains(":::details \"The interface does not exist on the probe\""));
     assert!(docs.contains("`--cap-add NET_RAW`"));
+    assert!(docs.contains("`--user root`"));
+    assert!(docs.contains("`user: root`"));
+    assert!(docs.contains("`securityContext.runAsUser: 0`"));
+    assert!(docs.contains("runAsUser: 0"));
     Ok(())
 }
 

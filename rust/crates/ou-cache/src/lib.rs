@@ -526,6 +526,32 @@ pub trait AtomicCacheBackend: Send + Sync {
         ))
     }
 
+    /// Atomically increments the integer counter at `key` by 1 ONLY if `key`
+    /// already exists (Node's `QueueWorkflow.INCREMENT_IF_EXISTS_LUA`): returns
+    /// `Some(new_value)` when incremented, or `None` when the key does not exist
+    /// (preserving its existing TTL unchanged).
+    async fn increment_if_exists(&self, key: &str) -> Result<Option<u64>, CacheError> {
+        let _ = key;
+        Err(CacheError::Backend(
+            "atomic increment_if_exists is not supported by this backend".to_string(),
+        ))
+    }
+
+    /// Atomically compares `key` to `value` and stores `value` with `ttl` ONLY
+    /// when absent or different (Node's `GlobalCache.setStringIfChanged`):
+    /// returns `true` when written, `false` when `key` already held `value`.
+    async fn set_if_changed(
+        &self,
+        key: &str,
+        value: String,
+        ttl: Duration,
+    ) -> Result<bool, CacheError> {
+        let _ = (key, value, ttl);
+        Err(CacheError::Backend(
+            "atomic set_if_changed is not supported by this backend".to_string(),
+        ))
+    }
+
     /// Counts one more attempt under `key` at `now_ms` (milliseconds since the epoch), unless
     /// the wait the attempts before it began is still running: whether it may go on
     /// ([`PacedAttempt`]). [`CacheBackend::delete`] forgets them all.
@@ -829,6 +855,71 @@ impl AtomicCacheBackend for LocalCacheBackend {
         }
     }
 
+    async fn increment_if_exists(&self, key: &str) -> Result<Option<u64>, CacheError> {
+        let not_an_integer =
+            || CacheError::Backend("ERR value is not an integer or out of range".to_string());
+        let now = Instant::now();
+        let updated = self
+            .cache
+            .entry_by_ref(key)
+            .and_try_compute_with(|held| async move {
+                let Some(live) = held.filter(|held| now < held.value().expires_at) else {
+                    return Ok::<_, CacheError>(Op::Nop);
+                };
+                let current = live
+                    .value()
+                    .value
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| not_an_integer())?;
+                let next = current.checked_add(1).ok_or_else(not_an_integer)?;
+                Ok(Op::Put(TimedEntry {
+                    value: next.to_string(),
+                    expires_at: live.value().expires_at,
+                }))
+            })
+            .await?;
+        match updated {
+            CompResult::ReplacedWith(entry) => {
+                let count = entry
+                    .into_value()
+                    .value
+                    .parse::<i64>()
+                    .map_err(|_| not_an_integer())?;
+                Ok(Some(u64::try_from(count).unwrap_or(0)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    async fn set_if_changed(
+        &self,
+        key: &str,
+        value: String,
+        ttl: Duration,
+    ) -> Result<bool, CacheError> {
+        let now = Instant::now();
+        let updated = self
+            .cache
+            .entry_by_ref(key)
+            .and_compute_with(|held| async move {
+                if let Some(live) = held.filter(|held| now < held.value().expires_at) {
+                    if live.value().value == value {
+                        return Op::Nop;
+                    }
+                }
+                Op::Put(TimedEntry {
+                    value,
+                    expires_at: now + ttl,
+                })
+            })
+            .await;
+        Ok(matches!(
+            updated,
+            CompResult::Inserted(_) | CompResult::ReplacedWith(_)
+        ))
+    }
+
     async fn start_paced_attempt(
         &self,
         key: &str,
@@ -1035,6 +1126,16 @@ pub const INCREMENT_WITH_EXPIRY_LUA: &str =
 /// `KEYS[1]` holds `ARGV[1]` or more already, otherwise the count after an
 /// `INCR`, the key's expiry set to `ARGV[2]` seconds on the first one.
 pub const INCREMENT_IF_BELOW_LUA: &str = "local current = tonumber(redis.call('GET', KEYS[1]) or '0') if current >= tonumber(ARGV[1]) then return -1 end local count = redis.call('INCR', KEYS[1]) if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end return count";
+
+/// Node's `QueueWorkflow.INCREMENT_IF_EXISTS_LUA`: increments `KEYS[1]` by 1
+/// only if it already exists, returning `-1` otherwise.
+pub const INCREMENT_IF_EXISTS_LUA: &str =
+    "if redis.call('EXISTS', KEYS[1]) == 1 then return redis.call('INCR', KEYS[1]) end return -1";
+
+/// Node's `GlobalCache.setStringIfChanged` atomic compare-and-set with millisecond TTL:
+/// returns `0` when `KEYS[1]` already equals `ARGV[1]`, otherwise sets `ARGV[1]` with
+/// `PX ARGV[2]` and returns `1`.
+pub const SET_STRING_IF_CHANGED_LUA: &str = "if redis.call('GET', KEYS[1]) == ARGV[1] then return 0 else redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2]) return 1 end";
 
 /// Multi-replica Valkey/Redis implementation using `fred`.
 #[derive(Clone)]
@@ -1868,6 +1969,33 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
         Ok(u64::try_from(count).ok())
     }
 
+    async fn increment_if_exists(&self, key: &str) -> Result<Option<u64>, CacheError> {
+        let no_args: Vec<&str> = Vec::new();
+        let count: i64 = self
+            .client
+            .eval(INCREMENT_IF_EXISTS_LUA, vec![key], no_args)
+            .await?;
+        Ok(u64::try_from(count).ok())
+    }
+
+    async fn set_if_changed(
+        &self,
+        key: &str,
+        value: String,
+        ttl: Duration,
+    ) -> Result<bool, CacheError> {
+        let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
+        let changed: i64 = self
+            .client
+            .eval(
+                SET_STRING_IF_CHANGED_LUA,
+                vec![key],
+                vec![value, px.to_string()],
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
     async fn start_paced_attempt(
         &self,
         key: &str,
@@ -2270,6 +2398,66 @@ mod tests {
                 .flatten();
         }
         assert_eq!(heard.as_deref(), Some("after"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn increment_if_exists_and_set_if_changed_work_on_local_and_live_valkey() -> TestResult {
+        async fn exercise<C: CacheBackend + AtomicCacheBackend>(
+            cache: &C,
+            prefix: &str,
+        ) -> TestResult {
+            let counter = format!("{prefix}:counter");
+            assert_eq!(cache.increment_if_exists(&counter).await?, None);
+            assert!(
+                cache
+                    .set_if_absent(&counter, "5".to_string(), Duration::from_secs(30))
+                    .await?
+            );
+            assert_eq!(cache.increment_if_exists(&counter).await?, Some(6));
+            assert_eq!(cache.increment_if_exists(&counter).await?, Some(7));
+            // Subsequent NX seed must not clobber incremented counter.
+            assert!(
+                !cache
+                    .set_if_absent(&counter, "5".to_string(), Duration::from_secs(30))
+                    .await?
+            );
+            assert_eq!(cache.get(&counter).await?.as_deref(), Some("7"));
+
+            let fence = format!("{prefix}:fence");
+            assert!(
+                cache
+                    .set_if_changed(&fence, "fp-a".to_string(), Duration::from_millis(80))
+                    .await?
+            );
+            assert!(
+                !cache
+                    .set_if_changed(&fence, "fp-a".to_string(), Duration::from_millis(80))
+                    .await?
+            );
+            assert!(
+                cache
+                    .set_if_changed(&fence, "fp-b".to_string(), Duration::from_millis(80))
+                    .await?
+            );
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            assert!(
+                cache
+                    .set_if_changed(&fence, "fp-b".to_string(), Duration::from_millis(80))
+                    .await?
+            );
+            cache.delete(&counter).await?;
+            cache.delete(&fence).await?;
+            Ok(())
+        }
+
+        let local = LocalCacheBackend::new(64);
+        exercise(&local, &format!("local-{}", Uuid::new_v4().simple())).await?;
+
+        if let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") {
+            let valkey = ValkeyCacheBackend::connect(&url).await?;
+            exercise(&valkey, &format!("valkey-{}", Uuid::new_v4().simple())).await?;
+        }
         Ok(())
     }
 }

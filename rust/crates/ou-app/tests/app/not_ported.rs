@@ -415,7 +415,14 @@ fn every_refusal_in_the_source_is_in_the_register_or_answered_by_no_route() -> T
 #[test]
 fn the_registers_are_in_order_and_name_their_issues() {
     let methods = ["GET", "POST", "PUT", "PATCH", "DELETE"];
-    assert!(!NOT_PORTED_ROUTES.is_empty());
+    assert!(
+        NOT_PORTED_ROUTES.is_empty(),
+        "every route from Node is now ported (#14403)"
+    );
+    assert!(
+        NOT_PORTED_HOOKS.is_empty(),
+        "every model hook from Node is now ported (#14403)"
+    );
     for pair in NOT_PORTED_ROUTES.windows(2) {
         if let [before, after] = pair {
             assert!(

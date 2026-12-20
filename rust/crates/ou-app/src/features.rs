@@ -303,6 +303,8 @@ pub struct Started {
     /// The log levels raised from the Admin Dashboard, read now and every 10
     /// seconds from then on (Node's `RaisedLogLevelStore.start`).
     log_levels: OnceCell<Arc<DynamicLogLevelController>>,
+    /// Shared cache-generation Pub/Sub subscriber (`oneuptime:cache-generations:bump`, #14065).
+    cache_generations_pubsub: OnceCell<()>,
     /// Shared incoming-request Valkey/in-memory stores (`#14207`).
     incoming_request_stores: OnceCell<ingest::IncomingRequestStores>,
 }
@@ -364,6 +366,21 @@ impl Composition {
         self.database
             .set_approval_signing_key(signing_key.active_key());
         let session_lengths = crate::enterprise::session_lengths(module, &enterprise);
+        self.started
+            .cache_generations_pubsub
+            .get_or_init(|| async {
+                if let Err(error) = ou_cache::generations::connect_pubsub_subscriber(
+                    self.datastores.pubsub_backend(),
+                )
+                .await
+                {
+                    tracing::debug!(
+                        %error,
+                        "CacheGenerations: process-wide Pub/Sub subscribe failed, falling back to 1 s polling"
+                    );
+                }
+            })
+            .await;
         let auth = self
             .started
             .auth
@@ -1756,7 +1773,10 @@ pub(crate) fn project_send_checks(
 ) -> ProjectSendChecks {
     ProjectSendChecks::new(
         datastores.postgres.clone(),
-        Arc::new(PgEmailStore::new(database.service())),
+        Arc::new(
+            PgEmailStore::new(database.service())
+                .with_enterprise_features(database.enterprise_features()),
+        ),
         crate::billing_enabled(env),
         MessagingCostConfig::from_settings(|key| env.get_non_empty(key)),
     )
@@ -1866,6 +1886,33 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         Arc::clone(&mail),
         context.config.base_url(),
     );
+    // OneUptime AI in Slack (`/oneuptime ask`, `@mention`, DM) and Microsoft Teams (`#15091`):
+    // read-only observability tools, project AI context, external read-only MCP servers, and
+    // per-run limits capped at the chat app's 25-minute window.
+    let chat_ai_core = build_ai_core(context);
+    let chat_ai_ch = ai_clickhouse_query_client(env, &context.datastores.clickhouse);
+    let chat_ai_tools: Arc<dyn ou_ai::ObservabilityToolExecutor> =
+        Arc::new(ou_ai::ProjectScopedToolExecutor::new(
+            context.datastores.postgres.clone(),
+            chat_ai_ch.clone(),
+        ));
+    let chat_ai_run_limits: Arc<dyn ou_ai::run_limits::AiRunLimitsSource> = Arc::new(
+        ou_ai::run_limits::PgAiRunLimitsReader::new(context.datastores.postgres.clone())
+            .with_dashboard_url(Some(chat_ai_core.dashboard_url.clone())),
+    );
+    let chat_ai_mcp = external_mcp_access(env, context.datastores, context.database);
+    let chat_ai_answerer = Arc::new(
+        ou_ai::chat_ops::LiveChatAiAnswerer::new(
+            Arc::clone(&chat_ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
+            chat_ai_tools,
+            context.datastores.postgres.clone(),
+            context.database.service(),
+            chat_ai_ch.is_some(),
+            chat_ai_run_limits,
+        )
+        .with_external_mcp(Some(chat_ai_mcp))
+        .with_dashboard_url(Some(chat_ai_core.dashboard_url)),
+    );
     let state = NotificationRouterState {
         mail_service: Some(mail),
         user_emails: Some(Arc::new(PgUserEmails::new(context.database.service()))),
@@ -1921,6 +1968,7 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
                 None,
             ),
         )),
+        chat_ai: Some(chat_ai_answerer),
         email_event_secrets: context.email_event_secrets.clone(),
         alt_callback_secrets,
         client_ip_resolver: ClientIpResolver::from_env(env),
@@ -3099,6 +3147,7 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         backend.with_workflow_runs(Arc::new(crate::workflow::McpWorkflowRunsOnTheQueue::new(
             context.datastores,
             context.database,
+            context.env,
             Arc::clone(&resolver),
         )));
     backend = backend.with_code_commits(Arc::new(code_commits));
@@ -3355,7 +3404,8 @@ fn frontend(context: &Context<'_>, builder: &mut Builder) {
     let mut host = FrontendHost::new(
         settings,
         FrontendEnvironment::new(env, context.env_names, postgres.clone())
-            .with_edition(env, context.edition),
+            .with_edition(env, context.edition)
+            .with_enterprise_features(context.database.enterprise_features()),
         FirstAccount::new(postgres, billing_enabled),
         AdminPageAccess::new(sessions, context.signing_key.clone())
             .with_session_lengths(session_lengths),
@@ -3454,10 +3504,10 @@ fn docs_site_links(context: &Context<'_>) -> Arc<dyn DocsSiteLinksReader> {
             host: context.config.host.clone(),
         },
     );
-    Arc::new(AppDocsSiteLinks::new(
-        context.edition.module().cloned(),
-        Arc::new(sessions),
-    ))
+    Arc::new(
+        AppDocsSiteLinks::new(context.edition.module().cloned(), Arc::new(sessions))
+            .with_enterprise_features(context.database.enterprise_features()),
+    )
 }
 
 fn api_reference(context: &Context<'_>, builder: &mut Builder) {

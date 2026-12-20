@@ -44,7 +44,9 @@ use ou_crypto::{
     encrypt as encrypt_secret_value, generate_password_salt, hash_password, timing_safe_equal,
 };
 use ou_db_pg::enterprise_features::{custom_channels_are_active, custom_channels_are_available};
-use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, Slug, SqlxPgExecutor, UserType};
+use ou_db_pg::{
+    validate_uuid, InteractionProps, PgService, PgServiceConfig, Slug, SqlxPgExecutor, UserType,
+};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::custom_channel::{
     build_custom_channel_test_payload, record_custom_channel_health, send_custom_channel,
@@ -765,7 +767,10 @@ fn build_live_mail_service(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         pg_cfg,
     ));
-    let store = Arc::new(PgEmailStore::new(pg_service));
+    let store = Arc::new(
+        PgEmailStore::new(pg_service)
+            .with_enterprise_features(Arc::clone(&state.enterprise_features)),
+    );
     let transports = Arc::new(ProviderMailTransports::new(
         Arc::new(LocalCacheBackend::new(16)),
         EgressPolicy::new(block_private),
@@ -2164,14 +2169,20 @@ async fn admin_remove_user_from_project(
 ) -> Result<Json<Value>, DomainError> {
     let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let payload = parse_json_object(&body)?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    // Pass `None` as the body so `projectId` in the JSON payload is never treated as a
+    // tenant header (a master admin acting from Admin Dashboard is not a member of the target
+    // project and must not be blocked by that project's SSO requirement, #14498).
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
     let project_id_raw = payload
         .get("projectId")
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| DomainError::BadData("projectId is required.".to_string()))?;
-    let project_id = parse_uuid(project_id_raw, "Invalid projectId.")?;
-    let removed = remove_user_memberships_in_project(&state, &project_id, &target_uid).await?;
+    let project_id = validate_uuid(project_id_raw)?.to_string();
+    let removed =
+        remove_user_memberships_in_project(&state, &project_id, &target_uid, props.is_root).await?;
     Ok(Json(json!({
         "numberOfMembershipsDeleted": removed,
     })))

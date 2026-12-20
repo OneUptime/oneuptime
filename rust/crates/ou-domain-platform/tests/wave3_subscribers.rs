@@ -16,6 +16,7 @@ use ou_db_pg::{
     AuditEmitter, RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter,
     RecordingWorkflowEmitter, WorkflowTriggerEmitter,
 };
+use ou_domain_core::message_limits::{MessageKind, MessageLimitConfig, MessageLimits};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::*;
 use ou_domain_platform::status_page_subscribers::{
@@ -24,8 +25,13 @@ use ou_domain_platform::status_page_subscribers::{
     NOT_SIGNED_IN_READER_MESSAGE, ONE_CONTACT_PER_SIGN_UP_MESSAGE,
     UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE,
 };
+use ou_security::{
+    ClientIpResolver, DistinctRefusal, InMemoryRateLimitStore, ManualClock, RateLimitStore,
+    RateLimitStoreError,
+};
 use parking_lot::Mutex;
 use serde_json::json;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -930,10 +936,13 @@ async fn a_status_page_sends_a_contact_only_so_many_messages() -> TestResult {
         }
     };
     let email = |address: &str| json!({ "subscriberEmail": address });
-    let per_contact = "Too many subscription requests for this contact. Please try again later.";
-    let per_client = "Too many subscription requests. Please try again later.";
+    let sign_up_contact =
+        "Too many sign-ups for this email address in the last hour. Please try again later.";
+    let sign_up_client =
+        "Too many sign-ups from your network. Please wait a few minutes and try again.";
+    let manage_contact = "Too many links asked for this email address in the last hour. Please use the latest one, or try again later.";
 
-    // One address signs up twice; a third time it is refused, from anywhere.
+    // One address signs up twice; a third time it is refused, from anywhere (including Gmail dot/+tag variants).
     for page in &pages[0..2] {
         let (status, _) = ask("subscribe", page, "203.0.113.7", email("ada@example.com")).await?;
         assert_eq!(status, StatusCode::OK);
@@ -942,12 +951,12 @@ async fn a_status_page_sends_a_contact_only_so_many_messages() -> TestResult {
         "subscribe",
         &pages[2],
         "198.51.100.9",
-        email("ada@example.com"),
+        email("ada+tag@example.com"),
     )
     .await?;
     assert_eq!(
         (status, message.as_str()),
-        (StatusCode::TOO_MANY_REQUESTS, Some(per_contact))
+        (StatusCode::TOO_MANY_REQUESTS, Some(sign_up_contact))
     );
     assert_eq!(notifier.messages().len(), 2);
 
@@ -968,7 +977,7 @@ async fn a_status_page_sends_a_contact_only_so_many_messages() -> TestResult {
     .await?;
     assert_eq!(
         (status, message.as_str()),
-        (StatusCode::TOO_MANY_REQUESTS, Some(per_client))
+        (StatusCode::TOO_MANY_REQUESTS, Some(sign_up_client))
     );
     assert_eq!(notifier.messages().len(), 4);
 
@@ -983,9 +992,385 @@ async fn a_status_page_sends_a_contact_only_so_many_messages() -> TestResult {
             ask("manage-subscription", &pages[0], &from, email(address)).await?;
         assert_eq!(
             (status, message.as_str()),
-            (StatusCode::TOO_MANY_REQUESTS, Some(per_contact)),
+            (StatusCode::TOO_MANY_REQUESTS, Some(manage_contact)),
             "{address}"
         );
     }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct DownRateLimitStore;
+
+#[async_trait::async_trait]
+impl RateLimitStore for DownRateLimitStore {
+    fn now_ms(&self) -> u64 {
+        1_700_000_000_000
+    }
+    async fn get_count(&self, _key: &str) -> Result<u64, RateLimitStoreError> {
+        Err(RateLimitStoreError::Unavailable("down".to_string()))
+    }
+    async fn increment_by(
+        &self,
+        _key: &str,
+        _by: u64,
+        _ttl: u64,
+    ) -> Result<u64, RateLimitStoreError> {
+        Err(RateLimitStoreError::Unavailable("down".to_string()))
+    }
+    async fn decrement_by(
+        &self,
+        _key: &str,
+        _by: u64,
+        _ttl: u64,
+    ) -> Result<u64, RateLimitStoreError> {
+        Err(RateLimitStoreError::Unavailable("down".to_string()))
+    }
+    async fn check_and_add_distinct(
+        &self,
+        _key: &str,
+        _member: Option<&str>,
+        _ip: Option<&str>,
+        _limit: u64,
+        _ttl: u64,
+        _window_secs: u64,
+    ) -> Result<DistinctRefusal, RateLimitStoreError> {
+        Err(RateLimitStoreError::Unavailable("down".to_string()))
+    }
+    async fn claim_once(
+        &self,
+        _key: &str,
+        _value: &str,
+        _ttl: u64,
+    ) -> Result<bool, RateLimitStoreError> {
+        Err(RateLimitStoreError::Unavailable("down".to_string()))
+    }
+}
+
+/// Text messages share a tighter per-IP budget across sign-ups and manage links under Node's
+/// `pubmsg:rl:` keys, IPv6 `/64` clients are grouped together, SMS fails closed (503) when the
+/// store is unavailable, and form follow-up "add person" enforces `FormFollowUpInvite` with
+/// contact give-back when adding fails (`#14689`).
+#[tokio::test]
+async fn text_message_per_ip_ipv6_fail_closed_and_form_follow_up_limits() -> TestResult {
+    const NOW_MS: u64 = 1_700_000_000_000;
+    const QUARTER_WINDOW: u64 = NOW_MS / (900 * 1000);
+    let clock = Arc::new(ManualClock::new(NOW_MS));
+    let rl_store = Arc::new(InMemoryRateLimitStore::with_clock(clock));
+    let (mut platform, store) = common::platform_parts();
+    platform.config.subscriber_message_limits = SubscriberMessageLimits {
+        client_window_secs: 900,
+        contact_window_secs: 3600,
+        text_messages_per_ip: 2,
+        sign_ups: (10, 10),
+        manage_links: (10, 10),
+    };
+    platform.rate_limit_store = rl_store.clone();
+    platform.message_limits = Arc::new(MessageLimits::new(
+        rl_store.clone(),
+        MessageLimitConfig {
+            client_window_seconds: 900,
+            address_window_seconds: 3600,
+            limits: HashMap::from([(MessageKind::FormFollowUpInvite, (3, 2))]),
+            ..MessageLimitConfig::default()
+        },
+        ClientIpResolver::default(),
+    ));
+    let router = common::router(Arc::new(platform));
+
+    let page_id = Uuid::new_v4().to_string();
+    store.seed_status_page(StatusPageRecord {
+        id: page_id.clone(),
+        project_id: page_id.clone(),
+        name: "SMS Status".to_string(),
+        is_public: true,
+        ..StatusPageRecord::default()
+    });
+    store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        status_page_id: page_id.clone(),
+        project_id: page_id.clone(),
+        page_title: "SMS Status".to_string(),
+        enable_email_subscribers: true,
+        enable_sms_subscribers: true,
+        show_subscriber_page_on_status_page: true,
+        ..StatusPageSubscriberPolicy::default()
+    });
+
+    // 1. Shared per-IP text-message budget across sign-ups and manage links (limit = 2).
+    let sub_path = format!("/api/status-page/subscribe/{page_id}");
+    let manage_path = format!("/api/status-page/manage-subscription/{page_id}");
+    let r1 = send_json(
+        &router,
+        Method::POST,
+        &sub_path,
+        &[("x-forwarded-for", "198.51.100.10")],
+        &json!({ "subscriberPhone": "+14155550101" }),
+    )
+    .await?;
+    assert_eq!(r1.status, StatusCode::OK);
+    let r2 = send_json(
+        &router,
+        Method::POST,
+        &manage_path,
+        &[("x-forwarded-for", "198.51.100.10")],
+        &json!({ "subscriberPhone": "+14155550102" }),
+    )
+    .await?;
+    assert_eq!(r2.status, StatusCode::OK);
+
+    // Verify Node's exact Redis/Valkey key format for text messages and manage links.
+    let text_key = format!("pubmsg:rl:text:c:198.51.100.10:{QUARTER_WINDOW}");
+    assert_eq!(rl_store.get_count(&text_key).await?, 2);
+    let manage_client_key =
+        format!("pubmsg:rl:status-page-manage-link:c:198.51.100.10:{QUARTER_WINDOW}");
+    assert_eq!(rl_store.get_count(&manage_client_key).await?, 1);
+
+    // Third text message from the same IP is refused with Node's exact text-message words.
+    let r3 = send_json(
+        &router,
+        Method::POST,
+        &sub_path,
+        &[("x-forwarded-for", "198.51.100.10")],
+        &json!({ "subscriberPhone": "+14155550103" }),
+    )
+    .await?;
+    assert_eq!(r3.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(r3.header("retry-after").is_some());
+    assert_eq!(
+        r3.json()?["message"],
+        "Too many sign-ups by text message from your network. Please wait a few minutes and try again."
+    );
+    let r4 = send_json(
+        &router,
+        Method::POST,
+        &manage_path,
+        &[("x-forwarded-for", "198.51.100.10")],
+        &json!({ "subscriberPhone": "+14155550104" }),
+    )
+    .await?;
+    assert_eq!(r4.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        r4.json()?["message"],
+        "Too many links asked for by text message from your network. Please wait a few minutes and try again."
+    );
+
+    // 2. IPv6 /64 grouping: 10 distinct addresses in 2001:db8::/64 get 2 text messages each (20 total);
+    //    rotating to an 11th address in the same /64 is refused.
+    for host in 1..=20u16 {
+        let addr = format!("2001:db8::{host:x}");
+        let phone = format!("+14155551{:03}", host);
+        let resp = send_json(
+            &router,
+            Method::POST,
+            &manage_path,
+            &[("x-forwarded-for", addr.as_str())],
+            &json!({ "subscriberPhone": phone }),
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::OK, "host={host}");
+    }
+    let ipv6_refused = send_json(
+        &router,
+        Method::POST,
+        &manage_path,
+        &[("x-forwarded-for", "2001:db8::15")],
+        &json!({ "subscriberPhone": "+14155551999" }),
+    )
+    .await?;
+    assert_eq!(ipv6_refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        ipv6_refused.json()?["message"],
+        "Too many links asked for by text message from your network. Please wait a few minutes and try again."
+    );
+
+    // 3. When the rate-limit store is unreachable, SMS fails closed (503) while email fails open.
+    let (mut down_platform, down_store) = common::platform_parts();
+    down_platform.rate_limit_store = Arc::new(DownRateLimitStore);
+    down_store.seed_status_page(StatusPageRecord {
+        id: page_id.clone(),
+        project_id: page_id.clone(),
+        name: "SMS Status".to_string(),
+        is_public: true,
+        ..StatusPageRecord::default()
+    });
+    down_store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        status_page_id: page_id.clone(),
+        project_id: page_id.clone(),
+        page_title: "SMS Status".to_string(),
+        enable_email_subscribers: true,
+        enable_sms_subscribers: true,
+        show_subscriber_page_on_status_page: true,
+        ..StatusPageSubscriberPolicy::default()
+    });
+    let down_router = common::router(Arc::new(down_platform));
+    let sms_down = send_json(
+        &down_router,
+        Method::POST,
+        &sub_path,
+        &[("x-forwarded-for", "198.51.100.55")],
+        &json!({ "subscriberPhone": "+14155550199" }),
+    )
+    .await?;
+    assert_eq!(sms_down.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        sms_down.json()?["message"],
+        "Sign-ups by text message cannot be accepted right now. Please try again in a few minutes."
+    );
+    let sms_manage_down = send_json(
+        &down_router,
+        Method::POST,
+        &manage_path,
+        &[("x-forwarded-for", "198.51.100.55")],
+        &json!({ "subscriberPhone": "+14155550199" }),
+    )
+    .await?;
+    assert_eq!(sms_manage_down.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        sms_manage_down.json()?["message"],
+        "Links cannot be sent by text message right now. Please try again in a few minutes."
+    );
+    let email_down = send_json(
+        &down_router,
+        Method::POST,
+        &sub_path,
+        &[("x-forwarded-for", "198.51.100.55")],
+        &json!({ "subscriberEmail": "failopen@example.com" }),
+    )
+    .await?;
+    assert_eq!(email_down.status, StatusCode::OK);
+
+    // 4. Form follow-up "add person" enforces FormFollowUpInvite per-contact (2) & per-IP (3)
+    //    limits and gives the target email's contact count back when adding fails.
+    let project_id = Uuid::new_v4().to_string();
+    let form_id = Uuid::new_v4().to_string();
+    let share_key = "followup-rl-key";
+    store.seed_form(FormRecord {
+        id: form_id.clone(),
+        project_id: project_id.clone(),
+        title: "Support Form".to_string(),
+        share_key: share_key.to_string(),
+        is_enabled: true,
+        require_sign_in: false,
+        ..FormRecord::default()
+    });
+    store.seed_form_security_settings(
+        &form_id,
+        FormSecuritySettings {
+            enable_follow_ups: true,
+            ..FormSecuritySettings::default()
+        },
+    );
+    let mut sub_creds = Vec::new();
+    for i in 0..4 {
+        let record_id = Uuid::new_v4().to_string();
+        let owner_follower_id = Uuid::new_v4().to_string();
+        let owner_token = format!("{:064x}", i + 1);
+        let mut followers = BTreeMap::new();
+        followers.insert(owner_follower_id.clone(), format!("owner{i}@example.com"));
+        store
+            .upsert_follow_up(FormFollowUpRecord {
+                record_id: record_id.clone(),
+                record_type: "incident".to_string(),
+                form_id: form_id.clone(),
+                project_id: project_id.clone(),
+                submitter_email: format!("owner{i}@example.com"),
+                answers: json!({}),
+                followers,
+                stopped_emails: Default::default(),
+                replies: Vec::new(),
+            })
+            .await?;
+        store
+            .set_follow_up_follower_token(&owner_follower_id, &owner_token)
+            .await?;
+        sub_creds.push(format!("{owner_follower_id}-{owner_token}"));
+    }
+
+    let people_path = format!("/api/form/public/{share_key}/follow-up/people");
+    let form_origin = "https://oneuptime.com";
+    // Failed add (bad credential) must give back the target contact's allowance.
+    let bad_tok = send_json(
+        &router,
+        Method::POST,
+        &people_path,
+        &[("origin", form_origin), ("x-forwarded-for", "192.0.2.70")],
+        &json!({
+            "access": { "credential": format!("{}-{}", Uuid::new_v4(), "0".repeat(64)) },
+            "email": "guest@example.com",
+        }),
+    )
+    .await?;
+    assert_eq!(bad_tok.status, StatusCode::NOT_FOUND);
+
+    // Now two valid adds of guest@example.com succeed (limit = 2 per contact), proving give-back worked!
+    for (idx, ip) in [(0usize, "192.0.2.71"), (1usize, "192.0.2.72")] {
+        let resp = send_json(
+            &router,
+            Method::POST,
+            &people_path,
+            &[("origin", form_origin), ("x-forwarded-for", ip)],
+            &json!({
+                "access": { "credential": sub_creds[idx] },
+                "email": "guest@example.com",
+            }),
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::OK, "idx={idx}");
+    }
+    // Third add of guest@example.com from a different IP hits per-contact limit.
+    let contact_refused = send_json(
+        &router,
+        Method::POST,
+        &people_path,
+        &[("origin", form_origin), ("x-forwarded-for", "192.0.2.73")],
+        &json!({
+            "access": { "credential": sub_creds[2] },
+            "email": "guest+alias@example.com",
+        }),
+    )
+    .await?;
+    assert_eq!(contact_refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(contact_refused.header("retry-after").is_some());
+    assert_eq!(
+        contact_refused.json()?["message"],
+        "Too many requests added this email address in the last hour. Please try again later."
+    );
+
+    // One client IP adding 3 different people succeeds; 4th hits per-IP limit (3).
+    for (idx, addr) in [
+        (0usize, "p1@example.com"),
+        (1usize, "p2@example.com"),
+        (2usize, "p3@example.com"),
+    ] {
+        let resp = send_json(
+            &router,
+            Method::POST,
+            &people_path,
+            &[("origin", form_origin), ("x-forwarded-for", "192.0.2.80")],
+            &json!({
+                "access": { "credential": sub_creds[idx] },
+                "email": addr,
+            }),
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::OK, "addr={addr}");
+    }
+    let ip_refused = send_json(
+        &router,
+        Method::POST,
+        &people_path,
+        &[("origin", form_origin), ("x-forwarded-for", "192.0.2.80")],
+        &json!({
+            "access": { "credential": sub_creds[3] },
+            "email": "p4@example.com",
+        }),
+    )
+    .await?;
+    assert_eq!(ip_refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(ip_refused.header("retry-after").is_some());
+    assert_eq!(
+        ip_refused.json()?["message"],
+        "Too many people added from your network. Please wait a few minutes and try again."
+    );
     Ok(())
 }
