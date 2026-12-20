@@ -9,6 +9,14 @@ use crate::receivers::flow_address_namer::{
 };
 use crate::trusted_ca::TrustedCas;
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
+use ou_runtime::own_telemetry::{
+    describe_signals_exported_without_a_header, describe_unreadable_otlp_headers,
+    exports_otlp_signal, read_bounded_ms, read_k8s_service_account_namespace, read_otlp_headers,
+    read_prometheus_port, read_standard_otlp_headers, resolve_otlp_signal_headers,
+    service_resource_attributes, OtlpResourceAttribute, OtlpSignal, ProfilingConfig,
+    NOT_SERVED_WITH_TELEMETRY_OFF, OTLP_ENDPOINT_SETTING, OTLP_HEADERS_SETTING, OTLP_SIGNALS,
+    PROFILING_MISSING_ENDPOINT_WARNING, PROMETHEUS_PORT_SETTING,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -262,9 +270,26 @@ pub struct ProbeConfig {
     pub enable_profiling: bool,
     /// Optional OTLP HTTP exporter endpoint (`OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT`).
     pub otlp_endpoint: Option<String>,
-    /// Optional OTLP HTTP exporter headers (`OPENTELEMETRY_EXPORTER_OTLP_HEADERS`, parsed `k=v,...`).
+    /// Optional OTLP HTTP exporter headers (`OPENTELEMETRY_EXPORTER_OTLP_HEADERS`, parsed via
+    /// `ou_runtime::own_telemetry::read_otlp_headers`).
     #[serde(skip)]
     pub otlp_headers: BTreeMap<String, String>,
+    /// Resolved OTLP headers for `/v1/traces` (`OPENTELEMETRY_EXPORTER_OTLP_HEADERS` over
+    /// `OTEL_EXPORTER_OTLP_TRACES_HEADERS` over `OTEL_EXPORTER_OTLP_HEADERS`).
+    #[serde(skip)]
+    pub otlp_traces_headers: BTreeMap<String, String>,
+    /// Resolved OTLP headers for `/v1/metrics`.
+    #[serde(skip)]
+    pub otlp_metrics_headers: BTreeMap<String, String>,
+    /// Resolved OTLP headers for `/v1/logs`.
+    #[serde(skip)]
+    pub otlp_logs_headers: BTreeMap<String, String>,
+    /// True when `OPENTELEMETRY_EXPORTER_OTLP_HEADERS=none` (explicitly export without headers).
+    pub otlp_without_headers: bool,
+    /// Periodic metrics export interval in ms (`OTEL_METRIC_EXPORT_INTERVAL`, default `60_000`).
+    pub otlp_metric_export_interval_ms: u64,
+    /// Per-request metrics/telemetry export timeout in ms (`OTEL_METRIC_EXPORT_TIMEOUT`, default `30_000`, capped at interval).
+    pub otlp_metric_export_timeout_ms: u64,
     /// Optional OTLP metrics temporality preference (`OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`).
     pub otlp_metrics_temporality: Option<String>,
     /// Optional OTLP traces sample ratio (`OPENTELEMETRY_TRACES_SAMPLE_RATIO`, `0.0..=1.0`).
@@ -273,6 +298,14 @@ pub struct ProbeConfig {
     pub otlp_ingest_traces_sample_ratio: Option<f64>,
     /// Optional dedicated Prometheus scrape port (`OPENTELEMETRY_PROMETHEUS_PORT`).
     pub prometheus_port: Option<u16>,
+    /// Bind host for the optional dedicated Prometheus scrape listener (`OTEL_EXPORTER_PROMETHEUS_HOST`, default `bind_host`).
+    pub prometheus_host: String,
+    /// OpenTelemetry resource attributes (service + Kubernetes/host identity).
+    #[serde(skip)]
+    pub telemetry_resource: Vec<OtlpResourceAttribute>,
+    /// Profiling configuration derived from `ENABLE_PROFILING` and OTLP settings (`Profiling.ts`).
+    #[serde(skip)]
+    pub profiling: ProfilingConfig,
     /// The certificate authorities of your own in the file `NODE_EXTRA_CA_CERTS` names,
     /// trusted beside the public ones in every TLS connection the probe makes.
     #[serde(skip)]
@@ -773,15 +806,80 @@ impl ProbeConfig {
         ))
         .unwrap_or(DEFAULT_SNMP_GET_CHUNK_SIZE);
 
+        let hostname = env
+            .get_non_empty("HOSTNAME")
+            .unwrap_or_else(|| "localhost".to_string());
+        let bind_host = env
+            .get_non_empty("BIND_HOST")
+            .unwrap_or_else(|| "0.0.0.0".to_string());
+        let probe_version = env
+            .get_non_empty("APP_VERSION")
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+
         let disable_telemetry = env.parse_bool("DISABLE_TELEMETRY", false, false, &mut warnings);
         let enable_profiling = env.parse_bool("ENABLE_PROFILING", false, false, &mut warnings);
         let otlp_endpoint = env
-            .get_non_empty("OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT")
+            .get_non_empty(OTLP_ENDPOINT_SETTING)
             .map(|s| s.trim_end_matches('/').to_string());
-        let otlp_headers = env
-            .get_non_empty("OPENTELEMETRY_EXPORTER_OTLP_HEADERS")
-            .map(|raw| parse_otlp_headers(&raw))
-            .unwrap_or_default();
+        let headers_read = read_otlp_headers(env.get(OTLP_HEADERS_SETTING));
+        let standard_common = env.get("OTEL_EXPORTER_OTLP_HEADERS");
+        let otlp_traces_headers = resolve_otlp_signal_headers(
+            &headers_read,
+            standard_common,
+            env.get(OtlpSignal::Traces.standard_headers_setting()),
+        );
+        let otlp_metrics_headers = resolve_otlp_signal_headers(
+            &headers_read,
+            standard_common,
+            env.get(OtlpSignal::Metrics.standard_headers_setting()),
+        );
+        let otlp_logs_headers = resolve_otlp_signal_headers(
+            &headers_read,
+            standard_common,
+            env.get(OtlpSignal::Logs.standard_headers_setting()),
+        );
+        let otlp_without_headers = headers_read.without_headers;
+        if !disable_telemetry {
+            if let Some(problem) = describe_unreadable_otlp_headers(&headers_read) {
+                warnings.push(ConfigWarning {
+                    key: OTLP_HEADERS_SETTING.to_string(),
+                    message: problem,
+                });
+            }
+            if otlp_endpoint.is_some() {
+                let unexported: Vec<OtlpSignal> = OTLP_SIGNALS
+                    .into_iter()
+                    .filter(|signal| {
+                        let resolved = match signal {
+                            OtlpSignal::Traces => &otlp_traces_headers,
+                            OtlpSignal::Metrics => &otlp_metrics_headers,
+                            OtlpSignal::Logs => &otlp_logs_headers,
+                        };
+                        !exports_otlp_signal(&headers_read, resolved)
+                    })
+                    .collect();
+                if let Some(problem) = describe_signals_exported_without_a_header(&unexported) {
+                    warnings.push(ConfigWarning {
+                        key: OTLP_HEADERS_SETTING.to_string(),
+                        message: problem,
+                    });
+                }
+            }
+        }
+        let otlp_headers = headers_read.headers;
+        let otlp_metric_export_interval = read_bounded_ms(
+            env.get("OTEL_METRIC_EXPORT_INTERVAL"),
+            60_000,
+            1_000,
+            600_000,
+        );
+        let otlp_metric_export_timeout = read_bounded_ms(
+            env.get("OTEL_METRIC_EXPORT_TIMEOUT"),
+            30_000,
+            1_000,
+            300_000,
+        )
+        .min(otlp_metric_export_interval);
         let otlp_metrics_temporality =
             env.get_non_empty("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE");
         let otlp_traces_sample_ratio =
@@ -791,9 +889,51 @@ impl ProbeConfig {
             "OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO",
             &mut warnings,
         );
-        let prometheus_port = env
-            .get_non_empty("OPENTELEMETRY_PROMETHEUS_PORT")
-            .map(|_| env.parse_port("OPENTELEMETRY_PROMETHEUS_PORT", 9464, &mut warnings));
+        let prometheus_port = match read_prometheus_port(env.get(PROMETHEUS_PORT_SETTING)) {
+            Ok(Some(port)) => {
+                if disable_telemetry {
+                    warnings.push(ConfigWarning {
+                        key: PROMETHEUS_PORT_SETTING.to_string(),
+                        message: NOT_SERVED_WITH_TELEMETRY_OFF.to_string(),
+                    });
+                }
+                Some(port)
+            }
+            Ok(None) => None,
+            Err(problem) => {
+                warnings.push(ConfigWarning {
+                    key: PROMETHEUS_PORT_SETTING.to_string(),
+                    message: problem,
+                });
+                None
+            }
+        };
+        let prometheus_host = env
+            .get_non_empty("OTEL_EXPORTER_PROMETHEUS_HOST")
+            .unwrap_or_else(|| bind_host.clone());
+        let deployment_env = env
+            .get_non_empty("NODE_ENV")
+            .or_else(|| env.get_non_empty("ENVIRONMENT"));
+        let telemetry_resource = service_resource_attributes(
+            crate::self_telemetry::PROBE_TELEMETRY_SERVICE_NAME,
+            &probe_version,
+            deployment_env.as_deref(),
+            &hostname,
+            &|key| env.get(key).map(ToString::to_string),
+            &read_k8s_service_account_namespace,
+        );
+        let profiling = ProfilingConfig::build(
+            enable_profiling,
+            otlp_endpoint.as_deref(),
+            &otlp_headers,
+            &read_standard_otlp_headers(standard_common),
+        );
+        if profiling.enabled && profiling.server_address.is_none() {
+            warnings.push(ConfigWarning {
+                key: "ENABLE_PROFILING".to_string(),
+                message: PROFILING_MISSING_ENDPOINT_WARNING.to_string(),
+            });
+        }
 
         let log_format = env.parse_enum("LOG_FORMAT", &["text", "json"], "text", &mut warnings);
         let trusted_cas = TrustedCas::from_env(env, &mut warnings);
@@ -807,12 +947,8 @@ impl ProbeConfig {
             register_probe_key,
             probe_name: env.get_non_empty("PROBE_NAME"),
             probe_description: env.get_non_empty("PROBE_DESCRIPTION"),
-            hostname: env
-                .get_non_empty("HOSTNAME")
-                .unwrap_or_else(|| "localhost".to_string()),
-            bind_host: env
-                .get_non_empty("BIND_HOST")
-                .unwrap_or_else(|| "0.0.0.0".to_string()),
+            hostname,
+            bind_host,
             port,
             ingress_port,
             monitoring_workers,
@@ -869,18 +1005,27 @@ impl ProbeConfig {
             browser_runner_url: env.get_non_empty("PROBE_BROWSER_RUNNER_URL"),
             browser_runner_key: env.get_non_empty("PROBE_BROWSER_RUNNER_KEY"),
             browser_runner_key_file: env.get_non_empty("PROBE_BROWSER_RUNNER_KEY_FILE"),
-            probe_version: env
-                .get_non_empty("APP_VERSION")
-                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
+            probe_version,
             json_logs: log_format == "json",
             disable_telemetry,
             enable_profiling,
             otlp_endpoint,
             otlp_headers,
+            otlp_traces_headers,
+            otlp_metrics_headers,
+            otlp_logs_headers,
+            otlp_without_headers,
+            otlp_metric_export_interval_ms: u64::try_from(otlp_metric_export_interval.as_millis())
+                .unwrap_or(60_000),
+            otlp_metric_export_timeout_ms: u64::try_from(otlp_metric_export_timeout.as_millis())
+                .unwrap_or(30_000),
             otlp_metrics_temporality,
             otlp_traces_sample_ratio,
             otlp_ingest_traces_sample_ratio,
             prometheus_port,
+            prometheus_host,
+            telemetry_resource,
+            profiling,
             trusted_cas,
             proxy,
             warnings,
@@ -1023,21 +1168,6 @@ pub const fn private_network_refusal_hint(
     } else {
         " Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it."
     }
-}
-
-fn parse_otlp_headers(raw: &str) -> BTreeMap<String, String> {
-    let mut headers = BTreeMap::new();
-    for entry in raw.split(',') {
-        let Some((k, v)) = entry.split_once('=') else {
-            continue;
-        };
-        let key = k.trim();
-        let val = v.trim();
-        if !key.is_empty() && !val.is_empty() {
-            headers.insert(key.to_string(), val.to_string());
-        }
-    }
-    headers
 }
 
 /// Settings Node's probe read that this probe does not, and what to tell an operator who
@@ -1684,6 +1814,93 @@ mod tests {
         let startup = cfg.startup_settings_json().to_string();
         assert!(!startup.contains("secret-tok"));
         assert!(startup.contains("\"snmpGetChunkSize\":8"));
+        assert!(cfg
+            .warnings
+            .iter()
+            .any(|w| w.message == NOT_SERVED_WITH_TELEMETRY_OFF));
+        Ok(())
+    }
+
+    #[test]
+    fn otlp_headers_intervals_prometheus_and_profiling_follow_node_rules(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let base = [
+            ("ONEUPTIME_URL", "https://oneuptime.example.com"),
+            ("PROBE_ID", "probe-tel-rules"),
+            ("PROBE_KEY", "a-strong-random-key-for-telemetry-rules"),
+        ];
+
+        // ';' separated with '=' in values + unreadable secret never logged.
+        let env_semi = EnvSource::from_pairs(base.into_iter().chain([
+            (
+                "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
+                "https://oneuptime.example.com/otlp/",
+            ),
+            (
+                "OPENTELEMETRY_EXPORTER_OTLP_HEADERS",
+                "x-oneuptime-token=abc==;super-secret-value-without-equals",
+            ),
+            ("OTEL_EXPORTER_OTLP_HEADERS", "x-common=1"),
+            ("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "x-metrics=2"),
+            ("OTEL_METRIC_EXPORT_INTERVAL", "15000"),
+            ("OTEL_METRIC_EXPORT_TIMEOUT", "45000"),
+            ("OPENTELEMETRY_PROMETHEUS_PORT", "not-a-port"),
+            ("ENABLE_PROFILING", "true"),
+        ]));
+        let cfg = ProbeConfig::from_env(&env_semi, None)?;
+        assert_eq!(
+            cfg.otlp_headers
+                .get("x-oneuptime-token")
+                .map(String::as_str),
+            Some("abc==")
+        );
+        assert_eq!(
+            cfg.otlp_metrics_headers
+                .get("x-metrics")
+                .map(String::as_str),
+            Some("2")
+        );
+        assert_eq!(
+            cfg.otlp_traces_headers.get("x-common").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(cfg.otlp_metric_export_interval_ms, 15_000);
+        // Timeout is capped at interval.
+        assert_eq!(cfg.otlp_metric_export_timeout_ms, 15_000);
+        // Invalid prometheus port refuses to serve (None, never silently 9464).
+        assert_eq!(cfg.prometheus_port, None);
+        assert!(cfg.warnings.iter().any(|w| {
+            w.key == OTLP_HEADERS_SETTING
+                && w.message.contains("cannot read header 2 of 2")
+                && !w.message.contains("super-secret-value-without-equals")
+        }));
+        assert!(cfg
+            .warnings
+            .iter()
+            .any(|w| w.key == PROMETHEUS_PORT_SETTING && w.message.contains("1 to 65535")));
+        assert_eq!(
+            cfg.profiling.server_address.as_deref(),
+            Some("https://oneuptime.example.com/pyroscope")
+        );
+        assert_eq!(cfg.profiling.auth_token.as_deref(), Some("abc=="));
+
+        // Endpoint without any header warns; ENABLE_PROFILING without endpoint warns.
+        let env_missing = EnvSource::from_pairs(base.into_iter().chain([(
+            "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
+            "http://collector:4318",
+        )]));
+        let cfg_missing = ProbeConfig::from_env(&env_missing, None)?;
+        assert!(cfg_missing.warnings.iter().any(|w| {
+            w.key == OTLP_HEADERS_SETTING
+                && w.message == ou_runtime::own_telemetry::NOTHING_EXPORTED_WITHOUT_A_HEADER
+        }));
+
+        let env_prof_no_ep =
+            EnvSource::from_pairs(base.into_iter().chain([("ENABLE_PROFILING", "true")]));
+        let cfg_prof = ProbeConfig::from_env(&env_prof_no_ep, None)?;
+        assert!(cfg_prof.warnings.iter().any(|w| {
+            w.key == "ENABLE_PROFILING" && w.message == PROFILING_MISSING_ENDPOINT_WARNING
+        }));
         Ok(())
     }
 
