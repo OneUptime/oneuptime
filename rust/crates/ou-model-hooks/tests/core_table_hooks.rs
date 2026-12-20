@@ -26,6 +26,7 @@ use ou_model_hooks::global_config::{
 use ou_model_hooks::metric_type::METRIC_TYPE_CATALOG_GENERATION_NAMESPACE;
 use ou_model_hooks::monitor_probe::PROBE_PENDING_WORK_KEY_PREFIX;
 use ou_model_hooks::notification_logs::NOTIFICATION_LOG_TABLES;
+use ou_model_hooks::probe_pending_work::{self, feature as probe_feature, ProbePendingWork};
 use ou_model_hooks::runner::BUNDLED_GLOBAL_RUNNER_ID;
 use ou_model_hooks::telemetry_exception::GROUP_FINGERPRINTS_GENERATION_NAMESPACE;
 use ou_model_hooks::telemetry_source_map::TelemetrySourceMapHooks;
@@ -1544,6 +1545,24 @@ async fn monitor_probe_probable_duplicate_reset_redaction_and_hints() -> TestRes
         Err(DbError::BadData(msg)) if msg.contains("cannot be monitored by a probe")
     ));
 
+    // Seed another feature on probe1 so we prove MonitorProbe updates the shared JSON key
+    // (`probe-pending-work:<probeId>`) without clobbering sibling features or writing a dead
+    // `:monitors` suffix key.
+    let p1_hint_key = probe_pending_work::key_for(&probe1_id.to_string());
+    let p2_hint_key = probe_pending_work::key_for(&probe2_id.to_string());
+    let _ = h.cache.delete(&p1_hint_key).await;
+    let _ = h.cache.delete(&p2_hint_key).await;
+    let poll_started_before_create = Utc::now() - chrono::Duration::seconds(2);
+    probe_pending_work::record_poll_outcome(
+        h.cache.as_ref(),
+        &probe1_id.to_string(),
+        probe_feature::DISCOVERY_SCANS,
+        false,
+        poll_started_before_create,
+        None,
+    )
+    .await;
+
     // Probable monitor (API) succeeds, defaults nextPingAt/lastPingAt, marks probe pending hint
     let mp = h
         .service
@@ -1567,9 +1586,58 @@ async fn monitor_probe_probable_duplicate_reset_redaction_and_hints() -> TestRes
     assert!(mp.record.get("nextPingAt").is_some_and(|v| !v.is_null()));
     assert!(mp.record.get("lastPingAt").is_some_and(|v| !v.is_null()));
 
-    let p1_hint = format!("{PROBE_PENDING_WORK_KEY_PREFIX}{probe1_id}:monitors");
-    assert_eq!(h.cache.get(&p1_hint).await?.as_deref(), Some("1"));
-    let _ = h.cache.delete(&p1_hint).await;
+    let legacy_bad_p1_key = format!("{PROBE_PENDING_WORK_KEY_PREFIX}{probe1_id}:monitors");
+    assert_eq!(
+        h.cache.get(&legacy_bad_p1_key).await?,
+        None,
+        "MonitorProbe must write the shared probe-pending-work:<probeId> JSON key, not :monitors"
+    );
+    let p1_raw = h
+        .cache
+        .get(&p1_hint_key)
+        .await?
+        .ok_or("missing probe-pending-work:<probe1> hint after create")?;
+    let p1_state = ProbePendingWork::from_json_str(&p1_raw)
+        .ok_or("probe-pending-work:<probe1> must be valid ProbePendingWork JSON")?;
+    assert_eq!(p1_state.flags.get(probe_feature::MONITORS), Some(&true));
+    assert_eq!(
+        p1_state.flags.get(probe_feature::DISCOVERY_SCANS),
+        Some(&false),
+        "sibling feature state must be preserved"
+    );
+    assert!(
+        p1_state
+            .marked_at_ms
+            .get(probe_feature::MONITORS)
+            .is_some_and(|&ms| ms > poll_started_before_create.timestamp_millis()),
+        "markedAtMs.monitors must be set so concurrent empty polls cannot clear it"
+    );
+
+    // A concurrent empty monitor poll that started before the MonitorProbe create must not
+    // clear the pending monitors flag (#15823).
+    probe_pending_work::record_poll_outcome(
+        h.cache.as_ref(),
+        &probe1_id.to_string(),
+        probe_feature::MONITORS,
+        false,
+        poll_started_before_create,
+        Some(Utc::now() + chrono::Duration::minutes(5)),
+    )
+    .await;
+    let p1_after_empty = ProbePendingWork::from_json_str(
+        &h.cache
+            .get(&p1_hint_key)
+            .await?
+            .ok_or("missing probe-pending-work:<probe1> after empty poll")?,
+    )
+    .ok_or("invalid ProbePendingWork JSON after empty poll")?
+    .resolved();
+    assert_eq!(
+        p1_after_empty.flags.get(probe_feature::MONITORS),
+        Some(&true),
+        "empty poll started before MonitorProbe create must not clear monitors hint"
+    );
+    let _ = h.cache.delete(&p1_hint_key).await;
 
     // Duplicate (monitorId, probeId) rejected
     let dup = h
@@ -1685,10 +1753,30 @@ async fn monitor_probe_probable_duplicate_reset_redaction_and_hints() -> TestRes
     assert_eq!(reset_log, json!({}));
     assert_eq!(reset_checks, json!({}));
 
-    let p2_hint = format!("{PROBE_PENDING_WORK_KEY_PREFIX}{probe2_id}:monitors");
-    assert_eq!(h.cache.get(&p2_hint).await?.as_deref(), Some("1"));
-    let _ = h.cache.delete(&p1_hint).await;
-    let _ = h.cache.delete(&p2_hint).await;
+    let p2_raw = h
+        .cache
+        .get(&p2_hint_key)
+        .await?
+        .ok_or("missing probe-pending-work:<probe2> hint after probe switch")?;
+    let p2_state = ProbePendingWork::from_json_str(&p2_raw)
+        .ok_or("probe-pending-work:<probe2> must be valid ProbePendingWork JSON")?;
+    assert_eq!(p2_state.flags.get(probe_feature::MONITORS), Some(&true));
+    assert!(p2_state.marked_at_ms.contains_key(probe_feature::MONITORS));
+
+    let p1_switch_raw = h
+        .cache
+        .get(&p1_hint_key)
+        .await?
+        .ok_or("missing probe-pending-work:<probe1> hint after probe switch")?;
+    let p1_switch_state = ProbePendingWork::from_json_str(&p1_switch_raw)
+        .ok_or("probe-pending-work:<probe1> must be valid ProbePendingWork JSON")?;
+    assert_eq!(
+        p1_switch_state.flags.get(probe_feature::MONITORS),
+        Some(&true)
+    );
+
+    let _ = h.cache.delete(&p1_hint_key).await;
+    let _ = h.cache.delete(&p2_hint_key).await;
 
     Ok(())
 }

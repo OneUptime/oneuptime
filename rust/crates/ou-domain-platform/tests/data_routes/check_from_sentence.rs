@@ -355,6 +355,64 @@ async fn a_mongodb_collections_check_is_its_aggregation_pipeline() -> TestResult
 }
 
 #[tokio::test]
+async fn a_mongodb_pipeline_that_only_mentions_value_in_match_is_retried_and_refused_after_two_misses(
+) -> TestResult {
+    // First answer only mentions `"value"` inside `$match`, not as an output field (#15807);
+    // the model is told why and succeeds on its second answer.
+    let model = Model::answering(&[
+        r#"{"name": "Bad", "pipeline": [{"$match": {"kind": "value"}}, {"$count": "n"}], "alertCondition": "Above", "alertThreshold": 0}"#,
+        r#"{"name": "Good", "pipeline": [{"$match": {"kind": "value"}}, {"$count": "value"}], "alertCondition": "Above", "alertThreshold": 0}"#,
+    ]);
+    let Some(platform) = Platform::start_asking(model.clone()).await? else {
+        return Ok(());
+    };
+    let ada = platform.member("TelemetryMember").await?;
+    let table = orders(&platform, "MongoDB").await?;
+    let suggested = platform
+        .ask(
+            &ada,
+            "/checks/suggest",
+            json!({ "dataAssetId": table, "sentence": "no order has kind value" }),
+        )
+        .await?;
+    assert_eq!(
+        suggested["customSql"],
+        json!(r#"[{"$match":{"kind":"value"}},{"$count":"value"}]"#)
+    );
+    let asked = model.asked();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(
+        text_of(&asked[1], 3),
+        "That cannot be a check: The AI's pipeline does not name its number value. Say the rule another way, or write the check yourself. Answer again with the JSON only."
+    );
+
+    // Two pipelines that never produce a top-level `value` field are refused with why.
+    let failing = Model::answering(&[
+        r#"{"name": "Bad 1", "pipeline": [{"$match": {"kind": "value"}}, {"$count": "n"}], "alertCondition": "Above", "alertThreshold": 0}"#,
+        r#"{"name": "Bad 2", "pipeline": [{"$group": {"_id": null, "value": {"$sum": 1}}}, {"$project": {"value": 0}}], "alertCondition": "Above", "alertThreshold": 0}"#,
+    ]);
+    let Some(platform) = Platform::start_asking(failing.clone()).await? else {
+        return Ok(());
+    };
+    let ada = platform.member("TelemetryMember").await?;
+    let table = orders(&platform, "MongoDB").await?;
+    let (status, refusal) = platform
+        .post(
+            &ada,
+            "/checks/suggest",
+            json!({ "dataAssetId": table, "sentence": "no order has kind value" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refusal,
+        refused("OneUptime AI could not write a check OneUptime can run for that rule (The AI's pipeline does not name its number value. Say the rule another way, or write the check yourself.) Say it another way, or write the check yourself.")
+    );
+    assert_eq!(failing.asked().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn nothing_is_asked_of_the_model_for_a_request_node_refused_first() -> TestResult {
     let model = Model::answering(&[]);
     let Some(platform) = Platform::start_asking(model.clone()).await? else {

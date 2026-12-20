@@ -2,6 +2,10 @@
 //! and Short Links.
 
 use crate::live_data_source::decrypt_custom_headers;
+use crate::maintenance_calendar::{
+    is_called_off, MaintenanceStateMeta, MaintenanceTimelineRow, TeamMaintenanceCalendarData,
+    TeamMaintenanceCalendarEvent, MAINTENANCE_CALENDAR_MAX_EVENTS,
+};
 use crate::oncall_calendar_feed::{segments_from_materialized, ScheduleSegments, SegmentsFallback};
 use crate::pg_store::{failed, id_of, id_text, ip_allowlist_of, PgPlatformStore, SYSTEM_ACTOR};
 use crate::public_dashboard::extract_stored_promql_queries;
@@ -17,7 +21,7 @@ use ou_domain_incidents::policy_runs::shift_materializer::materialize_for_schedu
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
 fn truncate_chars(value: &str, max: usize) -> String {
@@ -1143,6 +1147,286 @@ impl PgPlatformStore {
             window_end,
             now,
         ))
+    }
+
+    /// Reads the project's name for maintenance calendar headers (`TeamMaintenanceCalendar.getProjectName`).
+    pub(crate) async fn pg_read_project_name(
+        &self,
+        project_id: &str,
+    ) -> StoreResult<Option<String>> {
+        let Some(project_uuid) = id_of(project_id) else {
+            return Ok(None);
+        };
+        let project: Option<(Option<String>,)> = sqlx::query_as(
+            r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_uuid)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(project
+            .and_then(|(name,)| name)
+            .filter(|name| !name.is_empty()))
+    }
+
+    /// Reads the project's team maintenance calendar in Node's three-query pattern
+    /// (`TeamMaintenanceCalendar.readEvents` + `findCalledOffEvents`):
+    /// 1. Overlapping events with current state, monitors, status pages, and labels (up to 1001).
+    /// 2. The project's `ScheduledMaintenanceState` rows (only when events are non-empty).
+    /// 3. `ScheduledMaintenanceStateTimeline` rows for the events currently in phase `Over`.
+    pub(crate) async fn pg_read_team_maintenance_calendar(
+        &self,
+        project_id: &str,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> StoreResult<TeamMaintenanceCalendarData> {
+        let project_name = self
+            .pg_read_project_name(project_id)
+            .await?
+            .unwrap_or_default();
+        let Some(project_uuid) = id_of(project_id) else {
+            return Ok(TeamMaintenanceCalendarData {
+                project_name,
+                events: Vec::new(),
+                is_truncated: false,
+            });
+        };
+
+        let fetch_limit = i64::try_from(MAINTENANCE_CALENDAR_MAX_EVENTS + 1).unwrap_or(1001);
+        let rows = sqlx::query(
+            r#"SELECT
+                   sm."_id",
+                   sm."title",
+                   sm."description",
+                   sm."startsAt",
+                   sm."endsAt",
+                   sm."createdAt",
+                   sm."updatedAt",
+                   sm."version",
+                   sm."currentScheduledMaintenanceStateId",
+                   st."name" AS "stateName",
+                   st."order" AS "stateOrder",
+                   st."isScheduledState",
+                   st."isOngoingState",
+                   st."isEndedState",
+                   st."isResolvedState",
+                   COALESCE(
+                       ARRAY(
+                           SELECT m."name"
+                           FROM "ScheduledMaintenanceMonitor" smm
+                           JOIN "Monitor" m ON m."_id" = smm."monitorId" AND m."deletedAt" IS NULL
+                           WHERE smm."scheduledMaintenanceId" = sm."_id"
+                           ORDER BY m."name" ASC, m."_id" ASC
+                       ),
+                       ARRAY[]::text[]
+                   ) AS "monitorNames",
+                   COALESCE(
+                       ARRAY(
+                           SELECT sp."name"
+                           FROM "ScheduledMaintenanceStatusPage" smsp
+                           JOIN "StatusPage" sp ON sp."_id" = smsp."statusPageId" AND sp."deletedAt" IS NULL
+                           WHERE smsp."scheduledMaintenanceId" = sm."_id"
+                           ORDER BY sp."name" ASC, sp."_id" ASC
+                       ),
+                       ARRAY[]::text[]
+                   ) AS "statusPageNames",
+                   COALESCE(
+                       ARRAY(
+                           SELECT l."name"
+                           FROM "ScheduledMaintenanceLabel" sml
+                           JOIN "Label" l ON l."_id" = sml."labelId" AND l."deletedAt" IS NULL
+                           WHERE sml."scheduledMaintenanceId" = sm."_id"
+                       ),
+                       ARRAY[]::text[]
+                   ) AS "labelNames"
+               FROM "ScheduledMaintenance" sm
+               LEFT JOIN "ScheduledMaintenanceState" st
+                 ON st."_id" = sm."currentScheduledMaintenanceStateId" AND st."deletedAt" IS NULL
+               WHERE sm."projectId" = $1
+                 AND sm."deletedAt" IS NULL
+                 AND sm."startsAt" <= $3
+                 AND sm."endsAt" >= $2
+               ORDER BY sm."startsAt" ASC, sm."_id" ASC
+               LIMIT $4"#,
+        )
+        .bind(project_uuid)
+        .bind(window_start)
+        .bind(window_end)
+        .bind(fetch_limit)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+
+        let is_truncated = rows.len() > MAINTENANCE_CALENDAR_MAX_EVENTS;
+        let rows: Vec<PgRow> = rows
+            .into_iter()
+            .take(MAINTENANCE_CALENDAR_MAX_EVENTS)
+            .collect();
+        if rows.is_empty() {
+            return Ok(TeamMaintenanceCalendarData {
+                project_name,
+                events: Vec::new(),
+                is_truncated: false,
+            });
+        }
+
+        let state_rows = sqlx::query(
+            r#"SELECT "_id", "name", "order", "isScheduledState", "isOngoingState",
+                      "isEndedState", "isResolvedState"
+               FROM "ScheduledMaintenanceState"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "order" ASC, "_id" ASC"#,
+        )
+        .bind(project_uuid)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+
+        let mut states: Vec<MaintenanceStateMeta> = Vec::with_capacity(state_rows.len());
+        for srow in state_rows {
+            states.push(MaintenanceStateMeta {
+                id: id_text(&srow, "_id").map_err(failed)?,
+                name: srow.try_get("name").map_err(failed)?,
+                order: Some(i32::from(srow.try_get::<i16, _>("order").map_err(failed)?)),
+                is_scheduled_state: srow.try_get("isScheduledState").map_err(failed)?,
+                is_ongoing_state: srow.try_get("isOngoingState").map_err(failed)?,
+                is_ended_state: srow.try_get("isEndedState").map_err(failed)?,
+                is_resolved_state: srow.try_get("isResolvedState").map_err(failed)?,
+            });
+        }
+
+        struct RawEvent {
+            uuid: Uuid,
+            id: String,
+            title: String,
+            description: Option<String>,
+            starts_at: DateTime<Utc>,
+            ends_at: DateTime<Utc>,
+            created_at: DateTime<Utc>,
+            updated_at: DateTime<Utc>,
+            version: i32,
+            current_state: Option<MaintenanceStateMeta>,
+            monitors: Vec<String>,
+            status_pages: Vec<String>,
+            labels: Vec<String>,
+        }
+
+        let mut raw_events: Vec<RawEvent> = Vec::with_capacity(rows.len());
+        let mut over_ids: Vec<Uuid> = Vec::new();
+        for row in rows {
+            let uuid: Uuid = row.try_get("_id").map_err(failed)?;
+            let state_id: Uuid = row
+                .try_get("currentScheduledMaintenanceStateId")
+                .map_err(failed)?;
+            let state_name: Option<String> = row.try_get("stateName").map_err(failed)?;
+            let current_state = match state_name {
+                Some(name) => Some(MaintenanceStateMeta {
+                    id: state_id.to_string(),
+                    name,
+                    order: row
+                        .try_get::<Option<i16>, _>("stateOrder")
+                        .map_err(failed)?
+                        .map(i32::from),
+                    is_scheduled_state: row
+                        .try_get::<Option<bool>, _>("isScheduledState")
+                        .map_err(failed)?
+                        .unwrap_or(false),
+                    is_ongoing_state: row
+                        .try_get::<Option<bool>, _>("isOngoingState")
+                        .map_err(failed)?
+                        .unwrap_or(false),
+                    is_ended_state: row
+                        .try_get::<Option<bool>, _>("isEndedState")
+                        .map_err(failed)?
+                        .unwrap_or(false),
+                    is_resolved_state: row
+                        .try_get::<Option<bool>, _>("isResolvedState")
+                        .map_err(failed)?
+                        .unwrap_or(false),
+                }),
+                None => None,
+            };
+            if is_called_off(&states, current_state.as_ref(), &[]) {
+                over_ids.push(uuid);
+            }
+            raw_events.push(RawEvent {
+                uuid,
+                id: uuid.to_string(),
+                title: row.try_get("title").map_err(failed)?,
+                description: row.try_get("description").map_err(failed)?,
+                starts_at: row.try_get("startsAt").map_err(failed)?,
+                ends_at: row.try_get("endsAt").map_err(failed)?,
+                created_at: row.try_get("createdAt").map_err(failed)?,
+                updated_at: row.try_get("updatedAt").map_err(failed)?,
+                version: row.try_get("version").map_err(failed)?,
+                current_state,
+                monitors: row.try_get("monitorNames").map_err(failed)?,
+                status_pages: row.try_get("statusPageNames").map_err(failed)?,
+                labels: row.try_get("labelNames").map_err(failed)?,
+            });
+        }
+
+        let mut timelines: HashMap<Uuid, Vec<MaintenanceTimelineRow>> = HashMap::new();
+        if !over_ids.is_empty() {
+            let timeline_rows = sqlx::query(
+                r#"SELECT "scheduledMaintenanceId", "scheduledMaintenanceStateId", "startsAt"
+                   FROM "ScheduledMaintenanceStateTimeline"
+                   WHERE "projectId" = $1
+                     AND "deletedAt" IS NULL
+                     AND "scheduledMaintenanceId" = ANY($2)
+                     AND "startsAt" IS NOT NULL
+                   ORDER BY "startsAt" ASC"#,
+            )
+            .bind(project_uuid)
+            .bind(&over_ids)
+            .fetch_all(self.pool())
+            .await
+            .map_err(failed)?;
+
+            for trow in timeline_rows {
+                let event_uuid: Uuid = trow.try_get("scheduledMaintenanceId").map_err(failed)?;
+                let state_uuid: Uuid = trow
+                    .try_get("scheduledMaintenanceStateId")
+                    .map_err(failed)?;
+                let starts_at: Option<DateTime<Utc>> = trow.try_get("startsAt").map_err(failed)?;
+                timelines
+                    .entry(event_uuid)
+                    .or_default()
+                    .push(MaintenanceTimelineRow {
+                        state_id: state_uuid.to_string(),
+                        starts_at,
+                    });
+            }
+        }
+
+        let events: Vec<TeamMaintenanceCalendarEvent> = raw_events
+            .into_iter()
+            .map(|raw| {
+                let timeline = timelines.get(&raw.uuid).map(Vec::as_slice).unwrap_or(&[]);
+                let called_off = is_called_off(&states, raw.current_state.as_ref(), timeline);
+                TeamMaintenanceCalendarEvent {
+                    id: raw.id,
+                    title: raw.title,
+                    description: raw.description,
+                    starts_at: raw.starts_at,
+                    ends_at: Some(raw.ends_at),
+                    state_name: raw.current_state.map(|s| s.name),
+                    is_called_off: called_off,
+                    created_at: Some(raw.created_at),
+                    updated_at: Some(raw.updated_at),
+                    version: Some(i64::from(raw.version)),
+                    monitors: raw.monitors,
+                    status_pages: raw.status_pages,
+                    labels: raw.labels,
+                }
+            })
+            .collect();
+
+        Ok(TeamMaintenanceCalendarData {
+            project_name,
+            events,
+            is_truncated,
+        })
     }
 }
 

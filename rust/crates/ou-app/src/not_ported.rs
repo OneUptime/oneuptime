@@ -128,13 +128,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Data Observability is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/data-observability/alerts/:id/explanation",
-        ],
-        issue: 14516,
-    },
-    NotPortedRoute {
         answer: "Data Security is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/data-security-custom-data-type/draft-with-ai",
@@ -182,13 +175,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Finding your trusted proxies is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-trusted-proxies/automatic",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Lifting CrowdSec's bans is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-event-connection/:connectionId/crowdsec/lift-ban",
         ],
         issue: 14511,
     },
@@ -244,13 +230,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-triage/start",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Turning blocking on and off is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-event-connection/:connectionId/blocking/:action",
         ],
         issue: 14511,
     },

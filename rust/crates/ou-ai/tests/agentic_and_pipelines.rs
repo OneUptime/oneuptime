@@ -823,18 +823,39 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::BAD_REQUEST
     );
+    let telemetry_run_id = Uuid::new_v4().to_string();
+    let mut telemetry_run = AiRunRecord::new(
+        telemetry_run_id.clone(),
+        Uuid::new_v4().to_string(),
+        "CodeFix",
+        "Running",
+    );
+    telemetry_run.code_fix_task_type = Some("FixException".to_string());
+    state.pipeline_store.create_run(telemetry_run).await?;
+    let (st, telemetry_list) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent-data/get-telemetry-tools",
+        Some(json!({"taskId": telemetry_run_id})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{telemetry_list}");
+    assert_eq!(telemetry_list["tools"], json!([]));
+    assert!(telemetry_list["reason"].is_string());
+    assert!(telemetry_list["limits"].is_object());
+    assert!(telemetry_list["budget"].is_object());
     assert_eq!(
         send_json(
             &app,
             Method::POST,
             "/api/ai-agent-data/run-telemetry-tool",
-            Some(json!({"projectId": "proj-1", "toolName": "search_logs"}))
+            Some(json!({"taskId": telemetry_run_id, "toolName": "search_logs"}))
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         send_json(
@@ -845,7 +866,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         )
         .await?
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::BAD_REQUEST
     );
 
     let ineligible = AutoMergeEligibilityGate::evaluate(false, false, 20, true);

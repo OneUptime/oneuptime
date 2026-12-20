@@ -16,6 +16,9 @@ use super::plan::{
 };
 use super::target::{TYPE_ADDRESS, TYPE_DATABASE, TYPE_INSTANCE, TYPE_SNAPSHOT, TYPE_VOLUME};
 use super::xml::{read_children, read_tag, read_tags};
+use crate::cloud_reads::oneuptime_aws_sessions::{
+    remember as remember_aws_session, AwsRolePurpose, RememberAwsSession,
+};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{json, Value};
@@ -739,6 +742,7 @@ async fn assume_role(
             Err(error) => return Err(describe_role_failure(error, true)),
         }
     }
+    let issued_at = Utc::now();
     let text = request_role_session(
         clouds,
         &server,
@@ -774,7 +778,25 @@ async fn assume_role(
     }
     let until = DateTime::parse_from_rfc3339(&read_tag(&text, "Expiration"))
         .map(|at| at.with_timezone(&Utc))
-        .unwrap_or_else(|_| now + ChronoDuration::seconds(ROLE_SESSION_SECONDS));
+        .unwrap_or_else(|_| issued_at + ChronoDuration::seconds(ROLE_SESSION_SECONDS));
+    if !settings.connection_id.is_nil() {
+        if let Some(cache) = clouds.cache.as_deref() {
+            remember_aws_session(
+                cache,
+                RememberAwsSession {
+                    project_id: &project_id,
+                    connection_id: &settings.connection_id.to_string(),
+                    role_arn,
+                    purpose: AwsRolePurpose::CloudConnect,
+                    access_key_id: &access_key_id,
+                    issued_at_ms: issued_at.timestamp_millis(),
+                    expires_at_ms: until.timestamp_millis(),
+                },
+                Utc::now(),
+            )
+            .await;
+        }
+    }
     let keys = AwsKeys {
         access_key_id,
         secret_access_key,

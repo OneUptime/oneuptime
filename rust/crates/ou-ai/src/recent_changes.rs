@@ -39,6 +39,9 @@ pub const CHANGE_GROUP_WINDOW_MINUTES: i64 = 10;
 /// The most changes whose telemetry is checked (`MAX_CHECKED_CHANGES`).
 pub const MAX_CHECKED_CHANGES: usize = 4;
 
+/// The most changes listed in one summary (`MAX_LISTED_CHANGES`).
+pub const MAX_LISTED_CHANGES: usize = 8;
+
 /// The most change events read (`MAX_CHANGES_READ`).
 pub const MAX_CHANGES_READ: u32 = 200;
 
@@ -88,8 +91,25 @@ const KUBERNETES_CLUSTER_ID_KEYS: &[&str] = &["oneuptime.kubernetes.cluster.id"]
 const KUBERNETES_CLUSTER_NAME_KEYS: &[&str] = &["k8s.cluster.name"];
 const KUBERNETES_NAMESPACE_KEYS: &[&str] = &["k8s.namespace.name"];
 const KUBERNETES_DEPLOYMENT_KEYS: &[&str] = &["k8s.deployment.name"];
+const KUBERNETES_REPLICASET_KEYS: &[&str] = &["k8s.replicaset.name"];
+const PREVIOUS_REPLICASET_KEYS: &[&str] = &["oneuptime.change.previous_replicaset"];
+const BRANCH_KEYS: &[&str] = &["vcs.ref.head.name", "vcs.repository.ref.name", "branch"];
+const PULL_REQUEST_KEYS: &[&str] = &[
+    "vcs.change.id",
+    "vcs.repository.change.id",
+    "pull_request",
+    "pullRequest",
+    "pr",
+];
+const COMMAND_KEYS: &[&str] = &["oneuptime.command"];
 const CLOUD_ACCOUNT_ID_KEYS: &[&str] = &["cloud.account.id"];
+const CLOUD_REGION_KEYS: &[&str] = &["cloud.region"];
 const CLOUD_RESOURCE_ID_KEYS: &[&str] = &["cloud.resource_id"];
+const CLOUD_OPERATION_KEYS: &[&str] = &["oneuptime.cloud.operation"];
+const CLOUD_ACTOR_KEYS: &[&str] = &["oneuptime.cloud.actor"];
+const APP_PLATFORM_APP_KEYS: &[&str] = &["oneuptime.app_platform.app"];
+const APP_PLATFORM_REVISION_KEYS: &[&str] = &["oneuptime.app_platform.revision"];
+const PREVIOUS_REVISION_KEYS: &[&str] = &["oneuptime.change.previous_revision"];
 
 /// What a change event's attributes say, of what grouping and weighing a change read
 /// (`ChangeEventFields`).
@@ -100,13 +120,24 @@ pub struct ChangeFields {
     pub previous_version: Option<String>,
     pub environment: Option<String>,
     pub commit_sha: Option<String>,
+    pub branch: Option<String>,
+    pub pull_request: Option<String>,
     pub status: Option<String>,
     pub kubernetes_cluster_id: Option<String>,
     pub kubernetes_cluster_name: Option<String>,
     pub kubernetes_namespace: Option<String>,
     pub kubernetes_deployment: Option<String>,
+    pub kubernetes_replica_set: Option<String>,
+    pub previous_replica_set: Option<String>,
+    pub command: Option<String>,
     pub cloud_account_id: Option<String>,
+    pub cloud_region: Option<String>,
     pub cloud_resource_id: Option<String>,
+    pub cloud_operation: Option<String>,
+    pub cloud_actor: Option<String>,
+    pub app_platform_app: Option<String>,
+    pub app_platform_revision: Option<String>,
+    pub previous_revision: Option<String>,
 }
 
 /// JavaScript's `String.prototype.trim`.
@@ -140,13 +171,24 @@ impl ChangeFields {
             previous_version: read(PREVIOUS_VERSION_KEYS),
             environment: read(ENVIRONMENT_KEYS),
             commit_sha: read(COMMIT_SHA_KEYS),
+            branch: read(BRANCH_KEYS),
+            pull_request: read(PULL_REQUEST_KEYS),
             status: read(STATUS_KEYS),
             kubernetes_cluster_id: read(KUBERNETES_CLUSTER_ID_KEYS),
             kubernetes_cluster_name: read(KUBERNETES_CLUSTER_NAME_KEYS),
             kubernetes_namespace: read(KUBERNETES_NAMESPACE_KEYS),
             kubernetes_deployment: read(KUBERNETES_DEPLOYMENT_KEYS),
+            kubernetes_replica_set: read(KUBERNETES_REPLICASET_KEYS),
+            previous_replica_set: read(PREVIOUS_REPLICASET_KEYS),
+            command: read(COMMAND_KEYS),
             cloud_account_id: read(CLOUD_ACCOUNT_ID_KEYS),
+            cloud_region: read(CLOUD_REGION_KEYS),
             cloud_resource_id: read(CLOUD_RESOURCE_ID_KEYS),
+            cloud_operation: read(CLOUD_OPERATION_KEYS),
+            cloud_actor: read(CLOUD_ACTOR_KEYS),
+            app_platform_app: read(APP_PLATFORM_APP_KEYS),
+            app_platform_revision: read(APP_PLATFORM_REVISION_KEYS),
+            previous_revision: read(PREVIOUS_REVISION_KEYS),
         }
     }
 
@@ -162,6 +204,8 @@ impl ChangeFields {
         fill(&mut self.previous_version, &other.previous_version);
         fill(&mut self.environment, &other.environment);
         fill(&mut self.commit_sha, &other.commit_sha);
+        fill(&mut self.branch, &other.branch);
+        fill(&mut self.pull_request, &other.pull_request);
         fill(&mut self.status, &other.status);
         fill(
             &mut self.kubernetes_cluster_id,
@@ -176,8 +220,160 @@ impl ChangeFields {
             &mut self.kubernetes_deployment,
             &other.kubernetes_deployment,
         );
+        fill(
+            &mut self.kubernetes_replica_set,
+            &other.kubernetes_replica_set,
+        );
+        fill(&mut self.previous_replica_set, &other.previous_replica_set);
+        fill(&mut self.command, &other.command);
         fill(&mut self.cloud_account_id, &other.cloud_account_id);
+        fill(&mut self.cloud_region, &other.cloud_region);
         fill(&mut self.cloud_resource_id, &other.cloud_resource_id);
+        fill(&mut self.cloud_operation, &other.cloud_operation);
+        fill(&mut self.cloud_actor, &other.cloud_actor);
+        fill(&mut self.app_platform_app, &other.app_platform_app);
+        fill(
+            &mut self.app_platform_revision,
+            &other.app_platform_revision,
+        );
+        fill(&mut self.previous_revision, &other.previous_revision);
+    }
+}
+
+/// First 7 characters of a 12..=64 hex commit SHA, otherwise as written (`shortCommitSha`).
+pub fn short_commit_sha(sha: &str) -> &str {
+    let trimmed = sha.trim();
+    if (12..=64).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        &trimmed[..7]
+    } else {
+        trimmed
+    }
+}
+
+/// How a change event's source is named to a reader (`describeChangeEventSource`).
+pub fn describe_change_event_source(source: &str) -> &str {
+    match source {
+        "api" => "the change-events API",
+        "service-version" => "a new service.version in telemetry",
+        "kubernetes" => "a new Kubernetes ReplicaSet",
+        "app-platform" => "a new revision on an app platform",
+        "oneuptime-ai" => "a fix OneUptime AI ran",
+        "runbook" => "a runbook OneUptime ran",
+        "cloud" => "the cloud account's activity log",
+        "cloud-health" => "the cloud provider's health events",
+        "openstack" => "the OpenStack cloud's own notifications",
+        "github" => "a GitHub webhook",
+        other => other,
+    }
+}
+
+/// The facts of a change in one line (`describeChangeEventFields`).
+pub fn describe_change_event_fields(fields: &ChangeFields) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    match (
+        fields.previous_version.as_deref(),
+        fields.version.as_deref(),
+    ) {
+        (Some(prev), Some(version)) => parts.push(format!("{prev} \u{2192} {version}")),
+        (None, Some(version)) => parts.push(format!("version {version}")),
+        _ => {}
+    }
+    if let Some(deployment) = fields.kubernetes_deployment.as_deref() {
+        let ns = fields
+            .kubernetes_namespace
+            .as_deref()
+            .map(|ns| format!("{ns}/"))
+            .unwrap_or_default();
+        parts.push(format!("deployment {ns}{deployment}"));
+    }
+    if let Some(app) = fields.app_platform_app.as_deref() {
+        parts.push(format!("app {app}"));
+    }
+    match (
+        fields.previous_revision.as_deref(),
+        fields.app_platform_revision.as_deref(),
+    ) {
+        (Some(prev), Some(rev)) => parts.push(format!("revision {prev} \u{2192} {rev}")),
+        (None, Some(rev)) => parts.push(format!("revision {rev}")),
+        _ => {}
+    }
+    match (
+        fields.previous_replica_set.as_deref(),
+        fields.kubernetes_replica_set.as_deref(),
+    ) {
+        (Some(prev), Some(rs)) => parts.push(format!("ReplicaSet {prev} \u{2192} {rs}")),
+        (None, Some(rs)) => parts.push(format!("ReplicaSet {rs}")),
+        _ => {}
+    }
+    if let Some(sha) = fields.commit_sha.as_deref() {
+        parts.push(format!("commit {}", short_commit_sha(sha)));
+    }
+    if let Some(pr) = fields.pull_request.as_deref() {
+        parts.push(format!("PR {pr}"));
+    }
+    if let Some(branch) = fields.branch.as_deref() {
+        parts.push(format!("branch {branch}"));
+    }
+    if let Some(env) = fields.environment.as_deref() {
+        parts.push(env.to_string());
+    }
+    if let Some(command) = fields.command.as_deref() {
+        parts.push(format!("command: {command}"));
+    }
+    if let Some(op) = fields.cloud_operation.as_deref() {
+        match fields.cloud_actor.as_deref() {
+            Some(actor) => parts.push(format!("{op} by {actor}")),
+            None => parts.push(op.to_string()),
+        }
+    }
+    if let Some(resource) = fields.cloud_resource_id.as_deref() {
+        parts.push(format!("on {resource}"));
+    }
+    if let Some(account) = fields.cloud_account_id.as_deref() {
+        match fields.cloud_region.as_deref() {
+            Some(region) => parts.push(format!("account {account}, {region}")),
+            None => parts.push(format!("account {account}")),
+        }
+    }
+    if let Some(status) = fields.status.as_deref() {
+        parts.push(status.to_string());
+    }
+    if let Some(source) = fields.source.as_deref() {
+        parts.push(format!(
+            "recorded from {}",
+            describe_change_event_source(source)
+        ));
+    }
+    parts.join(", ")
+}
+
+/// What a change's impact check found, in one sentence (`RecentChangesContext.describeImpact`).
+pub fn describe_impact(change: &RecentChange) -> String {
+    let Some(impact) = &change.impact else {
+        let reason = change
+            .not_checked
+            .map(NotChecked::describe)
+            .unwrap_or_else(|| "only the first changes are checked".to_string());
+        return format!("Not checked: {reason}.");
+    };
+    match impact.verdict {
+        crate::change_impact::ChangeImpactVerdict::Suspect => {
+            if change.fields.source.as_deref() == Some("openstack") {
+                format!("Suspect because {}.", impact.reasons.join("; "))
+            } else {
+                format!(
+                    "In the {IMPACT_WINDOW_MINUTES} minutes after it: {}.",
+                    impact.reasons.join("; ")
+                )
+            }
+        }
+        crate::change_impact::ChangeImpactVerdict::NoStep => format!(
+            "In the {IMPACT_WINDOW_MINUTES} minutes after it, its service's errors, latency and exceptions did not jump."
+        ),
+        crate::change_impact::ChangeImpactVerdict::Unknown => {
+            "Too little telemetry, or too little time since it, to tell whether it hurt its service."
+                .to_string()
+        }
     }
 }
 

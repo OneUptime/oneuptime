@@ -105,6 +105,8 @@ pub fn read_gcp_audit_entry(entry: &Value, project_id: &str) -> Option<CloudChan
                 .and_then(|payload| payload.get("authenticationInfo"))
                 .and_then(|info| info.get("principalEmail")),
         ),
+        actor_identity: None,
+        actor_session: None,
         grants_access: None,
         changes_posture: None,
         resources: if service_name.is_empty() || resource_name.is_empty() {
@@ -171,6 +173,8 @@ pub fn read_gcp_health_event(event: &Value, project_id: &str) -> Option<CloudCha
             .filter(|category| !category.is_empty())
             .unwrap_or_else(|| "INCIDENT".to_string()),
         actor: String::new(),
+        actor_identity: None,
+        actor_session: None,
         grants_access: None,
         changes_posture: None,
         resources: Vec::new(),

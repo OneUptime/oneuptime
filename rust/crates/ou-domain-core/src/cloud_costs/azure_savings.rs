@@ -9,6 +9,7 @@
 
 use super::azure::MAX_SUBSCRIPTIONS;
 use super::azure_pacing::{CostReader, QueryError};
+use super::commitment_inventory::read_azure_commitment_inventory;
 use super::commitments::read_azure_commitments;
 use super::records::{
     order_least_recently_read, AccountOutcome, CostState, ReadBudget, CLOUD_COST_DEFAULT_CURRENCY,
@@ -304,6 +305,14 @@ pub async fn read_savings(
     }
     result.commitments =
         read_commitments(clouds, &arm, settings, state, &subscriptions, now, budget).await?;
+    // The tenant's reservations and savings plans (`AzureCommitmentInventory`).
+    let inventory = read_azure_commitment_inventory(&arm, &subscriptions, now)
+        .await
+        .map_err(explain_expired_secret)?;
+    if let Some(message) = inventory.message.as_ref().filter(|m| !m.is_empty()) {
+        result.warnings.push(message.clone());
+    }
+    result.commitment_inventory = Some(inventory);
     Ok(result)
 }
 

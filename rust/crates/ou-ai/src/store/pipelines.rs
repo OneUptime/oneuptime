@@ -1452,6 +1452,20 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         Ok(false)
     }
 
+    /// Reserves one production telemetry tool call on a `Running` code-fix run claimed by
+    /// `agent_id` (`AIRunService.reserveCodeAgentToolCall`): one conditional `UPDATE` incrementing
+    /// `"toolCallCount"` while it is below `max_tool_calls` (when set), so neither a restarted
+    /// worker nor concurrent calls can exceed the project's limit.
+    async fn reserve_code_agent_tool_call(
+        &self,
+        run_id: &str,
+        agent_id: Option<&str>,
+        max_tool_calls: Option<u64>,
+    ) -> Result<bool, DbError> {
+        let _ = (run_id, agent_id, max_tool_calls);
+        Ok(false)
+    }
+
     /// Links `"AIRun"."codeRepositoryId"` to `code_repository_id` when not already linked.
     async fn link_run_to_repository(
         &self,

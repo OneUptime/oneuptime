@@ -10,6 +10,8 @@
 //! - [`matcher`]: `ThreatIntel:MatchThreatIntelIndicators`, each enabled feed's indicators joined
 //!   against the events since its last check ([`indicator_matches`], [`range_sql`]).
 
+pub mod crowdsec_source;
+pub mod crowdsec_stream;
 pub mod enricher;
 pub mod google_secops_ioc;
 pub mod google_secops_source;
