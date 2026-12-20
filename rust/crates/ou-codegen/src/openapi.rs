@@ -451,7 +451,16 @@ fn is_written_only_by_oneuptime(col: &PgColumnDescriptor) -> bool {
 
 /// Converts a schema-ir `default_value` into an OpenAPI JSON default for scalar types matching
 /// `ModelSchema.ts` (`Boolean`, numeric types, `Text`, `Long Text`; never `JSON`, `Date`, or `<fn>`).
+///
+/// Only columns with `col.default_on_create == true` emit an OpenAPI `default`: Node's
+/// `ModelSchema.ts` reads `@TableColumn({ defaultValue })` (captured by `default_on_create`), never
+/// raw TypeORM `@Column({ default })`. Emitting `default` on a `required: true, default_on_create: false`
+/// column produces a property that is simultaneously in `required` and carries `default`, which
+/// breaks Terraform Plugin Framework schema validation.
 fn column_default_json(col: &PgColumnDescriptor) -> Option<serde_json::Value> {
+    if !col.default_on_create {
+        return None;
+    }
     let raw = col.default_value?.trim();
     if raw.is_empty() || raw == "<fn>" {
         return None;

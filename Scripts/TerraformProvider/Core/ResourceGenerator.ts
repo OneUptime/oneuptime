@@ -222,6 +222,73 @@ export class ResourceGenerator {
   }
 
   /*
+   * Whether generateSchemaAttribute emits a Terraform Plugin Framework scalar
+   * Default (booldefault / numberdefault / stringdefault) for this attribute.
+   * Terraform Plugin Framework strictly forbids Required: true alongside
+   * Default, requires Computed: true alongside Default, and computed-only
+   * attributes (not writable in create or update, or project_id) carry none.
+   */
+  private static hasEmittedScalarDefault(
+    name: string,
+    attr: TerraformAttribute,
+    resource?: TerraformResource,
+  ): boolean {
+    if (attr.default === undefined || attr.default === null) {
+      return false;
+    }
+    const flags: SchemaFlags = ResourceGenerator.getSchemaFlags(
+      name,
+      attr,
+      resource,
+    );
+    if (flags.required || !flags.optional || !flags.computed) {
+      return false;
+    }
+    const isInCreateSchema: boolean = Boolean(
+      resource?.operationSchemas?.create &&
+        Object.prototype.hasOwnProperty.call(
+          resource.operationSchemas.create,
+          name,
+        ),
+    );
+    const isInUpdateSchema: boolean = Boolean(
+      resource?.operationSchemas?.update &&
+        Object.prototype.hasOwnProperty.call(
+          resource.operationSchemas.update,
+          name,
+        ),
+    );
+    return isInCreateSchema || isInUpdateSchema;
+  }
+
+  /*
+   * Whether generateSchemaAttribute emits an empty-collection Default
+   * (listdefault / setdefault) for an optional list or set attribute.
+   * Never emitted on Required or Computed-only attributes.
+   */
+  private static hasEmittedCollectionDefault(
+    name: string,
+    attr: TerraformAttribute,
+    resource: TerraformResource | undefined,
+    collectionType: "list" | "set",
+  ): boolean {
+    if (
+      attr.type !== collectionType ||
+      attr.required ||
+      attr.default !== undefined ||
+      attr.computed
+    ) {
+      return false;
+    }
+    const flags: SchemaFlags = ResourceGenerator.getSchemaFlags(
+      name,
+      attr,
+      resource,
+    );
+    return !flags.required && flags.optional && flags.computed;
+  }
+
+  /*
    * The plan modifier that keeps the state's value where the
    * configuration's means the same thing (StaticFiles/importsettle.go), for
    * an attribute a configuration writes: a timestamp the same instant, a
@@ -1027,87 +1094,36 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
     if (hasDefaultValues) {
       const hasDefaultBools: boolean = Object.entries(resource.schema).some(
         ([name, attr]: [string, any]) => {
-          const isInCreateSchema: boolean = Boolean(
-            resource?.operationSchemas?.create &&
-              Object.prototype.hasOwnProperty.call(
-                resource.operationSchemas.create,
-                name,
-              ),
-          );
-          const isInUpdateSchema: boolean = Boolean(
-            resource?.operationSchemas?.update &&
-              Object.prototype.hasOwnProperty.call(
-                resource.operationSchemas.update,
-                name,
-              ),
-          );
           return (
-            attr.default !== undefined &&
-            attr.default !== null &&
             attr.type === "bool" &&
-            !(
-              attr.default !== undefined &&
-              attr.default !== null &&
-              !isInCreateSchema &&
-              !isInUpdateSchema
+            ResourceGenerator.hasEmittedScalarDefault(
+              this.sanitizeAttributeName(name),
+              attr,
+              resource,
             )
           );
         },
       );
       const hasDefaultNumbers: boolean = Object.entries(resource.schema).some(
         ([name, attr]: [string, any]) => {
-          const isInCreateSchema: boolean = Boolean(
-            resource?.operationSchemas?.create &&
-              Object.prototype.hasOwnProperty.call(
-                resource.operationSchemas.create,
-                name,
-              ),
-          );
-          const isInUpdateSchema: boolean = Boolean(
-            resource?.operationSchemas?.update &&
-              Object.prototype.hasOwnProperty.call(
-                resource.operationSchemas.update,
-                name,
-              ),
-          );
           return (
-            attr.default !== undefined &&
-            attr.default !== null &&
             attr.type === "number" &&
-            !(
-              attr.default !== undefined &&
-              attr.default !== null &&
-              !isInCreateSchema &&
-              !isInUpdateSchema
+            ResourceGenerator.hasEmittedScalarDefault(
+              this.sanitizeAttributeName(name),
+              attr,
+              resource,
             )
           );
         },
       );
       const hasDefaultStrings: boolean = Object.entries(resource.schema).some(
         ([name, attr]: [string, any]) => {
-          const isInCreateSchema: boolean = Boolean(
-            resource?.operationSchemas?.create &&
-              Object.prototype.hasOwnProperty.call(
-                resource.operationSchemas.create,
-                name,
-              ),
-          );
-          const isInUpdateSchema: boolean = Boolean(
-            resource?.operationSchemas?.update &&
-              Object.prototype.hasOwnProperty.call(
-                resource.operationSchemas.update,
-                name,
-              ),
-          );
           return (
-            attr.default !== undefined &&
-            attr.default !== null &&
             attr.type === "string" &&
-            !(
-              attr.default !== undefined &&
-              attr.default !== null &&
-              !isInCreateSchema &&
-              !isInUpdateSchema
+            ResourceGenerator.hasEmittedScalarDefault(
+              this.sanitizeAttributeName(name),
+              attr,
+              resource,
             )
           );
         },
@@ -1142,25 +1158,25 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
       },
     );
 
-    // Check for list types that need default empty lists (excluding computed fields)
-    const hasListDefaults: boolean = Object.values(resource.schema).some(
-      (attr: any) => {
-        return (
-          attr.type === "list" &&
-          !attr.required &&
-          attr.default === undefined &&
-          !attr.computed
+    // Check for list/set types that need default empty collections (never required or computed-only)
+    const hasListDefaults: boolean = Object.entries(resource.schema).some(
+      ([name, attr]: [string, any]) => {
+        return ResourceGenerator.hasEmittedCollectionDefault(
+          this.sanitizeAttributeName(name),
+          attr,
+          resource,
+          "list",
         );
       },
     );
 
-    const hasSetDefaults: boolean = Object.values(resource.schema).some(
-      (attr: any) => {
-        return (
-          attr.type === "set" &&
-          !attr.required &&
-          attr.default === undefined &&
-          !attr.computed
+    const hasSetDefaults: boolean = Object.entries(resource.schema).some(
+      ([name, attr]: [string, any]) => {
+        return ResourceGenerator.hasEmittedCollectionDefault(
+          this.sanitizeAttributeName(name),
+          attr,
+          resource,
+          "set",
         );
       },
     );
@@ -1721,22 +1737,6 @@ ${this.generateValidObjectTypesMap()}
       options.push("CustomType: JSONSubsetType{}");
     }
 
-    // Check if this field is in the create or update schema (for fields with defaults)
-    const isInCreateSchema: boolean = Boolean(
-      resource?.operationSchemas?.create &&
-        Object.prototype.hasOwnProperty.call(
-          resource.operationSchemas.create,
-          name,
-        ),
-    );
-    const isInUpdateSchema: boolean = Boolean(
-      resource?.operationSchemas?.update &&
-        Object.prototype.hasOwnProperty.call(
-          resource.operationSchemas.update,
-          name,
-        ),
-    );
-
     // project_id is inferred from API key authentication, so make it computed-only
     const isProjectIdField: boolean =
       name === "project_id" || name === "projectId";
@@ -1761,17 +1761,11 @@ ${this.generateValidObjectTypesMap()}
       options.push("Sensitive: true");
     }
 
-    // Add default value if available and field is not computed-only
-    if (
-      attr.default !== undefined &&
-      attr.default !== null &&
-      !(
-        attr.default !== undefined &&
-        attr.default !== null &&
-        !isInCreateSchema &&
-        !isInUpdateSchema
-      )
-    ) {
+    /*
+     * Add scalar Default only for Optional+Computed attributes: Terraform Plugin
+     * Framework forbids Default on Required or Computed-only attributes.
+     */
+    if (ResourceGenerator.hasEmittedScalarDefault(name, attr, resource)) {
       if (attr.type === "bool") {
         // Convert various values to boolean
         let boolValue: boolean;
@@ -1795,24 +1789,23 @@ ${this.generateValidObjectTypesMap()}
     }
 
     /*
-     * Add default empty list/set for collection types to avoid null vs empty list/set inconsistencies
-     * Exception: Don't add defaults for computed fields as they should be server-managed
+     * Add default empty list/set for optional collection types to avoid null vs empty list/set
+     * inconsistencies (never on Required or Computed-only attributes).
      */
     if (
-      attr.type === "list" &&
-      !attr.required &&
-      attr.default === undefined &&
-      !attr.computed
+      ResourceGenerator.hasEmittedCollectionDefault(
+        name,
+        attr,
+        resource,
+        "list",
+      )
     ) {
       options.push(
         "Default: listdefault.StaticValue(types.ListValueMust(types.StringType, []attr.Value{}))",
       );
     }
     if (
-      attr.type === "set" &&
-      !attr.required &&
-      attr.default === undefined &&
-      !attr.computed
+      ResourceGenerator.hasEmittedCollectionDefault(name, attr, resource, "set")
     ) {
       options.push(
         "Default: setdefault.StaticValue(types.SetValueMust(types.StringType, []attr.Value{}))",
