@@ -11,9 +11,16 @@ use axum::{Json, Router};
 use bytes::Bytes;
 use flate2::read::GzDecoder;
 use flate2::{Compression, GzBuilder};
+use moka::notification::RemovalCause;
 use moka::sync::Cache as SyncCache;
+use ou_runtime::app_metrics::cache::{
+    count_cache_eviction, count_cache_lookups, CacheOutcome, CacheTier, EvictionReason,
+};
 use ou_schema_ir::{
-    is_after_create_column_kept_from_updates, ChColumnDescriptor, ChTableDescriptor,
+    effective_pg_column_create_permissions, effective_pg_column_read_permissions,
+    effective_pg_column_update_permissions, is_after_create_column_kept_from_updates,
+    is_api_excluded_permissions, is_pg_column_required_in_create_schema,
+    is_pg_relation_required_in_create_schema, ChColumnDescriptor, ChTableDescriptor,
     PgColumnDescriptor, PgTableDescriptor, CH_TABLES, PG_TABLES,
 };
 use serde::{Deserialize, Serialize};
@@ -213,10 +220,7 @@ impl QueryOperatorFamily {
 /// Returns `true` if an operation should be omitted from OpenAPI docs:
 /// empty permissions OR every permission is `Public` / `CurrentUser`.
 pub fn should_exclude_api_for_permissions(permissions: &[&str]) -> bool {
-    permissions.is_empty()
-        || permissions
-            .iter()
-            .all(|&p| p == "Public" || p == "CurrentUser")
+    is_api_excluded_permissions(permissions)
 }
 
 /// Maps a model's table name to its deterministic API resource category (`?group=`).
@@ -365,18 +369,6 @@ const API_SINGULAR_NAMES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Initial state/status columns marked `isDefaultValueColumn: true` + `ServerOwned.AfterCreate`
-/// without a SQL `DEFAULT`: OneUptime fills in the project's default state/status on create, so
-/// API and Terraform clients may omit them (`ModelSchema.ts`).
-const SERVER_DEFAULTED_AFTER_CREATE_COLUMNS: &[(&str, &str)] = &[
-    ("Alert", "currentAlertStateId"),
-    ("AlertEpisode", "currentAlertStateId"),
-    ("Incident", "currentIncidentStateId"),
-    ("IncidentEpisode", "currentIncidentStateId"),
-    ("Monitor", "currentMonitorStatusId"),
-    ("ScheduledMaintenance", "currentScheduledMaintenanceStateId"),
-];
-
 /// Built-in enum values for `TableColumnType::CustomFieldType` (`ModelSchema.ts`).
 const CUSTOM_FIELD_TYPE_VALUES: &[&str] = &[
     "Text",
@@ -458,69 +450,6 @@ pub fn api_singular_name(table_name: &'static str, singular_name: &'static str) 
     } else {
         table_name
     }
-}
-
-fn is_server_defaulted_after_create(table_name: &str, column_name: &str) -> bool {
-    SERVER_DEFAULTED_AFTER_CREATE_COLUMNS
-        .iter()
-        .any(|(t, c)| *t == table_name && *c == column_name)
-}
-
-/// Rule columns from `RuleBaseModel` whose permissions inherit the concrete rule's table ACL
-/// (`ts_sdk.rs` parity).
-const RULE_CRITERIA_COLUMN: &str = "criteria";
-const RULE_EMPTIED_LIMITS_COLUMN: &str = "emptiedLimits";
-
-/// On-call rule columns from `OnCallRuleBaseModel` whose permissions inherit the concrete rule's
-/// table ACL (`ts_sdk.rs` parity).
-const ON_CALL_RULE_COLUMNS: [&str; 6] = [
-    "whenToPage",
-    "workingHours",
-    "workingHoursTimezone",
-    "workingHoursHolidayCalendarId",
-    "aiHoldTimeInMinutes",
-    "pageAs",
-];
-
-fn is_rule_model(table: &PgTableDescriptor) -> bool {
-    table.find_column(RULE_CRITERIA_COLUMN).is_some()
-        && table.find_column(RULE_EMPTIED_LIMITS_COLUMN).is_some()
-}
-
-fn is_on_call_rule_model(table: &PgTableDescriptor) -> bool {
-    ON_CALL_RULE_COLUMNS
-        .iter()
-        .all(|name| table.find_column(name).is_some())
-}
-
-fn effective_column_create_permissions(
-    table: &PgTableDescriptor,
-    col: &PgColumnDescriptor,
-) -> &'static [&'static str] {
-    if (is_rule_model(table) && col.name == RULE_CRITERIA_COLUMN)
-        || (is_on_call_rule_model(table) && ON_CALL_RULE_COLUMNS.contains(&col.name))
-    {
-        return table.create_permissions();
-    }
-    if is_rule_model(table) && col.name == RULE_EMPTIED_LIMITS_COLUMN {
-        return &[];
-    }
-    col.create_permissions()
-}
-
-fn effective_column_update_permissions(
-    table: &PgTableDescriptor,
-    col: &PgColumnDescriptor,
-) -> &'static [&'static str] {
-    if (is_rule_model(table) && col.name == RULE_CRITERIA_COLUMN)
-        || (is_on_call_rule_model(table) && ON_CALL_RULE_COLUMNS.contains(&col.name))
-    {
-        return table.update_permissions();
-    }
-    if is_rule_model(table) && col.name == RULE_EMPTIED_LIMITS_COLUMN {
-        return &[];
-    }
-    col.update_permissions()
 }
 
 fn is_written_only_by_oneuptime(col: &PgColumnDescriptor) -> bool {
@@ -710,13 +639,7 @@ fn is_readable_column(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bo
             .map_or_else(|| table.read_permissions(), |c| c.read_permissions());
         return readers.iter().any(|&p| p != "Public");
     }
-    if (is_rule_model(table)
-        && (col.name == RULE_CRITERIA_COLUMN || col.name == RULE_EMPTIED_LIMITS_COLUMN))
-        || (is_on_call_rule_model(table) && ON_CALL_RULE_COLUMNS.contains(&col.name))
-    {
-        return !table.read_permissions().is_empty();
-    }
-    !col.read_permissions().is_empty()
+    !effective_pg_column_read_permissions(table, col).is_empty()
 }
 
 fn relation_tag_for_table(target_table: &'static str) -> &'static str {
@@ -1788,21 +1711,16 @@ pub fn generate_openapi_spec(
                 && !is_written_only_by_oneuptime(col)
                 && !BASE_SHARED_COLUMNS.contains(&col.name);
             if writable {
-                let create_perms = effective_column_create_permissions(table, col);
+                let create_perms = effective_pg_column_create_permissions(table, col);
                 if !should_exclude_api_for_permissions(create_perms) {
                     create_props.insert(col.name.to_string(), prop_schema.clone());
-                    let is_required_on_create = col.required
-                        && col.name != "projectId"
-                        && col.column_type != Some("Slug")
-                        && col.default_value.is_none()
-                        && !is_server_defaulted_after_create(table.table_name, col.name);
-                    if is_required_on_create {
+                    if is_pg_column_required_in_create_schema(table, col) {
                         create_required.push(serde_json::Value::String(col.name.to_string()));
                     }
                 }
                 // A column OneUptime keeps once the record exists is in the update schema once
                 // the record's update hooks move the record for it, as Node's service did.
-                let update_perms = effective_column_update_permissions(table, col);
+                let update_perms = effective_pg_column_update_permissions(table, col);
                 if !should_exclude_api_for_permissions(update_perms)
                     && !is_after_create_column_kept_from_updates(table.table_name, col)
                 {
@@ -1840,6 +1758,10 @@ pub fn generate_openapi_spec(
                         editable_m2m_lists.push(rel.property_name);
                         create_props.insert(rel.property_name.to_string(), prop_schema.clone());
                         update_props.insert(rel.property_name.to_string(), prop_schema);
+                        if is_pg_relation_required_in_create_schema(rel) {
+                            create_required
+                                .push(serde_json::Value::String(rel.property_name.to_string()));
+                        }
                     }
                 }
             } else if rel.relation_type == "many-to-one" && !rel.read_permissions().is_empty() {
@@ -2620,6 +2542,15 @@ impl OpenApiHttpState {
             spec_version,
             cache: SyncCache::builder()
                 .max_capacity(OPENAPI_SPEC_CACHE_MAX_ENTRIES)
+                .eviction_listener(|_k, _v, cause| match cause {
+                    RemovalCause::Size => {
+                        count_cache_eviction(CacheTier::MemoryLru, EvictionReason::Capacity, 1);
+                    }
+                    RemovalCause::Expired => {
+                        count_cache_eviction(CacheTier::MemoryLru, EvictionReason::Ttl, 1);
+                    }
+                    RemovalCause::Explicit | RemovalCause::Replaced => {}
+                })
                 .build(),
         }
     }
@@ -2640,8 +2571,10 @@ impl OpenApiHttpState {
             format!("{}|{}", version.as_str(), group_key)
         };
         if let Some(hit) = self.cache.get(&cache_key) {
+            count_cache_lookups(CacheTier::MemoryLru, CacheOutcome::Hit, 1);
             return Ok(hit);
         }
+        count_cache_lookups(CacheTier::MemoryLru, CacheOutcome::Miss, 1);
         let generated = generate_openapi_spec(&OpenApiBuildOptions {
             version,
             api_version: self.api_version.clone(),
@@ -3774,6 +3707,67 @@ mod tests {
         assert_eq!(v31_doc["openapi"], "3.1.0");
         assert!(v31_doc.get("jsonSchemaDialect").is_some());
 
+        Ok(())
+    }
+
+    #[test]
+    fn every_pg_create_schema_required_matches_node_model_schema(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let golden: BTreeMap<String, Vec<String>> = serde_json::from_str(include_str!(
+            "../tests/fixtures/node_pg_create_schema_required.json"
+        ))?;
+        assert!(
+            golden.len() >= 480,
+            "expected golden fixture for all creatable PG models, got {}",
+            golden.len()
+        );
+
+        let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+        let schemas = spec.document["components"]["schemas"]
+            .as_object()
+            .ok_or("components.schemas object")?;
+
+        let mut actual: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (schema_name, schema) in schemas {
+            if let Some(table_name) = schema_name.strip_suffix("CreateSchema") {
+                let mut req: Vec<String> = schema
+                    .get("required")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(ToString::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                req.sort();
+                actual.insert(table_name.to_string(), req);
+            }
+        }
+
+        let mut diffs = Vec::new();
+        for (table_name, expected_req) in &golden {
+            match actual.get(table_name) {
+                Some(got_req) if got_req == expected_req => {}
+                Some(got_req) => diffs.push(format!(
+                    "{table_name}: expected {expected_req:?}, got {got_req:?}"
+                )),
+                None => diffs.push(format!("{table_name}: missing CreateSchema in Rust spec")),
+            }
+        }
+        for table_name in actual.keys() {
+            if !golden.contains_key(table_name) {
+                diffs.push(format!(
+                    "{table_name}: unexpected CreateSchema not in Node golden"
+                ));
+            }
+        }
+        assert!(
+            diffs.is_empty(),
+            "OpenAPI CreateSchema.required drifted from Node's ModelSchema ({} diffs):\n{}",
+            diffs.len(),
+            diffs.join("\n")
+        );
         Ok(())
     }
 }

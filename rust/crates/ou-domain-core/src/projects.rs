@@ -3,6 +3,7 @@
 //! and `TeamMemberAPI`.
 
 use crate::billing_projects;
+use crate::hooks::SCIM_PUSH_GROUPS_DELETE_MEMBER_MESSAGE;
 use crate::reauthentication;
 use crate::sign_in_clearing;
 use crate::state::{
@@ -11,8 +12,8 @@ use crate::state::{
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_master_admin,
-    assert_permitted_in_project, assert_tenant_scoped, authenticate, holds_any_of, no_cache_json,
-    no_store_json, parse_json_object, parse_uuid, DomainError,
+    assert_permitted_in_project, assert_tenant_scoped, authenticate, domain_error_from_auth,
+    holds_any_of, no_cache_json, no_store_json, parse_json_object, parse_uuid, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -274,12 +275,14 @@ pub(crate) async fn enforce_team_minimum_member_invariant(
     Ok(())
 }
 
-/// Removes a user from all teams in `project_id`, enforcing `shouldHaveAtLeastOneMember`,
-/// and runs leave-project cleanup (`#14486` Finding 5) on PostgreSQL.
+/// Removes a user from all teams in `project_id`, enforcing SCIM Push Groups
+/// (`TeamMemberService.onBeforeDelete`) and `shouldHaveAtLeastOneMember`,
+/// and runs leave-project cleanup (`#14486` Finding 5, `#14498`) on PostgreSQL.
 pub(crate) async fn remove_user_memberships_in_project(
     state: &CoreDomainState,
     project_id: &str,
     target_user_id: &str,
+    is_root: bool,
 ) -> Result<usize, DomainError> {
     let members = state.store.list_team_members_in_project(project_id).await?;
     let matching: Vec<&TeamMemberRecord> = members
@@ -292,6 +295,29 @@ pub(crate) async fn remove_user_memberships_in_project(
         .collect();
     if matching.is_empty() {
         return Ok(0);
+    }
+    if !is_root {
+        if let (Some(pool), Ok(project_uuid)) =
+            (state.store.pg_pool(), Uuid::parse_str(project_id.trim()))
+        {
+            let push_groups_enabled: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS (
+                       SELECT 1 FROM "ProjectSCIM"
+                       WHERE "projectId" = $1
+                         AND "enablePushGroups" = true
+                         AND "deletedAt" IS NULL
+                   )"#,
+            )
+            .bind(project_uuid)
+            .fetch_one(pool)
+            .await
+            .map_err(|err| DomainError::Internal(err.to_string()))?;
+            if push_groups_enabled {
+                return Err(DomainError::BadData(
+                    SCIM_PUSH_GROUPS_DELETE_MEMBER_MESSAGE.to_string(),
+                ));
+            }
+        }
     }
     let to_remove: Vec<String> = matching.iter().map(|m| m.id.to_ascii_lowercase()).collect();
     let team_ids: Vec<String> = matching
@@ -3353,7 +3379,10 @@ fn build_invitation_mail_service(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         pg_cfg,
     ));
-    let store = Arc::new(PgEmailStore::new(pg_service));
+    let store = Arc::new(
+        PgEmailStore::new(pg_service)
+            .with_enterprise_features(Arc::clone(&state.enterprise_features)),
+    );
     let transports = Arc::new(ProviderMailTransports::new(
         Arc::new(LocalCacheBackend::new(16)),
         EgressPolicy::new(true),
@@ -3423,18 +3452,6 @@ async fn resend_invitation(
         ));
     }
 
-    let Some(pool) = state.store.pg_pool() else {
-        // In-memory unit tests without a live PG/mail configuration preserve the legacy
-        // local state update.
-        member.invitation_email_sent = true;
-        state.store.upsert_team_member(member.clone()).await?;
-        return Ok(Json(json!({
-            "teamMemberId": member.id,
-            "email": member.email,
-            "sent": true,
-        })));
-    };
-
     let user = match member.user_id.as_deref() {
         Some(uid) if !uid.trim().is_empty() => state.store.get_user(uid).await?,
         _ => None,
@@ -3447,23 +3464,62 @@ async fn resend_invitation(
             .unwrap_or_default()
     };
 
+    // Enforce Node's per-project and global invitation limits (`assertTeamMaySend`)
+    // before sending or marking the resend sent.
+    let invitation_permit = if to_email.is_empty() {
+        None
+    } else {
+        Some(
+            state
+                .message_limits
+                .assert_project_may_invite(&project_id, &to_email)
+                .await
+                .map_err(domain_error_from_auth)?,
+        )
+    };
+
+    let Some(pool) = state.store.pg_pool() else {
+        // In-memory unit tests without a live PG/mail configuration preserve the legacy
+        // local state update.
+        member.invitation_email_sent = true;
+        if let Err(err) = state.store.upsert_team_member(member.clone()).await {
+            if let Some(permit) = invitation_permit {
+                state.message_limits.give_back_invitation(permit).await;
+            }
+            return Err(err);
+        }
+        return Ok(Json(json!({
+            "teamMemberId": member.id,
+            "email": member.email,
+            "sent": true,
+        })));
+    };
+
     let sent = if to_email.is_empty() {
         false
     } else {
-        let project_name = state
-            .store
-            .get_project(&project_id)
-            .await?
-            .map(|p| p.name)
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| "OneUptime".to_string());
+        let project_name = match state.store.get_project(&project_id).await {
+            Ok(project) => project
+                .map(|p| p.name)
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| "OneUptime".to_string()),
+            Err(err) => {
+                if let Some(permit) = invitation_permit {
+                    state.message_limits.give_back_invitation(permit).await;
+                }
+                return Err(err);
+            }
+        };
         let invited_by_name = match props.user_id.as_deref() {
-            Some(uid) if !uid.trim().is_empty() => state
-                .store
-                .get_user(uid)
-                .await?
-                .map(|u| u.name)
-                .filter(|n| !n.trim().is_empty()),
+            Some(uid) if !uid.trim().is_empty() => match state.store.get_user(uid).await {
+                Ok(inviter) => inviter.map(|u| u.name).filter(|n| !n.trim().is_empty()),
+                Err(err) => {
+                    if let Some(permit) = invitation_permit {
+                        state.message_limits.give_back_invitation(permit).await;
+                    }
+                    return Err(err);
+                }
+            },
             _ => None,
         };
         let home_url = format!(
@@ -3483,10 +3539,16 @@ async fn resend_invitation(
             let expires_at_ms = now_ms
                 .saturating_add(INVITATION_SSO_SIGN_IN_EXPIRY_DAYS.saturating_mul(86_400_000));
             if let Some(ref uid) = member.user_id {
-                state
+                if let Err(err) = state
                     .store
                     .save_registration_token(uid, &to_email, &token, expires_at_ms)
-                    .await?;
+                    .await
+                {
+                    if let Some(permit) = invitation_permit {
+                        state.message_limits.give_back_invitation(permit).await;
+                    }
+                    return Err(err);
+                }
             }
             let expires_at_unix = expires_at_ms / 1_000;
             let signing_key =
@@ -3750,7 +3812,8 @@ async fn remove_user_from_project(
         .and_then(Value::as_str)
         .ok_or_else(|| DomainError::BadData("userId is required.".to_string()))?;
     let target_uid = parse_uuid(user_id_raw, "Invalid userId.")?;
-    let removed = remove_user_memberships_in_project(&state, &project_id, &target_uid).await?;
+    let removed =
+        remove_user_memberships_in_project(&state, &project_id, &target_uid, props.is_root).await?;
     Ok(Json(json!({
         "projectId": project_id,
         "userId": target_uid,
@@ -5250,18 +5313,58 @@ async fn register_open_source_deployment(
     if !is_valid_install_url(&instance_url) || is_reserved_email(&email) {
         return Ok(no_cache_json(json!({})));
     }
+    let version = str_field("oneuptimeVersion").unwrap_or_else(|| "unknown".to_string());
+    let name = str_field("name");
+    let company_name = str_field("companyName");
+    let company_phone = str_field("companyPhoneNumber");
     if let Some(pool) = state.store.pg_pool() {
-        let version = str_field("oneuptimeVersion").unwrap_or_else(|| "unknown".to_string());
         record_open_source_deployment_pg(
             pool,
             &instance_url,
             &version,
             (!email.is_empty()).then_some(email.as_str()),
-            str_field("name").as_deref(),
-            str_field("companyName").as_deref(),
-            str_field("companyPhoneNumber").as_deref(),
+            name.as_deref(),
+            company_name.as_deref(),
+            company_phone.as_deref(),
         )
         .await?;
+    }
+    if let Some(webhook_url) = state.config.open_source_deployment_webhook_url.clone() {
+        let payload = json!({
+            "email": email,
+            "name": name.unwrap_or_default(),
+            "companyName": company_name.unwrap_or_default(),
+            "companyPhoneNumber": company_phone.unwrap_or_default(),
+            "oneuptimeVersion": version,
+            "instanceUrl": instance_url,
+        });
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let http = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+                    .timeout(std::time::Duration::from_secs(15))
+                    .build()
+                    .unwrap_or_else(|_| {
+                        ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+                            .build()
+                            .unwrap_or_default()
+                    });
+                match http.post(&webhook_url).json(&payload).send().await {
+                    Ok(resp) if !resp.status().is_success() => {
+                        tracing::error!(
+                            status = resp.status().as_u16(),
+                            "OpenSourceDeployment webhook delivery returned non-2xx"
+                        );
+                    }
+                    Err(err) => {
+                        tracing::error!(
+                            error = %err.without_url(),
+                            "OpenSourceDeployment webhook delivery failed"
+                        );
+                    }
+                    Ok(_) => {}
+                }
+            });
+        }
     }
     Ok(no_cache_json(json!({})))
 }

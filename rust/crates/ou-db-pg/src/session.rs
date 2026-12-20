@@ -81,6 +81,7 @@ mod tests {
     fn session() -> PostgresSessionSettings {
         PostgresSessionSettings {
             statement_timeout_ms: 1_500,
+            query_timeout_ms: 6_500,
             lock_timeout_ms: 1_234,
             idle_in_transaction_session_timeout_ms: 60_000,
             idle_session_timeout_ms: 300_000,

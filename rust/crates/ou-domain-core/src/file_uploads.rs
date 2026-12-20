@@ -240,5 +240,5 @@ fn is_truthy(value: Option<&Value>) -> bool {
 /// byte-order mark, but not U+0085, which Rust's `char::is_whitespace`
 /// counts.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+    ou_config::js::trim(text)
 }

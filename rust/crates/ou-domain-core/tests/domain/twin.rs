@@ -681,7 +681,7 @@ async fn acquire(admin_url: &str) -> Result<Option<(PgConnection, String)>, Doma
 /// copies the template, for a bounded while.
 async fn copy_template(admin_url: &str, template: &str, name: &str) -> Result<(), DomainError> {
     let statement = format!(
-        "CREATE DATABASE {} TEMPLATE {} STRATEGY FILE_COPY",
+        "CREATE DATABASE {} TEMPLATE {} STRATEGY WAL_LOG",
         ou_testkit::quote_pg_ident(name),
         ou_testkit::quote_pg_ident(template)
     );

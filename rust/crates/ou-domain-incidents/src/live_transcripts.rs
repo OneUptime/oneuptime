@@ -24,9 +24,6 @@ use crate::state::{
     TRANSCRIPT_NOT_ASKED_MESSAGE, TRANSCRIPT_NOT_ASKED_REASON,
 };
 
-/// Prefix of values encrypted by OneUptime (`ENCRYPTED_VALUE_PREFIX`).
-const ENCRYPTED_VALUE_PREFIX: &str = "U2FsdGVkX1";
-
 /// Timeout for outbound video-provider transcript API requests.
 const TRANSCRIPT_FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -128,7 +125,7 @@ impl PgTranscriptProvider {
         if trimmed.is_empty() {
             return None;
         }
-        let plain = if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) {
+        let plain = if trimmed.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
             ou_crypto::decrypt_with_rotation(
                 trimmed,
                 &self.encryption_secret,

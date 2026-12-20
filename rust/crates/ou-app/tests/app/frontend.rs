@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use axum::http::{HeaderMap, HeaderValue, Method, Uri};
 use axum::response::Response;
 use http_body_util::BodyExt;
+use ou_app::docs_site_links::AppDocsSiteLinks;
 use ou_app::enterprise::EnterpriseError;
 use ou_app::frontend::env::{
     FrontendEnvironment, HELP_AND_SUPPORT_ENVIRONMENT_KEY, PRODUCT_BRANDING_ENVIRONMENT_KEY,
@@ -16,11 +17,29 @@ use ou_app::frontend::{
     is_sign_in_page_path, FirstAccount, Frontend, FrontendHost, FrontendSettings, PublicPages,
     NOINDEX_ROBOTS_DIRECTIVE, REGISTER_PAGE_PATH,
 };
+use ou_app::licensing::{
+    server_features, EnterpriseLicenseFeatures, EnterpriseLicenseSnapshot, EnterpriseLicenseStatus,
+    EnterpriseLicensing, LicensingRelay, SeatUsage,
+};
 use ou_config::EnvSource;
+use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_frontend_host::site_links::DocsSiteLinksReader;
 use ou_frontend_host::spa::{InMemoryFrontendResolver, ProductBranding};
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_service::{
+    EmailSendError, EmailSendOptions, MailService, MailTransports, OutgoingEmail,
+};
+use ou_notifications::email_settings::{
+    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
 use ou_security::ClientIpResolver;
-use serde_json::{json, Value};
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::time::Duration;
+use uuid::Uuid;
 
 use crate::support::{
     admin_access, image, insert_unchecked, unreachable_pool, write, TestResult, PLACEHOLDER,
@@ -577,5 +596,269 @@ async fn enterprise_branding_and_help_and_support_are_carried_in_frontend_env() 
     let oss_vars = oss_env.variables_for(true).await;
     assert!(!oss_vars.contains_key(PRODUCT_BRANDING_ENVIRONMENT_KEY));
     assert!(!oss_vars.contains_key(HELP_AND_SUPPORT_ENVIRONMENT_KEY));
+    Ok(())
+}
+
+#[derive(Debug)]
+struct SwitchableLicensing {
+    snapshot: Mutex<EnterpriseLicenseSnapshot>,
+}
+
+impl SwitchableLicensing {
+    fn new(snapshot: EnterpriseLicenseSnapshot) -> Self {
+        Self {
+            snapshot: Mutex::new(snapshot),
+        }
+    }
+
+    fn set(&self, snapshot: EnterpriseLicenseSnapshot) {
+        *self.snapshot.lock() = snapshot;
+    }
+}
+
+#[async_trait]
+impl EnterpriseLicensing for SwitchableLicensing {
+    async fn snapshot(&self) -> Result<EnterpriseLicenseSnapshot, DbError> {
+        Ok(self.snapshot.lock().clone())
+    }
+
+    fn cached_snapshot(&self) -> Option<EnterpriseLicenseSnapshot> {
+        Some(self.snapshot.lock().clone())
+    }
+
+    async fn seat_usage(&self) -> Result<Option<SeatUsage>, DbError> {
+        Ok(None)
+    }
+
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), DbError> {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+struct CapturedMail(Mutex<Vec<EmailMessage>>);
+
+#[derive(Debug)]
+struct CapturingTransport(Arc<CapturedMail>);
+
+#[async_trait]
+impl MailTransport for CapturingTransport {
+    fn provider_name(&self) -> &'static str {
+        "Capturing"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.0 .0.lock().push(message.clone());
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl MailTransports for CapturingTransport {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(CapturingTransport(Arc::clone(&self.0))))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(CapturingTransport(Arc::clone(&self.0)))
+    }
+}
+
+/// Help & Support custom links and support address apply ONLY while
+/// `EnterpriseFeature.HelpAndSupport` is active, reverting to OneUptime's defaults in `env.js`,
+/// docs links, and account emails once an Enterprise license lapses past grace (and on Community
+/// Edition) (`#14825`).
+#[tokio::test]
+async fn help_and_support_falls_back_to_defaults_when_enterprise_license_lapses() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+
+    // Seed GlobalConfig with SMTP settings + custom Help and Support supportEmail.
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version", "createdAt", "updatedAt")
+           VALUES ($1, 1, NOW(), NOW()) ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "emailServerType" = 'Custom SMTP',
+               "smtpHost" = 'smtp.example.test',
+               "smtpPort" = 587,
+               "smtpFromEmail" = 'alerts@acme.test',
+               "smtpFromName" = 'OneUptime',
+               "helpAndSupport" = '{"supportEmail":{"choice":"email","value":"help@acme.test"}}'::jsonb
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+
+    let active_snapshot = EnterpriseLicenseSnapshot {
+        status: EnterpriseLicenseStatus::Valid,
+        features: EnterpriseLicenseFeatures::All,
+        grace_ends_at: Some(chrono::Utc::now() + chrono::Duration::days(30)),
+        ..EnterpriseLicenseSnapshot::missing(None)
+    };
+    let lapsed_snapshot = EnterpriseLicenseSnapshot {
+        status: EnterpriseLicenseStatus::Expired,
+        features: EnterpriseLicenseFeatures::All,
+        grace_ends_at: Some(chrono::Utc::now() - chrono::Duration::days(1)),
+        ..EnterpriseLicenseSnapshot::missing(None)
+    };
+    let licensing = Arc::new(SwitchableLicensing::new(active_snapshot.clone()));
+    let relay = LicensingRelay::new();
+    relay.set(Arc::clone(&licensing) as Arc<dyn EnterpriseLicensing>);
+    let enterprise_features = server_features(true, false, relay);
+
+    let env = EnvSource::from_pairs([
+        ("VAPID_PUBLIC_KEY", "configured-public"),
+        ("VAPID_PRIVATE_KEY", concat!("configured-", "private")),
+    ]);
+    let module: Arc<dyn ou_app::EnterpriseModule> = Arc::new(BrandedEnterpriseBuild);
+    let enterprise = ou_app::edition::decide(&env, Some(Arc::clone(&module)))?;
+
+    // 1. Frontend env.js: active license carries custom HELP_AND_SUPPORT; lapsed drops it.
+    let frontend = FrontendEnvironment::new(&env, &[], pool.clone())
+        .with_edition(&env, &enterprise)
+        .with_enterprise_features(Arc::clone(&enterprise_features));
+    assert!(frontend
+        .variables_for(true)
+        .await
+        .contains_key(HELP_AND_SUPPORT_ENVIRONMENT_KEY));
+
+    // 2. Docs site links: active hides GitHub and uses custom helpLink; lapsed restores defaults.
+    let docs_links =
+        AppDocsSiteLinks::new(Some(module), Arc::new(InMemoryFrontendResolver::default()))
+            .with_enterprise_features(Arc::clone(&enterprise_features));
+    let active_docs = docs_links
+        .links(&HeaderMap::new())
+        .await
+        .ok_or("expected docs links")?;
+    assert!(!active_docs.is_github_shown);
+    assert_eq!(
+        active_docs.support_url.as_deref(),
+        Some("https://docs.acme.test/help")
+    );
+
+    // 3. Account email: active license renders the custom support email address.
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let outbox = Arc::new(CapturedMail::default());
+    let mail = MailService::new(
+        Arc::new(
+            PgEmailStore::new(Arc::clone(&pg_service))
+                .with_enterprise_features(Arc::clone(&enterprise_features)),
+        ),
+        Arc::new(CapturingTransport(Arc::clone(&outbox))),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: false,
+            server_support_email: None,
+            year: None,
+        },
+        "https://oneuptime.example.test/admin".to_string(),
+    );
+    async fn send_account_email(mailer: &MailService) -> Result<(), EmailSendError> {
+        let mut vars = Map::new();
+        vars.insert("signInUrl".to_string(), json!("https://acme.test/accounts"));
+        let email = OutgoingEmail {
+            to_email: "ada@acme.test".to_string(),
+            envelope: EmailEnvelope {
+                subject: "Welcome".to_string(),
+                is_subject_literal: true,
+                template_type: Some("SignupAccountReadyEmail.hbs".to_string()),
+                vars,
+                body: Some(String::new()),
+                language: None,
+            },
+            ..OutgoingEmail::default()
+        };
+        mailer.send(&email, &EmailSendOptions::default()).await
+    }
+
+    send_account_email(&mail).await?;
+    let active_body = outbox
+        .0
+        .lock()
+        .last()
+        .map(|m| m.html.clone())
+        .ok_or("missing active account email")?;
+    assert!(
+        active_body.contains("help@acme.test"),
+        "expected custom support email when license active, got: {active_body}"
+    );
+
+    // Now the Enterprise license lapses past grace.
+    licensing.set(lapsed_snapshot);
+
+    assert!(
+        !frontend
+            .variables_for(true)
+            .await
+            .contains_key(HELP_AND_SUPPORT_ENVIRONMENT_KEY),
+        "lapsed license must not emit custom HELP_AND_SUPPORT in env.js"
+    );
+    let lapsed_docs = docs_links
+        .links(&HeaderMap::new())
+        .await
+        .ok_or("expected lapsed docs links")?;
+    assert!(lapsed_docs.is_github_shown);
+    assert_eq!(lapsed_docs.support_url.as_deref(), Some("/support"));
+
+    // Account email must immediately drop the custom support address (even within cache TTL).
+    send_account_email(&mail).await?;
+    let lapsed_body = outbox
+        .0
+        .lock()
+        .last()
+        .map(|m| m.html.clone())
+        .ok_or("missing lapsed account email")?;
+    assert!(
+        !lapsed_body.contains("help@acme.test"),
+        "lapsed license must revert account email support address to defaults, got: {lapsed_body}"
+    );
+
+    // Renewing restores custom support address immediately.
+    licensing.set(active_snapshot);
+    send_account_email(&mail).await?;
+    let renewed_body = outbox
+        .0
+        .lock()
+        .last()
+        .map(|m| m.html.clone())
+        .ok_or("missing renewed account email")?;
+    assert!(renewed_body.contains("help@acme.test"));
+
+    // Community Edition never reads GlobalConfig.helpAndSupport even when populated.
+    let community_outbox = Arc::new(CapturedMail::default());
+    let community_mail = MailService::new(
+        Arc::new(PgEmailStore::new(pg_service)),
+        Arc::new(CapturingTransport(Arc::clone(&community_outbox))),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: false,
+            server_support_email: None,
+            year: None,
+        },
+        "https://oneuptime.example.test/admin".to_string(),
+    );
+    send_account_email(&community_mail).await?;
+    let community_body = community_outbox
+        .0
+        .lock()
+        .last()
+        .map(|m| m.html.clone())
+        .ok_or("missing community email")?;
+    assert!(!community_body.contains("help@acme.test"));
+
     Ok(())
 }

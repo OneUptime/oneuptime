@@ -13,6 +13,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_db_pg::enterprise_features::{
+    help_and_support_is_active, CommunityEditionFeatures, EnterpriseFeatures,
+};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -76,11 +79,18 @@ pub trait EmailStore: NotificationRecords {
     }
 
     /// Loads saved Enterprise product branding and self-hosted support email from
-    /// `GlobalConfig` (`#14452` Finding 5).
+    /// `GlobalConfig` (`#14452` Finding 5, `#14825`).
     async fn saved_email_branding(
         &self,
     ) -> Result<Option<(EmailBranding, Option<String>)>, DbError> {
         Ok(None)
+    }
+
+    /// Whether Enterprise Help & Support customisation is currently active for this server
+    /// (`#14825`): used by `MailService` to avoid serving a cached custom support address
+    /// after an Enterprise license lapses (or withholding one after it renews).
+    fn is_help_and_support_active(&self) -> bool {
+        false
     }
 }
 
@@ -157,16 +167,64 @@ const SETTINGS_COLUMNS: [&str; 35] = [
 ];
 
 /// The email store on PostgreSQL, through the server's [`PgService`].
+/// Reads the server's own support email address from `GlobalConfig.helpAndSupport`
+/// matching Node's `HelpAndSupportServerSettings.getOwnSupportEmail()` /
+/// `getOwnSupportEmailAddress` (`#14825`): returns `Some(address)` only when
+/// `supportEmail.choice == "email"` and `supportEmail.value` is a valid help email address
+/// with no unsafe or control characters.
+pub fn parse_own_support_email(help_and_support: &Value) -> Option<String> {
+    let entry = help_and_support.get("supportEmail")?.as_object()?;
+    if entry.get("choice").and_then(Value::as_str) != Some("email") {
+        return None;
+    }
+    let raw = entry.get("value").and_then(Value::as_str)?;
+    let address = raw.trim();
+    if address.is_empty()
+        || address.chars().any(|c| {
+            c.is_whitespace()
+                || matches!(c, '"' | '\'' | '<' | '>' | '`' | '\\')
+                || c < '\u{20}'
+                || ('\u{7f}'..='\u{9f}').contains(&c)
+        })
+    {
+        return None;
+    }
+    let (local, domain) = address.split_once('@')?;
+    if local.is_empty()
+        || domain.is_empty()
+        || domain.contains('@')
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+    {
+        return None;
+    }
+    Some(address.to_lowercase())
+}
+
 #[derive(Debug, Clone)]
 pub struct PgEmailStore {
     service: Arc<PgService>,
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
 }
 
 impl PgEmailStore {
     /// The store reading and writing through `service`: the server's one `PgService`,
-    /// which holds the encryption secret and runs every model's hooks.
+    /// which holds the encryption secret and runs every model's hooks. Defaults to
+    /// [`CommunityEditionFeatures`] so `GlobalConfig.helpAndSupport` never applies unless
+    /// an Enterprise server attaches its live [`EnterpriseFeatures`] (`#14825`).
     pub fn new(service: Arc<PgService>) -> Self {
-        Self { service }
+        Self {
+            service,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
+        }
+    }
+
+    /// Attaches the server's live [`EnterpriseFeatures`] so `GlobalConfig.helpAndSupport`
+    /// is read only while `EnterpriseFeature.HelpAndSupport` is active (`#14825`).
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
+        self
     }
 }
 
@@ -361,16 +419,11 @@ impl EmailStore for PgEmailStore {
                 || u.starts_with("data:image/jpeg;base64,")
                 || u.starts_with("data:image/gif;base64,")
         });
-        let support_email = row
-            .get("helpAndSupport")
-            .and_then(|v| {
-                v.get("supportEmail")
-                    .or_else(|| v.get("email"))
-                    .and_then(Value::as_str)
-            })
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
+        let support_email = if help_and_support_is_active(self.enterprise_features.as_ref()) {
+            row.get("helpAndSupport").and_then(parse_own_support_email)
+        } else {
+            None
+        };
         if product_name.is_none()
             && website_url.is_none()
             && logo_url.is_none()
@@ -386,6 +439,10 @@ impl EmailStore for PgEmailStore {
             },
             support_email,
         )))
+    }
+
+    fn is_help_and_support_active(&self) -> bool {
+        help_and_support_is_active(self.enterprise_features.as_ref())
     }
 }
 

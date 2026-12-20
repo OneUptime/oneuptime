@@ -2623,7 +2623,7 @@ fn is_queue_name(queue: &str) -> bool {
 
 /// Text quoted for ClickHouse (`quoteClickhouseString`).
 fn quote_clickhouse_string(text: &str) -> String {
-    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+    ou_db_ch::quote_clickhouse_string(text)
 }
 
 /// The answer of a fix that ran.

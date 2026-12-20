@@ -177,17 +177,7 @@ pub fn docs_tool_descriptors() -> Vec<McpToolDescriptor> {
 
 /// JavaScript's white space and line terminators, as `String.prototype.trim` removes them.
 fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\u{9}' | '\u{A}' | '\u{B}' | '\u{C}' | '\u{D}' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-    )
+    ou_config::js::is_whitespace(c)
 }
 
 /// What JavaScript's `.` does not match.

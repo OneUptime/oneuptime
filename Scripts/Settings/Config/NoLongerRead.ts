@@ -38,24 +38,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.4.0",
     },
     {
-      name: "INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR",
-      why: "OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).",
-      lastShippedIn: "18.7.0",
-      helm: ["incomingRequests.maxPendingRequestsPerMonitor"],
-    },
-    {
-      name: "INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR",
-      why: "OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).",
-      lastShippedIn: "18.7.0",
-      helm: ["incomingRequests.maxPendingMegabytesPerMonitor"],
-    },
-    {
-      name: "INCOMING_REQUEST_MAX_REQUESTS_PER_JOB",
-      why: "OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207).",
-      lastShippedIn: "18.7.0",
-      helm: ["incomingRequests.maxRequestsPerJob"],
-    },
-    {
       name: "AIRTABLE_API_KEY",
       why: "Nothing in OneUptime uses Airtable.",
       lastShippedIn: "18.7.0",
@@ -64,12 +46,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       name: "AIRTABLE_BASE_ID",
       why: "Nothing in OneUptime uses Airtable.",
       lastShippedIn: "18.7.0",
-    },
-    {
-      name: "AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT",
-      why: "OneUptime keeps no recordings of AI investigations, so there is nothing to sample.",
-      lastShippedIn: "18.7.0",
-      shipped: ["0"],
     },
     {
       name: "AUDIT_LOG_WRITE_IN_QUEUE",
@@ -88,21 +64,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "BILLING_METERED_REPORT_CONCURRENCY",
-      why: "OneUptime reports each project's usage to Stripe one at a time, and does not report several at once yet (#14693).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "BILLING_STRIPE_MIN_INTERVAL_MS",
-      why: "OneUptime does not pace its calls to Stripe yet (#14693).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS",
-      why: "OneUptime does not hear cache-generation announcements yet, so it reads the generations again each second (#14065).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "CALL_PROVIDER",
       why: "OneUptime takes the call provider from GLOBAL_CALL_PROVIDER, or else from the Call and SMS settings in the Admin Dashboard.",
       lastShippedIn: "18.7.0",
@@ -115,11 +76,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     {
       name: "CLICKHOUSE_INSERT_JSON_COMPACT",
       why: "OneUptime sends rows to ClickHouse as JSONEachRow, the format this setting switched back to, so there is nothing to switch.",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "DATABASE_QUERY_TIMEOUT_MS",
-      why: "OneUptime does not cut off a long query on its side: PostgreSQL's statement_timeout ends it (DATABASE_STATEMENT_TIMEOUT_MS, 30 s by default), or the one set on the database role behind a pooler (#15434).",
       lastShippedIn: "18.7.0",
     },
     {
@@ -164,21 +120,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       shipped: ["SendGrid"],
     },
     {
-      name: "INCOMING_REQUEST_INGEST_COALESCE_ENABLED",
-      why: "OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS",
-      why: "OneUptime does not space out the writes of an unchanged probe result yet (#14693).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "MONITOR_SWEEP_INLINE_ONLY",
-      why: "OneUptime checks the monitors a sweep finds inside the sweep job itself, so there is no fan-out to turn off.",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "MQTT_BATCH_MAX_PENDING_MIB",
       why: "OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688).",
       lastShippedIn: "18.7.0",
@@ -199,43 +140,8 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS",
-      why: "OneUptime does not time the requests probes send yet, so it logs no slow ones (#14693).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT",
-      why: "OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP",
-      why: "OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT",
-      why: "OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP",
-      why: "OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP",
-      why: "OneUptime limits the text messages status page sign-ups and management links send with the limits of the sign-ups and management links, and has no separate limit for text messages yet (#14689).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "PUBSUB_BATCH_MAX_PENDING_MIB",
       why: "OneUptime writes each Pub/Sub push to its telemetry writer as it arrives, and answers 503 when the writer is full, so no pushes wait in a batch.",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "RECORDING_RULE_CONCURRENCY",
-      why: "OneUptime computes recording rules one at a time, and does not compute several at once yet (#14693).",
       lastShippedIn: "18.7.0",
     },
     {
@@ -259,11 +165,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       shipped: ["20"],
     },
     {
-      name: "SLO_EVALUATION_CONCURRENCY",
-      why: "OneUptime evaluates SLOs one at a time, and does not evaluate several at once yet (#14693).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "SMTP_MAX_TRANSPORTER_POOLS",
       why: "OneUptime opens an SMTP session for each email and keeps none open between them, so there are no connection pools to cap.",
       lastShippedIn: "18.7.0",
@@ -271,11 +172,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     {
       name: "SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_RUNS_PER_JOB",
       why: "OneUptime runs one run of each subscriber notification job at a time, so there are no overlapping runs to bound.",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT",
-      why: "OneUptime sends a run's notifications one at a time, each to SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY subscribers at once, and does not give each project a share yet (#14693).",
       lastShippedIn: "18.7.0",
     },
     {
@@ -291,11 +187,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     {
       name: "TELEMETRY_COMPATIBLE_INGEST_THREADS",
       why: "OneUptime translates requests to its compatible endpoints on all of its runtime's threads, so there is no pool of threads to size.",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "TELEMETRY_DECODE_MAX_INFLIGHT_BYTES",
-      why: "OneUptime does not bound the bytes of telemetry it decodes at once yet (#14693).",
       lastShippedIn: "18.7.0",
     },
     {
@@ -397,11 +288,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "WORKFLOW_QUOTA_CACHE_TTL_SECONDS",
-      why: "OneUptime counts a project's workflow runs in PostgreSQL for each run, and keeps no cached count yet (#14693).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES",
       why: "OneUptime meters exception usage from ClickHouse's own size of each exception, so there is no average to set.",
       lastShippedIn: "18.7.0",
@@ -442,21 +328,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
       helm: ["billing.telemetry.averageSpanRowSizeInBytes"],
       shipped: ["1024"],
-    },
-    {
-      name: "OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL",
-      why: "OneUptime records the deployment reports self-hosted installations send, and does not forward them to this address yet (#14695).",
-      lastShippedIn: "18.7.0",
-      helm: ["openSourceDeployment.webhookUrl"],
-    },
-    {
-      name: "GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET",
-      why: "OneUptime does not send billing conversions to Google Analytics yet (#14695).",
-      lastShippedIn: "18.7.0",
-      helm: [
-        "analytics.googleAnalytics.measurementProtocolApiSecret",
-        "analytics.googleAnalytics.existingSecret.name",
-      ],
     },
     {
       name: "REDIS_IP_FAMILY",

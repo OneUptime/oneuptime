@@ -44,14 +44,16 @@ use ou_base_api::extract_cookie_value;
 use ou_crypto::{encrypt, sign_hs256_jwt, timing_safe_equal, verify_hs256_jwt};
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{find_table, AuditEvent, DatabaseRequestType, WorkflowTriggerEvent};
+use ou_domain_core::message_limits::MessageKind;
+use ou_domain_core::MessageLimitError;
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::request_host::{normalize_request_host, request_host};
 use ou_http_kit::ssrf::{is_forbidden_hostname, is_private_hostname, SsrfPolicy};
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_security::{
-    FormRateLimit, FormRateLimitBucket, PublicDashboardRateLimit, PublicDashboardRateLimitBucket,
-    RateLimitDecision, SameOriginRequest,
+    sanitize_key_segment, FormRateLimit, FormRateLimitBucket, PublicDashboardRateLimit,
+    PublicDashboardRateLimitBucket, RateLimitDecision, SameOriginRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -82,18 +84,7 @@ pub const FORM_PAGE_HEADER_VALUE: &str = "1";
 
 /// Escapes XML special characters for RSS 2.0 feeds and SVG badges.
 pub fn escape_xml(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            other => out.push(other),
-        }
-    }
-    out
+    ou_config::escape::escape_xml(input)
 }
 
 /// Renders an RSS 2.0 XML document for a public Status Page reached at `link`.
@@ -4454,54 +4445,103 @@ async fn handle_public_follow_up_reply(
     Ok(Json(build_public_follow_up_view(form, &reader)))
 }
 
+fn platform_error_from_message_limit(error: MessageLimitError) -> PlatformError {
+    match error {
+        MessageLimitError::Thrown {
+            error,
+            retry_after_seconds,
+        } => match (*error, retry_after_seconds) {
+            (MessageLimitError::TooManyRequests(message), Some(retry_after_secs)) => {
+                PlatformError::TooManyRequests {
+                    message,
+                    retry_after_secs,
+                }
+            }
+            (other, _) => platform_error_from_message_limit(other),
+        },
+        MessageLimitError::TooManyRequests(message) => PlatformError::TooManyRequests {
+            message,
+            retry_after_secs: 1,
+        },
+        MessageLimitError::ServiceUnavailable(message) => PlatformError::ServiceUnavailable {
+            message,
+            retry_after_secs: None,
+        },
+        other => PlatformError::BadData(other.to_string()),
+    }
+}
+
 async fn handle_public_follow_up_add_person(
     state: &PlatformDomainState,
     form: &FormRecord,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     payload: &Value,
     page: FormPage<'_>,
 ) -> Result<Json<Value>, PlatformError> {
-    let mut reader = find_follow_up_reader(state, form, headers, payload, page).await?;
     let email = parse_follow_up_email(payload.get("email").and_then(Value::as_str))
         .ok_or_else(|| PlatformError::BadData("Enter a valid email address.".to_string()))?;
-    if reader
-        .detail
-        .record
-        .followers
-        .values()
-        .any(|existing| existing.eq_ignore_ascii_case(&email))
-    {
-        return Err(PlatformError::BadData(
-            "That email address is already following this request.".to_string(),
-        ));
+    let client = headers
+        .client_ip()
+        .map(|ip| sanitize_key_segment(ip, false))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
+    let permit = state
+        .message_limits
+        .assert_may_send(&client, MessageKind::FormFollowUpInvite, &email)
+        .await
+        .map_err(platform_error_from_message_limit)?;
+
+    let add_result: Result<(_, String, String, Option<String>), PlatformError> = async {
+        let mut reader = find_follow_up_reader(state, form, headers, payload, page).await?;
+        if reader
+            .detail
+            .record
+            .followers
+            .values()
+            .any(|existing| existing.eq_ignore_ascii_case(&email))
+        {
+            return Err(PlatformError::BadData(
+                "That email address is already following this request.".to_string(),
+            ));
+        }
+        if reader.detail.record.followers.len() >= FORM_FOLLOW_UP_MAX_PEOPLE {
+            return Err(PlatformError::BadData(format!(
+                "At most {FORM_FOLLOW_UP_MAX_PEOPLE} people can follow one request."
+            )));
+        }
+        let name = payload
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(ToString::to_string);
+        let follower_id = Uuid::new_v4().to_string();
+        let access_token = ou_crypto::generate_password_salt();
+        reader
+            .detail
+            .record
+            .followers
+            .insert(follower_id.clone(), email.clone());
+        reader.detail.record.stopped_emails.remove(&email);
+        state
+            .store
+            .upsert_follow_up(reader.detail.record.clone())
+            .await?;
+        state
+            .store
+            .set_follow_up_follower_token(&follower_id, &access_token)
+            .await?;
+        Ok((reader, follower_id, access_token, name))
     }
-    if reader.detail.record.followers.len() >= FORM_FOLLOW_UP_MAX_PEOPLE {
-        return Err(PlatformError::BadData(format!(
-            "At most {FORM_FOLLOW_UP_MAX_PEOPLE} people can follow one request."
-        )));
-    }
-    let name = payload
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .map(ToString::to_string);
-    let follower_id = Uuid::new_v4().to_string();
-    let access_token = ou_crypto::generate_password_salt();
-    reader
-        .detail
-        .record
-        .followers
-        .insert(follower_id.clone(), email.clone());
-    reader.detail.record.stopped_emails.remove(&email);
-    state
-        .store
-        .upsert_follow_up(reader.detail.record.clone())
-        .await?;
-    state
-        .store
-        .set_follow_up_follower_token(&follower_id, &access_token)
-        .await?;
+    .await;
+
+    let (mut reader, follower_id, access_token, name) = match add_result {
+        Ok(added) => added,
+        Err(err) => {
+            state.message_limits.give_back(permit).await;
+            return Err(err);
+        }
+    };
 
     // Email the newly added person their own follow-up link (`FormFollowUpPersonAdded.hbs`).
     let added_by = reader

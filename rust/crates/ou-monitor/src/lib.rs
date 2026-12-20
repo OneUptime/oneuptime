@@ -38,6 +38,7 @@ pub mod history;
 pub mod incoming_email_sweep;
 pub mod incoming_jobs;
 pub mod incoming_request;
+pub mod incoming_request_stores;
 pub mod incoming_secrets;
 pub mod incoming_signature;
 pub mod infra_scoping;

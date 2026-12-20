@@ -718,17 +718,7 @@ fn allowlist_glob_matches(pattern: &str, text: &str) -> bool {
 
 /// JavaScript's `\s`: what Node's `collapseWhitespace` collapses and trims.
 fn is_js_whitespace(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-    )
+    ou_config::js::is_whitespace(c)
 }
 
 /// Node's `collapseWhitespace`: trimmed, each whitespace run one space.

@@ -25,14 +25,11 @@ use serde_json::Value;
 use crate::error::CliError;
 use crate::telemetry::{MAX_DSYM_FILES_PER_UPLOAD, MAX_DSYM_UPLOAD_BYTES};
 use macho::{is_mach_o_file, read_mach_o_symbol_files, truncate_utf16};
+pub use ou_dsym::{
+    AppleSymbol, AppleSymbolFile, APPLE_SYMBOLS_HEADER, MAX_APPLE_SYMBOLS,
+    MAX_APPLE_SYMBOL_NAME_LENGTH,
+};
 use zip::{read_zip_entries, ZipLimits};
-
-/// The first line of every symbol table OneUptime stores.
-pub const APPLE_SYMBOLS_HEADER: &str = "oneuptime-apple-symbols 1";
-/// The most symbols one table holds.
-pub const MAX_APPLE_SYMBOLS: usize = 2_000_000;
-/// The longest symbol name kept, in UTF-16 code units: JavaScript's length of a string.
-pub const MAX_APPLE_SYMBOL_NAME_LENGTH: usize = 4096;
 
 /// `Number.MAX_SAFE_INTEGER`: the largest offset a table holds.
 const MAX_SAFE_OFFSET: u64 = 9_007_199_254_740_991;
@@ -40,33 +37,6 @@ const MAX_SAFE_OFFSET: u64 = 9_007_199_254_740_991;
 const DWARF_FOLDER: &str = ".dSYM/Contents/Resources/DWARF/";
 /// Enough of a file to tell a zip and a Mach-O file from anything else.
 const MAGIC_BYTES: u64 = 8;
-
-/// A function symbol of a binary.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppleSymbol {
-    /// Bytes from the start of the binary's `__TEXT` segment (its load address) to the
-    /// symbol's first instruction.
-    pub offset: u64,
-    /// The name as the symbol table holds it, without the underscore C puts before every name:
-    /// `$s5MyApp18CartViewControllerC8checkoutyyF`, `-[CartViewController checkout]`, `main`.
-    pub name: String,
-}
-
-/// One binary's function symbols.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppleSymbolFile {
-    /// The binary's UUID (`LC_UUID`): upper case, dashed as 8-4-4-4-12.
-    pub debug_id: String,
-    /// `arm64`, `arm64e`, `x86_64`, `armv7`, ...
-    pub architecture: String,
-    /// The binary's file name: `MyApp`, `MyFramework`.
-    pub binary_name: String,
-    /// Ascending by offset, one name per offset.
-    pub symbols: Vec<AppleSymbol>,
-    /// Where the binary's code ends, as an offset: the end of its last section of
-    /// instructions. A frame at or past it is in no symbol of this file.
-    pub text_end_offset: u64,
-}
 
 /// The symbols as the text OneUptime stores (`encodeAppleSymbols`): the header, the end of the
 /// code as a hexadecimal offset, then one symbol a line, its offset's distance from the symbol

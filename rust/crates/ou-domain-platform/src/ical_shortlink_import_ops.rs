@@ -181,7 +181,7 @@ pub fn validate_iso_duration(raw: &str) -> Result<String, PlatformError> {
 
 /// `String.prototype.trim`: Unicode white space and U+FEFF, but not U+0085.
 fn js_trim(s: &str) -> &str {
-    s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+    ou_config::js::trim(s)
 }
 
 /// `^P(?:\d+W|(?:\d+D)?(?:T(?:\d+H)?(?:\d+M)?(?:\d+S)?)?)$`

@@ -139,7 +139,7 @@ impl RuleSignal {
         }
     }
 
-    fn table(self) -> Result<&'static PgTableDescriptor, DbError> {
+    pub(crate) fn table(self) -> Result<&'static PgTableDescriptor, DbError> {
         find_table(self.table_name())
             .ok_or_else(|| DbError::Database(format!("Unknown table: {}", self.table_name())))
     }

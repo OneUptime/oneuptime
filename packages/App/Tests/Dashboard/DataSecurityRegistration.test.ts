@@ -105,13 +105,36 @@ describe("Data Security registry wiring", () => {
   });
 
   test("the Rust platform router mounts Data Security's action routes and custom data type drafting", () => {
-    expect(platformApi).toContain('"/data-security/{action}"');
-    expect(platformApi).toContain('"/data-security/audit-evidence/{action}"');
-    expect(platformApi).toContain('"/data-security-issue/{id}/{action}"');
-    expect(platformApi).toContain('"/data-security-ai-proposal/{id}/{action}"');
     expect(platformApi).toContain(
-      '"/data-security-custom-data-type/draft-with-ai"',
+      ".merge(crate::data_security::routes::routes())",
     );
+    expect(platformApi).toContain(
+      ".merge(crate::data_security::issue_ai_routes::routes())",
+    );
+    const routes: string = readRepoSquashed(
+      "rust/crates/ou-domain-platform/src/data_security/routes.rs",
+    );
+    const issues: string = readRepoSquashed(
+      "rust/crates/ou-domain-platform/src/data_security/issue_ai_routes.rs",
+    );
+    for (const route of [
+      "overview",
+      "audit-evidence/draft",
+      "audit-evidence/edit",
+    ]) {
+      expect(routes).toContain(`"/data-security/${route}"`);
+    }
+    for (const action of [
+      "analysis",
+      "explain",
+      "code-fix",
+      "fix-plan",
+      "fix-with-ai",
+    ]) {
+      expect(issues).toContain(`"/data-security-issue/{id}/${action}"`);
+    }
+    expect(platformApi).toContain('"/data-security-ai-proposal/{id}/{action}"');
+    expect(routes).toContain('"/data-security-custom-data-type/draft-with-ai"');
   });
 
   test("every route the Dashboard calls has a distinct path under the Data Security prefix", () => {

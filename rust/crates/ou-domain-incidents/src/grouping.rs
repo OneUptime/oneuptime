@@ -16,7 +16,6 @@ use crate::state_timeline::{
     NumberPrefixUtil, StateTimelineEngine, StateTransitionRequest, StateTransitionSideEffects,
 };
 use chrono::{DateTime, Duration, Utc};
-use hmac::{Hmac, Mac};
 use ou_db_pg::{find_table, CreateBy, InteractionProps, PgRow, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::alert_episode_feed::{
@@ -26,7 +25,6 @@ use ou_model_hooks::feed::YELLOW_500;
 use parking_lot::Mutex as SyncMutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -111,8 +109,10 @@ impl EpisodeGroupingKey {
         if grouping_key.encode_utf16().count() <= MAX_GROUPING_KEY_LENGTH {
             return grouping_key.to_string();
         }
-        let digest = Sha256::digest(grouping_key.as_bytes());
-        format!("{FITTED_KEY_PREFIX}{}", hex::encode(digest))
+        format!(
+            "{FITTED_KEY_PREFIX}{}",
+            ou_crypto::sha256_hex(grouping_key.as_bytes())
+        )
     }
 
     /// Returns the stored key (hashed if private, then fitted to 500 chars) and ALL lookup
@@ -144,11 +144,7 @@ impl EpisodeGroupingKey {
 }
 
 fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
-    // HMAC takes a key of any length, so new_from_slice never refuses one.
-    Hmac::<Sha256>::new_from_slice(key).map_or([0u8; 32], |mut mac| {
-        mac.update(data);
-        mac.finalize().into_bytes().into()
-    })
+    ou_crypto::hmac_sha256_bytes(key, data)
 }
 
 // ============================================================================

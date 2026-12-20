@@ -9,6 +9,9 @@ use std::sync::Arc;
 
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
+use ou_db_pg::enterprise_features::{
+    help_and_support_is_active, CommunityEditionFeatures, EnterpriseFeatures,
+};
 use ou_frontend_host::spa::{
     frontend_environment, frontend_environment_script, inline_script_json, ProductBranding,
     VAPID_PUBLIC_KEY_SETTING,
@@ -21,6 +24,7 @@ use tokio::sync::OnceCell;
 use crate::edition::{is_enterprise_edition_requested, Edition};
 use crate::enterprise::EnterpriseModule;
 use crate::keys::DEFAULT_ENCRYPTION_SECRET;
+use crate::licensing::{server_features, LicensingRelay};
 
 /// The `env.js` key that carries Enterprise product branding (`PRODUCT_BRANDING_ENVIRONMENT_KEY`).
 pub const PRODUCT_BRANDING_ENVIRONMENT_KEY: &str = "PRODUCT_BRANDING";
@@ -56,6 +60,7 @@ pub struct FrontendEnvironment {
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
     enterprise: Option<Arc<dyn EnterpriseModule>>,
+    enterprise_features: Arc<dyn EnterpriseFeatures>,
 }
 
 impl FrontendEnvironment {
@@ -71,6 +76,7 @@ impl FrontendEnvironment {
             encryption_secret: env.encryption_secret().unwrap_or_default(),
             previous_encryption_secret: env.previous_encryption_secret(),
             enterprise: None,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
         }
     }
 
@@ -88,6 +94,15 @@ impl FrontendEnvironment {
             self.variables.insert(name.to_string(), value.to_string());
         }
         self.enterprise = edition.module().cloned();
+        self.enterprise_features =
+            server_features(loaded, crate::billing_enabled(env), LicensingRelay::new());
+        self
+    }
+
+    /// Attaches the server's live [`EnterpriseFeatures`] so `HELP_AND_SUPPORT` is
+    /// emitted only while `EnterpriseFeature.HelpAndSupport` is active (`#14825`).
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
         self
     }
 
@@ -121,7 +136,9 @@ impl FrontendEnvironment {
                     );
                 }
             }
-            if include_help_and_support {
+            if include_help_and_support
+                && help_and_support_is_active(self.enterprise_features.as_ref())
+            {
                 match module.help_and_support_settings().await {
                     Ok(Some(settings)) => {
                         if let Some(serialized) = serialize_help_and_support_env(&settings) {

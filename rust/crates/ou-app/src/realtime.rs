@@ -7,11 +7,14 @@
 //! provided by the Enterprise module) bound socket lifetimes and evict sockets
 //! on `AccessChange::SessionLengthsChanged`.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Router;
 use ou_admin::realtime_connections::RealtimeConnectionCounts;
+use ou_ai::TelemetryReadScopes;
+use ou_analytics_api::read_scope::{PgResourceScopeStore, ReadScopes};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::session_length::{
@@ -20,10 +23,11 @@ use ou_auth::session_length::{
 };
 use ou_base_api::PgAuthResolver;
 use ou_cache::CacheError;
-use ou_db_pg::SqlxPgExecutor;
+use ou_db_pg::{InteractionProps, SqlxPgExecutor};
 use ou_realtime::{
-    AuthProviderError, PgPostmortemDocumentStore, PgRealtimeAuthProvider, RealtimeAuthSources,
-    RealtimeBus, RealtimeServerBuilder, SessionLengthRule, SessionLengths, SessionLengthsSource,
+    AnalyticsReadScope, AnalyticsRealtimeAccess, AuthProviderError, PgPostmortemDocumentStore,
+    PgRealtimeAuthProvider, RealtimeAuthSources, RealtimeBus, RealtimeServerBuilder,
+    SessionLengthRule, SessionLengths, SessionLengthsSource,
 };
 use ou_workers::executors::incidents::WorkerPostmortemMentionNotifier;
 
@@ -77,6 +81,38 @@ impl SessionLengthsSource for AuthSessionLengthsAdapter {
     }
 }
 
+/// Adapts `ou-analytics-api`'s [`ReadScopes`] into `ou-realtime`'s [`AnalyticsRealtimeAccess`]
+/// so ClickHouse model events (`ExceptionItemV3`) are authorized against the reader's exact
+/// service/label/owner scope without querying ClickHouse (#14120).
+#[derive(Debug)]
+pub struct AnalyticsRealtimeAccessAdapter(ReadScopes);
+
+impl AnalyticsRealtimeAccessAdapter {
+    /// Builds an adapter reading resource ownership and labels from `pool`.
+    pub fn on_postgres(pool: sqlx::PgPool) -> Self {
+        Self(ReadScopes::new(Arc::new(PgResourceScopeStore::new(pool))))
+    }
+}
+
+#[async_trait]
+impl AnalyticsRealtimeAccess for AnalyticsRealtimeAccessAdapter {
+    async fn read_scope(
+        &self,
+        props: &InteractionProps,
+        table_name: &str,
+    ) -> Result<AnalyticsReadScope, AuthProviderError> {
+        let scope = TelemetryReadScopes::read_scope(&self.0, props, table_name)
+            .await
+            .map_err(AuthProviderError)?;
+        Ok(AnalyticsReadScope {
+            readable_ids: scope
+                .readable_ids
+                .map(|ids| ids.into_iter().collect::<HashSet<String>>()),
+            blocked_ids: scope.blocked_ids.into_iter().collect::<HashSet<String>>(),
+        })
+    }
+}
+
 /// The socket's routes for `composition`'s server, on `bus`, with no Enterprise
 /// session length limits.
 pub async fn router(
@@ -107,8 +143,15 @@ pub async fn router_with_session_lengths(
         identities: Arc::new(PgIdentityStore::new(pool.clone(), &identity)),
         resolver: auth.clone(),
         service: composition.database.service(),
-        executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-    });
+        executor: Arc::new(SqlxPgExecutor::with_waiters(
+            pool.clone(),
+            None,
+            composition.datastores.postgres_waiters.clone(),
+        )),
+    })
+    .with_analytics_access(Arc::new(AnalyticsRealtimeAccessAdapter::on_postgres(
+        pool.clone(),
+    )));
     if let Some(lengths) = session_lengths {
         provider = provider.with_session_lengths(Arc::new(AuthSessionLengthsAdapter(lengths)));
     }

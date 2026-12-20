@@ -76,7 +76,7 @@ where
 {
     let env = context.env;
     let mut warnings = Vec::new();
-    let config = PlatformConfig::for_server(
+    let mut config = PlatformConfig::for_server(
         ServerSettings {
             host: context.config.host.clone(),
             http_protocol: context.config.http_protocol.clone(),
@@ -87,6 +87,7 @@ where
         env,
         &mut warnings,
     );
+    config.is_enterprise_edition = context.edition.is_enterprise();
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }

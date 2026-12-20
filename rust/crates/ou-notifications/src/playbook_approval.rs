@@ -30,7 +30,6 @@ use uuid::Uuid;
 
 use crate::chat_members::ChatMember;
 use crate::email_templates::ONEUPTIME_PRODUCT_NAME;
-use crate::handlebars::is_js_space;
 
 /// Approve: decides at once.
 pub const APPROVE: &str = "ApproveSecurityPlaybookStep";
@@ -237,7 +236,7 @@ pub fn read_value(value: &str, token_signing_key: &str) -> Option<ApprovalRound>
 
 /// `text` as JavaScript's `trim` leaves it.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_space)
+    ou_config::js::trim(text)
 }
 
 /// What a step proposed to act on, as a press is held to it (`getTargetsDigest`): its action,
@@ -482,6 +481,15 @@ pub fn word_action_markdown(action: &str, connection_name: Option<&str>) -> Stri
     }
 }
 
+/// Action line in plain text for emails (`wordAction.text`): `Suspend the user in Okta, through Okta`.
+pub fn word_action_text(action: &str, connection_name: Option<&str>) -> String {
+    let title = action_title(action);
+    match connection_name.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(connection) => format!("{title}, through {connection}"),
+        None => title.to_owned(),
+    }
+}
+
 /// Source sentence in Markdown (`wordSource`).
 pub fn word_source_markdown(source: &ApprovalSource) -> String {
     let ai = format!("{ONEUPTIME_PRODUCT_NAME} AI");
@@ -626,6 +634,66 @@ pub fn word_evidence_markdown(evidence: &[ApprovalEvidence]) -> Vec<String> {
     lines
 }
 
+/// Evidence bullet lines in plain text for emails (`wordEvidence.text`).
+pub fn word_evidence_text(evidence: &[ApprovalEvidence]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for item in evidence {
+        match item {
+            ApprovalEvidence::Requests {
+                rejected,
+                reached_app,
+                errored,
+                reached_database,
+            } => {
+                let mut parts = Vec::new();
+                let mut total = 0_u64;
+                for (count, label) in [
+                    (*rejected, "Turned away"),
+                    (*reached_app, "Reached the app"),
+                    (*errored, "Errored"),
+                    (*reached_database, "Reached the database"),
+                ] {
+                    if count > 0 {
+                        total += count;
+                        parts.push(format!("{label}: {}", format_english_count(count)));
+                    }
+                }
+                if total > 0 {
+                    let noun = if total == 1 { "request" } else { "requests" };
+                    lines.push(format!(
+                        "{} {noun} behind the case: {}",
+                        format_english_count(total),
+                        format_english_list(&parts)
+                    ));
+                }
+            }
+            ApprovalEvidence::NotProtected => {
+                lines.push("Nothing it acts on is on your protected list.".to_owned());
+            }
+            ApprovalEvidence::ThreatIntel(values) if !values.is_empty() => {
+                lines.push(format!(
+                    "Known to threat intel: {}",
+                    format_english_list(values)
+                ));
+            }
+            ApprovalEvidence::NotOwnAddress(values) if !values.is_empty() => {
+                lines.push(format!(
+                    "Not one of your addresses: {}",
+                    format_english_list(values)
+                ));
+            }
+            ApprovalEvidence::NoSignedInUser(values) if !values.is_empty() => {
+                lines.push(format!(
+                    "No signed-in user used it: {}",
+                    format_english_list(values)
+                ));
+            }
+            _ => {}
+        }
+    }
+    lines
+}
+
 /// Undo instruction line in Markdown (`wordUndo`).
 pub fn word_undo_markdown(undo_action: Option<&str>) -> String {
     match undo_action.filter(|a| !a.is_empty()) {
@@ -636,6 +704,78 @@ pub fn word_undo_markdown(undo_action: Option<&str>) -> String {
             .build()
             .into_string(),
         None => format!("Cannot be undone from {ONEUPTIME_PRODUCT_NAME}."),
+    }
+}
+
+/// Undo instruction line in plain text for emails (`wordUndo.text`).
+pub fn word_undo_text(undo_action: Option<&str>) -> String {
+    match undo_action.filter(|a| !a.is_empty()) {
+        Some(undo) => format!(
+            "Can be undone: each one, with {} on the case.",
+            action_title(undo)
+        ),
+        None => format!("Cannot be undone from {ONEUPTIME_PRODUCT_NAME}."),
+    }
+}
+
+/// Target line in plain text for emails (`wordTarget.text`).
+pub fn word_target_text(
+    target: &ApprovalTargetView,
+    format_time: &dyn Fn(DateTime<Utc>) -> String,
+) -> String {
+    let val = &target.value;
+    let detail = target.detail.as_deref().map(str::trim).unwrap_or_default();
+    let append_detail = |base: String| -> String {
+        if detail.is_empty() {
+            base
+        } else {
+            format!("{base} · {detail}")
+        }
+    };
+    match target.state.as_str() {
+        "Protected" => {
+            if !detail.is_empty() {
+                return append_detail(format!(
+                    "{val}: one of your own addresses, so it is never blocked"
+                ));
+            }
+            if let Some(entry) = target
+                .protected_by
+                .as_deref()
+                .filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case(val))
+            {
+                format!("{val}: matches {entry} on your protected list, so it is never acted on")
+            } else {
+                format!("{val}: on your protected list, so it is never acted on")
+            }
+        }
+        "Left Out" => format!("{val}: left out by the approver"),
+        "Done" => append_detail(format!("{val}: done")),
+        "Already Done" => append_detail(format!("{val}: it already was, before the step ran")),
+        "Not Found" => append_detail(format!("{val}: not found")),
+        "Failed" => append_detail(format!("{val}: failed")),
+        "Undone" => {
+            let at = format_time(target.undone_at.unwrap_or_else(Utc::now));
+            match target
+                .undone_by_name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+            {
+                Some(person) => format!("{val}: undone by {person} at {at}"),
+                None => format!("{val}: undone at {at}"),
+            }
+        }
+        _ => {
+            let reason = match target.reason.as_str() {
+                "Threat Intel" => "known to threat intel",
+                "On the Case" => "one of the case's addresses",
+                "In the Campaign" => {
+                    "sent the same requests with the same tools as the case's address"
+                }
+                _ => "the case is grouped on it",
+            };
+            format!("{val}: {reason}")
+        }
     }
 }
 

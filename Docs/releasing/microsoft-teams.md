@@ -245,7 +245,6 @@ A 👍 or 👎 on an AI answer reaches the operator's Slack channel set with
 `NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK` (Helm
 `notifications.webhooks.slack.onAiFeedback`). OneUptime Cloud must set it:
 reports of inappropriate AI content must reach the team, who act on them.
-(The Rust server does not answer in Microsoft Teams with AI yet, #15091.)
 
 ## Microsoft Graph permissions
 

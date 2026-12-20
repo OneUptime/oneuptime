@@ -14,18 +14,16 @@ use crate::state::{
 use crate::{authenticate, DomainError};
 use async_trait::async_trait;
 use aws_lc_rs::rand as aws_rand;
-use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 use axum::body::Bytes;
 use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::Utc;
-use hmac::{Hmac, Mac};
 use ou_auth::HttpProtocol;
-use ou_code_host::github::app::slugify_app_name;
+use ou_code_host::github::app::{slugify_app_name, GitHubApp, GitHubAppError};
 use ou_code_host::webhooks::{self, WebhookRepository};
 use ou_crypto::{decrypt_with_rotation, timing_safe_equal};
 use ou_db_ch::{
@@ -36,7 +34,6 @@ use ou_db_ch::{
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -161,7 +158,7 @@ pub fn is_well_formed_token(value: &str) -> bool {
 
 /// SHA-256 hex digest of a token (state or browser-binding cookie).
 pub fn sha256_hex(value: &str) -> String {
-    hex::encode(Sha256::digest(value.as_bytes()))
+    ou_crypto::sha256_hex(value.as_bytes())
 }
 
 /// Extracts a named cookie value from request `Cookie` headers.
@@ -1366,9 +1363,7 @@ pub fn verify_gitlab_webhook_token(received: Option<&str>, secret: Option<&str>)
 
 /// Computes lowercase hex HMAC-SHA256 over exact raw webhook bytes.
 pub fn compute_code_host_hmac_sha256(raw_body: &[u8], secret: &str) -> Option<String> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).ok()?;
-    mac.update(raw_body);
-    Some(hex::encode(mac.finalize().into_bytes()))
+    Some(ou_crypto::hmac_sha256_hex(secret.as_bytes(), raw_body))
 }
 
 /// Timing-safe verification of Forgejo/Gitea HMAC-SHA256 webhook signatures: every one the
@@ -1813,6 +1808,7 @@ fn truncate_for_error(text: &str) -> String {
 pub struct LiveGitHubClient {
     config: GitHubAppConfig,
     http: Result<reqwest::Client, String>,
+    app: Option<GitHubApp>,
     api_base: String,
     oauth_base: String,
 }
@@ -1826,6 +1822,16 @@ impl std::fmt::Debug for LiveGitHubClient {
     }
 }
 
+/// Translates [`GitHubAppError`] from `ou-code-host` into [`DomainError`].
+fn github_app_error(error: GitHubAppError) -> DomainError {
+    match error {
+        GitHubAppError::Key(_) => DomainError::Internal(error.to_string()),
+        GitHubAppError::InstallationNotFound | GitHubAppError::Failed(_) => {
+            DomainError::BadData(error.to_string())
+        }
+    }
+}
+
 impl LiveGitHubClient {
     /// Creates a `LiveGitHubClient` targeting `https://api.github.com` and `https://github.com`.
     pub fn new(config: GitHubAppConfig) -> Self {
@@ -1834,9 +1840,11 @@ impl LiveGitHubClient {
             .user_agent("OneUptime-GitHub-App")
             .build()
             .map_err(|e| format!("GitHub HTTP client initialization failed: {e}"));
+        let app = GitHubApp::from_settings(config.app_id.as_deref(), config.private_key.as_deref());
         Self {
             config,
             http,
+            app,
             api_base: "https://api.github.com".to_string(),
             oauth_base: "https://github.com".to_string(),
         }
@@ -1852,6 +1860,7 @@ impl LiveGitHubClient {
     ) -> Self {
         self.api_base = api_base.into().trim_end_matches('/').to_string();
         self.oauth_base = oauth_base.into().trim_end_matches('/').to_string();
+        self.app = self.app.map(|app| app.with_api_base(self.api_base.clone()));
         self
     }
 
@@ -1859,6 +1868,25 @@ impl LiveGitHubClient {
         self.http
             .as_ref()
             .map_err(|e| DomainError::Internal(e.clone()))
+    }
+
+    fn github_app(&self) -> Result<&GitHubApp, DomainError> {
+        if let Some(app) = &self.app {
+            return Ok(app);
+        }
+        if self
+            .config
+            .app_id
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(DomainError::BadData(
+                "GITHUB_APP_ID is not configured.".to_string(),
+            ));
+        }
+        Err(DomainError::BadData(
+            "GITHUB_APP_PRIVATE_KEY is not configured.".to_string(),
+        ))
     }
 
     /// Every item of the list `field` GitHub answers at `path` (a path with no query),
@@ -1918,71 +1946,10 @@ impl LiveGitHubClient {
         )))
     }
 
-    /// Parses PEM or base64-encoded PEM into DER bytes and builds an `RsaKeyPair`.
-    fn parse_rsa_key(raw: &str) -> Result<RsaKeyPair, DomainError> {
-        let trimmed = raw.trim();
-        let pem = if trimmed.contains("-----BEGIN") {
-            trimmed.replace("\\n", "\n")
-        } else {
-            let decoded = BASE64_STD.decode(trimmed).map_err(|_| {
-                DomainError::Internal("Invalid base64 GITHUB_APP_PRIVATE_KEY.".into())
-            })?;
-            String::from_utf8(decoded)
-                .map_err(|_| DomainError::Internal("Non-UTF8 GITHUB_APP_PRIVATE_KEY.".into()))?
-        };
-        let b64: String = pem
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("-----"))
-            .map(str::trim)
-            .collect();
-        let der = BASE64_STD.decode(b64).map_err(|_| {
-            DomainError::Internal("Invalid PEM body in GITHUB_APP_PRIVATE_KEY.".into())
-        })?;
-        if pem.contains("BEGIN RSA PRIVATE KEY") {
-            RsaKeyPair::from_der(&der)
-                .map_err(|_| DomainError::Internal("Invalid PKCS#1 RSA key.".into()))
-        } else {
-            RsaKeyPair::from_pkcs8(&der)
-                .or_else(|_| RsaKeyPair::from_der(&der))
-                .map_err(|_| DomainError::Internal("Invalid PKCS#8 RSA key.".into()))
-        }
-    }
-
-    /// Signs a short-lived RS256 GitHub App JWT (`iat = now - 60s`, `exp = now + 540s`).
+    /// Signs a short-lived RS256 GitHub App JWT (`iat = now - 60s`, `exp = now + 540s`)
+    /// through [`ou_code_host::github::app::GitHubApp`].
     pub fn mint_app_jwt(&self) -> Result<String, DomainError> {
-        let app_id = self
-            .config
-            .app_id
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| DomainError::BadData("GITHUB_APP_ID is not configured.".to_string()))?;
-        let key_raw = self
-            .config
-            .private_key
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                DomainError::BadData("GITHUB_APP_PRIVATE_KEY is not configured.".to_string())
-            })?;
-        let key_pair = Self::parse_rsa_key(key_raw)?;
-        let now = Utc::now().timestamp();
-        let header_b64 = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","typ":"JWT"}"#);
-        let payload_json = json!({
-            "iat": now - 60,
-            "exp": now + 540,
-            "iss": app_id,
-        })
-        .to_string();
-        let payload_b64 = URL_SAFE_NO_PAD.encode(payload_json.as_bytes());
-        let signing_input = format!("{header_b64}.{payload_b64}");
-
-        let rng = aws_rand::SystemRandom::new();
-        let mut sig = vec![0u8; key_pair.public_modulus_len()];
-        key_pair
-            .sign(&RSA_PKCS1_SHA256, &rng, signing_input.as_bytes(), &mut sig)
-            .map_err(|_| DomainError::Internal("Failed to sign GitHub App JWT.".to_string()))?;
-        let sig_b64 = URL_SAFE_NO_PAD.encode(&sig);
-        Ok(format!("{signing_input}.{sig_b64}"))
+        self.github_app()?.app_jwt().map_err(github_app_error)
     }
 
     async fn mint_installation_token(&self, installation_id: &str) -> Result<String, DomainError> {
@@ -1994,46 +1961,13 @@ impl LiveGitHubClient {
     async fn mint_installation_token_for(
         &self,
         installation_id: &str,
-        permissions: Option<Value>,
+        permissions: Option<&[(&str, &str)]>,
     ) -> Result<String, DomainError> {
-        let jwt = self.mint_app_jwt()?;
-        let url = format!(
-            "{}/app/installations/{}/access_tokens",
-            self.api_base,
-            encode_uri_component(installation_id)
-        );
-        let mut request = self
-            .http_client()?
-            .post(&url)
-            .bearer_auth(&jwt)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", GITHUB_API_VERSION);
-        if let Some(permissions) = permissions {
-            request = request.json(&json!({ "permissions": permissions }));
-        }
-        let resp = request
-            .send()
+        self.github_app()?
+            .installation_access_token(installation_id, permissions)
             .await
-            .map_err(|e| DomainError::Internal(format!("GitHub token request failed: {e}")))?;
-        let status = resp.status();
-        if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(DomainError::BadData(format!(
-                "GitHub refused a token for installation {installation_id} (HTTP {}): {}",
-                status.as_u16(),
-                truncate_for_error(&text)
-            )));
-        }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| DomainError::Internal(format!("GitHub token decode failed: {e}")))?;
-        body.get("token")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| {
-                DomainError::Internal("GitHub did not return an installation token.".into())
-            })
+            .map(|minted| minted.token)
+            .map_err(github_app_error)
     }
 
     async fn exchange_oauth_code(&self, code: &str) -> Result<String, DomainError> {
@@ -2185,7 +2119,7 @@ impl LiveGitHubClient {
         installation_id: &str,
     ) -> Result<u64, DomainError> {
         let app_token = self
-            .mint_installation_token_for(installation_id, Some(json!({ "metadata": "read" })))
+            .mint_installation_token_for(installation_id, Some(&[("metadata", "read")]))
             .await?;
         self.read_json(
             "/installation/repositories?per_page=1",
@@ -2376,6 +2310,8 @@ mod live_client_tests {
     use axum::extract::{Path, Query, State};
     use axum::routing::{get, post};
     use axum::Router;
+    use base64::engine::general_purpose::STANDARD as BASE64_STD;
+    use ou_code_host::github::app::INSTALLATION_NOT_FOUND_MESSAGE;
     use parking_lot::Mutex;
     use std::sync::Arc;
 
@@ -2508,6 +2444,13 @@ mod live_client_tests {
                     return (
                         StatusCode::NOT_FOUND,
                         Json(json!({ "message": "Not Found" })),
+                    )
+                        .into_response();
+                }
+                if installation_id == "broken" {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "message": "Internal Server Error" })),
                     )
                         .into_response();
                 }
@@ -2724,13 +2667,21 @@ mod live_client_tests {
     async fn a_refused_installation_token_fails_the_list() -> TestResult {
         let mock = MockGitHub::new(5, 0, None);
         let base = mock.serve().await?;
-        let result = client_of(&base)?
-            .list_installation_repositories("gone")
-            .await;
+        let client = client_of(&base)?;
+        let result = client.list_installation_repositories("gone").await;
         let Err(DomainError::BadData(message)) = result else {
-            return Err(format!("a refused token must fail, got {result:?}").into());
+            return Err(format!("a 404 token must fail, got {result:?}").into());
         };
-        assert!(message.contains("HTTP 404"), "{message}");
+        assert_eq!(message, INSTALLATION_NOT_FOUND_MESSAGE);
+
+        let result = client.list_installation_repositories("broken").await;
+        let Err(DomainError::BadData(message)) = result else {
+            return Err(format!("a 500 token must fail, got {result:?}").into());
+        };
+        assert!(
+            message.contains("installation broken") && message.contains("Internal Server Error"),
+            "{message}"
+        );
         assert!(
             !mock
                 .seen()

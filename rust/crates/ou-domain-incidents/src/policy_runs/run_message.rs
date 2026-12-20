@@ -651,7 +651,7 @@ async fn load_workspace_auth_token(
     .ok()
     .flatten();
     let raw = raw.filter(|s| !s.trim().is_empty())?;
-    if config.encryption_secret.is_empty() || !raw.starts_with("U2FsdGVkX1") {
+    if config.encryption_secret.is_empty() || !raw.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
         return Some(raw);
     }
     match decrypt_with_rotation(

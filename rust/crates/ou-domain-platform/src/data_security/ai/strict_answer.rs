@@ -159,7 +159,7 @@ impl Shape {
 
 /// JavaScript's `\s`, which is also what its `trim` strips.
 pub fn is_js_space(c: char) -> bool {
-    c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace())
+    ou_config::js::is_whitespace(c)
 }
 
 /// `toOneLine`: every run of white space one space, and none at the ends.

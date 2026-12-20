@@ -19,12 +19,15 @@ use fred::clients::SubscriberClient;
 use fred::prelude::*;
 use fred::types::config::{Server, TlsConnector};
 use moka::future::Cache;
+use moka::notification::RemovalCause;
 use moka::ops::compute::{CompResult, Op};
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
 use ou_http_kit::TrustRoots;
 use ou_runtime::app_metrics::cache::{
-    count_shared_cache_lookups, count_valkey_reconnect, observe_valkey_connection, CacheOutcome,
+    count_cache_eviction, count_cache_lookups, count_shared_cache_lookups, count_valkey_reconnect,
+    observe_valkey_connection, CacheOutcome, CacheTier, EvictionReason,
 };
+use ou_runtime::app_metrics::database::{self as db_metrics, DbPoolRole, DbSystem};
 use paced_attempts::{millis, read_answer, AttemptsInARow, START_PACED_ATTEMPT_LUA};
 use parking_lot::Mutex;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -526,6 +529,32 @@ pub trait AtomicCacheBackend: Send + Sync {
         ))
     }
 
+    /// Atomically increments the integer counter at `key` by 1 ONLY if `key`
+    /// already exists (Node's `QueueWorkflow.INCREMENT_IF_EXISTS_LUA`): returns
+    /// `Some(new_value)` when incremented, or `None` when the key does not exist
+    /// (preserving its existing TTL unchanged).
+    async fn increment_if_exists(&self, key: &str) -> Result<Option<u64>, CacheError> {
+        let _ = key;
+        Err(CacheError::Backend(
+            "atomic increment_if_exists is not supported by this backend".to_string(),
+        ))
+    }
+
+    /// Atomically compares `key` to `value` and stores `value` with `ttl` ONLY
+    /// when absent or different (Node's `GlobalCache.setStringIfChanged`):
+    /// returns `true` when written, `false` when `key` already held `value`.
+    async fn set_if_changed(
+        &self,
+        key: &str,
+        value: String,
+        ttl: Duration,
+    ) -> Result<bool, CacheError> {
+        let _ = (key, value, ttl);
+        Err(CacheError::Backend(
+            "atomic set_if_changed is not supported by this backend".to_string(),
+        ))
+    }
+
     /// Counts one more attempt under `key` at `now_ms` (milliseconds since the epoch), unless
     /// the wait the attempts before it began is still running: whether it may go on
     /// ([`PacedAttempt`]). [`CacheBackend::delete`] forgets them all.
@@ -625,14 +654,69 @@ impl std::fmt::Debug for LocalCacheBackend {
     }
 }
 
+/// Records a `moka` cache eviction in `oneuptime.cache.eviction.count` when `cause` is a
+/// real eviction (`Size` -> `capacity`, `Expired` -> `ttl`), ignoring explicit invalidations
+/// and replacements (matching Node's `InMemoryTTLCache` and `InMemoryLruCache`).
+pub fn record_moka_eviction(tier: CacheTier, cause: RemovalCause) {
+    match cause {
+        RemovalCause::Size => count_cache_eviction(tier, EvictionReason::Capacity, 1),
+        RemovalCause::Expired => count_cache_eviction(tier, EvictionReason::Ttl, 1),
+        RemovalCause::Explicit | RemovalCause::Replaced => {}
+    }
+}
+
+/// Extracts a Redis error prefix like `WRONGTYPE`, `ERR`, or `LOADING` (matching Node's
+/// `DatabaseClientSpan.redisErrorPrefix`), falling back to the `fred` error kind name.
+fn describe_redis_error(err: &fred::error::Error) -> String {
+    let details = err.details();
+    let prefix_len = details
+        .bytes()
+        .take(33)
+        .take_while(|b| b.is_ascii_uppercase())
+        .count();
+    if (2..=32).contains(&prefix_len)
+        && (prefix_len == details.len() || details.as_bytes().get(prefix_len) == Some(&b' '))
+    {
+        return details[..prefix_len].to_string();
+    }
+    format!("{:?}", err.kind())
+}
+
+fn record_redis_op<T>(operation: &str, duration: Duration, result: &Result<T, fred::error::Error>) {
+    db_metrics::record_operation(
+        DbSystem::Redis,
+        operation,
+        DbPoolRole::Default,
+        result.is_ok(),
+        duration,
+    );
+    if let Err(err) = result {
+        let err_type = describe_redis_error(err);
+        db_metrics::record_error(DbSystem::Redis, operation, DbPoolRole::Default, &err_type);
+        if matches!(err.kind(), ErrorKind::Timeout) {
+            db_metrics::record_timeout(DbSystem::Redis, "command_timeout");
+        }
+    }
+}
+
 impl LocalCacheBackend {
     /// Creates a new in-process backend with `max_capacity` entries.
     pub fn new(max_capacity: u64) -> Self {
         Self {
-            cache: Cache::builder().max_capacity(max_capacity).build(),
+            cache: Cache::builder()
+                .max_capacity(max_capacity)
+                .eviction_listener(|_key, _value, cause| {
+                    record_moka_eviction(CacheTier::MemoryTtl, cause);
+                })
+                .build(),
             locks: Arc::new(Mutex::new(HashMap::new())),
             channels: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Runs pending `moka` maintenance tasks (such as capacity eviction callbacks) immediately.
+    pub async fn run_pending_tasks(&self) {
+        self.cache.run_pending_tasks().await;
     }
 }
 
@@ -640,12 +724,16 @@ impl LocalCacheBackend {
 impl CacheBackend for LocalCacheBackend {
     async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
         let Some(entry) = self.cache.get(key).await else {
+            count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
             return Ok(None);
         };
         if Instant::now() >= entry.expires_at {
             self.cache.invalidate(key).await;
+            count_cache_eviction(CacheTier::MemoryTtl, EvictionReason::Ttl, 1);
+            count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
             return Ok(None);
         }
+        count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Hit, 1);
         Ok(Some(entry.value))
     }
 
@@ -827,6 +915,71 @@ impl AtomicCacheBackend for LocalCacheBackend {
             }
             _ => Ok(None),
         }
+    }
+
+    async fn increment_if_exists(&self, key: &str) -> Result<Option<u64>, CacheError> {
+        let not_an_integer =
+            || CacheError::Backend("ERR value is not an integer or out of range".to_string());
+        let now = Instant::now();
+        let updated = self
+            .cache
+            .entry_by_ref(key)
+            .and_try_compute_with(|held| async move {
+                let Some(live) = held.filter(|held| now < held.value().expires_at) else {
+                    return Ok::<_, CacheError>(Op::Nop);
+                };
+                let current = live
+                    .value()
+                    .value
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| not_an_integer())?;
+                let next = current.checked_add(1).ok_or_else(not_an_integer)?;
+                Ok(Op::Put(TimedEntry {
+                    value: next.to_string(),
+                    expires_at: live.value().expires_at,
+                }))
+            })
+            .await?;
+        match updated {
+            CompResult::ReplacedWith(entry) => {
+                let count = entry
+                    .into_value()
+                    .value
+                    .parse::<i64>()
+                    .map_err(|_| not_an_integer())?;
+                Ok(Some(u64::try_from(count).unwrap_or(0)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    async fn set_if_changed(
+        &self,
+        key: &str,
+        value: String,
+        ttl: Duration,
+    ) -> Result<bool, CacheError> {
+        let now = Instant::now();
+        let updated = self
+            .cache
+            .entry_by_ref(key)
+            .and_compute_with(|held| async move {
+                if let Some(live) = held.filter(|held| now < held.value().expires_at) {
+                    if live.value().value == value {
+                        return Op::Nop;
+                    }
+                }
+                Op::Put(TimedEntry {
+                    value,
+                    expires_at: now + ttl,
+                })
+            })
+            .await;
+        Ok(matches!(
+            updated,
+            CompResult::Inserted(_) | CompResult::ReplacedWith(_)
+        ))
     }
 
     async fn start_paced_attempt(
@@ -1035,6 +1188,16 @@ pub const INCREMENT_WITH_EXPIRY_LUA: &str =
 /// `KEYS[1]` holds `ARGV[1]` or more already, otherwise the count after an
 /// `INCR`, the key's expiry set to `ARGV[2]` seconds on the first one.
 pub const INCREMENT_IF_BELOW_LUA: &str = "local current = tonumber(redis.call('GET', KEYS[1]) or '0') if current >= tonumber(ARGV[1]) then return -1 end local count = redis.call('INCR', KEYS[1]) if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end return count";
+
+/// Node's `QueueWorkflow.INCREMENT_IF_EXISTS_LUA`: increments `KEYS[1]` by 1
+/// only if it already exists, returning `-1` otherwise.
+pub const INCREMENT_IF_EXISTS_LUA: &str =
+    "if redis.call('EXISTS', KEYS[1]) == 1 then return redis.call('INCR', KEYS[1]) end return -1";
+
+/// Node's `GlobalCache.setStringIfChanged` atomic compare-and-set with millisecond TTL:
+/// returns `0` when `KEYS[1]` already equals `ARGV[1]`, otherwise sets `ARGV[1]` with
+/// `PX ARGV[2]` and returns `1`.
+pub const SET_STRING_IF_CHANGED_LUA: &str = "if redis.call('GET', KEYS[1]) == ARGV[1] then return 0 else redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2]) return 1 end";
 
 /// Multi-replica Valkey/Redis implementation using `fred`.
 #[derive(Clone)]
@@ -1305,7 +1468,11 @@ impl ValkeyCacheBackend {
         if keys.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(self.client.mget(keys.to_vec()).await?)
+        let started = Instant::now();
+        let res: Result<Vec<Option<String>>, fred::error::Error> =
+            self.client.mget(keys.to_vec()).await;
+        record_redis_op("MGET", started.elapsed(), &res);
+        Ok(res?)
     }
 
     /// The `server` section of the server's `INFO`, as it answers it: which
@@ -1771,7 +1938,9 @@ fn tls_setting_error(details: &'static str) -> fred::error::Error {
 impl CacheBackend for ValkeyCacheBackend {
     /// Each lookup counted as a hit, a miss or an error (`GlobalCache.getString`).
     async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
+        let started = Instant::now();
         let found: Result<Option<String>, fred::error::Error> = self.client.get(key).await;
+        record_redis_op("GET", started.elapsed(), &found);
         let outcome = match &found {
             Ok(Some(_)) => CacheOutcome::Hit,
             Ok(None) => CacheOutcome::Miss,
@@ -1783,15 +1952,21 @@ impl CacheBackend for ValkeyCacheBackend {
 
     async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), CacheError> {
         let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
-        let _: () = self
+        let started = Instant::now();
+        let res: Result<(), fred::error::Error> = self
             .client
             .set(key, value, Some(Expiration::PX(px)), None, false)
-            .await?;
+            .await;
+        record_redis_op("SET", started.elapsed(), &res);
+        res?;
         Ok(())
     }
 
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
-        let _: i64 = self.client.del(key).await?;
+        let started = Instant::now();
+        let res: Result<i64, fred::error::Error> = self.client.del(key).await;
+        record_redis_op("DEL", started.elapsed(), &res);
+        let _ = res?;
         Ok(())
     }
 
@@ -1809,7 +1984,8 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
         ttl: Duration,
     ) -> Result<bool, CacheError> {
         let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
-        let stored: Option<String> = self
+        let started = Instant::now();
+        let stored: Result<Option<String>, fred::error::Error> = self
             .client
             .set(
                 key,
@@ -1818,21 +1994,28 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
                 Some(SetOptions::NX),
                 false,
             )
-            .await?;
-        Ok(stored.is_some())
+            .await;
+        record_redis_op("SET", started.elapsed(), &stored);
+        Ok(stored?.is_some())
     }
 
     async fn take(&self, key: &str) -> Result<Option<String>, CacheError> {
         let no_args: Vec<&str> = Vec::new();
-        Ok(self.client.eval(TAKE_LUA, vec![key], no_args).await?)
+        let started = Instant::now();
+        let res: Result<Option<String>, fred::error::Error> =
+            self.client.eval(TAKE_LUA, vec![key], no_args).await;
+        record_redis_op("EVAL", started.elapsed(), &res);
+        Ok(res?)
     }
 
     async fn delete_if_value(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
-        let deleted: i64 = self
+        let started = Instant::now();
+        let deleted: Result<i64, fred::error::Error> = self
             .client
             .eval(RELEASE_LOCK_LUA, vec![key], vec![expected])
-            .await?;
-        Ok(deleted == 1)
+            .await;
+        record_redis_op("EVAL", started.elapsed(), &deleted);
+        Ok(deleted? == 1)
     }
 
     async fn increment_by_with_expiry(
@@ -1845,11 +2028,13 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
             CacheError::Backend("ERR value is not an integer or out of range".to_string())
         })?;
         let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
-        let count: i64 = self
+        let started = Instant::now();
+        let count: Result<i64, fred::error::Error> = self
             .client
             .eval(INCREMENT_WITH_EXPIRY_LUA, vec![key], vec![delta_i64, px])
-            .await?;
-        Ok(u64::try_from(count).unwrap_or(0))
+            .await;
+        record_redis_op("EVAL", started.elapsed(), &count);
+        Ok(u64::try_from(count?).unwrap_or(0))
     }
 
     async fn increment_if_below(
@@ -1861,11 +2046,40 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         // `EXPIRE` takes whole seconds, as Node's `expiresInSeconds` gives them.
         let seconds = i64::try_from(ttl.as_secs().max(1)).unwrap_or(i64::MAX);
-        let count: i64 = self
+        let started = Instant::now();
+        let count: Result<i64, fred::error::Error> = self
             .client
             .eval(INCREMENT_IF_BELOW_LUA, vec![key], vec![limit, seconds])
+            .await;
+        record_redis_op("EVAL", started.elapsed(), &count);
+        Ok(u64::try_from(count?).ok())
+    }
+
+    async fn increment_if_exists(&self, key: &str) -> Result<Option<u64>, CacheError> {
+        let no_args: Vec<&str> = Vec::new();
+        let count: i64 = self
+            .client
+            .eval(INCREMENT_IF_EXISTS_LUA, vec![key], no_args)
             .await?;
         Ok(u64::try_from(count).ok())
+    }
+
+    async fn set_if_changed(
+        &self,
+        key: &str,
+        value: String,
+        ttl: Duration,
+    ) -> Result<bool, CacheError> {
+        let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
+        let changed: i64 = self
+            .client
+            .eval(
+                SET_STRING_IF_CHANGED_LUA,
+                vec![key],
+                vec![value, px.to_string()],
+            )
+            .await?;
+        Ok(changed == 1)
     }
 
     async fn start_paced_attempt(
@@ -1882,11 +2096,13 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
             millis(pace.longest_wait),
             i64::try_from(seconds).unwrap_or(i64::MAX),
         ];
-        let answer: Vec<i64> = self
+        let started = Instant::now();
+        let answer: Result<Vec<i64>, fred::error::Error> = self
             .client
             .eval(START_PACED_ATTEMPT_LUA, vec![key], args)
-            .await?;
-        read_answer(&answer)
+            .await;
+        record_redis_op("EVAL", started.elapsed(), &answer);
+        read_answer(&answer?)
             .ok_or_else(|| CacheError::Backend("the attempts in a row cannot be read".to_string()))
     }
 
@@ -1903,11 +2119,13 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
             i64::try_from(bound.recorded_per_window).unwrap_or(i64::MAX),
             i64::try_from(seconds).unwrap_or(i64::MAX),
         ];
-        let answer: Vec<i64> = self
+        let started = Instant::now();
+        let answer: Result<Vec<i64>, fred::error::Error> = self
             .client
             .eval(COUNT_FAILED_SIGN_IN_LUA, vec![key], args)
-            .await?;
-        failed_sign_ins::read_answer(&answer)
+            .await;
+        record_redis_op("EVAL", started.elapsed(), &answer);
+        failed_sign_ins::read_answer(&answer?)
             .ok_or_else(|| CacheError::Backend("the failed sign-ins cannot be read".to_string()))
     }
 }
@@ -1917,7 +2135,8 @@ impl DistributedLock for ValkeyCacheBackend {
     async fn acquire(&self, key: &str, ttl: Duration) -> Result<Option<LockLease>, CacheError> {
         let token = Uuid::new_v4().to_string();
         let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
-        let acquired: Option<String> = self
+        let started = Instant::now();
+        let acquired: Result<Option<String>, fred::error::Error> = self
             .client
             .set(
                 key,
@@ -1926,38 +2145,43 @@ impl DistributedLock for ValkeyCacheBackend {
                 Some(SetOptions::NX),
                 false,
             )
-            .await?;
-        Ok(acquired.map(|_| LockLease {
+            .await;
+        record_redis_op("SET", started.elapsed(), &acquired);
+        Ok(acquired?.map(|_| LockLease {
             key: key.to_string(),
             token,
         }))
     }
 
     async fn release(&self, lease: &LockLease) -> Result<bool, CacheError> {
-        let deleted: i64 = self
+        let started = Instant::now();
+        let deleted: Result<i64, fred::error::Error> = self
             .client
             .eval(
                 RELEASE_LOCK_LUA,
                 vec![lease.key.as_str()],
                 vec![lease.token.as_str()],
             )
-            .await?;
-        Ok(deleted == 1)
+            .await;
+        record_redis_op("EVAL", started.elapsed(), &deleted);
+        Ok(deleted? == 1)
     }
 
     async fn extend(&self, lease: &LockLease, ttl: Duration) -> Result<bool, CacheError> {
         let px = i64::try_from(ttl.as_millis().max(1))
             .unwrap_or(i64::MAX)
             .to_string();
-        let extended: i64 = self
+        let started = Instant::now();
+        let extended: Result<i64, fred::error::Error> = self
             .client
             .eval(
                 EXTEND_LOCK_LUA,
                 vec![lease.key.as_str()],
                 vec![lease.token.as_str(), px.as_str()],
             )
-            .await?;
-        Ok(extended == 1)
+            .await;
+        record_redis_op("EVAL", started.elapsed(), &extended);
+        Ok(extended? == 1)
     }
 
     fn supports_extend(&self) -> bool {
@@ -2270,6 +2494,66 @@ mod tests {
                 .flatten();
         }
         assert_eq!(heard.as_deref(), Some("after"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn increment_if_exists_and_set_if_changed_work_on_local_and_live_valkey() -> TestResult {
+        async fn exercise<C: CacheBackend + AtomicCacheBackend>(
+            cache: &C,
+            prefix: &str,
+        ) -> TestResult {
+            let counter = format!("{prefix}:counter");
+            assert_eq!(cache.increment_if_exists(&counter).await?, None);
+            assert!(
+                cache
+                    .set_if_absent(&counter, "5".to_string(), Duration::from_secs(30))
+                    .await?
+            );
+            assert_eq!(cache.increment_if_exists(&counter).await?, Some(6));
+            assert_eq!(cache.increment_if_exists(&counter).await?, Some(7));
+            // Subsequent NX seed must not clobber incremented counter.
+            assert!(
+                !cache
+                    .set_if_absent(&counter, "5".to_string(), Duration::from_secs(30))
+                    .await?
+            );
+            assert_eq!(cache.get(&counter).await?.as_deref(), Some("7"));
+
+            let fence = format!("{prefix}:fence");
+            assert!(
+                cache
+                    .set_if_changed(&fence, "fp-a".to_string(), Duration::from_millis(80))
+                    .await?
+            );
+            assert!(
+                !cache
+                    .set_if_changed(&fence, "fp-a".to_string(), Duration::from_millis(80))
+                    .await?
+            );
+            assert!(
+                cache
+                    .set_if_changed(&fence, "fp-b".to_string(), Duration::from_millis(80))
+                    .await?
+            );
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            assert!(
+                cache
+                    .set_if_changed(&fence, "fp-b".to_string(), Duration::from_millis(80))
+                    .await?
+            );
+            cache.delete(&counter).await?;
+            cache.delete(&fence).await?;
+            Ok(())
+        }
+
+        let local = LocalCacheBackend::new(64);
+        exercise(&local, &format!("local-{}", Uuid::new_v4().simple())).await?;
+
+        if let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") {
+            let valkey = ValkeyCacheBackend::connect(&url).await?;
+            exercise(&valkey, &format!("valkey-{}", Uuid::new_v4().simple())).await?;
+        }
         Ok(())
     }
 }

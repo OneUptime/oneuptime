@@ -276,7 +276,6 @@
    ]
   },
   "dates": {
-   "day": "{d} {m0} {y}",
    "month": "{m0} {y}",
    "ranges": [
     "{d}–{D} {m0} {y}",
@@ -298,6 +297,65 @@
      "نوفمبر",
      "ديسمبر"
     ]
+   ],
+   "weekdays": [
+    "الأحد",
+    "الاثنين",
+    "الثلاثاء",
+    "الأربعاء",
+    "الخميس",
+    "الجمعة",
+    "السبت"
+   ],
+   "dayPeriods": [
+    "ص",
+    "م"
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y}",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday}، {d} {m0} {y}",
+    "weekday-date-withoutYear": "{weekday}، {d} {m0}",
+    "date-time24": "{d} {m0} {y}، {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0}، {hour}:{minute}",
+    "weekday-date-time24": "{weekday}، {d} {m0} {y}، {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday}، {d} {m0}، {hour}:{minute}",
+    "date-time12": "{d} {m0} {y}، {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0}، {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday}، {d} {m0} {y}، {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday}، {d} {m0}، {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "zero": "{amount} يوم",
+     "one": "يوم",
+     "two": "يومان",
+     "few": "{amount} أيام",
+     "many": "{amount} يومًا",
+     "other": "{amount} يوم"
+    },
+    "hour": {
+     "zero": "{amount} ساعة",
+     "one": "ساعة",
+     "two": "ساعتان",
+     "few": "{amount} ساعات",
+     "many": "{amount} ساعة",
+     "other": "{amount} ساعة"
+    },
+    "minute": {
+     "zero": "{amount} دقيقة",
+     "one": "دقيقة",
+     "two": "دقيقتان",
+     "few": "{amount} دقائق",
+     "many": "{amount} دقيقة",
+     "other": "{amount} دقيقة"
+    }
+   },
+   "lists": [
+    "{0} و{1}",
+    "{0}، و{1}، و{2}"
    ]
   }
  },
@@ -470,7 +528,6 @@
    ]
   },
   "dates": {
-   "day": "{d}. {m0} {y}",
    "month": "{m1} {y}",
    "ranges": [
     "{d}.–{D}. {m0} {y}",
@@ -506,6 +563,53 @@
      "november",
      "december"
     ]
+   ],
+   "weekdays": [
+    "søn.",
+    "man.",
+    "tirs.",
+    "ons.",
+    "tors.",
+    "fre.",
+    "lør."
+   ],
+   "dayPeriods": [
+    "AM",
+    "PM"
+   ],
+   "shapes": {
+    "date": "{d}. {m0} {y}",
+    "date-withoutYear": "{d}. {m0}",
+    "weekday-date": "{weekday} {d}. {m0} {y}",
+    "weekday-date-withoutYear": "{weekday} {d}. {m0}",
+    "date-time24": "{d}. {m0} {y}, {hour}.{minute}",
+    "date-withoutYear-time24": "{d}. {m0}, {hour}.{minute}",
+    "weekday-date-time24": "{weekday} {d}. {m0} {y}, {hour}.{minute}",
+    "weekday-date-withoutYear-time24": "{weekday} {d}. {m0}, {hour}.{minute}",
+    "date-time12": "{d}. {m0} {y}, {hour}.{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d}. {m0}, {hour}.{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday} {d}. {m0} {y}, {hour}.{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday} {d}. {m0}, {hour}.{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} dage",
+     "one": "{amount} dag"
+    },
+    "hour": {
+     "other": "{amount} timer",
+     "one": "{amount} time"
+    },
+    "minute": {
+     "other": "{amount} minutter",
+     "one": "{amount} minut"
+    }
+   },
+   "lists": [
+    "{0} og {1}",
+    "{0}, {1} og {2}"
    ]
   }
  },
@@ -672,7 +776,6 @@
    ]
   },
   "dates": {
-   "day": "{d}. {m0} {y}",
    "month": "{m1} {y}",
    "ranges": [
     "{d}.–{D}. {m0} {y}",
@@ -708,6 +811,53 @@
      "November",
      "Dezember"
     ]
+   ],
+   "weekdays": [
+    "So.",
+    "Mo.",
+    "Di.",
+    "Mi.",
+    "Do.",
+    "Fr.",
+    "Sa."
+   ],
+   "dayPeriods": [
+    "AM",
+    "PM"
+   ],
+   "shapes": {
+    "date": "{d}. {m0} {y}",
+    "date-withoutYear": "{d}. {m0}",
+    "weekday-date": "{weekday}, {d}. {m0} {y}",
+    "weekday-date-withoutYear": "{weekday}, {d}. {m0}",
+    "date-time24": "{d}. {m0} {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{d}. {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday}, {d}. {m0} {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday}, {d}. {m0}, {hour}:{minute}",
+    "date-time12": "{d}. {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d}. {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday}, {d}. {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday}, {d}. {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} Tage",
+     "one": "{amount} Tag"
+    },
+    "hour": {
+     "other": "{amount} Stunden",
+     "one": "{amount} Stunde"
+    },
+    "minute": {
+     "other": "{amount} Minuten",
+     "one": "{amount} Minute"
+    }
+   },
+   "lists": [
+    "{0}, {1}",
+    "{0}, {1} und {2}"
    ]
   }
  },
@@ -874,7 +1024,6 @@
    ]
   },
   "dates": {
-   "day": "{m0} {d}, {y}",
    "month": "{m1} {y}",
    "ranges": [
     "{m0} {d} – {D}, {y}",
@@ -910,6 +1059,53 @@
      "November",
      "December"
     ]
+   ],
+   "weekdays": [
+    "Sun",
+    "Mon",
+    "Tue",
+    "Wed",
+    "Thu",
+    "Fri",
+    "Sat"
+   ],
+   "dayPeriods": [
+    "AM",
+    "PM"
+   ],
+   "shapes": {
+    "date": "{m0} {d}, {y}",
+    "date-withoutYear": "{m0} {d}",
+    "weekday-date": "{weekday}, {m0} {d}, {y}",
+    "weekday-date-withoutYear": "{weekday}, {m0} {d}",
+    "date-time24": "{m0} {d}, {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{m0} {d}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday}, {m0} {d}, {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday}, {m0} {d}, {hour}:{minute}",
+    "date-time12": "{m0} {d}, {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{m0} {d}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday}, {m0} {d}, {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday}, {m0} {d}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} days",
+     "one": "{amount} day"
+    },
+    "hour": {
+     "other": "{amount} hours",
+     "one": "{amount} hour"
+    },
+    "minute": {
+     "other": "{amount} minutes",
+     "one": "{amount} minute"
+    }
+   },
+   "lists": [
+    "{0}, {1}",
+    "{0}, {1}, {2}"
    ]
   }
  },
@@ -980,7 +1176,6 @@
    ]
   },
   "dates": {
-   "day": "{d} {m0} {y}",
    "month": "{m1} de {y}",
    "ranges": [
     "{d}–{D} {m0} {y}",
@@ -1016,6 +1211,53 @@
      "noviembre",
      "diciembre"
     ]
+   ],
+   "weekdays": [
+    "dom",
+    "lun",
+    "mar",
+    "mié",
+    "jue",
+    "vie",
+    "sáb"
+   ],
+   "dayPeriods": [
+    "a. m.",
+    "p. m."
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y}",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday}, {d} {m0} {y}",
+    "weekday-date-withoutYear": "{weekday}, {d} {m0}",
+    "date-time24": "{d} {m0} {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday}, {d} {m0} {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday}, {d} {m0}, {hour}:{minute}",
+    "date-time12": "{d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday}, {d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday}, {d} {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} días",
+     "one": "{amount} día"
+    },
+    "hour": {
+     "other": "{amount} horas",
+     "one": "{amount} hora"
+    },
+    "minute": {
+     "other": "{amount} minutos",
+     "one": "{amount} minuto"
+    }
+   },
+   "lists": [
+    "{0} y {1}",
+    "{0}, {1} y {2}"
    ]
   }
  },
@@ -1194,7 +1436,6 @@
    ]
   },
   "dates": {
-   "day": "{d} {m0} {y}",
    "month": "{m1} {y}",
    "ranges": [
     "{d} تا {D} {m0} {y}",
@@ -1230,6 +1471,53 @@
      "نوامبر",
      "دسامبر"
     ]
+   ],
+   "weekdays": [
+    "یکشنبه",
+    "دوشنبه",
+    "سه‌شنبه",
+    "چهارشنبه",
+    "پنجشنبه",
+    "جمعه",
+    "شنبه"
+   ],
+   "dayPeriods": [
+    "ق.ظ.",
+    "ب.ظ."
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y}",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday} {d} {m0} {y}",
+    "weekday-date-withoutYear": "{weekday} {d} {m0}",
+    "date-time24": "{d} {m0} {y}، {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0}، {hour}:{minute}",
+    "weekday-date-time24": "{weekday} {d} {m0} {y}، {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday} {d} {m0}، {hour}:{minute}",
+    "date-time12": "{d} {m0} {y}، {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0}، {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday} {d} {m0} {y}، {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday} {d} {m0}، {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "one": "{amount} روز",
+     "other": "{amount} روز"
+    },
+    "hour": {
+     "one": "{amount} ساعت",
+     "other": "{amount} ساعت"
+    },
+    "minute": {
+     "one": "{amount} دقیقه",
+     "other": "{amount} دقیقه"
+    }
+   },
+   "lists": [
+    "{0} و {1}",
+    "{0}،‏ {1}، و {2}"
    ]
   }
  },
@@ -1462,7 +1750,6 @@
    ]
   },
   "dates": {
-   "day": "{d} {m0} {y}",
    "month": "{m1} {y}",
    "ranges": [
     "{d}–{D} {m0} {y}",
@@ -1498,6 +1785,53 @@
      "novembre",
      "décembre"
     ]
+   ],
+   "weekdays": [
+    "dim.",
+    "lun.",
+    "mar.",
+    "mer.",
+    "jeu.",
+    "ven.",
+    "sam."
+   ],
+   "dayPeriods": [
+    "AM",
+    "PM"
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y}",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday} {d} {m0} {y}",
+    "weekday-date-withoutYear": "{weekday} {d} {m0}",
+    "date-time24": "{d} {m0} {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday} {d} {m0} {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday} {d} {m0}, {hour}:{minute}",
+    "date-time12": "{d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday} {d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday} {d} {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "one": "{amount} jour",
+     "other": "{amount} jours"
+    },
+    "hour": {
+     "one": "{amount} heure",
+     "other": "{amount} heures"
+    },
+    "minute": {
+     "one": "{amount} minute",
+     "other": "{amount} minutes"
+    }
+   },
+   "lists": [
+    "{0} et {1}",
+    "{0}, {1} et {2}"
    ]
   }
  },
@@ -1664,7 +1998,6 @@
    ]
   },
   "dates": {
-   "day": "{d} {m0} {y}",
    "month": "{m1} {y}",
    "ranges": [
     "{d}–{D} {m0} {y}",
@@ -1700,6 +2033,53 @@
      "नवंबर",
      "दिसंबर"
     ]
+   ],
+   "weekdays": [
+    "रवि",
+    "सोम",
+    "मंगल",
+    "बुध",
+    "गुरु",
+    "शुक्र",
+    "शनि"
+   ],
+   "dayPeriods": [
+    "am",
+    "pm"
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y}",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday}, {d} {m0} {y}",
+    "weekday-date-withoutYear": "{weekday}, {d} {m0}",
+    "date-time24": "{d} {m0} {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday}, {d} {m0} {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday}, {d} {m0}, {hour}:{minute}",
+    "date-time12": "{d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday}, {d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday}, {d} {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "one": "{amount} दिन",
+     "other": "{amount} दिन"
+    },
+    "hour": {
+     "one": "{amount} घंटा",
+     "other": "{amount} घंटे"
+    },
+    "minute": {
+     "one": "{amount} मिनट",
+     "other": "{amount} मिनट"
+    }
+   },
+   "lists": [
+    "{0} और {1}",
+    "{0}, {1}, और {2}"
    ]
   }
  },
@@ -1818,7 +2198,6 @@
    ]
   },
   "dates": {
-   "day": "{d} {m0} {y}",
    "month": "{m1} {y}",
    "ranges": [
     "{dd}–{DD} {m0} {y}",
@@ -1854,6 +2233,53 @@
      "novembre",
      "dicembre"
     ]
+   ],
+   "weekdays": [
+    "dom",
+    "lun",
+    "mar",
+    "mer",
+    "gio",
+    "ven",
+    "sab"
+   ],
+   "dayPeriods": [
+    "AM",
+    "PM"
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y}",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday} {d} {m0} {y}",
+    "weekday-date-withoutYear": "{weekday} {d} {m0}",
+    "date-time24": "{d} {m0} {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday} {d} {m0} {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday} {d} {m0}, {hour}:{minute}",
+    "date-time12": "{d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday} {d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday} {d} {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} giorni",
+     "one": "{amount} giorno"
+    },
+    "hour": {
+     "other": "{amount} ore",
+     "one": "{amount} ora"
+    },
+    "minute": {
+     "other": "{amount} minuti",
+     "one": "{amount} minuto"
+    }
+   },
+   "lists": [
+    "{0} e {1}",
+    "{0}, {1} e {2}"
    ]
   }
  },
@@ -2014,7 +2440,6 @@
    ]
   },
   "dates": {
-   "day": "{y}年{m0}月{d}日",
    "month": "{y}年{m0}月",
    "ranges": [
     "{y}/{m1}/{dd}～{Y}/{M1}/{DD}",
@@ -2050,6 +2475,50 @@
      "11",
      "12"
     ]
+   ],
+   "weekdays": [
+    "日",
+    "月",
+    "火",
+    "水",
+    "木",
+    "金",
+    "土"
+   ],
+   "dayPeriods": [
+    "午前",
+    "午後"
+   ],
+   "shapes": {
+    "date": "{y}年{m0}月{d}日",
+    "date-withoutYear": "{m0}月{d}日",
+    "weekday-date": "{y}年{m0}月{d}日({weekday})",
+    "weekday-date-withoutYear": "{m0}月{d}日({weekday})",
+    "date-time24": "{y}年{m0}月{d}日 {hour}:{minute}",
+    "date-withoutYear-time24": "{m0}月{d}日 {hour}:{minute}",
+    "weekday-date-time24": "{y}年{m0}月{d}日({weekday}) {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{m0}月{d}日({weekday}) {hour}:{minute}",
+    "date-time12": "{y}年{m0}月{d}日 {dayPeriod}{hour}:{minute}",
+    "date-withoutYear-time12": "{m0}月{d}日 {dayPeriod}{hour}:{minute}",
+    "weekday-date-time12": "{y}年{m0}月{d}日({weekday}) {dayPeriod}{hour}:{minute}",
+    "weekday-date-withoutYear-time12": "{m0}月{d}日({weekday}) {dayPeriod}{hour}:{minute}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} 日"
+    },
+    "hour": {
+     "other": "{amount} 時間"
+    },
+    "minute": {
+     "other": "{amount} 分"
+    }
+   },
+   "lists": [
+    "{0} {1}",
+    "{0} {1} {2}"
    ]
   }
  },
@@ -2210,7 +2679,6 @@
    ]
   },
   "dates": {
-   "day": "{y}년 {m0} {d}일",
    "month": "{y}년 {m0}",
    "ranges": [
     "{y}년 {m1}월 {d}일~{D}일",
@@ -2246,6 +2714,50 @@
      "11",
      "12"
     ]
+   ],
+   "weekdays": [
+    "일",
+    "월",
+    "화",
+    "수",
+    "목",
+    "금",
+    "토"
+   ],
+   "dayPeriods": [
+    "오전",
+    "오후"
+   ],
+   "shapes": {
+    "date": "{y}년 {m0} {d}일",
+    "date-withoutYear": "{m0} {d}일",
+    "weekday-date": "{y}년 {m0} {d}일 ({weekday})",
+    "weekday-date-withoutYear": "{m0} {d}일 ({weekday})",
+    "date-time24": "{y}년 {m0} {d}일 {hour}:{minute}",
+    "date-withoutYear-time24": "{m0} {d}일 {hour}:{minute}",
+    "weekday-date-time24": "{y}년 {m0} {d}일 ({weekday}) {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{m0} {d}일 ({weekday}) {hour}:{minute}",
+    "date-time12": "{y}년 {m0} {d}일 {dayPeriod} {hour}:{minute}",
+    "date-withoutYear-time12": "{m0} {d}일 {dayPeriod} {hour}:{minute}",
+    "weekday-date-time12": "{y}년 {m0} {d}일 ({weekday}) {dayPeriod} {hour}:{minute}",
+    "weekday-date-withoutYear-time12": "{m0} {d}일 ({weekday}) {dayPeriod} {hour}:{minute}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount}일"
+    },
+    "hour": {
+     "other": "{amount}시간"
+    },
+    "minute": {
+     "other": "{amount}분"
+    }
+   },
+   "lists": [
+    "{0} {1}",
+    "{0} {1} {2}"
    ]
   }
  },
@@ -2424,7 +2936,6 @@
    ]
   },
   "dates": {
-   "day": "{d} {m0} {y}",
    "month": "{m1} {y}",
    "ranges": [
     "{d}–{D} {m0} {y}",
@@ -2460,6 +2971,53 @@
      "november",
      "december"
     ]
+   ],
+   "weekdays": [
+    "zo",
+    "ma",
+    "di",
+    "wo",
+    "do",
+    "vr",
+    "za"
+   ],
+   "dayPeriods": [
+    "a.m.",
+    "p.m."
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y}",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday} {d} {m0} {y}",
+    "weekday-date-withoutYear": "{weekday} {d} {m0}",
+    "date-time24": "{d} {m0} {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday} {d} {m0} {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday} {d} {m0}, {hour}:{minute}",
+    "date-time12": "{d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday} {d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday} {d} {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} dagen",
+     "one": "{amount} dag"
+    },
+    "hour": {
+     "other": "{amount} uur",
+     "one": "{amount} uur"
+    },
+    "minute": {
+     "other": "{amount} minuten",
+     "one": "{amount} minuut"
+    }
+   },
+   "lists": [
+    "{0} en {1}",
+    "{0}, {1} en {2}"
    ]
   }
  },
@@ -2524,7 +3082,6 @@
    ]
   },
   "dates": {
-   "day": "{d}. {m0} {y}",
    "month": "{m1} {y}",
    "ranges": [
     "{d}.–{D}. {m0} {y}",
@@ -2560,6 +3117,53 @@
      "november",
      "desember"
     ]
+   ],
+   "weekdays": [
+    "søn.",
+    "man.",
+    "tir.",
+    "ons.",
+    "tor.",
+    "fre.",
+    "lør."
+   ],
+   "dayPeriods": [
+    "a.m.",
+    "p.m."
+   ],
+   "shapes": {
+    "date": "{d}. {m0} {y}",
+    "date-withoutYear": "{d}. {m0}",
+    "weekday-date": "{weekday} {d}. {m0} {y}",
+    "weekday-date-withoutYear": "{weekday} {d}. {m0}",
+    "date-time24": "{d}. {m0} {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{d}. {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday} {d}. {m0} {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday} {d}. {m0}, {hour}:{minute}",
+    "date-time12": "{d}. {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d}. {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday} {d}. {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday} {d}. {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} døgn",
+     "one": "{amount} døgn"
+    },
+    "hour": {
+     "other": "{amount} timer",
+     "one": "{amount} time"
+    },
+    "minute": {
+     "other": "{amount} minutter",
+     "one": "{amount} minutt"
+    }
+   },
+   "lists": [
+    "{0} og {1}",
+    "{0}, {1} og {2}"
    ]
   }
  },
@@ -2726,7 +3330,6 @@
    ]
   },
   "dates": {
-   "day": "{d} de {m0} de {y}",
    "month": "{m1} de {y}",
    "ranges": [
     "{d} – {D} de {m0} de {y}",
@@ -2762,6 +3365,53 @@
      "novembro",
      "dezembro"
     ]
+   ],
+   "weekdays": [
+    "dom.",
+    "seg.",
+    "ter.",
+    "qua.",
+    "qui.",
+    "sex.",
+    "sáb."
+   ],
+   "dayPeriods": [
+    "AM",
+    "PM"
+   ],
+   "shapes": {
+    "date": "{d} de {m0} de {y}",
+    "date-withoutYear": "{d} de {m0}",
+    "weekday-date": "{weekday}, {d} de {m0} de {y}",
+    "weekday-date-withoutYear": "{weekday}, {d} de {m0}",
+    "date-time24": "{d} de {m0} de {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{d} de {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday}, {d} de {m0} de {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday}, {d} de {m0}, {hour}:{minute}",
+    "date-time12": "{d} de {m0} de {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} de {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday}, {d} de {m0} de {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday}, {d} de {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "one": "{amount} dia",
+     "other": "{amount} dias"
+    },
+    "hour": {
+     "one": "{amount} hora",
+     "other": "{amount} horas"
+    },
+    "minute": {
+     "one": "{amount} minuto",
+     "other": "{amount} minutos"
+    }
+   },
+   "lists": [
+    "{0} e {1}",
+    "{0}, {1} e {2}"
    ]
   }
  },
@@ -2946,7 +3596,6 @@
    ]
   },
   "dates": {
-   "day": "{d} {m0} {y} г.",
    "month": "{m1} {y} г.",
    "ranges": [
     "{d}–{D} {m0} {y} г.",
@@ -2982,6 +3631,56 @@
      "ноябрь",
      "декабрь"
     ]
+   ],
+   "weekdays": [
+    "вс",
+    "пн",
+    "вт",
+    "ср",
+    "чт",
+    "пт",
+    "сб"
+   ],
+   "dayPeriods": [
+    "AM",
+    "PM"
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y} г.",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday}, {d} {m0} {y} г.",
+    "weekday-date-withoutYear": "{weekday}, {d} {m0}",
+    "date-time24": "{d} {m0} {y} г., {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday}, {d} {m0} {y} г., {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday}, {d} {m0}, {hour}:{minute}",
+    "date-time12": "{d} {m0} {y} г., {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday}, {d} {m0} {y} г., {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday}, {d} {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "many": "{amount} дней",
+     "one": "{amount} день",
+     "few": "{amount} дня"
+    },
+    "hour": {
+     "many": "{amount} часов",
+     "one": "{amount} час",
+     "few": "{amount} часа"
+    },
+    "minute": {
+     "many": "{amount} минут",
+     "one": "{amount} минута",
+     "few": "{amount} минуты"
+    }
+   },
+   "lists": [
+    "{0} {1}",
+    "{0} {1} {2}"
    ]
   }
  },
@@ -3142,7 +3841,6 @@
    ]
   },
   "dates": {
-   "day": "{d} {m0} {y}",
    "month": "{m1} {y}",
    "ranges": [
     "{d}–{D} {m0} {y}",
@@ -3178,6 +3876,53 @@
      "november",
      "december"
     ]
+   ],
+   "weekdays": [
+    "sön",
+    "mån",
+    "tis",
+    "ons",
+    "tors",
+    "fre",
+    "lör"
+   ],
+   "dayPeriods": [
+    "fm",
+    "em"
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y}",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday} {d} {m0} {y}",
+    "weekday-date-withoutYear": "{weekday} {d} {m0}",
+    "date-time24": "{d} {m0} {y} {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0} {hour}:{minute}",
+    "weekday-date-time24": "{weekday} {d} {m0} {y} {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday} {d} {m0} {hour}:{minute}",
+    "date-time12": "{d} {m0} {y} {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0} {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday} {d} {m0} {y} {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday} {d} {m0} {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} dygn",
+     "one": "{amount} dygn"
+    },
+    "hour": {
+     "other": "{amount} timmar",
+     "one": "{amount} timme"
+    },
+    "minute": {
+     "other": "{amount} minuter",
+     "one": "{amount} minut"
+    }
+   },
+   "lists": [
+    "{0}, {1}",
+    "{0}, {1}, {2}"
    ]
   }
  },
@@ -3338,7 +4083,6 @@
    ]
   },
   "dates": {
-   "day": "{y}年{m0}月{d}日",
    "month": "{y}年{m0}月",
    "ranges": [
     "{y}/{m0}/{d} – {Y}/{M0}/{D}",
@@ -3360,6 +4104,50 @@
      "11",
      "12"
     ]
+   ],
+   "weekdays": [
+    "周日",
+    "周一",
+    "周二",
+    "周三",
+    "周四",
+    "周五",
+    "周六"
+   ],
+   "dayPeriods": [
+    "上午",
+    "下午"
+   ],
+   "shapes": {
+    "date": "{y}年{m0}月{d}日",
+    "date-withoutYear": "{m0}月{d}日",
+    "weekday-date": "{y}年{m0}月{d}日{weekday}",
+    "weekday-date-withoutYear": "{m0}月{d}日{weekday}",
+    "date-time24": "{y}年{m0}月{d}日 {hour}:{minute}",
+    "date-withoutYear-time24": "{m0}月{d}日 {hour}:{minute}",
+    "weekday-date-time24": "{y}年{m0}月{d}日{weekday} {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{m0}月{d}日{weekday} {hour}:{minute}",
+    "date-time12": "{y}年{m0}月{d}日 {dayPeriod}{hour}:{minute}",
+    "date-withoutYear-time12": "{m0}月{d}日 {dayPeriod}{hour}:{minute}",
+    "weekday-date-time12": "{y}年{m0}月{d}日{weekday} {dayPeriod}{hour}:{minute}",
+    "weekday-date-withoutYear-time12": "{m0}月{d}日{weekday} {dayPeriod}{hour}:{minute}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount}天"
+    },
+    "hour": {
+     "other": "{amount}小时"
+    },
+    "minute": {
+     "other": "{amount}分钟"
+    }
+   },
+   "lists": [
+    "{0}{1}",
+    "{0}{1}{2}"
    ]
   }
  },
@@ -3520,7 +4308,6 @@
    ]
   },
   "dates": {
-   "day": "{y}年{m0}月{d}日",
    "month": "{y}年{m0}月",
    "ranges": [
     "{y}/{m0}/{d}至{Y}/{M0}/{D}",
@@ -3542,6 +4329,50 @@
      "11",
      "12"
     ]
+   ],
+   "weekdays": [
+    "週日",
+    "週一",
+    "週二",
+    "週三",
+    "週四",
+    "週五",
+    "週六"
+   ],
+   "dayPeriods": [
+    "上午",
+    "下午"
+   ],
+   "shapes": {
+    "date": "{y}年{m0}月{d}日",
+    "date-withoutYear": "{m0}月{d}日",
+    "weekday-date": "{y}年{m0}月{d}日{weekday}",
+    "weekday-date-withoutYear": "{m0}月{d}日{weekday}",
+    "date-time24": "{y}年{m0}月{d}日 {hour}:{minute}",
+    "date-withoutYear-time24": "{m0}月{d}日 {hour}:{minute}",
+    "weekday-date-time24": "{y}年{m0}月{d}日{weekday} {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{m0}月{d}日{weekday} {hour}:{minute}",
+    "date-time12": "{y}年{m0}月{d}日 {dayPeriod}{hour}:{minute}",
+    "date-withoutYear-time12": "{m0}月{d}日 {dayPeriod}{hour}:{minute}",
+    "weekday-date-time12": "{y}年{m0}月{d}日{weekday} {dayPeriod}{hour}:{minute}",
+    "weekday-date-withoutYear-time12": "{m0}月{d}日{weekday} {dayPeriod}{hour}:{minute}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} 天"
+    },
+    "hour": {
+     "other": "{amount} 小時"
+    },
+    "minute": {
+     "other": "{amount} 分鐘"
+    }
+   },
+   "lists": [
+    "{0} {1}",
+    "{0} {1} {2}"
    ]
   }
  }

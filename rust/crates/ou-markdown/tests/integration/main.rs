@@ -1,0 +1,34 @@
+//! Consolidated integration tests for `ou-markdown` (#15509).
+
+mod base64_data;
+mod chat_inline_images;
+mod coverage_saturation;
+mod cut_to_length;
+mod email_carried_logos;
+mod email_inline_images;
+mod email_plain_text;
+mod email_render;
+mod email_size;
+mod escape_ai_written_markdown;
+mod escape_builder;
+mod escape_chat_sequences;
+mod escape_code_spans;
+mod escape_inline_and_values;
+mod escape_js_white_space;
+mod escape_table_cells;
+mod escape_template_fences;
+mod escape_template_links;
+mod escape_template_values;
+mod escape_untrusted_markdown;
+mod hygiene_invariants;
+mod inline_image_data_uri;
+mod markdown_image_size;
+mod markdown_video;
+mod message_fit;
+mod over_long_text;
+mod slack_fit;
+mod slow_markdown;
+mod teams_card_fit;
+mod teams_text_reply_fit;
+mod telegram_fit;
+mod whatsapp_template_fit;

@@ -1963,18 +1963,7 @@ fn read_list_page(raw_query: Option<&str>) -> Result<(Value, Value), PlatformErr
 
 /// JavaScript's `parseInt(text, 10)`: the leading whole number, `None` for `NaN`.
 fn js_parse_int(text: &str) -> Option<i64> {
-    let text = text.trim_start();
-    let (negative, rest) = match text.as_bytes().first() {
-        Some(b'-') => (true, &text[1..]),
-        Some(b'+') => (false, &text[1..]),
-        _ => (false, text),
-    };
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    if digits.is_empty() {
-        return None;
-    }
-    let magnitude = digits.parse::<i64>().unwrap_or(i64::MAX);
-    Some(if negative { -magnitude } else { magnitude })
+    ou_config::js::parse_int_i64(text)
 }
 
 /// A store without PostgreSQL (the test double) keeps the SLOs it was handed and no other
@@ -2168,16 +2157,29 @@ fn has_data_observability_read(principal: &CallerPrincipal) -> bool {
 fn unique_caller_project_ids(props: &InteractionProps) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<String> = Vec::new();
+    let is_sso_awaited = |lower: &str| {
+        props
+            .tenant_access(lower)
+            .is_some_and(|access| access.is_sso_sign_in_awaited)
+    };
     if let Some(ref global) = props.user_global_access_permission {
         for pid in &global.project_ids {
             let trimmed = pid.trim();
             let lower = trimmed.to_ascii_lowercase();
-            if !lower.is_empty() && seen.insert(lower) {
+            if !lower.is_empty() && !is_sso_awaited(&lower) && seen.insert(lower) {
                 out.push(trimmed.to_string());
             }
         }
+        // For master admins, global permissions carry exact accepted project memberships (#14496);
+        // never widen from per-tenant entries.
+        if props.is_master_admin {
+            return out;
+        }
     }
-    for pid in props.user_tenant_access_permission.keys() {
+    for (pid, access) in &props.user_tenant_access_permission {
+        if access.is_sso_sign_in_awaited {
+            continue;
+        }
         let trimmed = pid.trim();
         let lower = trimmed.to_ascii_lowercase();
         if !lower.is_empty() && seen.insert(lower) {
@@ -3214,7 +3216,11 @@ async fn hydrate_multi_tenant_permissions(
     headers: &HeaderMap,
     multi_tenant_props: &mut InteractionProps,
 ) -> Result<(), PlatformError> {
-    if multi_tenant_props.is_master_admin || multi_tenant_props.user_type != UserType::User {
+    if !matches!(
+        multi_tenant_props.user_type,
+        UserType::User | UserType::MasterAdmin
+    ) || multi_tenant_props.api_key_name.is_some()
+    {
         return Ok(());
     }
     let Some(user_id) = multi_tenant_props.user_id.clone() else {
@@ -3243,7 +3249,7 @@ async fn hydrate_multi_tenant_permissions(
             .get_user_global_permissions(&user_id)
             .await
             .map_err(map_db_error)?;
-        if !global.project_ids.is_empty() {
+        if !global.project_ids.is_empty() || multi_tenant_props.is_master_admin {
             candidate_project_ids = global.project_ids.clone();
             multi_tenant_props.user_global_access_permission = Some(global);
         }
@@ -3261,7 +3267,7 @@ async fn hydrate_multi_tenant_permissions(
         let Some(project) = resolver.get_project(&pid).await.map_err(map_db_error)? else {
             continue;
         };
-        if project.is_blocked {
+        if project.is_blocked && !multi_tenant_props.is_master_admin {
             continue;
         }
         if project.requires_sso {
@@ -4896,11 +4902,13 @@ async fn slack_user_auth_callback(
 async fn slack_list_workspaces(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     if let Some(refused) = workspace_callers::MEMBER.refuse_caller(&headers, &Value::Null) {
         return refused;
     }
-    slack_settings::workspaces(&state, &headers).await
+    let refresh = query.get("refresh").map(String::as_str) == Some("true");
+    slack_settings::workspaces(&state, &headers, refresh).await
 }
 
 async fn slack_set_default_workspace(

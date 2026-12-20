@@ -16,6 +16,8 @@ use axum::routing::{get, post};
 use axum::Router;
 use flate2::read::GzDecoder;
 use moka::future::Cache as FutureCache;
+use ou_cache::record_moka_eviction;
+use ou_runtime::app_metrics::cache::{count_cache_lookups, CacheOutcome, CacheTier};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -2238,10 +2240,16 @@ impl DocsEngine {
             llms_cache: FutureCache::builder()
                 .max_capacity(4)
                 .time_to_live(Duration::from_secs(600))
+                .eviction_listener(|_k, _v, cause| {
+                    record_moka_eviction(CacheTier::MemoryTtl, cause);
+                })
                 .build(),
             page_cache: FutureCache::builder()
                 .max_capacity(2000)
                 .time_to_live(Duration::from_secs(600))
+                .eviction_listener(|_k, _v, cause| {
+                    record_moka_eviction(CacheTier::MemoryTtl, cause);
+                })
                 .build(),
             search_indexes: RwLock::new(HashMap::new()),
             views,
@@ -2346,8 +2354,10 @@ impl DocsEngine {
     /// a docs page by its Markdown and HTML addresses, a link off the site as it is.
     pub async fn get_llms_txt(&self) -> String {
         if let Some(cached) = self.llms_cache.get("llms.txt").await {
+            count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Hit, 1);
             return cached;
         }
+        count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
         let origin = &self.public_origin;
         let mut lines: Vec<String> = vec![
             "# OneUptime Documentation".to_string(),
@@ -2391,8 +2401,10 @@ impl DocsEngine {
     /// expanded, each under its nav title and the address of its HTML page.
     pub async fn get_llms_full_txt(&self) -> String {
         if let Some(cached) = self.llms_cache.get("llms-full.txt").await {
+            count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Hit, 1);
             return cached;
         }
+        count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
         let origin = &self.public_origin;
         let mut parts: Vec<String> = vec![
             "# OneUptime Documentation".to_string(),
@@ -2583,8 +2595,10 @@ impl DocsEngine {
             self.google_tag_manager
         );
         if let Some(cached) = self.page_cache.get(&cache_key).await {
+            count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Hit, 1);
             return Some(cached);
         }
+        count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
 
         let page_url = format!("/docs/{}", page_key.to_lowercase());
         let is_current = |link: &DocsNavLink| link.url.to_lowercase() == page_url;

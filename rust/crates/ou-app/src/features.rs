@@ -52,7 +52,7 @@ use ou_analytics_api::telemetry_exception_ai::{
     build_telemetry_exception_ai_router, TelemetryExceptionAiState,
 };
 use ou_analytics_api::telemetry_exception_api::build_telemetry_exception_dashboard_summary_router;
-use ou_analytics_api::{analytics_router, AnalyticsApiState};
+use ou_analytics_api::{analytics_router, AnalyticsApiState, AnalyticsRealtimeEmitter};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_base_api::{
@@ -193,6 +193,8 @@ pub struct Context<'a> {
     /// The pending migrations, run as this server's start runs them, where
     /// it applies them as it starts.
     pub migrations: Option<&'a ou_admin::health_actions::MigrationsRunner>,
+    /// Shared incoming-request Valkey/in-memory stores (`#14207`).
+    pub incoming_request_stores: Option<&'a ingest::IncomingRequestStores>,
 }
 
 /// What the feature sets are built from, kept until the boot mounts them.
@@ -301,6 +303,10 @@ pub struct Started {
     /// The log levels raised from the Admin Dashboard, read now and every 10
     /// seconds from then on (Node's `RaisedLogLevelStore.start`).
     log_levels: OnceCell<Arc<DynamicLogLevelController>>,
+    /// Shared cache-generation Pub/Sub subscriber (`oneuptime:cache-generations:bump`, #14065).
+    cache_generations_pubsub: OnceCell<()>,
+    /// Shared incoming-request Valkey/in-memory stores (`#14207`).
+    incoming_request_stores: OnceCell<ingest::IncomingRequestStores>,
 }
 
 impl Composition {
@@ -360,6 +366,21 @@ impl Composition {
         self.database
             .set_approval_signing_key(signing_key.active_key());
         let session_lengths = crate::enterprise::session_lengths(module, &enterprise);
+        self.started
+            .cache_generations_pubsub
+            .get_or_init(|| async {
+                if let Err(error) = ou_cache::generations::connect_pubsub_subscriber(
+                    self.datastores.pubsub_backend(),
+                )
+                .await
+                {
+                    tracing::debug!(
+                        %error,
+                        "CacheGenerations: process-wide Pub/Sub subscribe failed, falling back to 1 s polling"
+                    );
+                }
+            })
+            .await;
         let auth = self
             .started
             .auth
@@ -452,6 +473,13 @@ impl Composition {
                 }
             })
             .await?;
+        let incoming_request_stores = self
+            .started
+            .incoming_request_stores
+            .get_or_init(|| async {
+                ingest::IncomingRequestStores::for_datastores(&self.datastores)
+            })
+            .await;
         let background_jobs = self
             .started
             .workers
@@ -540,6 +568,7 @@ impl Composition {
             email_event_secrets,
             log_levels,
             migrations: self.migrations.as_ref(),
+            incoming_request_stores: Some(incoming_request_stores),
         };
         let _mqtt_broker = self
             .started
@@ -562,6 +591,17 @@ impl Composition {
     /// The raised log levels of this process ([`log_level_controller`]).
     fn log_level_controller(&self) -> DynamicLogLevelController {
         log_level_controller(&self.config, &self.env)
+    }
+
+    /// Shared incoming-request Valkey/in-memory stores (`#14207`).
+    pub(crate) async fn incoming_request_stores(&self) -> ingest::IncomingRequestStores {
+        self.started
+            .incoming_request_stores
+            .get_or_init(|| async {
+                ingest::IncomingRequestStores::for_datastores(&self.datastores)
+            })
+            .await
+            .clone()
     }
 
     /// The shared production [`OtlpIngestService`], once Telemetry has mounted
@@ -1733,7 +1773,10 @@ pub(crate) fn project_send_checks(
 ) -> ProjectSendChecks {
     ProjectSendChecks::new(
         datastores.postgres.clone(),
-        Arc::new(PgEmailStore::new(database.service())),
+        Arc::new(
+            PgEmailStore::new(database.service())
+                .with_enterprise_features(database.enterprise_features()),
+        ),
         crate::billing_enabled(env),
         MessagingCostConfig::from_settings(|key| env.get_non_empty(key)),
     )
@@ -1843,6 +1886,33 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         Arc::clone(&mail),
         context.config.base_url(),
     );
+    // OneUptime AI in Slack (`/oneuptime ask`, `@mention`, DM) and Microsoft Teams (`#15091`):
+    // read-only observability tools, project AI context, external read-only MCP servers, and
+    // per-run limits capped at the chat app's 25-minute window.
+    let chat_ai_core = build_ai_core(context);
+    let chat_ai_ch = ai_clickhouse_query_client(env, &context.datastores.clickhouse);
+    let chat_ai_tools: Arc<dyn ou_ai::ObservabilityToolExecutor> =
+        Arc::new(ou_ai::ProjectScopedToolExecutor::new(
+            context.datastores.postgres.clone(),
+            chat_ai_ch.clone(),
+        ));
+    let chat_ai_run_limits: Arc<dyn ou_ai::run_limits::AiRunLimitsSource> = Arc::new(
+        ou_ai::run_limits::PgAiRunLimitsReader::new(context.datastores.postgres.clone())
+            .with_dashboard_url(Some(chat_ai_core.dashboard_url.clone())),
+    );
+    let chat_ai_mcp = external_mcp_access(env, context.datastores, context.database);
+    let chat_ai_answerer = Arc::new(
+        ou_ai::chat_ops::LiveChatAiAnswerer::new(
+            Arc::clone(&chat_ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
+            chat_ai_tools,
+            context.datastores.postgres.clone(),
+            context.database.service(),
+            chat_ai_ch.is_some(),
+            chat_ai_run_limits,
+        )
+        .with_external_mcp(Some(chat_ai_mcp))
+        .with_dashboard_url(Some(chat_ai_core.dashboard_url)),
+    );
     let state = NotificationRouterState {
         mail_service: Some(mail),
         user_emails: Some(Arc::new(PgUserEmails::new(context.database.service()))),
@@ -1898,6 +1968,7 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
                 None,
             ),
         )),
+        chat_ai: Some(chat_ai_answerer),
         email_event_secrets: context.email_event_secrets.clone(),
         alt_callback_secrets,
         client_ip_resolver: ClientIpResolver::from_env(env),
@@ -2055,9 +2126,10 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     let crud = BaseApiConfig {
         // The API's counts, and the pages and records of the tables that only grow, from the
         // read replica where they may be (#14692).
-        executor: Arc::new(SqlxPgExecutor::new(
+        executor: Arc::new(SqlxPgExecutor::with_waiters(
             context.datastores.postgres.clone(),
             context.datastores.read_replica.clone(),
+            context.datastores.postgres_waiters.clone(),
         )),
         auth_resolver: Arc::clone(&resolver),
         service_config: context.database.config(),
@@ -2802,6 +2874,19 @@ impl ou_ai::pipelines::AiFirstResponderHoldReleaser for DomainAiFirstResponderHo
 /// What reads the telemetry in ClickHouse, its aggregates cached in Valkey (HA mode) or
 /// `LocalCacheBackend` (single-node mode) via `SnappedWindowCache`, for the callers `resolver`
 /// tells apart.
+/// Bridges `ou-analytics-api` row creates into the shared `ou-realtime` model-event emitter
+/// so ClickHouse models with `enableRealtimeEventsOn.create` (`ExceptionItemV3`) deliver live
+/// events to dashboard subscribers (#14120).
+#[derive(Debug)]
+struct RealtimeAnalyticsEmitterAdapter(Arc<ou_realtime::RealtimeModelEventEmitter>);
+
+impl AnalyticsRealtimeEmitter for RealtimeAnalyticsEmitterAdapter {
+    fn emit_create(&self, table: &str, tenant_id: &str, record_id: &str, owner_id: Option<&str>) {
+        self.0
+            .emit_analytics_create(table, tenant_id, record_id, owner_id);
+    }
+}
+
 fn analytics_state(
     context: &Context<'_>,
     resolver: Arc<dyn AuthResolver>,
@@ -2819,6 +2904,9 @@ fn analytics_state(
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
+    let realtime_emitter = context.database.realtime_model_emitter().map(|emitter| {
+        Arc::new(RealtimeAnalyticsEmitterAdapter(emitter)) as Arc<dyn AnalyticsRealtimeEmitter>
+    });
     Arc::new(
         AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
             .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()))
@@ -2831,7 +2919,8 @@ fn analytics_state(
             .with_audit_log(crate::enterprise::audit_log_recorder(
                 context.edition.module(),
                 context.datastores,
-            )),
+            ))
+            .with_realtime_emitter(realtime_emitter),
     )
 }
 
@@ -3059,6 +3148,7 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         backend.with_workflow_runs(Arc::new(crate::workflow::McpWorkflowRunsOnTheQueue::new(
             context.datastores,
             context.database,
+            context.env,
             Arc::clone(&resolver),
         )));
     backend = backend.with_code_commits(Arc::new(code_commits));
@@ -3145,7 +3235,7 @@ async fn load_email_event_secrets(
             if trimmed.is_empty() {
                 return None;
             }
-            if trimmed.starts_with("U2FsdGVkX1") {
+            if trimmed.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
                 decrypt_with_rotation(trimmed, &secret, previous.as_deref())
                     .ok()
                     .map(|d| d.trim().to_string())
@@ -3315,7 +3405,8 @@ fn frontend(context: &Context<'_>, builder: &mut Builder) {
     let mut host = FrontendHost::new(
         settings,
         FrontendEnvironment::new(env, context.env_names, postgres.clone())
-            .with_edition(env, context.edition),
+            .with_edition(env, context.edition)
+            .with_enterprise_features(context.database.enterprise_features()),
         FirstAccount::new(postgres, billing_enabled),
         AdminPageAccess::new(sessions, context.signing_key.clone())
             .with_session_lengths(session_lengths),
@@ -3414,10 +3505,10 @@ fn docs_site_links(context: &Context<'_>) -> Arc<dyn DocsSiteLinksReader> {
             host: context.config.host.clone(),
         },
     );
-    Arc::new(AppDocsSiteLinks::new(
-        context.edition.module().cloned(),
-        Arc::new(sessions),
-    ))
+    Arc::new(
+        AppDocsSiteLinks::new(context.edition.module().cloned(), Arc::new(sessions))
+            .with_enterprise_features(context.database.enterprise_features()),
+    )
 }
 
 fn api_reference(context: &Context<'_>, builder: &mut Builder) {

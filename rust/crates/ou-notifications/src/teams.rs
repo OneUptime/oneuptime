@@ -286,6 +286,36 @@ impl MicrosoftTeamsCloud {
             "graph.microsoft.com" | "graph.microsoft.us" | "dod-graph.microsoft.us"
         )
     }
+
+    /// Returns `true` when `host` is Microsoft Teams on the web in any supported cloud
+    /// (`MicrosoftTeamsCloudUtil.isTeamsWebHost`).
+    pub fn is_teams_web_host(host: &str) -> bool {
+        let bare = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        MICROSOFT_TEAMS_CLOUD_TABLE.iter().any(|hosts| {
+            hosts
+                .teams_web_origin
+                .trim_start_matches("https://")
+                .eq_ignore_ascii_case(&bare)
+        })
+    }
+
+    /// Returns `true` when `host` serves Microsoft Teams meeting join links in any cloud
+    /// (`MicrosoftTeamsCloudUtil.isTeamsMeetingHost`): Teams on the web in any cloud,
+    /// `teams.microsoft.com`, `teams.microsoft.us` (and any host under them), `teams.live.com`,
+    /// and `teams.cloud.microsoft`.
+    pub fn is_teams_meeting_host(host: &str) -> bool {
+        let bare = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        Self::is_teams_web_host(&bare)
+            || matches!(
+                bare.as_str(),
+                "teams.microsoft.com"
+                    | "teams.microsoft.us"
+                    | "teams.live.com"
+                    | "teams.cloud.microsoft"
+            )
+            || bare.ends_with(".teams.microsoft.com")
+            || bare.ends_with(".teams.microsoft.us")
+    }
 }
 
 // ============================================================================
@@ -1726,6 +1756,16 @@ fn card_has_image(card: &Value) -> bool {
         .is_some_and(|body| body.iter().any(|element| element["type"] == "Image"))
 }
 
+/// A Microsoft Teams team's Bot Connector details (`GET /v3/teams/{teamId}`, Node's
+/// `BotFrameworkRouting.getTeamDetails`): its Microsoft Graph group id and display name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TeamsTeamDetails {
+    /// The team's Microsoft Graph group id (`aadGroupId`).
+    pub aad_group_id: Option<String>,
+    /// The team's display name (`name`).
+    pub name: Option<String>,
+}
+
 /// The text of a Teams message body, which is HTML: every tag and comment taken out, and an
 /// unclosed one to the end (`removeHtmlMarkup`). A typed `<` stays the `&lt;` it was sent as.
 fn text_of_html(html: &str) -> String {
@@ -2086,6 +2126,61 @@ impl MicrosoftTeamsClient {
             .await
     }
 
+    /// Fetches team details (`aadGroupId` and `name`) from the Bot Connector
+    /// (`GET {serviceUrl}/v3/teams/{encodeURIComponent(teamId)}`, Node's
+    /// `BotFrameworkRouting.getTeamDetails`).
+    pub async fn fetch_team_details(
+        &self,
+        service_url: Option<&str>,
+        team_id: &str,
+        bot_token: &str,
+    ) -> Result<TeamsTeamDetails, TeamsError> {
+        let team_id = team_id.trim();
+        if team_id.is_empty() {
+            return Ok(TeamsTeamDetails::default());
+        }
+        let base_url = self.resolve_service_url(service_url)?;
+        let url = format!(
+            "{}/v3/teams/{}",
+            base_url.trim_end_matches('/'),
+            utf8_percent_encode(team_id, URI_COMPONENT)
+        );
+        let response = self
+            .client
+            .get(&url)
+            .bearer_auth(bot_token)
+            .send()
+            .await
+            .map_err(|error| TeamsError::Transport(error.without_url().to_string()))?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if !status.is_success() {
+            let code = parsed
+                .pointer("/error/code")
+                .or_else(|| parsed.get("code"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            return Err(TeamsError::Api {
+                status_code: status.as_u16(),
+                code,
+                message: text,
+            });
+        }
+        let field = |name: &str| {
+            parsed
+                .get(name)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        Ok(TeamsTeamDetails {
+            aad_group_id: field("aadGroupId"),
+            name: field("name"),
+        })
+    }
+
     /// Deletes an activity the bot posted. One that is not there any more - somebody deleted
     /// it - is deleted.
     pub async fn delete_activity(
@@ -2128,6 +2223,78 @@ impl MicrosoftTeamsClient {
         Err(TeamsError::Api {
             status_code: status.as_u16(),
             code,
+            message,
+        })
+    }
+
+    /// Sends an arbitrary Bot Framework activity (`MicrosoftTeamsAiAnswer.toActivity`, typing
+    /// indicator, or text reply) to `conversation_id`, returning its activity ID.
+    pub async fn send_activity(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        bot_token: &str,
+        activity: &Value,
+    ) -> Result<String, TeamsError> {
+        self.post_activity(service_url, conversation_id, bot_token, activity)
+            .await
+    }
+
+    /// Sends a Bot Framework `{ "type": "typing" }` activity in a personal or group chat while
+    /// OneUptime AI writes an answer (`MicrosoftTeams.sendAnswerPlaceholder`).
+    pub async fn send_typing(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        bot_token: &str,
+    ) -> Result<(), TeamsError> {
+        let activity = json!({ "type": "typing" });
+        let _ = self
+            .post_activity(service_url, conversation_id, bot_token, &activity)
+            .await?;
+        Ok(())
+    }
+
+    /// Replaces an existing Bot Framework activity in place (`PUT .../activities/{activity_id}`)
+    /// with an arbitrary activity payload (such as an AI-labeled answer replacing `"Looking into it…"`).
+    pub async fn update_activity(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        activity_id: &str,
+        bot_token: &str,
+        activity: &Value,
+    ) -> Result<(), TeamsError> {
+        let mut payload = activity.clone();
+        if let Some(map) = payload.as_object_mut() {
+            map.insert("id".to_owned(), json!(activity_id));
+        }
+        let response = self
+            .client
+            .put(format!(
+                "{}/v3/conversations/{}/activities/{}",
+                service_url.trim_end_matches('/'),
+                conversation_id.trim(),
+                activity_id.trim()
+            ))
+            .bearer_auth(bot_token)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|err| TeamsError::Transport(err.to_string()))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let message = response.text().await.unwrap_or_default();
+        let answer: Value = serde_json::from_str(&message).unwrap_or(Value::Null);
+        Err(TeamsError::Api {
+            status_code: status.as_u16(),
+            code: answer
+                .pointer("/error/code")
+                .or_else(|| answer.get("code"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             message,
         })
     }
@@ -2674,6 +2841,61 @@ impl MicrosoftTeamsClient {
                 .map(str::to_owned),
             message: text,
         })
+    }
+
+    /// Fetches recent raw chat messages for a 1:1 / personal Teams chat via Microsoft Graph
+    /// (`GET /v1.0/chats/{chatId}/messages?$top={limit}`).
+    pub async fn chat_messages_raw(
+        &self,
+        graph_token: &str,
+        chat_id: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>, TeamsError> {
+        let encoded_chat = utf8_percent_encode(chat_id.trim(), URI_COMPONENT).to_string();
+        let url = format!(
+            "{}/v1.0/chats/{encoded_chat}/messages?$top={}",
+            self.graph_origin(),
+            limit.clamp(1, 50)
+        );
+        let page = self.graph_get(graph_token, &url).await?;
+        Ok(page
+            .get("value")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Fetches a Teams channel thread's replies plus its root message via Microsoft Graph
+    /// (`MicrosoftTeams.getConversationHistoryTurns`).
+    pub async fn channel_thread_messages_raw(
+        &self,
+        graph_token: &str,
+        team_id: &str,
+        channel_id: &str,
+        root_message_id: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>, TeamsError> {
+        let origin = self.graph_origin();
+        let team = team_id.trim();
+        let channel = channel_id.trim();
+        let root = root_message_id.trim();
+        let replies_url = format!(
+            "{origin}/v1.0/teams/{team}/channels/{channel}/messages/{root}/replies?$top={}",
+            limit.clamp(1, 50)
+        );
+        let mut raw_messages = match self.graph_get(graph_token, &replies_url).await {
+            Ok(page) => page
+                .get("value")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        let root_url = format!("{origin}/v1.0/teams/{team}/channels/{channel}/messages/{root}");
+        if let Ok(root_msg) = self.graph_get(graph_token, &root_url).await {
+            raw_messages.push(root_msg);
+        }
+        Ok(raw_messages)
     }
 
     /// Archives a Microsoft Teams channel via Microsoft Graph.

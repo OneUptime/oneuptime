@@ -15,12 +15,12 @@ use serde_json::Value;
 /// ECMAScript WhiteSpace or LineTerminator: what `trim()` removes and `\s`
 /// matches. Rust's `char::is_whitespace` adds U+0085 and leaves out U+FEFF.
 pub(crate) fn is_js_whitespace(c: char) -> bool {
-    c == '\u{FEFF}' || (c.is_whitespace() && c != '\u{85}')
+    ou_config::js::is_whitespace(c)
 }
 
 /// `String.prototype.trim`.
 pub(crate) fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_whitespace)
+    ou_config::js::trim(text)
 }
 
 /// `Number(text)`: ECMAScript StringToNumber.

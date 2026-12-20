@@ -59,20 +59,7 @@ const INGRESS: &str = include_str!("../../../../../packages/Nginx/default.conf.t
 /// calls, leaves the list.
 // One route a line: the list shrinks a line at a time.
 #[rustfmt::skip]
-const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
-    // #14511: the Security product's routes that refuse (ou_app::not_ported).
-    ("POST", "/api/security-case-context/impact", "#14511"),
-    ("POST", "/api/security-case-context/matches", "#14511"),
-    ("POST", "/api/security-case-context/story", "#14511"),
-    ("POST", "/api/security-case/connections", "#14511"),
-    ("POST", "/api/security-case/connections/telemetry", "#14511"),
-    ("POST", "/api/security-case/resource-security", "#14511"),
-    ("POST", "/api/security-case/resource-security-scope", "#14511"),
-    ("POST", "/api/security-case/{}/ai-response/actions/{}/approve", "#14511"),
-    ("POST", "/api/security-case/{}/ai-response/actions/{}/decline", "#14511"),
-    ("POST", "/api/security-case/{}/ai-response/start", "#14511"),
-    ("POST", "/api/security-case/{}/ai-triage/start", "#14511"),
-];
+const NOT_SERVED_YET: &[(&str, &str, &str)] = &[];
 
 /// The routes the clients call that the Enterprise Edition's module serves
 /// (`ee/Rust/ou-ee`): this test composes the Community Edition's server.

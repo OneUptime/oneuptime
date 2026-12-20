@@ -13,6 +13,8 @@ workspace = true
 testing = ["dep:rcgen", "dep:tempfile"]
 
 [dependencies]
+ou-config.workspace = true
+ou-crypto.workspace = true
 # HMAC-SHA256 of AWS Signature Version 4, as ou-notifications signed with it.
 aws-lc-rs.workspace = true
 base64.workspace = true
@@ -22,6 +24,8 @@ hex.workspace = true
 http.workspace = true
 # To tell a connection the server closed before it answered from other failures.
 hyper.workspace = true
+ou-runtime.workspace = true
+parking_lot.workspace = true
 rcgen = { workspace = true, optional = true }
 reqwest.workspace = true
 # The certificate check of a pinned request that keeps Node's words for a refusal:

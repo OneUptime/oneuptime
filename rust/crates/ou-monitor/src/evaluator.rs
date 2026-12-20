@@ -20,7 +20,9 @@ use crate::criteria::{
 use crate::criteria_types::{
     is_infrastructure_monitor_type, is_telemetry_monitor_type, monitor_type,
 };
-use crate::evaluation_summary::{MonitorEvaluationEvent, MonitorEvaluationSummary};
+use crate::evaluation_summary::{
+    MonitorEvaluationEvent, MonitorEvaluationSummary, SkippedIncomingRequestsNote,
+};
 use crate::evidence_redaction::{
     redact_json, redact_text, redact_url, strip_agent_credentials, to_stored_check,
 };
@@ -29,7 +31,8 @@ use crate::grouping::{
     WHOLE_MONITOR_FINGERPRINT,
 };
 use crate::heartbeat_state::{
-    HeartbeatWrite, MonitorHeartbeatState, SERVER_REPORT_WRITE_EVERY_SECONDS,
+    HeartbeatEvaluation, HeartbeatKind, HeartbeatWrite, MonitorHeartbeatState,
+    SERVER_REPORT_WRITE_EVERY_SECONDS,
 };
 use crate::history::{ClickHouseMonitorSeriesReader, CriteriaInEffect, MonitorSeriesReader};
 use crate::incoming_request::{
@@ -42,14 +45,16 @@ use crate::lock_renewal::{
 };
 use crate::monitor_keys::{KeySecrets, MonitorKeyColumn, PauseReason, PresentedKey};
 use crate::monitor_log::{
-    persist_incoming_email_request, persist_probe_last_monitoring_log,
-    persist_server_monitor_response_with_options, read_monitor_log_retention_days,
-    ClickHouseMonitorLogWriter, MonitorLogRecord, MonitorLogWriter,
+    compute_probe_state_fingerprint, persist_incoming_email_request,
+    persist_probe_last_monitoring_log, persist_server_monitor_response_with_options,
+    read_monitor_log_retention_days, ClickHouseMonitorLogWriter, MonitorLogRecord,
+    MonitorLogWriter, ProbeLastLogWriteFence,
 };
 use crate::monitor_metrics::extract_monitor_metric_points;
 use crate::probe_agreement::{
-    check_probe_agreement, read_assigned_probes, CacheProbeVerdictStore, InMemoryProbeVerdictStore,
-    ProbeAgreementResult, ProbeVerdictStore, ValkeyProbeVerdictStore,
+    can_reuse_compact_verdict, check_probe_agreement, criteria_hash_of_step, read_assigned_probes,
+    CacheProbeVerdictStore, CompactProbeVerdict, InMemoryProbeVerdictStore, ProbeAgreementResult,
+    ProbeVerdictStore, ValkeyProbeVerdictStore,
 };
 use crate::probe_secrets::{
     load_project_all_monitor_secrets, load_secrets_for_monitors, steps_reference_secrets,
@@ -658,6 +663,9 @@ pub struct PgMonitorEvaluator {
     probe_result_order: ProbeResultOrderTracker,
     /// What reads the monitors' secrets, to hide their values in the checks made with them.
     secret_reader: Option<MonitorSecretReader>,
+    /// Optional steady-state write fence throttling redundant `MonitorProbe.lastMonitoringLog`
+    /// JSONB TOAST updates (`MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS`, `#14693`).
+    last_log_fence: Option<ProbeLastLogWriteFence>,
 }
 
 /// What reads the monitors' secrets for [`PgMonitorEvaluator`]: the keys they are encrypted
@@ -716,6 +724,7 @@ impl PgMonitorEvaluator {
             realtime_emitter: None,
             probe_result_order: ProbeResultOrderTracker::new(),
             secret_reader: None,
+            last_log_fence: None,
         }
     }
 
@@ -783,6 +792,13 @@ impl PgMonitorEvaluator {
         self
     }
 
+    /// Attaches a [`ProbeLastLogWriteFence`] honoring
+    /// `MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS` (`#14693`).
+    pub fn with_last_log_fence(mut self, fence: ProbeLastLogWriteFence) -> Self {
+        self.last_log_fence = Some(fence);
+        self
+    }
+
     /// Overrides the [`ReceivingCoverage`] reader used to exclude OneUptime
     /// non-receiving stretches from silence evaluations.
     pub fn with_receiving_coverage(mut self, coverage: ReceivingCoverage) -> Self {
@@ -813,6 +829,11 @@ impl PgMonitorEvaluator {
     /// Whether a ClickHouse/in-memory series reader is currently attached.
     pub fn has_series_reader(&self) -> bool {
         self.series_reader.is_some()
+    }
+
+    /// Background lease renewer attached to this evaluator, if any.
+    pub fn lock_renewer(&self) -> Option<Arc<dyn LockLeaseRenewer>> {
+        self.lock_renewer.clone()
     }
 
     /// Returns the configured [`MonitorHeartbeatState`], if any.
@@ -1124,11 +1145,25 @@ impl PgMonitorEvaluator {
         presented_key: Option<PresentedKey<'_>>,
         now: DateTime<Utc>,
     ) -> Result<Evaluation, EvaluationError> {
+        self.evaluate_incoming_request_with_options(request, presented_key, None, now)
+            .await
+    }
+
+    /// Like [`Self::evaluate_incoming_request`], carrying an optional
+    /// [`SkippedIncomingRequestsNote`] recorded at the top of the evaluation's
+    /// summary events (Node's `MonitorResourceOptions.skippedIncomingRequests`).
+    pub async fn evaluate_incoming_request_with_options(
+        &self,
+        request: &Value,
+        presented_key: Option<PresentedKey<'_>>,
+        skipped: Option<&SkippedIncomingRequestsNote>,
+        now: DateTime<Utc>,
+    ) -> Result<Evaluation, EvaluationError> {
         let monitor_id = id_in(request, "monitorId")
             .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
         let guard = self.hold_lock(monitor_id).await?;
         let evaluated = self
-            .evaluate_incoming_held(monitor_id, request, presented_key, now, &guard)
+            .evaluate_incoming_held(monitor_id, request, presented_key, skipped, now, &guard)
             .await;
         guard.release().await;
         evaluated
@@ -1304,17 +1339,36 @@ impl PgMonitorEvaluator {
             .unwrap_or_else(|| "default".to_string());
 
         // Persist the reporting probe's latest check to MonitorProbe.lastMonitoringLog
-        // so peer probes and UI readers observe it.
-        persist_probe_last_monitoring_log(
-            &self.pool,
-            monitor_id,
-            reporting_probe_id,
-            &effective_step_id,
-            response,
-            monitor.keep_response_content,
-            now,
-        )
-        .await?;
+        // so peer probes and UI readers observe it — unless the steady-state write fence
+        // (MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS, #14693) throttles an unchanged
+        // probe response while compact verdict caching is active.
+        let can_reuse_verdict = self.verdict_store.is_some() && can_reuse_compact_verdict(step);
+        let probe_state_fingerprint = compute_probe_state_fingerprint(response);
+        let was_last_log_throttled = match (&self.last_log_fence, can_reuse_verdict) {
+            (Some(fence), true) => {
+                !fence
+                    .should_persist(
+                        monitor_id,
+                        reporting_probe_id,
+                        &effective_step_id,
+                        &probe_state_fingerprint,
+                    )
+                    .await
+            }
+            _ => false,
+        };
+        if !was_last_log_throttled {
+            persist_probe_last_monitoring_log(
+                &self.pool,
+                monitor_id,
+                reporting_probe_id,
+                &effective_step_id,
+                response,
+                monitor.keep_response_content,
+                now,
+            )
+            .await?;
+        }
 
         // Persist `oneuptime.monitor.*` / `custom.monitor.*` metrics to ClickHouse BEFORE
         // judging criteria so over-time windows include the current check (`#14430` Finding 1).
@@ -1354,6 +1408,89 @@ impl PgMonitorEvaluator {
             receiving_coverage: self.receiving_coverage.as_ref(),
         };
         let (verdict, mut summary) = judge_step_async(&async_ctx, step, response).await?;
+
+        // If a steady-state write was throttled before judging, flush lastMonitoringLog now
+        // whenever the evaluated verdict changed (e.g. response body changed at HTTP 200),
+        // and keep the compact verdict cache updated for both single- and multi-probe monitors
+        // (Node's `MonitorResource.ts`, `#14693`).
+        if let Some(store) = self.verdict_store.as_deref().filter(|_| can_reuse_verdict) {
+            let criteria_hash = criteria_hash_of_step(step);
+            let monitor_id_str = monitor_id.to_string();
+            let probe_id_str = reporting_probe_id.to_string();
+            let probe_id_lower = probe_id_str.to_ascii_lowercase();
+            let current_criteria_id = verdict
+                .first_met
+                .as_ref()
+                .filter(|m| !m.criteria_id.is_empty())
+                .map(|m| m.criteria_id.clone());
+            let current_status_id = verdict
+                .status_met
+                .as_ref()
+                .filter(|m| !m.criteria_id.is_empty())
+                .map(|m| m.criteria_id.clone());
+
+            if was_last_log_throttled {
+                let prev = store
+                    .get_verdicts(
+                        &monitor_id_str,
+                        &effective_step_id,
+                        std::slice::from_ref(&probe_id_str),
+                        &criteria_hash,
+                    )
+                    .await;
+                let verdict_changed = match prev.get(&probe_id_lower) {
+                    Some(previous) if previous.has_result => {
+                        previous.criteria_met_id != current_criteria_id
+                            || previous.status_criteria_id != current_status_id
+                    }
+                    _ => true,
+                };
+                if verdict_changed {
+                    persist_probe_last_monitoring_log(
+                        &self.pool,
+                        monitor_id,
+                        reporting_probe_id,
+                        &effective_step_id,
+                        response,
+                        monitor.keep_response_content,
+                        now,
+                    )
+                    .await?;
+                    if let Some(fence) = &self.last_log_fence {
+                        fence
+                            .refresh(
+                                monitor_id,
+                                reporting_probe_id,
+                                &effective_step_id,
+                                &probe_state_fingerprint,
+                            )
+                            .await;
+                    }
+                }
+            }
+
+            let checked_at = parse_payload_timestamp(
+                response
+                    .get("monitoredAt")
+                    .or_else(|| response.get("checkedAt")),
+            )
+            .map(|dt| dt.timestamp_millis())
+            .unwrap_or_else(|| now.timestamp_millis());
+            store
+                .set_verdicts(&[CompactProbeVerdict {
+                    probe_id: probe_id_lower,
+                    monitor_id: monitor_id_str.to_ascii_lowercase(),
+                    step_id: effective_step_id.clone(),
+                    criteria_hash,
+                    has_result: true,
+                    criteria_met_id: current_criteria_id,
+                    status_criteria_id: current_status_id,
+                    root_cause: verdict.first_met.as_ref().map(|m| m.root_cause.clone()),
+                    status_root_cause: verdict.status_met.as_ref().map(|m| m.root_cause.clone()),
+                    checked_at,
+                }])
+                .await;
+        }
 
         let active_probes_count = probes.iter().filter(|p| p.is_active()).count();
         if active_probes_count > 1 {
@@ -1414,6 +1551,7 @@ impl PgMonitorEvaluator {
                     summary,
                     configured_dest,
                     started,
+                    true,
                 )
                 .await;
         }
@@ -1433,6 +1571,7 @@ impl PgMonitorEvaluator {
             summary,
             configured_dest,
             started,
+            true,
         )
         .await
     }
@@ -1442,6 +1581,7 @@ impl PgMonitorEvaluator {
         monitor_id: Uuid,
         request: &Value,
         presented_key: Option<PresentedKey<'_>>,
+        skipped: Option<&SkippedIncomingRequestsNote>,
         now: DateTime<Utc>,
         guard: &EvaluationLockGuard,
     ) -> Result<Evaluation, EvaluationError> {
@@ -1483,19 +1623,69 @@ impl PgMonitorEvaluator {
             self.stamp_first_measured(&monitor, monitor_id, now).await;
         }
         let is_incoming = monitor.identity.monitor_type == INCOMING_REQUEST;
+        let mut wrote_latest_request = false;
         if is_incoming && !only_check && truthy(request.get("incomingRequestReceivedAt")) {
+            let received_at =
+                parse_payload_timestamp(request.get("incomingRequestReceivedAt")).unwrap_or(now);
             if let Some(hb) = &self.heartbeat_state {
-                let received_at = parse_payload_timestamp(request.get("incomingRequestReceivedAt"))
-                    .unwrap_or(now);
                 hb.record_incoming_request(monitor_id, received_at).await;
+                let fp = MonitorHeartbeatState::get_incoming_request_fingerprint(
+                    request,
+                    &monitor.steps,
+                );
+                let write_due = skipped.is_some()
+                    || hb
+                        .is_write_due(monitor_id, HeartbeatWrite::IncomingRequest, Some(&fp))
+                        .await;
+                if write_due {
+                    self.keep_latest_request(
+                        monitor_id,
+                        request,
+                        monitor.keep_response_content,
+                        now,
+                    )
+                    .await?;
+                    hb.mark_written(
+                        monitor_id,
+                        HeartbeatWrite::IncomingRequest,
+                        Some(&fp),
+                        MonitorHeartbeatState::get_incoming_request_write_every_seconds(
+                            &monitor.steps,
+                        ),
+                    )
+                    .await;
+                    wrote_latest_request = true;
+                } else {
+                    tracing::debug!(
+                        "{monitor_id} - Incoming request not written: the same request was written moments ago."
+                    );
+                }
+            } else {
+                // Before the request is judged, so a monitor whose criteria are
+                // not judged here still has its latest request.
+                self.keep_latest_request(monitor_id, request, monitor.keep_response_content, now)
+                    .await?;
+                wrote_latest_request = true;
             }
-            // Before the request is judged, so a monitor whose criteria are
-            // not judged here still has its latest request.
-            self.keep_latest_request(monitor_id, request, monitor.keep_response_content, now)
-                .await?;
         }
-        self.judge_check(&monitor, monitor_id, request, None, now, evaluation, guard)
-            .await
+        let result = self
+            .judge_check_with_options(
+                &monitor,
+                monitor_id,
+                request,
+                None,
+                now,
+                evaluation,
+                guard,
+                skipped,
+                only_check || wrote_latest_request,
+            )
+            .await?;
+        if is_incoming {
+            self.mark_heartbeat_evaluated(&monitor, monitor_id, request, &result)
+                .await;
+        }
+        Ok(result)
     }
 
     async fn evaluate_server_held(
@@ -1653,8 +1843,12 @@ impl PgMonitorEvaluator {
             )
             .await?;
         }
-        self.judge_check(&monitor, monitor_id, request, None, now, evaluation, guard)
-            .await
+        let result = self
+            .judge_check(&monitor, monitor_id, request, None, now, evaluation, guard)
+            .await?;
+        self.mark_heartbeat_evaluated(&monitor, monitor_id, request, &result)
+            .await;
+        Ok(result)
     }
 
     async fn evaluate_network_device_held(
@@ -1930,6 +2124,25 @@ impl PgMonitorEvaluator {
         evaluation: Evaluation,
         guard: &EvaluationLockGuard,
     ) -> Result<Evaluation, EvaluationError> {
+        self.judge_check_with_options(
+            monitor, monitor_id, response, step_id, now, evaluation, guard, None, true,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn judge_check_with_options(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+        response: &Value,
+        step_id: Option<&str>,
+        now: DateTime<Utc>,
+        evaluation: Evaluation,
+        guard: &EvaluationLockGuard,
+        skipped: Option<&SkippedIncomingRequestsNote>,
+        attach_incoming_summary: bool,
+    ) -> Result<Evaluation, EvaluationError> {
         let Some(step) = find_step_to_judge(&monitor.steps, step_id) else {
             return Ok(evaluation);
         };
@@ -1954,7 +2167,13 @@ impl PgMonitorEvaluator {
             criteria_in_effect: criteria_in_effect.as_ref(),
             receiving_coverage: self.receiving_coverage.as_ref(),
         };
-        let (verdict, summary) = judge_step_async(&async_ctx, step, response).await?;
+        let (verdict, mut summary) = judge_step_async(&async_ctx, step, response).await?;
+        if let Some(note) = skipped {
+            let mut skipped_events =
+                MonitorEvaluationSummary::describe_skipped_incoming_requests(note, now);
+            skipped_events.append(&mut summary.events);
+            summary.events = skipped_events;
+        }
         let probe_name = match probe_id {
             Some(pid) => self.lookup_probe_name(pid).await,
             None => None,
@@ -1974,8 +2193,48 @@ impl PgMonitorEvaluator {
             summary,
             configured_dest,
             started,
+            attach_incoming_summary,
         )
         .await
+    }
+
+    /// Records what a heartbeat monitor evaluation judged in [`MonitorHeartbeatState`] so
+    /// subsequent sweeps skip it while unchanged and within its shortest heartbeat window.
+    async fn mark_heartbeat_evaluated(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+        request: &Value,
+        evaluation: &Evaluation,
+    ) {
+        let Some(hb) = &self.heartbeat_state else {
+            return;
+        };
+        let (kind, received_at) = if monitor.identity.monitor_type == INCOMING_REQUEST {
+            (
+                HeartbeatKind::IncomingRequest,
+                parse_payload_timestamp(request.get("incomingRequestReceivedAt")),
+            )
+        } else if monitor.identity.monitor_type == monitor_type::INCOMING_EMAIL {
+            (
+                HeartbeatKind::IncomingEmail,
+                parse_payload_timestamp(request.get("emailReceivedAt")),
+            )
+        } else {
+            return;
+        };
+        let status_owned = evaluation
+            .status_changed_to
+            .clone()
+            .or_else(|| monitor.current_status.map(|s| s.to_string()));
+        hb.mark_evaluated(&HeartbeatEvaluation {
+            kind,
+            monitor_id,
+            received_at,
+            monitor_steps: &monitor.steps,
+            monitor_status_id: status_owned.as_deref(),
+        })
+        .await;
     }
 
     async fn lookup_probe_name(&self, probe_id: Uuid) -> Option<String> {
@@ -2042,6 +2301,7 @@ impl PgMonitorEvaluator {
         mut summary: MonitorEvaluationSummary,
         configured_destination: Option<String>,
         started: Instant,
+        attach_incoming_summary: bool,
     ) -> Result<Evaluation, EvaluationError> {
         ensure_lock_held(guard)?;
         let current = self.read_current_status(monitor, monitor_id).await?;
@@ -2179,7 +2439,7 @@ impl PgMonitorEvaluator {
             now,
             started,
         );
-        if monitor.identity.monitor_type == INCOMING_REQUEST {
+        if monitor.identity.monitor_type == INCOMING_REQUEST && attach_incoming_summary {
             self.attach_incoming_evaluation_summary(monitor_id, &summary)
                 .await;
         }
@@ -2353,6 +2613,49 @@ impl PgMonitorEvaluator {
         };
 
         ensure_lock_held(guard)?;
+        // Resolve every breaching series that will open an incident or alert together in one
+        // batched read per resource kind, shared by both incidents and alerts of this evaluation
+        // (Node's `SeriesResourcesOfEvaluation.resolve`, #10315, #15517).
+        if any_opens && !suppression.is_suppressed() {
+            let to_resolve: Vec<&Map<String, Value>> = winning_matches
+                .iter()
+                .filter(|m| !m.labels.is_empty())
+                .filter(|m| {
+                    let criteria = judged
+                        .criteria
+                        .get(m.criteria_id.as_str())
+                        .copied()
+                        .unwrap_or(&m.criteria);
+                    let fp_opt = (m.fingerprint != WHOLE_MONITOR_FINGERPRINT)
+                        .then_some(m.fingerprint.as_str());
+                    self.records.would_open_for_criteria(
+                        RecordKind::Incident,
+                        criteria,
+                        &incidents.open,
+                        &suppression,
+                        fp_opt,
+                    ) || self.records.would_open_for_criteria(
+                        RecordKind::Alert,
+                        criteria,
+                        &alerts.open,
+                        &suppression,
+                        fp_opt,
+                    )
+                })
+                .map(|m| &m.labels)
+                .collect();
+            if !to_resolve.is_empty() {
+                judged
+                    .resources
+                    .resolve_series(
+                        &self.pool,
+                        judged.monitor.project_id,
+                        &judged.monitor.identity.monitor_type,
+                        &to_resolve,
+                    )
+                    .await;
+            }
+        }
         for m in &winning_matches {
             let criteria = judged
                 .criteria
@@ -2622,6 +2925,39 @@ impl PgMonitorEvaluator {
 
         match grouping_decision {
             Some(GroupingDecision::PerKeys(matches)) => {
+                if opens && !suppression.is_suppressed() {
+                    let to_resolve: Vec<&Map<String, Value>> = matches
+                        .iter()
+                        .filter(|per_key| !per_key.labels.is_empty())
+                        .filter(|per_key| {
+                            self.records.would_open_for_criteria(
+                                RecordKind::Incident,
+                                criteria,
+                                &incidents.open,
+                                &suppression,
+                                Some(&per_key.fingerprint),
+                            ) || self.records.would_open_for_criteria(
+                                RecordKind::Alert,
+                                criteria,
+                                &alerts.open,
+                                &suppression,
+                                Some(&per_key.fingerprint),
+                            )
+                        })
+                        .map(|per_key| &per_key.labels)
+                        .collect();
+                    if !to_resolve.is_empty() {
+                        judged
+                            .resources
+                            .resolve_series(
+                                &self.pool,
+                                judged.monitor.project_id,
+                                &judged.monitor.identity.monitor_type,
+                                &to_resolve,
+                            )
+                            .await;
+                    }
+                }
                 for per_key in matches {
                     let combined_cause = format!("{} {}", met.root_cause, per_key.root_cause);
                     let opening = Opening {

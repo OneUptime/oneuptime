@@ -18,7 +18,6 @@ use ou_notifications::model_hooks::release_twilio_numbers_for_call_sms_config;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
@@ -154,9 +153,7 @@ pub fn generate_cloud_stream_key(connection_id: &str) -> (String, String) {
 
 /// Plain lowercase hex SHA-256 of `input`.
 pub fn sha256_hex(input: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(input.as_bytes());
-    hex::encode(hasher.finalize())
+    ou_crypto::sha256_hex(input.as_bytes())
 }
 
 fn is_lower_sha256_hex(value: &str) -> bool {

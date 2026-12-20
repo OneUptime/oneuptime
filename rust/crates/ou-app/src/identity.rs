@@ -12,24 +12,28 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Router;
+use chrono::Utc;
 use ou_auth::account_mail::AccountMailer;
 use ou_auth::attempt_limits::AttemptLimits;
+use ou_auth::attribution::SignUpAttribution;
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::failed_sign_ins::{FailedSignInCache, FailedSignIns};
 use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_auth::oidc::{GoogleSignInConfig, MicrosoftSignInConfig, SsrfGuardedOidcHttpFetcher};
 use ou_auth::passkeys::CacheChallengeStore;
-use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::pg_store::{AccountCreatedObserver, PgIdentityStore};
 use ou_auth::private_user_invitations::IdentityPrivateUserInvitations;
 use ou_auth::router::{
     build_identity_router, CreatedUserEvent, IdentityAppState, UserCreatedObserver,
 };
 use ou_auth::server_sending::SeatLimitChecker;
+use ou_auth::store::UserRecord;
 use ou_auth::two_factor_wrong_codes::{TwoFactorWrongCodes, WrongCodeCache};
 use ou_auth::{exposes_verification_code_for_e2e, AuthConfig, AuthError, HttpProtocol};
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_config::{AppConfig, EnvSource};
 use ou_db_pg::DbError;
+use ou_domain_core::saas_analytics::{AttributionRow, SaasAnalytics};
 use ou_notifications::operator_slack::{
     post_operator_slack, user_created_text, OperatorSlackWebhooks, UserCreatedNotice,
 };
@@ -37,6 +41,7 @@ use ou_security::{
     CacheRateLimitStore, CaptchaVerifier, ClientIpResolver, IdentityRateLimit,
     IdentityRateLimitConfig,
 };
+use sqlx::PgPool;
 
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 
@@ -179,6 +184,10 @@ where
         .with_first_account_setup_token(first_account_setup_token(env, &auth))
         .with_free_custom_domain_certificates(issues_free_custom_domain_certificates(env))
         .with_access_changes(resolver.clone())
+        .with_account_created_observer(Arc::new(SaasAccountCreatedObserver {
+            pool: context.datastores.postgres.clone(),
+            analytics: context.database.saas_analytics(),
+        }))
         .with_milestones(context.database.milestones());
     // Who records sign-ins and failed ones: the Enterprise Edition's audit log, where there is
     // one. Failed attempts are counted in the cache every server shares (issue #6788).
@@ -297,6 +306,33 @@ impl UserCreatedObserver for OperatorSlackUserObserver {
 /// Enterprise seat caps are enforced on new account sign-ups (`#13938`).
 #[derive(Debug, Clone)]
 pub struct EnterpriseSeatLimitAdapter(pub Arc<dyn EnterpriseLicensing>);
+
+/// Forwards committed sign-ups to [`SaasAnalytics::on_user_created`] (`#15568`).
+struct SaasAccountCreatedObserver {
+    pool: PgPool,
+    analytics: Arc<SaasAnalytics>,
+}
+
+impl AccountCreatedObserver for SaasAccountCreatedObserver {
+    fn on_account_created(
+        &self,
+        user: &UserRecord,
+        has_password: bool,
+        attribution: Option<&SignUpAttribution>,
+    ) {
+        let row = attribution
+            .map(AttributionRow::from_sign_up_attribution)
+            .unwrap_or_default();
+        self.analytics.on_user_created(
+            Some(&self.pool),
+            &user.id,
+            &user.email,
+            has_password,
+            Utc::now(),
+            &row,
+        );
+    }
+}
 
 #[async_trait]
 impl SeatLimitChecker for EnterpriseSeatLimitAdapter {

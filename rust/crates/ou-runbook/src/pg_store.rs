@@ -55,14 +55,7 @@ const GLOBAL_RUNNER_CLAIM_LOCK_KEY: &str = "global-runner-claim";
 
 /// Computes lowercase SHA-256 hex digest of `secret` (matching Node's `keyHash` / `secretKeyHash`).
 pub fn sha256_hex(secret: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(secret.as_bytes());
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
+    ou_crypto::sha256_hex(secret.as_bytes())
 }
 
 /// Maximum accepted character length for a Cloud AI Agent key (`CLOUD_AI_AGENT_KEY_MAX_LENGTH`).
@@ -370,9 +363,6 @@ pub enum StepRunnerResolution {
     Refused(String),
 }
 
-/// Prefix of OpenSSL / `SaltedAES` base64 ciphertext (`base64("Salted__")`).
-const SALTED_AES_PREFIX: &str = "U2FsdGVkX1";
-
 /// A telemetry ingestion key presented to register an agent: the project it is of, its type
 /// (`Server`, `Browser`, `Mobile`), the service it is pinned to, if any, and the requests a
 /// minute it may make (`TelemetryIngestionKeyPolicy`).
@@ -510,7 +500,7 @@ impl PgRunbookStore {
     }
 
     fn encrypt_secret_column(&self, plaintext: &str) -> String {
-        if plaintext.is_empty() || plaintext.starts_with(SALTED_AES_PREFIX) {
+        if plaintext.is_empty() || plaintext.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
             return plaintext.to_string();
         }
         match self.encryption_secret.as_deref() {
@@ -524,7 +514,7 @@ impl PgRunbookStore {
         if raw.is_empty() {
             return Some(String::new());
         }
-        if raw.starts_with(SALTED_AES_PREFIX) {
+        if raw.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
             let current = self.encryption_secret.as_deref()?;
             return decrypt_with_rotation(
                 &raw,
@@ -1225,7 +1215,7 @@ impl PgRunbookStore {
             .version
             .as_deref()
             .map(|v| v.chars().take(30).collect());
-        let stored_key = if runner.key.starts_with(SALTED_AES_PREFIX) {
+        let stored_key = if runner.key.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
             runner.key.clone()
         } else {
             self.encrypt_secret_column(&runner.key)

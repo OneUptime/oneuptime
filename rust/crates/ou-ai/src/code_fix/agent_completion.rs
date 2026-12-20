@@ -12,8 +12,8 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Value};
 
-use crate::governance::{normalize_cap, AIAgentRunLimits, AIRunStopReason};
-use crate::store::{ProjectRunLimitSettings, RunCompletionUsage};
+use crate::governance::{AIAgentRunLimits, AIRunStopReason, AiRunLimitSettings};
+use crate::store::RunCompletionUsage;
 
 /// Once a run's time is up, a call is still served - without tools, so it can only be the
 /// run's answer - for this long (`CODE_AGENT_ANSWER_GRACE_MS`): the worker winds down at the
@@ -35,12 +35,6 @@ pub const LEGACY_MAX_TELEMETRY_TOOL_CALLS: u64 = 12;
 /// (`DEFAULT_AI_RUN_COMMAND_TIME_LIMIT_IN_MINUTES`).
 pub const DEFAULT_AI_RUN_COMMAND_TIME_LIMIT_IN_MINUTES: u64 = 10;
 
-/// The shortest Time Limit per Command (`MIN_AI_RUN_COMMAND_TIME_LIMIT_IN_MINUTES`).
-const MIN_AI_RUN_COMMAND_TIME_LIMIT_IN_MINUTES: u64 = 1;
-
-/// The longest (`MAX_AI_RUN_COMMAND_TIME_LIMIT_IN_MINUTES`).
-const MAX_AI_RUN_COMMAND_TIME_LIMIT_IN_MINUTES: u64 = 120;
-
 /// A code task's limits (`AIRunLimitsReader.read` with `isCodeTask`): the run's, and how long
 /// one of its commands may run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -55,25 +49,17 @@ impl CodeRunLimits {
     /// From what the project set (`AIAgentRunLimitsHelper.fromSettings`; a code task has no
     /// lane). A project that could not be read (`None`) runs with the defaults - no cap, the
     /// default time limit - rather than not at all.
-    pub fn from_settings(settings: Option<&ProjectRunLimitSettings>) -> Self {
+    pub fn from_settings(settings: Option<&AiRunLimitSettings>) -> Self {
         let Some(settings) = settings else {
             return Self::default();
         };
         Self {
-            run: AIAgentRunLimits::from_project_settings(
-                settings.max_model_calls,
-                settings.max_tool_calls,
-                settings.max_tokens,
-                settings.time_limit_in_minutes,
-            ),
+            run: AIAgentRunLimits::from_settings(settings, None),
             // `normalizeCommandTimeLimitInMinutes`: a cap, held between a minute and two hours.
-            command_time_limit_in_minutes: normalize_cap(settings.command_time_limit_in_minutes)
-                .map(|minutes| {
-                    minutes.clamp(
-                        MIN_AI_RUN_COMMAND_TIME_LIMIT_IN_MINUTES,
-                        MAX_AI_RUN_COMMAND_TIME_LIMIT_IN_MINUTES,
-                    )
-                }),
+            command_time_limit_in_minutes:
+                AIAgentRunLimits::normalize_command_time_limit_in_minutes(
+                    settings.command_time_limit_in_minutes,
+                ),
         }
     }
 
@@ -219,13 +205,14 @@ mod tests {
 
     const MINUTE_MS: i64 = 60_000;
 
-    fn settings() -> ProjectRunLimitSettings {
-        ProjectRunLimitSettings {
-            max_model_calls: Some(3),
-            max_tool_calls: Some(20),
-            max_tokens: Some(10_000),
-            time_limit_in_minutes: Some(30),
-            command_time_limit_in_minutes: Some(500),
+    fn settings() -> AiRunLimitSettings {
+        AiRunLimitSettings {
+            max_model_calls: Some(3.0),
+            max_tool_calls: Some(20.0),
+            max_tokens: Some(10_000.0),
+            time_limit_in_minutes: Some(30.0),
+            command_time_limit_in_minutes: Some(500.0),
+            ..AiRunLimitSettings::default()
         }
     }
 
@@ -234,15 +221,15 @@ mod tests {
         let defaults = CodeRunLimits::from_settings(None);
         assert_eq!(defaults.run, AIAgentRunLimits::default());
         assert_eq!(defaults.command_time_limit_in_minutes(), 10);
-        let unset = CodeRunLimits::from_settings(Some(&ProjectRunLimitSettings::default()));
+        let unset = CodeRunLimits::from_settings(Some(&AiRunLimitSettings::default()));
         assert_eq!(unset, defaults);
         // A value the server would never have saved is no cap.
-        let odd = CodeRunLimits::from_settings(Some(&ProjectRunLimitSettings {
-            max_model_calls: Some(0),
-            max_tokens: Some(-5),
-            time_limit_in_minutes: Some(0),
-            command_time_limit_in_minutes: Some(0),
-            ..ProjectRunLimitSettings::default()
+        let odd = CodeRunLimits::from_settings(Some(&AiRunLimitSettings {
+            max_model_calls: Some(0.0),
+            max_tokens: Some(-5.0),
+            time_limit_in_minutes: Some(0.0),
+            command_time_limit_in_minutes: Some(0.0),
+            ..AiRunLimitSettings::default()
         }));
         assert_eq!(odd, defaults);
     }
@@ -257,9 +244,9 @@ mod tests {
         assert_eq!(limits.run.time_limit_source, AIRunTimeLimitSource::Project);
         // A Time Limit per Command past two hours is held to it; a day is the most per run.
         assert_eq!(limits.command_time_limit_in_minutes(), 120);
-        let long = CodeRunLimits::from_settings(Some(&ProjectRunLimitSettings {
-            time_limit_in_minutes: Some(10_000),
-            ..ProjectRunLimitSettings::default()
+        let long = CodeRunLimits::from_settings(Some(&AiRunLimitSettings {
+            time_limit_in_minutes: Some(10_000.0),
+            ..AiRunLimitSettings::default()
         }));
         assert_eq!(long.run.time_limit_in_minutes(), 1440);
     }

@@ -419,48 +419,9 @@ fn json_to_js_string(value: &Value) -> String {
     }
 }
 
-/// A number as JavaScript writes it (`Number.prototype.toString`).
+/// A number as JavaScript writes it (`ou_config::js::number_to_string`).
 pub fn js_number_to_string(value: f64) -> String {
-    if value.is_nan() {
-        return "NaN".to_string();
-    }
-    if value.is_infinite() {
-        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
-    }
-    if value == 0.0 {
-        return "0".to_string();
-    }
-    let sign = if value < 0.0 { "-" } else { "" };
-    let scientific = format!("{:e}", value.abs());
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    let k = i64::try_from(digits.len()).unwrap_or(i64::MAX);
-    let n = exponent.parse::<i64>().unwrap_or(0) + 1;
-    let body = if k <= n && n <= 21 {
-        format!(
-            "{digits}{}",
-            "0".repeat(usize::try_from(n - k).unwrap_or(0))
-        )
-    } else if 0 < n && n <= 21 {
-        let (int, frac) = digits.split_at(usize::try_from(n).unwrap_or(0));
-        format!("{int}.{frac}")
-    } else if -6 < n && n <= 0 {
-        format!("0.{}{digits}", "0".repeat(usize::try_from(-n).unwrap_or(0)))
-    } else {
-        let (first, rest) = digits.split_at(1);
-        let fraction = if rest.is_empty() {
-            String::new()
-        } else {
-            format!(".{rest}")
-        };
-        let e = n - 1;
-        format!(
-            "{first}{fraction}e{}{}",
-            if e >= 0 { "+" } else { "-" },
-            e.abs()
-        )
-    };
-    format!("{sign}{body}")
+    ou_config::js::number_to_string(value)
 }
 
 /// `Number(value)`: JavaScript's conversion of a value to a number.
@@ -479,94 +440,15 @@ pub fn js_to_number(value: &JsValue<'_>) -> f64 {
     }
 }
 
-/// Whether `c` is whitespace to a JavaScript regular expression (`\s`).
+/// Whether `c` is whitespace to a JavaScript regular expression (`ou_config::js::is_whitespace`).
 pub fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-    )
+    ou_config::js::is_whitespace(c)
 }
 
 /// `Number(text)`: a decimal, hexadecimal, octal or binary literal between spaces, or
 /// `Infinity`; an empty text is `0`, anything else `NaN`.
 fn string_to_number(text: &str) -> f64 {
-    let trimmed = text.trim_matches(is_js_space);
-    if trimmed.is_empty() {
-        return 0.0;
-    }
-    for (prefix, radix) in [
-        ("0x", 16),
-        ("0X", 16),
-        ("0o", 8),
-        ("0O", 8),
-        ("0b", 2),
-        ("0B", 2),
-    ] {
-        if let Some(digits) = trimmed.strip_prefix(prefix) {
-            return radix_literal_value(digits, radix);
-        }
-    }
-    let unsigned = trimmed
-        .strip_prefix('+')
-        .or_else(|| trimmed.strip_prefix('-'))
-        .unwrap_or(trimmed);
-    if unsigned == "Infinity" {
-        return if trimmed.starts_with('-') {
-            f64::NEG_INFINITY
-        } else {
-            f64::INFINITY
-        };
-    }
-    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
-        Some(at) => (&unsigned[..at], Some(&unsigned[at + 1..])),
-        None => (unsigned, None),
-    };
-    let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-    let mantissa_ok = digits(int) && digits(frac) && !(int.is_empty() && frac.is_empty());
-    let exponent_ok = exponent.is_none_or(|e| {
-        let e = e.strip_prefix(['+', '-']).unwrap_or(e);
-        !e.is_empty() && digits(e)
-    });
-    if mantissa_ok && exponent_ok {
-        trimmed.parse::<f64>().unwrap_or(f64::NAN)
-    } else {
-        f64::NAN
-    }
-}
-
-/// The value of a hexadecimal, octal or binary literal's digits, rounded to the nearest
-/// number as JavaScript rounds it however many digits there are; `NaN` for anything
-/// that is not such digits. Each digit is a whole number of bits (radix 16, 8 or 2):
-/// the first 124 or more significant bits are kept, and any bit set past them breaks a
-/// tie upwards, as the exact value would.
-fn radix_literal_value(digits: &str, radix: u32) -> f64 {
-    let bits = radix.trailing_zeros();
-    let mut kept: u128 = 0;
-    let mut dropped: i32 = 0;
-    let mut sticky = false;
-    for c in digits.chars() {
-        let Some(digit) = c.to_digit(radix) else {
-            return f64::NAN;
-        };
-        if kept >> (128 - bits) == 0 {
-            kept = (kept << bits) | u128::from(digit);
-        } else {
-            sticky |= digit != 0;
-            dropped = dropped.saturating_add(bits as i32);
-        }
-    }
-    if digits.is_empty() {
-        return f64::NAN;
-    }
-    (kept | u128::from(sticky)) as f64 * 2f64.powi(dropped)
+    ou_config::js::number(text)
 }
 
 /// `Handlebars.escapeExpression`: a SafeString as it is, `null` and `undefined` as

@@ -521,82 +521,185 @@ pub async fn execute_pending_user_on_call_logs(
     Ok(report)
 }
 
-async fn process_single_user_on_call_log(
-    deps: &UserOnCallPendingDeps<'_>,
-    row: &sqlx::postgres::PgRow,
+/// Typed state carried across the steps of [`process_single_user_on_call_log`].
+struct PendingLogCtx {
     log_id: Uuid,
+    failure_key: String,
     now: DateTime<Utc>,
+    project_id: Uuid,
+    user_id: Uuid,
+    created_at: DateTime<Utc>,
+    status_str: String,
+    merged_into_id: Option<Uuid>,
+    exec_log_id: Uuid,
+    exec_tl_id: Uuid,
+    policy_id: Option<Uuid>,
+    esc_rule_id: Option<Uuid>,
+    event_type: String,
+    incident_id: Option<Uuid>,
+    alert_id: Option<Uuid>,
+    incident_episode_id: Option<Uuid>,
+    alert_episode_id: Option<Uuid>,
+    page_again_number: i32,
+    run_acknowledged_at: Option<DateTime<Utc>>,
+    triggered_by_user_id: Option<Uuid>,
+    triggered_by_workflow_id: Option<Uuid>,
+    is_observer_page: bool,
+    test_page_kind: Option<String>,
+    test_page_sev_id: Option<Uuid>,
+    executed_map: HashMap<String, String>,
+    waits_for_claim_in_flight: bool,
+}
+
+impl PendingLogCtx {
+    fn from_row(row: &sqlx::postgres::PgRow, log_id: Uuid, now: DateTime<Utc>) -> Option<Self> {
+        let project_id = row.try_get::<Uuid, _>("projectId").ok()?;
+        let user_id = row.try_get::<Uuid, _>("userId").ok()?;
+        let created_at = row.try_get::<DateTime<Utc>, _>("createdAt").ok()?;
+        let exec_log_id: Uuid = row.try_get("onCallDutyPolicyExecutionLogId").ok()?;
+        let exec_tl_id: Uuid = row.try_get("onCallDutyPolicyExecutionLogTimelineId").ok()?;
+        let raw_executed: Option<Value> = row.try_get("executedNotificationRules").ok().flatten();
+        Some(Self {
+            log_id,
+            failure_key: failure_key(log_id),
+            now,
+            project_id,
+            user_id,
+            created_at,
+            status_str: row.try_get("status").unwrap_or_default(),
+            merged_into_id: row.try_get("mergedIntoUserOnCallLogId").ok().flatten(),
+            exec_log_id,
+            exec_tl_id,
+            policy_id: row.try_get("onCallDutyPolicyId").ok().flatten(),
+            esc_rule_id: row
+                .try_get("onCallDutyPolicyEscalationRuleId")
+                .ok()
+                .flatten(),
+            event_type: row
+                .try_get("userNotificationEventType")
+                .unwrap_or_else(|_| "Incident Created".to_string()),
+            incident_id: row.try_get("triggeredByIncidentId").ok().flatten(),
+            alert_id: row.try_get("triggeredByAlertId").ok().flatten(),
+            incident_episode_id: row.try_get("triggeredByIncidentEpisodeId").ok().flatten(),
+            alert_episode_id: row.try_get("triggeredByAlertEpisodeId").ok().flatten(),
+            page_again_number: row.try_get("pageAgainNumber").unwrap_or(0),
+            run_acknowledged_at: row.try_get("runAcknowledgedAt").ok().flatten(),
+            triggered_by_user_id: row.try_get("triggeredByUserId").ok().flatten(),
+            triggered_by_workflow_id: row.try_get("triggeredByWorkflowId").ok().flatten(),
+            is_observer_page: row.try_get("isObserverPage").unwrap_or(false),
+            test_page_kind: row.try_get("testPageRecordKind").ok().flatten(),
+            test_page_sev_id: row.try_get("testPageSeverityId").ok().flatten(),
+            executed_map: parse_executed_rules_map(raw_executed.as_ref()),
+            waits_for_claim_in_flight: false,
+        })
+    }
+
+    fn record_ref(&self) -> Option<(PendingRecordKind, Uuid)> {
+        if let Some(id) = self.incident_id {
+            Some((PendingRecordKind::Incident, id))
+        } else if let Some(id) = self.alert_id {
+            Some((PendingRecordKind::Alert, id))
+        } else if let Some(id) = self.incident_episode_id {
+            Some((PendingRecordKind::IncidentEpisode, id))
+        } else {
+            self.alert_episode_id
+                .map(|id| (PendingRecordKind::AlertEpisode, id))
+        }
+    }
+
+    fn ends_only_by_answer(&self) -> bool {
+        self.page_again_number > 0
+            || self.is_observer_page
+            || (self.triggered_by_user_id.is_some() && self.triggered_by_workflow_id.is_none())
+    }
+
+    fn to_loaded_page_row(&self) -> LoadedPageRow {
+        LoadedPageRow {
+            user_on_call_log_id: self.log_id,
+            project_id: self.project_id,
+            user_id: self.user_id,
+            execution_log_id: self.exec_log_id,
+            policy_id: self.policy_id,
+            execution_log_timeline_id: self.exec_tl_id,
+            escalation_rule_id: self.esc_rule_id,
+            event_type: self.event_type.clone(),
+            incident_id: self.incident_id,
+            alert_id: self.alert_id,
+            incident_episode_id: self.incident_episode_id,
+            alert_episode_id: self.alert_episode_id,
+            is_test_page: false,
+            test_page_severity_id: self.test_page_sev_id,
+        }
+    }
+}
+
+type PendingRuleRow = (
+    Uuid,
+    i32,
+    i32,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+);
+
+struct RuleDispatchContext<'a> {
+    page: &'a LoadedPageRow,
+    rule_type: &'a str,
+    severity_id: Option<Uuid>,
+    is_incident_sev: bool,
+    message: &'a str,
+}
+
+async fn complete_pending_log(
+    deps: &UserOnCallPendingDeps<'_>,
+    ctx: &PendingLogCtx,
+    message: &str,
+    clear_backoff: bool,
     report: &mut UserOnCallPendingReport,
 ) {
-    // 1. Retry backoff check.
-    let fk = failure_key(log_id);
-    if let Ok(Some(raw_fail)) = deps.cache.get(&fk).await {
+    if update_user_on_call_log_status(deps, ctx.log_id, UserOnCallPageStatus::Completed, message)
+        .await
+        .is_ok()
+    {
+        report.completed = report.completed.saturating_add(1);
+        if clear_backoff {
+            let _ = deps.cache.delete(&ctx.failure_key).await;
+        }
+    }
+}
+
+async fn is_in_retry_backoff(
+    deps: &UserOnCallPendingDeps<'_>,
+    failure_key: &str,
+    now: DateTime<Utc>,
+) -> bool {
+    if let Ok(Some(raw_fail)) = deps.cache.get(failure_key).await {
         if let Ok(fail_rec) = serde_json::from_str::<LogFailureBackoff>(&raw_fail) {
             if now.timestamp_millis() < fail_rec.retry_at - 30_000 {
-                report.skipped = report.skipped.saturating_add(1);
-                return;
+                return true;
             }
         }
     }
+    false
+}
 
-    let Ok(project_id) = row.try_get::<Uuid, _>("projectId") else {
-        return;
-    };
-    let Ok(user_id) = row.try_get::<Uuid, _>("userId") else {
-        return;
-    };
-    let Ok(created_at) = row.try_get::<DateTime<Utc>, _>("createdAt") else {
-        return;
-    };
-    let status_str: String = row.try_get("status").unwrap_or_default();
-    let merged_into_id: Option<Uuid> = row.try_get("mergedIntoUserOnCallLogId").ok().flatten();
-    let exec_log_id: Uuid = match row.try_get("onCallDutyPolicyExecutionLogId") {
-        Ok(id) => id,
-        Err(_) => return,
-    };
-    let exec_tl_id: Uuid = match row.try_get("onCallDutyPolicyExecutionLogTimelineId") {
-        Ok(id) => id,
-        Err(_) => return,
-    };
-    let policy_id: Option<Uuid> = row.try_get("onCallDutyPolicyId").ok().flatten();
-    let esc_rule_id: Option<Uuid> = row
-        .try_get("onCallDutyPolicyEscalationRuleId")
-        .ok()
-        .flatten();
-    let event_type: String = row
-        .try_get("userNotificationEventType")
-        .unwrap_or_else(|_| "Incident Created".to_string());
-    let incident_id: Option<Uuid> = row.try_get("triggeredByIncidentId").ok().flatten();
-    let alert_id: Option<Uuid> = row.try_get("triggeredByAlertId").ok().flatten();
-    let incident_episode_id: Option<Uuid> =
-        row.try_get("triggeredByIncidentEpisodeId").ok().flatten();
-    let alert_episode_id: Option<Uuid> = row.try_get("triggeredByAlertEpisodeId").ok().flatten();
-    let page_again_number: i32 = row.try_get("pageAgainNumber").unwrap_or(0);
-    let run_acknowledged_at: Option<DateTime<Utc>> =
-        row.try_get("runAcknowledgedAt").ok().flatten();
-    let triggered_by_user_id: Option<Uuid> = row.try_get("triggeredByUserId").ok().flatten();
-    let triggered_by_workflow_id: Option<Uuid> =
-        row.try_get("triggeredByWorkflowId").ok().flatten();
-    let is_observer_page: bool = row.try_get("isObserverPage").unwrap_or(false);
-    let test_page_kind: Option<String> = row.try_get("testPageRecordKind").ok().flatten();
-    let test_page_sev_id: Option<Uuid> = row.try_get("testPageSeverityId").ok().flatten();
-    let raw_executed: Option<Value> = row.try_get("executedNotificationRules").ok().flatten();
-
-    let mut executed_map = parse_executed_rules_map(raw_executed.as_ref());
-
-    // 2. Settle any stale Valkey in-flight claim.
-    let mut waits_for_claim_in_flight = false;
-    match settle_in_flight_claim(deps, log_id, &executed_map, now).await {
-        InFlightSettlement::NotYet => {
-            waits_for_claim_in_flight = true;
-        }
-        InFlightSettlement::GivenBack(key) => {
-            executed_map.remove(&key);
-            report.claims_recovered = report.claims_recovered.saturating_add(1);
-        }
-        InFlightSettlement::None | InFlightSettlement::Settled => {}
-    }
-
+/// Steps 3 & 4: verify accepted project membership and short-circuit test pages.
+/// Returns `true` when processing should continue.
+async fn check_membership_and_test_page(
+    deps: &UserOnCallPendingDeps<'_>,
+    ctx: &PendingLogCtx,
+    report: &mut UserOnCallPendingReport,
+) -> bool {
     // 3. Project membership check (`TeamMember.hasAcceptedInvitation = TRUE`).
     //    NEVER treat a transient DB error as "removed from project" (`#14414` Finding 4c).
     let is_member: bool = match sqlx::query_scalar(
@@ -606,359 +709,298 @@ async fn process_single_user_on_call_log(
                  AND "hasAcceptedInvitation" = TRUE AND "deletedAt" IS NULL
            )"#,
     )
-    .bind(project_id)
-    .bind(user_id)
+    .bind(ctx.project_id)
+    .bind(ctx.user_id)
     .fetch_one(deps.pool)
     .await
     {
         Ok(flag) => flag,
         Err(err) => {
-            record_transient_failure(deps, log_id, now, &err.to_string(), report).await;
-            return;
+            record_transient_failure(deps, ctx.log_id, ctx.now, &err.to_string(), report).await;
+            return false;
         }
     };
     if !is_member {
-        if update_user_on_call_log_status(
+        complete_pending_log(
             deps,
-            log_id,
-            UserOnCallPageStatus::Completed,
+            ctx,
             "Execution stopped because this user is no longer a member of the project.",
+            true,
+            report,
         )
-        .await
-        .is_ok()
-        {
-            report.completed = report.completed.saturating_add(1);
-            let _ = deps.cache.delete(&fk).await;
-        }
-        return;
+        .await;
+        return false;
     }
 
     // 4. Test page check.
-    let is_test_page = event_type.eq_ignore_ascii_case("Test Page") || test_page_kind.is_some();
+    let is_test_page =
+        ctx.event_type.eq_ignore_ascii_case("Test Page") || ctx.test_page_kind.is_some();
     if is_test_page {
-        if update_user_on_call_log_status(
+        complete_pending_log(
             deps,
-            log_id,
-            UserOnCallPageStatus::Completed,
+            ctx,
             "Test page notification rules executed.",
+            true,
+            report,
         )
-        .await
-        .is_ok()
-        {
-            report.completed = report.completed.saturating_add(1);
-            let _ = deps.cache.delete(&fk).await;
-        }
-        return;
+        .await;
+        return false;
     }
 
-    // 5. Record existence & lifecycle state check.
-    let record_ref = if let Some(id) = incident_id {
-        Some((PendingRecordKind::Incident, id))
-    } else if let Some(id) = alert_id {
-        Some((PendingRecordKind::Alert, id))
-    } else if let Some(id) = incident_episode_id {
-        Some((PendingRecordKind::IncidentEpisode, id))
-    } else {
-        alert_episode_id.map(|id| (PendingRecordKind::AlertEpisode, id))
-    };
+    true
+}
 
-    let Some((record_kind, record_id)) = record_ref else {
-        if update_user_on_call_log_status(
+/// Step 5: confirm the target record exists and is still active for this page.
+async fn resolve_active_record(
+    deps: &UserOnCallPendingDeps<'_>,
+    ctx: &PendingLogCtx,
+    report: &mut UserOnCallPendingReport,
+) -> Option<(PendingRecordKind, Uuid)> {
+    let Some((record_kind, record_id)) = ctx.record_ref() else {
+        complete_pending_log(
             deps,
-            log_id,
-            UserOnCallPageStatus::Completed,
+            ctx,
             "Execution completed because this page names no incident, alert or episode.",
+            false,
+            report,
         )
-        .await
-        .is_ok()
-        {
-            report.completed = report.completed.saturating_add(1);
-        }
-        return;
+        .await;
+        return None;
     };
 
-    let lifecycle =
-        match read_record_lifecycle_state(deps.pool, project_id, record_kind, record_id).await {
-            Ok(st) => st,
-            Err(err) => {
-                record_transient_failure(deps, log_id, now, &err.to_string(), report).await;
-                return;
-            }
-        };
+    let lifecycle = match read_record_lifecycle_state(
+        deps.pool,
+        ctx.project_id,
+        record_kind,
+        record_id,
+    )
+    .await
+    {
+        Ok(st) => st,
+        Err(err) => {
+            record_transient_failure(deps, ctx.log_id, ctx.now, &err.to_string(), report).await;
+            return None;
+        }
+    };
 
-    let ends_only_by_answer = page_again_number > 0
-        || is_observer_page
-        || (triggered_by_user_id.is_some() && triggered_by_workflow_id.is_none());
-
+    let ends_only_by_answer = ctx.ends_only_by_answer();
     match lifecycle {
         RecordLifecycleState::Deleted => {
             let msg = format!(
                 "Execution completed because {} is deleted.",
                 record_kind.noun()
             );
-            if update_user_on_call_log_status(deps, log_id, UserOnCallPageStatus::Completed, &msg)
-                .await
-                .is_ok()
-            {
-                report.completed = report.completed.saturating_add(1);
-                let _ = deps.cache.delete(&fk).await;
-            }
-            return;
+            complete_pending_log(deps, ctx, &msg, true, report).await;
+            None
         }
         RecordLifecycleState::Resolved => {
             let msg = format!(
                 "Execution completed because {} is already resolved.",
                 record_kind.noun()
             );
-            if update_user_on_call_log_status(deps, log_id, UserOnCallPageStatus::Completed, &msg)
-                .await
-                .is_ok()
-            {
-                report.completed = report.completed.saturating_add(1);
-                let _ = deps.cache.delete(&fk).await;
-            }
-            return;
+            complete_pending_log(deps, ctx, &msg, true, report).await;
+            None
         }
         RecordLifecycleState::Acknowledged => {
-            if !ends_only_by_answer || run_acknowledged_at.is_some() {
+            if !ends_only_by_answer || ctx.run_acknowledged_at.is_some() {
                 let msg = format!(
                     "Execution completed because {} is already acknowledged.",
                     record_kind.noun()
                 );
-                if update_user_on_call_log_status(
-                    deps,
-                    log_id,
-                    UserOnCallPageStatus::Completed,
-                    &msg,
-                )
-                .await
-                .is_ok()
-                {
-                    report.completed = report.completed.saturating_add(1);
-                    let _ = deps.cache.delete(&fk).await;
-                }
-                return;
+                complete_pending_log(deps, ctx, &msg, true, report).await;
+                return None;
             }
+            Some((record_kind, record_id))
         }
         RecordLifecycleState::Open => {
-            if ends_only_by_answer && run_acknowledged_at.is_some() {
-                let msg = "Execution completed because this page is already acknowledged.";
-                if update_user_on_call_log_status(
+            if ends_only_by_answer && ctx.run_acknowledged_at.is_some() {
+                complete_pending_log(
                     deps,
-                    log_id,
-                    UserOnCallPageStatus::Completed,
-                    msg,
+                    ctx,
+                    "Execution completed because this page is already acknowledged.",
+                    true,
+                    report,
                 )
-                .await
-                .is_ok()
-                {
-                    report.completed = report.completed.saturating_add(1);
-                    let _ = deps.cache.delete(&fk).await;
-                }
-                return;
+                .await;
+                return None;
             }
+            Some((record_kind, record_id))
         }
     }
+}
 
-    // 6. `Already Paged` merge resolution via `evaluate_merged_page_standing`.
-    if status_str == UserOnCallPageStatus::AlreadyPaged.as_str() {
-        let cover_record = match merged_into_id {
-            Some(cover_id) => load_cover_page_record(deps.pool, cover_id, record_id).await,
-            None => None,
-        };
-        let is_direct = policy_id.is_none();
-        let reading = evaluate_merged_page_standing(cover_record.as_ref(), is_direct);
-        match reading.standing {
-            OnCallMergedPageStanding::Waits => {
-                report.skipped = report.skipped.saturating_add(1);
-                return;
-            }
-            OnCallMergedPageStanding::Answered => {
-                let ack_at = reading.acknowledged_at.unwrap_or(now);
-                if let Err(err) = sqlx::query(
-                    r#"UPDATE "UserOnCallLog"
-                       SET "status" = $2,
-                           "statusMessage" = 'Acknowledged via covering on-call page.',
-                           "acknowledgedAt" = COALESCE("acknowledgedAt", $3),
-                           "acknowledgedByUserId" = COALESCE("acknowledgedByUserId", "userId"),
-                           "version" = "version" + 1,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(log_id)
-                .bind(UserOnCallPageStatus::Completed.as_str())
-                .bind(ack_at)
-                .execute(deps.pool)
-                .await
-                {
-                    tracing::error!(
-                        log_id = %log_id,
-                        error = %err,
-                        "Failed marking merged UserOnCallLog as acknowledged"
-                    );
-                    report.failed = report.failed.saturating_add(1);
-                    return;
-                }
-                let acknowledged: Result<Option<Option<String>>, sqlx::Error> = sqlx::query_scalar(
-                    r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline" AS t
-                       SET "status" = 'Successfully Acknowledged',
-                           "acknowledgedAt" = COALESCE(t."acknowledgedAt", $2),
-                           "isAcknowledged" = TRUE,
-                           "version" = t."version" + 1,
-                           "updatedAt" = NOW()
-                       FROM (SELECT "_id", "status" FROM "OnCallDutyPolicyExecutionLogTimeline"
-                             WHERE "_id" = $1 AND "deletedAt" IS NULL FOR UPDATE) AS before
-                       WHERE t."_id" = before."_id"
-                       RETURNING before."status""#,
-                )
-                .bind(exec_tl_id)
-                .bind(ack_at)
-                .fetch_optional(deps.pool)
-                .await;
-                if let (Ok(Some(before)), Some(feed)) =
-                    (&acknowledged, deps.dispatcher.paging_feed())
-                {
-                    feed.step_status_written(
-                        exec_tl_id,
-                        Some(before.as_deref().unwrap_or_default()),
-                    )
-                    .await;
-                }
-                if let Err(err) = acknowledged {
-                    tracing::error!(
-                        log_id = %log_id,
-                        timeline_id = %exec_tl_id,
-                        error = %err,
-                        "Failed marking execution log timeline as acknowledged for merged page"
-                    );
-                    report.failed = report.failed.saturating_add(1);
-                    return;
-                }
-                report.merged_settled = report.merged_settled.saturating_add(1);
-                let _ = deps.cache.delete(&fk).await;
-                return;
-            }
-            OnCallMergedPageStanding::TakesOver => {
-                for (k, ms) in reading.claims_to_import {
-                    let iso = DateTime::from_timestamp_millis(ms)
-                        .unwrap_or(now)
-                        .to_rfc3339();
-                    executed_map.entry(k).or_insert(iso);
-                }
-                let merged_json: Value = Value::Object(
-                    executed_map
-                        .iter()
-                        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-                        .collect(),
-                );
-                let take_over_msg = reading
-                    .take_over_message
-                    .unwrap_or_else(|| "Covering page ended; paging now.".to_string());
-                if let Err(err) = sqlx::query(
-                    r#"UPDATE "UserOnCallLog"
-                       SET "status" = $2,
-                           "statusMessage" = $3,
-                           "executedNotificationRules" = $4,
-                           "mergedIntoUserOnCallLogId" = NULL,
-                           "version" = "version" + 1,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(log_id)
-                .bind(UserOnCallPageStatus::Executing.as_str())
-                .bind(&take_over_msg)
-                .bind(&merged_json)
-                .execute(deps.pool)
-                .await
-                {
-                    tracing::error!(
-                        log_id = %log_id,
-                        error = %err,
-                        "Failed transitioning merged UserOnCallLog to Executing on takeover"
-                    );
-                    report.failed = report.failed.saturating_add(1);
-                    return;
-                }
-                let taken_over: Result<Option<Option<String>>, sqlx::Error> = sqlx::query_scalar(
-                    r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline" AS t
-                       SET "status" = $2,
-                           "statusMessage" = $3,
-                           "version" = t."version" + 1,
-                           "updatedAt" = NOW()
-                       FROM (SELECT "_id", "status" FROM "OnCallDutyPolicyExecutionLogTimeline"
-                             WHERE "_id" = $1 AND "deletedAt" IS NULL FOR UPDATE) AS before
-                       WHERE t."_id" = before."_id"
-                       RETURNING before."status""#,
-                )
-                .bind(exec_tl_id)
-                .bind(UserOnCallPageStatus::Executing.as_str())
-                .bind(&take_over_msg)
-                .fetch_optional(deps.pool)
-                .await;
-                if let (Ok(Some(before)), Some(feed)) = (&taken_over, deps.dispatcher.paging_feed())
-                {
-                    feed.step_status_written(
-                        exec_tl_id,
-                        Some(before.as_deref().unwrap_or_default()),
-                    )
-                    .await;
-                }
-                if let Err(err) = taken_over {
-                    tracing::error!(
-                        log_id = %log_id,
-                        timeline_id = %exec_tl_id,
-                        error = %err,
-                        "Failed transitioning execution log timeline to Executing on takeover"
-                    );
-                    report.failed = report.failed.saturating_add(1);
-                    return;
-                }
-                report.merged_settled = report.merged_settled.saturating_add(1);
-            }
-        }
+/// Step 6: resolve `Already Paged` merged pages via `evaluate_merged_page_standing`.
+/// Returns `true` when this log should proceed to rule evaluation.
+async fn resolve_already_paged_merge(
+    deps: &UserOnCallPendingDeps<'_>,
+    ctx: &mut PendingLogCtx,
+    record_id: Uuid,
+    report: &mut UserOnCallPendingReport,
+) -> bool {
+    if ctx.status_str != UserOnCallPageStatus::AlreadyPaged.as_str() {
+        return true;
     }
 
-    let page = LoadedPageRow {
-        user_on_call_log_id: log_id,
-        project_id,
-        user_id,
-        execution_log_id: exec_log_id,
-        policy_id,
-        execution_log_timeline_id: exec_tl_id,
-        escalation_rule_id: esc_rule_id,
-        event_type: event_type.clone(),
-        incident_id,
-        alert_id,
-        incident_episode_id,
-        alert_episode_id,
-        is_test_page: false,
-        test_page_severity_id: test_page_sev_id,
+    let cover_record = match ctx.merged_into_id {
+        Some(cover_id) => load_cover_page_record(deps.pool, cover_id, record_id).await,
+        None => None,
     };
+    let reading = evaluate_merged_page_standing(cover_record.as_ref(), ctx.policy_id.is_none());
+    match reading.standing {
+        OnCallMergedPageStanding::Waits => {
+            report.skipped = report.skipped.saturating_add(1);
+            false
+        }
+        OnCallMergedPageStanding::Answered => {
+            let ack_at = reading.acknowledged_at.unwrap_or(ctx.now);
+            if let Err(err) = sqlx::query(
+                r#"UPDATE "UserOnCallLog"
+                   SET "status" = $2,
+                       "statusMessage" = 'Acknowledged via covering on-call page.',
+                       "acknowledgedAt" = COALESCE("acknowledgedAt", $3),
+                       "acknowledgedByUserId" = COALESCE("acknowledgedByUserId", "userId"),
+                       "version" = "version" + 1,
+                       "updatedAt" = NOW()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(ctx.log_id)
+            .bind(UserOnCallPageStatus::Completed.as_str())
+            .bind(ack_at)
+            .execute(deps.pool)
+            .await
+            {
+                tracing::error!(
+                    log_id = %ctx.log_id,
+                    error = %err,
+                    "Failed marking merged UserOnCallLog as acknowledged"
+                );
+                report.failed = report.failed.saturating_add(1);
+                return false;
+            }
+            let acknowledged: Result<Option<Option<String>>, sqlx::Error> = sqlx::query_scalar(
+                r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline" AS t
+                   SET "status" = 'Successfully Acknowledged',
+                       "acknowledgedAt" = COALESCE(t."acknowledgedAt", $2),
+                       "isAcknowledged" = TRUE,
+                       "version" = t."version" + 1,
+                       "updatedAt" = NOW()
+                   FROM (SELECT "_id", "status" FROM "OnCallDutyPolicyExecutionLogTimeline"
+                         WHERE "_id" = $1 AND "deletedAt" IS NULL FOR UPDATE) AS before
+                   WHERE t."_id" = before."_id"
+                   RETURNING before."status""#,
+            )
+            .bind(ctx.exec_tl_id)
+            .bind(ack_at)
+            .fetch_optional(deps.pool)
+            .await;
+            if let (Ok(Some(before)), Some(feed)) = (&acknowledged, deps.dispatcher.paging_feed()) {
+                feed.step_status_written(
+                    ctx.exec_tl_id,
+                    Some(before.as_deref().unwrap_or_default()),
+                )
+                .await;
+            }
+            if let Err(err) = acknowledged {
+                tracing::error!(
+                    log_id = %ctx.log_id,
+                    timeline_id = %ctx.exec_tl_id,
+                    error = %err,
+                    "Failed marking execution log timeline as acknowledged for merged page"
+                );
+                report.failed = report.failed.saturating_add(1);
+                return false;
+            }
+            report.merged_settled = report.merged_settled.saturating_add(1);
+            let _ = deps.cache.delete(&ctx.failure_key).await;
+            false
+        }
+        OnCallMergedPageStanding::TakesOver => {
+            for (k, ms) in reading.claims_to_import {
+                let iso = DateTime::from_timestamp_millis(ms)
+                    .unwrap_or(ctx.now)
+                    .to_rfc3339();
+                ctx.executed_map.entry(k).or_insert(iso);
+            }
+            let merged_json: Value = Value::Object(
+                ctx.executed_map
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                    .collect(),
+            );
+            let take_over_msg = reading
+                .take_over_message
+                .unwrap_or_else(|| "Covering page ended; paging now.".to_string());
+            if let Err(err) = sqlx::query(
+                r#"UPDATE "UserOnCallLog"
+                   SET "status" = $2,
+                       "statusMessage" = $3,
+                       "executedNotificationRules" = $4,
+                       "mergedIntoUserOnCallLogId" = NULL,
+                       "version" = "version" + 1,
+                       "updatedAt" = NOW()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(ctx.log_id)
+            .bind(UserOnCallPageStatus::Executing.as_str())
+            .bind(&take_over_msg)
+            .bind(&merged_json)
+            .execute(deps.pool)
+            .await
+            {
+                tracing::error!(
+                    log_id = %ctx.log_id,
+                    error = %err,
+                    "Failed transitioning merged UserOnCallLog to Executing on takeover"
+                );
+                report.failed = report.failed.saturating_add(1);
+                return false;
+            }
+            let taken_over: Result<Option<Option<String>>, sqlx::Error> = sqlx::query_scalar(
+                r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline" AS t
+                   SET "status" = $2,
+                       "statusMessage" = $3,
+                       "version" = t."version" + 1,
+                       "updatedAt" = NOW()
+                   FROM (SELECT "_id", "status" FROM "OnCallDutyPolicyExecutionLogTimeline"
+                         WHERE "_id" = $1 AND "deletedAt" IS NULL FOR UPDATE) AS before
+                   WHERE t."_id" = before."_id"
+                   RETURNING before."status""#,
+            )
+            .bind(ctx.exec_tl_id)
+            .bind(UserOnCallPageStatus::Executing.as_str())
+            .bind(&take_over_msg)
+            .fetch_optional(deps.pool)
+            .await;
+            if let (Ok(Some(before)), Some(feed)) = (&taken_over, deps.dispatcher.paging_feed()) {
+                feed.step_status_written(
+                    ctx.exec_tl_id,
+                    Some(before.as_deref().unwrap_or_default()),
+                )
+                .await;
+            }
+            if let Err(err) = taken_over {
+                tracing::error!(
+                    log_id = %ctx.log_id,
+                    timeline_id = %ctx.exec_tl_id,
+                    error = %err,
+                    "Failed transitioning execution log timeline to Executing on takeover"
+                );
+                report.failed = report.failed.saturating_add(1);
+                return false;
+            }
+            report.merged_settled = report.merged_settled.saturating_add(1);
+            true
+        }
+    }
+}
 
-    let (record_title, severity_id, is_incident_sev) =
-        load_record_title_and_severity(deps.pool, &page).await;
-    let message = record_title.unwrap_or_else(|| format!("On-call {}", record_kind.noun()));
-    let rule_type = rule_type_for_record(&page);
-
-    // 7. Load matching `UserNotificationRule` rows (NULL-safe `isOptOut`).
-    type PendingRuleRow = (
-        Uuid,
-        i32,
-        i32,
-        Option<Uuid>,
-        Option<Uuid>,
-        Option<Uuid>,
-        Option<Uuid>,
-        Option<Uuid>,
-        Option<Uuid>,
-        Option<Uuid>,
-        Option<Uuid>,
-        Option<Uuid>,
-        Option<Uuid>,
-        Option<Uuid>,
-        Option<Uuid>,
-        Option<Uuid>,
-    );
+/// Step 7: load matching `UserNotificationRule` rows (NULL-safe `isOptOut`).
+async fn load_matching_pending_rules(
+    deps: &UserOnCallPendingDeps<'_>,
+    ctx: &PendingLogCtx,
+    dispatch: &RuleDispatchContext<'_>,
+    report: &mut UserOnCallPendingReport,
+) -> Option<Vec<PendingRuleRow>> {
     let all_rules: Vec<PendingRuleRow> = match sqlx::query_as(
         r#"SELECT "_id", "notifyAfterMinutes", COALESCE("repeatEveryMinutes", 0),
                   "incidentSeverityId", "alertSeverityId",
@@ -974,273 +1016,296 @@ async fn process_single_user_on_call_log(
              AND "deletedAt" IS NULL
            ORDER BY "notifyAfterMinutes" ASC, "createdAt" ASC"#,
     )
-    .bind(project_id)
-    .bind(user_id)
-    .bind(rule_type)
+    .bind(ctx.project_id)
+    .bind(ctx.user_id)
+    .bind(dispatch.rule_type)
     .fetch_all(deps.pool)
     .await
     {
         Ok(r) => r,
         Err(err) => {
-            record_transient_failure(deps, log_id, now, &err.to_string(), report).await;
-            return;
+            record_transient_failure(deps, ctx.log_id, ctx.now, &err.to_string(), report).await;
+            return None;
         }
     };
 
-    let rules: Vec<PendingRuleRow> = all_rules
-        .into_iter()
-        .filter(|r| {
-            let rule_sev = if is_incident_sev { r.3 } else { r.4 };
-            match (severity_id, rule_sev) {
-                (Some(wanted), Some(actual)) => wanted == actual,
-                _ => true,
-            }
-        })
-        .collect();
+    Some(
+        all_rules
+            .into_iter()
+            .filter(|r| {
+                let rule_sev = if dispatch.is_incident_sev { r.3 } else { r.4 };
+                match (dispatch.severity_id, rule_sev) {
+                    (Some(wanted), Some(actual)) => wanted == actual,
+                    _ => true,
+                }
+            })
+            .collect(),
+    )
+}
 
-    let mut executed_keys: HashSet<String> = executed_map.keys().cloned().collect();
-
-    // 8. Zero-rule fallback re-entry when no rules matched and nothing executed yet.
-    if rules.is_empty() && executed_keys.is_empty() && !waits_for_claim_in_flight {
-        // Scope opt-out check strictly to this record's severity (`#14414` Finding 4e) so
-        // opting out of a low severity never suppresses paging for a higher severity!
-        let sev_col = if is_incident_sev {
-            "incidentSeverityId"
-        } else {
-            "alertSeverityId"
-        };
-        let opted_out: bool = match severity_id {
-            Some(sev_id) => sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                r#"SELECT EXISTS(
-                       SELECT 1 FROM "UserNotificationRule"
-                       WHERE "projectId" = $1 AND "userId" = $2 AND "ruleType" = $3
-                         AND "{sev_col}" = $4
-                         AND "isOptOut" = TRUE AND "deletedAt" IS NULL
-                   )"#
-            )))
-            .bind(project_id)
-            .bind(user_id)
-            .bind(rule_type)
-            .bind(sev_id)
-            .fetch_one(deps.pool)
-            .await
-            .unwrap_or(false),
-            None => sqlx::query_scalar(
-                r#"SELECT EXISTS(
-                       SELECT 1 FROM "UserNotificationRule"
-                       WHERE "projectId" = $1 AND "userId" = $2 AND "ruleType" = $3
-                         AND "isOptOut" = TRUE AND "deletedAt" IS NULL
-                   )"#,
-            )
-            .bind(project_id)
-            .bind(user_id)
-            .bind(rule_type)
-            .fetch_one(deps.pool)
-            .await
-            .unwrap_or(false),
-        };
-
-        if opted_out {
-            if let Err(err) = sqlx::query(
-                r#"UPDATE "UserOnCallLog"
-                   SET "status" = $2,
-                       "statusMessage" = 'User opted out of notifications for this severity.',
-                       "version" = "version" + 1,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(log_id)
-            .bind(UserOnCallPageStatus::Completed.as_str())
-            .execute(deps.pool)
-            .await
-            {
-                tracing::error!(
-                    log_id = %log_id,
-                    error = %err,
-                    "Failed marking opted-out UserOnCallLog as Completed"
-                );
-                report.failed = report.failed.saturating_add(1);
-                return;
-            }
-            let skipped: Result<Option<Option<String>>, sqlx::Error> = sqlx::query_scalar(
-                r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline" AS t
-                   SET "status" = 'Skipped',
-                       "statusMessage" = 'User opted out of notifications for this severity.',
-                       "version" = t."version" + 1,
-                       "updatedAt" = NOW()
-                   FROM (SELECT "_id", "status" FROM "OnCallDutyPolicyExecutionLogTimeline"
-                         WHERE "_id" = $1 AND "deletedAt" IS NULL FOR UPDATE) AS before
-                   WHERE t."_id" = before."_id"
-                   RETURNING before."status""#,
-            )
-            .bind(exec_tl_id)
-            .fetch_optional(deps.pool)
-            .await;
-            if let (Ok(Some(before)), Some(feed)) = (&skipped, deps.dispatcher.paging_feed()) {
-                feed.step_status_written(exec_tl_id, Some(before.as_deref().unwrap_or_default()))
-                    .await;
-            }
-            if let Err(err) = skipped {
-                tracing::error!(
-                    log_id = %log_id,
-                    timeline_id = %exec_tl_id,
-                    error = %err,
-                    "Failed marking opted-out execution log timeline as Skipped"
-                );
-                report.failed = report.failed.saturating_add(1);
-                return;
-            }
-            report.completed = report.completed.saturating_add(1);
-            let _ = deps.cache.delete(&fk).await;
-            return;
-        }
-
-        let disable_fallback: bool = sqlx::query_scalar(
-            r#"SELECT COALESCE("disableOnCallNotificationFallback", FALSE)
-               FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .fetch_optional(deps.pool)
+/// Step 8: zero-rule fallback re-entry when no rules matched and nothing executed yet.
+async fn run_zero_rule_fallback(
+    deps: &UserOnCallPendingDeps<'_>,
+    ctx: &PendingLogCtx,
+    dispatch: &RuleDispatchContext<'_>,
+    executed_keys: &mut HashSet<String>,
+    report: &mut UserOnCallPendingReport,
+) {
+    // Scope opt-out check strictly to this record's severity (`#14414` Finding 4e) so
+    // opting out of a low severity never suppresses paging for a higher severity!
+    let sev_col = if dispatch.is_incident_sev {
+        "incidentSeverityId"
+    } else {
+        "alertSeverityId"
+    };
+    let opted_out: bool = match dispatch.severity_id {
+        Some(sev_id) => sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "UserNotificationRule"
+                   WHERE "projectId" = $1 AND "userId" = $2 AND "ruleType" = $3
+                     AND "{sev_col}" = $4
+                     AND "isOptOut" = TRUE AND "deletedAt" IS NULL
+               )"#
+        )))
+        .bind(ctx.project_id)
+        .bind(ctx.user_id)
+        .bind(dispatch.rule_type)
+        .bind(sev_id)
+        .fetch_one(deps.pool)
         .await
-        .ok()
-        .flatten()
-        .unwrap_or(false);
+        .unwrap_or(false),
+        None => sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "UserNotificationRule"
+                   WHERE "projectId" = $1 AND "userId" = $2 AND "ruleType" = $3
+                     AND "isOptOut" = TRUE AND "deletedAt" IS NULL
+               )"#,
+        )
+        .bind(ctx.project_id)
+        .bind(ctx.user_id)
+        .bind(dispatch.rule_type)
+        .fetch_one(deps.pool)
+        .await
+        .unwrap_or(false),
+    };
 
-        if disable_fallback {
-            if let Err(err) = update_user_on_call_log_status(
-                deps,
-                log_id,
-                UserOnCallPageStatus::Error,
-                "No notification rules found for this user.",
-            )
-            .await
-            {
-                tracing::error!(
-                    log_id = %log_id,
-                    error = %err,
-                    "Failed to mark UserOnCallLog Error when fallback is disabled"
-                );
-            }
+    if opted_out {
+        if let Err(err) = sqlx::query(
+            r#"UPDATE "UserOnCallLog"
+               SET "status" = $2,
+                   "statusMessage" = 'User opted out of notifications for this severity.',
+                   "version" = "version" + 1,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(ctx.log_id)
+        .bind(UserOnCallPageStatus::Completed.as_str())
+        .execute(deps.pool)
+        .await
+        {
+            tracing::error!(
+                log_id = %ctx.log_id,
+                error = %err,
+                "Failed marking opted-out UserOnCallLog as Completed"
+            );
             report.failed = report.failed.saturating_add(1);
-            let _ = deps.cache.delete(&fk).await;
             return;
         }
-
-        let claimed_at_iso = now.to_rfc3339();
-        let in_flight = OnCallRuleClaimInFlight {
-            claim_key: FALLBACK_CLAIM_KEY.to_string(),
-            rule_id: String::new(),
-            claimed_at_ms: now.timestamp_millis(),
-            owed: false,
-        };
-        if let Ok(serialized) = serde_json::to_string(&in_flight) {
-            let _ = deps
-                .cache
-                .set(
-                    &in_flight_claim_key(log_id),
-                    serialized,
-                    Duration::from_secs(ON_CALL_RULE_CLAIM_CACHE_TTL_SECS),
-                )
+        let skipped: Result<Option<Option<String>>, sqlx::Error> = sqlx::query_scalar(
+            r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline" AS t
+               SET "status" = 'Skipped',
+                   "statusMessage" = 'User opted out of notifications for this severity.',
+                   "version" = t."version" + 1,
+                   "updatedAt" = NOW()
+               FROM (SELECT "_id", "status" FROM "OnCallDutyPolicyExecutionLogTimeline"
+                     WHERE "_id" = $1 AND "deletedAt" IS NULL FOR UPDATE) AS before
+               WHERE t."_id" = before."_id"
+               RETURNING before."status""#,
+        )
+        .bind(ctx.exec_tl_id)
+        .fetch_optional(deps.pool)
+        .await;
+        if let (Ok(Some(before)), Some(feed)) = (&skipped, deps.dispatcher.paging_feed()) {
+            feed.step_status_written(ctx.exec_tl_id, Some(before.as_deref().unwrap_or_default()))
                 .await;
         }
-        match atomic_claim_notification_rule(deps.pool, log_id, FALLBACK_CLAIM_KEY, &claimed_at_iso)
-            .await
-        {
-            Ok(true) => {
-                match deps
-                    .dispatcher
-                    .execute_rule_delivery_for_pending_log(&page, None, &[], 0, true, &message)
-                    .await
-                {
-                    Ok(sent) => {
-                        let _ = deps.cache.delete(&in_flight_claim_key(log_id)).await;
-                        executed_keys.insert(FALLBACK_CLAIM_KEY.to_string());
-                        if sent {
-                            report.rules_dispatched = report.rules_dispatched.saturating_add(1);
-                            match update_user_on_call_log_status(
-                                deps,
-                                log_id,
-                                UserOnCallPageStatus::Completed,
-                                "Fallback notification sent.",
-                            )
-                            .await
-                            {
-                                Ok(()) => {
-                                    report.completed = report.completed.saturating_add(1);
-                                }
-                                Err(err) => {
-                                    tracing::error!(
-                                        log_id = %log_id,
-                                        error = %err,
-                                        "Failed to mark UserOnCallLog Completed after fallback delivery"
-                                    );
-                                    report.failed = report.failed.saturating_add(1);
-                                }
-                            }
-                        } else {
-                            if let Err(err) = update_user_on_call_log_status(
-                                deps,
-                                log_id,
-                                UserOnCallPageStatus::Error,
-                                "No verified notification methods available for fallback.",
-                            )
-                            .await
-                            {
-                                tracing::error!(
-                                    log_id = %log_id,
-                                    error = %err,
-                                    "Failed to mark UserOnCallLog Error after empty fallback"
-                                );
-                            }
-                            report.failed = report.failed.saturating_add(1);
-                        }
-                        let _ = deps.cache.delete(&fk).await;
-                    }
-                    Err(err) => {
-                        give_back_claim(
-                            deps,
-                            log_id,
-                            FALLBACK_CLAIM_KEY,
-                            "",
-                            now.timestamp_millis(),
-                            &claimed_at_iso,
-                        )
-                        .await;
-                        record_transient_failure(deps, log_id, now, &err.to_string(), report).await;
-                    }
-                }
-            }
-            Ok(false) => {
-                let _ = deps.cache.delete(&in_flight_claim_key(log_id)).await;
-            }
-            Err(err) => {
-                let _ = deps.cache.delete(&in_flight_claim_key(log_id)).await;
-                record_transient_failure(deps, log_id, now, &err.to_string(), report).await;
-            }
+        if let Err(err) = skipped {
+            tracing::error!(
+                log_id = %ctx.log_id,
+                timeline_id = %ctx.exec_tl_id,
+                error = %err,
+                "Failed marking opted-out execution log timeline as Skipped"
+            );
+            report.failed = report.failed.saturating_add(1);
+            return;
         }
+        report.completed = report.completed.saturating_add(1);
+        let _ = deps.cache.delete(&ctx.failure_key).await;
         return;
     }
 
-    // 9. Due rule & push-only repeat loop.
-    let minutes_since_start = u32::try_from((now - created_at).num_minutes().max(0)).unwrap_or(0);
+    let disable_fallback: bool = sqlx::query_scalar(
+        r#"SELECT COALESCE("disableOnCallNotificationFallback", FALSE)
+           FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(ctx.project_id)
+    .fetch_optional(deps.pool)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false);
+
+    if disable_fallback {
+        if let Err(err) = update_user_on_call_log_status(
+            deps,
+            ctx.log_id,
+            UserOnCallPageStatus::Error,
+            "No notification rules found for this user.",
+        )
+        .await
+        {
+            tracing::error!(
+                log_id = %ctx.log_id,
+                error = %err,
+                "Failed to mark UserOnCallLog Error when fallback is disabled"
+            );
+        }
+        report.failed = report.failed.saturating_add(1);
+        let _ = deps.cache.delete(&ctx.failure_key).await;
+        return;
+    }
+
+    let claimed_at_iso = ctx.now.to_rfc3339();
+    let in_flight = OnCallRuleClaimInFlight {
+        claim_key: FALLBACK_CLAIM_KEY.to_string(),
+        rule_id: String::new(),
+        claimed_at_ms: ctx.now.timestamp_millis(),
+        owed: false,
+    };
+    if let Ok(serialized) = serde_json::to_string(&in_flight) {
+        let _ = deps
+            .cache
+            .set(
+                &in_flight_claim_key(ctx.log_id),
+                serialized,
+                Duration::from_secs(ON_CALL_RULE_CLAIM_CACHE_TTL_SECS),
+            )
+            .await;
+    }
+    match atomic_claim_notification_rule(deps.pool, ctx.log_id, FALLBACK_CLAIM_KEY, &claimed_at_iso)
+        .await
+    {
+        Ok(true) => {
+            match deps
+                .dispatcher
+                .execute_rule_delivery_for_pending_log(
+                    dispatch.page,
+                    None,
+                    &[],
+                    0,
+                    true,
+                    dispatch.message,
+                )
+                .await
+            {
+                Ok(sent) => {
+                    let _ = deps.cache.delete(&in_flight_claim_key(ctx.log_id)).await;
+                    executed_keys.insert(FALLBACK_CLAIM_KEY.to_string());
+                    if sent {
+                        report.rules_dispatched = report.rules_dispatched.saturating_add(1);
+                        match update_user_on_call_log_status(
+                            deps,
+                            ctx.log_id,
+                            UserOnCallPageStatus::Completed,
+                            "Fallback notification sent.",
+                        )
+                        .await
+                        {
+                            Ok(()) => {
+                                report.completed = report.completed.saturating_add(1);
+                            }
+                            Err(err) => {
+                                tracing::error!(
+                                    log_id = %ctx.log_id,
+                                    error = %err,
+                                    "Failed to mark UserOnCallLog Completed after fallback delivery"
+                                );
+                                report.failed = report.failed.saturating_add(1);
+                            }
+                        }
+                    } else {
+                        if let Err(err) = update_user_on_call_log_status(
+                            deps,
+                            ctx.log_id,
+                            UserOnCallPageStatus::Error,
+                            "No verified notification methods available for fallback.",
+                        )
+                        .await
+                        {
+                            tracing::error!(
+                                log_id = %ctx.log_id,
+                                error = %err,
+                                "Failed to mark UserOnCallLog Error after empty fallback"
+                            );
+                        }
+                        report.failed = report.failed.saturating_add(1);
+                    }
+                    let _ = deps.cache.delete(&ctx.failure_key).await;
+                }
+                Err(err) => {
+                    give_back_claim(
+                        deps,
+                        ctx.log_id,
+                        FALLBACK_CLAIM_KEY,
+                        "",
+                        ctx.now.timestamp_millis(),
+                        &claimed_at_iso,
+                    )
+                    .await;
+                    record_transient_failure(deps, ctx.log_id, ctx.now, &err.to_string(), report)
+                        .await;
+                }
+            }
+        }
+        Ok(false) => {
+            let _ = deps.cache.delete(&in_flight_claim_key(ctx.log_id)).await;
+        }
+        Err(err) => {
+            let _ = deps.cache.delete(&in_flight_claim_key(ctx.log_id)).await;
+            record_transient_failure(deps, ctx.log_id, ctx.now, &err.to_string(), report).await;
+        }
+    }
+}
+
+/// Step 9: dispatch due notification rules & repeats, record check timing, and mark completed.
+async fn dispatch_due_rules_and_finalize(
+    deps: &UserOnCallPendingDeps<'_>,
+    ctx: &PendingLogCtx,
+    dispatch: &RuleDispatchContext<'_>,
+    rules: &[PendingRuleRow],
+    executed_keys: &mut HashSet<String>,
+    report: &mut UserOnCallPendingReport,
+) {
+    let minutes_since_start =
+        u32::try_from((ctx.now - ctx.created_at).num_minutes().max(0)).unwrap_or(0);
     let mut is_all_executed = true;
     let mut dispatched_any = false;
-    let log_id_str = log_id.to_string();
+    let log_id_str = ctx.log_id.to_string();
     let mut rules_checked_at_loaded: Option<Option<DateTime<Utc>>> = None;
 
-    for rule in &rules {
+    for rule in rules {
         let rule_id = rule.0;
         let rule_id_str = rule_id.to_string();
         let notify_after = u32::try_from(rule.1.max(0)).unwrap_or(0);
         let repeat_every = u32::try_from(rule.2.max(0)).unwrap_or(0);
 
-        if is_rule_fully_executed(&executed_keys, &rule_id_str, repeat_every) {
+        if is_rule_fully_executed(executed_keys, &rule_id_str, repeat_every) {
             continue;
         }
         is_all_executed = false;
 
         let Some(exec_num) = get_due_rule_execution(
-            &executed_keys,
+            executed_keys,
             &rule_id_str,
             notify_after,
             repeat_every,
@@ -1261,12 +1326,12 @@ async fn process_single_user_on_call_log(
                 read
             }
         };
-        let owed_exec = get_first_owed_rule_execution(&executed_keys, &rule_id_str, exec_num);
+        let owed_exec = get_first_owed_rule_execution(executed_keys, &rule_id_str, exec_num);
         let owed_after_minutes =
             get_rule_execution_due_after_minutes(notify_after, repeat_every, owed_exec);
-        let scheduled_at = created_at + ChronoDuration::minutes(i64::from(owed_after_minutes));
+        let scheduled_at = ctx.created_at + ChronoDuration::minutes(i64::from(owed_after_minutes));
         let scheduled_send = ScheduledSendMoment {
-            due_at: timing::get_rule_delivery_due_at(scheduled_at, rules_checked_at, now),
+            due_at: timing::get_rule_delivery_due_at(scheduled_at, rules_checked_at, ctx.now),
             schedule: if exec_num > 0 {
                 SendSchedule::Repeat
             } else {
@@ -1279,38 +1344,42 @@ async fn process_single_user_on_call_log(
         } else {
             get_repeat_claim_key(&rule_id_str, exec_num)
         };
-        let claimed_at_iso = now.to_rfc3339();
+        let claimed_at_iso = ctx.now.to_rfc3339();
         let in_flight = OnCallRuleClaimInFlight {
             claim_key: claim_key.clone(),
             rule_id: rule_id_str.clone(),
-            claimed_at_ms: now.timestamp_millis(),
+            claimed_at_ms: ctx.now.timestamp_millis(),
             owed: false,
         };
         if let Ok(serialized) = serde_json::to_string(&in_flight) {
             let _ = deps
                 .cache
                 .set(
-                    &in_flight_claim_key(log_id),
+                    &in_flight_claim_key(ctx.log_id),
                     serialized,
                     Duration::from_secs(ON_CALL_RULE_CLAIM_CACHE_TTL_SECS),
                 )
                 .await;
         }
 
-        let won_claim =
-            match atomic_claim_notification_rule(deps.pool, log_id, &claim_key, &claimed_at_iso)
-                .await
-            {
-                Ok(won) => won,
-                Err(err) => {
-                    let _ = deps.cache.delete(&in_flight_claim_key(log_id)).await;
-                    record_transient_failure(deps, log_id, now, &err.to_string(), report).await;
-                    return;
-                }
-            };
+        let won_claim = match atomic_claim_notification_rule(
+            deps.pool,
+            ctx.log_id,
+            &claim_key,
+            &claimed_at_iso,
+        )
+        .await
+        {
+            Ok(won) => won,
+            Err(err) => {
+                let _ = deps.cache.delete(&in_flight_claim_key(ctx.log_id)).await;
+                record_transient_failure(deps, ctx.log_id, ctx.now, &err.to_string(), report).await;
+                return;
+            }
+        };
 
         if !won_claim {
-            let _ = deps.cache.delete(&in_flight_claim_key(log_id)).await;
+            let _ = deps.cache.delete(&in_flight_claim_key(ctx.log_id)).await;
             executed_keys.insert(claim_key);
             continue;
         }
@@ -1335,32 +1404,32 @@ async fn process_single_user_on_call_log(
         match timing::run_as_scheduled_send(
             scheduled_send,
             deps.dispatcher.execute_rule_delivery_for_pending_log(
-                &page,
+                dispatch.page,
                 Some(rule_id),
                 &method_ids,
                 exec_num,
                 false,
-                &message,
+                dispatch.message,
             ),
         )
         .await
         {
             Ok(_) => {
-                let _ = deps.cache.delete(&in_flight_claim_key(log_id)).await;
+                let _ = deps.cache.delete(&in_flight_claim_key(ctx.log_id)).await;
                 executed_keys.insert(claim_key);
                 dispatched_any = true;
             }
             Err(err) => {
                 give_back_claim(
                     deps,
-                    log_id,
+                    ctx.log_id,
                     &claim_key,
                     &rule_id_str,
-                    now.timestamp_millis(),
+                    ctx.now.timestamp_millis(),
                     &claimed_at_iso,
                 )
                 .await;
-                record_transient_failure(deps, log_id, now, &err.to_string(), report).await;
+                record_transient_failure(deps, ctx.log_id, ctx.now, &err.to_string(), report).await;
                 return;
             }
         }
@@ -1370,7 +1439,7 @@ async fn process_single_user_on_call_log(
     // rule added or modified before the next tick is timed from this check rather than reading as
     // platform lateness. A log that was already done is not ticked again.
     if !is_all_executed {
-        timing::remember_rules_checked_at(deps.cache, &log_id_str, now).await;
+        timing::remember_rules_checked_at(deps.cache, &log_id_str, ctx.now).await;
     }
 
     if dispatched_any {
@@ -1381,25 +1450,91 @@ async fn process_single_user_on_call_log(
     let all_done_now = is_all_executed
         || rules.iter().all(|r| {
             let repeat_every = u32::try_from(r.2.max(0)).unwrap_or(0);
-            is_rule_fully_executed(&executed_keys, &r.0.to_string(), repeat_every)
+            is_rule_fully_executed(executed_keys, &r.0.to_string(), repeat_every)
         });
 
-    if all_done_now && !waits_for_claim_in_flight {
-        if update_user_on_call_log_status(
-            deps,
-            log_id,
-            UserOnCallPageStatus::Completed,
-            "All notification rules executed.",
-        )
-        .await
-        .is_ok()
-        {
-            report.completed = report.completed.saturating_add(1);
-        }
+    if all_done_now && !ctx.waits_for_claim_in_flight {
+        complete_pending_log(deps, ctx, "All notification rules executed.", false, report).await;
     } else if !dispatched_any {
         report.skipped = report.skipped.saturating_add(1);
     }
-    let _ = deps.cache.delete(&fk).await;
+    let _ = deps.cache.delete(&ctx.failure_key).await;
+}
+
+async fn process_single_user_on_call_log(
+    deps: &UserOnCallPendingDeps<'_>,
+    row: &sqlx::postgres::PgRow,
+    log_id: Uuid,
+    now: DateTime<Utc>,
+    report: &mut UserOnCallPendingReport,
+) {
+    // 1. Retry backoff check.
+    let fk = failure_key(log_id);
+    if is_in_retry_backoff(deps, &fk, now).await {
+        report.skipped = report.skipped.saturating_add(1);
+        return;
+    }
+
+    let Some(mut ctx) = PendingLogCtx::from_row(row, log_id, now) else {
+        return;
+    };
+
+    // 2. Settle any stale Valkey in-flight claim.
+    match settle_in_flight_claim(deps, log_id, &ctx.executed_map, now).await {
+        InFlightSettlement::NotYet => {
+            ctx.waits_for_claim_in_flight = true;
+        }
+        InFlightSettlement::GivenBack(key) => {
+            ctx.executed_map.remove(&key);
+            report.claims_recovered = report.claims_recovered.saturating_add(1);
+        }
+        InFlightSettlement::None | InFlightSettlement::Settled => {}
+    }
+
+    // 3–4. Project membership & test page checks.
+    if !check_membership_and_test_page(deps, &ctx, report).await {
+        return;
+    }
+
+    // 5. Record existence & lifecycle state check.
+    let Some((record_kind, record_id)) = resolve_active_record(deps, &ctx, report).await else {
+        return;
+    };
+
+    // 6. `Already Paged` merge resolution.
+    if !resolve_already_paged_merge(deps, &mut ctx, record_id, report).await {
+        return;
+    }
+
+    let page = ctx.to_loaded_page_row();
+    let (record_title, severity_id, is_incident_sev) =
+        load_record_title_and_severity(deps.pool, &page).await;
+    let message = record_title.unwrap_or_else(|| format!("On-call {}", record_kind.noun()));
+    let rule_type = rule_type_for_record(&page);
+    let dispatch = RuleDispatchContext {
+        page: &page,
+        rule_type,
+        severity_id,
+        is_incident_sev,
+        message: &message,
+    };
+
+    // 7. Load matching `UserNotificationRule` rows.
+    let Some(rules) = load_matching_pending_rules(deps, &ctx, &dispatch, report).await else {
+        return;
+    };
+
+    let mut executed_keys: HashSet<String> = ctx.executed_map.keys().cloned().collect();
+
+    // 8. Zero-rule fallback re-entry when no rules matched and nothing executed yet.
+    if rules.is_empty() && executed_keys.is_empty() && !ctx.waits_for_claim_in_flight {
+        run_zero_rule_fallback(deps, &ctx, &dispatch, &mut executed_keys, report).await;
+        return;
+    }
+
+    // 9. Due rule & push-only repeat loop.
+    dispatch_due_rules_and_finalize(deps, &ctx, &dispatch, &rules, &mut executed_keys, report)
+        .await;
 }
 
 async fn give_back_claim(

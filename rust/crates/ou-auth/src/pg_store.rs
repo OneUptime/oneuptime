@@ -81,10 +81,6 @@ const MAX_PRIVATE_USER_SESSION_LENGTH_IN_HOURS: i64 = 24 * 365;
 pub const SIGN_IN_NO_LONGER_ACCEPTED_REASON: &str =
     "Its sign-in is no longer accepted by the status page";
 
-/// Where an encrypted column's ciphertext starts (`ENCRYPTED_VALUE_PREFIX`):
-/// `Salted__`, as CryptoJS writes it, in base64.
-const ENCRYPTED_VALUE_PREFIX: &str = "U2FsdGVkX1";
-
 /// Why a session ended, as Node keeps it (`SESSION_END_CAUSE_REVOKED_REASONS`):
 /// a sign-out, here or at the identity provider, and a reset password.
 const SIGNED_OUT: &str = "User logout";
@@ -116,6 +112,18 @@ const INVITATION_QUERY: &str = r#"SELECT m."_id", m."projectId", m."teamId",
     FROM "TeamMember" m LEFT JOIN "User" u ON u."_id" = m."userId"
     WHERE m."deletedAt" IS NULL"#;
 
+/// Observer notified after a new user account is committed into `"User"` (for server-side
+/// product analytics and outbound `sign_up` marketing events, `#15568`).
+pub trait AccountCreatedObserver: Send + Sync {
+    /// Called right after `user` is committed. Implementations must be fire-and-forget.
+    fn on_account_created(
+        &self,
+        user: &UserRecord,
+        has_password: bool,
+        attribution: Option<&SignUpAttribution>,
+    );
+}
+
 /// [`IdentityStore`] over Node's tables, through `pool`.
 pub struct PgIdentityStore {
     pool: PgPool,
@@ -130,6 +138,8 @@ pub struct PgIdentityStore {
     /// Who the sign-ins and the ends of sessions are recorded by: nobody until
     /// [`PgIdentityStore::with_audit_log`] says.
     session_audit: Option<SessionAudit>,
+    /// Observer notified when a new account row is committed (`#15568`).
+    account_created: Option<Arc<dyn AccountCreatedObserver>>,
     milestones: ProjectMilestonesRelay,
 }
 
@@ -156,7 +166,23 @@ impl PgIdentityStore {
             first_account_setup_token: RwLock::new(None),
             access_changes: None,
             session_audit: None,
+            account_created: None,
             milestones: ProjectMilestonesRelay::new(),
+        }
+    }
+
+    /// Registers an [`AccountCreatedObserver`] invoked after a new account is committed.
+    pub fn with_account_created_observer(
+        mut self,
+        observer: Arc<dyn AccountCreatedObserver>,
+    ) -> Self {
+        self.account_created = Some(observer);
+        self
+    }
+
+    fn notify_account_created(&self, user: &UserRecord, attribution: Option<&SignUpAttribution>) {
+        if let Some(observer) = &self.account_created {
+            observer.on_account_created(user, !user.password_hash.is_empty(), attribution);
         }
     }
 
@@ -267,7 +293,7 @@ impl PgIdentityStore {
     /// `value` as Node reads an encrypted column: decrypted when it is
     /// ciphertext, as written when it was kept before its column was.
     fn decrypt(&self, value: String) -> String {
-        if !value.starts_with(ENCRYPTED_VALUE_PREFIX) {
+        if !value.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
             return value;
         }
         ou_crypto::decrypt(&value, &self.encryption_secret).unwrap_or_default()
@@ -1581,6 +1607,7 @@ impl IdentityStore for PgIdentityStore {
         }
         let user = insert_account(&mut *election, user, attribution).await?;
         election.commit().await.map_err(failed)?;
+        self.notify_account_created(&user, attribution);
         Ok(Some(user))
     }
 
@@ -1589,7 +1616,9 @@ impl IdentityStore for PgIdentityStore {
         user: UserRecord,
         attribution: Option<&SignUpAttribution>,
     ) -> Result<UserRecord, AuthError> {
-        insert_account(&self.pool, user, attribution).await
+        let user = insert_account(&self.pool, user, attribution).await?;
+        self.notify_account_created(&user, attribution);
+        Ok(user)
     }
 
     async fn get_user_attribution(

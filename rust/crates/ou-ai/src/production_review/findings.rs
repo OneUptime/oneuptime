@@ -188,7 +188,7 @@ pub struct ExceptionFrameMatch<'a> {
 
 /// JavaScript's `String.prototype.trim`.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(crate::llm::is_js_white_space)
+    ou_config::js::trim(text)
 }
 
 /// A line of text telemetry sent, on one line, redacted and held to `max_length`
