@@ -1071,10 +1071,10 @@ pub(crate) const NO_TRUNC_FLAG: DockerFlagSpec = DockerFlagSpec::switch("no-trun
 const DOCKER_FOLLOW_REFUSAL: &str = "is never allowed: it streams the log until the command is killed. Read a bounded slice with --tail N (N up to 2000) or --since 30m instead";
 
 /// The most log lines one command may ask for.
-pub const DOCKER_MAX_LOG_TAIL_LINES: u64 = 2000;
+pub(crate) const DOCKER_MAX_LOG_TAIL_LINES: u64 = 2000;
 
 /// How far back --since alone (no --tail) may reach, in hours.
-pub const DOCKER_MAX_LOG_SINCE_HOURS: u64 = 24;
+pub(crate) const DOCKER_MAX_LOG_SINCE_HOURS: u64 = 24;
 
 /// The flags `docker logs` and `docker service logs` share.
 pub(crate) fn docker_log_flags() -> Vec<DockerFlagSpec> {
