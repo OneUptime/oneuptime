@@ -20,7 +20,7 @@ use super::accounts::{load_account_rows, AccountRow};
 use super::lane::{CostLane, CLOUD_COSTS_RETRY_MINUTES};
 use super::records::{AccountOutcome, CostState, ReadBudget, CLOUD_COST_DEFAULT_CURRENCY};
 use super::summary::iso;
-use super::{aws_savings, azure_savings, gcp_savings};
+use super::{aws_savings, azure_savings, gcp_savings, right_sizing};
 use crate::cloud_budgets::words::round_cost;
 use crate::cloud_savings::cloud::{CloudError, FailureKind};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -205,6 +205,8 @@ pub struct SavingsLaneOutcome {
     pub warnings: Vec<String>,
     /// Recommendations the accounts read now have.
     pub recommendations: usize,
+    /// OneUptime right-sizing recommendations kept beside them.
+    pub right_sized: usize,
 }
 
 /// A text off a cloud's JSON, trimmed; "" for anything else (`readText`).
@@ -1050,27 +1052,42 @@ fn read_accounts(outcomes: &[AccountOutcome]) -> HashSet<String> {
         .collect()
 }
 
-/// What was read, kept: the recommendations in step, and each account's summary. The
-/// recommendations the accounts read now have.
+/// What was read, kept: the recommendations in step, OneUptime's own right-sizing beside them,
+/// and each account's summary. Returns `(recommender_kept, right_sized_kept)`.
 async fn keep_savings(
     lane: &CostLane<'_>,
     read: &SavingsRead,
     now: DateTime<Utc>,
-) -> Result<usize, sqlx::Error> {
+) -> Result<(usize, usize), sqlx::Error> {
     let pool = &lane.deps.pool;
     let project_id = lane.settings.project_id;
     let provider = lane.settings.provider.as_str();
     let rows = load_account_rows(pool, project_id, provider).await?;
+    let account_row_ids = row_ids(&rows);
     let written = write_savings(
         pool,
         project_id,
         provider,
-        &row_ids(&rows),
+        &account_row_ids,
         &read_accounts(&read.accounts),
         &read.recommendations,
         now,
     )
     .await?;
+
+    // OneUptime's own right-sizing, from its readings of the CPU and memory of what no
+    // recommender speaks for: after the recommender, so a resource it now covers is left to it.
+    // Never fails the lane.
+    let right_sizing = right_sizing::run_right_sizing(
+        pool,
+        lane.deps.clickhouse.as_ref(),
+        project_id,
+        lane.settings.connection_id,
+        provider,
+        &account_row_ids,
+        now,
+    )
+    .await;
 
     let cloud_account_ids: Vec<Uuid> = read
         .accounts
@@ -1112,7 +1129,7 @@ async fn keep_savings(
             .execute(pool)
             .await?;
     }
-    Ok(written.created + written.updated)
+    Ok((written.created + written.updated, right_sizing.kept))
 }
 
 /// `runSavings`: the ways to spend less the connection's cloud recommends, once a day - read
@@ -1149,6 +1166,7 @@ pub async fn run_savings(
                 ran: true,
                 warnings: vec![format!("{COULD_NOT_READ}{error}")],
                 recommendations: 0,
+                right_sized: 0,
             });
         }
     };
@@ -1161,17 +1179,19 @@ pub async fn run_savings(
                 ran: true,
                 warnings: vec![format!("{COULD_NOT_READ}{}", error.message)],
                 recommendations: 0,
+                right_sized: 0,
             });
         }
     };
     let mut warnings = read.warnings.clone();
     match keep_savings(lane, &read, now).await {
-        Ok(recommendations) => {
+        Ok((recommendations, right_sized)) => {
             state.insert("savingsReadAt".to_string(), json!(iso(now)));
             Ok(SavingsLaneOutcome {
                 ran: true,
                 warnings,
                 recommendations,
+                right_sized,
             })
         }
         Err(error) => {
@@ -1181,6 +1201,7 @@ pub async fn run_savings(
                 ran: true,
                 warnings,
                 recommendations: 0,
+                right_sized: 0,
             })
         }
     }
