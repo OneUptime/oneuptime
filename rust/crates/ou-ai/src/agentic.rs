@@ -1323,6 +1323,12 @@ pub trait LlmCompletionBackend: Send + Sync + std::fmt::Debug {
         &self,
         request: &LLMCompletionRequest,
     ) -> Result<LLMCompletionResponse, LlmError>;
+
+    /// Name of the LLM provider that last answered (from `LlmLog.llmProviderName`), when known
+    /// by this backend (e.g. [`crate::project_llm_backend::ProjectLlmBackend`]).
+    fn last_provider_name(&self) -> Option<String> {
+        None
+    }
 }
 
 #[async_trait]

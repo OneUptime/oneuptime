@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 
 use crate::harness::{
-    insert_row, iso, lines, mcp, record, seed, TestResult, DASHBOARD, MEMBER_TOKEN, PROJECT_A,
-    PROJECT_B, STOREFRONT_LABEL, USER,
+    insert_row, iso, lines, mcp, record, seed, TestResult, DASHBOARD, MEMBER_TOKEN,
+    ON_CALL_LOGS_ONLY_TOKEN, PROJECT_A, PROJECT_B, STOREFRONT_LABEL, USER,
 };
 
 type Made = Result<String, Box<dyn std::error::Error>>;
@@ -586,15 +586,46 @@ async fn on_call_says_who_is_paged_and_who_was() -> TestResult {
     ] {
         make(&pool, "OnCallDutyPolicyExecutionLog", PROJECT_A, page(more)).await?;
     }
-    let step = make(
-        &pool,
-        "OnCallDutyPolicyExecutionLogTimeline",
-        PROJECT_A,
-        page(json!({ "onCallDutyPolicyExecutionLogId": paged })),
+    let mut step_for_ana = String::new();
+    for (user, status, acknowledged) in [
+        (Some(USER), "Successfully Acknowledged", json!(iso(now))),
+        (Some(bo), "Passed On", Value::Null),
+        // A policy-level skip step naming no person must not appear in `notified`.
+        (None, "Skipped", Value::Null),
+    ] {
+        let step = make(
+            &pool,
+            "OnCallDutyPolicyExecutionLogTimeline",
+            PROJECT_A,
+            page(json!({
+                "onCallDutyPolicyId": policy,
+                "onCallDutyPolicyExecutionLogId": paged,
+                "alertSentToUserId": user,
+                "status": status,
+                "acknowledgedAt": acknowledged,
+                "createdAt": iso(now - Duration::minutes(match user {
+                    Some(u) if u == USER => 50,
+                    Some(_) => 40,
+                    None => 30,
+                })),
+            })),
+        )
+        .await?;
+        if user == Some(USER) {
+            step_for_ana = step;
+        }
+    }
+    // Also seed a user with only `ReadProjectOnCallDutyPolicyExecutionLog` (no timeline read),
+    // with one `UserOnCallLog` row of their own, so we verify the `UserOnCallLog` fallback note.
+    let logs_only_user = "c4444444-4444-4444-8444-444444444444";
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug") VALUES ($1::uuid, 1, 'Cy Park', 'cy@example.com', 'cy-park')"#,
     )
+    .bind(logs_only_user)
+    .execute(&pool)
     .await?;
     for (user, status, acknowledged) in [
-        (USER, "Completed", json!(iso(now))),
+        (logs_only_user, "Completed", json!(iso(now))),
         (bo, "Passed On", Value::Null),
     ] {
         make(
@@ -602,16 +633,16 @@ async fn on_call_says_who_is_paged_and_who_was() -> TestResult {
             "UserOnCallLog",
             PROJECT_A,
             page(json!({
+                "onCallDutyPolicyId": policy,
                 "onCallDutyPolicyExecutionLogId": paged, "userId": user, "status": status,
-                "onCallDutyPolicyExecutionLogTimelineId": step, "acknowledgedAt": acknowledged,
-                "createdAt": iso(now - Duration::minutes(if user == USER { 50 } else { 40 })),
+                "onCallDutyPolicyExecutionLogTimelineId": step_for_ana, "acknowledgedAt": acknowledged,
+                "createdAt": iso(now - Duration::minutes(if user == logs_only_user { 50 } else { 40 })),
             })),
         )
         .await?;
     }
-    // Who was notified is each person's own to read: Node reads `UserOnCallLog` as the
-    // `CurrentUser` alone, so a member signed in reads their own status beside each page, and
-    // nobody else's.
+    // Signed-in member sees every person reached by each page via
+    // `OnCallDutyPolicyExecutionLogTimeline` (both Ana and Bo), never just their own rows (#14936).
     let pages = mcp
         .call_signed_in(MEMBER_TOKEN, "query_on_call_pages", json!({}))
         .await?
@@ -625,7 +656,7 @@ async fn on_call_says_who_is_paged_and_who_was() -> TestResult {
     assert_eq!(
         field(&rows, "notified"),
         [
-            "Ana Silva: Completed (acknowledged)",
+            "Ana Silva: Successfully Acknowledged (acknowledged), Bo Berg: Escalated",
             "No individual notifications recorded"
         ]
     );
@@ -636,15 +667,73 @@ async fn on_call_says_who_is_paged_and_who_was() -> TestResult {
         pages["citation"]["label"],
         json!("On-call pages, last 24h (2 found)")
     );
-    // An API key is no person, so it is refused those statuses, and the pages with them, as Node
-    // refused it.
+
+    // An API key with normal project permissions is NOT refused once a page was sent (#14936):
+    // it gets every page and everyone reached under its permissions.
+    let api_pages = mcp.read(member, "query_on_call_pages", json!({})).await?;
+    let api_rows = lines(&api_pages);
     assert_eq!(
-        mcp.refusal(member, "query_on_call_pages", json!({}))
-            .await?,
-        (
-            403,
-            "A user session is required to read User Notification Log.".to_owned()
+        field(&api_rows, "policy"),
+        ["Primary", "Direct page (no on-call policy)"],
+        "{api_pages}"
+    );
+    assert_eq!(
+        field(&api_rows, "notified"),
+        [
+            "Ana Silva: Successfully Acknowledged (acknowledged), Bo Berg: Escalated",
+            "No individual notifications recorded"
+        ]
+    );
+
+    // An API key that can read `OnCallDutyPolicyExecutionLog` but NOT its timeline is NOT refused:
+    // it gets the pages without the `notified` column and is told why (#14936).
+    let logs_only_api = mcp
+        .read(
+            &mcp.keys.on_call_logs_only_a,
+            "query_on_call_pages",
+            json!({}),
         )
+        .await?;
+    let logs_only_rows = lines(&logs_only_api);
+    assert_eq!(
+        field(&logs_only_rows, "policy"),
+        ["Primary", "Direct page (no on-call policy)"],
+        "{logs_only_api}"
+    );
+    assert!(
+        field(&logs_only_rows, "notified").is_empty(),
+        "notified column should be omitted when timeline is unreadable: {logs_only_api}"
+    );
+    assert!(
+        logs_only_api["data"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Who was notified is omitted"),
+        "expected explanation when notified column is omitted: {logs_only_api}"
+    );
+
+    // A signed-in user who cannot read the timeline falls back to their own `UserOnCallLog` rows,
+    // is explicitly told only their own notifications are shown, and never sees the misleading
+    // "No individual notifications recorded" on pages that did not notify them (#14936).
+    let own_only = mcp
+        .call_signed_in(ON_CALL_LOGS_ONLY_TOKEN, "query_on_call_pages", json!({}))
+        .await?
+        .map_err(|failure| format!("{failure:?}"))?;
+    let own_rows = lines(&own_only);
+    assert_eq!(
+        field(&own_rows, "notified"),
+        [
+            "Cy Park: Completed (acknowledged)",
+            "No notifications recorded for your account"
+        ],
+        "{own_only}"
+    );
+    assert!(
+        own_only["data"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Only your own notifications are shown"),
+        "expected own-notifications-only note: {own_only}"
     );
 
     // A member for one label: the policy that carries it, and its pages.

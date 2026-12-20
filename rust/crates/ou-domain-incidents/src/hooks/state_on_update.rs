@@ -246,24 +246,26 @@ impl StateWrittenByUpdate {
     /// The state the update wrote, once it is saved, recorded on the state timeline of each
     /// record it wrote, as OneUptime (`changeIncidentState` and its kin): a row in the state,
     /// its owners to be told, saying why. A record whose latest row holds the state already
-    /// records nothing, nor does an update made in no project.
+    /// records nothing, nor does an update made in no project. Returns the IDs of records whose
+    /// state was newly recorded on the timeline.
     pub(super) async fn record_move(
         &self,
         ctx: HookContext<'_>,
         update_by: &UpdateBy,
         updated_ids: &[Uuid],
-    ) -> Result<(), DbError> {
+    ) -> Result<Vec<Uuid>, DbError> {
         let written = read_consistent(&update_by.data, &self.state_keys, self.state_title)?;
         let (Some(state), Some(project)) = (written, update_by.props.tenant_id.as_deref()) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let timelines = table(self.timeline_table)?;
         let mut props = InteractionProps::root();
         if self.names_api_key {
             written_by_api_key(&mut props, &update_by.props);
         }
-        for record in updated_ids {
-            let record = record.to_string();
+        let mut moved = Vec::new();
+        for &record_uuid in updated_ids {
+            let record = record_uuid.to_string();
             let query = object([
                 (self.record_column, json!(record)),
                 ("projectId", json!(project)),
@@ -303,8 +305,9 @@ impl StateWrittenByUpdate {
             ctx.service
                 .create(timelines, row, &props, Vec::new())
                 .await?;
+            moved.push(record_uuid);
         }
-        Ok(())
+        Ok(moved)
     }
 }
 

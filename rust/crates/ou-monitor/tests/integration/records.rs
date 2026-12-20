@@ -33,6 +33,7 @@ use ou_monitor::records::{
     RecordsError, Resolving, StateRow,
 };
 use ou_runtime::app_metrics::notification::ON_CALL_POLICY_START_FAILURE_COUNT;
+use ou_workers::monitor_resources::{resolve_many_series, series_resources, ResourceKind};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -2198,5 +2199,323 @@ async fn an_incident_on_an_openstack_hypervisor_hands_over_who_its_notices_tell(
     let alert = stand_ins.handed("Alert");
     let handed = alert.last().ok_or("the alert's create")?;
     assert_eq!(handed.misc.get("monitorCreateAdditions"), None);
+    Ok(())
+}
+
+async fn host_table_scans(pool: &PgPool) -> Result<i64, Box<dyn Error>> {
+    sqlx::query("SELECT pg_stat_clear_snapshot()")
+        .execute(pool)
+        .await?;
+    let scans: i64 = sqlx::query_scalar(
+        r#"SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0)
+           FROM pg_stat_user_tables
+           WHERE relname = 'Host'"#,
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(scans)
+}
+
+#[tokio::test]
+async fn grouped_monitor_resolves_many_series_together_with_per_series_fallback_and_bounded_reads(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let node = Node::load()?;
+    let scenario = node.scenario("offline-opens")?;
+    seed_project(&pool, &node, scenario).await?;
+    let monitor_id = node.monitor_id()?;
+    let project_id = node.project_id()?;
+    seed_monitor(
+        &pool,
+        &node,
+        monitor_id,
+        "Fleet CPU",
+        node.steps(),
+        node.id("online")?,
+    )
+    .await?;
+    let other_project = Uuid::parse_str(ELSEWHERE)?;
+
+    // Seed 12 hosts in the monitor's project + 1 host in another project (must never link) +
+    // 1 Kubernetes cluster + 1 service.
+    let mut host_ids: Vec<(String, Uuid)> = Vec::new();
+    let base_time = Utc
+        .with_ymd_and_hms(2026, 6, 1, 12, 0, 0)
+        .single()
+        .ok_or("valid timestamp")?;
+    for i in 1..=12usize {
+        let id = Uuid::new_v4();
+        let ident = format!("fleet-host-{i:02}");
+        let ts = base_time + chrono::Duration::seconds(i as i64);
+        sqlx::query(
+            r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $3, $3, $4, $4)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(&ident)
+        .bind(ts)
+        .execute(&pool)
+        .await?;
+        host_ids.push((ident, id));
+    }
+    let foreign_host_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'foreign-host', 'foreign-host', 'foreign-host', NOW(), NOW())"#,
+    )
+    .bind(foreign_host_id)
+    .bind(other_project)
+    .execute(&pool)
+    .await?;
+
+    let cluster_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "slug", "clusterIdentifier")
+           VALUES ($1, 1, $2, 'prod-k8s', 'prod-k8s', 'prod-k8s')"#,
+    )
+    .bind(cluster_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let service_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'checkout-api', 'checkout-api')"#,
+    )
+    .bind(service_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    // 1. Parity check: resolve_many_series gives EVERY valid series the exact same resource IDs
+    //    (in the exact same order) as series_resources alone, while returning None ONLY for
+    //    series with non-UUID ids or NUL-byte names (never blocking the valid series).
+    let (h1_name, h1_id) = &host_ids[0];
+    let (_h2_name, h2_id) = &host_ids[1];
+    let s_by_braced_id: Map<String, Value> = json!({
+        "oneuptime.host.id": format!("{{{}}}", h1_id.to_string().to_uppercase()),
+        "resource.k8s.cluster.name": "prod-k8s",
+        "service.name": "checkout-api"
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    let s_by_id_and_name: Map<String, Value> = json!({
+        "oneuptime.host.id": h2_id.to_string(),
+        "host.name": h1_name
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    let s_foreign: Map<String, Value> = json!({
+        "oneuptime.host.id": foreign_host_id.to_string(),
+        "host.name": "foreign-host"
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    let s_bad_uuid: Map<String, Value> = json!({
+        "oneuptime.host.id": "not-a-uuid"
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    let s_nul_name: Map<String, Value> = json!({
+        "host.name": "bad\0host"
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+
+    let batch = resolve_many_series(
+        &pool,
+        project_id,
+        &[
+            &s_by_braced_id,
+            &s_by_id_and_name,
+            &s_foreign,
+            &s_bad_uuid,
+            &s_nul_name,
+        ],
+        "Metrics",
+    )
+    .await?;
+    assert_eq!(batch.len(), 5);
+    assert!(batch[3].is_none(), "invalid UUID must fall back per-series");
+    assert!(
+        batch[4].is_none(),
+        "NUL byte name must fall back per-series"
+    );
+
+    for (idx, labels) in [&s_by_braced_id, &s_by_id_and_name, &s_foreign]
+        .into_iter()
+        .enumerate()
+    {
+        let single = series_resources(&pool, project_id, labels, "Metrics").await?;
+        assert_eq!(
+            batch[idx].as_ref(),
+            Some(&single),
+            "batch result for series {idx} must match per-series read exactly"
+        );
+    }
+    let resolved_multi = batch[0].as_ref().ok_or("series 0 resolved")?;
+    assert_eq!(resolved_multi.ids(ResourceKind::Host), &[h1_id.to_string()]);
+    assert_eq!(
+        resolved_multi.ids(ResourceKind::KubernetesCluster),
+        &[cluster_id.to_string()]
+    );
+    assert_eq!(
+        resolved_multi.ids(ResourceKind::Service),
+        &[service_id.to_string()]
+    );
+    // id rows come before name rows (h2 by id, then h1 by name).
+    let resolved_order = batch[1].as_ref().ok_or("series 1 resolved")?;
+    assert_eq!(
+        resolved_order.ids(ResourceKind::Host),
+        &[h2_id.to_string(), h1_id.to_string()]
+    );
+    // Cross-project host is never resolved.
+    assert!(batch[2]
+        .as_ref()
+        .ok_or("series 2 resolved")?
+        .ids(ResourceKind::Host)
+        .is_empty());
+
+    // 2. Real grouped evaluation pass: 12 breaching host series (+ 1 bad-UUID series) open BOTH
+    //    an Incident and an Alert (24 valid records + 2 fallback records). Verify every record
+    //    gets its exact Host link AND PostgreSQL scans `"Host"` at most twice for all 12 valid
+    //    series (1 batch read instead of 24 per-record reads)!
+    let stand_ins = StandIns::new(&pool);
+    let records = records_on(&pool, &stand_ins, &EnvSource::new())?;
+    let criteria = node.criteria_named("cOff")?;
+    let identity = node.identity()?;
+    let resources = MonitorRecordResources::for_evaluation(None);
+    let opening = Opening {
+        monitor: &identity,
+        monitor_id,
+        project_id,
+        criteria,
+        root_cause: "High CPU on host",
+        check: &scenario["check"],
+        resources: &resources,
+    };
+
+    let fleet_labels: Vec<Map<String, Value>> = host_ids
+        .iter()
+        .map(|(ident, _)| {
+            json!({ "oneuptime.host.name": ident })
+                .as_object()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    let mut batch_refs: Vec<&Map<String, Value>> = fleet_labels.iter().collect();
+    batch_refs.push(&s_bad_uuid);
+
+    // Warm configured/linked/device_owners once, then measure Host table scans strictly for the
+    // 12-series batch resolve + 24 record creations.
+    let scans_before = host_table_scans(&pool).await?;
+    resources
+        .resolve_series(&pool, project_id, &identity.monitor_type, &batch_refs)
+        .await;
+    for labels in &fleet_labels {
+        assert!(resources.is_series_resolved(labels));
+    }
+    assert!(
+        !resources.is_series_resolved(&s_bad_uuid),
+        "bad-UUID series must stay uncached for isolated per-series fallback"
+    );
+
+    let none = DependencySuppression::default();
+    for (idx, ((ident, expected_host_id), labels)) in
+        host_ids.iter().zip(fleet_labels.iter()).enumerate()
+    {
+        assert!(
+            records.would_open_for_criteria(
+                RecordKind::Incident,
+                criteria,
+                &[],
+                &none,
+                Some(ident)
+            ),
+            "series {idx} should open incident"
+        );
+        for kind in [RecordKind::Incident, RecordKind::Alert] {
+            let opened = records
+                .open_for_criteria_with_series(
+                    kind,
+                    opening,
+                    &[],
+                    &none,
+                    Some(ident),
+                    Some(labels),
+                    None,
+                )
+                .await;
+            assert!(!opened.is_empty(), "expected {kind:?} opened for {ident}");
+        }
+        let inc_handed = stand_ins.handed("Incident");
+        let last_inc = inc_handed.last().ok_or("incident handed")?;
+        assert_eq!(
+            last_inc.data.get("hosts"),
+            Some(&json!([expected_host_id.to_string()])),
+            "incident for {ident} must link its host"
+        );
+        let alert_handed = stand_ins.handed("Alert");
+        let last_alert = alert_handed.last().ok_or("alert handed")?;
+        assert_eq!(
+            last_alert.data.get("hosts"),
+            Some(&json!([expected_host_id.to_string()])),
+            "alert for {ident} must link its host"
+        );
+    }
+
+    // PostgreSQL's stats collector updates asynchronously by a few ms; flush/poll briefly isn't
+    // needed because pg_stat_user_tables reports at transaction commit, and we only need an upper
+    // bound proving it did NOT scan Host 24 times (1 batch by-name scan << 24!).
+    let scans_after = host_table_scans(&pool).await?;
+    let host_scans = scans_after - scans_before;
+    assert!(
+        host_scans <= 2,
+        "12 series x (incident + alert) = 24 records must batch Host reads into <= 2 scans, got {host_scans}"
+    );
+
+    // Also verify the bad-UUID series falls back safely without failing record creation.
+    let fallback_opened = records
+        .open_for_criteria_with_series(
+            RecordKind::Incident,
+            opening,
+            &[],
+            &none,
+            Some("bad-uuid-series"),
+            Some(&s_bad_uuid),
+            None,
+        )
+        .await;
+    assert!(
+        !fallback_opened.is_empty(),
+        "a series whose per-series lookup fails still opens its record"
+    );
+
+    // Verify `would_open_for_criteria` skips an already-open series so no unneeded batch read runs.
+    let existing_alert = OpenRecord {
+        id: Uuid::new_v4(),
+        created_criteria_id: criteria
+            .get("id")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        created_template_id: None,
+        series_fingerprint: Some("fleet-host-01".to_owned()),
+    };
+    assert!(!records.would_open_for_criteria(
+        RecordKind::Alert,
+        criteria,
+        &[existing_alert],
+        &none,
+        Some("fleet-host-01"),
+    ));
+
     Ok(())
 }

@@ -181,6 +181,8 @@ impl CoreDomainConfig {
             browser_push_keys: crate::state::BrowserPushKeys::from_env(env),
             tls_certificates: ou_admin::tls_certificates::TlsCertificateSettings::from_env(env),
             call_voice_problems: call_voice_problems(env, billing_enabled),
+            open_source_deployment_webhook_url: set(env.get("OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL"))
+                .map(ToString::to_string),
             operator_slack: ou_notifications::operator_slack::OperatorSlackWebhooks::from_lookup(
                 |name| env.get_non_empty(name),
             ),

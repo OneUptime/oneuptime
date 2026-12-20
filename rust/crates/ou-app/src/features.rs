@@ -52,7 +52,7 @@ use ou_analytics_api::telemetry_exception_ai::{
     build_telemetry_exception_ai_router, TelemetryExceptionAiState,
 };
 use ou_analytics_api::telemetry_exception_api::build_telemetry_exception_dashboard_summary_router;
-use ou_analytics_api::{analytics_router, AnalyticsApiState};
+use ou_analytics_api::{analytics_router, AnalyticsApiState, AnalyticsRealtimeEmitter};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_base_api::{
@@ -193,6 +193,8 @@ pub struct Context<'a> {
     /// The pending migrations, run as this server's start runs them, where
     /// it applies them as it starts.
     pub migrations: Option<&'a ou_admin::health_actions::MigrationsRunner>,
+    /// Shared incoming-request Valkey/in-memory stores (`#14207`).
+    pub incoming_request_stores: Option<&'a ingest::IncomingRequestStores>,
 }
 
 /// What the feature sets are built from, kept until the boot mounts them.
@@ -301,6 +303,8 @@ pub struct Started {
     /// The log levels raised from the Admin Dashboard, read now and every 10
     /// seconds from then on (Node's `RaisedLogLevelStore.start`).
     log_levels: OnceCell<Arc<DynamicLogLevelController>>,
+    /// Shared incoming-request Valkey/in-memory stores (`#14207`).
+    incoming_request_stores: OnceCell<ingest::IncomingRequestStores>,
 }
 
 impl Composition {
@@ -452,6 +456,13 @@ impl Composition {
                 }
             })
             .await?;
+        let incoming_request_stores = self
+            .started
+            .incoming_request_stores
+            .get_or_init(|| async {
+                ingest::IncomingRequestStores::for_datastores(&self.datastores)
+            })
+            .await;
         let background_jobs = self
             .started
             .workers
@@ -540,6 +551,7 @@ impl Composition {
             email_event_secrets,
             log_levels,
             migrations: self.migrations.as_ref(),
+            incoming_request_stores: Some(incoming_request_stores),
         };
         let _mqtt_broker = self
             .started
@@ -562,6 +574,17 @@ impl Composition {
     /// The raised log levels of this process ([`log_level_controller`]).
     fn log_level_controller(&self) -> DynamicLogLevelController {
         log_level_controller(&self.config, &self.env)
+    }
+
+    /// Shared incoming-request Valkey/in-memory stores (`#14207`).
+    pub(crate) async fn incoming_request_stores(&self) -> ingest::IncomingRequestStores {
+        self.started
+            .incoming_request_stores
+            .get_or_init(|| async {
+                ingest::IncomingRequestStores::for_datastores(&self.datastores)
+            })
+            .await
+            .clone()
     }
 
     /// The shared production [`OtlpIngestService`], once Telemetry has mounted
@@ -2802,6 +2825,19 @@ impl ou_ai::pipelines::AiFirstResponderHoldReleaser for DomainAiFirstResponderHo
 /// What reads the telemetry in ClickHouse, its aggregates cached in Valkey (HA mode) or
 /// `LocalCacheBackend` (single-node mode) via `SnappedWindowCache`, for the callers `resolver`
 /// tells apart.
+/// Bridges `ou-analytics-api` row creates into the shared `ou-realtime` model-event emitter
+/// so ClickHouse models with `enableRealtimeEventsOn.create` (`ExceptionItemV3`) deliver live
+/// events to dashboard subscribers (#14120).
+#[derive(Debug)]
+struct RealtimeAnalyticsEmitterAdapter(Arc<ou_realtime::RealtimeModelEventEmitter>);
+
+impl AnalyticsRealtimeEmitter for RealtimeAnalyticsEmitterAdapter {
+    fn emit_create(&self, table: &str, tenant_id: &str, record_id: &str, owner_id: Option<&str>) {
+        self.0
+            .emit_analytics_create(table, tenant_id, record_id, owner_id);
+    }
+}
+
 fn analytics_state(
     context: &Context<'_>,
     resolver: Arc<dyn AuthResolver>,
@@ -2819,6 +2855,9 @@ fn analytics_state(
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
+    let realtime_emitter = context.database.realtime_model_emitter().map(|emitter| {
+        Arc::new(RealtimeAnalyticsEmitterAdapter(emitter)) as Arc<dyn AnalyticsRealtimeEmitter>
+    });
     Arc::new(
         AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
             .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()))
@@ -2831,7 +2870,8 @@ fn analytics_state(
             .with_audit_log(crate::enterprise::audit_log_recorder(
                 context.edition.module(),
                 context.datastores,
-            )),
+            ))
+            .with_realtime_emitter(realtime_emitter),
     )
 }
 

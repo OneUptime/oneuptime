@@ -259,6 +259,7 @@ async fn a_triage_that_failed_is_tried_again_and_its_verdict_is_kept() -> TestRe
             external_mcp: None,
             model_service: None,
             remediation: None,
+            recording_sample_percent: 0,
         },
         Some(run),
         None,

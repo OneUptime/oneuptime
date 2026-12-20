@@ -16,6 +16,7 @@ use crate::llm::{
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use async_trait::async_trait;
 use ou_db_pg::DbError;
+use parking_lot::Mutex;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -98,17 +99,27 @@ impl ProjectLlmCallContext {
 pub struct ProjectLlmBackend {
     llm: Arc<dyn ProjectLlm>,
     context: ProjectLlmCallContext,
+    last_provider_name: Arc<Mutex<Option<String>>>,
 }
 
 impl ProjectLlmBackend {
     /// A backend whose calls are `context`'s, made through `llm`.
     pub fn new(llm: Arc<dyn ProjectLlm>, context: ProjectLlmCallContext) -> Self {
-        Self { llm, context }
+        Self {
+            llm,
+            context,
+            last_provider_name: Arc::new(Mutex::new(None)),
+        }
     }
 
     /// Who and what the calls are for.
     pub fn context(&self) -> &ProjectLlmCallContext {
         &self.context
+    }
+
+    /// The provider name reported by the last completed call (`llmLog.llmProviderName`), if any.
+    pub fn last_provider_name(&self) -> Option<String> {
+        self.last_provider_name.lock().clone()
     }
 
     /// The provider configuration to put on the requests a runner sends this backend: it is
@@ -176,7 +187,20 @@ impl LlmCompletionBackend for ProjectLlmBackend {
             .execute_with_logging(self.context.log_request(request))
             .await
             .map_err(llm_error_of)?;
+        if let Some(provider_name) = answer
+            .llm_log
+            .llm_provider_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            *self.last_provider_name.lock() = Some(provider_name.to_string());
+        }
         Ok(completion_response_of(answer))
+    }
+
+    fn last_provider_name(&self) -> Option<String> {
+        ProjectLlmBackend::last_provider_name(self)
     }
 }
 
@@ -214,6 +238,7 @@ mod tests {
             log.total_tokens = 120;
             log.completion_tokens = 20;
             log.model_name = Some("gpt-test".to_string());
+            log.llm_provider_name = Some("OpenAI".to_string());
             Ok(AiLogResponse {
                 content: "the answer".to_string(),
                 tool_calls: None,
@@ -267,6 +292,7 @@ mod tests {
 
         assert_eq!(answer.content, "the answer");
         assert_eq!(answer.model_name.as_deref(), Some("gpt-test"));
+        assert_eq!(backend.last_provider_name().as_deref(), Some("OpenAI"));
         let usage = answer.usage.unwrap_or_default();
         assert_eq!(usage.total_tokens, 120);
         assert_eq!(usage.completion_tokens, 20);

@@ -57,6 +57,7 @@ use ou_domain_core::hooks::ProjectBillingConfig;
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
 use ou_domain_core::network_alert_policy_engine::{ActiveMonitorLimitGuard, MonitorPlanCheck};
 use ou_domain_core::network_parity::register_network_hooks_with_plans;
+use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_domain_incidents::call_transcripts::{CallTranscripts, CallTranscriptsRelay};
 use ou_domain_incidents::policy_runs::schedule_roster::{
     ScheduleChangeTeller, ScheduleChangeTellerRelay,
@@ -1759,6 +1760,7 @@ pub struct AppDatabase {
     service: Arc<PgService>,
     emitters: ModelEventEmitters,
     realtime_bus: Option<RealtimeBus>,
+    realtime_model_emitter: Option<Arc<RealtimeModelEventEmitter>>,
     access_changes: AccessChangeRelay,
     permissions: PermissionRefreshRelay,
     licensing: LicensingRelay,
@@ -1777,6 +1779,8 @@ pub struct AppDatabase {
     trial_gate: Arc<dyn TrialFeatureGate>,
     /// Pay-as-you-go billing's admission of a project, where billing is on.
     payg_admission: Option<Arc<PgBillingProjectAdmission>>,
+    /// Server-side product analytics (PostHog), outbound marketing events, and GA4 Measurement Protocol (`#14695`, `#15568`).
+    saas_analytics: Arc<SaasAnalytics>,
     /// Per-project activation milestone recorder shared across PG hooks, ClickHouse ingest,
     /// identity invitations, on-call execution, and subscribers (`#14805`).
     milestones: Arc<ProjectMilestones>,
@@ -1831,12 +1835,15 @@ impl AppDatabase {
         );
         let subscription_plans = subscription_plans_from_env(env, env_names);
         let billing_provider: Arc<dyn BillingProvider> = Arc::new(billing_relay.clone());
+        let saas_analytics = Arc::new(SaasAnalytics::from_env(env, module.is_some()));
         let project_billing = ProjectBillingConfig {
             billing_enabled,
             billing_settings: billing_settings.clone(),
             subscription_plans: subscription_plans.clone(),
             billing_provider: Some(Arc::clone(&billing_provider)),
             cache: Some(datastores.cache_backend()),
+            pool: Some(datastores.postgres.clone()),
+            saas_analytics: Arc::clone(&saas_analytics),
             operator_slack: OperatorSlackWebhooks::from_lookup(|name| env.get_non_empty(name)),
         };
         let encryption_secret = keys::encryption_secret(env);
@@ -1893,8 +1900,9 @@ impl AppDatabase {
         }
         enterprise::register_model_hooks(module, &mut hooks)?;
         let bus = RealtimeBus::with_pubsub(datastores.pubsub_backend());
+        let realtime_model_emitter = Arc::new(RealtimeModelEventEmitter::new(&bus));
         let realtime_emitter: Arc<dyn RealtimeEventEmitter> =
-            Arc::new(RealtimeModelEventEmitter::new(&bus));
+            Arc::clone(&realtime_model_emitter) as Arc<dyn RealtimeEventEmitter>;
         let realtime_bus = Some(bus);
         let licensing = LicensingRelay::new();
         let edition_gate = Arc::new(AppEditionWriteGate::new(
@@ -2041,6 +2049,7 @@ impl AppDatabase {
             service,
             emitters,
             realtime_bus,
+            realtime_model_emitter: Some(realtime_model_emitter),
             access_changes: deps.access_changes,
             permissions: deps.permissions,
             licensing,
@@ -2052,8 +2061,15 @@ impl AppDatabase {
             approval_signing_key,
             trial_gate,
             payg_admission,
+            saas_analytics,
             milestones,
         })
+    }
+
+    /// Shared server-side product analytics, outbound marketing event dispatcher, and
+    /// Google Analytics Measurement Protocol client (`#14695`, `#15568`).
+    pub fn saas_analytics(&self) -> Arc<SaasAnalytics> {
+        Arc::clone(&self.saas_analytics)
     }
 
     /// The shared [`ProjectMilestones`] recorder wired to Postgres, `AccessChangeRelay`,
@@ -2122,6 +2138,12 @@ impl AppDatabase {
     /// `None` without a Valkey.
     pub fn realtime_bus(&self) -> Option<RealtimeBus> {
         self.realtime_bus.clone()
+    }
+
+    /// The shared realtime model-event emitter on [`Self::realtime_bus`], also used for
+    /// ClickHouse analytics model creates (`ExceptionItemV3`, #14120).
+    pub fn realtime_model_emitter(&self) -> Option<Arc<RealtimeModelEventEmitter>> {
+        self.realtime_model_emitter.clone()
     }
 
     /// The relay the model hooks announce the access changes they make

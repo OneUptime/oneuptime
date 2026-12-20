@@ -395,6 +395,7 @@ x-common-runtime-variables: &common-runtime-variables
   TRUSTED_GEO_CITY_HEADER: ${TRUSTED_GEO_CITY_HEADER:-}
 
   # Open Source Deployment Webhook
+  OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL: ${OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL:-}
 
   # Notification Webhooks
   NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER: ${NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER:-}
@@ -583,6 +584,7 @@ x-settings-by-name: &settings-by-name
   GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET_FILE:
   GLOBAL_EMAIL_SMTP_PASSWORD_FILE:
   GLOBAL_TWILIO_AUTH_TOKEN_FILE:
+  GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET:
   GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS:
   GRPC_MAX_CONCURRENT_STREAMS:
   IDENTITY_BACKUP_CODE_RATE_LIMIT_PER_ACCOUNT_PER_WINDOW:
@@ -631,6 +633,7 @@ x-settings-by-name: &settings-by-name
   INCIDENT_FORM_SUBMIT_RATE_LIMIT_PER_FORM_WINDOW_SECONDS:
   INCIDENT_FORM_SUBMIT_RATE_LIMIT_PER_IP_PER_WINDOW:
   INCIDENT_FORM_SUBMIT_RATE_LIMIT_WINDOW_SECONDS:
+  INCOMING_REQUEST_INGEST_COALESCE_ENABLED:
   INGEST_SNAPSHOT_THROTTLE_MS:
   IOT_INVENTORY_STALE_MINUTES:
   IP_WHITELIST:
@@ -648,6 +651,7 @@ x-settings-by-name: &settings-by-name
   MESSAGE_QUEUE_AUTO_CREATE_BUDGET:
   MESSAGE_QUEUE_MIN_SPANS:
   MONITOR_INGEST_CONCURRENCY:
+  MONITOR_SWEEP_INLINE_ONLY:
   MQTT_MAX_CONNECTIONS:
   NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_CHANNEL_PER_WINDOW:
   NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_IP_PER_WINDOW:
@@ -1229,8 +1233,17 @@ services:
       # Audit log jobs this container stores at once — see
       # config.example.env. Empty falls back to the code default (50).
       AUDIT_LOG_WRITE_CONCURRENCY: ${AUDIT_LOG_WRITE_CONCURRENCY:-}
+      # Percent of AI investigations that keep a recording for a replay — see
+      # config.example.env. Empty falls back to the code default (0: none).
+      AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT: ${AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT:-}
       # Telemetry ingestion settings (merged from telemetry service)
       TELEMETRY_CONCURRENCY: ${TELEMETRY_CONCURRENCY}
+      # What a grouped Incoming Request monitor keeps waiting to be
+      # evaluated, and how many requests one job evaluates — see
+      # config.example.env. Empty falls back to the code defaults.
+      INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR: ${INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR:-}
+      INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR: ${INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR:-}
+      INCOMING_REQUEST_MAX_REQUESTS_PER_JOB: ${INCOMING_REQUEST_MAX_REQUESTS_PER_JOB:-}
       # Network device polling throughput — see config.example.env for docs.
       # Empty falls back to the code default.
       NETWORK_DEVICE_POLL_FETCH_LIMIT: ${NETWORK_DEVICE_POLL_FETCH_LIMIT:-}

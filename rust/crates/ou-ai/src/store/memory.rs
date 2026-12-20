@@ -13,9 +13,10 @@ use uuid::Uuid;
 use super::{
     provider_for_project, AiDayUsage, AiLogStore, LlmLogRecord, LlmProviderRecord,
     LlmProviderStore, ProjectAiRow, ProjectAiStore, ProjectBillingDetails, ProjectOwnerRecipient,
-    ProjectRunLimitSettings, RunCompletionUsage, TokensUsedQuery,
+    RunCompletionUsage, TokensUsedQuery,
 };
 use crate::daily_limits::{day_start, ProjectAiDailyLimit};
+use crate::governance::AiRunLimitSettings;
 use crate::tokens::AiTokenUsageSum;
 
 /// A project, as the AI stores hold it.
@@ -51,7 +52,7 @@ struct Tables {
     logs: Vec<(Uuid, DateTime<Utc>, LlmLogRecord)>,
     runs: HashMap<Uuid, InMemoryRun>,
     /// What each project set for its AI runs.
-    run_limits: HashMap<Uuid, ProjectRunLimitSettings>,
+    run_limits: HashMap<Uuid, AiRunLimitSettings>,
 }
 
 /// Every AI store in memory.
@@ -82,7 +83,7 @@ impl InMemoryAiStore {
     }
 
     /// Sets what the project `id` set for each of its AI runs.
-    pub fn put_project_run_limits(&self, id: Uuid, settings: ProjectRunLimitSettings) {
+    pub fn put_project_run_limits(&self, id: Uuid, settings: AiRunLimitSettings) {
         self.tables.write().run_limits.insert(id, settings);
     }
 
@@ -118,7 +119,7 @@ impl ProjectAiStore for InMemoryAiStore {
     async fn project_run_limit_settings(
         &self,
         project_id: Uuid,
-    ) -> Result<Option<ProjectRunLimitSettings>, DbError> {
+    ) -> Result<Option<AiRunLimitSettings>, DbError> {
         Ok(self.tables.read().run_limits.get(&project_id).copied())
     }
 

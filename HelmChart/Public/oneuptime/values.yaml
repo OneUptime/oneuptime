@@ -2469,6 +2469,20 @@ analytics:
   # this to false to keep the container off on a billing-enabled install.
   googleTagManager:
     enabled: true
+  googleAnalytics:
+    # Google Analytics Measurement Protocol API secret (Admin > Data streams >
+    # the web stream > Measurement Protocol API secrets). With it, a free
+    # trial that converts into a payment reaches Google Analytics as a
+    # purchase, sent by the server because no browser is present when the card
+    # is charged. Empty sends nothing, and so does googleTagManager.enabled:
+    # false. Set here, it is kept in the Secret <release>-integrations, which
+    # the pods read.
+    measurementProtocolApiSecret:
+    # A Secret of yours that holds it instead, under measurementProtocolApiSecretKey
+    # (empty: measurementProtocolApiSecret). Takes its place when name is set.
+    existingSecret:
+      name:
+      measurementProtocolApiSecretKey:
 
 # OneUptime's internal marketing conversion ledger (SaaS only). Conversions are
 # recorded for OneUptime's own reporting and are never sent to ad platforms.
@@ -2852,6 +2866,25 @@ sessionReplay:
   # Vercel. Name it only when your edge always writes it itself. Empty
   # records no country.
   trustedGeoHeader: ""
+
+# Incoming Request monitors whose criteria group by a payload field evaluate
+# every request they receive, in order: each waits in Valkey until its
+# monitor's job reaches it. How many requests, and how many megabytes of them,
+# one monitor keeps waiting - past either, the oldest waiting are skipped, and
+# the monitor's next evaluation says how many, and which limit skipped them -
+# and how many one job evaluates before the monitor's job is queued again,
+# behind every job already waiting. The defaults suit most installs: raise the
+# first two for senders that burst harder (one core switch down that fires
+# thousands of alerts), and lower the second for a small Valkey. Every pod
+# that takes requests or works the queues gets the same values.
+incomingRequests:
+  # Requests one monitor keeps waiting: a whole number from 10 to 100000.
+  maxPendingRequestsPerMonitor: 1000
+  # Megabytes of requests one monitor keeps waiting: 1 to 512.
+  maxPendingMegabytesPerMonitor: 16
+  # Requests one job evaluates before the monitor's job is queued again:
+  # 1 to 1000.
+  maxRequestsPerJob: 100
 
 # The products every project on this server offers, as the server starts
 # (SERVER_PRODUCTS): everything, monitoring-and-status-pages,
@@ -4034,6 +4067,10 @@ externalClickhouse:
       caKey: ca.crt
       certKey:
       keyKey:
+
+openSourceDeployment:
+  # This webhook is called when a new self-hosted open source deployment registers.
+  webhookUrl:
 
 # Notification webhooks when certain events happen in the system. (usually they are slack webhooks)
 notifications:

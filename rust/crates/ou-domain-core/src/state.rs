@@ -108,6 +108,9 @@ pub struct CoreDomainConfig {
     /// `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` (#11462), by the
     /// variable's name: the setup checklist says each beside SMS and calls.
     pub call_voice_problems: Vec<String>,
+    /// Webhook URL invoked when a self-hosted OneUptime install registers
+    /// (`OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL`, `#14695`).
+    pub open_source_deployment_webhook_url: Option<String>,
     /// Operator Slack incoming webhooks (`NOTIFICATION_SLACK_WEBHOOK_ON_*`, #14691).
     pub operator_slack: ou_notifications::operator_slack::OperatorSlackWebhooks,
 }
@@ -196,6 +199,13 @@ impl std::fmt::Debug for CoreDomainConfig {
             .field("browser_push_keys", &self.browser_push_keys)
             .field("tls_certificates", &self.tls_certificates)
             .field("call_voice_problems", &self.call_voice_problems)
+            .field(
+                "open_source_deployment_webhook_url",
+                &self
+                    .open_source_deployment_webhook_url
+                    .as_ref()
+                    .map(|_| REDACTED),
+            )
             .field("operator_slack", &self.operator_slack)
             .finish()
     }
@@ -228,6 +238,7 @@ impl Default for CoreDomainConfig {
             browser_push_keys: BrowserPushKeys::Neither,
             tls_certificates: ou_admin::tls_certificates::TlsCertificateSettings::default(),
             call_voice_problems: Vec::new(),
+            open_source_deployment_webhook_url: None,
             operator_slack: ou_notifications::operator_slack::OperatorSlackWebhooks::default(),
         }
     }
@@ -6854,6 +6865,9 @@ pub struct CoreDomainState {
     /// What the product feedback routes count in this process: each person's
     /// answers an hour, and how much Give feedback is emailed.
     pub product_feedback_limits: Arc<crate::product_feedback::ProductFeedbackLimits>,
+    /// Server-side PostHog analytics, `MarketingEvent` queue dispatch, and
+    /// Google Analytics Measurement Protocol (`#14695`, `#15568`).
+    pub saas_analytics: Arc<crate::saas_analytics::SaasAnalytics>,
 }
 
 impl std::fmt::Debug for CoreDomainState {
@@ -6914,6 +6928,7 @@ impl CoreDomainState {
             mail: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             product_feedback_limits: Arc::default(),
+            saas_analytics: Arc::default(),
             clock,
             domain_verifier: Arc::new(InMemoryDomainVerifier::default()),
             custom_domains: None,
@@ -7081,6 +7096,7 @@ impl CoreDomainState {
             mail: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             product_feedback_limits: Arc::default(),
+            saas_analytics: Arc::new(crate::saas_analytics::SaasAnalytics::from_env(env, false)),
         }
     }
 

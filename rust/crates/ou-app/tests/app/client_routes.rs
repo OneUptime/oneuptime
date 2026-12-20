@@ -68,10 +68,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-case/connections/telemetry", "#14511"),
     ("POST", "/api/security-case/resource-security", "#14511"),
     ("POST", "/api/security-case/resource-security-scope", "#14511"),
-    ("POST", "/api/security-case/{}/ai-response/actions/{}/approve", "#14511"),
-    ("POST", "/api/security-case/{}/ai-response/actions/{}/decline", "#14511"),
-    ("POST", "/api/security-case/{}/ai-response/start", "#14511"),
-    ("POST", "/api/security-case/{}/ai-triage/start", "#14511"),
 ];
 
 /// The routes the clients call that the Enterprise Edition's module serves

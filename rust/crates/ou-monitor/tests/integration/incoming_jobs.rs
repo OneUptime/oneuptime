@@ -821,7 +821,8 @@ async fn the_heartbeat_sweep_judges_each_monitor_on_its_last_request_as_node_doe
         sweep.sweep(&ctx, now).await?,
         SweepOutcome {
             skipped: false,
-            judged: 0
+            judged: 0,
+            dispatched_to_queue: 0,
         }
     );
 
@@ -906,7 +907,8 @@ async fn the_heartbeat_sweep_judges_each_monitor_on_its_last_request_as_node_doe
         outcome,
         SweepOutcome {
             skipped: false,
-            judged: 5
+            judged: 5,
+            dispatched_to_queue: 0,
         }
     );
     assert!(!ctx.report.has_failed());
@@ -953,7 +955,8 @@ async fn the_heartbeat_sweep_judges_each_monitor_on_its_last_request_as_node_doe
         sweep.sweep(&sweep_context(deadline.clone()), now).await?,
         SweepOutcome {
             skipped: true,
-            judged: 0
+            judged: 0,
+            dispatched_to_queue: 0,
         }
     );
     lock.release(&held).await?;
@@ -1062,7 +1065,8 @@ async fn a_sweep_reports_what_failed_and_stops_at_its_deadline() -> TestResult {
         evaluator,
         Arc::new(LocalCacheBackend::new(100)),
         Arc::new(LocalCacheBackend::new(100)),
-    );
+    )
+    .with_inline_concurrency(1);
     let ctx = sweep_context(deadline.clone());
     let outcome = sweep.sweep(&ctx, now).await?;
     // Neither fails the others.
@@ -1095,7 +1099,8 @@ async fn a_sweep_reports_what_failed_and_stops_at_its_deadline() -> TestResult {
         sweep.sweep(&ctx, now).await?,
         SweepOutcome {
             skipped: false,
-            judged: 0
+            judged: 0,
+            dispatched_to_queue: 0,
         }
     );
 

@@ -16,6 +16,7 @@ testkit = []
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
+brotli.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 fred.workspace = true
