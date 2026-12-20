@@ -1,0 +1,1025 @@
+use super::*;
+
+impl PgMonitorEvaluator {
+    /// `MonitorEvaluationLock.acquire`: one evaluation of a monitor at a
+    /// time; a check that cannot have it in Node's window is tried again.
+    /// Starts background lease renewal when a [`LockLeaseRenewer`] is configured.
+    pub(super) async fn hold_lock(
+        &self,
+        monitor_id: Uuid,
+    ) -> Result<EvaluationLockGuard, EvaluationError> {
+        let key = evaluation_lock_key(monitor_id);
+        for attempt in 1..=EVALUATION_LOCK_ATTEMPTS {
+            let acquired = self.lock.acquire(&key, EVALUATION_LOCK_TTL).await;
+            match acquired.map_err(|error| EvaluationError::Locked(error.to_string()))? {
+                Some(lease) => {
+                    return Ok(EvaluationLockGuard::start(
+                        Arc::clone(&self.lock),
+                        lease,
+                        EVALUATION_LOCK_TTL,
+                        EVALUATION_LOCK_REFRESH_INTERVAL,
+                        self.lock_renewer.clone(),
+                    ));
+                }
+                None if attempt < EVALUATION_LOCK_ATTEMPTS => {
+                    tokio::time::sleep(EVALUATION_LOCK_RETRY).await
+                }
+                None => {}
+            }
+        }
+        tracing::debug!(
+            "{monitor_id} - Could not acquire per-monitor processing lock within the acquire window; another worker is processing this monitor. Deferring to retry to preserve serialization."
+        );
+        Err(EvaluationError::Locked(
+            "another evaluation of the monitor holds it".to_string(),
+        ))
+    }
+
+    pub(super) async fn evaluate_held(
+        &self,
+        monitor_id: Uuid,
+        response: &Value,
+        now: DateTime<Utc>,
+        guard: &EvaluationLockGuard,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor = self.checked_monitor(monitor_id, None).await?;
+        if !PROBED_MONITOR_TYPES.contains(&monitor.identity.monitor_type.as_str()) {
+            return Err(EvaluationError::Refused(refusals::PROBE_NOT_ASSIGNED));
+        }
+        let monitor = monitor.unless_paused()?;
+        // What the check carries of the secrets the monitor's steps name is hidden before
+        // anything reads it (`MonitorCheckSecretValues.hideInMonitorCheck`, #10825).
+        let hidden = self
+            .with_monitor_secret_values_hidden(monitor_id, &monitor.steps, response)
+            .await?;
+        let response: &Value = &hidden;
+        let evaluation = Evaluation {
+            monitor_id: monitor_id.to_string(),
+            project_id: monitor.project_id.to_string(),
+            ..Evaluation::default()
+        };
+        if self.is_project_blocked(monitor.project_id).await? {
+            return Ok(evaluation);
+        }
+        let probes = read_assigned_probes(&self.pool, monitor_id).await?;
+        let Some(reporting_probe_id) = id_in(response, "probeId")
+            .filter(|reporting| probes.iter().any(|p| p.probe_id == *reporting))
+        else {
+            return Err(EvaluationError::Refused(refusals::PROBE_NOT_ASSIGNED));
+        };
+        self.stamp_first_measured(&monitor, monitor_id, now).await;
+
+        let reported_step_id = stored_id(response.get("monitorStepId"));
+        let Some(step) = find_step_to_judge(&monitor.steps, reported_step_id.as_deref()) else {
+            return Ok(evaluation);
+        };
+        let effective_step_id = stored_id(step.get("id"))
+            .or(reported_step_id)
+            .unwrap_or_else(|| "default".to_string());
+
+        // Persist the reporting probe's latest check to MonitorProbe.lastMonitoringLog
+        // so peer probes and UI readers observe it — unless the steady-state write fence
+        // (MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS, #14693) throttles an unchanged
+        // probe response while compact verdict caching is active.
+        let can_reuse_verdict = self.verdict_store.is_some() && can_reuse_compact_verdict(step);
+        let probe_state_fingerprint = compute_probe_state_fingerprint(response);
+        let was_last_log_throttled = match (&self.last_log_fence, can_reuse_verdict) {
+            (Some(fence), true) => {
+                !fence
+                    .should_persist(
+                        monitor_id,
+                        reporting_probe_id,
+                        &effective_step_id,
+                        &probe_state_fingerprint,
+                    )
+                    .await
+            }
+            _ => false,
+        };
+        if !was_last_log_throttled {
+            persist_probe_last_monitoring_log(
+                &self.pool,
+                monitor_id,
+                reporting_probe_id,
+                &effective_step_id,
+                response,
+                monitor.keep_response_content,
+                now,
+            )
+            .await?;
+        }
+
+        // Persist `oneuptime.monitor.*` / `custom.monitor.*` metrics to ClickHouse BEFORE
+        // judging criteria so over-time windows include the current check (`#14430` Finding 1).
+        let reporting_probe_name = probes
+            .iter()
+            .find(|p| p.probe_id == reporting_probe_id)
+            .map(|p| p.probe_name.as_str());
+        self.persist_monitor_metrics(
+            &monitor,
+            monitor_id,
+            Some(reporting_probe_id),
+            reporting_probe_name,
+            Some(&effective_step_id),
+            response,
+            now,
+        )
+        .await;
+
+        let started = Instant::now();
+        let configured_dest = configured_destination_of_step(step);
+        let criteria_in_effect = self
+            .load_criteria_in_effect_if_needed(&monitor, monitor_id, step)
+            .await;
+        let async_ctx = AsyncJudgeContext {
+            monitor: JudgedMonitor {
+                monitor_type: &monitor.identity.monitor_type,
+                now,
+            },
+            project_id: monitor.project_id,
+            monitor_id,
+            probe_id: Some(reporting_probe_id),
+            monitoring_interval: monitor.monitoring_interval.as_deref(),
+            monitor_steps: &monitor.steps,
+            keep_response_content: monitor.keep_response_content,
+            series_reader: self.series_reader.as_deref(),
+            criteria_in_effect: criteria_in_effect.as_ref(),
+            receiving_coverage: self.receiving_coverage.as_ref(),
+        };
+        let (verdict, mut summary) = judge_step_async(&async_ctx, step, response).await?;
+
+        // If a steady-state write was throttled before judging, flush lastMonitoringLog now
+        // whenever the evaluated verdict changed (e.g. response body changed at HTTP 200),
+        // and keep the compact verdict cache updated for both single- and multi-probe monitors
+        // (Node's `MonitorResource.ts`, `#14693`).
+        if let Some(store) = self.verdict_store.as_deref().filter(|_| can_reuse_verdict) {
+            let criteria_hash = criteria_hash_of_step(step);
+            let monitor_id_str = monitor_id.to_string();
+            let probe_id_str = reporting_probe_id.to_string();
+            let probe_id_lower = probe_id_str.to_ascii_lowercase();
+            let current_criteria_id = verdict
+                .first_met
+                .as_ref()
+                .filter(|m| !m.criteria_id.is_empty())
+                .map(|m| m.criteria_id.clone());
+            let current_status_id = verdict
+                .status_met
+                .as_ref()
+                .filter(|m| !m.criteria_id.is_empty())
+                .map(|m| m.criteria_id.clone());
+
+            if was_last_log_throttled {
+                let prev = store
+                    .get_verdicts(
+                        &monitor_id_str,
+                        &effective_step_id,
+                        std::slice::from_ref(&probe_id_str),
+                        &criteria_hash,
+                    )
+                    .await;
+                let verdict_changed = match prev.get(&probe_id_lower) {
+                    Some(previous) if previous.has_result => {
+                        previous.criteria_met_id != current_criteria_id
+                            || previous.status_criteria_id != current_status_id
+                    }
+                    _ => true,
+                };
+                if verdict_changed {
+                    persist_probe_last_monitoring_log(
+                        &self.pool,
+                        monitor_id,
+                        reporting_probe_id,
+                        &effective_step_id,
+                        response,
+                        monitor.keep_response_content,
+                        now,
+                    )
+                    .await?;
+                    if let Some(fence) = &self.last_log_fence {
+                        fence
+                            .refresh(
+                                monitor_id,
+                                reporting_probe_id,
+                                &effective_step_id,
+                                &probe_state_fingerprint,
+                            )
+                            .await;
+                    }
+                }
+            }
+
+            let checked_at = parse_payload_timestamp(
+                response
+                    .get("monitoredAt")
+                    .or_else(|| response.get("checkedAt")),
+            )
+            .map(|dt| dt.timestamp_millis())
+            .unwrap_or_else(|| now.timestamp_millis());
+            store
+                .set_verdicts(&[CompactProbeVerdict {
+                    probe_id: probe_id_lower,
+                    monitor_id: monitor_id_str.to_ascii_lowercase(),
+                    step_id: effective_step_id.clone(),
+                    criteria_hash,
+                    has_result: true,
+                    criteria_met_id: current_criteria_id,
+                    status_criteria_id: current_status_id,
+                    root_cause: verdict.first_met.as_ref().map(|m| m.root_cause.clone()),
+                    status_root_cause: verdict.status_met.as_ref().map(|m| m.root_cause.clone()),
+                    checked_at,
+                }])
+                .await;
+        }
+
+        let active_probes_count = probes.iter().filter(|p| p.is_active()).count();
+        if active_probes_count > 1 {
+            let agreement = check_probe_agreement(
+                monitor_id,
+                &monitor.identity.monitor_type,
+                monitor.minimum_probe_agreement,
+                step,
+                reporting_probe_id,
+                &verdict,
+                &probes,
+                self.verdict_store.as_deref(),
+                now,
+            )
+            .await;
+
+            if !agreement.has_agreement {
+                let previous_status = self.read_current_status(&monitor, monitor_id).await?;
+                populate_summary_events(
+                    &mut summary,
+                    &evaluation,
+                    Some(&agreement),
+                    true,
+                    now,
+                    started,
+                );
+                self.write_monitor_log(
+                    &monitor,
+                    monitor_id,
+                    response,
+                    now,
+                    previous_status.as_deref(),
+                    &evaluation,
+                    Some(&agreement),
+                    true,
+                    Some(summary),
+                    configured_dest,
+                )
+                .await;
+                return Ok(evaluation);
+            }
+
+            let agreed_verdict = build_agreed_verdict(&monitor.steps, &verdict, &agreement);
+            let hold_status = !agreement.status_agreement.has_agreement;
+            return self
+                .apply_verdict(
+                    &monitor,
+                    monitor_id,
+                    step,
+                    reporting_probe_name.map(str::to_string),
+                    response,
+                    agreed_verdict,
+                    hold_status,
+                    Some(&agreement),
+                    now,
+                    evaluation,
+                    guard,
+                    summary,
+                    configured_dest,
+                    started,
+                    true,
+                )
+                .await;
+        }
+
+        self.apply_verdict(
+            &monitor,
+            monitor_id,
+            step,
+            reporting_probe_name.map(str::to_string),
+            response,
+            verdict,
+            false,
+            None,
+            now,
+            evaluation,
+            guard,
+            summary,
+            configured_dest,
+            started,
+            true,
+        )
+        .await
+    }
+
+    pub(super) async fn evaluate_incoming_held(
+        &self,
+        monitor_id: Uuid,
+        request: &Value,
+        presented_key: Option<PresentedKey<'_>>,
+        skipped: Option<&SkippedIncomingRequestsNote>,
+        now: DateTime<Utc>,
+        guard: &EvaluationLockGuard,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor = self
+            .checked_monitor(monitor_id, presented_key.map(|key| key.column))
+            .await?;
+        if let Some(key) = presented_key {
+            if !key.secrets.holds(key.key, monitor.stored_key.as_deref()) {
+                tracing::debug!(
+                    "{monitor_id} - The secret key this result came in with is no longer the monitor's."
+                );
+                return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
+            }
+        }
+        if let Some(reason) = monitor.pause_reason {
+            self.record_not_evaluated(
+                monitor.project_id,
+                monitor_id,
+                &monitor.identity.monitor_type,
+                monitor.keep_response_content,
+                request,
+                reason,
+                now,
+            )
+            .await;
+        }
+        let monitor = monitor.unless_paused()?;
+        let evaluation = Evaluation {
+            monitor_id: monitor_id.to_string(),
+            project_id: monitor.project_id.to_string(),
+            ..Evaluation::default()
+        };
+        if self.is_project_blocked(monitor.project_id).await? {
+            return Ok(evaluation);
+        }
+        let only_check =
+            request.get("onlyCheckForIncomingRequestReceivedAt") == Some(&Value::Bool(true));
+        if !only_check {
+            self.stamp_first_measured(&monitor, monitor_id, now).await;
+        }
+        let is_incoming = monitor.identity.monitor_type == INCOMING_REQUEST;
+        let mut wrote_latest_request = false;
+        if is_incoming && !only_check && truthy(request.get("incomingRequestReceivedAt")) {
+            let received_at =
+                parse_payload_timestamp(request.get("incomingRequestReceivedAt")).unwrap_or(now);
+            if let Some(hb) = &self.heartbeat_state {
+                hb.record_incoming_request(monitor_id, received_at).await;
+                let fp = MonitorHeartbeatState::get_incoming_request_fingerprint(
+                    request,
+                    &monitor.steps,
+                );
+                let write_due = skipped.is_some()
+                    || hb
+                        .is_write_due(monitor_id, HeartbeatWrite::IncomingRequest, Some(&fp))
+                        .await;
+                if write_due {
+                    self.keep_latest_request(
+                        monitor_id,
+                        request,
+                        monitor.keep_response_content,
+                        now,
+                    )
+                    .await?;
+                    hb.mark_written(
+                        monitor_id,
+                        HeartbeatWrite::IncomingRequest,
+                        Some(&fp),
+                        MonitorHeartbeatState::get_incoming_request_write_every_seconds(
+                            &monitor.steps,
+                        ),
+                    )
+                    .await;
+                    wrote_latest_request = true;
+                } else {
+                    tracing::debug!(
+                        "{monitor_id} - Incoming request not written: the same request was written moments ago."
+                    );
+                }
+            } else {
+                // Before the request is judged, so a monitor whose criteria are
+                // not judged here still has its latest request.
+                self.keep_latest_request(monitor_id, request, monitor.keep_response_content, now)
+                    .await?;
+                wrote_latest_request = true;
+            }
+        }
+        let result = self
+            .judge_check_with_options(
+                &monitor,
+                monitor_id,
+                request,
+                None,
+                now,
+                evaluation,
+                guard,
+                skipped,
+                only_check || wrote_latest_request,
+            )
+            .await?;
+        if is_incoming {
+            self.mark_heartbeat_evaluated(&monitor, monitor_id, request, &result)
+                .await;
+        }
+        Ok(result)
+    }
+
+    pub(super) async fn evaluate_server_held(
+        &self,
+        monitor_id: Uuid,
+        response: &Value,
+        presented_key: Option<PresentedKey<'_>>,
+        now: DateTime<Utc>,
+        guard: &EvaluationLockGuard,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor = self
+            .checked_monitor(monitor_id, presented_key.map(|key| key.column))
+            .await?;
+        if let Some(key) = presented_key {
+            if !key.secrets.holds(key.key, monitor.stored_key.as_deref()) {
+                return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
+            }
+        }
+        if monitor.identity.monitor_type != monitor_type::SERVER {
+            return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
+        }
+        let clean_response = strip_agent_credentials(response);
+        if let Some(reason) = monitor.pause_reason {
+            self.record_not_evaluated(
+                monitor.project_id,
+                monitor_id,
+                &monitor.identity.monitor_type,
+                monitor.keep_response_content,
+                &clean_response,
+                reason,
+                now,
+            )
+            .await;
+        }
+        let monitor = monitor.unless_paused()?;
+        let evaluation = Evaluation {
+            monitor_id: monitor_id.to_string(),
+            project_id: monitor.project_id.to_string(),
+            ..Evaluation::default()
+        };
+        if self.is_project_blocked(monitor.project_id).await? {
+            return Ok(evaluation);
+        }
+        let only_check =
+            clean_response.get("onlyCheckRequestReceivedAt") == Some(&Value::Bool(true));
+        if !only_check {
+            self.stamp_first_measured(&monitor, monitor_id, now).await;
+            if let Some(hb) = &self.heartbeat_state {
+                hb.record_server_report(monitor_id, now).await;
+                if hb
+                    .is_write_due(monitor_id, HeartbeatWrite::ServerReport, None)
+                    .await
+                {
+                    persist_server_monitor_response_with_options(
+                        &self.pool,
+                        monitor_id,
+                        &clean_response,
+                        monitor.keep_response_content,
+                        now,
+                    )
+                    .await?;
+                    hb.mark_written(
+                        monitor_id,
+                        HeartbeatWrite::ServerReport,
+                        None,
+                        SERVER_REPORT_WRITE_EVERY_SECONDS,
+                    )
+                    .await;
+                }
+            } else {
+                persist_server_monitor_response_with_options(
+                    &self.pool,
+                    monitor_id,
+                    &clean_response,
+                    monitor.keep_response_content,
+                    now,
+                )
+                .await?;
+            }
+            let first_step_id =
+                find_step_to_judge(&monitor.steps, None).and_then(|s| stored_id(s.get("id")));
+            self.persist_monitor_metrics(
+                &monitor,
+                monitor_id,
+                None,
+                None,
+                first_step_id.as_deref(),
+                &clean_response,
+                now,
+            )
+            .await;
+        }
+        self.judge_check(
+            &monitor,
+            monitor_id,
+            &clean_response,
+            None,
+            now,
+            evaluation,
+            guard,
+        )
+        .await
+    }
+
+    pub(super) async fn evaluate_incoming_email_held(
+        &self,
+        monitor_id: Uuid,
+        request: &Value,
+        presented_key: Option<PresentedKey<'_>>,
+        now: DateTime<Utc>,
+        guard: &EvaluationLockGuard,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor = self
+            .checked_monitor(monitor_id, presented_key.map(|key| key.column))
+            .await?;
+        if let Some(key) = presented_key {
+            if !key.secrets.holds(key.key, monitor.stored_key.as_deref()) {
+                return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
+            }
+        }
+        if monitor.identity.monitor_type != monitor_type::INCOMING_EMAIL {
+            return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
+        }
+        if let Some(reason) = monitor.pause_reason {
+            self.record_not_evaluated(
+                monitor.project_id,
+                monitor_id,
+                &monitor.identity.monitor_type,
+                monitor.keep_response_content,
+                request,
+                reason,
+                now,
+            )
+            .await;
+        }
+        let monitor = monitor.unless_paused()?;
+        let evaluation = Evaluation {
+            monitor_id: monitor_id.to_string(),
+            project_id: monitor.project_id.to_string(),
+            ..Evaluation::default()
+        };
+        if self.is_project_blocked(monitor.project_id).await? {
+            return Ok(evaluation);
+        }
+        let only_check =
+            request.get("onlyCheckForIncomingEmailReceivedAt") == Some(&Value::Bool(true));
+        if !only_check {
+            self.stamp_first_measured(&monitor, monitor_id, now).await;
+            persist_incoming_email_request(
+                &self.pool,
+                monitor_id,
+                request,
+                monitor.keep_response_content,
+                now,
+            )
+            .await?;
+        }
+        let result = self
+            .judge_check(&monitor, monitor_id, request, None, now, evaluation, guard)
+            .await?;
+        self.mark_heartbeat_evaluated(&monitor, monitor_id, request, &result)
+            .await;
+        Ok(result)
+    }
+
+    pub(super) async fn evaluate_network_device_held(
+        &self,
+        monitor_id: Uuid,
+        response: &Value,
+        now: DateTime<Utc>,
+        guard: &EvaluationLockGuard,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor = self.checked_monitor(monitor_id, None).await?;
+        if monitor.identity.monitor_type != monitor_type::NETWORK_DEVICE {
+            return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
+        }
+        let monitor = monitor.unless_paused()?;
+        let evaluation = Evaluation {
+            monitor_id: monitor_id.to_string(),
+            project_id: monitor.project_id.to_string(),
+            ..Evaluation::default()
+        };
+        if self.is_project_blocked(monitor.project_id).await? {
+            return Ok(evaluation);
+        }
+        self.stamp_first_measured(&monitor, monitor_id, now).await;
+        let is_event = response
+            .get("snmpTrapResponse")
+            .is_some_and(|v| !v.is_null());
+        let reported_step_id = stored_id(response.get("monitorStepId"));
+        if !is_event {
+            let probe_id = id_in(response, "probeId");
+            if let Some(probe_id) = probe_id {
+                let step_key = reported_step_id
+                    .clone()
+                    .unwrap_or_else(|| "default".to_string());
+                let _ = persist_probe_last_monitoring_log(
+                    &self.pool,
+                    monitor_id,
+                    probe_id,
+                    &step_key,
+                    response,
+                    monitor.keep_response_content,
+                    now,
+                )
+                .await;
+            }
+            let effective_step_id = reported_step_id.clone().or_else(|| {
+                find_step_to_judge(&monitor.steps, None).and_then(|s| stored_id(s.get("id")))
+            });
+            self.persist_monitor_metrics(
+                &monitor,
+                monitor_id,
+                probe_id,
+                None,
+                effective_step_id.as_deref(),
+                response,
+                now,
+            )
+            .await;
+        }
+        self.judge_check(
+            &monitor,
+            monitor_id,
+            response,
+            reported_step_id.as_deref(),
+            now,
+            evaluation,
+            guard,
+        )
+        .await
+    }
+
+    pub(super) async fn evaluate_typed_held(
+        &self,
+        monitor_id: Uuid,
+        expected_type: Option<&str>,
+        step_id: Option<&str>,
+        response: &Value,
+        now: DateTime<Utc>,
+        guard: &EvaluationLockGuard,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor = self.checked_monitor(monitor_id, None).await?;
+        if let Some(expected) = expected_type {
+            if monitor.identity.monitor_type != expected {
+                return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
+            }
+        }
+        let monitor = monitor.unless_paused()?;
+        let evaluation = Evaluation {
+            monitor_id: monitor_id.to_string(),
+            project_id: monitor.project_id.to_string(),
+            ..Evaluation::default()
+        };
+        if self.is_project_blocked(monitor.project_id).await? {
+            return Ok(evaluation);
+        }
+        self.stamp_first_measured(&monitor, monitor_id, now).await;
+        if monitor.identity.monitor_type == monitor_type::PROBE_STATUS {
+            let effective_step_id = step_id.map(ToString::to_string).or_else(|| {
+                find_step_to_judge(&monitor.steps, step_id).and_then(|s| stored_id(s.get("id")))
+            });
+            self.persist_monitor_metrics(
+                &monitor,
+                monitor_id,
+                None,
+                None,
+                effective_step_id.as_deref(),
+                response,
+                now,
+            )
+            .await;
+        }
+        self.judge_check(
+            &monitor, monitor_id, response, step_id, now, evaluation, guard,
+        )
+        .await
+    }
+
+    pub(super) async fn evaluate_telemetry_held(
+        &self,
+        monitor_id: Uuid,
+        step_id: Option<&str>,
+        response: &Value,
+        now: DateTime<Utc>,
+        guard: &EvaluationLockGuard,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor = self.checked_monitor(monitor_id, None).await?;
+        if !is_telemetry_monitor_type(&monitor.identity.monitor_type) {
+            return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
+        }
+        let monitor = monitor.unless_paused()?;
+        let evaluation = Evaluation {
+            monitor_id: monitor_id.to_string(),
+            project_id: monitor.project_id.to_string(),
+            ..Evaluation::default()
+        };
+        if self.is_project_blocked(monitor.project_id).await? {
+            return Ok(evaluation);
+        }
+        self.stamp_first_measured(&monitor, monitor_id, now).await;
+        self.judge_check(
+            &monitor, monitor_id, response, step_id, now, evaluation, guard,
+        )
+        .await
+    }
+
+    /// Best-effort persistence of `oneuptime.monitor.*` / `custom.monitor.*` metrics
+    /// to ClickHouse `MetricItemV3` BEFORE evaluating criteria (`#14430` Finding 1).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn persist_monitor_metrics(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+        probe_id: Option<Uuid>,
+        probe_name: Option<&str>,
+        step_id: Option<&str>,
+        response: &Value,
+        now: DateTime<Utc>,
+    ) {
+        let Some(reader) = &self.series_reader else {
+            return;
+        };
+        let retention_days = MonitorMetricRetention::shared()
+            .retention_days(&self.pool, now)
+            .await;
+        let points = extract_monitor_metric_points(
+            &monitor.identity.monitor_type,
+            monitor.project_id,
+            monitor_id,
+            monitor.identity.name.as_deref(),
+            probe_id,
+            probe_name,
+            step_id,
+            response,
+            now,
+            retention_days,
+        );
+        if points.is_empty() {
+            return;
+        }
+        if let Err(err) = reader.write_monitor_metrics(&points).await {
+            tracing::warn!(
+                monitor_id = %monitor_id,
+                point_count = points.len(),
+                error = %err,
+                "failed to persist monitor metrics to ClickHouse"
+            );
+        }
+    }
+
+    /// Writes down a request as the monitor's latest
+    /// (`persistLatestMonitorPayload`): when it was checked, the copy the
+    /// monitor's readers see ([`readers_copy_for`], honoring `keep_response_content`)
+    /// and the request as it arrived, which the heartbeat sweep judges again.
+    pub(super) async fn keep_latest_request(
+        &self,
+        monitor_id: Uuid,
+        request: &Value,
+        keep_response_content: bool,
+        now: DateTime<Utc>,
+    ) -> Result<(), EvaluationError> {
+        let as_received = to_storable_json(request);
+        let stored_readers_copy = readers_copy_for(&as_received, keep_response_content);
+        sqlx::query(
+            r#"UPDATE "Monitor" SET "incomingRequestMonitorHeartbeatCheckedAt" = $2,
+                      "incomingMonitorRequest" = $3, "incomingMonitorRequestAsReceived" = $4,
+                      "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $1"#,
+        )
+        .bind(monitor_id)
+        .bind(now)
+        .bind(stored_readers_copy)
+        .bind(&as_received)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Attaches the completed [`MonitorEvaluationSummary`] onto
+    /// `"Monitor"."incomingMonitorRequest"` so Dashboard's monitor summary card
+    /// displays criteria & event results alongside the latest request (#14211).
+    pub(super) async fn attach_incoming_evaluation_summary(
+        &self,
+        monitor_id: Uuid,
+        summary: &MonitorEvaluationSummary,
+    ) {
+        let summary_json = to_storable_json(&redact_json(&summary.to_json_value()));
+        let res = sqlx::query(
+            r#"UPDATE "Monitor"
+               SET "incomingMonitorRequest" = jsonb_set(
+                       "incomingMonitorRequest",
+                       '{evaluationSummary}',
+                       $2::jsonb,
+                       true
+                   )
+               WHERE "_id" = $1
+                 AND "incomingMonitorRequest" IS NOT NULL"#,
+        )
+        .bind(monitor_id)
+        .bind(summary_json)
+        .execute(&self.pool)
+        .await;
+        if let Err(err) = res {
+            tracing::warn!(
+                monitor_id = %monitor_id,
+                error = %err,
+                "failed to attach evaluationSummary to Monitor.incomingMonitorRequest"
+            );
+        }
+    }
+
+    pub(super) async fn read_current_status(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+    ) -> Result<Option<String>, EvaluationError> {
+        Ok(
+            match self.status.current_status(&monitor_id.to_string()).await? {
+                Some(current) => Some(current),
+                None => monitor.current_status.map(|status| status.to_string()),
+            },
+        )
+    }
+
+    /// Judges a check against its step's criteria and acts on what was met.
+    /// A monitor without steps changes nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn judge_check(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+        response: &Value,
+        step_id: Option<&str>,
+        now: DateTime<Utc>,
+        evaluation: Evaluation,
+        guard: &EvaluationLockGuard,
+    ) -> Result<Evaluation, EvaluationError> {
+        self.judge_check_with_options(
+            monitor, monitor_id, response, step_id, now, evaluation, guard, None, true,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn judge_check_with_options(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+        response: &Value,
+        step_id: Option<&str>,
+        now: DateTime<Utc>,
+        evaluation: Evaluation,
+        guard: &EvaluationLockGuard,
+        skipped: Option<&SkippedIncomingRequestsNote>,
+        attach_incoming_summary: bool,
+    ) -> Result<Evaluation, EvaluationError> {
+        let Some(step) = find_step_to_judge(&monitor.steps, step_id) else {
+            return Ok(evaluation);
+        };
+        let started = Instant::now();
+        let configured_dest = configured_destination_of_step(step);
+        let criteria_in_effect = self
+            .load_criteria_in_effect_if_needed(monitor, monitor_id, step)
+            .await;
+        let probe_id = id_in(response, "probeId");
+        let async_ctx = AsyncJudgeContext {
+            monitor: JudgedMonitor {
+                monitor_type: &monitor.identity.monitor_type,
+                now,
+            },
+            project_id: monitor.project_id,
+            monitor_id,
+            probe_id,
+            monitoring_interval: monitor.monitoring_interval.as_deref(),
+            monitor_steps: &monitor.steps,
+            keep_response_content: monitor.keep_response_content,
+            series_reader: self.series_reader.as_deref(),
+            criteria_in_effect: criteria_in_effect.as_ref(),
+            receiving_coverage: self.receiving_coverage.as_ref(),
+        };
+        let (verdict, mut summary) = judge_step_async(&async_ctx, step, response).await?;
+        if let Some(note) = skipped {
+            let mut skipped_events =
+                MonitorEvaluationSummary::describe_skipped_incoming_requests(note, now);
+            skipped_events.append(&mut summary.events);
+            summary.events = skipped_events;
+        }
+        let probe_name = match probe_id {
+            Some(pid) => self.lookup_probe_name(pid).await,
+            None => None,
+        };
+        self.apply_verdict(
+            monitor,
+            monitor_id,
+            step,
+            probe_name,
+            response,
+            verdict,
+            false,
+            None,
+            now,
+            evaluation,
+            guard,
+            summary,
+            configured_dest,
+            started,
+            attach_incoming_summary,
+        )
+        .await
+    }
+
+    /// Records what a heartbeat monitor evaluation judged in [`MonitorHeartbeatState`] so
+    /// subsequent sweeps skip it while unchanged and within its shortest heartbeat window.
+    pub(super) async fn mark_heartbeat_evaluated(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+        request: &Value,
+        evaluation: &Evaluation,
+    ) {
+        let Some(hb) = &self.heartbeat_state else {
+            return;
+        };
+        let (kind, received_at) = if monitor.identity.monitor_type == INCOMING_REQUEST {
+            (
+                HeartbeatKind::IncomingRequest,
+                parse_payload_timestamp(request.get("incomingRequestReceivedAt")),
+            )
+        } else if monitor.identity.monitor_type == monitor_type::INCOMING_EMAIL {
+            (
+                HeartbeatKind::IncomingEmail,
+                parse_payload_timestamp(request.get("emailReceivedAt")),
+            )
+        } else {
+            return;
+        };
+        let status_owned = evaluation
+            .status_changed_to
+            .clone()
+            .or_else(|| monitor.current_status.map(|s| s.to_string()));
+        hb.mark_evaluated(&HeartbeatEvaluation {
+            kind,
+            monitor_id,
+            received_at,
+            monitor_steps: &monitor.steps,
+            monitor_status_id: status_owned.as_deref(),
+        })
+        .await;
+    }
+
+    pub(super) async fn lookup_probe_name(&self, probe_id: Uuid) -> Option<String> {
+        sqlx::query_scalar::<_, Option<String>>(
+            r#"SELECT "name" FROM "Probe" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(probe_id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+    }
+
+    pub(super) async fn load_criteria_in_effect_if_needed(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+        step: &Map<String, Value>,
+    ) -> Option<CriteriaInEffect> {
+        if !step_needs_criteria_in_effect(step) {
+            return None;
+        }
+        let current = self
+            .read_current_status(monitor, monitor_id)
+            .await
+            .ok()
+            .flatten();
+        match CriteriaInEffect::load_for_monitor(
+            &self.pool,
+            monitor.project_id,
+            monitor_id,
+            current,
+        )
+        .await
+        {
+            Ok(cie) => Some(cie),
+            Err(err) => {
+                tracing::debug!(
+                    monitor_id = %monitor_id,
+                    error = %err,
+                    "could not load CriteriaInEffect for recovery evaluation"
+                );
+                None
+            }
+        }
+    }
+}

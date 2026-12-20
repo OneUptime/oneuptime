@@ -1,0 +1,897 @@
+//! The incidents and alerts a monitor's criteria open and resolve, as Node's
+//! `MonitorIncident` and `MonitorAlert` open and resolve them: read from Node's
+//! tables, and written through the app's shared [`PgService`] as
+//! `IncidentService.create`, `AlertService.create` and the state timeline
+//! services write them, so the models' hooks run there.
+//!
+//! Writes full record evidence (`createdStateLog`, `monitorSummary`,
+//! `evaluationDetails`, `telemetryQuery`, `seriesLabels`,
+//! `rolledUpSeriesFingerprints`, and `stateChangeLog` on state timelines),
+//! links each record to what it is about (`SeriesResourceLinker`,
+//! `MonitorResourceContext`: what its series' labels name, what the monitor's
+//! configuration names, what it was linked to by hand and the network devices it
+//! reports on - [`ou_workers::monitor_resources`], which Setup Health reads too),
+//! and merges the owners of the network device its step watches.
+
+use crate::criteria::stored_id;
+use crate::evaluation_summary::OnCallPageTiming;
+use crate::evidence_redaction::to_stored_check;
+use crate::grouping::{IncomingRequestRecoveries, WHOLE_MONITOR_FINGERPRINT};
+use crate::incoming_request::to_storable_json;
+use crate::json::{is_uuid, items, truthy};
+use crate::record_text::{
+    build_series_debug_commands, js_trim, render_markdown, render_title, storage_map,
+    title_storage_map, Json, MonitorIdentity,
+};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use data_encoding::HEXLOWER;
+use ou_config::{ConfigWarning, EnvSource};
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::milestones::ActivationMilestone;
+use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
+use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
+use ou_domain_core::openstack_notice_writer::{
+    describe_series_with_clickhouse, prepare_for_incident_in, IncidentOnAPart,
+};
+use ou_domain_core::openstack_reach::openstack_scoped_rules::{self, ScopedRulesMatch};
+use ou_domain_core::openstack_reach::AlertContext;
+use ou_markdown::OPENSTACK_REACH_HEADING;
+use ou_workers::monitor_resources::{
+    configured_resources, device_id_for_monitor, linked_resources, resolve_many_series,
+    series_resources, ResolvedResources, ResourceKind,
+};
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Row};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use tokio::sync::OnceCell;
+use uuid::Uuid;
+
+/// How many open records Node reads of a monitor (`LIMIT_PER_PROJECT`).
+const OPEN_RECORDS_READ: i64 = 10_000;
+
+/// Maximum incidents (and separately alerts) one Incoming Email monitor may
+/// open from individual emails per hour (`IncomingEmailOpenForEveryEmail.MAX_OPENED_FROM_EMAILS_PER_HOUR`).
+pub const MAX_OPENED_FROM_EMAILS_PER_HOUR: i64 = 60;
+
+/// Stored monitor evidence attached to a newly opened incident or alert
+/// (`createdStateLog`, `monitorSummary`, `evaluationDetails`, `telemetryQuery`,
+/// `rolledUpSeriesFingerprints`).
+#[derive(Debug, Clone)]
+pub struct RecordEvidence<'a> {
+    pub keep_response_content: bool,
+    pub configured_destination: Option<&'a str>,
+    pub monitor_summary: Option<Value>,
+    pub evaluation_details: Option<Value>,
+    pub telemetry_query: Option<Value>,
+    pub rolled_up_fingerprints: Option<Vec<String>>,
+    pub probe_name: Option<&'a str>,
+}
+
+impl Default for RecordEvidence<'_> {
+    fn default() -> Self {
+        Self {
+            keep_response_content: true,
+            configured_destination: None,
+            monitor_summary: None,
+            evaluation_details: None,
+            telemetry_query: None,
+            rolled_up_fingerprints: None,
+            probe_name: None,
+        }
+    }
+}
+
+/// An incident or an alert, with the names Node gives its tables and texts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordKind {
+    Incident,
+    Alert,
+}
+
+impl RecordKind {
+    pub const fn table(self) -> &'static str {
+        match self {
+            Self::Incident => "Incident",
+            Self::Alert => "Alert",
+        }
+    }
+
+    const fn state_table(self) -> &'static str {
+        match self {
+            Self::Incident => "IncidentState",
+            Self::Alert => "AlertState",
+        }
+    }
+
+    pub const fn timeline_table(self) -> &'static str {
+        match self {
+            Self::Incident => "IncidentStateTimeline",
+            Self::Alert => "AlertStateTimeline",
+        }
+    }
+
+    pub const fn current_state_column(self) -> &'static str {
+        match self {
+            Self::Incident => "currentIncidentStateId",
+            Self::Alert => "currentAlertStateId",
+        }
+    }
+
+    pub const fn timeline_record_column(self) -> &'static str {
+        match self {
+            Self::Incident => "incidentId",
+            Self::Alert => "alertId",
+        }
+    }
+
+    pub const fn timeline_state_column(self) -> &'static str {
+        match self {
+            Self::Incident => "incidentStateId",
+            Self::Alert => "alertStateId",
+        }
+    }
+
+    const fn severity_table(self) -> &'static str {
+        match self {
+            Self::Incident => "IncidentSeverity",
+            Self::Alert => "AlertSeverity",
+        }
+    }
+
+    const fn severity_column(self) -> &'static str {
+        match self {
+            Self::Incident => "incidentSeverityId",
+            Self::Alert => "alertSeverityId",
+        }
+    }
+
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Incident => "incident",
+            Self::Alert => "alert",
+        }
+    }
+
+    const fn templates_key(self) -> &'static str {
+        match self {
+            Self::Incident => "incidents",
+            Self::Alert => "alerts",
+        }
+    }
+
+    const fn creates_key(self) -> &'static str {
+        match self {
+            Self::Incident => "createIncidents",
+            Self::Alert => "createAlerts",
+        }
+    }
+
+    const fn auto_resolve_key(self) -> &'static str {
+        match self {
+            Self::Incident => "autoResolveIncident",
+            Self::Alert => "autoResolveAlert",
+        }
+    }
+
+    /// What the state timeline service refuses a state the record has with.
+    pub const fn same_state_message(self) -> &'static str {
+        match self {
+            Self::Incident => "Incident state cannot be same as previous state.",
+            Self::Alert => "Alert state cannot be same as previous state.",
+        }
+    }
+
+    const fn resolved_prefix(self) -> &'static str {
+        match self {
+            Self::Incident => {
+                "Incident autoresolved because autoresolve is set to true in monitor criteria. "
+            }
+            Self::Alert => {
+                "Alert autoresolved because autoresolve is set to true in monitor criteria. "
+            }
+        }
+    }
+
+    const fn on_call_policy_join_table(self) -> &'static str {
+        match self {
+            Self::Incident => "IncidentOnCallDutyPolicy",
+            Self::Alert => "AlertOnCallDutyPolicy",
+        }
+    }
+
+    const fn triggered_by_column(self) -> &'static str {
+        match self {
+            Self::Incident => "triggeredByIncidentId",
+            Self::Alert => "triggeredByAlertId",
+        }
+    }
+
+    const fn notification_event_type(self) -> &'static str {
+        match self {
+            Self::Incident => "Incident Created",
+            Self::Alert => "Alert Created",
+        }
+    }
+
+    /// The switch that stops Node opening any (`DisableAutomatic*Creation`).
+    pub const fn disabling_env(self) -> &'static str {
+        match self {
+            Self::Incident => "DISABLE_AUTOMATIC_INCIDENT_CREATION",
+            Self::Alert => "DISABLE_AUTOMATIC_ALERT_CREATION",
+        }
+    }
+}
+
+/// Why the monitor's records could not be read or written; the check is
+/// tried again, as Node's queue tries it.
+#[derive(Debug, thiserror::Error)]
+pub enum RecordsError {
+    /// `getResolvedStateIdForProject`: the project has no resolved state.
+    #[error("No resolved state found for the project")]
+    NoResolvedState,
+    #[error("The monitor's incidents and alerts could not be read: {0}")]
+    Database(#[from] sqlx::Error),
+    #[error("The monitor's incidents and alerts could not be written: {0}")]
+    Write(#[from] DbError),
+}
+
+/// A project's incident or alert state, as Node reads one for its order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StateRow {
+    pub id: String,
+    pub order: Option<f64>,
+    pub is_created: bool,
+    pub is_acknowledged: bool,
+    pub is_resolved: bool,
+}
+
+/// Node's list order (`compareListOrderItems`): by number, a row without one
+/// last, then by id (Node reads no creation time with the states).
+fn list_order(a: &StateRow, b: &StateRow) -> Ordering {
+    match (a.order, b.order) {
+        (Some(a_order), Some(b_order)) if a_order != b_order => {
+            a_order.partial_cmp(&b_order).unwrap_or(Ordering::Equal)
+        }
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        _ => a.id.cmp(&b.id),
+    }
+}
+
+/// A project's resolved state and the states that are not resolved, as
+/// Node's `ResolvedStateUtil` tells them apart: the resolved state is the
+/// topmost one flagged resolved, and every state at or below it is resolved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectStates {
+    pub resolved: Option<String>,
+    pub unresolved: Vec<String>,
+}
+
+impl ProjectStates {
+    pub fn of(rows: &[StateRow]) -> Self {
+        let mut sorted: Vec<&StateRow> = rows.iter().collect();
+        sorted.sort_by(|a, b| list_order(a, b));
+        let resolved_row = sorted.into_iter().find(|row| row.is_resolved);
+        let resolved_order = resolved_row.and_then(|row| row.order);
+        let is_resolved = |row: &StateRow| {
+            row.is_resolved
+                || matches!((row.order, resolved_order), (Some(order), Some(resolved)) if order >= resolved)
+        };
+        Self {
+            resolved: resolved_row.map(|row| row.id.clone()),
+            unresolved: rows
+                .iter()
+                .filter(|row| !is_resolved(row) && !row.id.is_empty())
+                .map(|row| row.id.clone())
+                .collect(),
+        }
+    }
+}
+
+/// Every criteria of every step (`MonitorAutoResolveTemplates.getCriteriaInstances`).
+pub fn criteria_of_steps(steps: &Value) -> Vec<&Map<String, Value>> {
+    items(steps.pointer("/value/monitorStepsInstanceArray"))
+        .iter()
+        .flat_map(|step| {
+            items(step.pointer("/value/monitorCriteria/value/monitorCriteriaInstanceArray"))
+        })
+        .filter_map(|criteria| criteria.get("value").and_then(Value::as_object))
+        .collect()
+}
+
+/// The templates each criteria resolves its records with when it is no
+/// longer met (`MonitorAutoResolveTemplates.fromCriteriaInstances`): by
+/// criteria, the ids of its templates set to resolve on their own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AutoResolveTemplates {
+    pub incidents: HashMap<String, Vec<Option<String>>>,
+    pub alerts: HashMap<String, Vec<Option<String>>>,
+}
+
+impl AutoResolveTemplates {
+    pub fn of_steps(steps: &Value) -> Self {
+        let mut templates = Self::default();
+        for criteria in criteria_of_steps(steps) {
+            let Some(criteria_id) = stored_id(criteria.get("id")) else {
+                continue;
+            };
+            for kind in [RecordKind::Incident, RecordKind::Alert] {
+                let resolving: Vec<Option<String>> = items(criteria.get(kind.templates_key()))
+                    .iter()
+                    .filter(|template| truthy(template.get(kind.auto_resolve_key())))
+                    .map(|template| {
+                        template
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    })
+                    .collect();
+                if !resolving.is_empty() {
+                    templates
+                        .of_mut(kind)
+                        .entry(criteria_id.clone())
+                        .or_default()
+                        .extend(resolving);
+                }
+            }
+        }
+        templates
+    }
+
+    fn of(&self, kind: RecordKind) -> &HashMap<String, Vec<Option<String>>> {
+        match kind {
+            RecordKind::Incident => &self.incidents,
+            RecordKind::Alert => &self.alerts,
+        }
+    }
+
+    fn of_mut(&mut self, kind: RecordKind) -> &mut HashMap<String, Vec<Option<String>>> {
+        match kind {
+            RecordKind::Incident => &mut self.incidents,
+            RecordKind::Alert => &mut self.alerts,
+        }
+    }
+}
+
+/// An incident or alert of the monitor that is not resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenRecord {
+    pub id: Uuid,
+    /// The criteria and the template it was opened for (empty as none).
+    pub created_criteria_id: Option<String>,
+    pub created_template_id: Option<String>,
+    pub series_fingerprint: Option<String>,
+}
+
+/// `shouldCloseIncident` and `shouldCloseAlert` for a check judged on its
+/// own: a record the criteria met did not open is resolved when the criteria
+/// that opened it resolves its records on its own (an incident, when the
+/// template it was opened from does).
+pub fn should_close(
+    kind: RecordKind,
+    record: &OpenRecord,
+    templates: &AutoResolveTemplates,
+    criteria_id: Option<&str>,
+    series_resolved_explicitly: bool,
+) -> bool {
+    if series_resolved_explicitly && record.series_fingerprint.is_some() {
+        return false;
+    }
+    let Some(created) = record.created_criteria_id.as_deref() else {
+        return false;
+    };
+    if criteria_id == Some(created) {
+        return false;
+    }
+    let Some(resolving) = templates.of(kind).get(created) else {
+        return false;
+    };
+    match (kind, record.created_template_id.as_deref()) {
+        (RecordKind::Incident, Some(template)) => resolving
+            .iter()
+            .any(|resolving| resolving.as_deref() == Some(template)),
+        _ => !resolving.is_empty(),
+    }
+}
+
+fn is_auto_resolve_enabled(
+    kind: RecordKind,
+    record: &OpenRecord,
+    templates: &AutoResolveTemplates,
+) -> bool {
+    let Some(created) = record.created_criteria_id.as_deref() else {
+        return false;
+    };
+    let Some(resolving) = templates.of(kind).get(created) else {
+        return false;
+    };
+    match (kind, record.created_template_id.as_deref()) {
+        (RecordKind::Incident, Some(template)) => resolving
+            .iter()
+            .any(|resolving| resolving.as_deref() == Some(template)),
+        _ => !resolving.is_empty(),
+    }
+}
+
+/// What a check resolves the monitor's open records with.
+#[derive(Debug, Clone, Copy)]
+pub struct Resolving<'a> {
+    pub monitor_id: Uuid,
+    pub project_id: Uuid,
+    /// The templates that resolve their records on their own.
+    pub templates: &'a AutoResolveTemplates,
+    /// The criteria met; none when no criteria was met.
+    pub criteria_id: Option<&'a str>,
+    /// Why, as the resolutions give it.
+    pub root_cause: &'a str,
+    /// `isSeriesResolvedExplicitly`: a record of a series resolves only
+    /// when the check says so.
+    pub series_resolved_explicitly: bool,
+}
+
+/// What resolving the monitor's open records did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Resolution {
+    pub resolved: Vec<Uuid>,
+    /// The records still open after it, for the criteria's dedupe.
+    pub open: Vec<OpenRecord>,
+}
+
+/// A parent monitor whose status keeps this one from opening records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuppressingParent {
+    pub monitor_id: Uuid,
+    pub monitor_name: String,
+    pub status_name: String,
+}
+
+/// `MonitorDependencySuppression.getDependencySuppression`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DependencySuppression {
+    pub suppressing_parents: Vec<SuppressingParent>,
+}
+
+impl DependencySuppression {
+    pub fn is_suppressed(&self) -> bool {
+        !self.suppressing_parents.is_empty()
+    }
+
+    /// `MonitorDependencyRule.buildSuppressionReason`.
+    pub fn reason(&self) -> String {
+        let parts: Vec<String> = self
+            .suppressing_parents
+            .iter()
+            .map(|parent| format!("\"{}\" is {}", parent.monitor_name, parent.status_name))
+            .collect();
+        let plural = if parts.len() > 1 { "s" } else { "" };
+        format!("parent monitor{plural} {}", parts.join(", "))
+    }
+}
+
+/// What a met criteria opens its records with.
+#[derive(Debug, Clone, Copy)]
+pub struct Opening<'a> {
+    pub monitor: &'a MonitorIdentity,
+    pub monitor_id: Uuid,
+    pub project_id: Uuid,
+    pub criteria: &'a Map<String, Value>,
+    pub root_cause: &'a str,
+    /// The check, as its templates read it.
+    pub check: &'a Value,
+    /// What every record of the evaluation is about beyond its series, read once for all.
+    pub resources: &'a MonitorRecordResources<'a>,
+}
+
+/// Canonical JSON value with object keys sorted, so [`MonitorRecordResources`] keys a
+/// series' resolved resources deterministically regardless of map insertion order.
+fn canonicalize_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let sorted: BTreeMap<&str, Value> = map
+                .iter()
+                .map(|(k, v)| (k.as_str(), canonicalize_value(v)))
+                .collect();
+            let mut out = Map::with_capacity(sorted.len());
+            for (k, v) in sorted {
+                out.insert(k.to_owned(), v);
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonicalize_value).collect()),
+        other => other.clone(),
+    }
+}
+
+fn series_cache_key(labels: &Map<String, Value>) -> String {
+    let canonical = canonicalize_value(&Value::Object(labels.clone()));
+    serde_json::to_string(&canonical).unwrap_or_default()
+}
+
+/// What the incidents and alerts one evaluation of a monitor opens are about (`MonitorRecordResources`,
+/// `MonitorResourceContextUtil.forEvaluation`, `SeriesResourcesOfEvaluation` #10315, #15517):
+/// the resources its configuration names, those it was linked to by hand and the network devices
+/// it reports on, who owns the network device its step watches, AND the series resources resolved
+/// together for the evaluation's breaching series. Each is read once for every incident and alert
+/// of the evaluation (#8118): an evaluation that opens nothing reads none of it.
+#[derive(Debug, Default)]
+pub struct MonitorRecordResources<'a> {
+    /// The monitor's steps, as the evaluation read them.
+    monitor_steps: Option<&'a Value>,
+    configured: OnceCell<ResolvedResources>,
+    linked: OnceCell<ResolvedResources>,
+    device_owners: OnceCell<(Vec<Uuid>, Vec<Uuid>)>,
+    /// Pre-resolved resources of breaching series in this evaluation, keyed by canonical
+    /// series labels (`SeriesResourcesOfEvaluation.resolved`, #15517).
+    series_resolved: Mutex<HashMap<String, ResolvedResources>>,
+}
+
+impl<'a> MonitorRecordResources<'a> {
+    /// The record resources of one evaluation of a monitor with these steps.
+    pub fn for_evaluation(monitor_steps: Option<&'a Value>) -> Self {
+        Self {
+            monitor_steps,
+            ..Self::default()
+        }
+    }
+
+    /// The monitor's steps, as the evaluation read them.
+    pub fn monitor_steps(&self) -> Option<&'a Value> {
+        self.monitor_steps
+    }
+
+    /// Resolves, together, every non-empty breaching series not yet cached in this evaluation
+    /// (`SeriesResourcesOfEvaluation.resolve`, #10315, #15517): one read per resource kind by id
+    /// and one by name across the whole pass. A series whose identifiers fail `is_read_together`
+    /// (invalid UUID, NUL byte in name, or database endpoint) is left uncached so its record
+    /// falls back to a per-series read; a failed batch read logs and leaves every series to fall
+    /// back individually without failing the evaluation.
+    pub async fn resolve_series(
+        &self,
+        pool: &PgPool,
+        project_id: Uuid,
+        monitor_type: &str,
+        series_labels: &[&Map<String, Value>],
+    ) {
+        let mut unresolved: Vec<&Map<String, Value>> = Vec::new();
+        let mut keys: Vec<String> = Vec::new();
+        {
+            let guard = self.series_resolved.lock();
+            let mut batch_seen: HashSet<String> = HashSet::new();
+            for labels in series_labels {
+                if labels.is_empty() {
+                    continue;
+                }
+                let key = series_cache_key(labels);
+                if guard.contains_key(&key) || !batch_seen.insert(key.clone()) {
+                    continue;
+                }
+                unresolved.push(*labels);
+                keys.push(key);
+            }
+        }
+        if unresolved.is_empty() {
+            return;
+        }
+        match resolve_many_series(pool, project_id, &unresolved, monitor_type).await {
+            Ok(resolved_list) => {
+                let mut guard = self.series_resolved.lock();
+                for (key, resolved) in keys.into_iter().zip(resolved_list) {
+                    if let Some(resolved) = resolved {
+                        guard.insert(key, resolved);
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::error!(
+                    project_id = %project_id,
+                    series_count = unresolved.len(),
+                    error = %error,
+                    "Could not read the resources of {} series together; each is read on its own as its record is created.",
+                    unresolved.len()
+                );
+            }
+        }
+    }
+
+    /// Whether a series' resources are already cached in this evaluation without a read of its
+    /// own (`SeriesResourcesOfEvaluation.isResolved`).
+    pub fn is_series_resolved(&self, labels: &Map<String, Value>) -> bool {
+        if labels.is_empty() {
+            return true;
+        }
+        let key = series_cache_key(labels);
+        self.series_resolved.lock().contains_key(&key)
+    }
+
+    fn series_of(&self, labels: &Map<String, Value>) -> Option<ResolvedResources> {
+        let key = series_cache_key(labels);
+        self.series_resolved.lock().get(&key).cloned()
+    }
+
+    fn cache_series(&self, labels: &Map<String, Value>, resolved: ResolvedResources) {
+        let key = series_cache_key(labels);
+        self.series_resolved.lock().insert(key, resolved);
+    }
+
+    /// What the monitor's configuration names (`getResourceContext`).
+    async fn configured(&self, pool: &PgPool, opening: &Opening<'_>) -> &ResolvedResources {
+        self.configured
+            .get_or_init(|| async {
+                configured_resources(
+                    pool,
+                    opening.project_id,
+                    &opening.monitor_id.to_string(),
+                    &opening.monitor.monitor_type,
+                    self.monitor_steps,
+                )
+                .await
+            })
+            .await
+    }
+
+    /// What the monitor was linked to by hand, and the network devices it reports on
+    /// (`getLinkedResources`).
+    async fn linked(&self, pool: &PgPool, opening: &Opening<'_>) -> &ResolvedResources {
+        self.linked
+            .get_or_init(|| async {
+                linked_resources(pool, opening.project_id, &opening.monitor_id.to_string()).await
+            })
+            .await
+    }
+
+    /// Who owns the network device the monitor's step watches (`readNetworkDeviceOwners`,
+    /// `getDeviceOwnersForMonitor`): the step the check was made for, else the first that
+    /// watches one. Its users and teams, merged into each record's owners.
+    async fn device_owners(
+        &self,
+        records: &MonitorRecords,
+        opening: &Opening<'_>,
+    ) -> &(Vec<Uuid>, Vec<Uuid>) {
+        self.device_owners
+            .get_or_init(|| async {
+                let step_id = stored_id(opening.check.get("monitorStepId")).unwrap_or_default();
+                let device = device_id_for_monitor(self.monitor_steps, &step_id);
+                match Uuid::parse_str(device.trim()) {
+                    Ok(device) => {
+                        records
+                            .resolve_network_device_owners(opening.project_id, &[device])
+                            .await
+                    }
+                    Err(_) => (Vec::new(), Vec::new()),
+                }
+            })
+            .await
+    }
+}
+
+impl Opening<'_> {
+    /// The criteria's name as Node's messages write it.
+    fn criteria_name(&self) -> String {
+        match self.criteria.get("name") {
+            None => "undefined".to_string(),
+            Some(Value::String(name)) => name.clone(),
+            Some(other) => other.to_string(),
+        }
+    }
+}
+
+/// An id as `ObjectID.toString()` gives it: the text, or an `ObjectID`'s value.
+fn id_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Object(_) => stored_id(Some(value)),
+        Value::Null | Value::Bool(false) => None,
+        other => Some(other.to_string()),
+    }
+}
+
+/// `mergeOwnerIds`: each owner once, as Node hands owners over to a record.
+fn owner_ids(template: &Map<String, Value>, key: &str) -> Vec<Value> {
+    let mut seen = HashSet::new();
+    items(template.get(key))
+        .iter()
+        .filter_map(id_text)
+        .filter(|id| !id.is_empty() && seen.insert(id.clone()))
+        .map(|id| json!({"_type": "ObjectID", "value": id}))
+        .collect()
+}
+
+/// What Node hands a record's create beside the record (`miscDataProps`):
+/// its owners (`HandedOverOwners`, merged with any extra owner user/team IDs
+/// inherited from linked resources such as `NetworkDevice`) and, for an
+/// incident, the monitor's name and the roles its template gives people
+/// (`MonitorCreateAdditions`).
+fn misc_data_props(
+    kind: RecordKind,
+    opening: &Opening<'_>,
+    template: &Map<String, Value>,
+    extra_owner_user_ids: &[Uuid],
+    extra_owner_team_ids: &[Uuid],
+    (open_stack_rules, open_stack_notices): (&ScopedRulesMatch, Option<Value>),
+) -> Map<String, Value> {
+    let mut misc = Map::new();
+    let users = merge_owner_ids(owner_ids(template, "ownerUserIds"), extra_owner_user_ids);
+    let teams = merge_owner_ids(owner_ids(template, "ownerTeamIds"), extra_owner_team_ids);
+    if !users.is_empty() || !teams.is_empty() {
+        misc.insert("ownerUsers".to_string(), Value::Array(users));
+        misc.insert("ownerTeams".to_string(), Value::Array(teams));
+        misc.insert("notifyOwners".to_string(), Value::Bool(true));
+    }
+    if kind == RecordKind::Incident {
+        let member_roles: Vec<Value> = items(template.get("incidentMemberRoles"))
+            .iter()
+            .filter_map(|role| {
+                let user = role
+                    .get("userId")
+                    .and_then(id_text)
+                    .filter(|id| is_uuid(id))?;
+                let role = role
+                    .get("roleId")
+                    .and_then(id_text)
+                    .filter(|id| is_uuid(id))?;
+                Some(json!({"userId": user, "roleId": role}))
+            })
+            .collect();
+        let has_rules = open_stack_rules.has_anything();
+        if !member_roles.is_empty() || open_stack_notices.is_some() || has_rules {
+            let mut additions = Map::new();
+            if let Some(name) = opening
+                .monitor
+                .name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+            {
+                additions.insert("monitorName".to_string(), json!(name));
+            }
+            if !member_roles.is_empty() {
+                additions.insert("memberRoles".to_string(), Value::Array(member_roles));
+            }
+            // What the rules on an OpenStack project or domain it reaches add (`openStackRules`).
+            if has_rules {
+                additions.insert("openStackRules".to_string(), open_stack_rules.to_json());
+            }
+            // Who is to be told of an incident on an OpenStack part (`openStackNotices`).
+            if let Some(notices) = open_stack_notices {
+                additions.insert("openStackNotices".to_string(), notices);
+            }
+            misc.insert(
+                "monitorCreateAdditions".to_string(),
+                Value::Object(additions),
+            );
+        }
+    } else if open_stack_rules.has_anything() {
+        // An alert's: what the rules on an OpenStack project or domain it reaches add.
+        let additions = json!({ "openStackRules": open_stack_rules.to_json() });
+        misc.insert("monitorCreateAdditions".to_string(), additions);
+    }
+    misc
+}
+
+/// A state as Node reads it for its order.
+fn state_row(row: &sqlx::postgres::PgRow) -> Result<StateRow, sqlx::Error> {
+    Ok(StateRow {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        order: row.try_get::<Option<i16>, _>("order")?.map(f64::from),
+        is_created: row.try_get("isCreatedState")?,
+        is_acknowledged: row.try_get("isAcknowledgedState")?,
+        is_resolved: row.try_get("isResolvedState")?,
+    })
+}
+
+/// A text column, none when empty (as Node reads `||`).
+fn non_empty(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<String>, sqlx::Error> {
+    let text: Option<String> = row.try_get(column)?;
+    Ok(text.filter(|text| !text.is_empty()))
+}
+
+fn open_record(row: &sqlx::postgres::PgRow) -> Result<OpenRecord, sqlx::Error> {
+    Ok(OpenRecord {
+        id: row.try_get("_id")?,
+        created_criteria_id: non_empty(row, "createdCriteriaId")?,
+        created_template_id: non_empty(row, "createdTemplateId")?,
+        series_fingerprint: non_empty(row, "seriesFingerprint")?,
+    })
+}
+
+mod formatting;
+mod store;
+
+pub(crate) use formatting::inject_series_labels_into_storage_map;
+use formatting::*;
+pub use formatting::{
+    email_message_fingerprint, extract_email_thread_fingerprints, is_auto_reply_email,
+};
+pub use store::MonitorRecords;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_ids_as_node_writes_them() {
+        assert_eq!(id_text(&json!("a")), Some("a".to_string()));
+        assert_eq!(
+            id_text(&json!({"_type": "ObjectID", "value": "b"})),
+            Some("b".to_string())
+        );
+        assert_eq!(id_text(&Value::Null), None);
+        assert_eq!(id_text(&json!(false)), None);
+        assert_eq!(id_text(&json!(5)), Some("5".to_string()));
+        assert!(is_uuid("6A0F1C2E-3d4a-4b5c-8d6e-7f8091a2b3c4"));
+        assert!(!is_uuid("6a0f1c2e3d4a4b5c8d6e7f8091a2b3c4"));
+        assert!(!is_uuid("6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3cg"));
+    }
+
+    #[test]
+    fn says_which_parents_suppress() {
+        let parent = |name: &str| SuppressingParent {
+            monitor_id: Uuid::nil(),
+            monitor_name: name.to_string(),
+            status_name: "Offline".to_string(),
+        };
+        let one = DependencySuppression {
+            suppressing_parents: vec![parent("Database")],
+        };
+        assert_eq!(one.reason(), "parent monitor \"Database\" is Offline");
+        let two = DependencySuppression {
+            suppressing_parents: vec![parent("Database"), parent("Cache")],
+        };
+        assert_eq!(
+            two.reason(),
+            "parent monitors \"Database\" is Offline, \"Cache\" is Offline"
+        );
+        assert!(!DependencySuppression::default().is_suppressed());
+    }
+
+    #[test]
+    fn incoming_email_fingerprints_threading_and_auto_reply_detection() {
+        let headers = json!({
+            "Message-ID": " <MSG-123@Example.COM> ",
+            "In-Reply-To": "<root-1@example.com>",
+            "References": "<root-1@example.com> <mid-2@example.com>",
+        });
+        let (self_fp, ancestors) = extract_email_thread_fingerprints(Some(&headers));
+        assert_eq!(self_fp, email_message_fingerprint("msg-123@example.com"));
+        assert!(self_fp.as_deref().is_some_and(|s| s.starts_with("email:")));
+        assert_eq!(ancestors.len(), 2);
+        assert_eq!(
+            ancestors.first(),
+            email_message_fingerprint("root-1@example.com").as_ref()
+        );
+        assert!(!is_auto_reply_email(Some(&headers)));
+
+        assert!(is_auto_reply_email(Some(&json!({
+            "Auto-Submitted": "auto-replied"
+        }))));
+        assert!(!is_auto_reply_email(Some(&json!({
+            "Auto-Submitted": "no"
+        }))));
+        assert!(is_auto_reply_email(Some(&json!({
+            "Precedence": "bulk"
+        }))));
+        assert!(is_auto_reply_email(Some(&json!({
+            "Return-Path": "<>"
+        }))));
+    }
+
+    #[test]
+    fn series_labels_inject_debug_commands_for_k8s_and_hosts() {
+        let mut map = Json::Object(Vec::new());
+        let mut labels = Map::new();
+        labels.insert("resource.k8s.pod.name".to_string(), json!("api-7f9b"));
+        labels.insert("resource.k8s.namespace.name".to_string(), json!("prod"));
+        inject_series_labels_into_storage_map(&mut map, "Kubernetes", &labels);
+        let rendered = render_markdown(Some("{{seriesResourceDebugCommands}}"), &map);
+        assert!(
+            rendered
+                .text
+                .contains("kubectl describe pod api-7f9b -n prod"),
+            "expected kubectl debug command, got: {}",
+            rendered.text
+        );
+    }
+}
