@@ -22,6 +22,7 @@ use aws_lc_rs::hmac as lc_hmac;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
+use ou_markdown::{FeedMarkdown, MarkdownArg};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -300,6 +301,426 @@ pub enum Standing {
     NoLongerWaiting { is_run_cancelled: bool },
 }
 
+/// Catalogue title for a security playbook action (`SECURITY_PLAYBOOK_ACTIONS`,
+/// `getSecurityPlaybookActionTitleWords`), falling back to `action` when unknown.
+pub fn action_title(action: &str) -> &str {
+    match action {
+        "Assign Case" => "Assign the case",
+        "Set Case Priority" => "Set the priority",
+        "Set Case Status" => "Set the status",
+        "Add Case Note" => "Add a note",
+        "Add Case Labels" => "Add labels",
+        "Add Case Tasks" => "Add tasks",
+        "Check Threat Intel" => "Check entities against threat intel",
+        "Look Up Entity Activity" => "Look up entity activity",
+        "Preserve Evidence" => "Preserve the evidence",
+        "Email People" => "Email people",
+        "Notify Data Store Owners" => "Notify data store owners",
+        "Post to Slack" => "Post to Slack",
+        "Post to Microsoft Teams" => "Post to Microsoft Teams",
+        "Post Status Page Announcement" => "Post a status page announcement",
+        "Page On-Call" => "Page on-call",
+        "Declare Incident" => "Declare an incident",
+        "Suspend Okta User" => "Suspend the user in Okta",
+        "End Okta Sessions" => "End the user's Okta sessions",
+        "Contain CrowdStrike Host" => "Contain the host in CrowdStrike",
+        "Isolate Defender Device" => "Isolate the device in Microsoft Defender",
+        "Quarantine NeuVector Workload" => "Quarantine the container in NeuVector",
+        "Disable Entra ID User" => "Disable the user in Microsoft Entra ID",
+        "Sign Out Entra ID User" => "Sign the user out of Microsoft Entra ID",
+        "Suspend Google Workspace User" => "Suspend the user in Google Workspace",
+        "Sign Out Google Workspace User" => "Sign the user out of Google Workspace",
+        "Unsuspend Okta User" => "Unsuspend the user in Okta",
+        "Lift CrowdStrike Containment" => "Lift containment in CrowdStrike",
+        "Release Defender Device" => "Release the device in Microsoft Defender",
+        "Unquarantine NeuVector Workload" => "Release the container in NeuVector",
+        "Enable Entra ID User" => "Enable the user in Microsoft Entra ID",
+        "Unsuspend Google Workspace User" => "Unsuspend the user in Google Workspace",
+        "Block Data Store Public Access" => "Block public access to data stores",
+        "Revoke Data Store Sharing" => "Revoke data store sharing",
+        "Block Address" => "Block the address",
+        "Lift Address Block" => "Lift the block on the address",
+        "Send Webhook" => "Send a webhook",
+        "Run Workflow" => "Run a workflow",
+        "Run Runbook" => "Run a runbook",
+        "Fix With AI" => "Fix the code with AI",
+        "Stop Run" => "Stop the run",
+        other => other,
+    }
+}
+
+/// Whether `action` acts on the case's users, hosts, containers or addresses
+/// (`actsOnSecurityEntities`).
+pub fn acts_on_entities(action: &str) -> bool {
+    matches!(
+        action,
+        "Suspend Okta User"
+            | "End Okta Sessions"
+            | "Contain CrowdStrike Host"
+            | "Isolate Defender Device"
+            | "Quarantine NeuVector Workload"
+            | "Disable Entra ID User"
+            | "Sign Out Entra ID User"
+            | "Suspend Google Workspace User"
+            | "Sign Out Google Workspace User"
+            | "Unsuspend Okta User"
+            | "Lift CrowdStrike Containment"
+            | "Release Defender Device"
+            | "Unquarantine NeuVector Workload"
+            | "Enable Entra ID User"
+            | "Unsuspend Google Workspace User"
+            | "Block Address"
+            | "Lift Address Block"
+    )
+}
+
+/// The action that undoes `action`, or `None` when nothing undoes it (`getSecurityPlaybookUndoAction`).
+pub fn undo_action_of(action: &str) -> Option<&'static str> {
+    match action {
+        "Suspend Okta User" => Some("Unsuspend Okta User"),
+        "Contain CrowdStrike Host" => Some("Lift CrowdStrike Containment"),
+        "Isolate Defender Device" => Some("Release Defender Device"),
+        "Quarantine NeuVector Workload" => Some("Unquarantine NeuVector Workload"),
+        "Disable Entra ID User" => Some("Enable Entra ID User"),
+        "Suspend Google Workspace User" => Some("Unsuspend Google Workspace User"),
+        "Block Address" => Some("Lift Address Block"),
+        _ => None,
+    }
+}
+
+/// Joins English items as `Intl.ListFormat('en', { style: 'long', type: 'conjunction' })` does.
+fn format_english_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [a] => a.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
+/// Formats an integer with ASCII comma thousands separators (English `formatNumber`).
+fn format_english_count(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (digits.len() - idx) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Who or what asked for the approval (`SecurityPlaybookApprovalSource`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalSource {
+    /// A playbook run started automatically or by hand without a person name.
+    Playbook {
+        playbook_name: String,
+        trigger: String,
+    },
+    /// A person who started a playbook by hand, or a one-step run from the case (`playbook_name` empty).
+    Person {
+        person_name: String,
+        playbook_name: String,
+    },
+    /// An automatic response policy.
+    AutomaticResponse { policy_name: String },
+    /// OneUptime AI working the case.
+    OneUptimeAi,
+}
+
+/// Evidence lines carried in an approval message (`SecurityPlaybookApprovalEvidence`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalEvidence {
+    /// Request outcomes behind the case's detections.
+    Requests {
+        rejected: u64,
+        reached_app: u64,
+        errored: u64,
+        reached_database: u64,
+    },
+    /// Entities on the case known to threat intel (besides targets already reasoned as Threat Intel).
+    ThreatIntel(Vec<String>),
+    /// Nothing the step acts on is on the project's protected list.
+    NotProtected,
+    /// Proposed block addresses verified not to belong to the project.
+    NotOwnAddress(Vec<String>),
+    /// Proposed block addresses verified not to have been used by a signed-in user.
+    NoSignedInUser(Vec<String>),
+}
+
+/// One target row shown in an approval message (`SecurityPlaybookApprovalTarget`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalTargetView {
+    pub value: String,
+    pub reason: String,
+    pub state: String,
+    pub detail: Option<String>,
+    pub protected_by: Option<String>,
+    pub undone_by_name: Option<String>,
+    pub undone_at: Option<DateTime<Utc>>,
+}
+
+/// Action line in Markdown (`wordAction`): `**Suspend the user in Okta**, through Okta`.
+pub fn word_action_markdown(action: &str, connection_name: Option<&str>) -> String {
+    let title = action_title(action);
+    match connection_name.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(connection) => FeedMarkdown::builder()
+            .lit("**")
+            .text(title)
+            .lit("**, through ")
+            .text(connection)
+            .build()
+            .into_string(),
+        None => FeedMarkdown::builder()
+            .lit("**")
+            .text(title)
+            .lit("**")
+            .build()
+            .into_string(),
+    }
+}
+
+/// Source sentence in Markdown (`wordSource`).
+pub fn word_source_markdown(source: &ApprovalSource) -> String {
+    let ai = format!("{ONEUPTIME_PRODUCT_NAME} AI");
+    match source {
+        ApprovalSource::OneUptimeAi => FeedMarkdown::builder()
+            .lit("Asked by ")
+            .text(&ai)
+            .lit(", which is working the case.")
+            .build()
+            .into_string(),
+        ApprovalSource::AutomaticResponse { policy_name } => FeedMarkdown::builder()
+            .lit("Asked by the automatic response policy **")
+            .text(policy_name)
+            .lit("**.")
+            .build()
+            .into_string(),
+        ApprovalSource::Person {
+            person_name,
+            playbook_name,
+        } => {
+            if playbook_name.is_empty() {
+                FeedMarkdown::builder()
+                    .lit("Asked by ")
+                    .text(person_name)
+                    .lit(", on the case.")
+                    .build()
+                    .into_string()
+            } else {
+                FeedMarkdown::builder()
+                    .lit("Asked by ")
+                    .text(person_name)
+                    .lit(", who started playbook **")
+                    .text(playbook_name)
+                    .lit("** by hand.")
+                    .build()
+                    .into_string()
+            }
+        }
+        ApprovalSource::Playbook {
+            playbook_name,
+            trigger,
+        } => match trigger.as_str() {
+            "Case Opened" => FeedMarkdown::builder()
+                .lit("Asked by playbook **")
+                .text(playbook_name)
+                .lit("**, which started when the case opened.")
+                .build()
+                .into_string(),
+            "Detection Added" => FeedMarkdown::builder()
+                .lit("Asked by playbook **")
+                .text(playbook_name)
+                .lit("**, which started for a new detection.")
+                .build()
+                .into_string(),
+            "Triaged as Likely Malicious" => FeedMarkdown::builder()
+                .lit("Asked by playbook **")
+                .text(playbook_name)
+                .lit("**, which started when ")
+                .text(&ai)
+                .lit(" triaged the case as likely malicious.")
+                .build()
+                .into_string(),
+            _ => FeedMarkdown::builder()
+                .lit("Asked by playbook **")
+                .text(playbook_name)
+                .lit("**, which was started by hand.")
+                .build()
+                .into_string(),
+        },
+    }
+}
+
+/// Evidence bullet lines in Markdown (`wordEvidence`).
+pub fn word_evidence_markdown(evidence: &[ApprovalEvidence]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for item in evidence {
+        match item {
+            ApprovalEvidence::Requests {
+                rejected,
+                reached_app,
+                errored,
+                reached_database,
+            } => {
+                let mut parts = Vec::new();
+                let mut total = 0_u64;
+                for (count, label) in [
+                    (*rejected, "Turned away"),
+                    (*reached_app, "Reached the app"),
+                    (*errored, "Errored"),
+                    (*reached_database, "Reached the database"),
+                ] {
+                    if count > 0 {
+                        total += count;
+                        parts.push(format!("{label}: {}", format_english_count(count)));
+                    }
+                }
+                if total > 0 {
+                    let noun = if total == 1 { "request" } else { "requests" };
+                    lines.push(format!(
+                        "{} {noun} behind the case: {}",
+                        format_english_count(total),
+                        format_english_list(&parts)
+                    ));
+                }
+            }
+            ApprovalEvidence::NotProtected => {
+                lines.push("Nothing it acts on is on your protected list.".to_owned());
+            }
+            ApprovalEvidence::ThreatIntel(values) if !values.is_empty() => {
+                let coded: Vec<String> = values
+                    .iter()
+                    .map(|v| FeedMarkdown::code(v).into_string())
+                    .collect();
+                lines.push(format!(
+                    "Known to threat intel: {}",
+                    format_english_list(&coded)
+                ));
+            }
+            ApprovalEvidence::NotOwnAddress(values) if !values.is_empty() => {
+                let coded: Vec<String> = values
+                    .iter()
+                    .map(|v| FeedMarkdown::code(v).into_string())
+                    .collect();
+                lines.push(format!(
+                    "Not one of your addresses: {}",
+                    format_english_list(&coded)
+                ));
+            }
+            ApprovalEvidence::NoSignedInUser(values) if !values.is_empty() => {
+                let coded: Vec<String> = values
+                    .iter()
+                    .map(|v| FeedMarkdown::code(v).into_string())
+                    .collect();
+                lines.push(format!(
+                    "No signed-in user used it: {}",
+                    format_english_list(&coded)
+                ));
+            }
+            _ => {}
+        }
+    }
+    lines
+}
+
+/// Undo instruction line in Markdown (`wordUndo`).
+pub fn word_undo_markdown(undo_action: Option<&str>) -> String {
+    match undo_action.filter(|a| !a.is_empty()) {
+        Some(undo) => FeedMarkdown::builder()
+            .lit("Can be undone: each one, with **")
+            .text(action_title(undo))
+            .lit("** on the case.")
+            .build()
+            .into_string(),
+        None => format!("Cannot be undone from {ONEUPTIME_PRODUCT_NAME}."),
+    }
+}
+
+/// Target line in Markdown (`wordTarget`).
+pub fn word_target_markdown(
+    target: &ApprovalTargetView,
+    format_time: &dyn Fn(DateTime<Utc>) -> String,
+) -> String {
+    let code = FeedMarkdown::code(&target.value);
+    let detail = target.detail.as_deref().map(str::trim).unwrap_or_default();
+    let append_detail = |base: String| -> String {
+        if detail.is_empty() {
+            base
+        } else {
+            let escaped = FeedMarkdown::builder().text(detail).build();
+            format!("{base} · {escaped}")
+        }
+    };
+    match target.state.as_str() {
+        "Protected" => {
+            if !detail.is_empty() {
+                return append_detail(format!(
+                    "{code}: one of your own addresses, so it is never blocked"
+                ));
+            }
+            if let Some(entry) = target
+                .protected_by
+                .as_deref()
+                .filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case(&target.value))
+            {
+                let entry_code = FeedMarkdown::code(entry);
+                format!(
+                    "{code}: matches {entry_code} on your protected list, so it is never acted on"
+                )
+            } else {
+                format!("{code}: on your protected list, so it is never acted on")
+            }
+        }
+        "Left Out" => format!("{code}: left out by the approver"),
+        "Done" => append_detail(format!("{code}: done")),
+        "Already Done" => append_detail(format!("{code}: it already was, before the step ran")),
+        "Not Found" => append_detail(format!("{code}: not found")),
+        "Failed" => append_detail(format!("{code}: failed")),
+        "Undone" => {
+            let at = format_time(target.undone_at.unwrap_or_else(Utc::now));
+            match target
+                .undone_by_name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+            {
+                Some(person) => FeedMarkdown::template(
+                    &["", ": undone by ", " at ", ""],
+                    &[
+                        MarkdownArg::Markdown(&code),
+                        MarkdownArg::Text(person),
+                        MarkdownArg::Text(&at),
+                    ],
+                )
+                .into_string(),
+                None => format!("{code}: undone at {at}"),
+            }
+        }
+        _ => {
+            let reason = match target.reason.as_str() {
+                "Threat Intel" => "known to threat intel",
+                "On the Case" => "on the case",
+                "In the Campaign" => "in the attack campaign",
+                _ => "the case is grouped on it",
+            };
+            format!("{code}: {reason}")
+        }
+    }
+}
+
+/// Plain-text target label for Approve Some checkboxes (`wordTarget` plain text).
+pub fn word_proposed_target_label(value: &str, reason: Option<&str>) -> String {
+    let reason_text = match reason.unwrap_or_default() {
+        "Threat Intel" => "known to threat intel",
+        "On the Case" => "on the case",
+        "In the Campaign" => "in the attack campaign",
+        _ => "the case is grouped on it",
+    };
+    format!("{value}: {reason_text}")
+}
+
 /// A run's approval of one step, read from the run as it is stored (`SecurityPlaybookApprovalReader`
 /// `.read`, without the case and the evidence).
 #[derive(Debug, Clone, PartialEq)]
@@ -307,12 +728,20 @@ pub struct RunApproval {
     pub round: ApprovalRound,
     /// The step's action.
     pub action: String,
+    /// Connection ID configured on the step, when present.
+    pub connection_id: Option<Uuid>,
     /// The step's targets, as its result stores them.
     pub targets: Vec<Value>,
     pub standing: Standing,
     /// Who started the run, for a run a person started.
     pub started_by: Option<Uuid>,
     pub playbook_name: String,
+    /// What triggered the run (`Case Opened`, `Manual`, `OneUptime AI`, `Automatic Response`, ...).
+    pub trigger: String,
+    /// True when the run has no playbook behind it and a single one-step action.
+    pub is_one_step_run: bool,
+    /// Automatic response policy that started the run, if any.
+    pub automatic_response_policy_id: Option<Uuid>,
 }
 
 impl RunApproval {
@@ -332,6 +761,9 @@ pub struct StoredRun<'a> {
     pub project_id: Uuid,
     pub run_id: Uuid,
     pub security_case_id: Option<Uuid>,
+    pub security_playbook_id: Option<Uuid>,
+    pub automatic_response_policy_id: Option<Uuid>,
+    pub trigger: &'a str,
     pub status: &'a str,
     pub steps: &'a Value,
     pub step_results: &'a Value,
@@ -436,6 +868,12 @@ pub fn read_run_approval(run: &StoredRun<'_>, step_index: u32) -> Option<RunAppr
             }
         }
     };
+    let connection_id = step
+        .pointer("/config/connectionId")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::try_parse(id).ok());
+    let is_one_step_run =
+        run.security_playbook_id.is_none() && steps.len() == 1 && action == "Block Address";
     let targets_digest = targets_digest(&action, step.pointer("/config/connectionId"), &targets);
     Some(RunApproval {
         round: ApprovalRound {
@@ -447,10 +885,14 @@ pub fn read_run_approval(run: &StoredRun<'_>, step_index: u32) -> Option<RunAppr
             targets_digest,
         },
         action,
+        connection_id,
         targets,
         standing,
         started_by: run.started_by,
         playbook_name: run.playbook_name.to_owned(),
+        trigger: run.trigger.to_owned(),
+        is_one_step_run,
+        automatic_response_policy_id: run.automatic_response_policy_id,
     })
 }
 
@@ -714,6 +1156,31 @@ pub trait PlaybookApprovalPresses: Send + Sync + fmt::Debug {
     /// The press, acted on: who may decide, whether the step still waits on what the message
     /// showed, then the decision. Never failing: what went wrong is the answer.
     async fn press(&self, press: ApprovalPress<'_>) -> PressOutcome;
+}
+
+/// Optional security-domain evidence reader for playbook approval messages
+/// (`SecurityPlaybookApprovalReader.readThreatIntelValues` & `readNotOwnAddresses`).
+/// Wired by `ou-app` with ClickHouse and `ProtectedAddresses`; without it, threat-intel and
+/// not-own-address evidence lines are omitted (matching Node's "never says more than it knows").
+#[async_trait]
+pub trait PlaybookApprovalEvidenceReader: Send + Sync + fmt::Debug {
+    /// Returns the subset of `entity_values` that match active threat intel indicators in
+    /// `project_id` (capped at `limit`).
+    async fn threat_intel_values(
+        &self,
+        project_id: Uuid,
+        entity_values: &[String],
+        limit: usize,
+    ) -> Vec<String>;
+
+    /// Returns the subset of `proposed_values` verified not to be protected or owned by
+    /// `project_id` (capped at `limit`).
+    async fn not_own_addresses(
+        &self,
+        project_id: Uuid,
+        proposed_values: &[String],
+        limit: usize,
+    ) -> Vec<String>;
 }
 
 /// A button's value, for the project it was read in: `None` for one this installation did not

@@ -2278,6 +2278,8 @@ async fn decide_playbook_run(
                 ));
             }
         };
+        let audit_props = headers.props().ok();
+        let audit = state.hooked_service.as_deref().zip(audit_props);
         let decided = decide_step(
             pool,
             state.workspace_messaging(),
@@ -2290,6 +2292,7 @@ async fn decide_playbook_run(
                 targets: targets.as_deref(),
                 expected: None,
                 from: None,
+                audit,
             },
         )
         .await?;

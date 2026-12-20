@@ -409,7 +409,7 @@ async fn a_member_approves_from_slack_and_a_late_press_is_told_who_did() -> Test
     assert_eq!(
         world.decided_lines().await?,
         vec![(
-            "👍 Approved step 2 (Suspend Okta User) of playbook **Contain account takeover** for `alice@acme.com`, `bob@acme.com`, from Slack.".to_owned(),
+            "👍 Approved step 2 (Suspend the user in Okta) of playbook **Contain account takeover** for `alice@acme.com`, `bob@acme.com`, from Slack.".to_owned(),
             Some(world.ada),
             "#22c55e".to_owned()
         )]
@@ -553,7 +553,7 @@ async fn approve_some_in_slack_leaves_out_the_targets_left_unticked() -> TestRes
     assert_eq!(step["approval"]["targets"], json!(["bob@acme.com"]));
     assert_eq!(
         world.decided_lines().await?[0].0,
-        "👍 Approved step 2 (Suspend Okta User) of playbook **Contain account takeover** for `bob@acme.com`, leaving out `alice@acme.com`, from Slack."
+        "👍 Approved step 2 (Suspend the user in Okta) of playbook **Contain account takeover** for `bob@acme.com`, leaving out `alice@acme.com`, from Slack."
     );
     Ok(())
 }
@@ -687,7 +687,7 @@ async fn a_member_decides_from_microsoft_teams_and_nobody_else_does() -> TestRes
     assert_eq!(
         world.decided_lines().await?,
         vec![(
-            "👎 Rejected step 2 (Suspend Okta User) of playbook **Contain account takeover**, from Microsoft Teams, which ends the run.".to_owned(),
+            "👎 Rejected step 2 (Suspend the user in Okta) of playbook **Contain account takeover**, from Microsoft Teams, which ends the run.".to_owned(),
             Some(world.ada),
             "#ef4444".to_owned()
         )]
