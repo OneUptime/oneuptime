@@ -12,7 +12,7 @@ pub mod ingest_metrics;
 pub mod log_level;
 pub mod own_telemetry;
 
-use app_metrics::http;
+use app_metrics::{database, health, http};
 use axum::{
     body::HttpBody as _,
     extract::{MatchedPath, Request, State},
@@ -29,6 +29,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
+use tracing::field::{Field, Visit};
+use tracing::level_filters::LevelFilter;
+use tracing_subscriber::filter::Targets;
 use tracing_subscriber::fmt::writer::BoxMakeWriter;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
@@ -597,8 +600,19 @@ pub async fn http_metrics_middleware(mut request: Request, next: Next) -> Respon
     let request_bytes = body_bytes(request.headers(), request.body().size_hint().exact());
     let mut answering = AnsweringRequest::start(method, noted, request_bytes);
     let response = next.run(request).await;
+    let status = response.status().as_u16();
+    if status >= 400
+        && response
+            .extensions()
+            .get::<health::RecordedFault>()
+            .is_none()
+    {
+        if let Some((class, error_type)) = health::fault_for_http_status(status) {
+            health::record_fault(class, error_type);
+        }
+    }
     let response_bytes = body_bytes(response.headers(), response.body().size_hint().exact());
-    answering.finish(response.status().as_u16(), response_bytes);
+    answering.finish(status, response_bytes);
     response
 }
 
@@ -772,7 +786,9 @@ pub fn init_tracing_on(json_logs: bool, stream: LogStream) {
 /// Sets up this process's logs once, as text or JSON lines on `stream`, letting through
 /// what the `EnvFilter` `directives` do - and, while a raise holds, more
 /// ([`log_level::apply_raised_log_level`]): they are filtered through the process's
-/// [`log_level::LogLevelSwitch`]. A later call changes nothing.
+/// [`log_level::LogLevelSwitch`]. A separate per-layer filtered [`sqlx_slow_query_layer`]
+/// counts `sqlx::query` slow-statement warnings in `db.client.slow_query.count` even when
+/// `LOG_LEVEL` hides `WARN` lines from stdout. A later call changes nothing.
 pub fn init_tracing_with(json_logs: bool, stream: LogStream, directives: &str) {
     let writer = match stream {
         LogStream::Stdout => BoxMakeWriter::new(std::io::stdout),
@@ -782,15 +798,13 @@ pub fn init_tracing_with(json_logs: bool, stream: LogStream, directives: &str) {
     let logs = tracing_subscriber::fmt::layer().with_writer(writer);
     let installed = if json_logs {
         Registry::default()
-            .with(filter)
-            .with(LogLineCounter)
-            .with(logs.json())
+            .with(LogLineCounter.and_then(logs.json()).with_filter(filter))
+            .with(sqlx_slow_query_layer())
             .try_init()
     } else {
         Registry::default()
-            .with(filter)
-            .with(LogLineCounter)
-            .with(logs)
+            .with(LogLineCounter.and_then(logs).with_filter(filter))
+            .with(sqlx_slow_query_layer())
             .try_init()
     };
     if installed.is_ok() {
@@ -807,6 +821,49 @@ impl<S: tracing::Subscriber> Layer<S> for LogLineCounter {
     fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
         app_metrics::health::record_log_line(event.metadata().level());
     }
+}
+
+/// Visitor that checks whether a `sqlx::query` event carries `slow_threshold` (emitted only
+/// when `QueryLogger::finish` flags a statement as slow).
+#[derive(Default)]
+struct SlowThresholdVisitor {
+    saw_slow_threshold: bool,
+}
+
+impl Visit for SlowThresholdVisitor {
+    fn record_debug(&mut self, field: &Field, _value: &dyn std::fmt::Debug) {
+        if field.name() == "slow_threshold" {
+            self.saw_slow_threshold = true;
+        }
+    }
+}
+
+struct SqlxSlowQueryLayer;
+
+impl<S: tracing::Subscriber> Layer<S> for SqlxSlowQueryLayer {
+    fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
+        if event.metadata().target() != "sqlx::query" {
+            return;
+        }
+        let mut visitor = SlowThresholdVisitor::default();
+        event.record(&mut visitor);
+        if visitor.saw_slow_threshold {
+            database::record_slow_query(
+                database::DbSystem::Postgres,
+                database::SlowQueryCause::Database,
+            );
+        }
+    }
+}
+
+/// A per-layer filtered tracing layer that counts `sqlx::query` slow-statement warnings in
+/// `db.client.slow_query.count{db.system.name="postgresql", cause="database"}` regardless of
+/// the process's `LOG_LEVEL` filter (#14608).
+pub fn sqlx_slow_query_layer<S>() -> impl Layer<S>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    SqlxSlowQueryLayer.with_filter(Targets::new().with_target("sqlx::query", LevelFilter::WARN))
 }
 
 /// The levels `LOG_LEVEL` takes, as Node's `CONFIG_LOG_LEVELS` lists them.
@@ -1618,5 +1675,109 @@ mod tests {
         let body = state.render_prometheus_metrics_async().await;
         assert!(body.contains("oneuptime_ready{app=\"api\"} 1"));
         assert!(body.contains("oneuptime_process_rss_bytes{app=\"api\"} "));
+    }
+
+    #[test]
+    fn sqlx_slow_query_layer_counts_slow_statements_even_when_log_level_hides_warn() {
+        let (_switch, filter) = log_level::LogLevelSwitch::new("error");
+        let subscriber = Registry::default()
+            .with(LogLineCounter.with_filter(filter))
+            .with(sqlx_slow_query_layer());
+
+        let slow_before = database::SLOW_QUERY_COUNT
+            .sum_of(&[("db.system.name", "postgresql"), ("cause", "database")]);
+        let warn_logs_before = health::LOG_COUNT.sum_of(&[("severity", "warn")]);
+
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(tracing::enabled!(target: "sqlx::query", tracing::Level::WARN));
+            // Slow statement event matching sqlx-core QueryLogger::finish:
+            tracing::warn!(
+                target: "sqlx::query",
+                summary = "SELECT 1",
+                slow_threshold = ?Duration::from_millis(250),
+                "slow statement: execution time exceeded alert threshold"
+            );
+            // Fast INFO event or WARN without slow_threshold must NOT count as slow:
+            tracing::info!(target: "sqlx::query", summary = "SELECT 1", "fast");
+            tracing::warn!(target: "sqlx::query", summary = "SELECT 1", "other warn");
+        });
+
+        let slow_after = database::SLOW_QUERY_COUNT
+            .sum_of(&[("db.system.name", "postgresql"), ("cause", "database")]);
+        let warn_logs_after = health::LOG_COUNT.sum_of(&[("severity", "warn")]);
+        assert_eq!(slow_after - slow_before, 1.0);
+        assert_eq!(
+            warn_logs_after - warn_logs_before,
+            0.0,
+            "LOG_LEVEL=error must keep sqlx WARN events out of oneuptime.log.count"
+        );
+    }
+
+    #[tokio::test]
+    async fn http_metrics_middleware_counts_faults_once_and_respects_recorded_fault_marker(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = RuntimeState::new("api", "OneUptime", "18.8.0", "sha");
+        state.gate().open();
+        let app = build_runtime_router(
+            state,
+            Router::new()
+                .route("/unmarked-400", get(|| async { StatusCode::BAD_REQUEST }))
+                .route(
+                    "/marked-400",
+                    get(|| async {
+                        health::record_fault(health::FaultClass::UserError, "NameTakenException");
+                        let mut resp = StatusCode::BAD_REQUEST.into_response();
+                        resp.extensions_mut().insert(health::RecordedFault);
+                        resp
+                    }),
+                )
+                .route(
+                    "/unmarked-503",
+                    get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+                ),
+        );
+
+        let bad_data_before = health::FAULT_COUNT.sum_of(&[
+            ("error.class", "user-error"),
+            ("error.type", "BadDataException"),
+        ]);
+        let name_taken_before = health::FAULT_COUNT.sum_of(&[
+            ("error.class", "user-error"),
+            ("error.type", "NameTakenException"),
+        ]);
+        let unavailable_before = health::FAULT_COUNT.sum_of(&[
+            ("error.class", "infrastructure"),
+            ("error.type", "ServiceUnavailableException"),
+        ]);
+
+        for path in ["/unmarked-400", "/marked-400", "/unmarked-503"] {
+            let req = axum::http::Request::builder()
+                .uri(path)
+                .body(Body::empty())?;
+            let _ = tower::ServiceExt::oneshot(app.clone(), req).await?;
+        }
+
+        assert_eq!(
+            health::FAULT_COUNT.sum_of(&[
+                ("error.class", "user-error"),
+                ("error.type", "BadDataException"),
+            ]) - bad_data_before,
+            1.0
+        );
+        assert_eq!(
+            health::FAULT_COUNT.sum_of(&[
+                ("error.class", "user-error"),
+                ("error.type", "NameTakenException"),
+            ]) - name_taken_before,
+            1.0
+        );
+        assert_eq!(
+            health::FAULT_COUNT.sum_of(&[
+                ("error.class", "infrastructure"),
+                ("error.type", "ServiceUnavailableException"),
+            ]) - unavailable_before,
+            1.0
+        );
+        Ok(())
     }
 }
