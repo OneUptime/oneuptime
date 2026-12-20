@@ -26,6 +26,7 @@ pub mod migration_lock;
 pub mod migration_progress;
 pub mod monitor_metric_retention;
 pub mod named_records;
+pub mod on_call_run_feed;
 pub mod owned_scope;
 mod parent_write;
 pub mod permission_refresh;

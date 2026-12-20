@@ -73,7 +73,7 @@ use crate::governance::{
 };
 use crate::insight_triage::insight_triage_try_again;
 use crate::investigation::{
-    release_first_responder_holds_in_pg, resolve_project_llm_provider_config,
+    release_first_responder_holds_in_pg_with_feed, resolve_project_llm_provider_config,
 };
 use crate::investigation_card;
 use crate::investigation_fix;
@@ -643,6 +643,8 @@ pub struct AiState {
     closed_loop_publisher: Option<Arc<dyn ClosedLoopEventPublisher>>,
     /// Optional PostgreSQL-backed AI first-responder hold releaser (`POST /ai-first-responder/page-now`, #14416).
     first_responder_hold_releaser: Option<Arc<dyn AiFirstResponderHoldReleaser>>,
+    /// Relays on-call policy runs created or released by AI routes into the record's feed (`#15932`).
+    run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay,
     /// Optional read-only ClickHouse query client used by telemetry AI tools.
     pub(crate) clickhouse_client: Option<Arc<dyn ClickHouseQueryClient>>,
     /// The project's AI service (Node's `AIService.executeWithLogging`): when set, every model
@@ -859,6 +861,7 @@ impl AiState {
             plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
             closed_loop_publisher: None,
             first_responder_hold_releaser: None,
+            run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay::default(),
             clickhouse_client: None,
             project_llm: None,
             llm_provider_store: None,
@@ -1125,6 +1128,16 @@ impl AiState {
         releaser: Arc<dyn AiFirstResponderHoldReleaser>,
     ) -> Self {
         self.first_responder_hold_releaser = Some(releaser);
+        self
+    }
+
+    /// Relays on-call policy runs created or released by AI routes into `ou-domain-incidents`'
+    /// record feed (`#15932`).
+    pub fn with_run_feed(
+        mut self,
+        run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay,
+    ) -> Self {
+        self.run_feed = run_feed;
         self
     }
 
@@ -2829,13 +2842,14 @@ async fn first_responder_page_now(
         Uuid::parse_str(&project_id),
         Uuid::parse_str(subject_id),
     ) {
-        let started_runs = release_first_responder_holds_in_pg(
+        let started_runs = release_first_responder_holds_in_pg_with_feed(
             pool,
             project_uuid,
             is_alert,
             subject_uuid,
             &reason,
             Utc::now(),
+            Some(&state.run_feed),
         )
         .await
         .map_err(AiError::Internal)?;

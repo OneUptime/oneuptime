@@ -83,6 +83,7 @@ use crate::call_transcripts::CallTranscriptsRelay;
 use crate::policy_runs::schedule_roster::ScheduleChangeTellerRelay;
 use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
+use ou_cache::CacheBackend;
 use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
 use ou_db_pg::{DbError, HookContext, HookRegistryError, InteractionProps, PgHookRegistry, PgRow};
 use ou_model_hooks::record_entries::RecordFeeds;
@@ -143,6 +144,9 @@ pub struct IncidentsHookDeps {
     /// The work on incidents' call transcripts, once the server hands it over: an incident's
     /// call that is deleted takes back through it what was posted of its transcript.
     pub call_transcripts: CallTranscriptsRelay,
+    /// Shared cache (Valkey) where failed initial on-call run feed entries are remembered for
+    /// worker retry (`OnCallRunStartedFeedPending`, `#15932`).
+    pub cache: Option<Arc<dyn CacheBackend>>,
 }
 
 impl fmt::Debug for IncidentsHookDeps {
@@ -150,6 +154,7 @@ impl fmt::Debug for IncidentsHookDeps {
         f.debug_struct("IncidentsHookDeps")
             .field("billing_enabled", &self.billing_enabled)
             .field("has_postgres", &self.postgres.is_some())
+            .field("has_cache", &self.cache.is_some())
             .field(
                 "has_postmortem_markdown_reader",
                 &self.postmortem_markdown_reader.is_some(),
@@ -173,6 +178,7 @@ impl IncidentsHookDeps {
             workspace_messaging: WorkspaceMessagingRelay::new(),
             project_llm: ou_ai::ProjectLlmRelay::new(),
             call_transcripts: CallTranscriptsRelay::default(),
+            cache: None,
         }
     }
 
@@ -259,6 +265,13 @@ impl IncidentsHookDeps {
     #[must_use]
     pub fn with_call_transcripts(mut self, relay: CallTranscriptsRelay) -> Self {
         self.call_transcripts = relay;
+        self
+    }
+
+    /// These deps, remembering failed initial on-call run feed entries in `cache` for worker retry.
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.cache = Some(cache);
         self
     }
 }

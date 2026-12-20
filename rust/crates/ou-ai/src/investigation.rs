@@ -44,6 +44,7 @@ use crate::toolbox::{ClickHouseQueryClient, PgClickHouseToolExecutor, ToolCaller
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
+use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::PgService;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1598,7 +1599,7 @@ pub async fn decide_ai_first_responder_hold(
 
 /// Immediately releases any active AI first-responder holds (`status = 'Waiting' AND
 /// aiHoldOutcome = 'Holding'`) on `record_id` in PostgreSQL, transitioning them to
-/// `'Started'` with `aiHoldOutcome = 'Page now pressed'`, setting `pagingStartsAt = now`,
+/// `'Scheduled'` with `aiHoldOutcome = 'Page now pressed'`, setting `pagingStartsAt = now`,
 /// recording `pagingStartedEarlyReason`, and posting a feed entry (`#14463` Finding 6).
 pub async fn release_first_responder_holds_in_pg(
     pool: &PgPool,
@@ -1607,6 +1608,24 @@ pub async fn release_first_responder_holds_in_pg(
     record_id: Uuid,
     reason: &str,
     now: DateTime<Utc>,
+) -> Result<u64, String> {
+    release_first_responder_holds_in_pg_with_feed(
+        pool, project_id, is_alert, record_id, reason, now, None,
+    )
+    .await
+}
+
+/// Same as [`release_first_responder_holds_in_pg`], additionally relaying each released run
+/// into `ou-domain-incidents`' record feed (`RunFeedNews::StartedFromWaiting`) when `run_feed`
+/// is supplied (`#15932`).
+pub async fn release_first_responder_holds_in_pg_with_feed(
+    pool: &PgPool,
+    project_id: Uuid,
+    is_alert: bool,
+    record_id: Uuid,
+    reason: &str,
+    now: DateTime<Utc>,
+    run_feed: Option<&OnCallRunFeedRelay>,
 ) -> Result<u64, String> {
     let record_col = if is_alert {
         "triggeredByAlertId"
@@ -1627,20 +1646,28 @@ pub async fn release_first_responder_holds_in_pg(
              AND "{record_col}" = $2
              AND "status" = 'Waiting'
              AND "aiHoldOutcome" = 'Holding'
-             AND "deletedAt" IS NULL"#
+             AND "deletedAt" IS NULL
+           RETURNING "_id""#
     );
-    let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    let released_ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project_id)
         .bind(record_id)
         .bind(now)
         .bind(AI_HOLD_PAGE_NOW_PRESSED)
         .bind(&clipped_reason)
-        .execute(pool)
+        .fetch_all(pool)
         .await
         .map_err(|e| format!("failed to release AI first-responder holds: {e}"))?;
 
-    let started = res.rows_affected();
+    let started = u64::try_from(released_ids.len()).unwrap_or(0);
     if started > 0 {
+        if let Some(relay) = run_feed {
+            for run_id in &released_ids {
+                relay
+                    .tell_run(*run_id, OnCallRunFeedNews::StartedFromWaiting)
+                    .await;
+            }
+        }
         post_remediation_feed(
             pool,
             project_id,
