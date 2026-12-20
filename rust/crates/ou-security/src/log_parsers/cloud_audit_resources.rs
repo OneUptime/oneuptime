@@ -1899,6 +1899,25 @@ pub fn read_azure_activity_resource_ids(record: &JsObject) -> Vec<String> {
     ids.ids
 }
 
+/// `readAzureResourceLogResourceIds`: the cloud resource an Azure resource audit log record is
+/// about (`resourceId`) and the top-level resource it belongs to (storage account for blob service,
+/// SQL server for database).
+pub fn read_azure_resource_log_resource_ids(record: &JsObject) -> Vec<String> {
+    let mut ids = ResourceIds::default();
+    let raw = record.get("resourceId").or_else(|| {
+        record
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("resourceId"))
+            .map(|(_, v)| v)
+    });
+    if let Some(id) = normalize_azure_resource_id(&text(raw)) {
+        let top = get_azure_top_level_resource_id(&id);
+        ids.add(Some(id));
+        ids.add(top);
+    }
+    ids.ids
+}
+
 // ---------------------------------------------------------------------------
 // Google Cloud: the audit logs (CloudAuditResources.ts)
 // ---------------------------------------------------------------------------

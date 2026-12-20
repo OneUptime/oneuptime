@@ -16,6 +16,7 @@
 
 pub mod access_log_format;
 pub mod azure_activity;
+pub mod azure_resource;
 pub mod cef;
 pub mod cisco_asa;
 pub mod client_address_trust;
@@ -34,6 +35,7 @@ pub mod leef;
 pub mod log_line;
 pub mod log_line_check;
 pub mod ocsf;
+pub mod openstack_audit;
 pub mod palo_alto;
 pub mod request_outcome;
 pub mod scrubbed;
@@ -43,6 +45,8 @@ pub mod sensitive_file_probe;
 pub mod ssh;
 pub mod sudo;
 pub mod web_attack;
+pub mod windows;
+pub mod windows_record;
 
 pub use client_address_trust::{
     to_trusted_proxies, NetworkAddressBlock, TrustedProxies, NO_TRUSTED_PROXIES,
@@ -57,13 +61,22 @@ use crate::normalized_event::NormalizedEvent;
 
 type LogLineParser = fn(&SecurityLogLine) -> Vec<NormalizedEvent>;
 
-/// The ported parsers, in Node's order (`PARSERS` in `SecurityLogParser.ts`). Node's order is
-/// Kubernetes audit, CloudTrail, Google Cloud audit, Azure, OpenStack, Windows, CEF/LEEF, Palo
-/// Alto, FortiGate, Cisco ASA, SSH, sudo, web attacks; those not ported here are left out of
-/// it, never moved.
-const PARSERS: [LogLineParser; 9] = [
+/// Azure Activity/Entra and Azure Resource audit logs share the `{"records": [...]}` batch shape,
+/// so both run on every line (disjoint categories; one record is never both).
+fn parse_azure_exports(line: &SecurityLogLine) -> Vec<NormalizedEvent> {
+    let mut events = azure_activity::parse(line);
+    events.extend(azure_resource::parse(line));
+    events
+}
+
+/// All 15 security log formats, in Node's exact order (`PARSERS` in `SecurityLogParser.ts`).
+const PARSERS: [LogLineParser; 13] = [
     kubernetes_audit::parse,
     cloudtrail::parse,
+    google_cloud_audit::parse,
+    parse_azure_exports,
+    openstack_audit::parse,
+    windows::parse,
     security_device::parse,
     palo_alto::parse,
     fortigate::parse,
@@ -73,21 +86,9 @@ const PARSERS: [LogLineParser; 9] = [
     web_attack::parse,
 ];
 
-/// The formats [`parse_security_log_line`] reads. Lines of every other format make no event
-/// yet: the scan names them in its not-ported register.
+/// Every format [`parse_security_log_line`] reads (all 15 `SecurityLogFormat` variants).
 pub fn ported_security_log_formats() -> &'static [SecurityLogFormat] {
-    &[
-        SecurityLogFormat::SshSignIn,
-        SecurityLogFormat::Sudo,
-        SecurityLogFormat::KubernetesAudit,
-        SecurityLogFormat::AwsCloudTrail,
-        SecurityLogFormat::Cef,
-        SecurityLogFormat::Leef,
-        SecurityLogFormat::WebAttack,
-        SecurityLogFormat::PaloAlto,
-        SecurityLogFormat::FortiGate,
-        SecurityLogFormat::CiscoAsa,
-    ]
+    &SECURITY_LOG_FORMATS
 }
 
 /// `SecurityLogParser.parse`: the security events one log line holds.
@@ -161,69 +162,95 @@ pub fn security_log_prefilter() -> SecurityLogPrefilter {
         any_of.extend(markers.iter().map(|marker| (*marker).to_owned()));
     }
 
-    let mut groups: Vec<SecurityLogPrefilterGroup> = Vec::new();
+    let mut groups: Vec<SecurityLogPrefilterGroup> = vec![
+        // Kubernetes audit: refusals and shells into pods, from anyone.
+        SecurityLogPrefilterGroup {
+            requires: "audit.k8s.io/".to_owned(),
+            any_of: words(&[
+                "\"code\":401",
+                "\"code\":403",
+                "\"subresource\":\"exec\"",
+                "\"subresource\":\"attach\"",
+                "\"subresource\":\"portforward\"",
+            ]),
+            ..SecurityLogPrefilterGroup::default()
+        },
+        // Kubernetes audit: what changes who may do what, by anyone but the control plane.
+        SecurityLogPrefilterGroup {
+            requires: "audit.k8s.io/".to_owned(),
+            any_of: words(&[
+                "\"resource\":\"secrets\"",
+                "\"resource\":\"pods\"",
+                "\"resource\":\"roles\"",
+                "\"resource\":\"rolebindings\"",
+                "\"resource\":\"clusterroles\"",
+                "\"resource\":\"clusterrolebindings\"",
+                "\"resource\":\"serviceaccounts\"",
+                "\"resource\":\"mutatingwebhookconfigurations\"",
+                "\"resource\":\"validatingwebhookconfigurations\"",
+                "\"resource\":\"customresourcedefinitions\"",
+                "\"resource\":\"networkpolicies\"",
+                "\"resource\":\"namespaces\"",
+                "\"resource\":\"nodes\"",
+            ]),
+            none_of: words(&[
+                "\"username\":\"system:node:",
+                "\"username\":\"system:kube-",
+                "\"username\":\"system:apiserver\"",
+                "\"username\":\"system:serviceaccount:kube-system:",
+            ]),
+            unless_any_of: words(&[
+                "\"privileged\":true",
+                "\"hostpid\":true",
+                "\"hostnetwork\":true",
+                "\"hostipc\":true",
+            ]),
+            ..SecurityLogPrefilterGroup::default()
+        },
+        // CloudTrail: errors, console sign-ins, the root user and changes.
+        SecurityLogPrefilterGroup {
+            requires: "\"eventsource\"".to_owned(),
+            any_of: words(&[
+                "\"errorcode\"",
+                "\"consolelogin\"",
+                "\"type\":\"root\"",
+                "\"type\": \"root\"",
+                "\"readonly\":false",
+                "\"readonly\": false",
+                "\"readonly\":\"false\"",
+                "\"readonly\": \"false\"",
+            ]),
+            ..SecurityLogPrefilterGroup::default()
+        },
+        // Google Cloud audit logs: Admin Activity & Policy Denied whole; Data Access & System Event
+        // only for refusals, Workspace sign-ins, and log sink changes.
+        SecurityLogPrefilterGroup {
+            requires: google_cloud_audit::AUDIT_LOG_TYPE_MARKER.to_owned(),
+            any_of: vec![google_cloud_audit::AUDIT_LOG_TYPE_MARKER.to_owned()],
+            none_of: words(google_cloud_audit::GOOGLE_AUDIT_FILTERED_LOG_MARKERS),
+            unless_any_of: words(google_cloud_audit::GOOGLE_AUDIT_REFUSAL_MARKERS),
+            ..SecurityLogPrefilterGroup::default()
+        },
+        // Azure Activity Log & Entra ID diagnostic exports.
+        SecurityLogPrefilterGroup {
+            requires: "\"category\"".to_owned(),
+            any_of: azure_activity::azure_prefilter_words(),
+            ..SecurityLogPrefilterGroup::default()
+        },
+    ];
 
-    // Kubernetes audit: refusals and shells into pods, from anyone.
+    // Azure Key Vault, Storage, and Azure SQL resource audit logs.
+    groups.extend(azure_resource::azure_resource_log_prefilter_groups());
+
+    // OpenStack audit trail (oslo.messaging notifications).
     groups.push(SecurityLogPrefilterGroup {
-        requires: "audit.k8s.io/".to_owned(),
-        any_of: words(&[
-            "\"code\":401",
-            "\"code\":403",
-            "\"subresource\":\"exec\"",
-            "\"subresource\":\"attach\"",
-            "\"subresource\":\"portforward\"",
-        ]),
+        requires: openstack_audit::OPENSTACK_AUDIT_PREFILTER_REQUIRES.to_owned(),
+        any_of: words(openstack_audit::OPENSTACK_AUDIT_PREFILTER_WORDS),
         ..SecurityLogPrefilterGroup::default()
     });
 
-    // Kubernetes audit: what changes who may do what, by anyone but the control plane.
-    groups.push(SecurityLogPrefilterGroup {
-        requires: "audit.k8s.io/".to_owned(),
-        any_of: words(&[
-            "\"resource\":\"secrets\"",
-            "\"resource\":\"pods\"",
-            "\"resource\":\"roles\"",
-            "\"resource\":\"rolebindings\"",
-            "\"resource\":\"clusterroles\"",
-            "\"resource\":\"clusterrolebindings\"",
-            "\"resource\":\"serviceaccounts\"",
-            "\"resource\":\"mutatingwebhookconfigurations\"",
-            "\"resource\":\"validatingwebhookconfigurations\"",
-            "\"resource\":\"customresourcedefinitions\"",
-            "\"resource\":\"networkpolicies\"",
-            "\"resource\":\"namespaces\"",
-            "\"resource\":\"nodes\"",
-        ]),
-        none_of: words(&[
-            "\"username\":\"system:node:",
-            "\"username\":\"system:kube-",
-            "\"username\":\"system:apiserver\"",
-            "\"username\":\"system:serviceaccount:kube-system:",
-        ]),
-        unless_any_of: words(&[
-            "\"privileged\":true",
-            "\"hostpid\":true",
-            "\"hostnetwork\":true",
-            "\"hostipc\":true",
-        ]),
-        ..SecurityLogPrefilterGroup::default()
-    });
-
-    // CloudTrail: errors, console sign-ins, the root user and changes.
-    groups.push(SecurityLogPrefilterGroup {
-        requires: "\"eventsource\"".to_owned(),
-        any_of: words(&[
-            "\"errorcode\"",
-            "\"consolelogin\"",
-            "\"type\":\"root\"",
-            "\"type\": \"root\"",
-            "\"readonly\":false",
-            "\"readonly\": false",
-            "\"readonly\":\"false\"",
-            "\"readonly\": \"false\"",
-        ]),
-        ..SecurityLogPrefilterGroup::default()
-    });
+    // Windows Event Log providers (Security, Eventlog, SCM, Sysmon, Defender, PowerShell).
+    groups.extend(windows::windows_prefilter_groups());
 
     // A security product's CEF or LEEF record: a threat, something blocked or detected, a
     // sign-in, or a High severity - never an allowed connection.

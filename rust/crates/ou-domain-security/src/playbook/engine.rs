@@ -18,6 +18,7 @@
 use super::action::PlaybookAction;
 use super::actions::{self, said, StepContext};
 use super::condition::why_skipped;
+use super::containment::containment_entity_type;
 use super::escalate::{self, HoldDecision};
 use super::lines::{self, StepName};
 use super::one_step::{is_one_step_run, TRIGGER_ONEUPTIME_AI};
@@ -32,12 +33,14 @@ use ou_domain_platform::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
 };
 use ou_domain_platform::security_data_hooks::security_case_step_checks::request_check;
+use ou_domain_platform::security_playbook_containment::{Clouds, ConnectorTransport};
 use ou_domain_platform::security_playbook_decision::nudge_ai_look_now;
 use ou_domain_platform::security_signals::entities::ENTITY_IP_ADDRESS;
 use ou_markdown::{FeedMarkdown, MarkdownText};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -187,6 +190,8 @@ struct Progress<'a> {
     run_id: Uuid,
     results: Vec<StepResult>,
     threat_intel_matched: bool,
+    containment_transport: Option<Arc<dyn ConnectorTransport>>,
+    clouds: Option<Arc<Clouds>>,
 }
 
 impl Progress<'_> {
@@ -252,10 +257,25 @@ impl Ending {
 /// When its status cannot be read or written. A step that fails ends the run as failed, and says
 /// why on it.
 pub async fn execute_run(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
+    execute_run_with(deps, run_id, None, None).await
+}
+
+/// Runs the queued run `run_id` with optional test overrides for external
+/// containment product HTTP transport and cloud SDK clients.
+///
+/// # Errors
+///
+/// When its status cannot be read or written.
+pub async fn execute_run_with(
+    deps: &ExecutorDeps,
+    run_id: Uuid,
+    containment_transport: Option<Arc<dyn ConnectorTransport>>,
+    clouds: Option<Arc<Clouds>>,
+) -> Result<(), String> {
     if !move_run(&deps.pool, run_id, RunStatus::Queued, RunStatus::Running).await? {
         return Ok(());
     }
-    if let Err(error) = run_steps(deps, run_id).await {
+    if let Err(error) = run_steps(deps, run_id, containment_transport, clouds).await {
         tracing::error!("SecurityPlaybookEngine: run {run_id} failed: {error}");
         let error = if error.is_empty() {
             "The run stopped on an unexpected error.".to_string()
@@ -333,7 +353,12 @@ async fn is_running(pool: &PgPool, run_id: Uuid) -> Result<bool, String> {
     Ok(status.as_deref() == Some(RunStatus::Running.as_str()))
 }
 
-async fn run_steps(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
+async fn run_steps(
+    deps: &ExecutorDeps,
+    run_id: Uuid,
+    containment_transport: Option<Arc<dyn ConnectorTransport>>,
+    clouds: Option<Arc<Clouds>>,
+) -> Result<(), String> {
     let row = sqlx::query(
         r#"UPDATE "SecurityPlaybookRun" SET "startedAt" = COALESCE("startedAt", NOW())
            WHERE "_id" = $1 AND "deletedAt" IS NULL
@@ -375,6 +400,8 @@ async fn run_steps(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
         run_id,
         results: read_results(json("stepResults").as_ref(), &steps),
         threat_intel_matched: row.try_get("threatIntelMatched").ok().flatten() == Some(true),
+        containment_transport,
+        clouds,
     };
     for index in usize::try_from(next.unwrap_or(0).max(0)).unwrap_or(0)..steps.len() {
         // A person's Cancel takes effect between steps.
@@ -469,11 +496,12 @@ async fn take_step(
             }
         }
     }
-    // For taken steps that act on security entities (currently Block/Lift Address), choose the
-    // targets ahead of approval so an approver sees them — and skip if nothing is proposed.
+    // For steps that act on security entities (Block/Lift Address and external containment/undo),
+    // choose the targets ahead of approval so an approver sees them — and skip if nothing is
+    // proposed.
     let entity_type = match step.action {
         PlaybookAction::BlockAddress | PlaybookAction::LiftAddressBlock => Some(ENTITY_IP_ADDRESS),
-        _ => None,
+        other => containment_entity_type(other),
     };
     if let Some(entity_type) = entity_type {
         if progress.results[index].targets.is_none() {
@@ -697,6 +725,8 @@ async fn run_step(
         number: name.number,
         case: &case,
         targets: step_targets.as_deref(),
+        containment_transport: progress.containment_transport.clone(),
+        clouds: progress.clouds.clone(),
     };
     let outcome = actions::execute(&context).await;
     progress.threat_intel_matched |= outcome.threat_intel_matched;

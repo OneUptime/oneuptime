@@ -19,7 +19,7 @@
 
 use crate::js::trim as js_trim;
 use ou_sandbox::error::SandboxError;
-use ou_sandbox::js::regexp::JsRegExp;
+pub use ou_sandbox::js::regexp::JsRegExp;
 use std::collections::HashSet;
 
 /// The longest pattern compiled, in UTF-16 code units (`MAX_PATTERN_LENGTH`).

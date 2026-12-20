@@ -28,7 +28,7 @@ use super::analysis::analyze;
 use super::decision::{did_act, DecisionEntry, DecisionReason, SkipReason};
 use super::input::{DataTypeNamer, CUSTOM_DATA_TYPE_ID_PREFIX};
 use super::owners::planner::Planner;
-use super::owners::reader::{read_directory, read_owner_store};
+use super::owners::reader::{read_directory, read_owner_store, CodeOwnersFileCache};
 use super::plan::{
     decide_work, without_asking_verdict, Autonomy, ChangeFacts, Plan, ProposalKind, RuleFacts,
     RulesRead, Skip, Work, WorkDecision, ISSUES_PER_PROJECT_PER_DAY, ISSUES_PER_STORE_PER_DAY,
@@ -39,10 +39,12 @@ use super::proposals::{
     Proposal, ProposalIssue,
 };
 use super::rule_match::{rule_matches, RuleIssue};
+use super::scrub_action::{plan_scrub_telemetry, ScrubIssueContext};
 use crate::data_observability::data_type_catalog::DATA_TYPE_CATALOG;
-use crate::data_security::checks::NO_OWNER;
+use crate::data_security::checks::{is_telemetry_finding_check, NO_OWNER};
 use crate::data_security::reconciler::status;
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::ProjectLlm;
 use ou_db_pg::{find_table, InteractionProps, PgRow};
 use ou_workers::executors::support::ExecutorDeps;
@@ -78,6 +80,7 @@ pub struct Evaluation {
 #[derive(Debug, Clone)]
 struct EngineIssue {
     id: Uuid,
+    title: Option<String>,
     check_id: String,
     check_group: String,
     severity: String,
@@ -94,6 +97,7 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for EngineIssue {
         let data_type_ids: Option<Value> = row.try_get("dataTypeIds")?;
         Ok(Self {
             id: row.try_get("_id")?,
+            title: row.try_get("title")?,
             check_id: row.try_get("checkId")?,
             check_group: row
                 .try_get::<Option<String>, _>("checkGroup")?
@@ -112,11 +116,13 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for EngineIssue {
 #[derive(Debug, Clone)]
 struct EngineStore {
     id: Uuid,
+    name: String,
     kind: String,
     provider: String,
     environment: String,
     sensitivity: String,
     service_id: Option<Uuid>,
+    store_key: Option<String>,
     is_archived: bool,
     label_ids: Vec<String>,
 }
@@ -127,6 +133,9 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for EngineStore {
         let label_ids: Vec<Uuid> = row.try_get("labelIds")?;
         Ok(Self {
             id: row.try_get("_id")?,
+            name: row
+                .try_get::<Option<String>, _>("name")?
+                .unwrap_or_default(),
             kind: row.try_get("kind")?,
             provider: row
                 .try_get::<Option<String>, _>("provider")?
@@ -134,6 +143,7 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for EngineStore {
             environment: row.try_get("environment")?,
             sensitivity: row.try_get("sensitivity")?,
             service_id: row.try_get("serviceId")?,
+            store_key: row.try_get("storeKey")?,
             is_archived: row.try_get("isArchived")?,
             label_ids: label_ids.iter().map(Uuid::to_string).collect(),
         })
@@ -198,7 +208,7 @@ async fn read_issue(
     issue_id: Uuid,
 ) -> Result<Option<EngineIssue>, sqlx::Error> {
     sqlx::query_as(
-        r#"SELECT "_id", "checkId", "checkGroup", "severity", "status", "dataTypeIds",
+        r#"SELECT "_id", "title", "checkId", "checkGroup", "severity", "status", "dataTypeIds",
                   "dataStoreId", "reopenCount", "riskScore"
            FROM "DataSecurityIssue"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
@@ -215,8 +225,8 @@ async fn read_store(
     data_store_id: Uuid,
 ) -> Result<Option<EngineStore>, sqlx::Error> {
     sqlx::query_as(
-        r#"SELECT store."_id", store."kind", store."provider", store."environment",
-                  store."sensitivity", store."serviceId", store."isArchived",
+        r#"SELECT store."_id", store."name", store."kind", store."provider", store."environment",
+                  store."sensitivity", store."serviceId", store."storeKey", store."isArchived",
                   ARRAY(SELECT link."labelId" FROM "DataStoreLabel" link
                         JOIN "Label" label ON label."_id" = link."labelId" AND label."deletedAt" IS NULL
                         WHERE link."dataStoreId" = store."_id"
@@ -515,8 +525,10 @@ async fn daily_limit_reached(
 struct IssueContext<'a> {
     deps: &'a ExecutorDeps,
     llm: &'a dyn ProjectLlm,
+    code_tasks: Option<&'a CodeTaskApiState>,
     project_id: Uuid,
     issue: &'a EngineIssue,
+    store: &'a EngineStore,
     namer: &'a DataTypeNamer,
     /// The LLM provider the deciding AI rules pick for the work; empty for the project's own.
     llm_provider_id: &'a str,
@@ -525,10 +537,12 @@ struct IssueContext<'a> {
 }
 
 /// `DataSecurityAiActions.forWork(work)` filtered by `appliesToCheck`: the kinds of change of a
-/// work this server can plan for an issue of `check_id`. Node's other action for one issue, the
-/// scrub rules of a telemetry issue, is not ported.
+/// work planned for an issue of `check_id`.
 fn actions_for(work: Work, check_id: &str) -> Vec<ProposalKind> {
     match work {
+        Work::Contain if is_telemetry_finding_check(check_id) => {
+            vec![ProposalKind::ScrubTelemetry]
+        }
         Work::Judge if check_id == NO_OWNER => vec![ProposalKind::SetStoreOwners],
         _ => Vec::new(),
     }
@@ -538,6 +552,23 @@ fn actions_for(work: Work, check_id: &str) -> Vec<ProposalKind> {
 /// read that failed.
 async fn plan_action(ctx: &IssueContext<'_>, kind: ProposalKind) -> Result<PlanOutcome, String> {
     match kind {
+        ProposalKind::ScrubTelemetry => {
+            let scrub_ctx = ScrubIssueContext {
+                project_id: ctx.project_id,
+                issue_id: ctx.issue.id,
+                check_id: &ctx.issue.check_id,
+                issue_title: ctx.issue.title.as_deref(),
+                data_store_id: ctx.store.id,
+                store_name: &ctx.store.name,
+                store_kind: &ctx.store.kind,
+                store_service_id: ctx.store.service_id,
+                store_key: ctx.store.store_key.as_deref(),
+                namer: ctx.namer,
+                llm_provider_id: ctx.llm_provider_id,
+                now: ctx.now,
+            };
+            Box::pin(plan_scrub_telemetry(ctx.deps, ctx.llm, &scrub_ctx)).await
+        }
         ProposalKind::SetStoreOwners => {
             let pool = &ctx.deps.pool;
             let failed = |error: sqlx::Error| error.to_string();
@@ -551,13 +582,15 @@ async fn plan_action(ctx: &IssueContext<'_>, kind: ProposalKind) -> Result<PlanO
             let planner = Planner {
                 deps: ctx.deps,
                 llm: ctx.llm,
+                code_tasks: ctx.code_tasks,
                 project_id: ctx.project_id,
                 directory: &directory,
                 namer: ctx.namer,
                 llm_provider_id: ctx.llm_provider_id,
             };
+            let mut code_owners_cache = CodeOwnersFileCache::default();
             // "Nobody owns this sensitive store" fails only on a sensitive one.
-            Box::pin(planner.plan(&store, true, None)).await
+            Box::pin(planner.plan(&store, true, None, &mut code_owners_cache)).await
         }
         other => Ok(PlanOutcome::Nothing(format!(
             "{}-not-planned-for-an-issue",
@@ -567,7 +600,7 @@ async fn plan_action(ctx: &IssueContext<'_>, kind: ProposalKind) -> Result<PlanO
 }
 
 /// `proposeChange`: a change an action planned, proposed - or made, where the verdict lets it run
-/// without asking, which no change this server plans does.
+/// without asking.
 async fn propose_planned(
     ctx: &IssueContext<'_>,
     kind: ProposalKind,
@@ -599,12 +632,15 @@ async fn propose_planned(
                 risk_score: i64::from(ctx.issue.risk_score),
             }),
             data_store_id: Some(ctx.issue.data_store_id),
+            group_id: None,
             kind,
             change,
             work: decision,
             verdict,
             risk_score: None,
             now: ctx.now,
+            code_tasks: ctx.code_tasks,
+            clouds: None,
         },
     )
     .await
@@ -716,12 +752,13 @@ async fn record(
 pub async fn evaluate_issue(
     deps: &ExecutorDeps,
     llm: &dyn ProjectLlm,
+    code_tasks: Option<&CodeTaskApiState>,
     project_id: Uuid,
     issue_id: Uuid,
     now: DateTime<Utc>,
 ) -> Option<Evaluation> {
     let mut read: Option<EngineIssue> = None;
-    match evaluate(deps, llm, project_id, issue_id, now, &mut read).await {
+    match evaluate(deps, llm, code_tasks, project_id, issue_id, now, &mut read).await {
         Ok(evaluation) => evaluation,
         Err(error) => {
             tracing::error!("DataSecurity AI: could not work on issue {issue_id} of project {project_id}: {error}");
@@ -747,6 +784,7 @@ pub async fn evaluate_issue(
 async fn evaluate(
     deps: &ExecutorDeps,
     llm: &dyn ProjectLlm,
+    code_tasks: Option<&CodeTaskApiState>,
     project_id: Uuid,
     issue_id: Uuid,
     now: DateTime<Utc>,
@@ -829,6 +867,7 @@ async fn evaluate(
         analyze(
             deps,
             llm,
+            code_tasks,
             project_id,
             issue.id,
             &namer,
@@ -847,8 +886,10 @@ async fn evaluate(
     let ctx = IssueContext {
         deps,
         llm,
+        code_tasks,
         project_id,
         issue: &issue,
+        store: &store,
         namer: &namer,
         llm_provider_id: &plan.llm_provider_id,
         require_two_approvals: switches.require_two_approvals,
@@ -867,13 +908,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_owners_of_a_store_with_none_are_planned_for_one_issue() {
+    fn actions_match_owner_and_telemetry_checks() {
         assert_eq!(
             actions_for(Work::Judge, NO_OWNER),
             vec![ProposalKind::SetStoreOwners]
         );
         assert!(actions_for(Work::Judge, "public-access").is_empty());
-        // Node's scrub rules of a telemetry issue are not ported: Contain plans nothing.
+        assert_eq!(
+            actions_for(Work::Contain, "sensitive-data-in-telemetry"),
+            vec![ProposalKind::ScrubTelemetry]
+        );
+        assert_eq!(
+            actions_for(Work::Contain, "secrets-in-telemetry"),
+            vec![ProposalKind::ScrubTelemetry]
+        );
         assert!(actions_for(Work::Contain, NO_OWNER).is_empty());
         assert!(actions_for(Work::Fix, NO_OWNER).is_empty());
     }

@@ -10,6 +10,9 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt as _;
+use ou_ai::incidents_tool_reads::{
+    install_incidents_tool_reader, IncidentsToolRead, IncidentsToolReader,
+};
 use ou_ai::store::{AiPipelineStore, PgAiPipelinesStore};
 use ou_ai::*;
 use ou_base_api::{
@@ -17,7 +20,7 @@ use ou_base_api::{
 };
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
-    PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
 };
 use serde_json::{json, Value};
@@ -439,11 +442,18 @@ async fn nothing_is_made_for_a_call_that_is_refused() -> TestResult {
             StatusCode::BAD_REQUEST,
             "Unknown setup action \"drop_database\". It is one of: set_up_website_monitoring, set_up_monitor, set_up_service_monitor, set_up_slo, apply_setup_health_fix, set_up_paging, add_to_on_call_policy, invite_people, set_how_to_reach_me, publish_status_page, add_monitors_to_status_page, who_is_told.",
         ),
+        // Action-specific API key refusals for invite_people and set_how_to_reach_me.
         (
-            Caller::Person(f.owner),
-            json!({ "action": "set_up_paging", "arguments": {} }),
-            StatusCode::BAD_REQUEST,
-            "set_up_paging cannot run on this server yet: it has not been ported. Nothing was set up. It is tracked in https://github.com/OneUptime/oneuptime/issues/15674.",
+            Caller::ApiKey,
+            json!({ "action": "invite_people", "arguments": { "emails": ["ana@acme.test"] } }),
+            StatusCode::FORBIDDEN,
+            "invite_people sends each invitation in the name of the person signed in to OneUptime: the email says who invited them, and a reply reaches that person. A project API key is not a person, so it cannot invite anyone. Connect this MCP client by signing in to OneUptime (OAuth) to invite people.",
+        ),
+        (
+            Caller::ApiKey,
+            json!({ "action": "set_how_to_reach_me", "arguments": { "steps": [{ "by": "email" }] } }),
+            StatusCode::FORBIDDEN,
+            "set_how_to_reach_me sets how pages reach the person signed in to OneUptime: their own How to Reach Me. A project API key is not a person, so there is nobody whose How to Reach Me it could set. Connect this MCP client by signing in to OneUptime (OAuth) as the person to be reached.",
         ),
         (
             Caller::Person(f.owner),
@@ -483,5 +493,716 @@ async fn an_action_whose_product_is_switched_off_is_refused_before_anything_is_r
     assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
     assert!(error_of(&answer).contains("Monitors"), "{answer}");
     assert!(f.monitors().await?.is_empty());
+    Ok(())
+}
+
+#[derive(Debug)]
+struct StaticIncidentsReader {
+    monitor_id: Uuid,
+}
+
+#[async_trait]
+impl IncidentsToolReader for StaticIncidentsReader {
+    async fn setup_health(
+        &self,
+        _project_id: Uuid,
+        _props: &InteractionProps,
+        _include_dismissed: bool,
+    ) -> Result<IncidentsToolRead, String> {
+        Ok(IncidentsToolRead {
+            text: "{}".to_string(),
+            row_count: 0,
+            found_monitor: None,
+        })
+    }
+
+    async fn who_is_told(
+        &self,
+        _project_id: Uuid,
+        _props: &InteractionProps,
+        monitor: &str,
+    ) -> Result<IncidentsToolRead, String> {
+        Ok(IncidentsToolRead {
+            text: format!(
+                "Website monitor \"{monitor}\" opens a Critical incident and pages Primary."
+            ),
+            row_count: 1,
+            found_monitor: Some(self.monitor_id),
+        })
+    }
+}
+
+#[tokio::test]
+async fn apply_setup_health_fix_turns_on_channel_and_creates_on_call_rules() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool, None).await?;
+
+    // 1. turn_on_channel flips Project.enableSmsNotifications from false to true.
+    sqlx::query(r#"UPDATE "Project" SET "enableSmsNotifications" = FALSE WHERE "_id" = $1"#)
+        .bind(f.project)
+        .execute(&f.pool)
+        .await?;
+    let (status, answer) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({
+                "action": "apply_setup_health_fix",
+                "arguments": { "fix": "turn_on_channel", "channel": "sms" }
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["action"], "apply_setup_health_fix");
+    let enabled: bool =
+        sqlx::query_scalar(r#"SELECT "enableSmsNotifications" FROM "Project" WHERE "_id" = $1"#)
+            .bind(f.project)
+            .fetch_one(&f.pool)
+            .await?;
+    assert!(enabled, "SMS notifications must be turned on");
+
+    // Repeating turn_on_channel refuses: already enabled.
+    let (status, again) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({
+                "action": "apply_setup_health_fix",
+                "arguments": { "fix": "turn_on_channel", "channel": "sms" }
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{again}");
+    assert!(
+        error_of(&again).starts_with("Nothing was set up:"),
+        "{again}"
+    );
+
+    // 2. create_on_call_rule creates catch-all IncidentOnCallRule and AlertOnCallRule.
+    let policy_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", version, "projectId", name, slug)
+           VALUES ($1, 1, $2, 'Primary', $3)"#,
+    )
+    .bind(policy_id)
+    .bind(f.project)
+    .bind(format!("primary-{}", policy_id.simple()))
+    .execute(&f.pool)
+    .await?;
+
+    let (status, answer) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({
+                "action": "apply_setup_health_fix",
+                "arguments": { "fix": "create_on_call_rule", "policy": "Primary" }
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let inc_rules: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentOnCallRuleOnCallDutyPolicy"
+           WHERE "onCallDutyPolicyId" = $1"#,
+    )
+    .bind(policy_id)
+    .fetch_one(&f.pool)
+    .await?;
+    let alert_rules: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "AlertOnCallRuleOnCallDutyPolicy"
+           WHERE "onCallDutyPolicyId" = $1"#,
+    )
+    .bind(policy_id)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(inc_rules, 1);
+    assert_eq!(alert_rules, 1);
+
+    // Repeating catch-all refuses: already covered.
+    let (status, again) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({
+                "action": "apply_setup_health_fix",
+                "arguments": { "fix": "create_on_call_rule", "policy": "Primary" }
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{again}");
+    assert!(
+        error_of(&again).starts_with("Nothing was set up:"),
+        "{again}"
+    );
+
+    // A caller without permission is refused with 403.
+    let (status, refused) = f
+        .run(
+            Caller::Person(f.reader),
+            json!({
+                "action": "apply_setup_health_fix",
+                "arguments": { "fix": "turn_on_channel", "channel": "call" }
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn set_how_to_reach_me_writes_all_four_rule_types_and_preserves_archived_and_custom_rules(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool, None).await?;
+
+    // Seed verified email, verified SMS, and unverified Call for f.owner.
+    let email_id = Uuid::new_v4();
+    let sms_id = Uuid::new_v4();
+    let call_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserEmail" ("_id", version, "projectId", "userId", email, "isVerified", "isAddedByAdmin", "verificationCode", "verificationFailedAttempts")
+           VALUES ($1, 1, $2, $3, 'owner@example.test', TRUE, FALSE, '000000', 0)"#,
+    )
+    .bind(email_id)
+    .bind(f.project)
+    .bind(f.owner)
+    .execute(&f.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserSMS" ("_id", version, "projectId", "userId", phone, "isVerified", "isAddedByAdmin", "verificationCode", "verificationFailedAttempts")
+           VALUES ($1, 1, $2, $3, '+15550001111', TRUE, FALSE, '000000', 0)"#,
+    )
+    .bind(sms_id)
+    .bind(f.project)
+    .bind(f.owner)
+    .execute(&f.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserCall" ("_id", version, "projectId", "userId", phone, "isVerified", "isAddedByAdmin", "verificationCode", "verificationFailedAttempts")
+           VALUES ($1, 1, $2, $3, '+15550002222', FALSE, FALSE, '000000', 0)"#,
+    )
+    .bind(call_id)
+    .bind(f.project)
+    .bind(f.owner)
+    .execute(&f.pool)
+    .await?;
+
+    // Seed an archived incident severity with a preserved rule, and a custom channel rule.
+    let archived_sev = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", version, "projectId", name, slug, color, "order", "isArchived")
+           VALUES ($1, 1, $2, 'Retired', $3, '#999999', 9, TRUE)"#,
+    )
+    .bind(archived_sev)
+    .bind(f.project)
+    .bind(format!("retired-{}", archived_sev.simple()))
+    .execute(&f.pool)
+    .await?;
+    let preserved_archived_rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationRule" ("_id", version, "projectId", "userId", "ruleType", "incidentSeverityId", "userEmailId", "notifyAfterMinutes", "repeatEveryMinutes", "pushNotificationLevel")
+           VALUES ($1, 1, $2, $3, 'When incident on-call policy is executed', $4, $5, 0, 0, 'Critical')"#,
+    )
+    .bind(preserved_archived_rule)
+    .bind(f.project)
+    .bind(f.owner)
+    .bind(archived_sev)
+    .bind(email_id)
+    .execute(&f.pool)
+    .await?;
+
+    let custom_channel = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CustomNotificationChannel" ("_id", version, name, transport, secret, "mqttRetain")
+           VALUES ($1, 1, 'Pager Relay', 'Webhook', 'sec', FALSE)"#,
+    )
+    .bind(custom_channel)
+    .execute(&f.pool)
+    .await?;
+    let active_inc_sev: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "IncidentSeverity" WHERE "projectId" = $1 AND "isArchived" = FALSE LIMIT 1"#,
+    )
+    .bind(f.project)
+    .fetch_one(&f.pool)
+    .await?;
+    let preserved_custom_rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationRule" ("_id", version, "projectId", "userId", "ruleType", "incidentSeverityId", "customNotificationChannelId", "notifyAfterMinutes", "repeatEveryMinutes", "pushNotificationLevel")
+           VALUES ($1, 1, $2, $3, 'When incident on-call policy is executed', $4, $5, 0, 0, 'Critical')"#,
+    )
+    .bind(preserved_custom_rule)
+    .bind(f.project)
+    .bind(f.owner)
+    .bind(active_inc_sev)
+    .bind(custom_channel)
+    .execute(&f.pool)
+    .await?;
+
+    // Unverified-only channel is refused before saving anything.
+    let (status, refused) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({
+                "action": "set_how_to_reach_me",
+                "arguments": { "steps": [{ "by": "call", "afterMinutes": 0 }] }
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(
+        error_of(&refused).starts_with("Nothing was set up:"),
+        "{refused}"
+    );
+
+    // Save SMS at once, then Email after 5 minutes.
+    let (status, answer) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({
+                "action": "set_how_to_reach_me",
+                "arguments": {
+                    "steps": [
+                        { "by": "sms", "afterMinutes": 0 },
+                        { "by": "email", "afterMinutes": 5 }
+                    ]
+                }
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["action"], "set_how_to_reach_me");
+    assert_eq!(answer["title"], "Set how pages reach you");
+
+    // 4 rule types x 1 active severity x 2 channels = 8 managed rules, plus 2 preserved rules = 10.
+    let sms_rules: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "UserNotificationRule"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "userSmsId" = $3
+             AND "notifyAfterMinutes" = 0 AND "deletedAt" IS NULL"#,
+    )
+    .bind(f.project)
+    .bind(f.owner)
+    .bind(sms_id)
+    .fetch_one(&f.pool)
+    .await?;
+    let email_rules: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "UserNotificationRule"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "userEmailId" = $3
+             AND "notifyAfterMinutes" = 5 AND "deletedAt" IS NULL"#,
+    )
+    .bind(f.project)
+    .bind(f.owner)
+    .bind(email_id)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(sms_rules, 4);
+    assert_eq!(email_rules, 4);
+
+    // Archived severity rule and custom channel rule are preserved intact.
+    let preserved: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "UserNotificationRule"
+           WHERE "_id" IN ($1, $2) AND "deletedAt" IS NULL"#,
+    )
+    .bind(preserved_archived_rule)
+    .bind(preserved_custom_rule)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(preserved, 2);
+
+    // Repeating the identical ladder is refused cleanly.
+    let (status, again) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({
+                "action": "set_how_to_reach_me",
+                "arguments": {
+                    "steps": [
+                        { "by": "sms", "afterMinutes": 0 },
+                        { "by": "email", "afterMinutes": 5 }
+                    ]
+                }
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{again}");
+    assert!(
+        error_of(&again).starts_with("Nothing was set up:"),
+        "{again}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn add_monitors_to_status_page_adds_new_and_skips_already_shown() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool, None).await?;
+
+    let op_status: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "MonitorStatus" WHERE "projectId" = $1 AND "isOperationalState" = TRUE LIMIT 1"#,
+    )
+    .bind(f.project)
+    .fetch_one(&f.pool)
+    .await?;
+    let web_id = Uuid::new_v4();
+    let api_id = Uuid::new_v4();
+    for (id, name) in [(web_id, "Web"), (api_id, "API")] {
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
+               VALUES ($1, 1, $2, $3, $4, 'Website', $5)"#,
+        )
+        .bind(id)
+        .bind(f.project)
+        .bind(name)
+        .bind(format!("{}-{}", name.to_lowercase(), id.simple()))
+        .bind(op_status)
+        .execute(&f.pool)
+        .await?;
+    }
+    let page_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" ("_id", version, "projectId", name, slug)
+           VALUES ($1, 1, $2, 'Acme Status', $3)"#,
+    )
+    .bind(page_id)
+    .bind(f.project)
+    .bind(format!("acme-status-{}", page_id.simple()))
+    .execute(&f.pool)
+    .await?;
+    // Web is already shown on the page.
+    sqlx::query(
+        r#"INSERT INTO "StatusPageResource" ("_id", version, "projectId", "statusPageId", "monitorId", "displayName", "order")
+           VALUES ($1, 1, $2, $3, $4, 'Web', 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(f.project)
+    .bind(page_id)
+    .bind(web_id)
+    .execute(&f.pool)
+    .await?;
+
+    let (status, answer) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({
+                "action": "add_monitors_to_status_page",
+                "arguments": { "statusPage": "Acme Status", "monitors": ["Web", "API"] }
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["action"], "add_monitors_to_status_page");
+    let shown: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "StatusPageResource"
+           WHERE "statusPageId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(page_id)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(shown, 2, "API added and Web not duplicated");
+
+    // Second identical call leaves existing resources untouched and reports both already shown.
+    let (status, again) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({
+                "action": "add_monitors_to_status_page",
+                "arguments": { "statusPage": "Acme Status", "monitors": ["Web", "API"] }
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert!(
+        again["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("Nothing was added to the status page \"Acme Status\"")),
+        "{again}"
+    );
+    let shown_after: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "StatusPageResource"
+           WHERE "statusPageId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(page_id)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(shown_after, 2);
+
+    // Unknown status page is refused cleanly with 400.
+    let (status, missing) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({
+                "action": "add_monitors_to_status_page",
+                "arguments": { "statusPage": "No Such Page", "monitors": ["Web"] }
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing}");
+    assert!(
+        error_of(&missing).starts_with("Nothing was set up:"),
+        "{missing}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn add_to_on_call_policy_adds_to_level_one_and_creates_escalation_level() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool, None).await?;
+
+    // Give f.reader a display name and seed an SRE team.
+    sqlx::query(r#"UPDATE "User" SET name = 'Ana' WHERE "_id" = $1"#)
+        .bind(f.reader)
+        .execute(&f.pool)
+        .await?;
+    let sre_team = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", version, "projectId", name, slug)
+           VALUES ($1, 1, $2, 'SRE', $3)"#,
+    )
+    .bind(sre_team)
+    .bind(f.project)
+    .bind(format!("sre-{}", sre_team.simple()))
+    .execute(&f.pool)
+    .await?;
+
+    let policy_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", version, "projectId", name, slug)
+           VALUES ($1, 1, $2, 'Primary', $3)"#,
+    )
+    .bind(policy_id)
+    .bind(f.project)
+    .bind(format!("primary-{}", policy_id.simple()))
+    .execute(&f.pool)
+    .await?;
+    let level1_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyEscalationRule" ("_id", version, "projectId", "onCallDutyPolicyId", name, "order", "escalateAfterInMinutes")
+           VALUES ($1, 1, $2, $3, 'Level 1', 1, 30)"#,
+    )
+    .bind(level1_id)
+    .bind(f.project)
+    .bind(policy_id)
+    .execute(&f.pool)
+    .await?;
+
+    // Add Ana and SRE team to Level 1.
+    let (status, answer) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({
+                "action": "add_to_on_call_policy",
+                "arguments": {
+                    "policy": "Primary",
+                    "alsoPage": ["Ana"],
+                    "teams": ["SRE"]
+                }
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["action"], "add_to_on_call_policy");
+    let rule_users: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "OnCallDutyPolicyEscalationRuleUser"
+           WHERE "onCallDutyPolicyEscalationRuleId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(level1_id)
+    .bind(f.reader)
+    .fetch_one(&f.pool)
+    .await?;
+    let rule_teams: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "OnCallDutyPolicyEscalationRuleTeam"
+           WHERE "onCallDutyPolicyEscalationRuleId" = $1 AND "teamId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(level1_id)
+    .bind(sre_team)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(rule_users, 1);
+    assert_eq!(rule_teams, 1);
+
+    // Repeating Level 1 addition refuses: already paged there.
+    let (status, again) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({
+                "action": "add_to_on_call_policy",
+                "arguments": {
+                    "policy": "Primary",
+                    "alsoPage": ["Ana"],
+                    "teams": ["SRE"]
+                }
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{again}");
+    assert!(
+        error_of(&again).starts_with("Nothing was set up:"),
+        "{again}"
+    );
+
+    // Add a new Level 2 with includeMe + afterMinutes = 10.
+    let (status, answer) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({
+                "action": "add_to_on_call_policy",
+                "arguments": {
+                    "policy": "Primary",
+                    "includeMe": true,
+                    "level": 2,
+                    "afterMinutes": 10
+                }
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let level1_wait: i32 = sqlx::query_scalar(
+        r#"SELECT "escalateAfterInMinutes" FROM "OnCallDutyPolicyEscalationRule" WHERE "_id" = $1"#,
+    )
+    .bind(level1_id)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(level1_wait, 10);
+    let level2_row = sqlx::query(
+        r#"SELECT "_id", name FROM "OnCallDutyPolicyEscalationRule"
+           WHERE "onCallDutyPolicyId" = $1 AND "order" = 2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(policy_id)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(level2_row.try_get::<String, _>("name")?, "Level 2");
+    Ok(())
+}
+
+#[tokio::test]
+async fn invite_people_checks_validation_duplicates_and_scim_push_groups() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool, None).await?;
+
+    // Invalid email is refused cleanly.
+    let (status, refused) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({ "action": "invite_people", "arguments": { "emails": ["not-an-email"] } }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(
+        error_of(&refused).starts_with("Nothing was set up:"),
+        "{refused}"
+    );
+
+    // Email of an existing member is refused cleanly.
+    let owner_email: String = sqlx::query_scalar(r#"SELECT email FROM "User" WHERE "_id" = $1"#)
+        .bind(f.owner)
+        .fetch_one(&f.pool)
+        .await?;
+    let (status, refused) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({ "action": "invite_people", "arguments": { "emails": [owner_email] } }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(
+        error_of(&refused).contains("in this project already"),
+        "{refused}"
+    );
+
+    // Without a Members team carrying ProjectMember permission, invite_people refuses cleanly.
+    let (status, no_team) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({ "action": "invite_people", "arguments": { "emails": ["new-person@acme.test"] } }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{no_team}");
+    assert!(
+        error_of(&no_team).contains("no team could be picked"),
+        "{no_team}"
+    );
+
+    // Seed a Members team with ProjectMember permission so default team selection succeeds.
+    let members_team = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", version, "projectId", name, slug)
+           VALUES ($1, 1, $2, 'Members', $3)"#,
+    )
+    .bind(members_team)
+    .bind(f.project)
+    .bind(format!("members-{}", members_team.simple()))
+    .execute(&f.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", version, "projectId", "teamId", permission, "isBlockPermission", scope)
+           VALUES ($1, 1, $2, $3, 'ProjectMember', FALSE, 'All')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(f.project)
+    .bind(members_team)
+    .execute(&f.pool)
+    .await?;
+
+    // SCIM Push Groups enabled refuses invitations before writing anything.
+    sqlx::query(
+        r#"INSERT INTO "ProjectSCIM" ("_id", version, "projectId", name, "bearerToken", "enablePushGroups")
+           VALUES ($1, 1, $2, 'Okta SCIM', 'tok', TRUE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(f.project)
+    .execute(&f.pool)
+    .await?;
+    let (status, refused) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({ "action": "invite_people", "arguments": { "emails": ["new-person@acme.test"] } }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(error_of(&refused).contains("SCIM"), "{refused}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn who_is_told_answers_person_api_key_and_read_only_connection_and_checks_permissions_and_product(
+) -> TestResult {
+    let monitor_id = Uuid::new_v4();
+    let _ = install_incidents_tool_reader(Arc::new(StaticIncidentsReader { monitor_id }));
+
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool.clone(), None).await?;
+    let body = json!({
+        "action": "who_is_told",
+        "arguments": { "monitor": "Checkout" }
+    });
+
+    // Person, project API key, and read-only MCP connection are all allowed for who_is_told.
+    for caller in [
+        Caller::Person(f.owner),
+        Caller::ApiKey,
+        Caller::ReadOnlyConnection,
+    ] {
+        let (status, answer) = f.run(caller, body.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{caller:?}: {answer}");
+        assert_eq!(answer["action"], "who_is_told");
+        assert_eq!(answer["details"], json!([]));
+        assert!(
+            answer["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("Checkout")),
+            "{answer}"
+        );
+        assert!(
+            answer["record"]["type"] == "MonitorView"
+                && answer["record"]["params"]["monitorId"].is_string(),
+            "{answer}"
+        );
+    }
+
+    // Reader without ReadMonitor permission is refused with 403.
+    let (status, refused) = f.run(Caller::Person(f.reader), body.clone()).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+
+    // When Monitors product is switched off, who_is_told is refused with 403.
+    let f_off = fixture(pool, Some("StatusPages,Incidents")).await?;
+    let (status, refused) = f_off.run(Caller::Person(f_off.owner), body).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert!(error_of(&refused).contains("Monitors"), "{refused}");
     Ok(())
 }

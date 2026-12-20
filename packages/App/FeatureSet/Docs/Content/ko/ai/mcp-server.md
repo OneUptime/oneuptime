@@ -369,15 +369,6 @@ curl https://oneuptime.com/mcp/health
 curl https://oneuptime.com/mcp/tools
 ```
 
-## 아직 제공되지 않는 도구
-
-이 서버는 OneUptime MCP 서버의 다음 도구를 아직 제공하지 않습니다. 이 도구들은 목록에 나오지 않으며, 이름으로 호출하는 클라이언트에는 아무 작업도 하지 않았다는 것과 그 도구가 기다리는 것을 어느 이슈에서 추적하는지 알려 줍니다.
-
-- **설정**: `apply_setup_health_fix`, `set_up_paging`, `add_to_on_call_policy`, `invite_people`, `set_how_to_reach_me`, `add_monitors_to_status_page`, `who_is_told`, AI에게 질문의 설정 작업이 아직 이식되지 않았습니다 ([issue 15674](https://github.com/OneUptime/oneuptime/issues/15674))
-- **데이터 보안**: `query_data_security_proposals`, `draft_data_security_rule`, `scrub_data_security_finding`, `judge_data_security_finding`, `change_data_security_issue`, `set_data_store_owners`, `save_data_security_rule`, `respond_on_data_store`, `fix_data_security_issue_with_ai`, `decide_data_security_proposal`, AI에게 질문의 데이터 보안 작업이 아직 이식되지 않았습니다 ([issue 14516](https://github.com/OneUptime/oneuptime/issues/14516))
-
-이 페이지에서 말하는 다른 모든 도구는 작동합니다.
-
 ## 인시던트 대응을 위한 도구
 
 레코드 종류별 도구 외에도, 서버에는 인시던트와 경고에 대응하기 위해 만든 도구가 있습니다:

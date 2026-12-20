@@ -369,15 +369,6 @@ curl https://oneuptime.com/mcp/health
 curl https://oneuptime.com/mcp/tools
 ```
 
-## 尚未提供的工具
-
-此伺服器尚未提供 OneUptime 的 MCP 伺服器的以下工具。它們不會被列出；依名稱呼叫其中某個工具的用戶端會被告知沒有執行任何操作，以及該工具在等待什麼、由哪個 issue 追蹤。
-
-- **設定**：`apply_setup_health_fix`、`set_up_paging`、`add_to_on_call_policy`、`invite_people`、`set_how_to_reach_me`、`add_monitors_to_status_page`、`who_is_told`，它們對應的詢問 AI 設定動作尚未移植（[issue 15674](https://github.com/OneUptime/oneuptime/issues/15674)）
-- **資料安全**：`query_data_security_proposals`、`draft_data_security_rule`、`scrub_data_security_finding`、`judge_data_security_finding`、`change_data_security_issue`、`set_data_store_owners`、`save_data_security_rule`、`respond_on_data_store`、`fix_data_security_issue_with_ai`、`decide_data_security_proposal`，它們對應的詢問 AI 資料安全操作尚未移植（[issue 14516](https://github.com/OneUptime/oneuptime/issues/14516)）
-
-本頁提到的其他所有工具皆可使用。
-
 ## 用於事件應變的工具
 
 除了每種記錄的工具之外，伺服器還有專為應變事件和警示而打造的工具：

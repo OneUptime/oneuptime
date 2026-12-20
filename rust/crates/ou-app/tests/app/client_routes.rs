@@ -72,22 +72,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-case/{}/ai-response/actions/{}/decline", "#14511"),
     ("POST", "/api/security-case/{}/ai-response/start", "#14511"),
     ("POST", "/api/security-case/{}/ai-triage/start", "#14511"),
-    // #14516: Data Security, which refuses (ou_app::not_ported).
-    ("POST", "/api/data-security-custom-data-type/draft-with-ai", "#14516"),
-    ("POST", "/api/data-security-issue-group/{}/fix", "#14516"),
-    ("POST", "/api/data-security-issue-group/{}/fix-plan", "#14516"),
-    ("POST", "/api/data-security-issue/{}/analysis", "#14516"),
-    ("POST", "/api/data-security-issue/{}/code-fix", "#14516"),
-    ("POST", "/api/data-security-issue/{}/explain", "#14516"),
-    ("POST", "/api/data-security-issue/{}/fix-plan", "#14516"),
-    ("POST", "/api/data-security-issue/{}/fix-with-ai", "#14516"),
-    ("POST", "/api/data-security/audit-evidence", "#14516"),
-    ("POST", "/api/data-security/audit-evidence/draft", "#14516"),
-    ("POST", "/api/data-security/audit-evidence/edit", "#14516"),
-    ("POST", "/api/data-store/{}/draft-record", "#14516"),
-    ("POST", "/api/data-store/{}/impact-assessment", "#14516"),
-    ("POST", "/api/data-store/{}/impact-assessment/draft", "#14516"),
-    ("POST", "/api/data-store/{}/impact-assessment/edit", "#14516"),
 ];
 
 /// The routes the clients call that the Enterprise Edition's module serves

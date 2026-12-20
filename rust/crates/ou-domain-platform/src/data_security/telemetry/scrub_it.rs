@@ -10,9 +10,10 @@
 use super::occurrences::telemetry_store_owner_id;
 use super::scrub_proof::{
     built_in_pattern_type_of_data_type, fields_to_scrub_of_target,
-    pick_unproven_scrub_rule_candidate, plan_proven_scrub_rule, plan_scrub_rule_candidates,
-    read_project_data_type_pattern, read_scrub_plan_finding_record, ScrubOverreach,
-    ScrubPlanFinding, ScrubProofSummary, ScrubRuleCandidate, ScrubRuleSource, StoredScrubRuleProof,
+    pick_unproven_scrub_rule_candidate, plan_proven_scrub_rule_with_candidates,
+    plan_scrub_rule_candidates, read_project_data_type_pattern, read_scrub_plan_finding_record,
+    ScrubOverreach, ScrubPlanFinding, ScrubProofSummary, ScrubRuleCandidate, ScrubRuleSource,
+    StoredScrubRuleProof,
 };
 use crate::data_security::ai::engine::read_data_types;
 use crate::data_security::content_scan::setup::scan_setup;
@@ -777,6 +778,34 @@ pub async fn plan_proven_scrub_it_rule(
     encryption_secret: &str,
     now: DateTime<Utc>,
 ) -> Result<ProvenScrubItRule, DbError> {
+    plan_proven_scrub_it_rule_with_candidates(
+        pool,
+        clickhouse,
+        project_id,
+        finding,
+        target,
+        None,
+        origin,
+        encryption_secret,
+        now,
+    )
+    .await
+}
+
+/// Plans (and proves on ClickHouse records when available) a log/trace scrub rule for a finding,
+/// optionally restricting candidates to `only_candidates` (for OneUptime AI written rules).
+#[allow(clippy::too_many_arguments)]
+pub async fn plan_proven_scrub_it_rule_with_candidates(
+    pool: &PgPool,
+    clickhouse: Option<&ClickHouseClient>,
+    project_id: Uuid,
+    finding: &TelemetryFindingRow,
+    target: &ScrubTarget,
+    only_candidates: Option<Vec<ScrubRuleCandidate>>,
+    origin: ScrubRuleOrigin,
+    encryption_secret: &str,
+    now: DateTime<Utc>,
+) -> Result<ProvenScrubItRule, DbError> {
     let scope = read_scrub_scope_of_finding(
         pool,
         project_id,
@@ -812,6 +841,7 @@ pub async fn plan_proven_scrub_it_rule(
     let mut chosen_candidate: Option<ScrubRuleCandidate> = None;
     let mut proof: Option<StoredScrubRuleProof> = None;
     let mut overreach: Option<ScrubOverreach> = None;
+    let explicit_only = only_candidates.is_some();
 
     if let (Some(rec), Some(owner)) = (record.as_ref(), owner_id.as_deref()) {
         if clickhouse.is_some() {
@@ -822,28 +852,37 @@ pub async fn plan_proven_scrub_it_rule(
                 .service_id
                 .map(|id| id.to_string().to_lowercase())
                 .unwrap_or_default();
-            let planned = plan_proven_scrub_rule(
+            let planned = plan_proven_scrub_rule_with_candidates(
                 pool,
                 clickhouse,
                 project_id,
                 rec,
                 &svc_str,
                 Some(&owner.to_lowercase()),
+                only_candidates,
                 &setup,
                 encryption_secret,
                 now,
             )
             .await;
             if let Some(chosen) = planned.chosen {
-                chosen_candidate = Some(chosen.candidate);
-                if planned.is_proven {
-                    proof = Some(chosen.outcome.proof);
-                    overreach = Some(chosen.overreach);
+                if !explicit_only || planned.is_proven {
+                    chosen_candidate = Some(chosen.candidate);
+                    if planned.is_proven {
+                        proof = Some(chosen.outcome.proof);
+                        overreach = Some(chosen.overreach);
+                    }
+                } else {
+                    return Err(DbError::BadData(NO_PROVEN_RULE_MESSAGE.to_string()));
                 }
-            } else if !planned.tried.is_empty() {
+            } else if !planned.tried.is_empty() || explicit_only {
                 return Err(DbError::BadData(NO_PROVEN_RULE_MESSAGE.to_string()));
             }
+        } else if explicit_only {
+            return Err(DbError::BadData(NO_PROVEN_RULE_MESSAGE.to_string()));
         }
+    } else if explicit_only {
+        return Err(DbError::BadData(NO_PROVEN_RULE_MESSAGE.to_string()));
     }
 
     let candidate = match chosen_candidate {
@@ -1046,7 +1085,7 @@ pub async fn save_proven_scrub_it_rule(
     Ok((rule_id.to_string(), rule_name))
 }
 
-async fn save_metric_scrub_rule(
+pub async fn save_metric_scrub_rule(
     service: &PgService,
     project_id: Uuid,
     props: &InteractionProps,

@@ -416,6 +416,27 @@ impl TargetWrite {
             && self.next_due_at.is_none()
             && self.next_target_check_at.is_none()
     }
+
+    /// Applies these writes onto `moments`, returning the updated moments.
+    pub fn apply_to(&self, moments: &TargetMoments) -> TargetMoments {
+        let mut next = *moments;
+        if let Some(due) = self.acknowledge_due_at {
+            next.acknowledge_due_at = due;
+        }
+        if let Some(warned) = self.acknowledge_warned_at {
+            next.acknowledge_warned_at = warned;
+        }
+        if let Some(due) = self.contain_due_at {
+            next.contain_due_at = due;
+        }
+        if let Some(warned) = self.contain_warned_at {
+            next.contain_warned_at = warned;
+        }
+        if let Some(missed) = self.contain_missed_at {
+            next.contain_missed_at = missed;
+        }
+        next
+    }
 }
 
 /// Whether two optional timestamps represent the same millisecond (`sameMoment`).

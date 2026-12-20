@@ -2915,6 +2915,21 @@ impl ModelHooks for TeamMemberHooks {
             );
         }
 
+        // Keep the invited address on a pending membership (`TeamMemberService.onBeforeCreate`,
+        // #10175) so pending invitees are identifiable by the address they were invited at.
+        let is_accepted = create_by.data.get("hasAcceptedInvitation") == Some(&Value::Bool(true));
+        if !is_accepted {
+            if let Some(ref email) = invited_email {
+                create_by
+                    .data
+                    .insert("inviteeEmail".to_string(), Value::String(email.clone()));
+            } else {
+                create_by.data.remove("inviteeEmail");
+            }
+        } else {
+            create_by.data.remove("inviteeEmail");
+        }
+
         Ok(OnCreate::new(create_by))
     }
 

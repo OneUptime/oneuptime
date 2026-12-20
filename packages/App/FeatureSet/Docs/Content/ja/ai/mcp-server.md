@@ -369,15 +369,6 @@ curl https://oneuptime.com/mcp/health
 curl https://oneuptime.com/mcp/tools
 ```
 
-## まだ提供されていないツール
-
-このサーバーは、OneUptime の MCP サーバーの次のツールをまだ提供していません。これらは一覧に表示されず、名前で呼び出したクライアントには、何も行われなかったことと、そのツールが待っているものをどの issue で追跡しているかが伝えられます。
-
-- **設定**: `apply_setup_health_fix`、`set_up_paging`、`add_to_on_call_policy`、`invite_people`、`set_how_to_reach_me`、`add_monitors_to_status_page`、`who_is_told`。AI に質問の設定アクションがまだ移植されていません ([issue 15674](https://github.com/OneUptime/oneuptime/issues/15674))
-- **データセキュリティ**: `query_data_security_proposals`、`draft_data_security_rule`、`scrub_data_security_finding`、`judge_data_security_finding`、`change_data_security_issue`、`set_data_store_owners`、`save_data_security_rule`、`respond_on_data_store`、`fix_data_security_issue_with_ai`、`decide_data_security_proposal`。AI に質問のデータセキュリティ操作がまだ移植されていません ([issue 14516](https://github.com/OneUptime/oneuptime/issues/14516))
-
-このページで触れているほかのツールはすべて動作します。
-
 ## インシデント対応のためのツール
 
 各種レコードのツールのほかに、サーバーにはインシデントやアラートへの対応のために作られたツールがあります:

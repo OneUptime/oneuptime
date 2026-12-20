@@ -391,6 +391,14 @@ fn parse_iso_date_time(text: &str) -> Option<DateTime<Utc>> {
         }
     }
 
+    // V8 also accepts a single space before the zone offset (e.g. Fluent Bit's
+    // `"2026-10-30 10:00:00 +0000"`).
+    if bytes.get(index) == Some(&b' ')
+        && matches!(bytes.get(index + 1), Some(b'Z' | b'z' | b'+' | b'-'))
+    {
+        index += 1;
+    }
+
     let offset_minutes: i64 = match bytes.get(index) {
         None => 0,
         Some(b'Z') | Some(b'z') => {

@@ -154,19 +154,73 @@ async fn a_project_api_key_is_refused_before_any_request_and_a_refusal_is_the_ro
         ..ToolExecutionContext::default()
     };
     for tool in SETUP_TOOL_NAMES {
+        if tool == "who_is_told" {
+            continue;
+        }
         let refused = call(&api, &api_key, tool, json!({}))
             .await?
             .err()
             .ok_or_else(|| format!("{tool} answered an API key"))?;
-        assert!(
-            refused.message.starts_with(&format!(
+        let expected_prefix = match tool {
+            "invite_people" => {
+                "invite_people sends each invitation in the name of the person signed in to OneUptime"
+                    .to_owned()
+            }
+            "set_how_to_reach_me" => {
+                "set_how_to_reach_me sets how pages reach the person signed in to OneUptime"
+                    .to_owned()
+            }
+            _ => format!(
                 "{tool} acts as the person signed in to OneUptime, as Ask AI's setup actions do"
-            )),
-            "{}",
+            ),
+        };
+        assert!(
+            refused.message.starts_with(&expected_prefix),
+            "{tool}: {}",
             refused.message
         );
     }
     assert!(api.sent().is_empty());
+
+    // `who_is_told` is read-only and answers a project API key too.
+    let who_api = Api::answering(
+        200,
+        json!({
+            "action": "who_is_told",
+            "details": [],
+            "message": "Website monitor \"example.com\" opens a Critical incident and emails its owners.",
+            "record": { "type": "MonitorView", "params": { "monitorId": "a1111111-1111-4111-8111-111111111111" } },
+        }),
+    );
+    let who_answer = call(
+        &who_api,
+        &api_key,
+        "who_is_told",
+        json!({ "monitor": "example.com" }),
+    )
+    .await?
+    .map_err(|failure| failure.message)?;
+    assert_eq!(
+        who_api.sent(),
+        vec![(
+            "/api/setup-actions/run".to_owned(),
+            json!({
+                "action": "who_is_told",
+                "arguments": { "monitor": "example.com" },
+            }),
+            vec![("apikey".to_owned(), "setup-tools-api-key".to_owned())],
+        )]
+    );
+    assert_eq!(
+        who_answer,
+        json!({
+            "success": true,
+            "operation": "who_is_told",
+            "details": [],
+            "message": "Website monitor \"example.com\" opens a Critical incident and emails its owners.",
+            "record": { "type": "MonitorView", "params": { "monitorId": "a1111111-1111-4111-8111-111111111111" } },
+        })
+    );
 
     // The route's refusal, with its status code and its words.
     let api = Api::answering(
@@ -191,27 +245,29 @@ async fn a_project_api_key_is_refused_before_any_request_and_a_refusal_is_the_ro
 }
 
 #[test]
-fn the_setup_tools_this_server_runs_are_listed_as_writes_and_the_rest_are_refused() {
+fn all_twelve_setup_tools_are_listed_with_who_is_told_read_only_and_none_not_offered() {
     let catalog = McpCatalog::build_from_schema_ir();
+    assert_eq!(SETUP_TOOL_NAMES.len(), 12);
     for tool in SETUP_TOOL_NAMES {
         let descriptor = catalog.find_tool(tool);
-        assert!(
-            descriptor.is_some_and(
-                |tool| tool.access == McpToolAccess::Write && !tool.annotations.read_only_hint
-            ),
-            "{tool}"
-        );
-    }
-    for refused in [
-        "apply_setup_health_fix",
-        "set_up_paging",
-        "add_to_on_call_policy",
-        "invite_people",
-        "set_how_to_reach_me",
-        "add_monitors_to_status_page",
-        "who_is_told",
-    ] {
-        assert!(catalog.find_tool(refused).is_none(), "{refused}");
-        assert!(TOOLS_NOT_OFFERED_YET.contains(&refused), "{refused}");
+        if tool == "who_is_told" {
+            assert!(
+                descriptor.is_some_and(|d| {
+                    d.access == McpToolAccess::Read
+                        && d.annotations.read_only_hint
+                        && !d.annotations.destructive_hint
+                        && d.annotations.idempotent_hint
+                }),
+                "{tool}"
+            );
+        } else {
+            assert!(
+                descriptor.is_some_and(|d| {
+                    d.access == McpToolAccess::Write && !d.annotations.read_only_hint
+                }),
+                "{tool}"
+            );
+        }
+        assert!(!TOOLS_NOT_OFFERED_YET.contains(&tool), "{tool}");
     }
 }

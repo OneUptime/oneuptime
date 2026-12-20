@@ -452,8 +452,16 @@ pub struct SheddingSnapshot {
     pub refused_projects: HashMap<(String, BudgetSignal), u64>,
     /// `true` when Valkey `used_memory >= maxmemory * limit_percent / 100`.
     pub is_valkey_over_memory_limit: bool,
-    /// Monotonic instant when this snapshot was captured (`None` before first refresh).
+    /// Monotonic instant when this snapshot was last updated (`None` before first refresh).
     pub read_at: Option<Instant>,
+    /// Monotonic instant when the `ou_jobs` backlog was last read (`None` until a backlog
+    /// read succeeds or backlog shedding is disabled during a refresh).
+    pub backlog_read_at: Option<Instant>,
+    /// Monotonic instant when Valkey `INFO memory` was last read (`None` until a memory
+    /// read succeeds or memory shedding is disabled during a refresh).
+    pub memory_read_at: Option<Instant>,
+    /// Last Valkey `used_memory` and `maxmemory` observed by `INFO memory`.
+    pub valkey_memory: (Option<u64>, Option<u64>),
 }
 
 /// Parses Valkey `INFO memory` output into key-value pairs.
@@ -776,10 +784,9 @@ impl ValkeyQueueShedder {
     }
 
     /// Refreshes the shedding snapshot from PostgreSQL `ou_jobs` and Valkey.
-    /// Never panics; keeps previous state until stale if backends cannot be read.
+    /// Never panics; keeps previous state until stale if either backend cannot be read.
     pub async fn refresh(&self) {
-        let mut read_any = false;
-        let mut counts: HashMap<(String, BudgetSignal), u64> = HashMap::new();
+        let mut backlog_read: Option<HashMap<(String, BudgetSignal), u64>> = None;
 
         if self.settings.project_queue_limit > 0 {
             if let Some(pool) = &self.pool {
@@ -788,7 +795,7 @@ impl ValkeyQueueShedder {
                     .await
                 {
                     Ok(rows) => {
-                        read_any = true;
+                        let mut counts: HashMap<(String, BudgetSignal), u64> = HashMap::new();
                         for row in rows {
                             let idem: Option<String> =
                                 row.try_get("idempotency_key").ok().flatten();
@@ -811,6 +818,7 @@ impl ValkeyQueueShedder {
                                 *counts.entry(key).or_insert(0) += 1;
                             }
                         }
+                        backlog_read = Some(counts);
                     }
                     Err(err) => {
                         tracing::debug!(
@@ -822,9 +830,10 @@ impl ValkeyQueueShedder {
             }
         }
 
-        let mut is_over_memory = false;
-        // Valkey's memory as last read: `used_memory` and `maxmemory`.
-        let mut memory: (Option<u64>, Option<u64>) = (None, None);
+        // Valkey's memory verdict and `(used_memory, maxmemory)` when `INFO memory` succeeded
+        // (or when memory shedding is disabled on a connected Valkey).
+        type ValkeyMemoryRead = (bool, (Option<u64>, Option<u64>));
+        let mut memory_read: Option<ValkeyMemoryRead> = None;
 
         if let Some(client) = self.valkey.as_ref().filter(|c| c.is_connected()) {
             if self.settings.valkey_memory_limit_percent > 0 {
@@ -834,14 +843,14 @@ impl ValkeyQueueShedder {
                     .await
                 {
                     Ok(raw) => {
-                        read_any = true;
                         let parsed = parse_valkey_info(&raw);
-                        is_over_memory = is_valkey_over_memory_limit(
+                        let is_over_memory = is_valkey_over_memory_limit(
                             &parsed,
                             self.settings.valkey_memory_limit_percent,
                         );
                         let count = |name: &str| parsed.get(name).and_then(|v| v.parse().ok());
-                        memory = (count("used_memory"), count("maxmemory"));
+                        memory_read =
+                            Some((is_over_memory, (count("used_memory"), count("maxmemory"))));
                     }
                     Err(err) => {
                         tracing::debug!(
@@ -853,24 +862,32 @@ impl ValkeyQueueShedder {
             } else {
                 // Nothing to read of it, as Node's read was then: what this
                 // process refuses is still written where it answers.
-                read_any = true;
+                memory_read = Some((false, (None, None)));
             }
         }
 
-        if !read_any {
+        if backlog_read.is_none() && memory_read.is_none() {
             return;
         }
 
         // Read before the snapshot is locked, so no request waits on the WAL's locks.
         let wal = self.wal_refusals();
+        let now = Instant::now();
         let write = {
             let mut snap = self.snapshot.write();
-            let limit = self.settings.project_queue_limit;
-            let release_limit = ((limit as f64) * SHEDDING_RELEASE_SHARE).ceil() as u64;
-            let mut next_refused = HashMap::new();
-            if limit > 0 {
+            if self.settings.project_queue_limit == 0 {
+                snap.refused_projects.clear();
+                snap.backlog_read_at = Some(now);
+            } else if let Some(counts) = backlog_read {
+                let limit = self.settings.project_queue_limit;
+                let release_limit = ((limit as f64) * SHEDDING_RELEASE_SHARE).ceil() as u64;
+                let backlog_was_fresh = snap.backlog_read_at.is_some_and(|at| {
+                    now.saturating_duration_since(at) <= self.settings.stale_after
+                });
+                let mut next_refused = HashMap::new();
                 for (key, count) in counts {
-                    let threshold = if snap.refused_projects.contains_key(&key) {
+                    let threshold = if backlog_was_fresh && snap.refused_projects.contains_key(&key)
+                    {
                         release_limit
                     } else {
                         limit
@@ -879,11 +896,20 @@ impl ValkeyQueueShedder {
                         next_refused.insert(key, count);
                     }
                 }
+                snap.refused_projects = next_refused;
+                snap.backlog_read_at = Some(now);
             }
-            snap.refused_projects = next_refused;
-            snap.is_valkey_over_memory_limit = is_over_memory;
-            snap.read_at = Some(Instant::now());
-            self.refusals_write(&snap, memory, wal)
+            if let Some((is_over_memory, memory)) = memory_read {
+                snap.is_valkey_over_memory_limit = is_over_memory;
+                snap.valkey_memory = memory;
+                snap.memory_read_at = Some(now);
+            } else if self.settings.valkey_memory_limit_percent == 0 {
+                snap.is_valkey_over_memory_limit = false;
+                snap.valkey_memory = (None, None);
+                snap.memory_read_at = Some(now);
+            }
+            snap.read_at = Some(now);
+            self.refusals_write(&snap, wal)
         };
 
         // What OneUptime Health reads of it. Never fails.
@@ -902,20 +928,33 @@ impl ValkeyQueueShedder {
     fn refusals_write(
         &self,
         snap: &SheddingSnapshot,
-        (used_memory, max_memory): (Option<u64>, Option<u64>),
         wal: WalRefusals,
     ) -> TelemetryIngestRefusalsWrite {
-        let mut projects: Vec<TelemetryIngestRefusedProjectSnapshot> = snap
-            .refused_projects
-            .iter()
-            .map(
-                |((project_id, signal), queued)| TelemetryIngestRefusedProjectSnapshot {
-                    project_id: project_id.clone(),
-                    signal: signal.slug().to_string(),
-                    estimated_queued_batches: *queued,
-                },
-            )
-            .collect();
+        let backlog_fresh = snap
+            .backlog_read_at
+            .is_some_and(|at| at.elapsed() <= self.settings.stale_after);
+        let memory_fresh = snap
+            .memory_read_at
+            .is_some_and(|at| at.elapsed() <= self.settings.stale_after);
+        let (used_memory, max_memory) = if memory_fresh {
+            snap.valkey_memory
+        } else {
+            (None, None)
+        };
+        let mut projects: Vec<TelemetryIngestRefusedProjectSnapshot> = if backlog_fresh {
+            snap.refused_projects
+                .iter()
+                .map(
+                    |((project_id, signal), queued)| TelemetryIngestRefusedProjectSnapshot {
+                        project_id: project_id.clone(),
+                        signal: signal.slug().to_string(),
+                        estimated_queued_batches: *queued,
+                    },
+                )
+                .collect()
+        } else {
+            Vec::new()
+        };
         projects.sort_by(|left, right| {
             (&left.project_id, &left.signal).cmp(&(&right.project_id, &right.signal))
         });
@@ -923,7 +962,7 @@ impl ValkeyQueueShedder {
             read_at: Utc::now().timestamp_millis(),
             project_queue_limit: self.settings.project_queue_limit,
             valkey_memory_limit_percent: self.settings.valkey_memory_limit_percent,
-            is_refusing_all: snap.is_valkey_over_memory_limit,
+            is_refusing_all: memory_fresh && snap.is_valkey_over_memory_limit,
             used_memory_in_bytes: used_memory,
             // 0 is no maxmemory: no share of it to measure.
             max_memory_in_bytes: max_memory.filter(|max| *max > 0),
@@ -979,15 +1018,13 @@ impl QueueShedder for ValkeyQueueShedder {
         }
 
         let snap = self.snapshot.read();
-        let read_at = snap.read_at?;
-        if read_at.elapsed() > self.settings.stale_after {
-            return None;
-        }
-
         let retry = self.settings.retry_after_seconds.max(1);
         let resets_at = Utc::now() + ChronoDuration::seconds(i64::try_from(retry).unwrap_or(30));
 
-        if snap.is_valkey_over_memory_limit {
+        let memory_fresh = snap
+            .memory_read_at
+            .is_some_and(|at| at.elapsed() <= self.settings.stale_after);
+        if memory_fresh && snap.is_valkey_over_memory_limit {
             return Some(BudgetRefusal {
                 kind: BudgetRefusalKind::RateLimited,
                 scope: BudgetScope::QueueFull,
@@ -998,6 +1035,13 @@ impl QueueShedder for ValkeyQueueShedder {
                 resets_at,
                 retry_after_seconds: Some(retry),
             });
+        }
+
+        let backlog_fresh = snap
+            .backlog_read_at
+            .is_some_and(|at| at.elapsed() <= self.settings.stale_after);
+        if !backlog_fresh {
+            return None;
         }
 
         let key = (project_id.trim().to_ascii_lowercase(), signal);
@@ -1045,12 +1089,15 @@ mod tests {
 
     #[test]
     fn a_refresh_writes_the_lines_it_refuses_from_and_what_its_wal_refuses() {
+        let now = Instant::now();
         let read = SheddingSnapshot {
-            read_at: Some(Instant::now()),
+            read_at: Some(now),
+            backlog_read_at: Some(now),
+            memory_read_at: Some(now),
             ..SheddingSnapshot::default()
         };
         let by_default = shedder(QueueShedderSettings::default());
-        let written = by_default.refusals_write(&read, (None, None), WalRefusals::default());
+        let written = by_default.refusals_write(&read, WalRefusals::default());
         assert!(!written.is_refusing_anything());
         assert_eq!(
             (
@@ -1068,7 +1115,6 @@ mod tests {
         // What the WAL refuses is written as it was read.
         let written = by_default.refusals_write(
             &read,
-            (None, None),
             WalRefusals {
                 is_refusing_all: true,
                 used_bytes: Some(900),
@@ -1096,7 +1142,7 @@ mod tests {
             project_wal_share_percent: 0,
             ..QueueShedderSettings::default()
         })
-        .refusals_write(&read, (None, None), WalRefusals::default());
+        .refusals_write(&read, WalRefusals::default());
         assert_eq!(
             (
                 off.wal_high_water_percent,
@@ -1105,6 +1151,59 @@ mod tests {
             ),
             (0, 0, 0)
         );
+    }
+
+    #[test]
+    fn memory_and_backlog_refusals_expire_independently_after_stale_after() {
+        let now = Instant::now();
+        let stale = now.checked_sub(Duration::from_secs(120)).unwrap_or(now);
+        let shed = shedder(QueueShedderSettings {
+            project_queue_limit: 5,
+            valkey_memory_limit_percent: 85,
+            stale_after: Duration::from_secs(60),
+            ..QueueShedderSettings::default()
+        });
+
+        // Fresh backlog refusal with stale memory refusal -> backlog still refuses, memory fails open.
+        {
+            let mut snap = shed.snapshot.write();
+            snap.refused_projects
+                .insert((NOISY.to_string(), BudgetSignal::Logs), 9);
+            snap.backlog_read_at = Some(now);
+            snap.is_valkey_over_memory_limit = true;
+            snap.valkey_memory = (Some(900), Some(1_000));
+            snap.memory_read_at = Some(stale);
+            snap.read_at = Some(now);
+        }
+        let noisy_refusal = shed.check_shed(NOISY, BudgetSignal::Logs);
+        assert_eq!(
+            noisy_refusal.as_ref().map(|r| r.scope),
+            Some(BudgetScope::QueueBacklogged)
+        );
+        assert!(shed.check_shed(QUIET, BudgetSignal::Logs).is_none());
+        let written = shed.refusals_write(&shed.snapshot(), WalRefusals::default());
+        assert!(!written.is_refusing_all);
+        assert_eq!(written.used_memory_in_bytes, None);
+        assert_eq!(written.projects.len(), 1);
+        assert_eq!(written.projects[0].project_id, NOISY);
+
+        // Fresh memory refusal with stale backlog refusal -> memory still refuses everyone, backlog is dropped.
+        {
+            let mut snap = shed.snapshot.write();
+            snap.backlog_read_at = Some(stale);
+            snap.memory_read_at = Some(now);
+            snap.read_at = Some(now);
+        }
+        let quiet_refusal = shed.check_shed(QUIET, BudgetSignal::Metrics);
+        assert_eq!(
+            quiet_refusal.as_ref().map(|r| r.scope),
+            Some(BudgetScope::QueueFull)
+        );
+        let written = shed.refusals_write(&shed.snapshot(), WalRefusals::default());
+        assert!(written.is_refusing_all);
+        assert_eq!(written.used_memory_in_bytes, Some(900));
+        assert_eq!(written.max_memory_in_bytes, Some(1_000));
+        assert!(written.projects.is_empty());
     }
 
     #[tokio::test]

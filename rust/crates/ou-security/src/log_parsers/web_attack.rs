@@ -78,6 +78,20 @@ pub mod request_attributes {
     pub const DURATION_MS: &str = "oneuptime.request.duration_ms";
     /// The server span that answered it.
     pub const SERVER_SPAN_ID: &str = "oneuptime.request.span_id";
+    /// Exception fingerprint from the trace.
+    pub const EXCEPTION_FINGERPRINT: &str = "oneuptime.exception.fingerprint";
+    /// Exception type from the trace.
+    pub const EXCEPTION_TYPE: &str = "oneuptime.exception.type";
+    /// Exception message from the trace.
+    pub const EXCEPTION_MESSAGE: &str = "oneuptime.exception.message";
+    /// Database system from the trace.
+    pub const DATABASE_SYSTEM: &str = "oneuptime.database.system";
+    /// Database statement from the trace.
+    pub const DATABASE_STATEMENT: &str = "oneuptime.database.statement";
+    /// Database span duration in ms.
+    pub const DATABASE_DURATION_MS: &str = "oneuptime.database.duration_ms";
+    /// Time-based SQLi delay requested (when the app waited that long).
+    pub const REQUESTED_DELAY_SECONDS: &str = "oneuptime.attack.requested_delay_seconds";
     /// The answer's body size.
     pub const RESPONSE_BODY_SIZE: &str = "http.response.body.size";
     /// The answer's Content-Type.
@@ -105,6 +119,17 @@ impl WebAttackKind {
             WebAttackKind::PathTraversal => "path-traversal",
             WebAttackKind::Log4Shell => "log4shell",
             WebAttackKind::SensitiveFile => "sensitive-file",
+        }
+    }
+
+    /// Parses a stored `web.attack.kind` value (`isWebAttackKind`).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "sql-injection" => Some(WebAttackKind::SqlInjection),
+            "path-traversal" => Some(WebAttackKind::PathTraversal),
+            "log4shell" => Some(WebAttackKind::Log4Shell),
+            "sensitive-file" => Some(WebAttackKind::SensitiveFile),
+            _ => None,
         }
     }
 

@@ -5,6 +5,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod ai_docs_types;
 mod ai_input;
 mod ai_proposals;
 mod alert_explanation;
@@ -18,6 +19,7 @@ mod compliance;
 mod data_security;
 mod data_security_actions;
 mod exposure;
+mod issue_group_ai;
 mod issue_groups;
 mod lineage;
 mod pages;

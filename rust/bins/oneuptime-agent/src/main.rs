@@ -61,10 +61,29 @@ pub const SUPPORTED_SYSTEMS_DOCS_URL: &str =
     "https://oneuptime.com/docs/monitor/server-monitor#supported-systems";
 
 /// The directory systemd makes when it runs the system, which
-/// `sd_booted(3)` checks: where it is missing, as on Alpine Linux, Termux or
-/// in a container, there is no systemd to install the agent's service with.
-/// `ONEUPTIME_AGENT_SYSTEMD_RUNTIME_DIR` names another one (for tests).
+/// `sd_booted(3)` checks. `ONEUPTIME_AGENT_SYSTEMD_RUNTIME_DIR` names another
+/// one (for tests).
 pub const SYSTEMD_RUNTIME_DIR: &str = "/run/systemd/system";
+
+/// The directory OpenRC makes when it runs the system (Alpine Linux, Gentoo,
+/// Artix). `ONEUPTIME_AGENT_OPENRC_RUNTIME_DIR` names another one (for tests).
+pub const OPENRC_RUNTIME_DIR: &str = "/run/openrc";
+
+/// The OpenRC init-script interpreter (`/sbin/openrc-run`).
+/// `ONEUPTIME_AGENT_OPENRC_RUN_BIN` names another one (for tests).
+pub const OPENRC_RUN_BIN: &str = "/sbin/openrc-run";
+
+/// The SysV init script directory (`/etc/init.d`).
+/// `ONEUPTIME_AGENT_SYSV_INIT_DIR` names another one (for tests).
+pub const SYSV_INIT_DIR: &str = "/etc/init.d";
+
+/// The FreeBSD local rc.d script directory (`/usr/local/etc/rc.d`).
+/// `ONEUPTIME_AGENT_FREEBSD_RC_DIR` names another one (for tests).
+pub const FREEBSD_RC_DIR: &str = "/usr/local/etc/rc.d";
+
+/// The OpenBSD rc.d script directory (`/etc/rc.d`).
+/// `ONEUPTIME_AGENT_OPENBSD_RC_DIR` names another one (for tests).
+pub const OPENBSD_RC_DIR: &str = "/etc/rc.d";
 
 /// The files os-release(5) names a system in, in the order it reads them.
 /// `ONEUPTIME_AGENT_OS_RELEASE` names another one (for tests).
@@ -280,7 +299,8 @@ pub struct LogsArgs {
     pub follow: bool,
 }
 
-/// Abstraction over OS service management (`systemd`, `launchd`, Windows SCM)
+/// Abstraction over OS service management (`systemd`, `OpenRC`, `SysV`,
+/// FreeBSD `rc.d`, OpenBSD `rc.d`/`rcctl`, `launchd`, Windows SCM)
 /// so every subcommand is deterministically unit-testable without root privileges.
 pub trait ServiceController: Send + Sync + std::fmt::Debug {
     /// Whether the agent can run as a service on this system: an error says
@@ -318,6 +338,156 @@ RestartSec=120s\n\
 \n\
 [Install]\n\
 WantedBy=multi-user.target\n"
+    )
+}
+
+/// Converts a hyphenated service name into a valid BSD `rc.subr` identifier
+/// (`oneuptime-infrastructure-agent` -> `oneuptime_infrastructure_agent`).
+pub fn bsd_rc_service_name(service: &str) -> String {
+    service.replace('-', "_")
+}
+
+#[cfg(unix)]
+fn set_executable_mode(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("failed to chmod 0755 '{}': {e}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn set_executable_mode(_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// Renders an OpenRC `/etc/init.d/oneuptime-infrastructure-agent` script
+/// (Alpine Linux, Gentoo, Artix) with `supervise-daemon` restart parity
+/// (`respawn_delay=120`, matching systemd `RestartSec=120s`).
+pub fn render_openrc_script(exec_path: &Path) -> String {
+    let exe = exec_path.display();
+    format!(
+        "#!/sbin/openrc-run\n\
+\n\
+name=\"{INFRA_SERVICE_NAME}\"\n\
+description=\"The OneUptime Infrastructure Agent is a lightweight, open-source agent that collects system metrics and sends them to the OneUptime platform.\"\n\
+command=\"{exe}\"\n\
+command_args=\"run\"\n\
+command_background=\"yes\"\n\
+pidfile=\"/run/${{RC_SVCNAME}}.pid\"\n\
+supervisor=\"supervise-daemon\"\n\
+respawn_delay=120\n\
+respawn_max=0\n\
+\n\
+depend() {{\n\
+\tneed net\n\
+\tafter firewall\n\
+}}\n"
+    )
+}
+
+/// Renders a POSIX/LSB SysV `/etc/init.d/oneuptime-infrastructure-agent` script
+/// for non-systemd, non-OpenRC Linux distributions (Devuan, Slackware, SysV Debian).
+pub fn render_sysv_script(service: &str, exec_path: &Path) -> String {
+    let exe = exec_path.display();
+    format!(
+        "#!/bin/sh\n\
+### BEGIN INIT INFO\n\
+# Provides:          {service}\n\
+# Required-Start:    $network $remote_fs $syslog\n\
+# Required-Stop:     $network $remote_fs $syslog\n\
+# Default-Start:     2 3 4 5\n\
+# Default-Stop:      0 1 6\n\
+# Short-Description: OneUptime Infrastructure Agent\n\
+# Description:       The OneUptime Infrastructure Agent collects system metrics and sends them to OneUptime.\n\
+### END INIT INFO\n\
+\n\
+NAME=\"{service}\"\n\
+DAEMON=\"{exe}\"\n\
+PIDFILE=\"/var/run/${{NAME}}.pid\"\n\
+\n\
+is_running() {{\n\
+\t[ -f \"$PIDFILE\" ] && kill -0 \"$(cat \"$PIDFILE\")\" 2>/dev/null\n\
+}}\n\
+\n\
+case \"$1\" in\n\
+\tstart)\n\
+\t\tif is_running; then\n\
+\t\t\techo \"$NAME is already running\"\n\
+\t\t\texit 0\n\
+\t\tfi\n\
+\t\tnohup \"$DAEMON\" run >/dev/null 2>&1 &\n\
+\t\techo $! > \"$PIDFILE\"\n\
+\t\t;;\n\
+\tstop)\n\
+\t\tif is_running; then\n\
+\t\t\tkill \"$(cat \"$PIDFILE\")\" 2>/dev/null || true\n\
+\t\t\trm -f \"$PIDFILE\"\n\
+\t\tfi\n\
+\t\t;;\n\
+\trestart)\n\
+\t\t\"$0\" stop\n\
+\t\t\"$0\" start\n\
+\t\t;;\n\
+\tstatus)\n\
+\t\tif is_running; then\n\
+\t\t\techo \"$NAME is running\"\n\
+\t\t\texit 0\n\
+\t\telse\n\
+\t\t\techo \"$NAME is stopped\"\n\
+\t\t\texit 3\n\
+\t\tfi\n\
+\t\t;;\n\
+\t*)\n\
+\t\techo \"Usage: $0 {{start|stop|restart|status}}\" >&2\n\
+\t\texit 2\n\
+\t\t;;\n\
+esac\n\
+exit 0\n"
+    )
+}
+
+/// Renders a FreeBSD `/usr/local/etc/rc.d/oneuptime_infrastructure_agent` script
+/// using `/etc/rc.subr` and `/usr/sbin/daemon -f -r -R 120` (automatic restart
+/// after 120 seconds, matching systemd `RestartSec=120s`).
+pub fn render_freebsd_rc_script(service: &str, exec_path: &Path) -> String {
+    let rc_name = bsd_rc_service_name(service);
+    let exe = exec_path.display();
+    format!(
+        "#!/bin/sh\n\
+# PROVIDE: {rc_name}\n\
+# REQUIRE: NETWORKING\n\
+# KEYWORD: shutdown\n\
+\n\
+. /etc/rc.subr\n\
+\n\
+name=\"{rc_name}\"\n\
+rcvar=\"${{name}}_enable\"\n\
+pidfile=\"/var/run/${{name}}.pid\"\n\
+procname=\"{exe}\"\n\
+command=\"/usr/sbin/daemon\"\n\
+command_args=\"-f -r -R 120 -p ${{pidfile}} \\\"{exe}\\\" run\"\n\
+\n\
+load_rc_config \"$name\"\n\
+: \"${{{rc_name}_enable:=NO}}\"\n\
+run_rc_command \"$1\"\n"
+    )
+}
+
+/// Renders an OpenBSD `/etc/rc.d/oneuptime_infrastructure_agent` script
+/// managed via `rcctl(8)` and `/etc/rc.d/rc.subr`.
+pub fn render_openbsd_rc_script(exec_path: &Path) -> String {
+    let exe = exec_path.display();
+    format!(
+        "#!/bin/ksh\n\
+\n\
+daemon=\"{exe}\"\n\
+daemon_flags=\"run\"\n\
+\n\
+. /etc/rc.d/rc.subr\n\
+\n\
+rc_bg=YES\n\
+rc_reload=NO\n\
+\n\
+rc_cmd $1\n"
     )
 }
 
@@ -718,6 +888,505 @@ impl ServiceController for LaunchdController {
     }
 }
 
+/// Linux OpenRC service controller (Alpine Linux, Gentoo, Artix).
+#[derive(Debug)]
+pub struct OpenRcController {
+    rc_service_bin: String,
+    rc_update_bin: String,
+    init_dir: PathBuf,
+    log_path: PathBuf,
+}
+
+impl OpenRcController {
+    /// Builds an OpenRC controller honoring test/deployment env overrides.
+    pub fn from_env(env: &EnvSource) -> Self {
+        Self {
+            rc_service_bin: env
+                .get_non_empty("ONEUPTIME_AGENT_RC_SERVICE_BIN")
+                .unwrap_or_else(|| "rc-service".to_string()),
+            rc_update_bin: env
+                .get_non_empty("ONEUPTIME_AGENT_RC_UPDATE_BIN")
+                .unwrap_or_else(|| "rc-update".to_string()),
+            init_dir: env
+                .get_non_empty("ONEUPTIME_AGENT_OPENRC_INIT_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(SYSV_INIT_DIR)),
+            log_path: resolve_log_path(env),
+        }
+    }
+
+    /// Returns the OpenRC init script path for `service`.
+    pub fn script_path(&self, service: &str) -> PathBuf {
+        self.init_dir.join(service)
+    }
+}
+
+impl ServiceController for OpenRcController {
+    fn install(&self, service: &str, exec_path: &Path) -> Result<String, String> {
+        fs::create_dir_all(&self.init_dir).map_err(|e| {
+            format!(
+                "failed to create OpenRC init directory '{}': {e}",
+                self.init_dir.display()
+            )
+        })?;
+        let script = self.script_path(service);
+        fs::write(&script, render_openrc_script(exec_path))
+            .map_err(|e| format!("failed to write OpenRC script '{}': {e}", script.display()))?;
+        set_executable_mode(&script)?;
+        SystemdController::run_cmd(&self.rc_update_bin, &["add", service, "default"])?;
+        Ok(script.display().to_string())
+    }
+
+    fn enable(&self, service: &str) -> Result<String, String> {
+        SystemdController::run_cmd(&self.rc_update_bin, &["add", service, "default"])
+    }
+
+    fn start(&self, service: &str) -> Result<String, String> {
+        SystemdController::run_cmd(&self.rc_service_bin, &[service, "start"])
+    }
+
+    fn stop(&self, service: &str) -> Result<String, String> {
+        SystemdController::run_cmd(&self.rc_service_bin, &[service, "stop"])
+    }
+
+    fn restart(&self, service: &str) -> Result<String, String> {
+        SystemdController::run_cmd(&self.rc_service_bin, &[service, "restart"])
+    }
+
+    fn disable(&self, service: &str) -> Result<String, String> {
+        SystemdController::run_cmd(&self.rc_update_bin, &["del", service, "default"])
+    }
+
+    fn uninstall(&self, service: &str) -> Result<String, String> {
+        let _ = self.stop(service);
+        let _ = self.disable(service);
+        let script = self.script_path(service);
+        if script.exists() {
+            fs::remove_file(&script).map_err(|e| {
+                format!("failed to remove OpenRC script '{}': {e}", script.display())
+            })?;
+            Ok(format!("removed {}", script.display()))
+        } else {
+            Ok("service script not present".to_string())
+        }
+    }
+
+    fn status(&self, service: &str) -> Result<String, String> {
+        let out = Command::new(&self.rc_service_bin)
+            .args([service, "status"])
+            .output()
+            .map_err(|e| format!("failed to run {}: {e}", self.rc_service_bin))?;
+        if out.status.success() {
+            return Ok("active".to_string());
+        }
+        if self.script_path(service).exists() {
+            return Ok("inactive".to_string());
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        Err(format!(
+            "the {service} OpenRC service is not installed: run 'oneuptime-infrastructure-agent configure' first ({detail})"
+        ))
+    }
+
+    fn logs(&self, _service: &str, lines: usize, _follow: bool) -> Result<String, String> {
+        if self.log_path.exists() {
+            read_log_file_tail(&self.log_path, lines)
+        } else {
+            Err(format!("No log file found at {}", self.log_path.display()))
+        }
+    }
+}
+
+/// Linux SysV init service controller (Devuan, Slackware, SysV Debian/Ubuntu).
+#[derive(Debug)]
+pub struct SysVController {
+    init_dir: PathBuf,
+    update_rcd_bin: String,
+    chkconfig_bin: String,
+    log_path: PathBuf,
+}
+
+impl SysVController {
+    /// Builds a SysV init controller honoring test/deployment env overrides.
+    pub fn from_env(env: &EnvSource) -> Self {
+        Self {
+            init_dir: env
+                .get_non_empty("ONEUPTIME_AGENT_SYSV_INIT_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(SYSV_INIT_DIR)),
+            update_rcd_bin: env
+                .get_non_empty("ONEUPTIME_AGENT_SYSV_UPDATE_RCD_BIN")
+                .unwrap_or_else(|| "update-rc.d".to_string()),
+            chkconfig_bin: env
+                .get_non_empty("ONEUPTIME_AGENT_SYSV_CHKCONFIG_BIN")
+                .unwrap_or_else(|| "chkconfig".to_string()),
+            log_path: resolve_log_path(env),
+        }
+    }
+
+    /// Returns the SysV init script path for `service`.
+    pub fn script_path(&self, service: &str) -> PathBuf {
+        self.init_dir.join(service)
+    }
+
+    fn run_script(&self, service: &str, action: &str) -> Result<String, String> {
+        let script = self.script_path(service);
+        if !script.exists() {
+            return Err(format!(
+                "SysV init script '{}' not present: run 'oneuptime-infrastructure-agent configure' first",
+                script.display()
+            ));
+        }
+        let script_str = script.display().to_string();
+        SystemdController::run_cmd(&script_str, &[action])
+    }
+}
+
+impl ServiceController for SysVController {
+    fn install(&self, service: &str, exec_path: &Path) -> Result<String, String> {
+        fs::create_dir_all(&self.init_dir).map_err(|e| {
+            format!(
+                "failed to create SysV init directory '{}': {e}",
+                self.init_dir.display()
+            )
+        })?;
+        let script = self.script_path(service);
+        fs::write(&script, render_sysv_script(service, exec_path))
+            .map_err(|e| format!("failed to write SysV script '{}': {e}", script.display()))?;
+        set_executable_mode(&script)?;
+        if SystemdController::run_cmd(&self.update_rcd_bin, &[service, "defaults"]).is_err() {
+            let _ = SystemdController::run_cmd(&self.chkconfig_bin, &["--add", service]);
+        }
+        Ok(script.display().to_string())
+    }
+
+    fn enable(&self, service: &str) -> Result<String, String> {
+        let script = self.script_path(service);
+        if !script.exists() {
+            return Err(format!(
+                "SysV init script '{}' not present: run 'oneuptime-infrastructure-agent configure' first",
+                script.display()
+            ));
+        }
+        if let Ok(out) = SystemdController::run_cmd(&self.update_rcd_bin, &[service, "defaults"]) {
+            return Ok(out);
+        }
+        if let Ok(out) = SystemdController::run_cmd(&self.chkconfig_bin, &[service, "on"]) {
+            return Ok(out);
+        }
+        Ok(script.display().to_string())
+    }
+
+    fn start(&self, service: &str) -> Result<String, String> {
+        self.run_script(service, "start")
+    }
+
+    fn stop(&self, service: &str) -> Result<String, String> {
+        self.run_script(service, "stop")
+    }
+
+    fn restart(&self, service: &str) -> Result<String, String> {
+        self.run_script(service, "restart")
+    }
+
+    fn disable(&self, service: &str) -> Result<String, String> {
+        if let Ok(out) =
+            SystemdController::run_cmd(&self.update_rcd_bin, &["-f", service, "remove"])
+        {
+            return Ok(out);
+        }
+        if let Ok(out) = SystemdController::run_cmd(&self.chkconfig_bin, &[service, "off"]) {
+            return Ok(out);
+        }
+        Ok("disabled".to_string())
+    }
+
+    fn uninstall(&self, service: &str) -> Result<String, String> {
+        let _ = self.stop(service);
+        let _ = self.disable(service);
+        let script = self.script_path(service);
+        if script.exists() {
+            fs::remove_file(&script)
+                .map_err(|e| format!("failed to remove SysV script '{}': {e}", script.display()))?;
+            Ok(format!("removed {}", script.display()))
+        } else {
+            Ok("service script not present".to_string())
+        }
+    }
+
+    fn status(&self, service: &str) -> Result<String, String> {
+        let script = self.script_path(service);
+        if !script.exists() {
+            return Err(format!(
+                "the {service} SysV service is not installed: run 'oneuptime-infrastructure-agent configure' first"
+            ));
+        }
+        let out = Command::new(&script)
+            .arg("status")
+            .output()
+            .map_err(|e| format!("failed to run '{}': {e}", script.display()))?;
+        if out.status.success() {
+            Ok("active".to_string())
+        } else {
+            Ok("inactive".to_string())
+        }
+    }
+
+    fn logs(&self, _service: &str, lines: usize, _follow: bool) -> Result<String, String> {
+        if self.log_path.exists() {
+            read_log_file_tail(&self.log_path, lines)
+        } else {
+            Err(format!("No log file found at {}", self.log_path.display()))
+        }
+    }
+}
+
+/// FreeBSD `rc.d` service controller (`sysrc(8)` + `service(8)`).
+#[derive(Debug)]
+pub struct FreeBsdRcController {
+    service_bin: String,
+    sysrc_bin: String,
+    rc_dir: PathBuf,
+    log_path: PathBuf,
+}
+
+impl FreeBsdRcController {
+    /// Builds a FreeBSD `rc.d` controller honoring test/deployment env overrides.
+    pub fn from_env(env: &EnvSource) -> Self {
+        Self {
+            service_bin: env
+                .get_non_empty("ONEUPTIME_AGENT_FREEBSD_SERVICE_BIN")
+                .unwrap_or_else(|| "service".to_string()),
+            sysrc_bin: env
+                .get_non_empty("ONEUPTIME_AGENT_FREEBSD_SYSRC_BIN")
+                .unwrap_or_else(|| "sysrc".to_string()),
+            rc_dir: env
+                .get_non_empty("ONEUPTIME_AGENT_FREEBSD_RC_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(FREEBSD_RC_DIR)),
+            log_path: resolve_log_path(env),
+        }
+    }
+
+    /// Returns the FreeBSD rc.d script path for `service`.
+    pub fn script_path(&self, service: &str) -> PathBuf {
+        self.rc_dir.join(bsd_rc_service_name(service))
+    }
+}
+
+impl ServiceController for FreeBsdRcController {
+    fn install(&self, service: &str, exec_path: &Path) -> Result<String, String> {
+        fs::create_dir_all(&self.rc_dir).map_err(|e| {
+            format!(
+                "failed to create FreeBSD rc.d directory '{}': {e}",
+                self.rc_dir.display()
+            )
+        })?;
+        let script = self.script_path(service);
+        fs::write(&script, render_freebsd_rc_script(service, exec_path)).map_err(|e| {
+            format!(
+                "failed to write FreeBSD rc.d script '{}': {e}",
+                script.display()
+            )
+        })?;
+        set_executable_mode(&script)?;
+        self.enable(service)?;
+        Ok(script.display().to_string())
+    }
+
+    fn enable(&self, service: &str) -> Result<String, String> {
+        let setting = format!("{}_enable=YES", bsd_rc_service_name(service));
+        SystemdController::run_cmd(&self.sysrc_bin, &[&setting])
+    }
+
+    fn start(&self, service: &str) -> Result<String, String> {
+        let rc_name = bsd_rc_service_name(service);
+        SystemdController::run_cmd(&self.service_bin, &[&rc_name, "start"])
+    }
+
+    fn stop(&self, service: &str) -> Result<String, String> {
+        let rc_name = bsd_rc_service_name(service);
+        SystemdController::run_cmd(&self.service_bin, &[&rc_name, "stop"])
+    }
+
+    fn restart(&self, service: &str) -> Result<String, String> {
+        let rc_name = bsd_rc_service_name(service);
+        SystemdController::run_cmd(&self.service_bin, &[&rc_name, "restart"])
+    }
+
+    fn disable(&self, service: &str) -> Result<String, String> {
+        let setting = format!("{}_enable=NO", bsd_rc_service_name(service));
+        SystemdController::run_cmd(&self.sysrc_bin, &[&setting])
+    }
+
+    fn uninstall(&self, service: &str) -> Result<String, String> {
+        let _ = self.stop(service);
+        let _ = self.disable(service);
+        let script = self.script_path(service);
+        if script.exists() {
+            fs::remove_file(&script).map_err(|e| {
+                format!(
+                    "failed to remove FreeBSD rc.d script '{}': {e}",
+                    script.display()
+                )
+            })?;
+            Ok(format!("removed {}", script.display()))
+        } else {
+            Ok("rc.d script not present".to_string())
+        }
+    }
+
+    fn status(&self, service: &str) -> Result<String, String> {
+        let rc_name = bsd_rc_service_name(service);
+        let out = Command::new(&self.service_bin)
+            .args([&rc_name, "status"])
+            .output()
+            .map_err(|e| format!("failed to run {}: {e}", self.service_bin))?;
+        if out.status.success() {
+            return Ok("active".to_string());
+        }
+        if self.script_path(service).exists() {
+            return Ok("inactive".to_string());
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        Err(format!(
+            "the {rc_name} FreeBSD service is not installed: run 'oneuptime-infrastructure-agent configure' first ({detail})"
+        ))
+    }
+
+    fn logs(&self, _service: &str, lines: usize, _follow: bool) -> Result<String, String> {
+        if self.log_path.exists() {
+            read_log_file_tail(&self.log_path, lines)
+        } else {
+            Err(format!("No log file found at {}", self.log_path.display()))
+        }
+    }
+}
+
+/// OpenBSD `rc.d` service controller (`rcctl(8)`).
+#[derive(Debug)]
+pub struct OpenBsdRcController {
+    rcctl_bin: String,
+    rc_dir: PathBuf,
+    log_path: PathBuf,
+}
+
+impl OpenBsdRcController {
+    /// Builds an OpenBSD `rcctl` controller honoring test/deployment env overrides.
+    pub fn from_env(env: &EnvSource) -> Self {
+        Self {
+            rcctl_bin: env
+                .get_non_empty("ONEUPTIME_AGENT_OPENBSD_RCCTL_BIN")
+                .unwrap_or_else(|| "rcctl".to_string()),
+            rc_dir: env
+                .get_non_empty("ONEUPTIME_AGENT_OPENBSD_RC_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(OPENBSD_RC_DIR)),
+            log_path: resolve_log_path(env),
+        }
+    }
+
+    /// Returns the OpenBSD rc.d script path for `service`.
+    pub fn script_path(&self, service: &str) -> PathBuf {
+        self.rc_dir.join(bsd_rc_service_name(service))
+    }
+}
+
+impl ServiceController for OpenBsdRcController {
+    fn install(&self, service: &str, exec_path: &Path) -> Result<String, String> {
+        fs::create_dir_all(&self.rc_dir).map_err(|e| {
+            format!(
+                "failed to create OpenBSD rc.d directory '{}': {e}",
+                self.rc_dir.display()
+            )
+        })?;
+        let script = self.script_path(service);
+        fs::write(&script, render_openbsd_rc_script(exec_path)).map_err(|e| {
+            format!(
+                "failed to write OpenBSD rc.d script '{}': {e}",
+                script.display()
+            )
+        })?;
+        set_executable_mode(&script)?;
+        self.enable(service)?;
+        Ok(script.display().to_string())
+    }
+
+    fn enable(&self, service: &str) -> Result<String, String> {
+        let rc_name = bsd_rc_service_name(service);
+        SystemdController::run_cmd(&self.rcctl_bin, &["enable", &rc_name])
+    }
+
+    fn start(&self, service: &str) -> Result<String, String> {
+        let rc_name = bsd_rc_service_name(service);
+        SystemdController::run_cmd(&self.rcctl_bin, &["start", &rc_name])
+    }
+
+    fn stop(&self, service: &str) -> Result<String, String> {
+        let rc_name = bsd_rc_service_name(service);
+        SystemdController::run_cmd(&self.rcctl_bin, &["stop", &rc_name])
+    }
+
+    fn restart(&self, service: &str) -> Result<String, String> {
+        let rc_name = bsd_rc_service_name(service);
+        SystemdController::run_cmd(&self.rcctl_bin, &["restart", &rc_name])
+    }
+
+    fn disable(&self, service: &str) -> Result<String, String> {
+        let rc_name = bsd_rc_service_name(service);
+        SystemdController::run_cmd(&self.rcctl_bin, &["disable", &rc_name])
+    }
+
+    fn uninstall(&self, service: &str) -> Result<String, String> {
+        let _ = self.stop(service);
+        let _ = self.disable(service);
+        let script = self.script_path(service);
+        if script.exists() {
+            fs::remove_file(&script).map_err(|e| {
+                format!(
+                    "failed to remove OpenBSD rc.d script '{}': {e}",
+                    script.display()
+                )
+            })?;
+            Ok(format!("removed {}", script.display()))
+        } else {
+            Ok("rc.d script not present".to_string())
+        }
+    }
+
+    fn status(&self, service: &str) -> Result<String, String> {
+        let rc_name = bsd_rc_service_name(service);
+        let out = Command::new(&self.rcctl_bin)
+            .args(["check", &rc_name])
+            .output()
+            .map_err(|e| format!("failed to run {}: {e}", self.rcctl_bin))?;
+        if out.status.success() {
+            return Ok("active".to_string());
+        }
+        if self.script_path(service).exists() {
+            return Ok("inactive".to_string());
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        Err(format!(
+            "the {rc_name} OpenBSD service is not installed: run 'oneuptime-infrastructure-agent configure' first ({detail})"
+        ))
+    }
+
+    fn logs(&self, _service: &str, lines: usize, _follow: bool) -> Result<String, String> {
+        if self.log_path.exists() {
+            read_log_file_tail(&self.log_path, lines)
+        } else {
+            Err(format!("No log file found at {}", self.log_path.display()))
+        }
+    }
+}
+
 /// The name os-release(5) content gives its system: `PRETTY_NAME`, such as
 /// "Alpine Linux v3.20", or else `NAME`.
 pub fn os_release_name(content: &str) -> Option<String> {
@@ -766,7 +1435,7 @@ pub fn unsupported_system_message(os: &str, name: Option<&str>) -> String {
             |name| format!("This system ({name})"),
         );
         format!(
-            "{system} does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service."
+            "{system} does not run systemd, OpenRC, or SysV init, so the OneUptime infrastructure agent cannot install itself as a service here."
         )
     } else {
         format!(
@@ -775,7 +1444,7 @@ pub fn unsupported_system_message(os: &str, name: Option<&str>) -> String {
         )
     };
     format!(
-        "{why} The agent runs on Linux with systemd, macOS and Windows: see {SUPPORTED_SYSTEMS_DOCS_URL}"
+        "{why} The agent runs as a service on Linux (systemd, OpenRC, or SysV), FreeBSD, OpenBSD, macOS, and Windows: see {SUPPORTED_SYSTEMS_DOCS_URL}"
     )
 }
 
@@ -851,15 +1520,46 @@ impl ServiceController for UnsupportedSystemController {
 }
 
 /// The service controller of a system that is neither macOS nor Windows, of
-/// kind `os`: systemd's where systemd runs the system, and otherwise one that
-/// says the agent cannot run as a service here (#14712).
+/// kind `os`:
+/// - FreeBSD: [`FreeBsdRcController`] (`rc.d` + `sysrc` + `service`);
+/// - OpenBSD: [`OpenBsdRcController`] (`rc.d` + `rcctl`);
+/// - Linux: [`SystemdController`] when systemd runs, else [`OpenRcController`]
+///   when OpenRC runs (Alpine Linux, Gentoo, Artix), else [`SysVController`]
+///   when SysV init scripts are present (excluding Android/Termux);
+/// - anything else (Termux, a minimal container without an init system, or an
+///   unsupported OS): [`UnsupportedSystemController`] (#14712, #14713).
 pub fn unix_service_controller(env: &EnvSource, os: &str) -> Box<dyn ServiceController> {
+    if os == "freebsd" {
+        return Box::new(FreeBsdRcController::from_env(env));
+    }
+    if os == "openbsd" {
+        return Box::new(OpenBsdRcController::from_env(env));
+    }
     let systemd = SystemdController::from_env(env);
-    let runtime_dir = env
-        .get_non_empty("ONEUPTIME_AGENT_SYSTEMD_RUNTIME_DIR")
-        .map_or_else(|| PathBuf::from(SYSTEMD_RUNTIME_DIR), PathBuf::from);
-    if runtime_dir.is_dir() {
-        return Box::new(systemd);
+    if os == "linux" {
+        let systemd_runtime = env
+            .get_non_empty("ONEUPTIME_AGENT_SYSTEMD_RUNTIME_DIR")
+            .map_or_else(|| PathBuf::from(SYSTEMD_RUNTIME_DIR), PathBuf::from);
+        if systemd_runtime.is_dir() {
+            return Box::new(systemd);
+        }
+        let openrc_runtime = env
+            .get_non_empty("ONEUPTIME_AGENT_OPENRC_RUNTIME_DIR")
+            .map_or_else(|| PathBuf::from(OPENRC_RUNTIME_DIR), PathBuf::from);
+        let openrc_run = env
+            .get_non_empty("ONEUPTIME_AGENT_OPENRC_RUN_BIN")
+            .map_or_else(|| PathBuf::from(OPENRC_RUN_BIN), PathBuf::from);
+        if openrc_runtime.is_dir() || openrc_run.is_file() {
+            return Box::new(OpenRcController::from_env(env));
+        }
+        if env.get_non_empty("ANDROID_ROOT").is_none() {
+            let sysv_dir = env
+                .get_non_empty("ONEUPTIME_AGENT_SYSV_INIT_DIR")
+                .map_or_else(|| PathBuf::from(SYSV_INIT_DIR), PathBuf::from);
+            if sysv_dir.is_dir() {
+                return Box::new(SysVController::from_env(env));
+            }
+        }
     }
     Box::new(UnsupportedSystemController::new(
         unsupported_system_message(os, system_name(env).as_deref()),
@@ -2568,13 +3268,13 @@ fi\n",
         Ok(())
     }
 
-    /// What the service commands say on Alpine Linux, which does not run systemd.
-    const ON_ALPINE: &str = "This system (Alpine Linux v3.20) does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service. The agent runs on Linux with systemd, macOS and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems";
+    /// What the service commands say on a Linux system with no supported init system
+    /// (neither systemd, OpenRC, nor SysV init).
+    const ON_NO_INIT_LINUX: &str = "This system (Minimal Linux) does not run systemd, OpenRC, or SysV init, so the OneUptime infrastructure agent cannot install itself as a service here. The agent runs as a service on Linux (systemd, OpenRC, or SysV), FreeBSD, OpenBSD, macOS, and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems";
 
-    /// The service commands' environment on an Alpine Linux, with systemd
-    /// running it (`systemd`), and `systemctl` with it, or not: every path the
-    /// commands read or write is in `dir`.
-    fn alpine_env(dir: &Path, systemd: bool) -> Result<EnvSource, std::io::Error> {
+    /// The service commands' isolated environment where systemd, OpenRC, and SysV
+    /// probes all point inside `dir` rather than the host filesystem.
+    fn isolated_linux_env(dir: &Path, systemd: bool) -> Result<EnvSource, std::io::Error> {
         let runtime_dir = dir.join("run-systemd-system");
         if systemd {
             fs::create_dir_all(&runtime_dir)?;
@@ -2582,7 +3282,7 @@ fi\n",
         let os_release = dir.join("os-release");
         fs::write(
             &os_release,
-            "NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=3.20.3\nPRETTY_NAME=\"Alpine Linux v3.20\"\n",
+            "NAME=\"Minimal Linux\"\nID=minimal\nPRETTY_NAME=\"Minimal Linux\"\n",
         )?;
         let systemctl = if systemd {
             "echo".to_string()
@@ -2607,6 +3307,18 @@ fi\n",
                 runtime_dir.display().to_string(),
             ),
             (
+                "ONEUPTIME_AGENT_OPENRC_RUNTIME_DIR",
+                dir.join("no-run-openrc").display().to_string(),
+            ),
+            (
+                "ONEUPTIME_AGENT_OPENRC_RUN_BIN",
+                dir.join("no-openrc-run").display().to_string(),
+            ),
+            (
+                "ONEUPTIME_AGENT_SYSV_INIT_DIR",
+                dir.join("no-sysv-init-d").display().to_string(),
+            ),
+            (
                 "ONEUPTIME_AGENT_OS_RELEASE",
                 os_release.display().to_string(),
             ),
@@ -2625,16 +3337,17 @@ fi\n",
     ];
 
     #[tokio::test]
-    async fn configure_on_a_linux_without_systemd_says_so_and_saves_nothing() -> TestResult {
+    async fn configure_on_a_linux_without_any_init_system_says_so_and_saves_nothing() -> TestResult
+    {
         let dir = tempfile::tempdir()?;
-        let env = alpine_env(dir.path(), false)?;
+        let env = isolated_linux_env(dir.path(), false)?;
         let ctrl = unix_service_controller(&env, "linux");
         let reg = test_registry();
         let (_tx, rx) = watch::channel(true);
 
-        assert_eq!(ctrl.check_supported(), Err(ON_ALPINE.to_string()));
+        assert_eq!(ctrl.check_supported(), Err(ON_NO_INIT_LINUX.to_string()));
         let configured = execute_cli(CONFIGURE, env.clone(), ctrl.as_ref(), &reg, rx.clone()).await;
-        assert_eq!(configured, Err(ON_ALPINE.to_string()));
+        assert_eq!(configured, Err(ON_NO_INIT_LINUX.to_string()));
         // No configuration saved, no unit written, not even the unit's folder made.
         assert!(!dir.path().join("config.json").exists());
         assert!(!dir.path().join("systemd").exists());
@@ -2645,11 +3358,11 @@ fi\n",
         no_key[3] = "";
         for argv in [json, no_key] {
             let out = execute_cli(argv, env.clone(), ctrl.as_ref(), &reg, rx.clone()).await;
-            assert_eq!(out, Err(ON_ALPINE.to_string()));
+            assert_eq!(out, Err(ON_NO_INIT_LINUX.to_string()));
         }
 
         // `start` says so too, not "run configure", and so does every other
-        // command that would ask systemd.
+        // command that would ask the init system.
         for command in ["start", "stop", "restart", "status", "logs"] {
             let out = execute_cli(
                 ["oneuptime-agent", command],
@@ -2659,7 +3372,7 @@ fi\n",
                 rx.clone(),
             )
             .await;
-            assert_eq!(out, Err(ON_ALPINE.to_string()), "{command}");
+            assert_eq!(out, Err(ON_NO_INIT_LINUX.to_string()), "{command}");
         }
         assert!(!dir.path().join("config.json").exists());
         assert!(!dir.path().join("systemd").exists());
@@ -2668,10 +3381,10 @@ fi\n",
     }
 
     #[tokio::test]
-    async fn uninstall_on_a_linux_without_systemd_removes_what_an_earlier_configure_left(
-    ) -> TestResult {
+    async fn uninstall_on_a_linux_without_init_removes_what_an_earlier_configure_left() -> TestResult
+    {
         let dir = tempfile::tempdir()?;
-        let env = alpine_env(dir.path(), false)?;
+        let env = isolated_linux_env(dir.path(), false)?;
         let ctrl = unix_service_controller(&env, "linux");
         let (_tx, rx) = watch::channel(true);
         // What `configure` left there before it said the system is not
@@ -2717,7 +3430,7 @@ fi\n",
     #[tokio::test]
     async fn configure_where_systemd_runs_installs_the_service_as_before() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let env = alpine_env(dir.path(), true)?;
+        let env = isolated_linux_env(dir.path(), true)?;
         let ctrl = unix_service_controller(&env, "linux");
         let (_tx, rx) = watch::channel(true);
 
@@ -2737,33 +3450,422 @@ fi\n",
         Ok(())
     }
 
+    #[cfg(unix)]
+    fn write_recording_script(path: &Path, calls: &Path, body: &str) -> Result<(), std::io::Error> {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(
+            path,
+            format!(
+                "#!/bin/sh\necho \"$0 $*\" >> '{}'\n{body}\n",
+                calls.display()
+            ),
+        )?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn openrc_controller_manages_alpine_linux_service_lifecycle() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let openrc_run_dir = dir.path().join("run-openrc");
+        let init_dir = dir.path().join("etc-init-d");
+        let calls = dir.path().join("calls");
+        let rc_service = dir.path().join("rc-service");
+        let rc_update = dir.path().join("rc-update");
+        let state = dir.path().join("running");
+        fs::create_dir_all(&openrc_run_dir)?;
+
+        write_recording_script(
+            &rc_service,
+            &calls,
+            &format!(
+                "case \"$2\" in\n\
+                 start|restart) touch '{}' ;;\n\
+                 stop) rm -f '{}' ;;\n\
+                 status) [ -f '{}' ] && exit 0 || exit 3 ;;\n\
+                 esac",
+                state.display(),
+                state.display(),
+                state.display()
+            ),
+        )?;
+        write_recording_script(&rc_update, &calls, "exit 0")?;
+
+        let mut env = isolated_linux_env(dir.path(), false)?;
+        env.set(
+            "ONEUPTIME_AGENT_OPENRC_RUNTIME_DIR",
+            openrc_run_dir.display().to_string(),
+        );
+        env.set(
+            "ONEUPTIME_AGENT_OPENRC_INIT_DIR",
+            init_dir.display().to_string(),
+        );
+        env.set(
+            "ONEUPTIME_AGENT_RC_SERVICE_BIN",
+            rc_service.display().to_string(),
+        );
+        env.set(
+            "ONEUPTIME_AGENT_RC_UPDATE_BIN",
+            rc_update.display().to_string(),
+        );
+
+        let ctrl = unix_service_controller(&env, "linux");
+        assert_eq!(ctrl.check_supported(), Ok(()));
+        let reg = test_registry();
+        let (_tx, rx) = watch::channel(true);
+
+        // Before configure, status reports not installed.
+        assert!(ctrl.status(INFRA_SERVICE_NAME).is_err());
+
+        // configure writes executable OpenRC script and adds to default runlevel.
+        let out = execute_cli(CONFIGURE, env.clone(), ctrl.as_ref(), &reg, rx.clone()).await?;
+        assert_eq!(
+            out.as_deref(),
+            Some("Service installed. Run the service using 'oneuptime-infrastructure-agent start'")
+        );
+        let script = init_dir.join(INFRA_SERVICE_NAME);
+        assert!(script.exists());
+        assert_eq!(fs::metadata(&script)?.permissions().mode() & 0o111, 0o111);
+        let body = fs::read_to_string(&script)?;
+        assert!(body.starts_with("#!/sbin/openrc-run\n"), "{body}");
+        assert!(body.contains("supervisor=\"supervise-daemon\""), "{body}");
+        assert!(body.contains("respawn_delay=120"), "{body}");
+
+        // Stopped before start, active after start, stopped after stop, active after restart.
+        assert_eq!(ctrl.status(INFRA_SERVICE_NAME)?, "inactive");
+        execute_cli(
+            ["oneuptime-agent", "start"],
+            env.clone(),
+            ctrl.as_ref(),
+            &reg,
+            rx.clone(),
+        )
+        .await?;
+        assert_eq!(ctrl.status(INFRA_SERVICE_NAME)?, "active");
+        execute_cli(
+            ["oneuptime-agent", "stop"],
+            env.clone(),
+            ctrl.as_ref(),
+            &reg,
+            rx.clone(),
+        )
+        .await?;
+        assert_eq!(ctrl.status(INFRA_SERVICE_NAME)?, "inactive");
+        execute_cli(
+            ["oneuptime-agent", "restart"],
+            env.clone(),
+            ctrl.as_ref(),
+            &reg,
+            rx.clone(),
+        )
+        .await?;
+        assert_eq!(ctrl.status(INFRA_SERVICE_NAME)?, "active");
+
+        // uninstall stops, removes from default runlevel, deletes init script & config.json.
+        execute_cli(
+            ["oneuptime-agent", "uninstall"],
+            env,
+            ctrl.as_ref(),
+            &reg,
+            rx,
+        )
+        .await?;
+        assert!(!script.exists());
+        assert!(!dir.path().join("config.json").exists());
+        let log = fs::read_to_string(&calls)?;
+        assert!(
+            log.contains("add oneuptime-infrastructure-agent default"),
+            "{log}"
+        );
+        assert!(
+            log.contains("del oneuptime-infrastructure-agent default"),
+            "{log}"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sysv_controller_manages_non_systemd_linux_service_lifecycle() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let init_dir = dir.path().join("etc-init-d");
+        let calls = dir.path().join("calls");
+        let update_rcd = dir.path().join("update-rc.d");
+        fs::create_dir_all(&init_dir)?;
+        write_recording_script(&update_rcd, &calls, "exit 0")?;
+
+        let mut env = isolated_linux_env(dir.path(), false)?;
+        env.set(
+            "ONEUPTIME_AGENT_SYSV_INIT_DIR",
+            init_dir.display().to_string(),
+        );
+        env.set(
+            "ONEUPTIME_AGENT_SYSV_UPDATE_RCD_BIN",
+            update_rcd.display().to_string(),
+        );
+
+        let ctrl = unix_service_controller(&env, "linux");
+        assert_eq!(ctrl.check_supported(), Ok(()));
+        let reg = test_registry();
+        let (_tx, rx) = watch::channel(true);
+
+        assert!(ctrl.status(INFRA_SERVICE_NAME).is_err());
+        execute_cli(CONFIGURE, env.clone(), ctrl.as_ref(), &reg, rx.clone()).await?;
+        let script = init_dir.join(INFRA_SERVICE_NAME);
+        assert!(script.exists());
+        assert_eq!(fs::metadata(&script)?.permissions().mode() & 0o111, 0o111);
+        let body = fs::read_to_string(&script)?;
+        assert!(body.contains("### BEGIN INIT INFO"), "{body}");
+        assert!(body.contains("Provides:          oneuptime-infrastructure-agent"));
+
+        // Replace script with a deterministic stub so status/start/stop don't touch /var/run.
+        let running = dir.path().join("sysv-running");
+        write_recording_script(
+            &script,
+            &calls,
+            &format!(
+                "case \"$1\" in\n\
+                 start|restart) touch '{}' ;;\n\
+                 stop) rm -f '{}' ;;\n\
+                 status) [ -f '{}' ] && exit 0 || exit 3 ;;\n\
+                 esac",
+                running.display(),
+                running.display(),
+                running.display()
+            ),
+        )?;
+        assert_eq!(ctrl.status(INFRA_SERVICE_NAME)?, "inactive");
+        ctrl.start(INFRA_SERVICE_NAME)?;
+        assert_eq!(ctrl.status(INFRA_SERVICE_NAME)?, "active");
+        ctrl.stop(INFRA_SERVICE_NAME)?;
+        assert_eq!(ctrl.status(INFRA_SERVICE_NAME)?, "inactive");
+        execute_cli(
+            ["oneuptime-agent", "uninstall"],
+            env,
+            ctrl.as_ref(),
+            &reg,
+            rx,
+        )
+        .await?;
+        assert!(!script.exists());
+        let log = fs::read_to_string(&calls)?;
+        assert!(
+            log.contains("oneuptime-infrastructure-agent defaults"),
+            "{log}"
+        );
+        assert!(
+            log.contains("-f oneuptime-infrastructure-agent remove"),
+            "{log}"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn freebsd_and_openbsd_rc_controllers_manage_services_end_to_end() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let reg = test_registry();
+        let (_tx, rx) = watch::channel(true);
+
+        // --- FreeBSD rc.d + sysrc + service ---
+        let fbsd_dir = dir.path().join("freebsd");
+        let fbsd_rc = fbsd_dir.join("rc.d");
+        let fbsd_calls = fbsd_dir.join("calls");
+        let fbsd_running = fbsd_dir.join("running");
+        let fbsd_service = fbsd_dir.join("service");
+        let fbsd_sysrc = fbsd_dir.join("sysrc");
+        fs::create_dir_all(&fbsd_dir)?;
+        write_recording_script(
+            &fbsd_service,
+            &fbsd_calls,
+            &format!(
+                "case \"$2\" in\n\
+                 start|restart) touch '{}' ;;\n\
+                 stop) rm -f '{}' ;;\n\
+                 status) [ -f '{}' ] && exit 0 || exit 1 ;;\n\
+                 esac",
+                fbsd_running.display(),
+                fbsd_running.display(),
+                fbsd_running.display()
+            ),
+        )?;
+        write_recording_script(&fbsd_sysrc, &fbsd_calls, "exit 0")?;
+        let fbsd_env = EnvSource::from_pairs([
+            (
+                "ONEUPTIME_AGENT_CONFIG_PATH",
+                fbsd_dir.join("config.json").display().to_string(),
+            ),
+            (
+                "ONEUPTIME_AGENT_LOG_PATH",
+                fbsd_dir.join("agent.log").display().to_string(),
+            ),
+            (
+                "ONEUPTIME_AGENT_FREEBSD_RC_DIR",
+                fbsd_rc.display().to_string(),
+            ),
+            (
+                "ONEUPTIME_AGENT_FREEBSD_SERVICE_BIN",
+                fbsd_service.display().to_string(),
+            ),
+            (
+                "ONEUPTIME_AGENT_FREEBSD_SYSRC_BIN",
+                fbsd_sysrc.display().to_string(),
+            ),
+        ]);
+        let fbsd_ctrl = unix_service_controller(&fbsd_env, "freebsd");
+        assert_eq!(fbsd_ctrl.check_supported(), Ok(()));
+        execute_cli(
+            CONFIGURE,
+            fbsd_env.clone(),
+            fbsd_ctrl.as_ref(),
+            &reg,
+            rx.clone(),
+        )
+        .await?;
+        let fbsd_script = fbsd_rc.join("oneuptime_infrastructure_agent");
+        assert!(fbsd_script.exists());
+        assert_eq!(
+            fs::metadata(&fbsd_script)?.permissions().mode() & 0o111,
+            0o111
+        );
+        let fbsd_body = fs::read_to_string(&fbsd_script)?;
+        assert!(fbsd_body.contains("# PROVIDE: oneuptime_infrastructure_agent"));
+        assert!(fbsd_body.contains(". /etc/rc.subr"));
+        assert!(fbsd_body.contains("/usr/sbin/daemon"));
+        assert!(fbsd_body.contains("-r -R 120"));
+        assert_eq!(fbsd_ctrl.status(INFRA_SERVICE_NAME)?, "inactive");
+        fbsd_ctrl.start(INFRA_SERVICE_NAME)?;
+        assert_eq!(fbsd_ctrl.status(INFRA_SERVICE_NAME)?, "active");
+        fbsd_ctrl.restart(INFRA_SERVICE_NAME)?;
+        assert_eq!(fbsd_ctrl.status(INFRA_SERVICE_NAME)?, "active");
+        execute_cli(
+            ["oneuptime-agent", "uninstall"],
+            fbsd_env,
+            fbsd_ctrl.as_ref(),
+            &reg,
+            rx.clone(),
+        )
+        .await?;
+        assert!(!fbsd_script.exists());
+        let fbsd_log = fs::read_to_string(&fbsd_calls)?;
+        assert!(fbsd_log.contains("oneuptime_infrastructure_agent_enable=YES"));
+        assert!(fbsd_log.contains("oneuptime_infrastructure_agent_enable=NO"));
+
+        // --- OpenBSD rc.d + rcctl ---
+        let obsd_dir = dir.path().join("openbsd");
+        let obsd_rc = obsd_dir.join("rc.d");
+        let obsd_calls = obsd_dir.join("calls");
+        let obsd_running = obsd_dir.join("running");
+        let obsd_rcctl = obsd_dir.join("rcctl");
+        fs::create_dir_all(&obsd_dir)?;
+        write_recording_script(
+            &obsd_rcctl,
+            &obsd_calls,
+            &format!(
+                "case \"$1\" in\n\
+                 start|restart) touch '{}' ;;\n\
+                 stop) rm -f '{}' ;;\n\
+                 check) [ -f '{}' ] && exit 0 || exit 1 ;;\n\
+                 enable|disable) exit 0 ;;\n\
+                 esac",
+                obsd_running.display(),
+                obsd_running.display(),
+                obsd_running.display()
+            ),
+        )?;
+        let obsd_env = EnvSource::from_pairs([
+            (
+                "ONEUPTIME_AGENT_CONFIG_PATH",
+                obsd_dir.join("config.json").display().to_string(),
+            ),
+            (
+                "ONEUPTIME_AGENT_LOG_PATH",
+                obsd_dir.join("agent.log").display().to_string(),
+            ),
+            (
+                "ONEUPTIME_AGENT_OPENBSD_RC_DIR",
+                obsd_rc.display().to_string(),
+            ),
+            (
+                "ONEUPTIME_AGENT_OPENBSD_RCCTL_BIN",
+                obsd_rcctl.display().to_string(),
+            ),
+        ]);
+        let obsd_ctrl = unix_service_controller(&obsd_env, "openbsd");
+        assert_eq!(obsd_ctrl.check_supported(), Ok(()));
+        execute_cli(
+            CONFIGURE,
+            obsd_env.clone(),
+            obsd_ctrl.as_ref(),
+            &reg,
+            rx.clone(),
+        )
+        .await?;
+        let obsd_script = obsd_rc.join("oneuptime_infrastructure_agent");
+        assert!(obsd_script.exists());
+        assert_eq!(
+            fs::metadata(&obsd_script)?.permissions().mode() & 0o111,
+            0o111
+        );
+        let obsd_body = fs::read_to_string(&obsd_script)?;
+        assert!(obsd_body.starts_with("#!/bin/ksh\n"));
+        assert!(obsd_body.contains(". /etc/rc.d/rc.subr"));
+        assert!(obsd_body.contains("rc_bg=YES"));
+        assert_eq!(obsd_ctrl.status(INFRA_SERVICE_NAME)?, "inactive");
+        obsd_ctrl.start(INFRA_SERVICE_NAME)?;
+        assert_eq!(obsd_ctrl.status(INFRA_SERVICE_NAME)?, "active");
+        execute_cli(
+            ["oneuptime-agent", "uninstall"],
+            obsd_env,
+            obsd_ctrl.as_ref(),
+            &reg,
+            rx,
+        )
+        .await?;
+        assert!(!obsd_script.exists());
+        let obsd_log = fs::read_to_string(&obsd_calls)?;
+        assert!(obsd_log.contains("enable oneuptime_infrastructure_agent"));
+        assert!(obsd_log.contains("disable oneuptime_infrastructure_agent"));
+        Ok(())
+    }
+
     #[test]
     fn another_kind_of_system_is_named_by_its_os_release_file_or_its_kind() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let env = alpine_env(dir.path(), false)?;
+        let env = isolated_linux_env(dir.path(), false)?;
         fs::write(
             dir.path().join("os-release"),
-            "NAME=FreeBSD\nVERSION=\"14.1-RELEASE\"\nPRETTY_NAME=\"FreeBSD 14.1-RELEASE\"\n",
+            "NAME=NetBSD\nVERSION=\"10.0\"\nPRETTY_NAME=\"NetBSD 10.0\"\n",
         )?;
         assert_eq!(
-            unix_service_controller(&env, "freebsd").check_supported(),
-            Err("The OneUptime infrastructure agent cannot run as a service on FreeBSD 14.1-RELEASE. The agent runs on Linux with systemd, macOS and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems".to_string())
+            unix_service_controller(&env, "netbsd").check_supported(),
+            Err("The OneUptime infrastructure agent cannot run as a service on NetBSD 10.0. The agent runs as a service on Linux (systemd, OpenRC, or SysV), FreeBSD, OpenBSD, macOS, and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems".to_string())
         );
         fs::remove_file(dir.path().join("os-release"))?;
         assert_eq!(
-            unix_service_controller(&env, "openbsd").check_supported(),
-            Err("The OneUptime infrastructure agent cannot run as a service on openbsd. The agent runs on Linux with systemd, macOS and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems".to_string())
+            unix_service_controller(&env, "netbsd").check_supported(),
+            Err("The OneUptime infrastructure agent cannot run as a service on netbsd. The agent runs as a service on Linux (systemd, OpenRC, or SysV), FreeBSD, OpenBSD, macOS, and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems".to_string())
         );
         assert_eq!(
             unix_service_controller(&env, "linux").check_supported(),
-            Err("This system does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service. The agent runs on Linux with systemd, macOS and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems".to_string())
+            Err("This system does not run systemd, OpenRC, or SysV init, so the OneUptime infrastructure agent cannot install itself as a service here. The agent runs as a service on Linux (systemd, OpenRC, or SysV), FreeBSD, OpenBSD, macOS, and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems".to_string())
         );
-        // Termux: Android has no os-release file, and sets ANDROID_ROOT.
+        // Termux: Android has no os-release file, sets ANDROID_ROOT, and must not pick SysV.
+        let sysv_dir = dir.path().join("sysv-ignored-on-android");
+        fs::create_dir_all(&sysv_dir)?;
         let mut termux = env.clone();
         termux.set("ANDROID_ROOT", "/system");
+        termux.set(
+            "ONEUPTIME_AGENT_SYSV_INIT_DIR",
+            sysv_dir.display().to_string(),
+        );
         assert_eq!(
             unix_service_controller(&termux, "linux").check_supported(),
-            Err("This system (Android) does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service. The agent runs on Linux with systemd, macOS and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems".to_string())
+            Err("This system (Android) does not run systemd, OpenRC, or SysV init, so the OneUptime infrastructure agent cannot install itself as a service here. The agent runs as a service on Linux (systemd, OpenRC, or SysV), FreeBSD, OpenBSD, macOS, and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems".to_string())
         );
         Ok(())
     }

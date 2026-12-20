@@ -15,9 +15,10 @@
 //! - A maintenance event's are written once it is made ([`record_for_maintenance`], through
 //!   [`MaintenanceNoticeHooks`]).
 
-use crate::openstack_reach::{alert_context, maintenance_reach, AlertContext, FoundPart};
+use crate::openstack_reach::{alert_context_full, maintenance_reach, AlertContext, FoundPart};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate,
@@ -28,7 +29,9 @@ use ou_model_hooks::note_entries::INDIGO_500;
 use ou_model_hooks::openstack_notice_deliveries::{
     record_if_new, DeliveryToRecord, SUBSCRIBER_NOTIFICATION_SENT,
 };
-use ou_openstack::alert_context::{is_monitor_of_disabled_workers, metric_names_of_monitor};
+use ou_openstack::alert_context::{
+    is_monitor_of_disabled_workers, maintenance_reach_feed_markdown, metric_names_of_monitor,
+};
 use ou_openstack::blast_radius::BlastRadius;
 use ou_openstack::maintenance_part::{
     read_maintenance_parts, MaintenancePart, MaintenancePartKind,
@@ -222,13 +225,13 @@ pub async fn prepare_for_incident(
     prepare_for_incident_in(service, pool, incident, context.as_ref()).await
 }
 
-/// `OpenStackAlertContext.describeSeries`, up to what a part takes with it: what the series of a
-/// record linked to the cloud `cloud_id` is about, and whose that is - for its notices, and for
-/// the rules on the projects it reaches (`getOpenStackProjectsReached`). None for a record of no
-/// cloud or no series, and for one that cannot be read, which is logged: the record opens
-/// without it.
-pub async fn describe_series(
+/// `OpenStackAlertContext.describeSeries`: what the series of a record linked to `cloud_id` is
+/// about, what it takes with it (including busiest instances when `clickhouse` is present), and
+/// whose that is — for its description, its notices, and scoped rules. None for a record of no
+/// cloud or no series, and for one that cannot be read (logged; the record opens without it).
+pub async fn describe_series_with_clickhouse(
     pool: &PgPool,
+    clickhouse: Option<&ClickHouseClient>,
     project_id: Uuid,
     cloud_id: Option<Uuid>,
     series_labels: Option<&Map<String, Value>>,
@@ -237,13 +240,42 @@ pub async fn describe_series(
     let cloud_id = cloud_id?;
     let labels = series_labels?;
     let metric_names = metric_names_of_monitor(monitor_steps);
-    match alert_context(pool, project_id, cloud_id, Some(labels), &metric_names).await {
+    match alert_context_full(
+        pool,
+        clickhouse,
+        project_id,
+        cloud_id,
+        Some(labels),
+        &metric_names,
+        Utc::now(),
+    )
+    .await
+    {
         Ok(context) => Some(context),
         Err(error) => {
             tracing::error!("Could not say what an OpenStack alert affects: {error}");
             None
         }
     }
+}
+
+/// [`describe_series_with_clickhouse`] without ClickHouse.
+pub async fn describe_series(
+    pool: &PgPool,
+    project_id: Uuid,
+    cloud_id: Option<Uuid>,
+    series_labels: Option<&Map<String, Value>>,
+    monitor_steps: Option<&Value>,
+) -> Option<AlertContext> {
+    describe_series_with_clickhouse(
+        pool,
+        None,
+        project_id,
+        cloud_id,
+        series_labels,
+        monitor_steps,
+    )
+    .await
 }
 
 /// [`prepare_for_incident`], of what its series is about, read already ([`describe_series`]).
@@ -324,6 +356,75 @@ pub struct MaintenanceOnParts<'a> {
     pub ends_at: Option<DateTime<Utc>>,
     /// Now.
     pub now: DateTime<Utc>,
+}
+
+/// `OpenStackMaintenanceReach.nameInFeed`: writes one `ScheduledMaintenanceUpdated` (Indigo 500)
+/// feed item per cloud naming what the maintenance event's OpenStack hosts/zones affect, or
+/// stating that OpenStack holds nothing of any project on those parts now. Never fails: errors
+/// are logged so the maintenance event is still created.
+pub async fn name_maintenance_reach_in_feed(
+    service: &PgService,
+    pool: &PgPool,
+    project_id: Uuid,
+    scheduled_maintenance_id: Uuid,
+    open_stack_parts: Option<&Value>,
+) {
+    if let Err(error) = try_name_maintenance_reach_in_feed(
+        service,
+        pool,
+        project_id,
+        scheduled_maintenance_id,
+        open_stack_parts,
+    )
+    .await
+    {
+        tracing::error!("Could not name what an OpenStack maintenance event affects: {error}");
+    }
+}
+
+async fn try_name_maintenance_reach_in_feed(
+    service: &PgService,
+    pool: &PgPool,
+    project_id: Uuid,
+    scheduled_maintenance_id: Uuid,
+    open_stack_parts: Option<&Value>,
+) -> Result<(), String> {
+    let parts = read_maintenance_parts(open_stack_parts);
+    if parts.is_empty() {
+        return Ok(());
+    }
+    let mut by_cloud: Vec<(String, Vec<MaintenancePart>)> = Vec::new();
+    for part in parts {
+        match by_cloud
+            .iter_mut()
+            .find(|(cloud, _)| *cloud == part.open_stack_cloud_id)
+        {
+            Some((_, of_cloud)) => of_cloud.push(part),
+            None => by_cloud.push((part.open_stack_cloud_id.clone(), vec![part])),
+        }
+    }
+    for (cloud, cloud_parts) in by_cloud {
+        let cloud_id = Uuid::parse_str(&cloud)
+            .map_err(|_| format!("{cloud} is not an OpenStack cloud's id"))?;
+        let radius = maintenance_reach(pool, project_id, cloud_id, &cloud_parts)
+            .await
+            .map_err(|error| error.to_string())?;
+        let lines = maintenance_reach_feed_markdown(&radius);
+        create_feed_item(
+            service,
+            SCHEDULED_MAINTENANCE_FEED,
+            FeedItem {
+                record_id: scheduled_maintenance_id.to_string(),
+                project_id: project_id.to_string(),
+                event_type: "ScheduledMaintenanceUpdated".to_string(),
+                feed_info_in_markdown: lines,
+                display_color: Some(INDIGO_500.to_string()),
+                ..FeedItem::default()
+            },
+        )
+        .await;
+    }
+    Ok(())
 }
 
 /// `recordForMaintenance`: a maintenance event on a host or a zone: one notice for a project
@@ -478,6 +579,14 @@ impl ModelHooks for MaintenanceNoticeHooks {
         else {
             return Ok(created);
         };
+        name_maintenance_reach_in_feed(
+            ctx.service,
+            pool,
+            project_id,
+            scheduled_maintenance_id,
+            created.get("openStackParts"),
+        )
+        .await;
         record_for_maintenance(
             ctx.service,
             pool,

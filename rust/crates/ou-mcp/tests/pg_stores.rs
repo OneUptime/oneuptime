@@ -699,9 +699,16 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
     assert_eq!(resp.status(), StatusCode::OK);
     let parsed: Value = serde_json::from_slice(&resp.into_body().collect().await?.to_bytes())?;
     assert_eq!(parsed["result"]["isError"], true, "{parsed}");
-    assert!(parsed["result"]["structuredContent"]["error"]
-        .as_str()
-        .is_some_and(|e| e.contains("not available on this OneUptime server yet")));
+    assert!(
+        parsed["result"]["structuredContent"]["error"]
+            .as_str()
+            .is_some_and(|e| {
+                e.contains(
+                    "invite_people sends each invitation in the name of the person signed in",
+                )
+            }),
+        "{parsed}"
+    );
     let members_after: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "TeamMember""#)
         .fetch_one(&pool)
         .await?;
