@@ -229,6 +229,8 @@ pub struct PlatformConfig {
     /// Whether an address a project member names may not be on a private
     /// network ([`blocks_private_addresses_from_env`]).
     pub blocks_private_addresses: bool,
+    /// Whether this server is running OneUptime Enterprise Edition (`EnterpriseEdition.isLoaded`).
+    pub is_enterprise_edition: bool,
 }
 
 impl Default for PlatformConfig {
@@ -259,6 +261,7 @@ impl Default for PlatformConfig {
             subscriber_message_limits: SubscriberMessageLimits::default(),
             free_plan_active_monitor_limit: 10,
             blocks_private_addresses: true,
+            is_enterprise_edition: false,
         }
     }
 }

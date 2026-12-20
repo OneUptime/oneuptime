@@ -255,6 +255,11 @@ fn row_of(kind: &RuledResource, name: &str) -> Value {
     let identifier = format!("{name}-id");
     match kind.table {
         "CloudResource" => json!({ "name": name, "resourceIdentifier": identifier }),
+        "DataPipeline" => json!({
+            "jobNamespace": "airflow://prod",
+            "jobName": name,
+            "pipelineKey": format!("airflow://prod/{name}"),
+        }),
         "DatabaseServer" => {
             json!({ "name": name, "databaseIdentifier": identifier, "dbSystem": "postgresql" })
         }
@@ -366,7 +371,7 @@ async fn every_kind_takes_its_projects_rules_when_it_is_created() -> TestResult 
     )
     .await?;
     let kinds: Vec<&RuledResource> = kinds_ruled_on_create().collect();
-    assert_eq!(kinds.len(), 26);
+    assert_eq!(kinds.len(), 27);
     for kind in kinds {
         let rules = |action: &str| format!("{}{action}Rule", kind.table);
         if kind.has_label_rules {

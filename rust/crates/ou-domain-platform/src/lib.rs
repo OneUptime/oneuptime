@@ -77,6 +77,8 @@ pub mod security_case_ai_hold;
 pub mod security_case_ai_hold_words;
 pub mod security_case_ai_response;
 pub mod security_case_ai_weekly_digest;
+pub mod security_case_connections;
+pub mod security_case_context;
 mod security_case_entity_activity;
 pub mod security_case_event_evidence;
 pub mod security_case_incident_links;
@@ -84,6 +86,7 @@ pub mod security_case_ingest;
 pub mod security_case_matches;
 pub mod security_case_notifications;
 pub mod security_case_pull_request_follower;
+pub mod security_case_step_checks;
 pub mod security_case_targets;
 pub mod security_case_triage;
 pub mod security_case_values;
@@ -115,7 +118,9 @@ pub mod security_protected_entities;
 pub mod security_protected_indicators;
 mod security_repeat_offenders_route;
 pub mod security_request_trace;
+pub mod security_rule_library;
 pub mod security_sensitive_files;
+pub mod security_setup;
 pub mod security_signals;
 pub mod security_telemetry_scan;
 pub mod security_threat_intel_lookup;
@@ -695,6 +700,15 @@ pub fn register_executors_with_ai(
         "SecurityBlocklist:PurgeFeedFetches",
     ] {
         registry.register_job(job_name, Arc::clone(&detection_ops));
+    }
+
+    let step_checks: Arc<dyn DomainJobExecutor> =
+        Arc::new(security_case_step_checks::SecurityCaseStepCheckExecutor::new(deps.clone()));
+    for job_name in [
+        security_case_step_checks::CHECK_RESPONSE_STEPS_JOB,
+        security_case_step_checks::CHECK_RESPONSE_STEPS_NOW_JOB,
+    ] {
+        registry.register_job(job_name, Arc::clone(&step_checks));
     }
 
     let playbooks_blocks: Arc<dyn DomainJobExecutor> =

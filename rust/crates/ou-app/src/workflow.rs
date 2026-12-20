@@ -122,12 +122,18 @@ fn build_parts(
 ) -> WorkflowParts {
     let pool = datastores.postgres.clone();
     let db_config = database.config();
+    let quota_cache = ou_workflow::WorkflowQuotaCache::new(
+        datastores.cache_backend(),
+        datastores.atomic_cache(),
+        ou_workflow::workflow_quota_cache_ttl(env),
+    );
     let mut pg_store = PgWorkflowStore::new(
         pool.clone(),
         database.service(),
         db_config.encryption_secret,
         db_config.previous_encryption_secret,
-    );
+    )
+    .with_quota_cache(quota_cache);
     if let Some(resolver) = auth_resolver {
         pg_store = pg_store.with_auth_resolver(resolver);
     }
@@ -294,17 +300,24 @@ impl McpWorkflowRunsOnTheQueue {
     pub(crate) fn new(
         datastores: &Datastores,
         database: &AppDatabase,
+        env: &EnvSource,
         auth_resolver: Arc<dyn AuthResolver>,
     ) -> Self {
         let pool = datastores.postgres.clone();
         let db_config = database.config();
+        let quota_cache = ou_workflow::WorkflowQuotaCache::new(
+            datastores.cache_backend(),
+            datastores.atomic_cache(),
+            ou_workflow::workflow_quota_cache_ttl(env),
+        );
         let store = PgWorkflowStore::new(
             pool.clone(),
             database.service(),
             db_config.encryption_secret,
             db_config.previous_encryption_secret,
         )
-        .with_auth_resolver(auth_resolver);
+        .with_auth_resolver(auth_resolver)
+        .with_quota_cache(quota_cache);
         Self {
             store: Arc::new(store),
             queue: Arc::new(PgWorkflowQueue::new(PgJobQueue::new(pool))),

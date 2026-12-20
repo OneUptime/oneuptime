@@ -1,12 +1,13 @@
 //! AWS WAFv2 blocklist IP sets and web ACL rules (`AwsWaf.ts` + `AwsWafBlocklist.ts`).
 
 use super::types::{
-    aws_waf_blocklist_sets, from_aws_waf_address, pick_aws_waf_priorities, plan_aws_waf_rules,
-    without_aws_waf_rules, AwsWafArn, AwsWafBlocklistSetSpec, AwsWafRuleNames, AwsWafRulePlan,
-    AwsWafScope, AwsWafSetRef, ClientAddress, CloudWafStatus, AWS_WAF_BLOCKLIST_SET_DESCRIPTION,
-    AWS_WAF_IP_SET_MAX_ADDRESSES,
+    aws_waf_blocklist_sets, from_aws_waf_address, get_aws_waf_sample_client_address,
+    pick_aws_waf_priorities, plan_aws_waf_rules, without_aws_waf_rules, AwsWafArn,
+    AwsWafBlocklistSetSpec, AwsWafRuleNames, AwsWafRulePlan, AwsWafScope, AwsWafSetRef,
+    ClientAddress, CloudWafStatus, AWS_WAF_BLOCKLIST_SET_DESCRIPTION, AWS_WAF_IP_SET_MAX_ADDRESSES,
 };
 use crate::security_data_hooks::security_block_rules::Action;
+use chrono::{DateTime, Utc};
 use ou_domain_core::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use serde_json::{json, Map, Value};
@@ -101,6 +102,19 @@ fn explain_refusal(error: CloudError, subject: &str, iam_action: &str, what: &st
         status: error.status,
         body: error.body,
     }
+}
+
+/// One sampled request returned by AWS WAF `GetSampledRequests` (`AwsWafSampledRequest`).
+#[derive(Debug, Clone)]
+pub struct AwsWafSampledRequest {
+    /// Connecting client IP from `Request.ClientIP`.
+    pub client_ip: String,
+    /// Lowercased request headers.
+    pub headers: HashMap<String, Vec<String>>,
+    /// Timestamp of the sampled request.
+    pub timestamp: Option<DateTime<Utc>>,
+    /// Action taken (`"BLOCK"`, `"CHALLENGE"`, etc.).
+    pub action: String,
 }
 
 /// Summary of an AWS WAF IP set (`AwsWafIpSetSummary`).
@@ -1169,5 +1183,146 @@ impl AwsWafBlocklistGroup {
             }
         }
         Ok(left)
+    }
+
+    /// Reads sampled requests for one rule metric (`getAwsWafSampledRequests`).
+    pub async fn get_sampled_requests(
+        &mut self,
+        web_acl: &AwsWafArn,
+        rule_metric_name: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        max_items: i64,
+    ) -> Result<Vec<AwsWafSampledRequest>, CloudError> {
+        let body = json!({
+            "WebAclArn": web_acl.arn,
+            "RuleMetricName": rule_metric_name,
+            "Scope": self.scope.as_str(),
+            "TimeWindow": {
+                "StartTime": from.timestamp(),
+                "EndTime": to.timestamp(),
+            },
+            "MaxItems": max_items.clamp(1, 500),
+        });
+        let what = format!("web ACL {}", web_acl.name);
+        let answer = self
+            .call_waf(
+                "GetSampledRequests",
+                "wafv2:GetSampledRequests",
+                &body,
+                &what,
+                true,
+            )
+            .await?;
+        let mut samples = Vec::new();
+        if let Some(arr) = answer.get("SampledRequests").and_then(Value::as_array) {
+            for item in arr {
+                let Some(sample) = item.as_object() else {
+                    continue;
+                };
+                let request = sample.get("Request").and_then(Value::as_object);
+                let mut headers: HashMap<String, Vec<String>> = HashMap::new();
+                if let Some(hdrs) = request
+                    .and_then(|r| r.get("Headers"))
+                    .and_then(Value::as_array)
+                {
+                    for hdr in hdrs {
+                        if let Some(hobj) = hdr.as_object() {
+                            let name = hobj
+                                .get("Name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim()
+                                .to_lowercase();
+                            if !name.is_empty() {
+                                let val = hobj
+                                    .get("Value")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                headers.entry(name).or_default().push(val);
+                            }
+                        }
+                    }
+                }
+                let timestamp = sample.get("Timestamp").and_then(|t| {
+                    if let Some(secs) = t.as_f64().filter(|n| n.is_finite()) {
+                        DateTime::from_timestamp_millis((secs * 1000.0) as i64)
+                    } else if let Some(s) = t.as_str() {
+                        DateTime::parse_from_rfc3339(s)
+                            .ok()
+                            .map(|d| d.with_timezone(&Utc))
+                    } else {
+                        None
+                    }
+                });
+                let client_ip = request
+                    .and_then(|r| r.get("ClientIP"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let action = sample
+                    .get("Action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_uppercase();
+                samples.push(AwsWafSampledRequest {
+                    client_ip,
+                    headers,
+                    timestamp,
+                    action,
+                });
+            }
+        }
+        Ok(samples)
+    }
+
+    /// Reads the latest sampled Block and Challenge timestamps for `address` (`readSampledBlocks`).
+    pub async fn read_sampled_blocks(
+        &mut self,
+        web_acl: &AwsWafArn,
+        client_address: ClientAddress,
+        metric_names: &HashMap<Action, String>,
+        address: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<HashMap<Action, DateTime<Utc>>, CloudError> {
+        let Some(target) = from_aws_waf_address(address) else {
+            return Ok(HashMap::new());
+        };
+        let mut latest: HashMap<Action, DateTime<Utc>> = HashMap::new();
+        for action in [Action::Block, Action::Challenge] {
+            let Some(metric_name) = metric_names.get(&action).filter(|m| !m.is_empty()) else {
+                continue;
+            };
+            let samples = self
+                .get_sampled_requests(web_acl, metric_name, from, to, 500)
+                .await?;
+            let expected_action = action.as_str().to_uppercase();
+            for sample in samples {
+                let Some(ts) = sample.timestamp else {
+                    continue;
+                };
+                if sample.action != expected_action {
+                    continue;
+                }
+                let matched = get_aws_waf_sample_client_address(
+                    &sample.client_ip,
+                    &sample.headers,
+                    client_address,
+                )
+                .as_deref()
+                    == Some(target.as_str());
+                if !matched {
+                    continue;
+                }
+                if latest.get(&action).is_none_or(|&prev| ts > prev) {
+                    latest.insert(action, ts);
+                }
+            }
+        }
+        Ok(latest)
     }
 }

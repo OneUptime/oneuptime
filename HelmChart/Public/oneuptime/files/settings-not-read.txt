@@ -14,14 +14,10 @@ AVERAGE_PROFILE_SAMPLE_ROW_SIZE_IN_BYTES	OneUptime meters profile usage from Cli
 AVERAGE_SECURITY_EVENT_ROW_SIZE_IN_BYTES	OneUptime meters security event usage from ClickHouse's own size of each event, so there is no average to set.
 AVERAGE_SESSION_REPLAY_SESSION_SIZE_IN_BYTES	OneUptime meters session replay usage from each recording's size, so there is no average to set.
 AVERAGE_SPAN_ROW_SIZE_IN_BYTES	OneUptime meters span usage from ClickHouse's own size of each span, so there is no average to set.
-BILLING_METERED_REPORT_CONCURRENCY	OneUptime reports each project's usage to Stripe one at a time, and does not report several at once yet (#14693).
-BILLING_STRIPE_MIN_INTERVAL_MS	OneUptime does not pace its calls to Stripe yet (#14693).
-CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS	OneUptime does not hear cache-generation announcements yet, so it reads the generations again each second (#14065).
 CALL_PROVIDER	OneUptime takes the call provider from GLOBAL_CALL_PROVIDER, or else from the Call and SMS settings in the Admin Dashboard.
 CLICKHOUSE_COMPRESSION_RESPONSE	OneUptime does not ask ClickHouse to compress its answers, so there is nothing to turn off.
 CLICKHOUSE_INSERT_JSON_COMPACT	OneUptime sends rows to ClickHouse as JSONEachRow, the format this setting switched back to, so there is nothing to switch.
 CRITICAL_WORKER_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
-DATABASE_QUERY_TIMEOUT_MS	OneUptime does not cut off a long query on its side: PostgreSQL's statement_timeout ends it (DATABASE_STATEMENT_TIMEOUT_MS, 30 s by default), or the one set on the database role behind a pooler (#15434).
 DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS	A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both.
 DISABLE_TELEMETRY_FOR_TEST_SERVER	The test server sends no telemetry of its own, so there is nothing to turn off.
 ENABLE_PROFILING_FOR_TEST_SERVER	The test server has no profiler, so there is nothing to turn on.
@@ -36,13 +32,10 @@ GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES	Docker Compose's pro
 GLOBAL_RUNNER_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
 INBOUND_EMAIL_PROVIDER	SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose.
 INGRESS_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
-MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS	OneUptime does not space out the writes of an unchanged probe result yet (#14693).
 MQTT_BATCH_MAX_PENDING_MIB	OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688).
 MQTT_BATCH_MAX_WAIT_MS	OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688).
 NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS	OneUptime reads the server's notification settings for each message it sends, and its email event webhook secrets once at start, so there is no cache to size.
-PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS	OneUptime does not time the requests probes send yet, so it logs no slow ones (#14693).
 PUBSUB_BATCH_MAX_PENDING_MIB	OneUptime writes each Pub/Sub push to its telemetry writer as it arrives, and answers 503 when the writer is full, so no pushes wait in a batch.
-RECORDING_RULE_CONCURRENCY	OneUptime computes recording rules one at a time, and does not compute several at once yet (#14693).
 RECORD_CREATED_FOLLOW_UP_IN_QUEUE	OneUptime always queues a new record's follow-up steps in PostgreSQL, so there is nothing to switch.
 REDIS_IP_FAMILY	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
 REDIS_QUEUE_DB	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
@@ -56,14 +49,11 @@ REDIS_QUEUE_SENTINEL_USERNAME	OneUptime keeps its queues in PostgreSQL, so it co
 REDIS_QUEUE_USERNAME	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 SESSION_REPLAY_INLINE_STAGING_MAX_BYTES	OneUptime stores each session replay chunk while it answers the request, so no replay body is staged.
 SESSION_REPLAY_WORKER_CONCURRENCY	OneUptime stores each session replay chunk while it answers the request, and its replay worker only drains the chunks a Node.js release left queued, so there is no replay worker to size.
-SLO_EVALUATION_CONCURRENCY	OneUptime evaluates SLOs one at a time, and does not evaluate several at once yet (#14693).
 SMTP_MAX_TRANSPORTER_POOLS	OneUptime opens an SMTP session for each email and keeps none open between them, so there are no connection pools to cap.
 SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_RUNS_PER_JOB	OneUptime runs one run of each subscriber notification job at a time, so there are no overlapping runs to bound.
-SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT	OneUptime sends a run's notifications one at a time, each to SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY subscribers at once, and does not give each project a share yet (#14693).
 TELEMETRY_BODY_STORE_COMPRESS	OneUptime decodes telemetry while it answers the request, so no request body is staged in Valkey.
 TELEMETRY_BODY_TTL_SECONDS	OneUptime decodes telemetry while it answers the request, so no request body is staged in Valkey.
 TELEMETRY_COMPATIBLE_INGEST_THREADS	OneUptime translates requests to its compatible endpoints on all of its runtime's threads, so there is no pool of threads to size.
-TELEMETRY_DECODE_MAX_INFLIGHT_BYTES	OneUptime does not bound the bytes of telemetry it decodes at once yet (#14693).
 TELEMETRY_ERROR_CLASS_ENABLED	OneUptime logs its own errors without the Node server's classes of fault, so there is nothing to switch off.
 TELEMETRY_EXCEPTION_FLUSH_BATCH_SIZE	OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.
 TELEMETRY_EXCEPTION_UPSERT_FLUSH_MS	OneUptime writes each batch's exception counts to PostgreSQL as it goes, so there is no buffer to flush.
@@ -94,7 +84,6 @@ VALKEY_QUEUE_SENTINEL_PASSWORD_FILE	OneUptime keeps its queues in PostgreSQL, so
 VALKEY_QUEUE_SENTINEL_USERNAME	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 VALKEY_QUEUE_USERNAME	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 WORKER_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
-WORKFLOW_QUOTA_CACHE_TTL_SECONDS	OneUptime counts a project's workflow runs in PostgreSQL for each run, and keeps no cached count yet (#14693).
 app.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 app.telemetryFanInMaxBatchRowsSessionReplay	OneUptime inserts each session replay chunk as it arrives, so replay rows are never batched.	2000
 app.telemetryFanInMaxPendingRows	OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows.	200000

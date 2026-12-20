@@ -78,6 +78,8 @@ use crate::state::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
+use futures::future::join_all;
+use ou_config::EnvSource;
 use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, parse_datetime_value, to_array_text,
     wire_value_to_f64, ChParamType, ClickHouseClient, QuerySettings, Statement, StatementGenerator,
@@ -176,13 +178,49 @@ fn slo_status_str(status: SloStatus) -> &'static str {
     }
 }
 
+/// Default number of due SLOs evaluated concurrently (`SLO_EVALUATION_CONCURRENCY`, `#14693`).
+pub const DEFAULT_SLO_EVALUATION_CONCURRENCY: usize = 10;
+
+/// Reads `SLO_EVALUATION_CONCURRENCY` (default `10`, minimum `1`, `#14693`).
+pub fn slo_evaluation_concurrency_from_env(env: &EnvSource) -> usize {
+    let mut warnings = Vec::new();
+    let parsed = env.parse_int(
+        "SLO_EVALUATION_CONCURRENCY",
+        i64::try_from(DEFAULT_SLO_EVALUATION_CONCURRENCY).unwrap_or(10),
+        Some(1),
+        None,
+        &mut warnings,
+    );
+    for warning in warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    usize::try_from(parsed)
+        .unwrap_or(DEFAULT_SLO_EVALUATION_CONCURRENCY)
+        .max(1)
+}
+
 /// Evaluates all enabled, non-archived, due SLOs (`nextEvaluationAt IS NULL OR nextEvaluationAt <= now`)
-/// of active projects (`getDueSlos`: `ProjectService.getActiveProjectStatusQuery`).
+/// of active projects (`getDueSlos`: `ProjectService.getActiveProjectStatusQuery`), processing
+/// due SLOs in parallel chunks sized by `SLO_EVALUATION_CONCURRENCY` (default `10`, `#14693`).
 pub async fn evaluate_due_slos(
     deps: &ExecutorDeps,
     now: DateTime<Utc>,
 ) -> Result<SloEvaluationSummary, String> {
+    evaluate_due_slos_until(deps, now, &ou_workers::execution::JobDeadline::none()).await
+}
+
+/// Same as [`evaluate_due_slos`], stopping cleanly between concurrency chunks once `deadline`
+/// has passed.
+pub async fn evaluate_due_slos_until(
+    deps: &ExecutorDeps,
+    now: DateTime<Utc>,
+    deadline: &ou_workers::execution::JobDeadline,
+) -> Result<SloEvaluationSummary, String> {
+    if deadline.has_passed() {
+        return Ok(SloEvaluationSummary::default());
+    }
     let mut summary = SloEvaluationSummary::default();
+    let concurrency = slo_evaluation_concurrency_from_env(&deps.env);
     let active_statuses: Vec<String> = ACTIVE_SUBSCRIPTION_STATUSES
         .iter()
         .map(|status| (*status).to_string())
@@ -209,6 +247,7 @@ pub async fn evaluate_due_slos(
     .await
     .map_err(|err| format!("Failed to query due SLOs: {err}"))?;
 
+    let mut targets = Vec::with_capacity(rows.len());
     for row in rows {
         let slo_id: Uuid = row
             .try_get("_id")
@@ -216,20 +255,37 @@ pub async fn evaluate_due_slos(
         let project_id: Uuid = row
             .try_get("projectId")
             .map_err(|err| format!("SLO projectId decode: {err}"))?;
-        match evaluate_single_slo(deps, project_id, slo_id, now).await {
-            Ok(one) => {
-                summary.evaluated += 1;
-                summary.burn_rate_actions += one.burn_rate_actions;
-                summary.policy_tier_actions += one.policy_tier_actions;
-                summary.misconfigured += one.misconfigured;
-            }
-            Err(err) => {
-                tracing::warn!(
-                    slo_id = %slo_id,
-                    project_id = %project_id,
-                    error = %err,
-                    "SLO evaluation failed for single SLO"
-                );
+        targets.push((project_id, slo_id));
+    }
+
+    for chunk in targets.chunks(concurrency) {
+        if deadline.has_passed() {
+            break;
+        }
+        let results = join_all(chunk.iter().map(|&(project_id, slo_id)| async move {
+            (
+                project_id,
+                slo_id,
+                evaluate_single_slo(deps, project_id, slo_id, now).await,
+            )
+        }))
+        .await;
+        for (project_id, slo_id, outcome) in results {
+            match outcome {
+                Ok(one) => {
+                    summary.evaluated += 1;
+                    summary.burn_rate_actions += one.burn_rate_actions;
+                    summary.policy_tier_actions += one.policy_tier_actions;
+                    summary.misconfigured += one.misconfigured;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        slo_id = %slo_id,
+                        project_id = %project_id,
+                        error = %err,
+                        "SLO evaluation failed for single SLO"
+                    );
+                }
             }
         }
     }
@@ -4061,9 +4117,9 @@ impl DomainJobExecutor for SloEvaluateExecutor {
     async fn execute(
         &self,
         _spec: &'static JobSpec,
-        _ctx: &WorkerJobContext,
+        ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        let summary = evaluate_due_slos(&self.deps, Utc::now())
+        let summary = evaluate_due_slos_until(&self.deps, Utc::now(), &ctx.deadline)
             .await
             .map_err(HandlerError::Failed)?;
         Ok(JobExecutionResult {
@@ -4084,6 +4140,28 @@ mod tests {
     use super::*;
 
     const SERVICE: &str = "a0000000-0000-4000-8000-000000000001";
+
+    #[test]
+    fn slo_evaluation_concurrency_defaults_to_10_and_parses_env() {
+        assert_eq!(
+            slo_evaluation_concurrency_from_env(&EnvSource::new()),
+            DEFAULT_SLO_EVALUATION_CONCURRENCY
+        );
+        assert_eq!(
+            slo_evaluation_concurrency_from_env(&EnvSource::from_pairs([(
+                "SLO_EVALUATION_CONCURRENCY",
+                "4"
+            )])),
+            4
+        );
+        assert_eq!(
+            slo_evaluation_concurrency_from_env(&EnvSource::from_pairs([(
+                "SLO_EVALUATION_CONCURRENCY",
+                "0"
+            )])),
+            DEFAULT_SLO_EVALUATION_CONCURRENCY
+        );
+    }
 
     /// Each expected value is Node's own: `crypto.createHash("sha256")` of `JSON.stringify` of
     /// the object `SloRequestCounting.getFingerprint` builds, so a fingerprint Node kept on an

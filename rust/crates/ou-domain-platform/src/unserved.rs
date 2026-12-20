@@ -22,11 +22,9 @@ use crate::rule_run_permission::assert_can_run_rule;
 use crate::state::PlatformDomainState;
 use crate::workspace_routes::ChannelRecordType;
 use crate::{check_feature_is_on_plan, PlatformError, RequestHeaders};
-use axum::body::Bytes;
-use axum::extract::{OriginalUri, Path, State};
+use axum::extract::OriginalUri;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{on, MethodFilter, MethodRouter};
 use axum::Json;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::table_permission::{
@@ -40,7 +38,6 @@ use ou_schema_ir::find_ch_table;
 use ou_wire::ExceptionCode;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::sync::Arc;
 
 /// What a caller with no credential is refused with
 /// (`AUTHENTICATION_REQUIRED_MESSAGE`).
@@ -835,12 +832,6 @@ pub(crate) async fn first_refusal(
     .await
 }
 
-/// The request's body as Node's JSON parser reads it; what is not JSON is
-/// nothing.
-fn read_body(body: &Bytes) -> Value {
-    serde_json::from_slice(body).unwrap_or_default()
-}
-
 /// Node's answer to a path no route of it serves (`addDefaultRoutes`).
 pub(crate) fn page_not_found(uri: &OriginalUri) -> Response {
     PlatformError::Refused {
@@ -848,51 +839,6 @@ pub(crate) fn page_not_found(uri: &OriginalUri) -> Response {
         message: format!("Page not found - {}", uri.0),
     }
     .into_response()
-}
-
-/// `route`, for `method`.
-pub(crate) fn refusing(
-    method: MethodFilter,
-    route: &'static Unserved,
-) -> MethodRouter<Arc<PlatformDomainState>> {
-    on(
-        method,
-        move |State(state): State<Arc<PlatformDomainState>>,
-              headers: RequestHeaders,
-              Path(params): Path<HashMap<String, String>>,
-              body: Bytes| async move {
-            route
-                .answer_with_state(&state, &headers, &params, &read_body(&body))
-                .await
-        },
-    )
-}
-
-/// For `method`, the route of `routes` that the path's `{action}` names.
-/// Node registers each of them on its own, so an action none of them is
-/// is a path Node does not serve.
-pub(crate) fn refusing_actions(
-    method: MethodFilter,
-    routes: &'static [(&'static str, Unserved)],
-) -> MethodRouter<Arc<PlatformDomainState>> {
-    on(
-        method,
-        move |State(state): State<Arc<PlatformDomainState>>,
-              headers: RequestHeaders,
-              uri: OriginalUri,
-              Path(params): Path<HashMap<String, String>>,
-              body: Bytes| async move {
-            let action = params.get("action").map_or("", String::as_str);
-            match routes.iter().find(|(name, _)| *name == action) {
-                Some((_, route)) => {
-                    route
-                        .answer_with_state(&state, &headers, &params, &read_body(&body))
-                        .await
-                }
-                None => page_not_found(&uri),
-            }
-        },
-    )
 }
 
 #[cfg(test)]

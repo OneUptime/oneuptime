@@ -835,6 +835,18 @@ pub fn init_tracing_on(json_logs: bool, stream: LogStream) {
 /// ([`log_level::apply_raised_log_level`]): they are filtered through the process's
 /// [`log_level::LogLevelSwitch`]. A later call changes nothing.
 pub fn init_tracing_with(json_logs: bool, stream: LogStream, directives: &str) {
+    init_tracing_with_collector(json_logs, stream, directives, None);
+}
+
+/// Same as [`init_tracing_with`], additionally teeing tracing logs and spans into
+/// `collector` when provided so binaries like `oneuptime-runner` and `oneuptime-probe`
+/// can export their own OTLP logs and spans without feedback loops (`#14100`).
+pub fn init_tracing_with_collector(
+    json_logs: bool,
+    stream: LogStream,
+    directives: &str,
+    collector: Option<&own_telemetry::OwnTelemetryCollector>,
+) {
     let writer = match stream {
         LogStream::Stdout => BoxMakeWriter::new(std::io::stdout),
         LogStream::Stderr => BoxMakeWriter::new(std::io::stderr),
@@ -856,8 +868,11 @@ pub fn init_tracing_with(json_logs: bool, stream: LogStream, directives: &str) {
                 .with(logs),
         )
     };
-    let tee = own_telemetry::own_telemetry_collector()
-        .tee_subscriber_filtering_events_by_inner(inner_dispatch);
+    let tee = match collector {
+        Some(collector) => collector.tee_subscriber(inner_dispatch),
+        None => own_telemetry::own_telemetry_collector()
+            .tee_subscriber_filtering_events_by_inner(inner_dispatch),
+    };
     if tee.try_init().is_ok() {
         log_level::install_log_level_switch(switch);
     }
