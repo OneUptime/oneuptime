@@ -25,6 +25,7 @@ pub mod correlation;
 pub mod database_engine_readings;
 pub mod database_servers;
 pub mod database_workloads;
+pub mod decode_budget;
 pub mod decompress;
 pub mod discovery;
 pub mod drop_filter_drops;
@@ -111,6 +112,13 @@ pub use correlation::{
     key_for_database_endpoint, key_for_database_server_row, key_for_message_queue,
     key_for_openstack_resource, DatabaseCallEntityKeys, EntityType, MessagingEntityKeys,
     OpenStackTraceEntityKeys,
+};
+pub use decode_budget::{
+    estimate_actual_decode_bytes, estimate_initial_decode_bytes,
+    telemetry_decode_max_inflight_bytes, DecodeByteLease, TelemetryDecodeBudgetTimeoutError,
+    TelemetryDecodeByteBudget, DEFAULT_COMPRESSED_DECODE_ESTIMATE_BYTES,
+    DEFAULT_DECODE_BUDGET_TIMEOUT, DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES,
+    PROTOBUF_DECODED_BYTES_PER_BODY_BYTE, TELEMETRY_DECODE_MAX_INFLIGHT_BYTES_ENV,
 };
 pub use decompress::{
     build_raw_zstd_frame, check_content_length_header, check_wire_length, decompress_payload,
@@ -248,7 +256,7 @@ pub use valkey_gates::{
     RPM_RATE_TTL_SECONDS, RPM_RETRY_AFTER_JITTER_MAX_SECONDS, SHEDDING_RELEASE_SHARE,
 };
 pub use wal_writer::{
-    WalBatchWriter, WalBatcherConfig, WalBatcherStats, WalPressureSnapshot, WalWriterError,
-    DEFAULT_BATCH_FLUSH_INTERVAL, DEFAULT_BATCH_MAX_BYTES, DEFAULT_BATCH_MAX_ROWS,
+    WalBatchWriter, WalBatcherConfig, WalBatcherStats, WalFlushObserver, WalPressureSnapshot,
+    WalWriterError, DEFAULT_BATCH_FLUSH_INTERVAL, DEFAULT_BATCH_MAX_BYTES, DEFAULT_BATCH_MAX_ROWS,
     DEFAULT_DRAIN_RETRY_BASE_DELAY, DEFAULT_DRAIN_RETRY_MAX_DELAY, DEFAULT_MAX_IN_MEMORY_BYTES,
 };

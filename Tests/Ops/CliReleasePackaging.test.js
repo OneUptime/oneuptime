@@ -14,6 +14,7 @@ const https = require("https");
 const net = require("net");
 const os = require("os");
 const path = require("path");
+const zlib = require("zlib");
 const { spawn, spawnSync } = require("child_process");
 const yaml = require("js-yaml");
 
@@ -23,6 +24,9 @@ const {
   archiveFileName,
   binaryFileName,
   downloadUrl,
+  findPlatformPackageBinary,
+  optionalDependenciesFor,
+  platformPackageName,
   resolvePlatform,
 } = require("../../rust/bins/oneuptime-cli/npm/lib/platform.cjs");
 const {
@@ -37,6 +41,7 @@ const {
 } = require("../../rust/bins/oneuptime-cli/npm/lib/install.cjs");
 const {
   buildNpmPackage,
+  buildPlatformPackages,
 } = require("../../rust/bins/oneuptime-cli/npm/build-npm-package.cjs");
 const {
   smokeTest,
@@ -82,17 +87,148 @@ function packTarGz(sourceDir, fileName, destTarGz) {
   }
 }
 
+// Writes a standard single-file ZIP archive in pure JS (Deflate method 8) so
+// Windows archive tests run anywhere without requiring an external `zip` tool.
+function packZip(fileName, contentBuffer, destZip, { isSymlink = false } = {}) {
+  const nameBuf = Buffer.from(fileName, "utf8");
+  const compressed = zlib.deflateRawSync(contentBuffer);
+  const crc = zlib.crc32(contentBuffer) >>> 0;
+
+  const localHeader = Buffer.alloc(30 + nameBuf.length);
+  localHeader.writeUInt32LE(0x04034b50, 0);
+  localHeader.writeUInt16LE(20, 4);
+  localHeader.writeUInt16LE(0, 6);
+  localHeader.writeUInt16LE(8, 8);
+  localHeader.writeUInt16LE(0, 10);
+  localHeader.writeUInt16LE(0, 12);
+  localHeader.writeUInt32LE(crc, 14);
+  localHeader.writeUInt32LE(compressed.length, 18);
+  localHeader.writeUInt32LE(contentBuffer.length, 22);
+  localHeader.writeUInt16LE(nameBuf.length, 26);
+  localHeader.writeUInt16LE(0, 28);
+  nameBuf.copy(localHeader, 30);
+
+  const cdHeader = Buffer.alloc(46 + nameBuf.length);
+  cdHeader.writeUInt32LE(0x02014b50, 0);
+  cdHeader.writeUInt16LE(isSymlink ? (3 << 8) | 20 : 20, 4);
+  cdHeader.writeUInt16LE(20, 6);
+  cdHeader.writeUInt16LE(0, 8);
+  cdHeader.writeUInt16LE(8, 10);
+  cdHeader.writeUInt16LE(0, 12);
+  cdHeader.writeUInt16LE(0, 14);
+  cdHeader.writeUInt32LE(crc, 16);
+  cdHeader.writeUInt32LE(compressed.length, 20);
+  cdHeader.writeUInt32LE(contentBuffer.length, 24);
+  cdHeader.writeUInt16LE(nameBuf.length, 28);
+  cdHeader.writeUInt16LE(0, 30);
+  cdHeader.writeUInt16LE(0, 32);
+  cdHeader.writeUInt16LE(0, 34);
+  cdHeader.writeUInt16LE(0, 36);
+  cdHeader.writeUInt32LE(isSymlink ? (0o120777 << 16) >>> 0 : 0, 38);
+  cdHeader.writeUInt32LE(0, 42);
+  nameBuf.copy(cdHeader, 46);
+
+  const cdOffset = localHeader.length + compressed.length;
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(cdHeader.length, 12);
+  eocd.writeUInt32LE(cdOffset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  fs.writeFileSync(
+    destZip,
+    Buffer.concat([localHeader, compressed, cdHeader, eocd]),
+  );
+}
+
+// Builds fake release archives and oneuptime-cli-checksums.txt for all 6 targets.
+function makeAllReleaseAssets(rootDir, version) {
+  const assetsDir = path.join(rootDir, "assets");
+  fs.mkdirSync(assetsDir, { recursive: true });
+  const checksumLines = [];
+
+  for (const entry of SUPPORTED_TARGETS) {
+    const archiveName = archiveFileName(version, entry.target);
+    const archivePath = path.join(assetsDir, archiveName);
+    const stageDir = path.join(rootDir, `stage-${entry.target}`);
+    fs.mkdirSync(stageDir, { recursive: true });
+
+    if (entry.archiveExt === "tar.gz") {
+      makeFakeExecutable(stageDir, entry.binaryName, version);
+      packTarGz(stageDir, entry.binaryName, archivePath);
+    } else {
+      packZip(
+        entry.binaryName,
+        Buffer.from(`MZ-fake-${entry.target}-${version}`),
+        archivePath,
+      );
+    }
+
+    checksumLines.push(`${sha256File(archivePath)}  ${archiveName}`);
+  }
+
+  const checksumsPath = path.join(assetsDir, "oneuptime-cli-checksums.txt");
+  fs.writeFileSync(checksumsPath, `${checksumLines.join("\n")}\n`);
+  return { assetsDir, checksumsPath };
+}
+
 describe("@oneuptime/cli platform mapping", () => {
   test.each([
-    ["linux", "x64", "x86_64-unknown-linux-musl", "tar.gz", "oneuptime-cli"],
-    ["linux", "arm64", "aarch64-unknown-linux-musl", "tar.gz", "oneuptime-cli"],
-    ["darwin", "x64", "x86_64-apple-darwin", "tar.gz", "oneuptime-cli"],
-    ["darwin", "arm64", "aarch64-apple-darwin", "tar.gz", "oneuptime-cli"],
-    ["win32", "x64", "x86_64-pc-windows-msvc", "zip", "oneuptime-cli.exe"],
-    ["win32", "arm64", "aarch64-pc-windows-msvc", "zip", "oneuptime-cli.exe"],
+    [
+      "linux",
+      "x64",
+      "x86_64-unknown-linux-musl",
+      "tar.gz",
+      "oneuptime-cli",
+      "@oneuptime/cli-linux-x64",
+    ],
+    [
+      "linux",
+      "arm64",
+      "aarch64-unknown-linux-musl",
+      "tar.gz",
+      "oneuptime-cli",
+      "@oneuptime/cli-linux-arm64",
+    ],
+    [
+      "darwin",
+      "x64",
+      "x86_64-apple-darwin",
+      "tar.gz",
+      "oneuptime-cli",
+      "@oneuptime/cli-darwin-x64",
+    ],
+    [
+      "darwin",
+      "arm64",
+      "aarch64-apple-darwin",
+      "tar.gz",
+      "oneuptime-cli",
+      "@oneuptime/cli-darwin-arm64",
+    ],
+    [
+      "win32",
+      "x64",
+      "x86_64-pc-windows-msvc",
+      "zip",
+      "oneuptime-cli.exe",
+      "@oneuptime/cli-win32-x64",
+    ],
+    [
+      "win32",
+      "arm64",
+      "aarch64-pc-windows-msvc",
+      "zip",
+      "oneuptime-cli.exe",
+      "@oneuptime/cli-win32-arm64",
+    ],
   ])(
-    "maps %s/%s to %s (%s)",
-    (platform, arch, target, archiveExt, binaryName) => {
+    "maps %s/%s to %s (%s, %s)",
+    (platform, arch, target, archiveExt, binaryName, packageName) => {
       const resolved = resolvePlatform(platform, arch);
       expect(resolved).toEqual({
         platform,
@@ -100,7 +236,9 @@ describe("@oneuptime/cli platform mapping", () => {
         target,
         archiveExt,
         binaryName,
+        packageName,
       });
+      expect(platformPackageName(platform, arch)).toBe(packageName);
       expect(archiveFileName("18.8.0", target)).toBe(
         `oneuptime-cli-18.8.0-${target}.${archiveExt}`,
       );
@@ -222,6 +360,18 @@ describe("@oneuptime/cli checksum parsing, builder, and installer", () => {
     expect(built.manifest.version).toBe(version);
     expect(built.manifest.license).toBe("Apache-2.0");
     expect(built.manifest.bin).toEqual({ oneuptime: "./bin/oneuptime.cjs" });
+    expect(built.manifest.optionalDependencies).toEqual(
+      optionalDependenciesFor(version),
+    );
+    expect(Object.keys(built.manifest.optionalDependencies)).toEqual([
+      "@oneuptime/cli-linux-x64",
+      "@oneuptime/cli-linux-arm64",
+      "@oneuptime/cli-darwin-x64",
+      "@oneuptime/cli-darwin-arm64",
+      "@oneuptime/cli-win32-x64",
+      "@oneuptime/cli-win32-arm64",
+    ]);
+    expect(built.manifest.libc).toBeUndefined();
     expect(built.manifest.scripts).toEqual({
       postinstall: "node ./lib/install.cjs",
     });
@@ -350,41 +500,201 @@ describe("@oneuptime/cli checksum parsing, builder, and installer", () => {
     }
   });
 
-  test("smokeTest passes end-to-end with npm pack, global install, lazy install, and tamper rejection", async () => {
+  test("buildPlatformPackages builds all 6 platform packages with os/cpu, no libc, and verified binaries", () => {
+    const version = "18.8.0";
+    const { assetsDir, checksumsPath } = makeAllReleaseAssets(tmpDir, version);
+    const platformOutDir = path.join(tmpDir, "platforms");
+    const pkgOutDir = path.join(tmpDir, "pkg");
+
+    const built = buildNpmPackage({
+      version,
+      checksumsPath,
+      assetsDir,
+      platformOutDir,
+      outDir: pkgOutDir,
+    });
+
+    expect(built.platformPackages).toHaveLength(6);
+    expect(
+      built.platformPackages.map((item) => {
+        return item.packageName;
+      }),
+    ).toEqual([
+      "@oneuptime/cli-linux-x64",
+      "@oneuptime/cli-linux-arm64",
+      "@oneuptime/cli-darwin-x64",
+      "@oneuptime/cli-darwin-arm64",
+      "@oneuptime/cli-win32-x64",
+      "@oneuptime/cli-win32-arm64",
+    ]);
+
+    for (const item of built.platformPackages) {
+      const manifest = JSON.parse(
+        fs.readFileSync(path.join(item.dir, "package.json"), "utf8"),
+      );
+      expect(manifest.name).toBe(item.packageName);
+      expect(manifest.version).toBe(version);
+      expect(manifest.license).toBe("Apache-2.0");
+      expect(manifest.os).toEqual([item.platform]);
+      expect(manifest.cpu).toEqual([item.arch]);
+      // #14753: never set `libc`: npm rejects it on non-Linux, and Linux builds are static.
+      expect(manifest.libc).toBeUndefined();
+      expect(manifest.bin).toBeUndefined();
+      expect(manifest.files).toEqual(["bin/", "README.md", "LICENSE"]);
+      expect(fs.existsSync(path.join(item.dir, "LICENSE"))).toBe(true);
+      expect(fs.existsSync(path.join(item.dir, "README.md"))).toBe(true);
+
+      const binPath = path.join(item.dir, "bin", item.binaryName);
+      expect(fs.existsSync(binPath)).toBe(true);
+      if (item.platform === "win32") {
+        expect(fs.readFileSync(binPath, "utf8")).toBe(
+          `MZ-fake-${item.target}-${version}`,
+        );
+      } else if (process.platform !== "win32") {
+        expect(fs.statSync(binPath).mode & 0o111).not.toBe(0);
+      }
+    }
+
+    // Tampered archive must be refused before packaging.
+    const winArchive = path.join(
+      assetsDir,
+      archiveFileName(version, "x86_64-pc-windows-msvc"),
+    );
+    fs.appendFileSync(winArchive, Buffer.from("tamper"));
+    expect(() => {
+      return buildPlatformPackages({
+        version,
+        checksumsPath,
+        assetsDir,
+        outDir: path.join(tmpDir, "platforms-bad"),
+      });
+    }).toThrow(/SHA-256 checksum mismatch/);
+
+    // Symlink inside a Windows zip archive must be refused even with a matching checksum.
+    const symDir = path.join(tmpDir, "sym-zip");
+    fs.mkdirSync(symDir, { recursive: true });
+    const symZipName = archiveFileName(version, "x86_64-pc-windows-msvc");
+    const symZipPath = path.join(symDir, symZipName);
+    packZip("oneuptime-cli.exe", Buffer.from("/etc/passwd"), symZipPath, {
+      isSymlink: true,
+    });
+    const symChecksums = path.join(symDir, "oneuptime-cli-checksums.txt");
+    fs.writeFileSync(
+      symChecksums,
+      `${sha256File(symZipPath)}  ${symZipName}\n`,
+    );
+    expect(() => {
+      return buildPlatformPackages({
+        version,
+        checksumsPath: symChecksums,
+        assetsDir: symDir,
+        outDir: path.join(tmpDir, "platforms-sym"),
+        allowPartialChecksums: true,
+      });
+    }).toThrow(/not a symlink/);
+  });
+
+  test("launcher and postinstall use the installed optional platform package without downloading", async () => {
     const version = "18.8.0";
     const current = resolvePlatform(process.platform, process.arch);
     if (current.archiveExt !== "tar.gz") {
       return;
     }
 
-    const binStage = path.join(tmpDir, "smoke-bin");
-    const assetsDir = path.join(tmpDir, "smoke-assets");
-    const pkgDir = path.join(tmpDir, "smoke-pkg");
-    const tarballDir = path.join(tmpDir, "smoke-tarball");
-    fs.mkdirSync(binStage, { recursive: true });
-    fs.mkdirSync(assetsDir, { recursive: true });
-    fs.mkdirSync(tarballDir, { recursive: true });
+    const { assetsDir, checksumsPath } = makeAllReleaseAssets(tmpDir, version);
+    const scopeDir = path.join(tmpDir, "node_modules", "@oneuptime");
+    const pkgDir = path.join(scopeDir, "cli");
+    const platformOutDir = path.join(tmpDir, "built-platforms");
 
-    makeFakeExecutable(binStage, current.binaryName, version);
-    const archiveName = archiveFileName(version, current.target);
-    const archivePath = path.join(assetsDir, archiveName);
-    packTarGz(binStage, current.binaryName, archivePath);
-
-    const checksumsPath = path.join(assetsDir, "oneuptime-cli-checksums.txt");
-    fs.writeFileSync(
-      checksumsPath,
-      `${sha256File(archivePath)}  ${archiveName}\n`,
-    );
-
-    buildNpmPackage({
+    const built = buildNpmPackage({
       version,
       checksumsPath,
+      assetsDir,
+      platformOutDir,
       outDir: pkgDir,
-      allowPartialChecksums: true,
+    });
+    const currentBuilt = built.platformPackages.find((item) => {
+      return item.packageName === current.packageName;
+    });
+    const installedPlatformDir = path.join(
+      scopeDir,
+      current.packageName.slice("@oneuptime/".length),
+    );
+    fs.cpSync(currentBuilt.dir, installedPlatformDir, { recursive: true });
+
+    // 1. findPlatformPackageBinary resolves it with exact version match.
+    const found = findPlatformPackageBinary({ packageDir: pkgDir });
+    expect(found).toEqual({
+      binaryPath: path.join(installedPlatformDir, "bin", current.binaryName),
+      packageName: current.packageName,
+      version,
     });
 
+    // 2. installBinary reuses the optional package without contacting the network.
+    const postinstall = await installBinary({
+      packageDir: pkgDir,
+      baseUrlOverride: "http://127.0.0.1:1",
+      retryDelayMs: 0,
+    });
+    expect(postinstall).toEqual({
+      binaryPath: found.binaryPath,
+      source: "optional-package",
+      packageName: current.packageName,
+    });
+    expect(fs.existsSync(path.join(pkgDir, "vendor"))).toBe(false);
+
+    // 3. bin/oneuptime.cjs runs the platform package binary directly even when
+    //    scripts were never run and GitHub is unreachable.
+    const ran = spawnSync(
+      process.execPath,
+      [path.join(pkgDir, "bin", "oneuptime.cjs"), "--version"],
+      {
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          ONEUPTIME_CLI_DOWNLOAD_BASE_URL: "http://127.0.0.1:1",
+          ONEUPTIME_CLI_RETRY_DELAY_MS: "0",
+        },
+      },
+    );
+    expect(ran.status).toBe(0);
+    expect(ran.stdout.trim()).toBe(version);
+    expect(fs.existsSync(path.join(pkgDir, "vendor"))).toBe(false);
+
+    // 4. Version mismatch on a stale hoisted optional package is ignored.
+    const platformPkgJson = path.join(installedPlatformDir, "package.json");
+    const stale = JSON.parse(fs.readFileSync(platformPkgJson, "utf8"));
+    stale.version = "18.7.0";
+    fs.writeFileSync(platformPkgJson, `${JSON.stringify(stale, null, 2)}\n`);
+    expect(findPlatformPackageBinary({ packageDir: pkgDir })).toBeNull();
+  });
+
+  test("smokeTest passes end-to-end with local registry (--ignore-scripts + optional package), fallback install, lazy install, and tamper rejection", async () => {
+    const version = "18.8.0";
+    const current = resolvePlatform(process.platform, process.arch);
+    if (current.archiveExt !== "tar.gz") {
+      return;
+    }
+
+    const { assetsDir, checksumsPath } = makeAllReleaseAssets(tmpDir, version);
+    const pkgDir = path.join(tmpDir, "smoke-pkg");
+    const platformPkgsDir = path.join(tmpDir, "smoke-platforms");
+    const tarballDir = path.join(tmpDir, "smoke-tarball");
+    const platformTarballsDir = path.join(tmpDir, "smoke-platform-tarballs");
+    fs.mkdirSync(tarballDir, { recursive: true });
+    fs.mkdirSync(platformTarballsDir, { recursive: true });
+
+    const built = buildNpmPackage({
+      version,
+      checksumsPath,
+      assetsDir,
+      platformOutDir: platformPkgsDir,
+      outDir: pkgDir,
+    });
+
+    const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
     const packRes = spawnSync(
-      process.platform === "win32" ? "npm.cmd" : "npm",
+      npmBin,
       ["pack", "--pack-destination", tarballDir],
       { cwd: pkgDir, encoding: "utf8" },
     );
@@ -396,10 +706,44 @@ describe("@oneuptime/cli checksum parsing, builder, and installer", () => {
       }),
     );
 
-    await smokeTest({ tarball, assetsDir, version });
-    // npm pack and three global installs: seconds on an idle machine, more on
-    // a busy one, so not Jest's 5 s default.
-  }, 60_000);
+    for (const item of built.platformPackages) {
+      const pRes = spawnSync(
+        npmBin,
+        ["pack", "--pack-destination", platformTarballsDir],
+        { cwd: item.dir, encoding: "utf8" },
+      );
+      expect(pRes.status).toBe(0);
+    }
+
+    await smokeTest({
+      tarball,
+      assetsDir,
+      platformTarballsDir,
+      version,
+    });
+
+    // Also verify the partial-platform registry layout used by test.cli.yaml,
+    // where only the host's platform package tarball is built and served while
+    // the other 5 optionalDependencies return 404.
+    const singlePlatformDir = path.join(tmpDir, "smoke-single-platform");
+    fs.mkdirSync(singlePlatformDir, { recursive: true });
+    const hostSlug = `oneuptime-cli-${current.platform}-${current.arch}-`;
+    const hostTarball = fs.readdirSync(platformTarballsDir).find((f) => {
+      return f.startsWith(hostSlug) && f.endsWith(".tgz");
+    });
+    expect(hostTarball).toBeDefined();
+    fs.copyFileSync(
+      path.join(platformTarballsDir, hostTarball),
+      path.join(singlePlatformDir, hostTarball),
+    );
+    await smokeTest({
+      tarball,
+      assetsDir,
+      platformTarballsDir: singlePlatformDir,
+      version,
+    });
+    // npm pack + full-registry and single-platform smokeTest runs.
+  }, 120_000);
 });
 
 describe("@oneuptime/cli finds its proxy as npm and curl do", () => {
@@ -1291,13 +1635,177 @@ describe("release.yml and test.cli.yaml ship the Rust CLI", () => {
     const script = read("Scripts/NPM/PublishCliPackage.sh");
     expect(script).toContain('npm_package_name="@oneuptime/cli"');
     expect(script).toContain(
-      'npm view --prefer-online "$npm_package_name@$package_version"',
+      'npm view --prefer-online "$pkg_name@$package_version"',
     );
     expect(script).toContain(
       "rust/bins/oneuptime-cli/npm/build-npm-package.cjs",
     );
-    expect(script).toContain('npm publish "$out_dir/package" --access public');
+    expect(script).toContain("--platform-out-dir");
+    expect(script).toContain('npm publish "$pkg_dir" --access public');
   });
+
+  (process.platform === "win32" ? test.skip : test)(
+    "PublishCliPackage.sh publishes all 6 platform packages before @oneuptime/cli, skips already-published ones, and stops on failure",
+    () => {
+      const version = "18.8.0";
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cli-publish-"));
+      try {
+        const { assetsDir, checksumsPath } = makeAllReleaseAssets(
+          tmpDir,
+          version,
+        );
+        const fakeBin = path.join(tmpDir, "fake-bin");
+        fs.mkdirSync(fakeBin, { recursive: true });
+        const logFile = path.join(tmpDir, "npm-log.jsonl");
+
+        // Fake `npm` binary recording every `view` and `publish` call with
+        // the manifest snapshot of each published package directory.
+        const fakeNpm = path.join(fakeBin, "npm");
+        fs.writeFileSync(
+          fakeNpm,
+          [
+            `#!${process.execPath}`,
+            'const fs = require("fs");',
+            'const path = require("path");',
+            "const args = process.argv.slice(2);",
+            "const logFile = process.env.FAKE_NPM_LOG;",
+            'const already = new Set((process.env.FAKE_NPM_ALREADY || "").split(",").filter(Boolean));',
+            'const failOn = process.env.FAKE_NPM_FAIL_ON || "";',
+            'if (args[0] === "view") {',
+            "  const spec = args[args.length - 2];",
+            '  fs.appendFileSync(logFile, JSON.stringify({ cmd: "view", spec }) + "\\n");',
+            "  if (already.has(spec)) {",
+            `    console.log(${JSON.stringify(version)});`,
+            "    process.exit(0);",
+            "  }",
+            "  process.exit(1);",
+            "}",
+            'if (args[0] === "publish") {',
+            "  const dir = args[1];",
+            '  const manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));',
+            "  const entry = {",
+            '    cmd: "publish",',
+            "    name: manifest.name,",
+            "    version: manifest.version,",
+            "    os: manifest.os,",
+            "    cpu: manifest.cpu,",
+            '    hasLibc: Object.prototype.hasOwnProperty.call(manifest, "libc"),',
+            "    optionalDependencies: manifest.optionalDependencies || null,",
+            "    access: args.slice(2),",
+            "  };",
+            '  fs.appendFileSync(logFile, JSON.stringify(entry) + "\\n");',
+            "  if (manifest.name === failOn) {",
+            '    console.error("simulated registry failure for " + manifest.name);',
+            "    process.exit(1);",
+            "  }",
+            "  process.exit(0);",
+            "}",
+            'console.error("unexpected npm args: " + args.join(" "));',
+            "process.exit(2);",
+            "",
+          ].join("\n"),
+          { mode: 0o755 },
+        );
+
+        const runPublish = (extraEnv = {}) => {
+          fs.rmSync(logFile, { force: true });
+          const res = spawnSync("bash", ["Scripts/NPM/PublishCliPackage.sh"], {
+            cwd: REPO_ROOT,
+            env: {
+              PATH: `${fakeBin}${path.delimiter}${process.env.PATH}`,
+              PACKAGE_VERSION: version,
+              CLI_CHECKSUMS_FILE: checksumsPath,
+              CLI_ASSETS_DIR: assetsDir,
+              FAKE_NPM_LOG: logFile,
+              ...extraEnv,
+            },
+            encoding: "utf8",
+          });
+          const events = fs.existsSync(logFile)
+            ? fs
+                .readFileSync(logFile, "utf8")
+                .trim()
+                .split("\n")
+                .filter(Boolean)
+                .map((line) => {
+                  return JSON.parse(line);
+                })
+            : [];
+          return { res, events };
+        };
+
+        // 1. Fresh release: all 6 platform packages publish first, then @oneuptime/cli.
+        const fresh = runPublish();
+        expect(fresh.res.status).toBe(0);
+        const published = fresh.events.filter((e) => {
+          return e.cmd === "publish";
+        });
+        expect(
+          published.map((e) => {
+            return e.name;
+          }),
+        ).toEqual([
+          "@oneuptime/cli-linux-x64",
+          "@oneuptime/cli-linux-arm64",
+          "@oneuptime/cli-darwin-x64",
+          "@oneuptime/cli-darwin-arm64",
+          "@oneuptime/cli-win32-x64",
+          "@oneuptime/cli-win32-arm64",
+          "@oneuptime/cli",
+        ]);
+        for (const item of published) {
+          expect(item.version).toBe(version);
+          expect(item.hasLibc).toBe(false);
+          expect(item.access).toEqual(["--access", "public"]);
+        }
+        const mainPub = published[published.length - 1];
+        expect(mainPub.optionalDependencies).toEqual(
+          optionalDependenciesFor(version),
+        );
+
+        // 2. Partial re-run: skips already-published platform packages, publishes the rest before @oneuptime/cli.
+        const rerun = runPublish({
+          FAKE_NPM_ALREADY: [
+            `@oneuptime/cli-linux-x64@${version}`,
+            `@oneuptime/cli-linux-arm64@${version}`,
+            `@oneuptime/cli-darwin-x64@${version}`,
+          ].join(","),
+        });
+        expect(rerun.res.status).toBe(0);
+        expect(
+          rerun.events
+            .filter((e) => {
+              return e.cmd === "publish";
+            })
+            .map((e) => {
+              return e.name;
+            }),
+        ).toEqual([
+          "@oneuptime/cli-darwin-arm64",
+          "@oneuptime/cli-win32-x64",
+          "@oneuptime/cli-win32-arm64",
+          "@oneuptime/cli",
+        ]);
+
+        // 3. Failure on a platform package stops before @oneuptime/cli is published.
+        const failed = runPublish({
+          FAKE_NPM_FAIL_ON: "@oneuptime/cli-darwin-arm64",
+        });
+        expect(failed.res.status).not.toBe(0);
+        expect(
+          failed.events
+            .filter((e) => {
+              return e.cmd === "publish";
+            })
+            .map((e) => {
+              return e.name;
+            }),
+        ).not.toContain("@oneuptime/cli");
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("test.cli.yaml tests the Rust CLI and packaged @oneuptime/cli wrapper on Node 22 & 24", () => {
     const testCli = yaml.load(read(".github/workflows/test.cli.yaml"));

@@ -236,7 +236,7 @@ pub fn assert_caller_may_preview(
 
 /// JavaScript's `trim()`.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()))
+    ou_config::js::trim(text)
 }
 
 /// Text where text is asked for: none is "".

@@ -31,6 +31,7 @@ const {
   applySafeConfigFixes,
   sslConfigFindings,
   day2ConfigFindings,
+  composeEnvFileFindings,
   reminder,
   configFindings,
   containersOf,
@@ -9633,6 +9634,98 @@ describe("npm run doctor -- --json and --quiet (#12821)", () => {
 
       expect(idsOf(report)).not.toContain("unidentified");
       expect(idsOf(report)).toEqual(expect.arrayContaining(run.ids));
+    }
+  });
+});
+
+describe("config.env lines Docker Compose reads differently when .env links to it (#14015)", () => {
+  test("config.example.env has no lines Compose reads differently", () => {
+    const template = fs.readFileSync(
+      path.join(REPO_ROOT, "config.example.env"),
+      "utf8",
+    );
+
+    expect(composeEnvFileFindings(template)).toEqual([]);
+  });
+
+  test("flags // comments, inner single quotes, unclosed quotes, $, inline comments, escapes, and inner quote spaces without echoing values", () => {
+    const raw = [
+      "# safe comment",
+      "// c-style note",
+      "A='it''s'",
+      "B='pa'ss'",
+      "C='unclosed",
+      "D=a${b",
+      "E=${A:?}",
+      'F="secret$var"',
+      "G=value # trailing",
+      'H="line1\\nline2"',
+      "I=' padded '",
+      "J='safe $value with # hash'",
+      "not-a-setting",
+    ].join("\n");
+
+    const findings = composeEnvFileFindings(raw);
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0].id).toBe("config-compose-env-differs");
+    expect(findings[0].level).toBe("warn");
+    expect(findings[0].details).toHaveLength(11);
+    expect(findings[0].details.join("\n")).toContain(
+      'line 2: starts with "//"',
+    );
+    expect(findings[0].details.join("\n")).toContain("line 3 (A):");
+    expect(findings[0].details.join("\n")).toContain("line 4 (B):");
+    expect(findings[0].details.join("\n")).toContain(
+      "line 5 (C): quote is not closed",
+    );
+    expect(findings[0].details.join("\n")).toContain("line 6 (D):");
+    expect(findings[0].details.join("\n")).toContain("line 7 (E):");
+    expect(findings[0].details.join("\n")).toContain("line 8 (F):");
+    expect(findings[0].details.join("\n")).toContain("line 9 (G):");
+    expect(findings[0].details.join("\n")).toContain("line 10 (H):");
+    expect(findings[0].details.join("\n")).toContain("line 11 (I):");
+    expect(findings[0].details.join("\n")).not.toContain("line 12 (J)");
+    expect(findings[0].details.join("\n")).toContain("line 13: has no");
+    // Secret values themselves must never be echoed.
+    expect(findings[0].details.join("\n")).not.toContain("secret$var");
+    expect(findings[0].details.join("\n")).not.toContain("pa'ss");
+  });
+
+  test("only emitted during a doctor run when .env symlinks to config.env", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-doc-14015-"));
+
+    try {
+      const config = healthyConfig(["// compose-incompatible comment"]);
+
+      fs.writeFileSync(path.join(dir, "config.env"), config, { mode: 0o600 });
+
+      const runIn = async () => {
+        const lines = [];
+        const docker = fakeDocker();
+        const network = fakeNetwork();
+        await run({
+          cwd: dir,
+          env: {},
+          argv: ["--json"],
+          runCommand: docker.runCommand,
+          request: network.request,
+          log: (line) => {
+            lines.push(line);
+          },
+        });
+        return JSON.parse(lines.join("\n")).findings.map((f) => {
+          return f.id;
+        });
+      };
+
+      expect(await runIn()).not.toContain("config-compose-env-differs");
+
+      fs.symlinkSync("config.env", path.join(dir, ".env"));
+
+      expect(await runIn()).toContain("config-compose-env-differs");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

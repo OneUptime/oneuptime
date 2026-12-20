@@ -64,12 +64,21 @@ use ou_domain_platform::data_observability::reconciliation_compare::compare_all_
 use ou_domain_platform::security_case_pull_request_follower::{
     SecurityCasePullRequestFollower, FOLLOW_LINKED_PULL_REQUESTS_JOB,
 };
+use ou_domain_platform::security_case_step_checks::{
+    SecurityCaseStepCheckExecutor, CHECK_RESPONSE_STEPS_JOB, CHECK_RESPONSE_STEPS_NOW_JOB,
+};
 use ou_frontend_host::spa::ProductBrandingProvider;
 use ou_jobs::EnqueueJob;
 use ou_monitor::edge::KnownKeys;
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
 use ou_monitor::incoming_email_sweep::IncomingEmailOnlineStatusExecutor;
-use ou_monitor::incoming_jobs::{CheckHeartbeat, IncomingRequestJob};
+use ou_monitor::incoming_jobs::{
+    CheckHeartbeat, IncomingRequestJob, IncomingRequestPendingJob, MonitorIngestQueueSink,
+    MonitorSweepEvaluationJob, PgMonitorIngestQueueSink,
+};
+use ou_monitor::incoming_request_stores::{
+    max_requests_per_job_from_env, monitor_sweep_inline_only,
+};
 use ou_monitor::incoming_secrets::SecretGate;
 use ou_monitor::ingest_jobs::{IngestJob, ProbeCheckJob};
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys, PresentedKey};
@@ -245,6 +254,8 @@ pub async fn start_with_auth(
     // `ServerProducts` reads them.
     let server_products =
         ServerProducts::from_env(composition.database.service(), env, &mut warnings);
+    let max_requests_per_job = max_requests_per_job_from_env(env, &mut warnings);
+    let sweep_inline_only = monitor_sweep_inline_only(env, &mut warnings);
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
@@ -295,6 +306,11 @@ pub async fn start_with_auth(
     )
     .with_clickhouse(composition.datastores.clickhouse.clone())
     .with_cache(Arc::clone(&cache))
+    .with_last_log_fence(ou_monitor::monitor_log::ProbeLastLogWriteFence::new(
+        Arc::clone(&cache),
+        composition.datastores.atomic_cache(),
+        ou_monitor::monitor_log::last_log_persist_interval(env),
+    ))
     .with_secret_values_hidden(key_secrets.clone());
     if let Some(emitter) = db_config.realtime_emitter.clone() {
         evaluator = evaluator.with_realtime_emitter(emitter);
@@ -327,14 +343,31 @@ pub async fn start_with_auth(
     });
     let known_keys = KnownKeys::new(Arc::clone(&cache));
     let monitor_keys = MonitorKeys::new(pool.clone(), key_secrets.clone());
+    let ir_stores = composition.incoming_request_stores().await;
+    let monitor_ingest_sink: Arc<dyn MonitorIngestQueueSink> =
+        Arc::new(PgMonitorIngestQueueSink::new(pool.clone()));
     let probe_check_job: Arc<dyn IngestJob> = Arc::new(ProbeCheckJob::new(evaluator.clone()));
-    let incoming_request_job: Arc<dyn IngestJob> = Arc::new(
-        IncomingRequestJob::new(
-            evaluator.clone(),
-            monitor_keys.clone(),
-            SecretGate::new(pool.clone(), key_secrets.clone(), Some(Arc::clone(&lock))),
+    let incoming_request_job_concrete = IncomingRequestJob::new(
+        evaluator.clone(),
+        monitor_keys.clone(),
+        SecretGate::new(pool.clone(), key_secrets.clone(), Some(Arc::clone(&lock))),
+    )
+    .with_known_keys(known_keys.clone())
+    .with_received_at_store(ir_stores.received_at.clone())
+    .with_latest_payload_store(ir_stores.latest_payload.clone());
+    let incoming_request_job: Arc<dyn IngestJob> = Arc::new(incoming_request_job_concrete.clone());
+    let incoming_request_pending_job: Arc<dyn IngestJob> = Arc::new(
+        IncomingRequestPendingJob::new(
+            pool.clone(),
+            incoming_request_job_concrete,
+            ir_stores.pending.clone(),
+            Arc::clone(&monitor_ingest_sink),
         )
-        .with_known_keys(known_keys.clone()),
+        .with_max_requests_per_job(max_requests_per_job),
+    );
+    let monitor_sweep_evaluation_job: Arc<dyn IngestJob> = Arc::new(
+        MonitorSweepEvaluationJob::new(evaluator.clone())
+            .with_probe_status(Arc::clone(&probe_status_evaluator)),
     );
     let server_monitor_job_concrete = Arc::new(ServerMonitorIngestJob::new(
         evaluator.clone(),
@@ -354,7 +387,10 @@ pub async fn start_with_auth(
         Arc::clone(&cache),
         Arc::clone(&lock),
     )
-    .with_known_keys(known_keys, key_secrets.clone());
+    .with_known_keys(known_keys, key_secrets.clone())
+    .with_received_at_store(ir_stores.received_at)
+    .with_sweep_queue(monitor_ingest_sink)
+    .with_inline_only(sweep_inline_only);
 
     let workflow_engine = crate::workflow::engine_with_env(
         &composition.datastores,
@@ -458,6 +494,13 @@ pub async fn start_with_auth(
     // The pull requests people link to security cases and Data Security issues, followed on their
     // code hosts with the reader that checked them when they were linked; changes show at once.
     let worker_realtime = composition.database.emitters().realtime;
+    // Security case Response Plan step checks, notifying open case pages on CAS updates.
+    let step_check_executor: Arc<dyn DomainJobExecutor> = Arc::new(
+        SecurityCaseStepCheckExecutor::new(deps.clone())
+            .with_realtime(Arc::clone(&worker_realtime)),
+    );
+    executors.register_job(CHECK_RESPONSE_STEPS_JOB, Arc::clone(&step_check_executor));
+    executors.register_job(CHECK_RESPONSE_STEPS_NOW_JOB, step_check_executor);
     executors.register_job(
         FOLLOW_LINKED_PULL_REQUESTS_JOB,
         Arc::new(
@@ -708,6 +751,8 @@ pub async fn start_with_auth(
         &[
             probe_check_job,
             incoming_request_job,
+            incoming_request_pending_job,
+            monitor_sweep_evaluation_job,
             server_monitor_job,
             incoming_email_job,
         ],
@@ -757,6 +802,7 @@ pub async fn start_with_auth(
             // model service, where the project lets OneUptime AI open it on its own.
             model_service: Some(composition.database.service()),
             remediation: Some(remediation),
+            recording_sample_percent: composition.config.ai_investigation_recording_sample_percent,
         },
         Some(server_products),
     );

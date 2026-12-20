@@ -4,6 +4,7 @@
 
 pub mod connection_shares;
 pub mod datastores;
+pub mod escape;
 pub mod js;
 pub mod limits;
 pub mod settings_list;
@@ -58,6 +59,11 @@ pub enum ConfigError {
         reason: String,
     },
 }
+
+/// The percent of completed incident and alert investigations that keep a recording for a
+/// replay (`AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT`, 0..=100, default 0).
+pub const AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT: &str =
+    "AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT";
 
 /// The key stored secrets are encrypted with (`EnvSource::encryption_secret`).
 pub const ENCRYPTION_SECRET: &str = "ENCRYPTION_SECRET";
@@ -938,6 +944,9 @@ pub struct AppConfig {
     pub run_database_migrations_on_boot: bool,
     /// Whether queue workers are disabled (`DISABLE_QUEUE_WORKERS`, default `false`).
     pub disable_queue_workers: bool,
+    /// Percent of completed incident and alert investigations that keep an `AIRunRecording`
+    /// (`AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT`, `0..=100`, default `0`).
+    pub ai_investigation_recording_sample_percent: u8,
     /// Overall graceful shutdown deadline in milliseconds
     /// (`GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`), as Node reads it: default
     /// `45_000`, clamped to `5_000..=300_000`.
@@ -1062,6 +1071,14 @@ impl AppConfig {
         );
         let disable_queue_workers =
             env.parse_bool("DISABLE_QUEUE_WORKERS", false, true, &mut warnings);
+        let ai_investigation_recording_sample_percent = u8::try_from(env.parse_int(
+            AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT,
+            0,
+            Some(0),
+            Some(100),
+            &mut warnings,
+        ))
+        .unwrap_or(0);
 
         let graceful_shutdown_timeout_ms = shutdown_timeout_ms(
             env,
@@ -1095,6 +1112,7 @@ impl AppConfig {
             valkey_port,
             run_database_migrations_on_boot,
             disable_queue_workers,
+            ai_investigation_recording_sample_percent,
             graceful_shutdown_timeout_ms,
             json_logs,
             warnings,
@@ -1243,6 +1261,31 @@ mod tests {
         assert_eq!(read(Some("60000"), 45_000), (Some(45_000), 0));
         // Not a number: Node's warning, and the server's own wait.
         assert_eq!(read(Some("15s"), 45_000), (None, 1));
+    }
+
+    #[test]
+    fn ai_investigation_recording_sample_percent_reads_whole_percent_or_warns(
+    ) -> Result<(), ConfigError> {
+        let load = |raw: Option<&str>| -> Result<(u8, bool), ConfigError> {
+            let pairs = raw.map(|raw| (AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT, raw));
+            let config = AppConfig::from_env(&EnvSource::from_pairs(pairs), None, None)?;
+            let warned = config
+                .warnings
+                .iter()
+                .any(|w| w.key == AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT);
+            Ok((config.ai_investigation_recording_sample_percent, warned))
+        };
+
+        for raw in [None, Some(""), Some("  ")] {
+            assert_eq!(load(raw)?, (0, false), "{raw:?}");
+        }
+        for (raw, expected) in [("0", 0), ("1", 1), ("5", 5), (" 25 ", 25), ("100", 100)] {
+            assert_eq!(load(Some(raw))?, (expected, false), "{raw}");
+        }
+        for raw in ["-1", "101", "2.5", "5%", "ten", "1e2"] {
+            assert_eq!(load(Some(raw))?, (0, true), "{raw}");
+        }
+        Ok(())
     }
 
     /// `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS` reads as Node's

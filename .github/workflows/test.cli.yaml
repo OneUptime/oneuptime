@@ -83,8 +83,10 @@ jobs:
 
           assets_dir="$RUNNER_TEMP/cli-assets"
           pkg_dir="$RUNNER_TEMP/cli-npm-package"
+          platform_pkgs_dir="$RUNNER_TEMP/cli-platform-packages"
           tarball_dir="$RUNNER_TEMP/cli-package"
-          mkdir -p "$assets_dir" "$tarball_dir"
+          platform_tarballs_dir="$RUNNER_TEMP/cli-platform-tarballs"
+          mkdir -p "$assets_dir" "$tarball_dir" "$platform_tarballs_dir"
 
           archive="oneuptime-cli-${VERSION}-${target}.tar.gz"
           tar -czf "$assets_dir/$archive" -C "rust/target/$target/release" oneuptime-cli
@@ -93,9 +95,14 @@ jobs:
           node rust/bins/oneuptime-cli/npm/build-npm-package.cjs \
             --version "$VERSION" \
             --checksums "$assets_dir/oneuptime-cli-checksums.txt" \
+            --assets-dir "$assets_dir" \
+            --platform-out-dir "$platform_pkgs_dir" \
             --allow-partial-checksums \
             --out-dir "$pkg_dir"
           (cd "$pkg_dir" && npm pack --pack-destination "$tarball_dir")
+          for platform_dir in "$platform_pkgs_dir"/cli-*; do
+            (cd "$platform_dir" && npm pack --pack-destination "$platform_tarballs_dir")
+          done
 
       - name: Upload packed CLI and Linux release asset
         uses: actions/upload-artifact@v4
@@ -103,6 +110,7 @@ jobs:
           name: cli-package-and-assets
           path: |
             ${{ runner.temp }}/cli-package/*.tgz
+            ${{ runner.temp }}/cli-platform-tarballs/*.tgz
             ${{ runner.temp }}/cli-assets/*
           if-no-files-found: error
           retention-days: 1
@@ -145,6 +153,7 @@ jobs:
           node rust/bins/oneuptime-cli/npm/smoke-test.cjs \
             --tarball "$tarball" \
             --assets-dir "$RUNNER_TEMP/cli-smoke/cli-assets" \
+            --platform-tarballs-dir "$RUNNER_TEMP/cli-smoke/cli-platform-tarballs" \
             --version "$version"
 
   # Installs the packed wrapper on the Linux systems the package's README and
@@ -175,4 +184,5 @@ jobs:
           bash rust/bins/oneuptime-cli/npm/smoke-test-linux-distros.sh \
             "$(ls "$RUNNER_TEMP"/cli-smoke/cli-package/oneuptime-cli-*.tgz)" \
             "$RUNNER_TEMP/cli-smoke/cli-assets" \
-            "$version"
+            "$version" \
+            "$RUNNER_TEMP/cli-smoke/cli-platform-tarballs"

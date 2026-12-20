@@ -4022,6 +4022,13 @@ async fn pg_license_page_request_link(
     }
     let email = body.email.trim().to_ascii_lowercase();
     if is_valid_email(&email) {
+        if let Some(refusal) = state
+            .rate_limiter
+            .license_page_link_email_refusal(&headers, peer, &email)
+            .await
+        {
+            return refusal;
+        }
         let _ = send_request_link_emails(&state.store, &email, Utc::now()).await;
     }
     no_store_json(

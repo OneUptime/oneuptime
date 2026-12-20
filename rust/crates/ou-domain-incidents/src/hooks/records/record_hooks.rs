@@ -1,0 +1,970 @@
+//! `ModelHooks` implementation for `Incident` and `Alert` (`RecordHooks`).
+
+use super::*;
+
+#[async_trait]
+impl ModelHooks for RecordHooks {
+    /// `Incident` applies an `IncidentTemplate` in `before_incident` before validating
+    /// project-scoped references (`check_create_for_table`), so it takes over the base hook's
+    /// `on_before_create` step (#14245).
+    fn takes_over_base_on_before_create(&self) -> bool {
+        self.record == Record::Incident
+    }
+
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        match self.record {
+            Record::Incident => {
+                let carried = self.before_incident(ctx, &mut create_by).await?;
+                if let Some(alerts) = carried {
+                    return Ok(OnCreate::with_carry_forward(
+                        create_by,
+                        CarryForward::new(alerts),
+                    ));
+                }
+            }
+            Record::Alert => self.before_alert(ctx, &mut create_by).await?,
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        // A state the update writes moves the record: held to its timeline's rule before
+        // anything is written.
+        self.record
+            .state_written_by_update()
+            .check_move(ctx, &mut update_by)
+            .await?;
+        if self.record == Record::Incident {
+            self.before_incident_update(ctx, &mut update_by).await?;
+        }
+        let record_type = self.record.workspace("", "").event_type;
+        let told = select_to_tell(record_type, &update_by.data);
+        if told.is_some() || is_told_alone(&update_by.data) {
+            let mut select = told.unwrap_or_default();
+            select.extend(columns(&["_id", "projectId"]));
+            if update_by.data.contains_key("postmortemNote") {
+                select.insert("postmortemNote".to_string(), json!(true));
+            }
+            let before = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            return Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(EditedRecords { before }),
+            ));
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let data = &on_update.update_by.data;
+        let props = &on_update.update_by.props;
+        let before = on_update
+            .carry_forward
+            .take::<EditedRecords>()
+            .map(|edited| edited.before)
+            .unwrap_or_default();
+        let project_of = |record_id: &str| {
+            before
+                .iter()
+                .find(|row| id_of(row, "_id").eq_ignore_ascii_case(record_id))
+                .map(|row| id_of(row, "projectId"))
+                .filter(|project_id| !project_id.is_empty())
+                .or_else(|| props.tenant_id.clone())
+        };
+        for row in &before {
+            let id = id_of(row, "_id");
+            if !updated_ids
+                .iter()
+                .any(|updated| updated.to_string().eq_ignore_ascii_case(&id))
+            {
+                continue;
+            }
+            let record = self.record.workspace(&id_of(row, "projectId"), &id);
+            self.feeds
+                .tell_edited(ctx.service, &record, data, row, props)
+                .await;
+            if let Some(note) = data.get("postmortemNote") {
+                let note = note.as_str().unwrap_or_default().trim();
+                let was = row.get("postmortemNote").and_then(Value::as_str);
+                if self.record == Record::Incident && note != was.unwrap_or_default().trim() {
+                    self.feeds
+                        .tell_postmortem_note(ctx.service, &record, note, props)
+                        .await;
+                }
+            }
+            if changes_topic(data) {
+                self.feeds
+                    .workspace_messaging
+                    .refresh_channel_topic(&record)
+                    .await;
+            }
+        }
+
+        // A state the update wrote is a change of the record's state, recorded on its timeline.
+        let moved_state_ids = self
+            .record
+            .state_written_by_update()
+            .record_move(ctx, &on_update.update_by, updated_ids)
+            .await?;
+
+        let affects_on_call_or_owner_rules = data.contains_key("incidentSeverityId")
+            || data.contains_key("alertSeverityId")
+            || data.contains_key("title")
+            || data.contains_key("description")
+            || data.contains_key("labels")
+            || data.contains_key("monitors");
+        let affects_reminders =
+            affects_on_call_or_owner_rules || data.contains_key("enableReminders");
+        if affects_on_call_or_owner_rules || affects_reminders {
+            if let Some(ref pool) = self.postgres {
+                let kind = match self.record {
+                    Record::Incident => TriggeredRecordKind::Incident,
+                    Record::Alert => TriggeredRecordKind::Alert,
+                };
+                let rule_kind = match self.record {
+                    Record::Incident => RuleRecordKind::Incident,
+                    Record::Alert => RuleRecordKind::Alert,
+                };
+                let reminder_kind = match self.record {
+                    Record::Incident => ReminderRecordKind::Incident,
+                    Record::Alert => ReminderRecordKind::Alert,
+                };
+                let now = Utc::now();
+                for &rec_id in updated_ids {
+                    if let Some(proj_uuid) = project_of(&rec_id.to_string())
+                        .and_then(|s: String| Uuid::parse_str(&s).ok())
+                    {
+                        if affects_on_call_or_owner_rules {
+                            let previous_severity = before
+                                .iter()
+                                .find(|row| {
+                                    id_of(row, "_id").eq_ignore_ascii_case(&rec_id.to_string())
+                                })
+                                .and_then(|row| row.get("incidentSeverity"))
+                                .and_then(read_id);
+                            if self.record == Record::Incident
+                                && data
+                                    .get("incidentSeverityId")
+                                    .and_then(read_id)
+                                    .is_some_and(|id| {
+                                        previous_severity
+                                            .as_deref()
+                                            .is_none_or(|old| !old.eq_ignore_ascii_case(&id))
+                                    })
+                            {
+                                let scheduled = schedule_on_call_policies_for_record(
+                                    pool, kind, proj_uuid, rec_id,
+                                )
+                                .await;
+                                if let Ok(scheduled) = &scheduled {
+                                    tell_runs_created(
+                                        run_feed(pool, ctx, &self.feeds, self.cache.as_deref()),
+                                        &scheduled.execution_log_ids,
+                                    )
+                                    .await;
+                                }
+                                or_logged(
+                                    scheduled.map(|_| ()),
+                                    (),
+                                    "On-call policy scheduling failed after incident severity changed",
+                                );
+                            }
+                            if let Err(err) = reevaluate_waiting_runs_on_record_change_with_feed(
+                                pool,
+                                Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
+                                kind,
+                                proj_uuid,
+                                rec_id,
+                            )
+                            .await
+                            {
+                                tracing::error!(
+                                    record_id = %rec_id,
+                                    project_id = %proj_uuid,
+                                    error = %err,
+                                    "Failed to re-evaluate waiting on-call runs on record update"
+                                );
+                            }
+                            if let Err(err) =
+                                apply_owner_rules(pool, ctx.service, rule_kind, proj_uuid, rec_id)
+                                    .await
+                            {
+                                tracing::error!(
+                                    record_id = %rec_id,
+                                    project_id = %proj_uuid,
+                                    error = %err,
+                                    "Failed to re-evaluate owner rules on record update"
+                                );
+                            }
+                            if self.record == Record::Incident {
+                                if let Err(err) = recalculate_sla_for_incident(
+                                    pool,
+                                    ctx.service,
+                                    proj_uuid,
+                                    rec_id,
+                                )
+                                .await
+                                {
+                                    tracing::error!(
+                                        record_id = %rec_id,
+                                        project_id = %proj_uuid,
+                                        error = %err,
+                                        "Failed to recalculate incident SLA on record update"
+                                    );
+                                }
+                                // Raised in severity or re-labelled/re-titled/linked to a monitor:
+                                // start any video call whose workspace notification rule now
+                                // matches while the incident is still open (`startVideoCallsIfOngoing`,
+                                // #15694). An update whose state was just recorded on the timeline
+                                // leaves this to `IncidentStateTimeline` so they never race.
+                                if !moved_state_ids.contains(&rec_id)
+                                    && !lifecycle::is_incident_resolved(pool, proj_uuid, rec_id)
+                                        .await
+                                {
+                                    let ws_record = self
+                                        .record
+                                        .workspace(&proj_uuid.to_string(), &rec_id.to_string());
+                                    self.feeds
+                                        .workspace_messaging
+                                        .start_video_calls_for_record(&ws_record)
+                                        .await;
+                                }
+                            }
+                        }
+                        if affects_reminders {
+                            if let Err(err) = refresh_reminder_schedule(
+                                pool,
+                                reminder_kind,
+                                proj_uuid,
+                                rec_id,
+                                now,
+                            )
+                            .await
+                            {
+                                tracing::error!(
+                                    record_id = %rec_id,
+                                    project_id = %proj_uuid,
+                                    error = %err,
+                                    "Failed to refresh reminder schedule on record update"
+                                );
+                            }
+                        }
+                        // While an AI rule makes OneUptime AI wait before it investigates the
+                        // record, the wait follows what the rules read of it.
+                        if affects_on_call_or_owner_rules {
+                            let project_llm = self.project_llm.get();
+                            let starter = ou_ai::InvestigationStarter {
+                                pool,
+                                project_llm: project_llm.as_deref(),
+                                server_products: None,
+                            };
+                            or_logged(
+                                ou_ai::follow_changed_record(
+                                    &starter,
+                                    proj_uuid,
+                                    self.record.rule_entity(),
+                                    rec_id,
+                                )
+                                .await,
+                                (),
+                                "Failed to follow a record update with its investigation's wait",
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Node's `onCreateSuccess`, in its chain's order: the record's first state, what a monitor
+    /// handed over with it, linked alerts (propagating failures), the owners its create named,
+    /// its created feed item + deferred follow-up job, its owners' "Created" notification let go,
+    /// its on-call rules and policies' real pages, and episode grouping.
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        mut created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let names = self.record.names();
+        let create_by = &on_create.create_by;
+        let record_id = id_of(&created, "_id");
+        let project_id = id_of(&created, "projectId");
+        // A record that notifies people, for whoever runs OneUptime (`recordTrigger`).
+        count_record_trigger(
+            self.postgres.as_ref(),
+            self.record,
+            &created,
+            &create_by.data,
+        )
+        .await;
+        // The project's privacy rules first, before anything is posted or sent about the record,
+        // so all that follows sees it private (`IncidentPrivacyRuleEngineService`,
+        // `AlertPrivacyRuleEngineService`).
+        let feed_kind = match self.record {
+            Record::Incident => FeedRecordKind::Incident,
+            Record::Alert => FeedRecordKind::Alert,
+        };
+        let rule_kind = match self.record {
+            Record::Incident => RuleRecordKind::Incident,
+            Record::Alert => RuleRecordKind::Alert,
+        };
+        apply_privacy_rules_on_create(
+            ctx,
+            self.postgres.as_ref(),
+            (feed_kind, rule_kind),
+            &mut created,
+            &create_by.props,
+        )
+        .await;
+        let record = self.record.workspace(&project_id, &record_id);
+        // What the create says about the record waits for its Created message in its channels.
+        record_follow_up::hold(self.postgres.as_ref(), &record).await;
+        let first_state = first_state(ctx, self.record, &created, &create_by.props).await;
+        or_logged(
+            first_state,
+            (),
+            &format!(
+                "Handle {} state change failed in {}.onCreateSuccess",
+                names.noun, names.service
+            ),
+        );
+        // What a monitor adds, in Node's order (`applyToIncident`, `applyToAlert`): what the rules
+        // on an OpenStack project or domain it reaches add, then - for an incident - who is to be
+        // told of an OpenStack part, then the member roles.
+        finish_open_stack_rules(
+            ctx,
+            self.postgres.as_ref(),
+            self.record,
+            (&project_id, &record_id),
+            create_by,
+        )
+        .await;
+        if self.record == Record::Incident {
+            record_open_stack_notices(
+                ctx,
+                self.postgres.as_ref(),
+                &record_id,
+                &project_id,
+                create_by,
+            )
+            .await;
+            add_member_roles(ctx, &record_id, &project_id, create_by).await;
+        }
+        let carried_alerts = if self.record == Record::Incident {
+            on_create.carry_forward.take::<CarriedIncidentAlerts>()
+        } else {
+            None
+        };
+        if let Some(alerts) = carried_alerts {
+            apply_carried_incident_alerts(
+                ctx,
+                &self.feeds,
+                &record_id,
+                &project_id,
+                &created,
+                &create_by.props,
+                &alerts,
+            )
+            .await?;
+        }
+        // Told of it as owners added only when OneUptime's own write asks (`notifyOwners`).
+        let misc = &create_by.misc_data_props;
+        let notifies = create_by.props.is_root && misc.get("notifyOwners") == Some(&json!(true));
+        let (picks, props) = (names.owner_picks(), &create_by.props);
+        let owners = add_owners(
+            ctx,
+            picks,
+            &record_id,
+            &project_id,
+            misc,
+            props,
+            Some(!notifies),
+        );
+        let owners = owners.await;
+        or_logged(
+            owners,
+            (),
+            &format!("Add owners failed in {}.onCreateSuccess", names.service),
+        );
+
+        let parsed_uuids = self.postgres.as_ref().and_then(|pool| {
+            let proj = Uuid::parse_str(&project_id).ok()?;
+            let rec = Uuid::parse_str(&record_id).ok()?;
+            Some((pool, proj, rec))
+        });
+
+        // Label rules -> owner rules -> monitor pause & SLA (incidents) -> reminder schedule.
+        if let Some((pool, proj_uuid, rec_uuid)) = parsed_uuids {
+            self.apply_post_create_rules_and_sla(
+                ctx,
+                pool,
+                names,
+                proj_uuid,
+                rec_uuid,
+                &created,
+                &create_by.props,
+            )
+            .await;
+        }
+
+        self.feeds
+            .write_created(ctx.service, &record, &create_by.props)
+            .await;
+
+        let effective_secret = if self.encryption_secret.is_empty() {
+            ctx.service.encryption_secret()
+        } else {
+            self.encryption_secret.as_str()
+        };
+
+        let is_quiet = if let Some((pool, proj_uuid, rec_uuid)) = parsed_uuids {
+            self.dispatch_post_create_paging_grouping_and_ai(
+                ctx,
+                pool,
+                names,
+                effective_secret,
+                &project_id,
+                proj_uuid,
+                rec_uuid,
+                &created,
+            )
+            .await
+        } else {
+            release_created_notification(self.postgres.as_ref(), names, &created).await;
+            false
+        };
+        record_follow_up::let_go(self.postgres.as_ref(), &record, is_quiet).await;
+        Ok(created)
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let mut select = match self.record {
+            Record::Incident => {
+                columns(&["_id", "projectId", "incidentEpisodeId", "holdsMonitors"])
+            }
+            Record::Alert => columns(&["_id", "projectId", "alertEpisodeId"]),
+        };
+        if self.record == Record::Incident {
+            select.insert("monitors".to_string(), json!({"_id": true}));
+        }
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+
+        let mut episode_ids_set: HashSet<String> = HashSet::new();
+        let (ep_col, member_table, member_rec_col, member_ep_col) = match self.record {
+            Record::Incident => (
+                "incidentEpisodeId",
+                "IncidentEpisodeMember",
+                "incidentId",
+                "incidentEpisodeId",
+            ),
+            Record::Alert => (
+                "alertEpisodeId",
+                "AlertEpisodeMember",
+                "alertId",
+                "alertEpisodeId",
+            ),
+        };
+        let mut rec_ids: Vec<String> = Vec::new();
+        for row in &rows {
+            let rid = id_of(row, "_id");
+            if !rid.is_empty() {
+                rec_ids.push(rid);
+            }
+            let ep_id = id_of(row, ep_col);
+            if !ep_id.is_empty() {
+                episode_ids_set.insert(ep_id.to_lowercase());
+            }
+        }
+        if !rec_ids.is_empty() {
+            let member_rows = find_rows(
+                ctx,
+                member_table,
+                object([(
+                    member_rec_col,
+                    json!({"_type": "Includes", "value": rec_ids}),
+                )]),
+                columns(&[member_ep_col]),
+                None,
+                super::super::LIMIT_PER_PROJECT,
+            )
+            .await?;
+            for m in member_rows {
+                let eid = id_of(&m, member_ep_col);
+                if !eid.is_empty() {
+                    episode_ids_set.insert(eid.to_lowercase());
+                }
+            }
+        }
+
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(RecordDeleteCarry {
+                rows,
+                episode_ids: episode_ids_set.into_iter().collect(),
+            }),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if deleted_ids.is_empty() {
+            return Ok(());
+        }
+        let carried = on_delete.carry_forward.take::<RecordDeleteCarry>();
+        let deleted_set: HashSet<String> = deleted_ids
+            .iter()
+            .map(|id| id.to_string().to_lowercase())
+            .collect();
+
+        // 1. For deleted Incidents: restore monitors paused by manual incidents.
+        if self.record == Record::Incident {
+            if let Some(ref carry) = carried {
+                for row in &carry.rows {
+                    let rec_id = id_of(row, "_id");
+                    if !deleted_set.contains(&rec_id.to_lowercase()) {
+                        continue;
+                    }
+                    let holds_monitors = row.get("holdsMonitors") != Some(&Value::Bool(false));
+                    if !holds_monitors {
+                        continue;
+                    }
+                    let project_id = id_of(row, "projectId");
+                    if project_id.is_empty() {
+                        continue;
+                    }
+                    let mut monitor_ids: Vec<String> = row
+                        .get("monitors")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|m| m.get("_id").and_then(read_id).or_else(|| read_id(m)))
+                        .collect();
+                    if monitor_ids.is_empty() {
+                        if let (Some(pool), Ok(inc_uuid)) =
+                            (self.postgres.as_ref(), Uuid::parse_str(&rec_id))
+                        {
+                            match sqlx::query_scalar::<_, Uuid>(
+                                r#"SELECT "monitorId" FROM "IncidentMonitor" WHERE "incidentId" = $1"#,
+                            )
+                            .bind(inc_uuid)
+                            .fetch_all(pool)
+                            .await
+                            {
+                                Ok(ids) => {
+                                    monitor_ids = ids.into_iter().map(|u| u.to_string()).collect();
+                                }
+                                Err(err) => {
+                                    tracing::error!(
+                                        incident_id = %rec_id,
+                                        error = %err,
+                                        "Failed to read IncidentMonitor rows for deleted incident"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if !monitor_ids.is_empty() {
+                        if let Err(err) = feeds::release_monitors_for_incident(
+                            ctx,
+                            self.postgres.as_ref(),
+                            &project_id,
+                            &monitor_ids,
+                        )
+                        .await
+                        {
+                            tracing::error!(
+                                incident_id = %rec_id,
+                                project_id = %project_id,
+                                error = %err,
+                                "Failed to release monitors for deleted incident"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Soft-delete orphaned episode members, recount affected episodes, and cancel active
+        //    on-call runs triggered by the deleted incidents/alerts.
+        if let Some(ref pool) = self.postgres {
+            let (
+                member_table,
+                member_rec_col,
+                member_ep_col,
+                episode_table,
+                count_col,
+                record_table,
+                run_col,
+                noun,
+            ) = match self.record {
+                Record::Incident => (
+                    "IncidentEpisodeMember",
+                    "incidentId",
+                    "incidentEpisodeId",
+                    "IncidentEpisode",
+                    "incidentCount",
+                    "Incident",
+                    "triggeredByIncidentId",
+                    "incident",
+                ),
+                Record::Alert => (
+                    "AlertEpisodeMember",
+                    "alertId",
+                    "alertEpisodeId",
+                    "AlertEpisode",
+                    "alertCount",
+                    "Alert",
+                    "triggeredByAlertId",
+                    "alert",
+                ),
+            };
+
+            if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE "{member_table}"
+                   SET "deletedAt" = NOW(), "updatedAt" = NOW()
+                   WHERE "{member_rec_col}" = ANY($1) AND "deletedAt" IS NULL"#
+            )))
+            .bind(deleted_ids)
+            .execute(pool)
+            .await
+            {
+                tracing::error!(
+                    table = member_table,
+                    error = %err,
+                    "Failed to soft-delete episode members for deleted records"
+                );
+            }
+
+            if let Some(ref carry) = carried {
+                for ep_id in &carry.episode_ids {
+                    if let Ok(ep_uuid) = Uuid::parse_str(ep_id) {
+                        if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(format!(
+                            r#"UPDATE "{episode_table}"
+                               SET "{count_col}" = (
+                                   SELECT COUNT(*)::int
+                                   FROM "{member_table}" m
+                                   JOIN "{record_table}" r ON r."_id" = m."{member_rec_col}"
+                                   WHERE m."{member_ep_col}" = $1
+                                     AND m."deletedAt" IS NULL
+                                     AND r."deletedAt" IS NULL
+                               ),
+                               "updatedAt" = NOW()
+                               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+                        )))
+                        .bind(ep_uuid)
+                        .execute(pool)
+                        .await
+                        {
+                            tracing::error!(
+                                episode_id = %ep_uuid,
+                                error = %err,
+                                "Failed to recount episode after member record deletion"
+                            );
+                        }
+                    }
+                }
+            }
+
+            cancel_active_on_call_runs_for_records(pool, run_col, deleted_ids, noun).await;
+        }
+
+        Ok(())
+    }
+}
+
+impl RecordHooks {
+    #[allow(clippy::too_many_arguments)]
+    async fn apply_post_create_rules_and_sla(
+        &self,
+        ctx: HookContext<'_>,
+        pool: &PgPool,
+        names: &Names,
+        proj_uuid: Uuid,
+        rec_uuid: Uuid,
+        created: &PgRow,
+        props: &InteractionProps,
+    ) {
+        let rule_kind = match self.record {
+            Record::Incident => RuleRecordKind::Incident,
+            Record::Alert => RuleRecordKind::Alert,
+        };
+        let reminder_kind = match self.record {
+            Record::Incident => ReminderRecordKind::Incident,
+            Record::Alert => ReminderRecordKind::Alert,
+        };
+        or_logged(
+            apply_label_rules(pool, rule_kind, proj_uuid, rec_uuid).await,
+            0,
+            &format!("Label rules failed in {}.onCreateSuccess", names.service),
+        );
+        or_logged(
+            apply_owner_rules(pool, ctx.service, rule_kind, proj_uuid, rec_uuid).await,
+            0,
+            &format!("Owner rules failed in {}.onCreateSuccess", names.service),
+        );
+        let now = Utc::now();
+        if self.record == Record::Incident {
+            let starts_at = created.get("declaredAt").and_then(moment_of).unwrap_or(now);
+            let declared_at = created.get("declaredAt").and_then(moment_of);
+            let applied = apply_monitors_on_incident_create(
+                ctx.service,
+                pool,
+                proj_uuid,
+                rec_uuid,
+                declared_at,
+                props,
+            );
+            or_logged(
+                applied.await,
+                (),
+                "Applying monitor pause/status failed in IncidentService.onCreateSuccess",
+            );
+            or_logged(
+                start_sla_for_incident(pool, ctx.service, proj_uuid, rec_uuid).await,
+                None,
+                "Starting SLA failed in IncidentService.onCreateSuccess",
+            );
+            if let Ok(state_uuid) = Uuid::parse_str(&id_of(created, names.state_keys[0])) {
+                or_logged(
+                    on_incident_state_changed_sla(pool, proj_uuid, rec_uuid, state_uuid, starts_at)
+                        .await,
+                    (),
+                    "Syncing starting SLA state failed in IncidentService.onCreateSuccess",
+                );
+            }
+        }
+        or_logged(
+            refresh_reminder_schedule(pool, reminder_kind, proj_uuid, rec_uuid, now).await,
+            None,
+            &format!(
+                "Refreshing reminder schedule failed in {}.onCreateSuccess",
+                names.service
+            ),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_post_create_paging_grouping_and_ai(
+        &self,
+        ctx: HookContext<'_>,
+        pool: &PgPool,
+        names: &Names,
+        effective_secret: &str,
+        project_id: &str,
+        proj_uuid: Uuid,
+        rec_uuid: Uuid,
+        created: &PgRow,
+    ) -> bool {
+        let mut is_quiet = false;
+        match self.record {
+            Record::Incident => {
+                release_created_notification(self.postgres.as_ref(), names, created).await;
+                let scheduled = schedule_on_call_policies_for_record(
+                    pool,
+                    TriggeredRecordKind::Incident,
+                    proj_uuid,
+                    rec_uuid,
+                )
+                .await;
+                if let Ok(scheduled) = &scheduled {
+                    remember_created_record_runs_page_start(
+                        self.cache.as_deref(),
+                        created,
+                        &scheduled.immediate_execution_log_ids,
+                    )
+                    .await;
+                    tell_runs_created(
+                        run_feed(pool, ctx, &self.feeds, self.cache.as_deref()),
+                        &scheduled.execution_log_ids,
+                    )
+                    .await;
+                }
+                or_logged(
+                    scheduled.map(|_| ()),
+                    (),
+                    "On-call policy scheduling failed in IncidentService.onCreateSuccess",
+                );
+                let grouped = group_record_in_postgres_with_options(
+                    ctx.service,
+                    pool,
+                    effective_secret,
+                    EpisodeKind::Incident,
+                    proj_uuid,
+                    rec_uuid,
+                )
+                .await;
+                let outcome = or_logged(
+                    grouped.map(|(outcome, _)| Some(outcome)),
+                    None,
+                    "Episode grouping failed in IncidentService.onCreateSuccess",
+                );
+                if let Some(GroupingOutcome::CreatedEpisode {
+                    episode_id,
+                    rule_id,
+                    ..
+                }) = outcome
+                {
+                    episode_roles::give_grouping_rule_roles(ctx, project_id, &episode_id, &rule_id)
+                        .await;
+                }
+                or_logged(
+                    apply_runbook_rules(pool, RuleRecordKind::Incident, proj_uuid, rec_uuid).await,
+                    0,
+                    "Runbook rules failed in IncidentService.onCreateSuccess",
+                );
+            }
+            Record::Alert => {
+                let grouped = group_record_in_postgres_with_options(
+                    ctx.service,
+                    pool,
+                    effective_secret,
+                    EpisodeKind::Alert,
+                    proj_uuid,
+                    rec_uuid,
+                )
+                .await;
+                let suppress_notifications = match grouped {
+                    Ok((_, suppress)) => suppress,
+                    Err(err) => {
+                        tracing::error!(
+                            "Episode grouping failed in AlertService.onCreateSuccess: {err}"
+                        );
+                        false
+                    }
+                };
+                is_quiet = suppress_notifications;
+                if suppress_notifications {
+                    // Clear hold timestamp while keeping `isOwnerNotifiedOfAlertCreation = TRUE`
+                    // so the owner notification worker never releases it after 5 minutes.
+                    if let Err(err) = sqlx::query(
+                        r#"UPDATE "Alert"
+                           SET "createdNotificationHeldAt" = NULL,
+                               "updatedAt" = NOW()
+                           WHERE "_id" = $1"#,
+                    )
+                    .bind(rec_uuid)
+                    .execute(pool)
+                    .await
+                    {
+                        tracing::error!(
+                            alert_id = %rec_uuid,
+                            error = %err,
+                            "Failed finalizing suppressed alert created notification hold"
+                        );
+                    }
+                } else {
+                    release_created_notification(self.postgres.as_ref(), names, created).await;
+                    let scheduled = schedule_on_call_policies_for_record(
+                        pool,
+                        TriggeredRecordKind::Alert,
+                        proj_uuid,
+                        rec_uuid,
+                    )
+                    .await;
+                    if let Ok(scheduled) = &scheduled {
+                        remember_created_record_runs_page_start(
+                            self.cache.as_deref(),
+                            created,
+                            &scheduled.immediate_execution_log_ids,
+                        )
+                        .await;
+                        tell_runs_created(
+                            run_feed(pool, ctx, &self.feeds, self.cache.as_deref()),
+                            &scheduled.execution_log_ids,
+                        )
+                        .await;
+                    }
+                    or_logged(
+                        scheduled.map(|_| ()),
+                        (),
+                        "On-call policy scheduling failed in AlertService.onCreateSuccess",
+                    );
+                }
+                or_logged(
+                    evaluate_alert_incident_rules(
+                        pool,
+                        ctx.service,
+                        effective_secret,
+                        proj_uuid,
+                        rec_uuid,
+                        Utc::now(),
+                    )
+                    .await,
+                    AlertIncidentRuleResult::NoRuleMatched,
+                    "Alert-to-incident rules failed in AlertService.onCreateSuccess",
+                );
+                or_logged(
+                    apply_runbook_rules(pool, RuleRecordKind::Alert, proj_uuid, rec_uuid).await,
+                    0,
+                    "Runbook rules failed in AlertService.onCreateSuccess",
+                );
+            }
+        }
+
+        // Fail-safe AI investigation & auto-remediation rule triggers (`#14463` #1/#5).
+        let entity = self.record.rule_entity();
+        let admission = self.project_llm.get();
+        let investigation = ou_ai::trigger_investigation_on_create(
+            pool,
+            admission.as_deref(),
+            proj_uuid,
+            entity.name(),
+            rec_uuid,
+        )
+        .await;
+        let is_investigation_queued = or_logged(
+            investigation.map(|outcome| outcome.is_queued()),
+            false,
+            &format!(
+                "AI investigation trigger failed in {}.onCreateSuccess",
+                names.service
+            ),
+        );
+
+        // The rules that fix it wait for its investigation, when one was queued.
+        or_logged(
+            ou_ai::apply_rules_to_new_record(
+                pool,
+                proj_uuid,
+                entity,
+                rec_uuid,
+                is_investigation_queued,
+            )
+            .await,
+            (),
+            &format!(
+                "Auto-remediation rule evaluation failed in {}.onCreateSuccess",
+                names.service
+            ),
+        );
+        is_quiet
+    }
+}

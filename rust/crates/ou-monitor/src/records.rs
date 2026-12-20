@@ -38,14 +38,15 @@ use ou_domain_core::openstack_reach::openstack_scoped_rules::{self, ScopedRulesM
 use ou_domain_core::openstack_reach::AlertContext;
 use ou_markdown::OPENSTACK_REACH_HEADING;
 use ou_workers::monitor_resources::{
-    configured_resources, device_id_for_monitor, linked_resources, series_resources,
-    ResolvedResources, ResourceKind,
+    configured_resources, device_id_for_monitor, linked_resources, resolve_many_series,
+    series_resources, ResolvedResources, ResourceKind,
 };
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
@@ -497,12 +498,37 @@ pub struct Opening<'a> {
     pub resources: &'a MonitorRecordResources<'a>,
 }
 
-/// What the incidents and alerts one evaluation of a monitor opens are about beyond their
-/// series (`MonitorRecordResources`, `MonitorResourceContextUtil.forEvaluation`): the resources
-/// its configuration names, those it was linked to by hand and the network devices it reports
-/// on, and who owns the network device its step watches. Each is read the first time a record
-/// is really created, and once for every incident and alert of the evaluation (#8118): an
-/// evaluation that opens nothing reads none of it.
+/// Canonical JSON value with object keys sorted, so [`MonitorRecordResources`] keys a
+/// series' resolved resources deterministically regardless of map insertion order.
+fn canonicalize_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let sorted: BTreeMap<&str, Value> = map
+                .iter()
+                .map(|(k, v)| (k.as_str(), canonicalize_value(v)))
+                .collect();
+            let mut out = Map::with_capacity(sorted.len());
+            for (k, v) in sorted {
+                out.insert(k.to_owned(), v);
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonicalize_value).collect()),
+        other => other.clone(),
+    }
+}
+
+fn series_cache_key(labels: &Map<String, Value>) -> String {
+    let canonical = canonicalize_value(&Value::Object(labels.clone()));
+    serde_json::to_string(&canonical).unwrap_or_default()
+}
+
+/// What the incidents and alerts one evaluation of a monitor opens are about (`MonitorRecordResources`,
+/// `MonitorResourceContextUtil.forEvaluation`, `SeriesResourcesOfEvaluation` #10315, #15517):
+/// the resources its configuration names, those it was linked to by hand and the network devices
+/// it reports on, who owns the network device its step watches, AND the series resources resolved
+/// together for the evaluation's breaching series. Each is read once for every incident and alert
+/// of the evaluation (#8118): an evaluation that opens nothing reads none of it.
 #[derive(Debug, Default)]
 pub struct MonitorRecordResources<'a> {
     /// The monitor's steps, as the evaluation read them.
@@ -510,6 +536,9 @@ pub struct MonitorRecordResources<'a> {
     configured: OnceCell<ResolvedResources>,
     linked: OnceCell<ResolvedResources>,
     device_owners: OnceCell<(Vec<Uuid>, Vec<Uuid>)>,
+    /// Pre-resolved resources of breaching series in this evaluation, keyed by canonical
+    /// series labels (`SeriesResourcesOfEvaluation.resolved`, #15517).
+    series_resolved: Mutex<HashMap<String, ResolvedResources>>,
 }
 
 impl<'a> MonitorRecordResources<'a> {
@@ -524,6 +553,80 @@ impl<'a> MonitorRecordResources<'a> {
     /// The monitor's steps, as the evaluation read them.
     pub fn monitor_steps(&self) -> Option<&'a Value> {
         self.monitor_steps
+    }
+
+    /// Resolves, together, every non-empty breaching series not yet cached in this evaluation
+    /// (`SeriesResourcesOfEvaluation.resolve`, #10315, #15517): one read per resource kind by id
+    /// and one by name across the whole pass. A series whose identifiers fail `is_read_together`
+    /// (invalid UUID, NUL byte in name, or database endpoint) is left uncached so its record
+    /// falls back to a per-series read; a failed batch read logs and leaves every series to fall
+    /// back individually without failing the evaluation.
+    pub async fn resolve_series(
+        &self,
+        pool: &PgPool,
+        project_id: Uuid,
+        monitor_type: &str,
+        series_labels: &[&Map<String, Value>],
+    ) {
+        let mut unresolved: Vec<&Map<String, Value>> = Vec::new();
+        let mut keys: Vec<String> = Vec::new();
+        {
+            let guard = self.series_resolved.lock();
+            let mut batch_seen: HashSet<String> = HashSet::new();
+            for labels in series_labels {
+                if labels.is_empty() {
+                    continue;
+                }
+                let key = series_cache_key(labels);
+                if guard.contains_key(&key) || !batch_seen.insert(key.clone()) {
+                    continue;
+                }
+                unresolved.push(*labels);
+                keys.push(key);
+            }
+        }
+        if unresolved.is_empty() {
+            return;
+        }
+        match resolve_many_series(pool, project_id, &unresolved, monitor_type).await {
+            Ok(resolved_list) => {
+                let mut guard = self.series_resolved.lock();
+                for (key, resolved) in keys.into_iter().zip(resolved_list) {
+                    if let Some(resolved) = resolved {
+                        guard.insert(key, resolved);
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::error!(
+                    project_id = %project_id,
+                    series_count = unresolved.len(),
+                    error = %error,
+                    "Could not read the resources of {} series together; each is read on its own as its record is created.",
+                    unresolved.len()
+                );
+            }
+        }
+    }
+
+    /// Whether a series' resources are already cached in this evaluation without a read of its
+    /// own (`SeriesResourcesOfEvaluation.isResolved`).
+    pub fn is_series_resolved(&self, labels: &Map<String, Value>) -> bool {
+        if labels.is_empty() {
+            return true;
+        }
+        let key = series_cache_key(labels);
+        self.series_resolved.lock().contains_key(&key)
+    }
+
+    fn series_of(&self, labels: &Map<String, Value>) -> Option<ResolvedResources> {
+        let key = series_cache_key(labels);
+        self.series_resolved.lock().get(&key).cloned()
+    }
+
+    fn cache_series(&self, labels: &Map<String, Value>, resolved: ResolvedResources) {
+        let key = series_cache_key(labels);
+        self.series_resolved.lock().insert(key, resolved);
     }
 
     /// What the monitor's configuration names (`getResourceContext`).
@@ -1157,6 +1260,56 @@ impl MonitorRecords {
         .await
     }
 
+    /// Whether [`Self::open_for_criteria_with_evidence`] would attempt to create at least one
+    /// new record of `kind` for `(criteria, series_fingerprint)` given `open` and `suppression`
+    /// (Node's `getLabelsOfSeriesToOpen`, #10315, #15517). Used before a grouped create pass so
+    /// batch series resource resolution reads only the series that will actually open a record.
+    pub fn would_open_for_criteria(
+        &self,
+        kind: RecordKind,
+        criteria: &Map<String, Value>,
+        open: &[OpenRecord],
+        suppression: &DependencySuppression,
+        series_fingerprint: Option<&str>,
+    ) -> bool {
+        if !truthy(criteria.get(kind.creates_key()))
+            || self.is_disabled(kind)
+            || suppression.is_suppressed()
+        {
+            return false;
+        }
+        let criteria_id = stored_id(criteria.get("id"));
+        let normalized_fp = series_fingerprint
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != WHOLE_MONITOR_FINGERPRINT);
+        let of_criteria: Vec<&OpenRecord> = open
+            .iter()
+            .filter(|record| {
+                record.created_criteria_id == criteria_id
+                    && record.series_fingerprint.as_deref().filter(|s| {
+                        let t = s.trim();
+                        !t.is_empty() && t != WHOLE_MONITOR_FINGERPRINT
+                    }) == normalized_fp
+            })
+            .collect();
+        items(criteria.get(kind.templates_key()))
+            .iter()
+            .any(|template| {
+                let template_id = template
+                    .get("id")
+                    .and_then(id_text)
+                    .filter(|id| !id.is_empty());
+                let is_open = match kind {
+                    RecordKind::Incident => of_criteria.iter().any(|record| {
+                        record.created_template_id.is_none()
+                            || record.created_template_id == template_id
+                    }),
+                    RecordKind::Alert => !of_criteria.is_empty(),
+                };
+                !is_open
+            })
+    }
+
     /// Opens a record of `kind` for each template of `opening.criteria`, attaching
     /// full monitor evidence (`createdStateLog`, `monitorSummary`, `evaluationDetails`,
     /// `telemetryQuery`, `rolledUpSeriesFingerprints`), affected resources, and
@@ -1769,20 +1922,27 @@ impl MonitorRecords {
     ) -> ResolvedResources {
         let mut about = ResolvedResources::default();
         if let Some(labels) = series_labels.filter(|labels| !labels.is_empty()) {
-            match series_resources(
-                &self.pool,
-                opening.project_id,
-                labels,
-                &opening.monitor.monitor_type,
-            )
-            .await
-            {
-                Ok(of_series) => about.merge_all(&of_series),
-                Err(error) => tracing::warn!(
-                    monitor_id = %opening.monitor_id,
-                    error = %error,
-                    "could not read the resources a series' labels name; its record is linked to the monitor's"
-                ),
+            if let Some(cached) = opening.resources.series_of(labels) {
+                about.merge_all(&cached);
+            } else {
+                match series_resources(
+                    &self.pool,
+                    opening.project_id,
+                    labels,
+                    &opening.monitor.monitor_type,
+                )
+                .await
+                {
+                    Ok(of_series) => {
+                        about.merge_all(&of_series);
+                        opening.resources.cache_series(labels, of_series);
+                    }
+                    Err(error) => tracing::warn!(
+                        monitor_id = %opening.monitor_id,
+                        error = %error,
+                        "could not read the resources a series' labels name; its record is linked to the monitor's"
+                    ),
+                }
             }
         }
         about.merge_all(opening.resources.configured(&self.pool, opening).await);

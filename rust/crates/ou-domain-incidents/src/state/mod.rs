@@ -1,0 +1,1017 @@
+//! Core domain types, error envelopes, authentication/RBAC guards, clocks,
+//! storage/provider traits, and in-memory reference implementations for
+//! Phase 5 Wave 3 (Incidents, Alerts, Episodes, Postmortems) and Wave 4
+//! (On-Call Duty Policies, Schedules, Escalations, Mobile Contract).
+
+mod incident_models;
+mod incidents_store;
+mod oncall_models;
+mod oncall_store;
+mod providers;
+
+pub use incident_models::*;
+pub use incidents_store::*;
+pub use oncall_models::*;
+pub use oncall_store::*;
+pub use providers::*;
+
+use crate::call_transcripts::CallTranscripts;
+pub use crate::draft_prompts::NoteAudience;
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use chrono::{DateTime, Utc};
+use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver};
+use ou_cache::{AtomicCacheBackend, CacheBackend};
+use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use ou_db_pg::service::{AuditEmitter, AuditEvent};
+use ou_db_pg::{validate_uuid, DbError, InteractionProps, PgService, UserType};
+use ou_wire::error::{build_error_response, ErrorField, ExceptionCode};
+use parking_lot::RwLock;
+use serde::Serialize;
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use thiserror::Error;
+
+/// Unified error type for Incidents & On-Call domain operations and HTTP routes.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum DomainError {
+    /// HTTP 400 Bad Data / Bad Request.
+    #[error("{0}")]
+    BadData(String),
+    /// HTTP 400 Bad Data specifically when single-episode membership blocks adding a record.
+    #[error("{0}")]
+    RecordInAnotherEpisode(String),
+    /// HTTP 401 Not Authenticated.
+    #[error("{0}")]
+    NotAuthenticated(String),
+    /// HTTP 402 Payment Required (`PaymentRequiredException`).
+    #[error("{0}")]
+    PaymentRequired(String),
+    /// HTTP 403 Forbidden.
+    #[error("{0}")]
+    Forbidden(String),
+    /// HTTP 404 Not Found.
+    #[error("{0}")]
+    NotFound(String),
+    /// HTTP 405 (`TenantNotFoundException`): the project the request names is not there.
+    #[error("{0}")]
+    TenantNotFound(String),
+    /// HTTP 406 (`SsoAuthorizationException`): the project requires SSO sign-in first.
+    #[error("{0}")]
+    SsoRequired(String),
+    /// HTTP 409 Conflict (e.g., stale optimistic concurrency version on `save-layers`).
+    #[error("{0}")]
+    Conflict(String),
+    /// HTTP 422 Not Authorized.
+    #[error("{0}")]
+    NotAuthorized(String),
+    /// HTTP 429 Too Many Requests.
+    #[error("{0}")]
+    TooManyRequests(String),
+    /// HTTP 503 Service Unavailable.
+    #[error("{0}")]
+    ServiceUnavailable(String),
+    /// HTTP 504 (`QueryTimeoutException`): a read stopped at its time limit.
+    #[error("{0}")]
+    QueryTimeout(String),
+    /// HTTP 500 Internal Server Error.
+    #[error("{0}")]
+    Internal(String),
+}
+
+impl DomainError {
+    /// Maps this error to OneUptime's exact `ExceptionCode`.
+    pub const fn exception_code(&self) -> ExceptionCode {
+        match self {
+            Self::BadData(_) | Self::RecordInAnotherEpisode(_) => ExceptionCode::BadDataException,
+            Self::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
+            Self::PaymentRequired(_) => ExceptionCode::PaymentRequiredException,
+            Self::Forbidden(_) => ExceptionCode::ForbiddenException,
+            Self::NotFound(_) => ExceptionCode::NotFoundException,
+            Self::TenantNotFound(_) => ExceptionCode::TenantNotFoundException,
+            Self::SsoRequired(_) => ExceptionCode::SsoAuthorizationException,
+            Self::Conflict(_) => ExceptionCode::ConflictException,
+            Self::NotAuthorized(_) => ExceptionCode::NotAuthorizedException,
+            Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
+            Self::ServiceUnavailable(_) => ExceptionCode::ServiceUnavailableException,
+            Self::QueryTimeout(_) => ExceptionCode::QueryTimeoutException,
+            Self::Internal(_) => ExceptionCode::ServerException,
+        }
+    }
+
+    /// HTTP status code matching `ExceptionCode`.
+    pub fn status_code(&self) -> StatusCode {
+        StatusCode::from_u16(self.exception_code().http_status())
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+}
+
+impl From<DbError> for DomainError {
+    fn from(err: DbError) -> Self {
+        match err {
+            DbError::BadData(m) => Self::BadData(m),
+            DbError::ReauthenticationRequired { message, .. }
+            | DbError::NameTaken { message, .. }
+            | DbError::ValueTaken { message, .. } => Self::BadData(message),
+            DbError::NotAuthenticated(m) => Self::NotAuthenticated(m),
+            DbError::Forbidden(m) => Self::Forbidden(m),
+            DbError::NotFound(m) => Self::NotFound(m),
+            DbError::NotAuthorized(m) => Self::NotAuthorized(m),
+            DbError::TenantNotFound(m) => Self::TenantNotFound(m),
+            DbError::SsoRequired(m) => Self::SsoRequired(m),
+            DbError::PaymentRequired(m) => Self::PaymentRequired(m),
+            DbError::Conflict(m) => Self::Conflict(m),
+            DbError::TooManyRequests(m) => Self::TooManyRequests(m),
+            DbError::ServiceUnavailable(m) => Self::ServiceUnavailable(m),
+            DbError::QueryTimeout(m) => Self::QueryTimeout(m),
+            DbError::Database(m) => Self::Internal(m),
+        }
+    }
+}
+
+impl IntoResponse for DomainError {
+    fn into_response(self) -> Response {
+        let mut details = Map::new();
+        if matches!(self, Self::RecordInAnotherEpisode(_)) {
+            details.insert(
+                "errorCode".to_string(),
+                Value::String("RecordInAnotherEpisode".to_string()),
+            );
+        }
+        let details_opt = if details.is_empty() {
+            None
+        } else {
+            Some(&details)
+        };
+        // No domain error carries a retry time, so the wire response never has a Retry-After.
+        let wire = build_error_response(
+            self.exception_code(),
+            &self.to_string(),
+            ErrorField::Message,
+            details_opt,
+            None,
+            None,
+        );
+        let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        (status, Json(Value::Object(wire.body))).into_response()
+    }
+}
+
+/// Applies OneUptime's standard no-cache headers to a response.
+pub fn apply_no_cache_headers(response: &mut Response) {
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate, private"),
+    );
+    response
+        .headers_mut()
+        .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+}
+
+/// JSON response with standard no-cache headers attached.
+pub fn json_no_cache<T: Serialize>(value: &T) -> Response {
+    let mut resp = (StatusCode::OK, Json(value)).into_response();
+    apply_no_cache_headers(&mut resp);
+    resp
+}
+
+// ============================================================================
+// Clock Abstraction
+// ============================================================================
+
+/// Pluggable UTC clock for deterministic tests and production execution.
+pub trait DomainClock: Send + Sync + fmt::Debug {
+    /// Current UTC timestamp.
+    fn now(&self) -> DateTime<Utc>;
+}
+
+/// Production wall-clock implementation backed by `Utc::now()`.
+#[derive(Debug, Default)]
+pub struct SystemClock;
+
+impl DomainClock for SystemClock {
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+}
+
+/// Controllable clock for deterministic domain & integration tests.
+#[derive(Debug)]
+pub struct ManualClock {
+    current: RwLock<DateTime<Utc>>,
+}
+
+impl ManualClock {
+    /// Creates a manual clock pinned to `initial`.
+    pub fn new(initial: DateTime<Utc>) -> Self {
+        Self {
+            current: RwLock::new(initial),
+        }
+    }
+
+    /// Moves the clock to `ts`.
+    pub fn set(&self, ts: DateTime<Utc>) {
+        *self.current.write() = ts;
+    }
+
+    /// Advances the clock by `delta`.
+    pub fn advance(&self, delta: chrono::Duration) {
+        let mut guard = self.current.write();
+        *guard += delta;
+    }
+}
+
+impl DomainClock for ManualClock {
+    fn now(&self) -> DateTime<Utc> {
+        *self.current.read()
+    }
+}
+
+// ============================================================================
+// Auth & Permission Helpers (`CommonAPI.ts` + `CallerPermission.ts` Parity)
+// ============================================================================
+
+/// Authenticates an Axum HTTP request using `ou-base-api::authenticate_request`.
+pub async fn authenticate_http(
+    resolver: &dyn AuthResolver,
+    headers: &HeaderMap,
+    path_params: HashMap<String, String>,
+    query_params: HashMap<String, String>,
+    body: Option<Map<String, Value>>,
+) -> Result<InteractionProps, DomainError> {
+    let input = AuthRequestInput {
+        path_params,
+        query_params,
+        headers: headers.clone(),
+        body,
+    };
+    authenticate_request(resolver, &input)
+        .await
+        .map_err(DomainError::from)
+}
+
+/// Validates and normalizes a UUID string to lowercase, returning `BadData(msg)` on error.
+pub fn parse_uuid(raw: &str, msg: &str) -> Result<String, DomainError> {
+    let trimmed = raw.trim();
+    validate_uuid(trimmed).map_err(|_| DomainError::BadData(msg.to_string()))?;
+    Ok(trimmed.to_lowercase())
+}
+
+/// What refusing an anonymous caller says (`DatabaseCommonInteractionPropsUtil`).
+pub const AUTHENTICATION_REQUIRED_MESSAGE: &str =
+    "Authentication required. Please sign in to access this resource.";
+
+/// What refusing a read-only credential's write says (`DatabaseCommonInteractionPropsUtil`):
+/// in Node only an MCP client connected with read-only access holds one.
+pub const READ_ONLY_CREDENTIAL_MESSAGE: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
+
+/// `ScheduleLayersSave.CONFLICT_MESSAGE`: a save of a schedule's layers made to layers that
+/// changed after the caller read them.
+pub const SCHEDULE_LAYERS_CONFLICT_MESSAGE: &str = "Someone else changed the layers of this schedule after you opened it, so your changes were not saved. Reload to see their changes, then make yours again.";
+
+/// What refusing a caller with no rights in the request's project says (`CommonAPI`).
+const NOT_AUTHORIZED_IN_PROJECT_MESSAGE: &str =
+    "You are not authorized to access this project's data.";
+
+/// `CommonAPI.assertCredentialsPresent`: 401 for an anonymous caller.
+pub fn assert_credentials_present(props: &InteractionProps) -> Result<(), DomainError> {
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    if props.user_type == UserType::Public && props.user_id.is_none() && props.api_key_id.is_none()
+    {
+        return Err(DomainError::NotAuthenticated(
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// `CommonAPI.assertTenantScoped`: a caller with credentials, in a request that names
+/// its project (`tenantid`); returns the project's id, lower-cased.
+pub fn assert_tenant_scoped(props: &InteractionProps) -> Result<String, DomainError> {
+    assert_credentials_present(props)?;
+    props.normalized_tenant_id().ok_or_else(|| {
+        DomainError::BadData(
+            "Project ID is required. Please pass the project ID in the 'tenantid' header."
+                .to_string(),
+        )
+    })
+}
+
+/// The project the request names, for the project member and principal checks, which
+/// say less than `assert_tenant_scoped` when there is none (`CommonAPI`).
+fn project_of_request(props: &InteractionProps) -> Result<String, DomainError> {
+    props
+        .normalized_tenant_id()
+        .ok_or_else(|| DomainError::BadData("Project ID is required".to_string()))
+}
+
+/// `CommonAPI.assertAuthenticatedUser`: a signed-in person; anyone else (an API key, a
+/// workflow) is refused with 422 and `message`. Returns the user's id, lower-cased.
+pub fn assert_authenticated_user(
+    props: &InteractionProps,
+    message: &str,
+) -> Result<String, DomainError> {
+    assert_credentials_present(props)?;
+    signed_in_user(props).ok_or_else(|| DomainError::NotAuthorized(message.to_string()))
+}
+
+/// The person making the request: its user id, lower-cased, unless an API key makes it.
+fn signed_in_user(props: &InteractionProps) -> Option<String> {
+    if props.user_type == UserType::Api || props.api_key_id.is_some() {
+        return None;
+    }
+    props
+        .user_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+}
+
+/// `CommonAPI.assertAuthenticatedProjectMember`: a signed-in person with rights in the
+/// project the request names. Returns `(project_id, user_id)`.
+pub fn assert_authenticated_project_member(
+    props: &InteractionProps,
+) -> Result<(String, String), DomainError> {
+    assert_credentials_present(props)?;
+    let project_id = project_of_request(props)?;
+    match signed_in_user(props) {
+        Some(user_id) if has_project_access(props, &project_id) => Ok((project_id, user_id)),
+        _ => Err(DomainError::NotAuthorized(
+            NOT_AUTHORIZED_IN_PROJECT_MESSAGE.to_string(),
+        )),
+    }
+}
+
+/// `CommonAPI.assertAuthenticatedProjectPrincipal`: a signed-in person or an API key with
+/// rights in the project the request names. Returns the project's id.
+pub fn assert_authenticated_project_principal(
+    props: &InteractionProps,
+) -> Result<String, DomainError> {
+    assert_credentials_present(props)?;
+    let project_id = project_of_request(props)?;
+    let is_person_or_key = props.user_id.is_some() || props.user_type == UserType::Api;
+    let bypass = props.is_root || props.is_master_admin;
+    if !bypass && !(is_person_or_key && has_project_access(props, &project_id)) {
+        return Err(DomainError::NotAuthorized(
+            NOT_AUTHORIZED_IN_PROJECT_MESSAGE.to_string(),
+        ));
+    }
+    Ok(project_id)
+}
+
+/// `DatabaseCommonInteractionPropsUtil.assertCredentialCanWrite`: refuses a write made with
+/// a read-only credential, unless the server makes it.
+pub fn assert_credential_can_write(props: &InteractionProps) -> Result<(), DomainError> {
+    if props.is_read_only_credential && !props.is_root {
+        return Err(DomainError::NotAuthorized(
+            READ_ONLY_CREDENTIAL_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the caller has rights in `project_id`: the project is in its permission set
+/// (`userTenantAccessPermission[projectId]`, as `CommonAPI` reads it), whatever rows it
+/// holds there.
+///
+/// Root and master admins have rights in every project here; Node reads only the set.
+/// The routes of this crate rely on this to let the server's own work and master admins
+/// act in any project, as `holds_any_permission` does.
+pub fn has_project_access(props: &InteractionProps, project_id: &str) -> bool {
+    props.is_root
+        || props.is_master_admin
+        || props
+            .user_tenant_access_permission
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case(project_id))
+}
+
+/// Whether the caller holds one of `accepted` in `project_id`, by Node's one rule
+/// (`CallerPermission.holdsAnyOf`, `HeldPermissionsUtil.holdsAnyOf`): an allow row
+/// for one of them, or a global permission unless the project awaits SSO sign-in,
+/// and no block row without labels on ANY of them. An empty list is held by nobody.
+///
+/// Root and master admins hold every permission here. Node's `CallerPermission`
+/// reads only the caller's rows; the routes of this crate rely on this to let the
+/// server's own work and master admins act in any project, as Node's model
+/// permission checks (`BasePermission`) let them.
+pub fn holds_any_permission(props: &InteractionProps, project_id: &str, allowed: &[&str]) -> bool {
+    if props.is_root || props.is_master_admin {
+        return true;
+    }
+    holds_any_of(props, project_id, allowed, false)
+}
+
+/// `CallerPermission.holdsAnyOf` as Node reads it, with no bypass: what the caller
+/// holds in `project_id` is its rows there and its global permissions, which a
+/// project awaiting SSO sign-in does not get (`CallerPermission.getHeld`). With
+/// `project_wide_only`, only an allow row that reaches every record of the project
+/// counts (`isProjectWideRow`); a global permission always does.
+pub(crate) fn holds_any_of(
+    props: &InteractionProps,
+    project_id: &str,
+    accepted: &[&str],
+    project_wide_only: bool,
+) -> bool {
+    let tenant = props
+        .user_tenant_access_permission
+        .iter()
+        .find_map(|(k, p)| k.eq_ignore_ascii_case(project_id).then_some(p));
+    let rows = tenant.map_or(&[][..], |p| p.permissions.as_slice());
+    let is_accepted = |permission: &String| accepted.contains(&permission.as_str());
+    // `isBlockedFromAny`: a block with no labels on one accepted permission refuses all.
+    if rows
+        .iter()
+        .any(|r| r.is_block_permission && r.label_ids.is_empty() && is_accepted(&r.permission))
+    {
+        return false;
+    }
+    let sso_awaited = tenant.is_some_and(|p| p.is_sso_sign_in_awaited);
+    let global = match &props.user_global_access_permission {
+        Some(g) if !sso_awaited => g.global_permissions.as_slice(),
+        _ => &[],
+    };
+    global.iter().any(is_accepted)
+        || rows.iter().any(|r| {
+            !r.is_block_permission
+                && is_accepted(&r.permission)
+                && (!project_wide_only || r.is_project_wide())
+        })
+}
+
+/// Every project a request across projects answers for, each once
+/// (`OnCallDutyPolicyAPI.getProjectsTheCallerMayOpen`): each project of the caller's
+/// in which it holds `ProjectUser`, which every member who may open the project
+/// holds, checked as Node checks it, with no root or master-admin bypass.
+///
+/// Sorted by id: Node keeps the order the token lists the projects in, which the
+/// map these permissions are read into does not keep.
+pub fn get_openable_project_ids(props: &InteractionProps) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    for raw_id in props.user_tenant_access_permission.keys() {
+        let lower = raw_id.to_lowercase();
+        if validate_uuid(&lower).is_err() || !seen.insert(lower.clone()) {
+            continue;
+        }
+        if holds_any_of(props, &lower, &["ProjectUser"], false) {
+            ids.push(lower);
+        }
+    }
+    ids.sort();
+    ids
+}
+
+// ============================================================================
+// Shared Domain State Container
+// ============================================================================
+
+/// Observer notified when an on-call test page is sent or acknowledged (`OnCallTestPageEvents`, `#15568`).
+pub trait OnCallTestPageEventsObserver: Send + Sync {
+    /// Emitted after a test page (self, member, policy, or fire drill) starts.
+    fn on_test_page_sent(
+        &self,
+        project_id: &str,
+        execution_log_id: &str,
+        sent_by_user_id: &str,
+        kind: &str,
+        record_kind: &str,
+    );
+
+    /// Emitted after a test page is acknowledged.
+    fn on_test_page_acknowledged(
+        &self,
+        project_id: &str,
+        execution_log_id: &str,
+        acknowledged_by_user_id: &str,
+        channel: &str,
+    );
+}
+
+/// Shared runtime state backing all Wave 3 and Wave 4 engines and HTTP routers.
+pub struct IncidentsDomainState {
+    /// Auth & tenant resolver (`ou-base-api`).
+    pub auth_resolver: Arc<dyn AuthResolver>,
+    /// Wave 3 persistence store.
+    pub incidents_store: Arc<dyn IncidentsStore>,
+    /// Wave 4 persistence store.
+    pub oncall_store: Arc<dyn OnCallStore>,
+    /// AI generation provider.
+    pub ai_provider: Arc<dyn AiDraftProvider>,
+    /// Video call external transcript provider.
+    pub transcript_provider: Arc<dyn TranscriptProvider>,
+    /// Outbound notification & holiday refresh dispatcher.
+    pub notification_dispatcher: Arc<dyn NotificationDispatcher>,
+    /// `ENCRYPTION_SECRET`, which keys private title HMAC grouping keys - and signs page links
+    /// and call keypad tokens when it is the operator's own and no token signing key is set.
+    pub encryption_secret: String,
+    /// The key this server signs its own tokens with, as the composing binary passes it
+    /// (`set_token_signing_key`).
+    token_signing_key: OnceLock<String>,
+    /// The Twilio accounts a key press on a page's call may be signed with: the projects'
+    /// Twilio configs and the server's own account (`set_twilio_accounts`).
+    twilio_accounts: RwLock<Arc<dyn crate::twilio::TwilioAccountSource>>,
+    /// Where this server is reached, `HTTP_PROTOCOL` and `HOST` (`set_public_base_url`).
+    public_base_url: RwLock<Option<String>>,
+    /// The Twilio callbacks this server refused, logged at most once a minute for each kind.
+    pub twilio_callback_refusals: crate::twilio::TwilioCallbackRefusalLog,
+    /// Shared Twilio callback health tracker (`TwilioCallbackHealth`, `#13929`).
+    pub twilio_callback_health: crate::twilio::TwilioCallbackHealth,
+    /// UTC clock.
+    pub clock: Arc<dyn DomainClock>,
+    /// State timeline engine (per-record mutex + monotonicity + privacy + numbering).
+    pub timeline_engine: Arc<crate::state_timeline::StateTimelineEngine>,
+    /// Episode grouping engine (priority rules + HMAC + lock + waiting buffer + flapping).
+    pub grouping_engine: Arc<crate::grouping::EpisodeGroupingEngine>,
+    /// Collaborative postmortem document engine.
+    pub postmortem_engine: Arc<crate::postmortem::PostmortemDocumentEngine>,
+    /// Public note approval engine.
+    pub approval_engine: Arc<crate::postmortem::PublicNoteApprovalEngine>,
+    /// Escalation execution & merged-page engine.
+    pub escalation_engine: Arc<crate::escalation::EscalationEngine>,
+    /// The products switched off on this server, by key (`ServerProducts`, read by
+    /// `ServerProductRoutes.refuseWhileOff`).
+    pub server_disabled_products: RwLock<HashSet<String>>,
+    /// Live server-wide product switches backed by `GlobalConfig.serverProducts`
+    /// (`set_server_products`).
+    server_products: RwLock<Option<ServerProducts>>,
+    /// The cache every replica shares ([`IncidentsSharedParts::cache`]), used for the
+    /// on-call calendar feeds' cached bodies, setup-reminder throttling and Twilio
+    /// callback health.
+    cache_backend: RwLock<Option<Arc<dyn CacheBackend>>>,
+    /// Atomic cache operations (`SET NX PX`, `delete_if_value`, `INCRBY`).
+    atomic_cache_backend: RwLock<Option<Arc<dyn AtomicCacheBackend>>>,
+    /// Whether [`Self::cache_backend`] is Valkey, which every replica shares.
+    cache_in_valkey: AtomicBool,
+    /// Short-TTL on-call readiness cache keyed by `"{project_id}:{scope}"`.
+    pub readiness_cache: RwLock<HashMap<String, (DateTime<Utc>, Value)>>,
+    /// In-process setup-reminder throttle fallback keyed by `"{project_id}:{user_id}"`.
+    pub setup_reminder_throttle: RwLock<HashMap<String, (DateTime<Utc>, String)>>,
+    /// The audit log ([`IncidentsSharedParts::audit_log`]): the Enterprise Edition's
+    /// recorder; none in the Community Edition, which keeps no audit log.
+    audit_emitter: RwLock<Option<Arc<dyn AuditEmitter>>>,
+    /// Whether SaaS billing enforcement (`CallerPlan`) is enabled for plan-unknown checks.
+    is_billing_enabled: RwLock<bool>,
+    /// Per-user test page rate tracking for basic abuse protection.
+    pub extra_metadata: RwLock<BTreeMap<String, String>>,
+    /// Setup Health's settings, its findings kept a minute and its computations under way.
+    pub setup_health: crate::setup_health::SetupHealthHub,
+    /// The database service the app's own writes go through (`set_record_service`): what a
+    /// record's page asks of the checks a write runs (`record_access`) is asked of it.
+    record_service: RwLock<Option<Arc<PgService>>>,
+    /// The work on incidents' calls' transcripts (`set_call_transcripts`).
+    call_transcripts: RwLock<Option<CallTranscripts>>,
+    /// What tells a save of a schedule's layers at once, as the workers' jobs tell a change:
+    /// set by the server ([`Self::set_schedule_change_teller`]). Without it, a save is held
+    /// for `OnCallDutySchedule:TellLayerChanges`.
+    schedule_change_teller:
+        RwLock<Option<Arc<crate::policy_runs::schedule_roster::ScheduleChangeTeller>>>,
+    /// Product analytics & activation milestone observer for on-call test pages (`#15568`).
+    test_page_events: RwLock<Option<Arc<dyn OnCallTestPageEventsObserver>>>,
+}
+
+impl fmt::Debug for IncidentsDomainState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IncidentsDomainState")
+            .field("clock", &self.clock)
+            .field("twilio_accounts", &self.twilio_accounts.read())
+            .field("public_base_url", &self.public_base_url.read())
+            .field("has_audit_emitter", &self.audit_emitter.read().is_some())
+            .field(
+                "cache_in_valkey",
+                &self.cache_in_valkey.load(Ordering::Relaxed),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a server shares with the incidents and on-call routes: the cache every replica
+/// sees, and the audit log. [`IncidentsDomainState::new`] takes them, so a server's state
+/// cannot be built without them.
+#[derive(Clone)]
+pub struct IncidentsSharedParts {
+    /// The cache every replica shares - Valkey, or the process's own in single-node mode
+    /// (Node's `GlobalCache`): the on-call calendar feeds' cached bodies, purged when a
+    /// schedule's layers change, the setup reminders' 24-hour claims, the Twilio callbacks'
+    /// health.
+    pub cache: Arc<dyn CacheBackend>,
+    /// The same cache's atomic operations (`SET NX PX`, `delete_if_value`).
+    pub atomic_cache: Arc<dyn AtomicCacheBackend>,
+    /// The audit log that a schedule's layers and a user's notification rules are written
+    /// to: the Enterprise Edition's recorder; `None` in the Community Edition, which keeps
+    /// no audit log.
+    pub audit_log: Option<Arc<dyn AuditEmitter>>,
+}
+
+impl fmt::Debug for IncidentsSharedParts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IncidentsSharedParts")
+            .field("cache_in_valkey", &self.cache.as_valkey().is_some())
+            .field("has_audit_log", &self.audit_log.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl IncidentsSharedParts {
+    /// A cache of the process's own, as a single-node server has, and no audit log: for
+    /// a test.
+    pub fn in_process() -> Self {
+        let cache = Arc::new(ou_cache::LocalCacheBackend::new(4096));
+        Self {
+            cache: Arc::clone(&cache) as Arc<dyn CacheBackend>,
+            atomic_cache: cache,
+            audit_log: None,
+        }
+    }
+}
+
+/// Bundle of in-memory state + reference stores returned by `IncidentsDomainState::in_memory`.
+pub type InMemoryIncidentsBundle = (
+    Arc<IncidentsDomainState>,
+    Arc<InMemoryIncidentsStore>,
+    Arc<InMemoryOnCallStore>,
+    Arc<RecordingNotificationDispatcher>,
+    Arc<ReferenceTranscriptProvider>,
+    Arc<ManualClock>,
+);
+
+impl IncidentsDomainState {
+    /// Builds a complete domain state from explicit trait implementations, with what the
+    /// server shares with it (`shared`: its cache and its audit log).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        auth_resolver: Arc<dyn AuthResolver>,
+        incidents_store: Arc<dyn IncidentsStore>,
+        oncall_store: Arc<dyn OnCallStore>,
+        ai_provider: Arc<dyn AiDraftProvider>,
+        transcript_provider: Arc<dyn TranscriptProvider>,
+        notification_dispatcher: Arc<dyn NotificationDispatcher>,
+        encryption_secret: impl Into<String>,
+        clock: Arc<dyn DomainClock>,
+        shared: IncidentsSharedParts,
+    ) -> Arc<Self> {
+        let secret = encryption_secret.into();
+        let timeline_engine = Arc::new(crate::state_timeline::StateTimelineEngine::new(
+            Arc::clone(&incidents_store),
+            Arc::clone(&clock),
+        ));
+        let grouping_engine = Arc::new(crate::grouping::EpisodeGroupingEngine::new(
+            Arc::clone(&incidents_store),
+            Arc::clone(&timeline_engine),
+            secret.clone(),
+            Arc::clone(&clock),
+        ));
+        let postmortem_engine = Arc::new(crate::postmortem::PostmortemDocumentEngine::new(
+            Arc::clone(&incidents_store),
+            Arc::clone(&clock),
+        ));
+        let approval_engine = Arc::new(crate::postmortem::PublicNoteApprovalEngine::new(
+            Arc::clone(&incidents_store),
+            Arc::clone(&clock),
+        ));
+        let escalation_engine = Arc::new(crate::escalation::EscalationEngine::new(
+            Arc::clone(&oncall_store),
+            Arc::clone(&notification_dispatcher),
+            Arc::clone(&clock),
+        ));
+        Arc::new(Self {
+            auth_resolver,
+            incidents_store,
+            oncall_store,
+            ai_provider,
+            transcript_provider,
+            notification_dispatcher,
+            encryption_secret: secret,
+            token_signing_key: OnceLock::new(),
+            twilio_accounts: RwLock::new(Arc::new(crate::twilio::InMemoryTwilioAccounts::new())),
+            public_base_url: RwLock::new(None),
+            twilio_callback_refusals: crate::twilio::TwilioCallbackRefusalLog::default(),
+            twilio_callback_health: crate::twilio::TwilioCallbackHealth::new(),
+            clock,
+            timeline_engine,
+            grouping_engine,
+            postmortem_engine,
+            approval_engine,
+            escalation_engine,
+            server_disabled_products: RwLock::new(HashSet::new()),
+            server_products: RwLock::new(None),
+            cache_in_valkey: AtomicBool::new(shared.cache.as_valkey().is_some()),
+            cache_backend: RwLock::new(Some(shared.cache)),
+            atomic_cache_backend: RwLock::new(Some(shared.atomic_cache)),
+            readiness_cache: RwLock::new(HashMap::new()),
+            setup_reminder_throttle: RwLock::new(HashMap::new()),
+            audit_emitter: RwLock::new(shared.audit_log),
+            is_billing_enabled: RwLock::new(false),
+            extra_metadata: RwLock::new(BTreeMap::new()),
+            setup_health: crate::setup_health::SetupHealthHub::default(),
+            record_service: RwLock::new(None),
+            call_transcripts: RwLock::new(None),
+            schedule_change_teller: RwLock::new(None),
+            test_page_events: RwLock::new(None),
+        })
+    }
+
+    /// Convenience constructor wiring all in-memory reference stores & providers, for a
+    /// test.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn in_memory(
+        auth_resolver: Arc<dyn AuthResolver>,
+        encryption_secret: impl Into<String>,
+    ) -> InMemoryIncidentsBundle {
+        let incidents_store = Arc::new(InMemoryIncidentsStore::new());
+        let oncall_store = Arc::new(InMemoryOnCallStore::new());
+        let dispatcher = Arc::new(RecordingNotificationDispatcher::paging_through(
+            oncall_store.clone(),
+        ));
+        let transcripts = Arc::new(ReferenceTranscriptProvider::default());
+        let clock = Arc::new(ManualClock::new(Utc::now()));
+        let state = Self::new(
+            auth_resolver,
+            incidents_store.clone(),
+            oncall_store.clone(),
+            Arc::new(ReferenceAiDraftProvider),
+            transcripts.clone(),
+            dispatcher.clone(),
+            encryption_secret,
+            clock.clone(),
+            IncidentsSharedParts::in_process(),
+        );
+        (
+            state,
+            incidents_store,
+            oncall_store,
+            dispatcher,
+            transcripts,
+            clock,
+        )
+    }
+
+    /// Signs and checks this server's own tokens - its page links, its calls' keypad tokens -
+    /// with `key`: the installation's token signing key (Node `TokenSigningKey.get`, ou-auth's
+    /// `TokenSigningKey::active_key`). That is `ENCRYPTION_SECRET` when the operator set one,
+    /// and on an installation still on a shipped placeholder its own key, kept in Postgres
+    /// (`InstanceTokenSigningKey`), so every process signs and checks with the same one. Set
+    /// once, as the server starts and before it serves a route, as Node loads it.
+    pub fn set_token_signing_key(&self, key: impl Into<String>) -> Result<(), DomainError> {
+        self.token_signing_key.set(key.into()).map_err(|_| {
+            DomainError::Conflict(
+                "This server's token signing key is set once, as it starts.".to_string(),
+            )
+        })
+    }
+
+    /// Registers an [`OnCallTestPageEventsObserver`] for `test_page/sent`, `test_page/acknowledged`,
+    /// and the `first_test_page_acknowledged` activation milestone (`#15568`).
+    pub fn set_test_page_events(&self, observer: Arc<dyn OnCallTestPageEventsObserver>) {
+        *self.test_page_events.write() = Some(observer);
+    }
+
+    /// Emits `test_page/sent` when an [`OnCallTestPageEventsObserver`] is registered.
+    pub fn notify_test_page_sent(
+        &self,
+        project_id: &str,
+        execution_log_id: &str,
+        sent_by_user_id: &str,
+        kind: &str,
+        record_kind: &str,
+    ) {
+        if let Some(observer) = self.test_page_events.read().clone() {
+            observer.on_test_page_sent(
+                project_id,
+                execution_log_id,
+                sent_by_user_id,
+                kind,
+                record_kind,
+            );
+        }
+    }
+
+    /// Emits `test_page/acknowledged` when an [`OnCallTestPageEventsObserver`] is registered.
+    pub fn notify_test_page_acknowledged(
+        &self,
+        project_id: &str,
+        execution_log_id: &str,
+        acknowledged_by_user_id: &str,
+        channel: &str,
+    ) {
+        if let Some(observer) = self.test_page_events.read().clone() {
+            observer.on_test_page_acknowledged(
+                project_id,
+                execution_log_id,
+                acknowledged_by_user_id,
+                channel,
+            );
+        }
+    }
+
+    /// Replaces the shared cache / Valkey backend for cross-replica throttling and health
+    /// tracking.
+    pub fn set_cache(&self, cache: Arc<dyn CacheBackend>, atomic: Arc<dyn AtomicCacheBackend>) {
+        self.cache_in_valkey
+            .store(cache.as_valkey().is_some(), Ordering::Relaxed);
+        *self.cache_backend.write() = Some(cache);
+        *self.atomic_cache_backend.write() = Some(atomic);
+    }
+
+    /// What this state was built with, for the server's start-up report: whether its
+    /// cache is Valkey, which every replica shares, and whether it writes the audit log.
+    pub fn wiring(&self) -> Vec<(&'static str, bool)> {
+        vec![
+            (
+                "cache_in_valkey",
+                self.cache_in_valkey.load(Ordering::Relaxed),
+            ),
+            ("has_audit_emitter", self.audit_emitter.read().is_some()),
+        ]
+    }
+
+    /// Returns the attached `CacheBackend`, if configured.
+    pub fn cache_backend(&self) -> Option<Arc<dyn CacheBackend>> {
+        self.cache_backend.read().clone()
+    }
+
+    /// Returns the attached `AtomicCacheBackend`, if configured.
+    pub fn atomic_cache_backend(&self) -> Option<Arc<dyn AtomicCacheBackend>> {
+        self.atomic_cache_backend.read().clone()
+    }
+
+    /// Clears cached readiness summaries (for one project or all projects).
+    pub fn clear_readiness_cache(&self, project_id: Option<&str>) {
+        let mut cache = self.readiness_cache.write();
+        if let Some(pid) = project_id {
+            let prefix = format!("{}:", pid.to_lowercase());
+            cache.retain(|k, _| !k.starts_with(&prefix));
+        } else {
+            cache.clear();
+        }
+    }
+
+    /// Replaces the audit log emitter (`AuditEmitter`).
+    pub fn set_audit_emitter(&self, emitter: Arc<dyn AuditEmitter>) {
+        *self.audit_emitter.write() = Some(emitter);
+    }
+
+    /// Writes an audit event to the audit log, where the server keeps one (the Enterprise
+    /// Edition's); the Community Edition keeps none, and the event goes nowhere, as in Node.
+    pub async fn record_audit_event(&self, event: AuditEvent) {
+        let emitter = self.audit_emitter.read().clone();
+        if let Some(emitter) = emitter {
+            emitter.emit_audit(event).await;
+        }
+    }
+
+    /// Configures whether SaaS billing enforcement (`CallerPlan` unknown-plan fail-closed) is on.
+    pub fn set_billing_enabled(&self, enabled: bool) {
+        *self.is_billing_enabled.write() = enabled;
+    }
+
+    /// Returns whether SaaS billing enforcement is enabled.
+    pub fn is_billing_enabled(&self) -> bool {
+        *self.is_billing_enabled.read()
+    }
+
+    /// The key this server signs and checks its own tokens with (Node `TokenSigningKey.get`):
+    /// the one the composing binary set (`set_token_signing_key`), or until then
+    /// `ENCRYPTION_SECRET` - never a value this repository ships, which anybody could sign a
+    /// token with: with none, no token is taken.
+    pub fn token_signing_key(&self) -> Option<&str> {
+        let key = self
+            .token_signing_key
+            .get()
+            .map_or(self.encryption_secret.as_str(), String::as_str);
+        (!ou_crypto::is_encryption_secret_insecure(Some(key))).then_some(key)
+    }
+
+    /// Where the Twilio accounts a request Twilio posted may be signed with are read from:
+    /// the projects' Twilio configs and the server's own account. None until it is set.
+    pub fn set_twilio_accounts(&self, accounts: Arc<dyn crate::twilio::TwilioAccountSource>) {
+        *self.twilio_accounts.write() = accounts;
+    }
+
+    /// The Twilio accounts a request Twilio posted may be signed with.
+    pub fn twilio_accounts(&self) -> Arc<dyn crate::twilio::TwilioAccountSource> {
+        Arc::clone(&self.twilio_accounts.read())
+    }
+
+    /// Where this server is reached - `HTTP_PROTOCOL` and `HOST`, `https://oneuptime.example.com`
+    /// - the address it gives Twilio, which Twilio signs its requests at. "" for none.
+    pub fn set_public_base_url(&self, url: &str) {
+        let url = url.trim().trim_end_matches('/');
+        *self.public_base_url.write() = (!url.is_empty()).then(|| url.to_string());
+    }
+
+    /// Where this server is reached, when it is set.
+    pub fn public_base_url(&self) -> Option<String> {
+        self.public_base_url.read().clone()
+    }
+
+    /// Asks what a record's page offers (`record_access`) of `service`, the database service the
+    /// app's own writes go through - with its plan and edition checks - so the answer is worked
+    /// out by the checks those writes run. Until it is set, the question is answered as not
+    /// available.
+    pub fn set_record_service(&self, service: Arc<PgService>) {
+        *self.record_service.write() = Some(service);
+    }
+
+    /// The database service set with [`Self::set_record_service`], if any.
+    pub fn record_service(&self) -> Option<Arc<PgService>> {
+        self.record_service.read().clone()
+    }
+
+    /// Sets what the routes of a call's transcript work on it with
+    /// ([`crate::call_transcripts::CallTranscripts`]).
+    pub fn set_call_transcripts(&self, transcripts: CallTranscripts) {
+        *self.call_transcripts.write() = Some(transcripts);
+    }
+
+    /// The work on calls' transcripts set with [`Self::set_call_transcripts`], if any.
+    pub fn call_transcripts(&self) -> Option<CallTranscripts> {
+        self.call_transcripts.read().clone()
+    }
+
+    /// Tells a save of a schedule's layers at once through `teller`: who is on call, its
+    /// people, its shift version and its reminders (`ScheduleLayersSave`, step 6).
+    pub fn set_schedule_change_teller(
+        &self,
+        teller: impl Into<Arc<crate::policy_runs::schedule_roster::ScheduleChangeTeller>>,
+    ) {
+        *self.schedule_change_teller.write() = Some(teller.into());
+    }
+
+    /// What tells a save of a schedule's layers at once, when the server gave one.
+    pub fn schedule_change_teller(
+        &self,
+    ) -> Option<Arc<crate::policy_runs::schedule_roster::ScheduleChangeTeller>> {
+        self.schedule_change_teller.read().clone()
+    }
+
+    /// Wires the live server-wide [`ServerProducts`] reader (backed by
+    /// `GlobalConfig.serverProducts`) so [`Self::assert_product_enabled`] enforces
+    /// admin product switches in addition to [`Self::server_disabled_products`].
+    pub fn set_server_products(&self, products: ServerProducts) {
+        *self.server_products.write() = Some(products);
+    }
+
+    /// Refuses what cannot be done while `product` (`"Incidents"`, `"Alerts"`, `"OnCall"`,
+    /// `"ScheduledMaintenance"`, or kebab-case equivalents) is switched off on this server,
+    /// as Node's `ServerProductRoutes.refuseWhileOff` does (`ServerProducts.assertProductIsOn`):
+    /// a 403 (`ProductSwitchedOffException`) in `getProductOffMessage`'s words.
+    ///
+    /// A project switches no product off - its product settings only hide one from its
+    /// menus, and a hidden product still works - so the project is not asked.
+    pub async fn assert_product_enabled(
+        &self,
+        _project_id: Option<&str>,
+        product: &str,
+    ) -> Result<(), DomainError> {
+        if self.server_disabled_products.read().contains(product) {
+            return Err(DomainError::Forbidden(format!(
+                "{} is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted.",
+                product_title(product)
+            )));
+        }
+        let server_products = self.server_products.read().clone();
+        if let Some(sp) = server_products {
+            if let Some(key) = product_key_of(product) {
+                sp.assert_product_is_on(key)
+                    .await
+                    .map_err(DomainError::from)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Maps both PascalCase names used inside this crate and kebab-case keys to [`ProductKey`].
+fn product_key_of(product: &str) -> Option<ProductKey> {
+    match product {
+        "Incidents" | "incidents" => Some(ProductKey::Incidents),
+        "Alerts" | "alerts" => Some(ProductKey::Alerts),
+        "OnCall" | "on-call" => Some(ProductKey::OnCall),
+        "ScheduledMaintenance" | "scheduled-maintenance" => Some(ProductKey::ScheduledMaintenance),
+        other => ProductKey::parse(other),
+    }
+}
+
+/// A product's title, as Node's `getProductTitle` gives it, for the products this crate names
+/// by key.
+fn product_title(product: &str) -> &str {
+    match product {
+        "OnCall" | "on-call" => "On-Call",
+        "ScheduledMaintenance" | "scheduled-maintenance" => "Scheduled Maintenance",
+        "incidents" => "Incidents",
+        "alerts" => "Alerts",
+        other => match ProductKey::parse(other) {
+            Some(key) => key.title(),
+            None => other,
+        },
+    }
+}

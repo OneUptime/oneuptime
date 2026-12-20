@@ -118,17 +118,7 @@ fn is_ascii_word(ch: char) -> bool {
 }
 
 fn is_js_whitespace(ch: char) -> bool {
-    matches!(
-        ch,
-        '\t' | '\n' | '\x0b' | '\x0c' | '\r' | ' ' | '\u{00a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-    )
+    ou_config::js::is_whitespace(ch)
 }
 
 /// How characters of another case match: not at all, as JavaScript's `i` flag does without the

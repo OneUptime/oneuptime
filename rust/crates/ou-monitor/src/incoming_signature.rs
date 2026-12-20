@@ -11,9 +11,7 @@
 //! [`SIGNATURE_TOLERANCE_SECONDS`] of the clock, and only exact shapes are
 //! read: a header that is not one is no signature.
 
-use hmac::{Hmac, Mac};
 use ou_config::js::trim as js_trim;
-use sha2::{Digest, Sha256};
 use std::fmt;
 use std::time::Duration;
 
@@ -230,19 +228,9 @@ pub fn signed_payload(
     [prefix.as_bytes(), body].concat()
 }
 
-/// The lower-case hex HMAC-SHA256 of `payload` keyed by `key`. An HMAC
-/// takes a key of any length, so there is no path for one it refuses.
+/// The lower-case hex HMAC-SHA256 of `payload` keyed by `key`.
 fn hmac_sha256_hex(key: &str, payload: &[u8]) -> String {
-    Hmac::<Sha256>::new_from_slice(key.as_bytes())
-        .map(|mac| {
-            mac.chain_update(payload)
-                .finalize()
-                .into_bytes()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect()
-        })
-        .unwrap_or_default()
+    ou_crypto::hmac_sha256_hex(key.as_bytes(), payload)
 }
 
 /// Which of the secrets made one of the presented signatures (`verify`),
@@ -337,7 +325,10 @@ pub fn seen_key(signature: &MatchedSignature) -> String {
         signature.scheme.as_str(),
         signature.digest.to_lowercase()
     );
-    format!("{SEEN_NAMESPACE}-{:x}", Sha256::digest(seen.as_bytes()))
+    format!(
+        "{SEEN_NAMESPACE}-{}",
+        ou_crypto::sha256_hex(seen.as_bytes())
+    )
 }
 
 /// For how long an accepted signature is remembered: while it could be

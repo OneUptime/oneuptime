@@ -61,8 +61,11 @@ use ou_notifications::slack::{markdown_to_slack_mrkdwn, SlackClient};
 use ou_notifications::smtp_egress::EgressPolicy;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::telephony_config::write_sms_message;
-use ou_security::subscriber_messages::{phone_line, webhook_address};
-use ou_security::{count_rate_limit_refusal, count_rate_limit_unavailable, RateLimitGranularity};
+use ou_security::subscriber_messages::{mailbox_of, phone_line, webhook_address};
+use ou_security::{
+    count_client_request, sanitize_key_segment, seconds_until_window_end, window_index_for,
+    ClientCounterSpec, CounterRefusal, FixedCounterSpec, RateLimitStore, RATE_LIMIT_TTL_MULTIPLIER,
+};
 use ou_workers::executors::status_page_subscribers::{
     compile_email_body_template, compile_plain_template,
 };
@@ -102,16 +105,20 @@ pub const SUPPORTED_LANGUAGES: &[&str] = &[
 /// `Number.MAX_SAFE_INTEGER`: the largest limit Node reads.
 const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
 
-/// How many sign-ups and manage links one client address and one contact
-/// may ask for (Node's `PublicMessageRateLimit`, `#14400`): each kind
-/// counted on its own, per client in `client_window_secs` and per contact in
-/// `contact_window_secs`.
+/// How many sign-ups, manage links, and text messages one client address and one
+/// contact may ask for (Node's `PublicMessageRateLimit`, `#14400`, `#14689`): each
+/// kind counted on its own, per client in `client_window_secs` and per contact in
+/// `contact_window_secs`, plus an additional per-client limit on text messages across
+/// every kind together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubscriberMessageLimits {
     /// `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` (a quarter of an hour).
     pub client_window_secs: u64,
     /// `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` (an hour).
     pub contact_window_secs: u64,
+    /// `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` (10): text messages one
+    /// client address may cause per client window across sign-ups and manage links.
+    pub text_messages_per_ip: u64,
     /// Sign-ups (`POST /status-page/subscribe`): per client
     /// (`PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP`, 60) and per
     /// contact (`..._SIGN_UPS_PER_CONTACT`, 10).
@@ -128,6 +135,7 @@ impl Default for SubscriberMessageLimits {
         Self {
             client_window_secs: 15 * 60,
             contact_window_secs: 60 * 60,
+            text_messages_per_ip: 10,
             sign_ups: (60, 10),
             manage_links: (30, 5),
         }
@@ -148,6 +156,7 @@ impl SubscriberMessageLimits {
         Self {
             client_window_secs: read("WINDOW_SECONDS", defaults.client_window_secs),
             contact_window_secs: read("PER_CONTACT_WINDOW_SECONDS", defaults.contact_window_secs),
+            text_messages_per_ip: read("TEXT_MESSAGES_PER_IP", defaults.text_messages_per_ip),
             sign_ups: (
                 read("STATUS_PAGE_SIGN_UPS_PER_IP", defaults.sign_ups.0),
                 read("STATUS_PAGE_SIGN_UPS_PER_CONTACT", defaults.sign_ups.1),
@@ -171,22 +180,211 @@ impl SubscriberMessageLimits {
     }
 }
 
-/// What a subscriber endpoint sends, as its counts know it.
+/// What a subscriber endpoint sends, as its counts know it (`PublicMessageKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SubscriberMessageKind {
-    /// A sign-up's confirmation.
+    /// A sign-up's confirmation (`status-page-sign-up`).
     SignUp,
-    /// The links to manage a subscription.
+    /// The links to manage a subscription (`status-page-manage-link`).
     ManageLink,
 }
 
 impl SubscriberMessageKind {
-    /// Its name in the keys of its counts.
+    /// Its name in Node's `pubmsg:rl:{kind}:...` keys and logs.
     fn as_str(self) -> &'static str {
         match self {
             Self::SignUp => "status-page-sign-up",
-            Self::ManageLink => "status-page-manage-subscription",
+            Self::ManageLink => "status-page-manage-link",
         }
+    }
+
+    /// What a client refused by its own kind counter is told (`CLIENT_REFUSALS`).
+    fn client_refusal(self) -> &'static str {
+        match self {
+            Self::SignUp => {
+                "Too many sign-ups from your network. Please wait a few minutes and try again."
+            }
+            Self::ManageLink => {
+                "Too many links asked for from your network. Please wait a few minutes and try again."
+            }
+        }
+    }
+
+    /// What a client refused by its text-message counter is told (`CLIENT_TEXT_MESSAGE_REFUSALS`).
+    fn client_text_message_refusal(self) -> &'static str {
+        match self {
+            Self::SignUp => {
+                "Too many sign-ups by text message from your network. Please wait a few minutes and try again."
+            }
+            Self::ManageLink => {
+                "Too many links asked for by text message from your network. Please wait a few minutes and try again."
+            }
+        }
+    }
+
+    /// What a client refused by a contact's counter is told (`CONTACT_REFUSALS`).
+    fn contact_refusal(self, channel: SubscriberRateLimitChannel) -> String {
+        let name = channel.contact_name();
+        match self {
+            Self::SignUp => {
+                format!("Too many sign-ups for {name} in the last hour. Please try again later.")
+            }
+            Self::ManageLink => {
+                format!(
+                    "Too many links asked for {name} in the last hour. Please use the latest one, or try again later."
+                )
+            }
+        }
+    }
+
+    /// What a text-message request is told while the rate-limit store is unreachable
+    /// (`TEXT_MESSAGE_UNAVAILABLE_REFUSALS`).
+    fn text_message_unavailable_refusal(self) -> &'static str {
+        match self {
+            Self::SignUp => {
+                "Sign-ups by text message cannot be accepted right now. Please try again in a few minutes."
+            }
+            Self::ManageLink => {
+                "Links cannot be sent by text message right now. Please try again in a few minutes."
+            }
+        }
+    }
+}
+
+/// Channel of a subscriber rate-limit contact (`PublicMessageChannel`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubscriberRateLimitChannel {
+    Email,
+    TextMessage,
+    Slack,
+    MicrosoftTeams,
+    Webhook,
+}
+
+impl SubscriberRateLimitChannel {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Email => "email",
+            Self::TextMessage => "text-message",
+            Self::Slack => "slack",
+            Self::MicrosoftTeams => "microsoft-teams",
+            Self::Webhook => "webhook",
+        }
+    }
+
+    fn contact_name(self) -> &'static str {
+        match self {
+            Self::Email => "this email address",
+            Self::TextMessage => "this phone number",
+            Self::Slack => "this Slack channel",
+            Self::MicrosoftTeams => "this Microsoft Teams channel",
+            Self::Webhook => "this webhook",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SubscriberRateLimitContact {
+    channel: SubscriberRateLimitChannel,
+    canonical: String,
+}
+
+impl SubscriberRateLimitContact {
+    fn for_email(email: &str) -> Result<Self, PlatformError> {
+        let canonical = mailbox_of(email).ok_or_else(|| {
+            PlatformError::BadData(
+                ou_domain_core::message_limits::ONE_EMAIL_ADDRESS_MESSAGE.to_string(),
+            )
+        })?;
+        Ok(Self {
+            channel: SubscriberRateLimitChannel::Email,
+            canonical,
+        })
+    }
+
+    fn for_phone(phone: &str) -> Self {
+        Self {
+            channel: SubscriberRateLimitChannel::TextMessage,
+            canonical: phone_line(phone),
+        }
+    }
+
+    fn for_webhook(channel: SubscriberRateLimitChannel, url: &str) -> Self {
+        Self {
+            channel,
+            canonical: webhook_address(url),
+        }
+    }
+
+    fn for_workspace(
+        channel: SubscriberRateLimitChannel,
+        status_page_id: &str,
+        workspace: &str,
+    ) -> Self {
+        Self {
+            channel,
+            canonical: format!(
+                "{}:{}",
+                status_page_id.to_ascii_lowercase(),
+                workspace.trim().to_ascii_lowercase()
+            ),
+        }
+    }
+
+    fn key_hash(&self) -> String {
+        let digest =
+            Sha256::digest(format!("{}:{}", self.channel.as_str(), self.canonical).as_bytes());
+        hex::encode(digest)[..32].to_string()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubscriberRateLimitScope {
+    Client,
+    ClientTextMessages,
+    Contact,
+}
+
+ou_security::rate_limit_scope_names!(SubscriberRateLimitScope {
+    Client => "client",
+    ClientTextMessages => "client-text-messages",
+    Contact => "contact",
+});
+
+struct SubscriberRateLimitPermit {
+    contact_key: Option<(String, u64)>,
+}
+
+impl SubscriberRateLimitPermit {
+    fn none() -> Self {
+        Self { contact_key: None }
+    }
+
+    async fn give_back(self, store: &dyn RateLimitStore) {
+        let Some((key, ttl)) = self.contact_key else {
+            return;
+        };
+        if let Err(err) = store.decrement_by(&key, 1, ttl).await {
+            tracing::warn!(%err, "PublicMessageRateLimit: could not give subscriber contact count back");
+        }
+    }
+}
+
+fn describe_subscriber_limit(
+    refusal: &CounterRefusal<SubscriberRateLimitScope>,
+    channel: Option<SubscriberRateLimitChannel>,
+) -> String {
+    let scope = match refusal.scope {
+        SubscriberRateLimitScope::Client => "client",
+        SubscriberRateLimitScope::ClientTextMessages => "client-text-messages",
+        SubscriberRateLimitScope::Contact => "contact",
+    };
+    let suffix = channel
+        .map(|c| format!(", {}", c.as_str()))
+        .unwrap_or_default();
+    match &refusal.ipv6_network_64 {
+        Some(network) => format!("{scope} limit of {network}{suffix}"),
+        None => format!("{scope} limit{suffix}"),
     }
 }
 
@@ -1241,16 +1439,6 @@ impl SubscriberContact {
         }
     }
 
-    fn destination(&self) -> &str {
-        match self {
-            Self::Email(v)
-            | Self::Phone(v)
-            | Self::Slack { url: v, .. }
-            | Self::Teams { url: v, .. }
-            | Self::Webhook(v) => v.as_str(),
-        }
-    }
-
     /// Whether `existing` is subscribed with this contact, however either is written.
     fn matches_existing(&self, existing: &StatusPageSubscriberFull) -> bool {
         let is_same_url = |stored: Option<&str>, url: &str| {
@@ -1591,59 +1779,157 @@ fn resolve_status_page_logo_url(
     }
 }
 
-/// Enforces `PublicMessageRateLimit` style per-IP and per-contact rate
-/// limits on subscriber endpoints using `state.rate_limit_store`, as
-/// `state.config.subscriber_message_limits` sets them for `kind`.
+/// Enforces Node's `PublicMessageRateLimit` per-IP (including IPv6 `/64` and the
+/// shared per-IP text-message budget) and per-contact limits on subscriber endpoints
+/// using `ou_security::count_client_request` under Node's `pubmsg:rl:` keys.
+///
+/// Refusals and store unavailability are counted automatically in
+/// `oneuptime.rate_limit.rejected.count` and `.unavailable.count` by
+/// `count_client_request`. Text-message requests fail closed with HTTP 503 when
+/// the rate-limit store is unreachable; other channels fail open.
 async fn enforce_subscriber_rate_limit(
     state: &PlatformDomainState,
     kind: SubscriberMessageKind,
     client_ip: Option<&str>,
-    contact_canonical: &str,
-) -> Result<(), PlatformError> {
+    contact: &SubscriberRateLimitContact,
+) -> Result<SubscriberRateLimitPermit, PlatformError> {
     let limits = state.config.subscriber_message_limits;
     let (per_client, per_contact) = limits.of(kind);
-    let kind = kind.as_str();
-    let ip_segment = client_ip
-        .map(str::trim)
+    let kind_str = kind.as_str();
+    let client = client_ip
+        .map(|ip| sanitize_key_segment(ip, false))
         .filter(|s| !s.is_empty())
-        .unwrap_or("unknown");
-    let client_key = format!("public-msg:{kind}:client:{ip_segment}");
-    match state
-        .rate_limit_store
-        .increment_by(&client_key, 1, limits.client_window_secs)
-        .await
+        .unwrap_or_else(|| "unknown".to_string());
+    let now_ms = state.rate_limit_store.now_ms();
+    let client_window_index = window_index_for(now_ms, limits.client_window_secs);
+    let client_ttl = limits
+        .client_window_secs
+        .saturating_mul(RATE_LIMIT_TTL_MULTIPLIER);
+    let sends_text_message = contact.channel == SubscriberRateLimitChannel::TextMessage;
+
+    // Text-message per-IP counter first, matching Node (`PublicMessageRateLimit.consume`):
+    // when both counters are over, the tighter, more specific one is what the caller is told.
+    let mut client_counters = Vec::with_capacity(2);
+    if sends_text_message {
+        client_counters.push(ClientCounterSpec {
+            scope: SubscriberRateLimitScope::ClientTextMessages,
+            limit: limits.text_messages_per_ip,
+            ipv6_network_limit: None,
+            key_prefix: "pubmsg:rl:text:c:".to_string(),
+            window_index: client_window_index,
+        });
+    }
+    client_counters.push(ClientCounterSpec {
+        scope: SubscriberRateLimitScope::Client,
+        limit: per_client,
+        ipv6_network_limit: None,
+        key_prefix: format!("pubmsg:rl:{kind_str}:c:"),
+        window_index: client_window_index,
+    });
+
+    match count_client_request(
+        &*state.rate_limit_store,
+        &client,
+        client_ttl,
+        &[],
+        &client_counters,
+    )
+    .await
     {
-        Ok(count) if count > per_client => {
-            count_rate_limit_refusal("client", RateLimitGranularity::Address);
+        Ok(Some(refusal)) => {
+            if refusal.is_first_refusal_in_window {
+                let limit = describe_subscriber_limit(&refusal, None);
+                tracing::warn!(
+                    "PublicMessageRateLimit: refused {kind_str} from {client} ({limit})"
+                );
+            }
+            let message = match refusal.scope {
+                SubscriberRateLimitScope::ClientTextMessages => kind.client_text_message_refusal(),
+                SubscriberRateLimitScope::Client | SubscriberRateLimitScope::Contact => {
+                    kind.client_refusal()
+                }
+            };
             return Err(PlatformError::TooManyRequests {
-                message: "Too many subscription requests. Please try again later.".to_string(),
-                retry_after_secs: limits.client_window_secs,
+                message: message.to_string(),
+                retry_after_secs: seconds_until_window_end(now_ms, limits.client_window_secs),
             });
         }
-        Ok(_) => {}
-        Err(_) => count_rate_limit_unavailable(),
-    }
-    let mut hasher = Sha256::new();
-    hasher.update(contact_canonical.trim().to_ascii_lowercase().as_bytes());
-    let contact_hash = hex::encode(hasher.finalize());
-    let contact_key = format!("public-msg:{kind}:contact:{contact_hash}");
-    match state
-        .rate_limit_store
-        .increment_by(&contact_key, 1, limits.contact_window_secs)
-        .await
-    {
-        Ok(count) if count > per_contact => {
-            count_rate_limit_refusal("contact", RateLimitGranularity::Fixed);
-            return Err(PlatformError::TooManyRequests {
-                message: "Too many subscription requests for this contact. Please try again later."
-                    .to_string(),
-                retry_after_secs: limits.contact_window_secs,
-            });
+        Ok(None) => {}
+        Err(error) => {
+            if sends_text_message {
+                tracing::error!(
+                    %error,
+                    "PublicMessageRateLimit: rate limit counter unavailable, refusing {kind_str} by text message"
+                );
+                return Err(PlatformError::ServiceUnavailable {
+                    message: kind.text_message_unavailable_refusal().to_string(),
+                    retry_after_secs: None,
+                });
+            }
+            tracing::warn!(
+                %error,
+                "PublicMessageRateLimit: rate limit counter unavailable, sending {kind_str} uncounted"
+            );
+            return Ok(SubscriberRateLimitPermit::none());
         }
-        Ok(_) => {}
-        Err(_) => count_rate_limit_unavailable(),
     }
-    Ok(())
+
+    let contact_window_index = window_index_for(now_ms, limits.contact_window_secs);
+    let contact_ttl = limits
+        .contact_window_secs
+        .saturating_mul(RATE_LIMIT_TTL_MULTIPLIER);
+    let contact_key = format!(
+        "pubmsg:rl:{kind_str}:k:{}:{contact_window_index}",
+        contact.key_hash()
+    );
+    let contact_spec = FixedCounterSpec {
+        scope: SubscriberRateLimitScope::Contact,
+        key: contact_key.clone(),
+        limit: per_contact,
+    };
+
+    match count_client_request(
+        &*state.rate_limit_store,
+        &client,
+        contact_ttl,
+        std::slice::from_ref(&contact_spec),
+        &[],
+    )
+    .await
+    {
+        Ok(Some(refusal)) => {
+            if refusal.is_first_refusal_in_window {
+                let limit = describe_subscriber_limit(&refusal, Some(contact.channel));
+                tracing::warn!(
+                    "PublicMessageRateLimit: refused {kind_str} from {client} ({limit})"
+                );
+            }
+            Err(PlatformError::TooManyRequests {
+                message: kind.contact_refusal(contact.channel),
+                retry_after_secs: seconds_until_window_end(now_ms, limits.contact_window_secs),
+            })
+        }
+        Ok(None) => Ok(SubscriberRateLimitPermit {
+            contact_key: Some((contact_key, contact_ttl)),
+        }),
+        Err(error) => {
+            if sends_text_message {
+                tracing::error!(
+                    %error,
+                    "PublicMessageRateLimit: rate limit counter unavailable, refusing {kind_str} by text message"
+                );
+                return Err(PlatformError::ServiceUnavailable {
+                    message: kind.text_message_unavailable_refusal().to_string(),
+                    retry_after_secs: None,
+                });
+            }
+            tracing::warn!(
+                %error,
+                "PublicMessageRateLimit: rate limit counter unavailable, sending {kind_str} uncounted"
+            );
+            Ok(SubscriberRateLimitPermit::none())
+        }
+    }
 }
 
 fn read_resource_ids(body: &Value, key: &str) -> Vec<String> {
@@ -1954,12 +2240,24 @@ async fn create_from_sign_up(
 
     // Enforce per-IP & per-contact rate limits after validation/duplicate checks so
     // rejected inputs never burn a contact's allowance (`PublicMessageRateLimit`).
-    let contact_key = format!("{}:{}", contact.channel(), contact.destination());
-    enforce_subscriber_rate_limit(
+    let rate_limit_contact = match &contact {
+        SubscriberContact::Email(addr) => SubscriberRateLimitContact::for_email(addr)?,
+        SubscriberContact::Phone(num) => SubscriberRateLimitContact::for_phone(num),
+        SubscriberContact::Slack { url, .. } => {
+            SubscriberRateLimitContact::for_webhook(SubscriberRateLimitChannel::Slack, url)
+        }
+        SubscriberContact::Teams { url, .. } => {
+            SubscriberRateLimitContact::for_webhook(SubscriberRateLimitChannel::MicrosoftTeams, url)
+        }
+        SubscriberContact::Webhook(url) => {
+            SubscriberRateLimitContact::for_webhook(SubscriberRateLimitChannel::Webhook, url)
+        }
+    };
+    let rate_limit_permit = enforce_subscriber_rate_limit(
         state,
         SubscriberMessageKind::SignUp,
         headers.client_ip(),
-        &contact_key,
+        &rate_limit_contact,
     )
     .await?;
 
@@ -2021,7 +2319,10 @@ async fn create_from_sign_up(
         status_page_event_types: event_types,
     };
 
-    state.store.upsert_subscriber_full(full.clone()).await?;
+    if let Err(err) = state.store.upsert_subscriber_full(full.clone()).await {
+        rate_limit_permit.give_back(&*state.rate_limit_store).await;
+        return Err(err);
+    }
 
     // `onCreateSuccess`: replace stale rows, dispatch confirmation or welcome message,
     // and emit audit, workflow (`on-create`), and realtime (`create`) hooks.
@@ -2246,19 +2547,29 @@ pub(crate) async fn manage_subscription(
 
     // Rate-limit BEFORE looking up subscriptions so rate limits never reveal
     // whether an address/contact is subscribed (`PublicMessageRateLimit`).
-    let contact_for_limit = email
-        .as_deref()
-        .map(|v| format!("email:{v}"))
-        .or_else(|| phone.as_deref().map(|v| format!("sms:{v}")))
-        .or_else(|| slack_ws.as_deref().map(|v| format!("slack:{v}")))
-        .or_else(|| teams_ws.as_deref().map(|v| format!("teams:{v}")))
-        .or_else(|| webhook.as_deref().map(|v| format!("webhook:{v}")))
-        .unwrap_or_default();
-    enforce_subscriber_rate_limit(
+    let rate_limit_contact = if let Some(addr) = email.as_deref() {
+        SubscriberRateLimitContact::for_email(addr)?
+    } else if let Some(num) = phone.as_deref() {
+        SubscriberRateLimitContact::for_phone(num)
+    } else if let Some(ws) = slack_ws.as_deref() {
+        SubscriberRateLimitContact::for_workspace(SubscriberRateLimitChannel::Slack, &page.id, ws)
+    } else if let Some(ws) = teams_ws.as_deref() {
+        SubscriberRateLimitContact::for_workspace(
+            SubscriberRateLimitChannel::MicrosoftTeams,
+            &page.id,
+            ws,
+        )
+    } else {
+        SubscriberRateLimitContact::for_webhook(
+            SubscriberRateLimitChannel::Webhook,
+            webhook.as_deref().unwrap_or_default(),
+        )
+    };
+    let _ = enforce_subscriber_rate_limit(
         &state,
         SubscriberMessageKind::ManageLink,
         headers.client_ip(),
-        &contact_for_limit,
+        &rate_limit_contact,
     )
     .await?;
 

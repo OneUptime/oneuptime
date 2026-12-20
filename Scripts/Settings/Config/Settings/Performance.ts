@@ -27,6 +27,52 @@ const PerformanceSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR",
+      type: SettingType.Integer,
+      defaultValue: "1000",
+      min: 10,
+      max: 100000,
+      helm: "incomingRequests.maxPendingRequestsPerMonitor",
+      template: {
+        value: "",
+        isNewBlock: true,
+        comment: [
+          "Incoming Request monitors whose criteria group by a payload field evaluate",
+          "every request they receive, in order: each waits in Valkey until its turn.",
+          "How many requests one monitor keeps waiting (10 to 100000, default 1000),",
+          "how many megabytes of them (1 to 512, default 16) - past either, the oldest",
+          "waiting are skipped, and the monitor's next evaluation says how many and",
+          "which limit skipped them - and how many one job evaluates before the",
+          "monitor's job is queued again behind the others (1 to 1000, default 100).",
+          "Raise the first two for senders that burst harder; lower the second for a",
+          "small Valkey. Empty uses the default; a value that is not a whole number in",
+          "its range is not used: the default is, and the app logs a warning.",
+        ],
+      },
+    },
+    {
+      name: "INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR",
+      type: SettingType.Integer,
+      defaultValue: "16",
+      min: 1,
+      max: 512,
+      helm: "incomingRequests.maxPendingMegabytesPerMonitor",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "INCOMING_REQUEST_MAX_REQUESTS_PER_JOB",
+      type: SettingType.Integer,
+      defaultValue: "100",
+      min: 1,
+      max: 1000,
+      helm: "incomingRequests.maxRequestsPerJob",
+      template: {
+        value: "",
+      },
+    },
+    {
       name: "NETWORK_DEVICE_POLL_FETCH_LIMIT",
       type: SettingType.Integer,
       defaultValue: "250",
@@ -435,6 +481,26 @@ const PerformanceSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT",
+      type: SettingType.Integer,
+      defaultValue: "0",
+      min: 0,
+      max: 100,
+      helm: null,
+      template: {
+        value: "0",
+        isNewBlock: true,
+        comment: [
+          "Percent of completed incident and alert investigations that keep a",
+          "recording of what they saw (the context they started from, and every tool",
+          "result), so contributors can replay them after a prompt or model change:",
+          "npm run ai-eval -- --replay, see Docs/ai/evals.md. A whole number from 0 to",
+          "100. 0 keeps none: a recording is up to a megabyte of telemetry text that no",
+          "page or API reads. Kept compressed, for 30 days.",
+        ],
+      },
+    },
+    {
       name: "DISABLE_QUEUE_WORKERS",
       type: SettingType.Boolean,
       defaultValue: "false",
@@ -590,6 +656,14 @@ const PerformanceSettings: SettingGroupDefinition = {
       defaultValue: "true",
     },
     {
+      name: "CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS",
+      type: SettingType.Duration,
+      description:
+        "How long a server process keeps a cache generation read from Valkey while subscribed to Pub/Sub generation bump announcements.",
+      defaultValue: "30000",
+      min: 100,
+    },
+    {
       name: "CACHE_GENERATIONS_SHARED_READ_TTL_MS",
       type: SettingType.Duration,
       description:
@@ -614,6 +688,11 @@ const PerformanceSettings: SettingGroupDefinition = {
       min: 1,
     },
     {
+      name: "INCOMING_REQUEST_INGEST_COALESCE_ENABLED",
+      type: SettingType.Boolean,
+      defaultValue: "true",
+    },
+    {
       name: "INGEST_SNAPSHOT_THROTTLE_MS",
       type: SettingType.String,
     },
@@ -622,6 +701,19 @@ const PerformanceSettings: SettingGroupDefinition = {
       type: SettingType.Integer,
       defaultValue: "100",
       min: 1,
+    },
+    {
+      name: "MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS",
+      type: SettingType.Integer,
+      description:
+        "How often identical steady-state probe responses rewrite MonitorProbe.lastMonitoringLog in PostgreSQL while compact verdict caching is active; 0 writes every check.",
+      defaultValue: "180",
+      min: 0,
+    },
+    {
+      name: "MONITOR_SWEEP_INLINE_ONLY",
+      type: SettingType.Boolean,
+      defaultValue: "false",
     },
     {
       name: "MQTT_MAX_CONNECTIONS",
@@ -638,9 +730,32 @@ const PerformanceSettings: SettingGroupDefinition = {
       min: 1,
     },
     {
+      name: "RECORDING_RULE_CONCURRENCY",
+      type: SettingType.Integer,
+      description:
+        "How many telemetry recording rules the worker computes concurrently per minute.",
+      defaultValue: "8",
+      min: 1,
+    },
+    {
       name: "RUNBOOK_CONCURRENCY",
       type: SettingType.Integer,
       defaultValue: "25",
+      min: 1,
+    },
+    {
+      name: "SLO_EVALUATION_CONCURRENCY",
+      type: SettingType.Integer,
+      description: "How many due SLOs the worker evaluates concurrently.",
+      defaultValue: "10",
+      min: 1,
+    },
+    {
+      name: "SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT",
+      type: SettingType.Integer,
+      description:
+        "How many subscriber notifications of one project a status page subscriber job may send concurrently, leaving room for other projects.",
+      defaultValue: "2",
       min: 1,
     },
     {
@@ -657,6 +772,14 @@ const PerformanceSettings: SettingGroupDefinition = {
       name: "TELEMETRY_ASYNC_INSERT_MAX_DATA_SIZE_BYTES",
       type: SettingType.Integer,
       defaultValue: "104857600",
+      min: 1,
+    },
+    {
+      name: "TELEMETRY_DECODE_MAX_INFLIGHT_BYTES",
+      type: SettingType.Integer,
+      description:
+        "Per-pod ceiling in bytes on concurrently decoded in-flight OTLP payloads.",
+      defaultValue: "268435456",
       min: 1,
     },
     {
@@ -769,6 +892,14 @@ const PerformanceSettings: SettingGroupDefinition = {
         "What a sleeping workflow run may keep to resume, in bytes: a run whose state is larger fails instead of sleeping.",
       defaultValue: "1048576",
       min: 1024,
+    },
+    {
+      name: "WORKFLOW_QUOTA_CACHE_TTL_SECONDS",
+      type: SettingType.Integer,
+      description:
+        "How long each project's rolling 30-day workflow run count is cached in Valkey; 0 counts in PostgreSQL on every run.",
+      defaultValue: "300",
+      min: 0,
     },
   ] as Array<SettingDefinition>,
 };

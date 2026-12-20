@@ -67,18 +67,7 @@ const NOTIFICATION_ACKNOWLEDGED_MESSAGE: &str = "Notification Acknowledged";
 
 /// Escapes HTML special characters so untrusted dynamic strings can never inject markup.
 pub fn escape_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            other => out.push(other),
-        }
-    }
-    out
+    ou_config::escape::escape_html(input)
 }
 
 /// Returns true when the caller explicitly sent or asked for JSON rather than a browser HTML page.
@@ -999,10 +988,19 @@ pub async fn handle_acknowledge_post(
         )
         .await?;
     let updated = if claimed {
-        state
+        let updated = state
             .escalation_engine
             .acknowledge_execution(&item.execution_log_id, &item.user_id)
-            .await?
+            .await?;
+        if ctx.is_test_page {
+            state.notify_test_page_acknowledged(
+                &item.project_id,
+                &item.execution_log_id,
+                &item.user_id,
+                &item.channel,
+            );
+        }
+        updated
     } else if let Some(existing) = state
         .oncall_store
         .get_execution_log(&item.execution_log_id)

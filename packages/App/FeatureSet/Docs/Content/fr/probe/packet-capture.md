@@ -51,10 +51,13 @@ La personne qui exploite la sonde active les captures là où la sonde s'exécut
 | Réseau de l'hôte | Permet à la sonde de voir les interfaces de l'hôte lui-même, et un port dupliqué. Sans cela, la sonde ne voit que le réseau de son conteneur. |
 | La capacité `NET_RAW` | Permet à tcpdump de capturer. Docker l'accorde par défaut. Le standard Pod Security « restricted » de Kubernetes la retire : ajoutez-la. |
 
+The official probe image runs as a non-root user (`65532`), whose effective capability set stays empty even when `NET_RAW` is granted. Run a probe that captures as root (`--user root` in Docker, `user: root` in Docker Compose, `securityContext.runAsUser: 0` in Kubernetes) so `tcpdump` inherits `NET_RAW`.
+
 :::tabs
 @tab Docker
 ```bash
 docker run --name oneuptime-probe --network host --restart unless-stopped \
+  --user root \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
@@ -69,6 +72,7 @@ services:
     image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
+    user: root
     cap_add:
       - NET_RAW
     environment:
@@ -99,6 +103,7 @@ spec:
         - name: oneuptime-probe
           image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
+            runAsUser: 0
             capabilities:
               add: ["NET_RAW"]
           env:
@@ -209,6 +214,8 @@ La sonde tourne sans `PROBE_PACKET_CAPTURE_ENABLED=true`. Redémarrez-la avec le
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump n'a pas pu ouvrir l'interface. Donnez au conteneur de la sonde la capacité `NET_RAW` : `--cap-add NET_RAW` avec Docker, `cap_add` avec Docker Compose, `securityContext.capabilities.add` avec Kubernetes.
+
+If the probe runs as the official image's default non-root user (`65532`), `NET_RAW` alone does not reach `tcpdump`'s effective capabilities: run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

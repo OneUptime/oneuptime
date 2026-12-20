@@ -9,16 +9,19 @@
 #[path = "support/fake_marketplace.rs"]
 mod fake_marketplace;
 
+use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fake_marketplace::FakeMarketplace;
 use ou_app::licensing::EnterpriseMarketplaceBillingState;
+use ou_cache::{CacheError, DistributedLock, LockLease};
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_ee::governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::license::{LicenseProvider, LicenseStatus, TrustedLicenseKeyRing};
 use ou_ee::marketplace::{
-    hour_start_of, idempotency_key_for, HttpSelfHostedUsageTransport, SelfHostedMarketplaceConfig,
-    SelfHostedUsageTransport,
+    hour_start_of, idempotency_key_for, run_self_hosted_usage_job, HttpSelfHostedUsageTransport,
+    MarketplaceError, SelfHostedMarketplaceConfig, SelfHostedMarketplaceSetup,
+    SelfHostedUsageStore, SelfHostedUsageTransport, StoredSelfHostedBilling,
 };
 use ou_ee::pg_license::PgLicenseStore;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
@@ -588,5 +591,65 @@ async fn nothing_is_reported_where_no_marketplace_bills_the_installation() -> Te
     }
     assert_eq!(stored(&pool).await?, Value::Null);
     assert!(aws.metering.seen().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn lock_acquire_failure_returns_transient_marketplace_error() -> TestResult {
+    struct FailingLock;
+    #[async_trait]
+    impl DistributedLock for FailingLock {
+        async fn acquire(
+            &self,
+            _key: &str,
+            _ttl: std::time::Duration,
+        ) -> Result<Option<LockLease>, CacheError> {
+            Err(CacheError::Backend("valkey unreachable".to_string()))
+        }
+        async fn release(&self, _lease: &LockLease) -> Result<bool, CacheError> {
+            Ok(true)
+        }
+    }
+
+    #[derive(Debug)]
+    struct UnusedStore;
+    #[async_trait]
+    impl SelfHostedUsageStore for UnusedStore {
+        async fn load(&self) -> Result<Option<StoredSelfHostedBilling>, String> {
+            Ok(None)
+        }
+        async fn count_users(&self) -> Result<u64, String> {
+            Ok(0)
+        }
+        async fn save(
+            &self,
+            _state: &ou_ee::marketplace::SelfHostedUsageState,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let aws = aws().await?;
+    let setup = SelfHostedMarketplaceSetup::Configured(SelfHostedMarketplaceConfig::Aws {
+        product_code: "pc".to_string(),
+        region: "us-east-1".to_string(),
+        web_identity_token_file: "/tmp/unused".to_string(),
+    });
+    let transport = Arc::clone(&aws.transport);
+    let err = run_self_hosted_usage_job(
+        &setup,
+        false,
+        &move |_| Arc::clone(&transport),
+        &FailingLock,
+        &UnusedStore,
+        Utc::now(),
+    )
+    .await
+    .err()
+    .ok_or("expected transient lock error")?;
+    assert!(matches!(
+        err,
+        MarketplaceError::Transient(ref msg) if msg.contains("lock error")
+    ));
     Ok(())
 }

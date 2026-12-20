@@ -25,6 +25,6 @@ pub use kinds::{ResolvedResources, ResourceKind};
 pub use refs::ResourceRefs;
 pub use resolve::{
     configured_resources, linked_by_hand, linked_resources, network_devices_reported_on,
-    resolve_refs, series_resources, NameMatch,
+    resolve_many_series, resolve_refs, series_resources, NameMatch,
 };
 pub use steps::{device_id_for_monitor, step_refs, steps_on_current_values};

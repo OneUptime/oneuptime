@@ -11,6 +11,7 @@ description = "What sensitive data a field or a text holds: Data Security's dete
 workspace = true
 
 [dependencies]
+ou-config.workspace = true
 flate2.workspace = true
 hmac.workspace = true
 icu_properties.workspace = true

@@ -20,11 +20,12 @@
 
 use crate::cache_generations::{bump_cache_generation, DEFAULT_GENERATION_TTL};
 use crate::deps::{HookCache, ModelHookDeps};
+use crate::unique_name::{find_namesake, holder_of, name_key, normalize_name};
 use async_trait::async_trait;
 use ou_db_pg::{
     grant_ceiling, relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext,
-    HookRegistryError, ModelHooks, OnCreate, OnDelete, OnUpdate, PermissionRefreshRelay,
-    PermissionRefresher, PgHookRegistry, PgRow, UpdateBy,
+    HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate,
+    PermissionRefreshRelay, PermissionRefresher, PgHookRegistry, PgRow, UpdateBy,
 };
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -1711,8 +1712,129 @@ impl ModelHooks for ApiKeyCustomRoleHooks {
     }
 }
 
-/// Additional `CustomRole` lifecycle hook ensuring soft/hard deletion of a `CustomRole` cleans
-/// up copied `TeamPermission` and `ApiKeyPermission` rows and refreshes all affected caches.
+/// Longest name a custom role may have (`CUSTOM_ROLE_NAME_MAX_LENGTH`): what the column holds.
+const CUSTOM_ROLE_NAME_MAX_LENGTH: usize = 100;
+
+/// Built-in role permissions (`PermissionHelper.getRolePermissionProps()`): no custom role may
+/// take the title of a built-in role, whatever its case or spacing (`getBuiltInRoleNamed`).
+const BUILT_IN_ROLE_PERMISSIONS: [&str; 40] = [
+    "ProjectOwner",
+    "ProjectMember",
+    "ProjectAdmin",
+    "IncidentAdmin",
+    "IncidentMember",
+    "IncidentViewer",
+    "AlertAdmin",
+    "AlertMember",
+    "AlertViewer",
+    "MonitorAdmin",
+    "MonitorMember",
+    "MonitorViewer",
+    "StatusPageAdmin",
+    "StatusPageMember",
+    "StatusPageViewer",
+    "OnCallAdmin",
+    "OnCallMember",
+    "OnCallViewer",
+    "ScheduledMaintenanceAdmin",
+    "ScheduledMaintenanceMember",
+    "ScheduledMaintenanceViewer",
+    "TelemetryAdmin",
+    "TelemetryMember",
+    "TelemetryViewer",
+    "SecurityAdmin",
+    "SecurityMember",
+    "SecurityViewer",
+    "SettingsAdmin",
+    "SettingsMember",
+    "SettingsViewer",
+    "BillingAdmin",
+    "BillingMember",
+    "BillingViewer",
+    "Viewer",
+    "WorkflowAdmin",
+    "WorkflowMember",
+    "WorkflowViewer",
+    "RunbookAdmin",
+    "RunbookMember",
+    "RunbookViewer",
+];
+
+/// Why `name` may not be a custom role's name, other roles of the project aside - or `None` when
+/// it may (Node's `getCustomRoleNameProblem`).
+fn custom_role_name_problem(name: Option<&str>) -> Option<String> {
+    let normalized = normalize_name(name.unwrap_or_default());
+    if normalized.is_empty() {
+        return Some("Give the role a name.".to_string());
+    }
+    if normalized.encode_utf16().count() > CUSTOM_ROLE_NAME_MAX_LENGTH {
+        return Some(format!(
+            "A role's name can be at most {CUSTOM_ROLE_NAME_MAX_LENGTH} characters long."
+        ));
+    }
+    let key = name_key(&normalized);
+    for permission in BUILT_IN_ROLE_PERMISSIONS {
+        if let Some(title) = ou_schema_ir::permission_title(permission) {
+            if name_key(title) == key {
+                return Some(format!(
+                    "{title} is a built-in role. Pick another name for your role."
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// Refuses a name that may not be a custom role's: none at all, a built-in role's, or another
+/// role's in `project_id` (`except_role_id` aside), naming the role that has it where the caller
+/// may read it (Node's `CustomRoleService.assertNameCanBeUsed`, `#15810`).
+async fn assert_custom_role_name_can_be_used(
+    ctx: &HookContext<'_>,
+    project_id: &str,
+    name: Option<&str>,
+    except_role_id: Option<&str>,
+    props: &InteractionProps,
+) -> Result<String, DbError> {
+    if let Some(problem) = custom_role_name_problem(name) {
+        return Err(DbError::BadData(problem));
+    }
+    let normalized = normalize_name(name.unwrap_or_default());
+    if let Some(clash) = find_namesake(ctx, project_id, &normalized, except_role_id, false).await? {
+        let taken_by = holder_of(ctx, &clash, props).await;
+        return Err(DbError::NameTaken {
+            message: format!(
+                "There is already a role called {normalized} in this project. Pick another name."
+            ),
+            key_columns: vec!["projectId".to_string(), "name".to_string()],
+            constraint: None,
+            taken_by: Some(Box::new(taken_by)),
+        });
+    }
+    Ok(normalized)
+}
+
+/// A role is renamed only inside the request's project (Node's
+/// `CustomRoleService.assertRoleInRequestProject`).
+fn assert_custom_role_in_request_project(
+    role_project_id: &str,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    let matches_tenant = props
+        .normalized_tenant_id()
+        .is_some_and(|tenant| tenant.eq_ignore_ascii_case(role_project_id));
+    if !matches_tenant {
+        return Err(DbError::NotAuthorized(
+            "Custom roles can only be changed inside the current project.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Additional `CustomRole` lifecycle hook enforcing `CustomRoleService` ownership, name
+/// uniqueness (with holder), and permission-copy cleanup on soft/hard deletion.
 #[derive(Debug, Clone, Default)]
 pub struct CustomRoleSyncCleanupHooks {
     deps: CustomRoleSyncDeps,
@@ -1720,31 +1842,119 @@ pub struct CustomRoleSyncCleanupHooks {
 
 #[async_trait]
 impl ModelHooks for CustomRoleSyncCleanupHooks {
-    /// A role is created, renamed and deleted only with a grant over the whole project (Node's
-    /// `CustomRoleService.assertNotLimitedToOwnedTeams`).
+    /// Node's `CustomRoleService.onBeforeCreate`: requires project-wide Edit Team Permissions,
+    /// validates & normalizes the role's name, and refuses a clash in the project with its holder.
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
-        create_by: CreateBy,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         assert_not_limited_to_owned_teams(
             &ctx,
             &create_by.props,
             ou_db_pg::DatabaseRequestType::Create,
         )?;
+        let project_id = if create_by.props.is_root || create_by.props.is_master_admin {
+            create_by
+                .data
+                .get("projectId")
+                .and_then(relation_id::read)
+                .or_else(|| create_by.props.normalized_tenant_id())
+        } else {
+            create_by
+                .props
+                .normalized_tenant_id()
+                .or_else(|| create_by.data.get("projectId").and_then(relation_id::read))
+        };
+        let Some(project_id) = project_id else {
+            return Err(DbError::BadData(
+                "Project ID is required to create a custom role.".to_string(),
+            ));
+        };
+        let raw_name = create_by.data.get("name").and_then(Value::as_str);
+        let normalized = assert_custom_role_name_can_be_used(
+            &ctx,
+            &project_id,
+            raw_name,
+            None,
+            &create_by.props,
+        )
+        .await?;
+        create_by
+            .data
+            .insert("name".to_string(), Value::String(normalized));
         Ok(OnCreate::new(create_by))
     }
 
+    /// A new role holds no permissions yet: its count is OneUptime's to keep
+    /// (`CustomRoleService.onCreatePermitted`), whatever a create sends.
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        on_create
+            .create_by
+            .data
+            .insert("permissionCount".to_string(), Value::Number(0.into()));
+        Ok(())
+    }
+
+    /// Node's `CustomRoleService.onBeforeUpdate`: requires project-wide Edit Team Permissions,
+    /// refuses renaming multiple roles to one name, validates & normalizes the new name, and
+    /// refuses a clash in the project with its holder.
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
-        update_by: UpdateBy,
+        mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         assert_not_limited_to_owned_teams(
             &ctx,
             &update_by.props,
             ou_db_pg::DatabaseRequestType::Update,
         )?;
+        let Some(raw_name_value) = update_by.data.get("name").cloned() else {
+            return Ok(OnUpdate::new(update_by));
+        };
+        let raw_name: Option<&str> = match &raw_name_value {
+            Value::Null => None,
+            Value::String(text) => Some(text.as_str()),
+            _ => {
+                return Err(DbError::BadData("A role's name is text.".to_string()));
+            }
+        };
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("projectId".to_string(), Value::Bool(true));
+        let roles = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        if roles.len() > 1 {
+            return Err(DbError::BadData(
+                "Rename one role at a time: two roles can't have the same name.".to_string(),
+            ));
+        }
+        for role in &roles {
+            let role_project_id = role
+                .get("projectId")
+                .and_then(relation_id::read)
+                .unwrap_or_default();
+            assert_custom_role_in_request_project(&role_project_id, &update_by.props)?;
+            let role_id = role.get("_id").and_then(Value::as_str);
+            assert_custom_role_name_can_be_used(
+                &ctx,
+                &role_project_id,
+                raw_name,
+                role_id,
+                &update_by.props,
+            )
+            .await?;
+        }
+        update_by.data.insert(
+            "name".to_string(),
+            Value::String(normalize_name(raw_name.unwrap_or_default())),
+        );
         Ok(OnUpdate::new(update_by))
     }
 

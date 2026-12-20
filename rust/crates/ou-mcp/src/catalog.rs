@@ -260,17 +260,7 @@ pub fn unknown_toolsets_message(invalid: &[String]) -> String {
 /// What JavaScript's `String.prototype.trim` takes off a string's ends: its white space and
 /// line terminators, which are not quite Rust's (`U+FEFF` is one, `U+0085` is not).
 pub(crate) const fn is_js_whitespace(c: char) -> bool {
-    matches!(
-        c,
-        '\u{9}' | '\u{A}' | '\u{B}' | '\u{C}' | '\u{D}' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-    )
+    ou_config::js::is_whitespace(c)
 }
 
 /// Curated `core` toolset (<= 60 tools, < 64 KiB serialized JSON).

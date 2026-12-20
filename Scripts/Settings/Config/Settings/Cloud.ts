@@ -261,6 +261,38 @@ const CloudSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET",
+      type: SettingType.Secret,
+      helm: "analytics.googleAnalytics.measurementProtocolApiSecret",
+      template: {
+        value: "",
+        isNewBlock: true,
+        comment: [
+          "Google Analytics Measurement Protocol API secret (OneUptime Cloud only).",
+          "Created in Google Analytics under Admin > Data streams > the web stream >",
+          "Measurement Protocol API secrets. With it, a free trial that converts into a",
+          "payment reaches Google Analytics as a purchase, sent by the server because",
+          "no browser is present when Stripe charges the card. Empty sends nothing, and",
+          "so does GOOGLE_TAG_MANAGER_ENABLED=false.",
+          "See Docs/analytics/marketing-event-webhooks.md.",
+        ],
+      },
+    },
+    {
+      name: "OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL",
+      type: SettingType.String,
+      isSecret: true,
+      helm: "openSourceDeployment.webhookUrl",
+      template: {
+        value: "",
+        isNewBlock: true,
+        comment: [
+          "Open Source Deployment Webhook",
+          "This webhook is called when a new self-hosted open source deployment registers.",
+        ],
+      },
+    },
+    {
       name: "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER",
       type: SettingType.String,
       isSecret: true,
@@ -537,6 +569,22 @@ const CloudSettings: SettingGroupDefinition = {
       type: SettingType.Boolean,
       defaultValue: "false",
       isExact: true,
+    },
+    {
+      name: "BILLING_METERED_REPORT_CONCURRENCY",
+      type: SettingType.Integer,
+      description:
+        "How many projects' metered usage the daily billing report reports to Stripe concurrently.",
+      defaultValue: "5",
+      min: 1,
+    },
+    {
+      name: "BILLING_STRIPE_MIN_INTERVAL_MS",
+      type: SettingType.Duration,
+      description:
+        "Minimum spacing in milliseconds between Stripe metered usage writes during the daily billing report pass; 0 disables pacing.",
+      defaultValue: "100",
+      min: 0,
     },
     {
       name: "ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY",

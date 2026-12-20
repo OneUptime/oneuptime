@@ -18,9 +18,7 @@ pub mod store;
 pub mod tool;
 pub mod toolkit;
 
-use sha2::{Digest, Sha256};
-
 /// The SHA-256 of `text`'s UTF-8, in lower-case hex (`crypto.createHash("sha256")`).
 pub(crate) fn sha256_hex(text: &str) -> String {
-    hex::encode(Sha256::digest(text.as_bytes()))
+    ou_crypto::sha256_hex(text.as_bytes())
 }

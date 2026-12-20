@@ -9,7 +9,7 @@ pub const WORD_JOINER: &str = "\u{2060}";
 
 /// Whether `character` is JavaScript white space (`\s`).
 fn is_js_space(character: char) -> bool {
-    crate::llm::is_js_white_space(character)
+    ou_config::js::is_whitespace(character)
 }
 
 /// The first `units` UTF-16 code units of `text`, never splitting a character.

@@ -800,6 +800,13 @@ const DatastoresSettings: SettingGroupDefinition = {
       isAnyNumberForm: true,
     },
     {
+      name: "DATABASE_QUERY_TIMEOUT_MS",
+      type: SettingType.Duration,
+      description:
+        "How long OneUptime waits for a PostgreSQL query before it cancels it: DATABASE_STATEMENT_TIMEOUT_MS and 5 seconds when unset; 0 disables it.",
+      min: 0,
+    },
+    {
       name: "DATABASE_READ_REPLICA_HOST",
       type: SettingType.String,
       description:

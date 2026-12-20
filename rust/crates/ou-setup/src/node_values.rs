@@ -76,9 +76,7 @@ pub fn email(value: &str) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let address = js::trim(value).to_lowercase();
-    // `is_valid_email` trims what Rust calls white space; JavaScript leaves
-    // some of it, which no address holds.
-    if address.trim() == address && ou_auth::oidc::is_valid_email(&address) {
+    if js::is_valid_email_strict(&address) {
         return Ok(Some(address));
     }
     Err(format!(

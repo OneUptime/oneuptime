@@ -50,10 +50,6 @@ pub const MOBILE_PASSKEY_CALLBACK_URL: &str = "oneuptime://passkey";
 
 /// Challenge key prefixes matching `UserWebAuthnService.ts` and `MobilePasskeyLoginService.ts`.
 pub mod challenge_keys {
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use base64::Engine as _;
-    use sha2::{Digest, Sha256};
-
     /// Registration challenge key: `webauthn-registration-<userId>`.
     pub fn registration(user_id: &str) -> String {
         format!("webauthn-registration-{user_id}")
@@ -86,7 +82,7 @@ pub mod challenge_keys {
 
     /// SHA-256 base64url (no padding) matching `MobilePasskeyLoginService.hash`.
     pub fn sha256_b64url(value: &str) -> String {
-        URL_SAFE_NO_PAD.encode(Sha256::digest(value.as_bytes()))
+        ou_crypto::sha256_base64url(value.as_bytes())
     }
 }
 

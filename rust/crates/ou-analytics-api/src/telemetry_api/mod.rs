@@ -1,0 +1,977 @@
+//! Complete `TelemetryAPI` routes (`/telemetry/*` and `/network-traffic/*`),
+//! with tenant/RBAC/`@OwnedThrough` scoping, full per-signal filter builders,
+//! parameterized ClickHouse SQL, parallel per-facet timeouts, streaming exports,
+//! monitor previews, error pattern clustering, LLM observability usage & setup checks,
+//! and delegates to [`crate::profiles_api`], [`crate::product_analytics_api`],
+//! [`crate::network_traffic_api`], [`crate::session_replay`], [`crate::llm_conversations`],
+//! and [`crate::source_maps`].
+
+mod attributes_facets;
+mod logs;
+mod metrics_exceptions_profiles;
+mod traces_llm;
+
+use attributes_facets::*;
+use logs::*;
+use metrics_exceptions_profiles::*;
+pub use traces_llm::*;
+
+pub(super) use crate::base_api::{rows_to_csv, schema_table, serialize_analytics_row_for_wire};
+pub(super) use crate::caller::RequestCaller;
+pub(super) use crate::llm_conversations::{llm_answer_stats, llm_conversation, llm_conversations};
+pub(super) use crate::network_traffic;
+pub(super) use crate::network_traffic_api::{
+    network_traffic_usage_list, network_traffic_usage_summary,
+};
+pub(super) use crate::pprof::{
+    encode_and_compress_pprof, hydrate_profile_sample_rows, PprofProfile, PprofSample,
+};
+pub(super) use crate::product_analytics_api::{
+    rum_pa_breakdown, rum_pa_event_breakdown, rum_pa_event_names, rum_pa_event_properties,
+    rum_pa_event_trend, rum_pa_funnel, rum_pa_people, rum_pa_person, rum_pa_retention,
+    rum_pa_summary, rum_pa_trend,
+};
+pub(super) use crate::profiles_api::{
+    profiles_breakdown, profiles_diff_flamegraph, profiles_flamegraph,
+    profiles_function_comparison, profiles_function_focus, profiles_function_list,
+    profiles_monitor_preview, profiles_profile_types, profiles_service_activity,
+    profiles_service_hot_spots, profiles_trace_presence,
+};
+pub(super) use crate::query_rewrites::{
+    append_resource_scopes_to_statement, resolve_resource_entity_scopes,
+    EXCLUDED_RESOURCE_FILTERS_KEY, RESOURCE_FILTERS_KEY,
+};
+pub(super) use crate::scope::{
+    authorize_and_scope_query, CallerContext, OperationKind, TelemetryReadScope,
+    TelemetryServiceFilter,
+};
+pub(super) use crate::session_replay::{
+    exceptions_hashed_address_search, logs_hashed_address_search, rum_replay_chunks,
+    rum_replay_for_exception, rum_replay_heartbeat, rum_replay_ingest_status, rum_replay_list,
+    rum_replay_manifest, rum_replay_resolve, rum_replay_summaries, rum_replay_target,
+    rum_replay_user_flow, rum_replay_users, rum_replay_views, traces_hashed_address_search,
+};
+pub(super) use crate::source_maps::resolve_stack_trace_handler;
+pub(super) use crate::{attach_request_id, AnalyticsApiError, AnalyticsApiState};
+pub(super) use axum::extract::{Path, Query, State};
+pub(super) use axum::http::{header, StatusCode};
+pub(super) use axum::response::{IntoResponse, Response};
+pub(super) use axum::routing::{get, post};
+pub(super) use axum::{Json, Router};
+pub(super) use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+pub(super) use ou_db_ch::{
+    all_mutable_metric_names, append_attribute_filters, bare_identifier, escape_ilike_pattern,
+    format_clickhouse_datetime, is_mutable_metric_name, parse_datetime_value, rows_with_attribute,
+    validate_and_canonicalize_timezone, ChParamType, ParamOptions, QuerySettings, Statement,
+};
+pub(super) use ou_schema_ir::{find_ch_table, ChTableDescriptor};
+pub(super) use ou_telemetry::mobile_app_telemetry::STORED_APP_INSTALL_SQL;
+pub(super) use ou_wire::copy_safe_json_value;
+pub(super) use serde::Deserialize;
+pub(super) use serde_json::{json, Map, Value};
+pub(super) use std::collections::{HashMap, HashSet};
+pub(super) use std::sync::Arc;
+pub(super) use tokio::task::JoinSet;
+pub(super) use uuid::Uuid;
+
+/// Telemetry signal descriptor binding each `/telemetry/<signal>/*` route family
+/// to its ClickHouse table and timestamp/resource columns.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SignalSpec {
+    pub(super) table: &'static str,
+    pub(super) ts_col: &'static str,
+    pub(super) resource_col: &'static str,
+    pub(super) has_retention: bool,
+}
+
+pub(super) const SIG_LOG: SignalSpec = SignalSpec {
+    table: "LogItemV3",
+    ts_col: "time",
+    resource_col: "primaryEntityId",
+    has_retention: true,
+};
+pub(super) const SIG_TRACE: SignalSpec = SignalSpec {
+    table: "SpanItemV3",
+    ts_col: "startTime",
+    resource_col: "primaryEntityId",
+    has_retention: true,
+};
+pub(super) const SIG_METRIC: SignalSpec = SignalSpec {
+    table: "MetricItemV3",
+    ts_col: "time",
+    resource_col: "primaryEntityId",
+    has_retention: true,
+};
+pub(super) const SIG_EXCEPTION: SignalSpec = SignalSpec {
+    table: "ExceptionItemV3",
+    ts_col: "time",
+    resource_col: "primaryEntityId",
+    has_retention: true,
+};
+pub(super) const SIG_SECURITY: SignalSpec = SignalSpec {
+    table: "SecurityEventItemV1",
+    ts_col: "time",
+    resource_col: "primaryEntityId",
+    has_retention: true,
+};
+pub(super) const SIG_PROFILE: SignalSpec = SignalSpec {
+    table: "ProfileItemV3",
+    ts_col: "startTime",
+    resource_col: "primaryEntityId",
+    has_retention: true,
+};
+pub(super) const SIG_PROFILE_SAMPLE: SignalSpec = SignalSpec {
+    table: "ProfileSampleItemV3",
+    ts_col: "time",
+    resource_col: "primaryEntityId",
+    has_retention: true,
+};
+
+/// Builds the complete `TelemetryAPI` Axum router (all `/telemetry/*` and
+/// `/network-traffic/*` endpoints). `/telemetry/service-dependency-timeseries`,
+/// `/telemetry/service-operational-status` and `/receiving-gaps` are Node's
+/// BaseAPI routes, not `TelemetryAPI`'s: `ou_domain_platform` answers them.
+pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
+    Router::new()
+        // Attributes & Hashed Address Search
+        .route("/telemetry/logs/get-attributes", post(logs_get_attributes))
+        .route(
+            "/telemetry/logs/get-attribute-values",
+            post(logs_get_attribute_values),
+        )
+        .route(
+            "/telemetry/logs/hashed-address-search",
+            post(logs_hashed_address_search),
+        )
+        .route(
+            "/telemetry/metrics/get-attributes",
+            post(metrics_get_attributes),
+        )
+        .route(
+            "/telemetry/metrics/get-attribute-values",
+            post(metrics_get_attribute_values),
+        )
+        .route(
+            "/telemetry/traces/get-attributes",
+            post(traces_get_attributes),
+        )
+        .route(
+            "/telemetry/traces/get-attribute-values",
+            post(traces_get_attribute_values),
+        )
+        .route(
+            "/telemetry/traces/hashed-address-search",
+            post(traces_hashed_address_search),
+        )
+        .route(
+            "/telemetry/exceptions/get-attributes",
+            post(exceptions_get_attributes),
+        )
+        .route(
+            "/telemetry/exceptions/get-attribute-values",
+            post(exceptions_get_attribute_values),
+        )
+        .route(
+            "/telemetry/exceptions/hashed-address-search",
+            post(exceptions_hashed_address_search),
+        )
+        .route(
+            "/telemetry/security-events/get-attributes",
+            post(security_events_get_attributes),
+        )
+        .route(
+            "/telemetry/security-events/get-attribute-values",
+            post(security_events_get_attribute_values),
+        )
+        .route(
+            "/telemetry/profiles/get-attributes",
+            post(profiles_get_attributes),
+        )
+        // Logs
+        .route("/telemetry/logs/histogram", post(logs_histogram))
+        .route("/telemetry/logs/facets", post(logs_facets))
+        .route("/telemetry/logs/analytics", post(logs_analytics))
+        .route("/telemetry/logs/error-patterns", post(logs_error_patterns))
+        .route(
+            "/telemetry/logs/error-pattern-correlation",
+            post(logs_error_pattern_correlation),
+        )
+        .route("/telemetry/logs/export", post(logs_export))
+        .route("/telemetry/logs/context", post(logs_context))
+        .route(
+            "/telemetry/logs/drop-filter-estimate",
+            post(logs_drop_filter_estimate),
+        )
+        .route(
+            "/telemetry/logs/monitor-preview",
+            post(logs_monitor_preview),
+        )
+        // Traces
+        .route("/telemetry/traces/histogram", post(traces_histogram))
+        .route("/telemetry/traces/health", post(traces_health))
+        .route("/telemetry/traces/facets", post(traces_facets))
+        .route("/telemetry/traces/analytics", post(traces_analytics))
+        .route(
+            "/telemetry/traces/session-count",
+            post(traces_session_count),
+        )
+        .route(
+            "/telemetry/traces/monitor-preview",
+            post(traces_monitor_preview),
+        )
+        // LLM Observability
+        .route("/telemetry/llm/conversations", post(llm_conversations))
+        .route("/telemetry/llm/conversation", post(llm_conversation))
+        .route("/telemetry/llm/answer-stats", post(llm_answer_stats))
+        .route("/telemetry/llm/metric-usage", post(llm_metric_usage))
+        .route("/telemetry/llm/usage", post(llm_usage))
+        .route("/telemetry/llm/setup-check", post(llm_setup_check))
+        // Metrics
+        .route("/telemetry/metrics/facets", post(metrics_facets))
+        .route(
+            "/telemetry/metrics/has-exemplars",
+            post(metrics_has_exemplars),
+        )
+        .route("/telemetry/metrics/for-trace", post(metrics_for_trace))
+        // Exceptions
+        .route(
+            "/telemetry/exceptions/histogram",
+            post(exceptions_histogram),
+        )
+        .route("/telemetry/exceptions/facets", post(exceptions_facets))
+        .route(
+            "/telemetry/exceptions/session-count",
+            post(exceptions_session_count),
+        )
+        .route(
+            "/telemetry/exceptions/resolve-stack-trace",
+            post(resolve_stack_trace_handler),
+        )
+        .route(
+            "/telemetry/exceptions/monitor-preview",
+            post(exceptions_monitor_preview),
+        )
+        .route(
+            "/telemetry/exceptions/monitor-preview/list",
+            post(exceptions_monitor_preview_list),
+        )
+        // Profiles
+        .route("/telemetry/profiles/flamegraph", post(profiles_flamegraph))
+        .route(
+            "/telemetry/profiles/function-list",
+            post(profiles_function_list),
+        )
+        .route(
+            "/telemetry/profiles/service-hot-spots",
+            post(profiles_service_hot_spots),
+        )
+        .route(
+            "/telemetry/profiles/service-activity",
+            post(profiles_service_activity),
+        )
+        .route(
+            "/telemetry/profiles/{profileId}/pprof",
+            get(profiles_get_pprof),
+        )
+        .route(
+            "/telemetry/profiles/diff-flamegraph",
+            post(profiles_diff_flamegraph),
+        )
+        .route(
+            "/telemetry/profiles/function-focus",
+            post(profiles_function_focus),
+        )
+        .route("/telemetry/profiles/breakdown", post(profiles_breakdown))
+        .route(
+            "/telemetry/profiles/function-comparison",
+            post(profiles_function_comparison),
+        )
+        .route(
+            "/telemetry/profiles/profile-types",
+            post(profiles_profile_types),
+        )
+        .route(
+            "/telemetry/profiles/monitor-preview",
+            post(profiles_monitor_preview),
+        )
+        .route(
+            "/telemetry/profiles/trace-presence",
+            post(profiles_trace_presence),
+        )
+        // RUM Session Replay
+        .route("/telemetry/rum/session-replay/list", post(rum_replay_list))
+        .route(
+            "/telemetry/rum/session-replay/summaries",
+            post(rum_replay_summaries),
+        )
+        .route(
+            "/telemetry/rum/session-replay/resolve",
+            post(rum_replay_resolve),
+        )
+        .route(
+            "/telemetry/rum/session-replay/users",
+            post(rum_replay_users),
+        )
+        .route(
+            "/telemetry/rum/session-replay/user-flow",
+            post(rum_replay_user_flow),
+        )
+        .route(
+            "/telemetry/rum/session-replay/manifest",
+            post(rum_replay_manifest),
+        )
+        .route(
+            "/telemetry/rum/session-replay/chunks",
+            post(rum_replay_chunks),
+        )
+        .route(
+            "/telemetry/rum/session-replay/heartbeat",
+            post(rum_replay_heartbeat),
+        )
+        .route(
+            "/telemetry/rum/session-replay/ingest-status",
+            post(rum_replay_ingest_status),
+        )
+        .route(
+            "/telemetry/rum/session-replay/views",
+            post(rum_replay_views),
+        )
+        .route(
+            "/telemetry/rum/session-replay/for-exception",
+            post(rum_replay_for_exception),
+        )
+        .route(
+            "/telemetry/rum/session-replay/target",
+            post(rum_replay_target),
+        )
+        // RUM Product Analytics
+        .route(
+            "/telemetry/rum/product-analytics/summary",
+            post(rum_pa_summary),
+        )
+        .route("/telemetry/rum/product-analytics/trend", post(rum_pa_trend))
+        .route(
+            "/telemetry/rum/product-analytics/breakdown",
+            post(rum_pa_breakdown),
+        )
+        .route(
+            "/telemetry/rum/product-analytics/people",
+            post(rum_pa_people),
+        )
+        .route(
+            "/telemetry/rum/product-analytics/person",
+            post(rum_pa_person),
+        )
+        .route(
+            "/telemetry/rum/product-analytics/event-names",
+            post(rum_pa_event_names),
+        )
+        .route(
+            "/telemetry/rum/product-analytics/event-trend",
+            post(rum_pa_event_trend),
+        )
+        .route(
+            "/telemetry/rum/product-analytics/event-breakdown",
+            post(rum_pa_event_breakdown),
+        )
+        .route(
+            "/telemetry/rum/product-analytics/event-properties",
+            post(rum_pa_event_properties),
+        )
+        .route(
+            "/telemetry/rum/product-analytics/funnel",
+            post(rum_pa_funnel),
+        )
+        .route(
+            "/telemetry/rum/product-analytics/retention",
+            post(rum_pa_retention),
+        )
+        // Network Traffic
+        .route("/network-traffic/summary", post(network_traffic::summary))
+        .route(
+            "/network-traffic/find-address",
+            post(network_traffic::find_address),
+        )
+        .route(
+            "/network-traffic/usage-summary",
+            post(network_traffic_usage_summary),
+        )
+        .route(
+            "/network-traffic/usage-list",
+            post(network_traffic_usage_list),
+        )
+        .with_state(state)
+        .layer(axum::middleware::from_fn(attach_request_id))
+}
+
+// ============================================================================
+// Shared Scoping, Filtering, Parsing & SQL Building Helpers
+// ============================================================================
+
+pub(super) struct ScopedSignalRequest {
+    pub(super) project_id: String,
+    pub(super) service_filter: TelemetryServiceFilter,
+    pub(super) resource_scopes: Vec<Value>,
+    pub(super) body: Map<String, Value>,
+    pub(super) start: DateTime<Utc>,
+    pub(super) end: DateTime<Utc>,
+}
+
+pub(super) async fn prepare_signal_request_with_default_hours(
+    headers: &RequestCaller,
+    raw_body: Value,
+    sig: SignalSpec,
+    default_lookback_hours: i64,
+) -> Result<ScopedSignalRequest, AnalyticsApiError> {
+    let (project_id, scope) =
+        authorize_guarded_read(headers, Some(&raw_body), sig.table, "Invalid Project ID").await?;
+
+    let safe = copy_safe_json_value(&raw_body);
+    let body = safe.as_object().cloned().unwrap_or_default();
+
+    let requested = extract_opt_string_vec(&body, "serviceIds")
+        .or_else(|| extract_opt_string_vec(&body, "telemetryServiceIds"))
+        .or_else(|| extract_opt_string_vec(&body, "rumApplicationIds"))
+        .or_else(|| extract_opt_string_vec(&body, "networkDeviceIds"));
+    let excluded = extract_opt_string_vec(&body, "excludedServiceIds");
+    let service_filter = scope.to_service_filter(requested.as_deref(), excluded.as_deref());
+
+    let resource_scopes = if matches!(sig.table, "LogItemV3" | "SpanItemV3" | "ExceptionItemV3")
+        && (body.contains_key(RESOURCE_FILTERS_KEY)
+            || body.contains_key(EXCLUDED_RESOURCE_FILTERS_KEY))
+    {
+        resolve_resource_entity_scopes(
+            body.get(RESOURCE_FILTERS_KEY),
+            body.get(EXCLUDED_RESOURCE_FILTERS_KEY),
+            headers.pg_pool(),
+            Some(&project_id),
+        )
+        .await
+    } else {
+        Vec::new()
+    };
+
+    let now = Utc::now();
+    let end = body
+        .get("endTime")
+        .or_else(|| body.get("endsAt"))
+        .or_else(|| body.get("endDate"))
+        .and_then(|v| parse_datetime_value(v).ok())
+        .unwrap_or(now);
+    let start = body
+        .get("startTime")
+        .or_else(|| body.get("startsAt"))
+        .or_else(|| body.get("startDate"))
+        .and_then(|v| parse_datetime_value(v).ok())
+        .unwrap_or_else(|| end - ChronoDuration::hours(default_lookback_hours));
+
+    Ok(ScopedSignalRequest {
+        project_id,
+        service_filter,
+        resource_scopes,
+        body,
+        start,
+        end,
+    })
+}
+
+pub(super) async fn prepare_signal_request(
+    headers: &RequestCaller,
+    raw_body: Value,
+    sig: SignalSpec,
+) -> Result<ScopedSignalRequest, AnalyticsApiError> {
+    prepare_signal_request_with_default_hours(headers, raw_body, sig, 1).await
+}
+
+/// The project a read of `table`'s signal names, and what of it the caller
+/// may read, refused as Node refuses a read on its guarded routes (telemetry,
+/// Prometheus and Loki).
+pub(crate) async fn authorize_guarded_read(
+    headers: &RequestCaller,
+    body: Option<&Value>,
+    table: &str,
+    no_project: &str,
+) -> Result<(String, TelemetryReadScope), AnalyticsApiError> {
+    let (_caller, project_id, scope) =
+        authorize_guarded_caller(headers, body, table, no_project).await?;
+    Ok((project_id, scope))
+}
+
+/// Like [`authorize_guarded_read`], also returning the resolved [`CallerContext`].
+pub(crate) async fn authorize_guarded_caller(
+    headers: &RequestCaller,
+    body: Option<&Value>,
+    table: &str,
+    no_project: &str,
+) -> Result<(CallerContext, String, TelemetryReadScope), AnalyticsApiError> {
+    let table = schema_table(table)?;
+    let caller = headers.caller_for(body, table, OperationKind::Read).await?;
+    authorize_guarded_reader(caller, table, no_project)
+}
+
+/// [`authorize_guarded_caller`] for a caller already told apart: a route that answers
+/// `UserMiddleware`'s own refusals before anything else holds the caller to `table`'s read
+/// scope later.
+pub(crate) fn authorize_guarded_reader(
+    caller: CallerContext,
+    table: &ChTableDescriptor,
+    no_project: &str,
+) -> Result<(CallerContext, String, TelemetryReadScope), AnalyticsApiError> {
+    if caller.is_anonymous() {
+        return Err(AnalyticsApiError::NotAuthenticated(
+            AUTHENTICATION_REQUIRED_MESSAGE.into(),
+        ));
+    }
+    if caller.tenant_id.is_none() && !(caller.is_root || caller.is_master_admin) {
+        return Err(AnalyticsApiError::NotAuthorized(
+            "Project ID is required to access this resource.".into(),
+        ));
+    }
+    let mut dummy_query = Map::new();
+    let scope =
+        authorize_and_scope_query(&caller, table, OperationKind::Read, &mut dummy_query, &[])
+            .map_err(|_| refused_as_nodes_guard(&caller))?;
+    let project_id = caller
+        .tenant_id
+        .clone()
+        .ok_or(AnalyticsApiError::BadData(no_project.to_string()))?;
+    Ok((caller, project_id, scope))
+}
+
+pub(super) const AUTHENTICATION_REQUIRED_MESSAGE: &str =
+    "Authentication required. Please sign in to access this resource.";
+
+pub(super) fn refused_as_nodes_guard(caller: &CallerContext) -> AnalyticsApiError {
+    AnalyticsApiError::NotAuthorized(
+        if caller.permissions.is_empty() {
+            "You do not have permission to access this project."
+        } else {
+            "You do not have the required permission to perform this action."
+        }
+        .into(),
+    )
+}
+
+pub(crate) fn json_to_u64(v: Option<&Value>) -> u64 {
+    match v {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .or_else(|| n.as_i64().map(|i| i.max(0) as u64))
+            .or_else(|| n.as_f64().map(|f| f.max(0.0) as u64))
+            .unwrap_or(0),
+        Some(Value::String(s)) => s.trim().parse::<u64>().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+pub(crate) fn json_to_i64(v: Option<&Value>) -> Option<i64> {
+    match v {
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()))
+            .or_else(|| n.as_f64().map(|f| f as i64)),
+        Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+pub(crate) fn json_to_f64(v: Option<&Value>) -> f64 {
+    match v {
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
+        Some(Value::String(s)) => s.trim().parse::<f64>().unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+pub(crate) fn extract_opt_string_vec(body: &Map<String, Value>, key: &str) -> Option<Vec<String>> {
+    body.get(key).and_then(Value::as_array).map(|arr| {
+        arr.iter()
+            .filter_map(|v| {
+                v.as_str().or_else(|| {
+                    v.as_object()
+                        .and_then(|o| o.get("value"))
+                        .and_then(Value::as_str)
+                })
+            })
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect()
+    })
+}
+
+pub(super) fn extract_group_by_vec(body: &Map<String, Value>) -> Vec<String> {
+    match body.get("groupBy") {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect(),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                vec![trimmed.to_string()]
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn validate_attribute_key(key: &str) -> Result<(), ou_db_ch::ClickHouseError> {
+    if key.is_empty() || key.len() > 256 || key.contains('\0') {
+        return Err(ou_db_ch::ClickHouseError::BadQuery(format!(
+            "Invalid attribute key: {key:?}"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn format_bucket_iso(val: Option<&Value>) -> String {
+    val.and_then(|v| parse_datetime_value(v).ok())
+        .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+        .unwrap_or_else(|| val.and_then(Value::as_str).unwrap_or("").to_string())
+}
+
+/// Computes Node's default histogram bucket size in minutes (`computeDefaultBucketSize`).
+pub(super) fn compute_bucket_minutes(
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    requested: Option<u64>,
+) -> u64 {
+    if let Some(m) = requested.filter(|&v| v > 0) {
+        return m.clamp(1, 30 * 1440);
+    }
+    let span_mins = ((end - start).num_seconds().max(60) as u64) / 60;
+    if span_mins <= 60 {
+        1
+    } else if span_mins <= 360 {
+        5
+    } else if span_mins <= 1440 {
+        15
+    } else if span_mins <= 10_080 {
+        60
+    } else if span_mins <= 43_200 {
+        360
+    } else {
+        1440
+    }
+}
+
+pub(super) fn bucket_timezone_opt(
+    body: &Map<String, Value>,
+    bucket_minutes: u64,
+) -> Option<String> {
+    if bucket_minutes < 1440 {
+        return None;
+    }
+    let raw = body
+        .get("timezone")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    validate_and_canonicalize_timezone(raw).ok()
+}
+
+pub(super) fn bucket_sql_expr(ts_col: &str, bucket_minutes: u64, tz: Option<&str>) -> String {
+    if bucket_minutes >= 1440 {
+        if let Some(t) = tz {
+            let safe_tz = t.replace('\'', "");
+            return format!("toStartOfDay({ts_col}, '{safe_tz}')");
+        }
+    }
+    format!("toStartOfInterval({ts_col}, INTERVAL {bucket_minutes} MINUTE)")
+}
+
+pub(super) fn append_common_where(
+    stmt: &mut Statement,
+    sig: SignalSpec,
+    req: &ScopedSignalRequest,
+) -> Result<(), AnalyticsApiError> {
+    stmt.push_sql(" WHERE projectId = ");
+    stmt.push_param(ChParamType::String, req.project_id.clone());
+    stmt.push_sql(&format!(" AND {} >= ", sig.ts_col));
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(req.start));
+    stmt.push_sql(&format!(" AND {} <= ", sig.ts_col));
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(req.end));
+    if sig.has_retention {
+        stmt.push_sql(" AND retentionDate >= now()");
+    }
+    req.service_filter
+        .append_to_statement(stmt, sig.resource_col);
+    if !req.resource_scopes.is_empty() {
+        append_resource_scopes_to_statement(stmt, &req.resource_scopes);
+    }
+    if let Some(ek) = extract_opt_string_vec(&req.body, "entityKeys").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND hasAny(entityKeys, ");
+        stmt.push_text_array_param(&ek, ParamOptions::plain());
+        stmt.push_sql(")");
+    }
+    if let Some(attrs) = req.body.get("attributes").and_then(Value::as_object) {
+        append_attribute_filters(stmt, attrs, validate_attribute_key)?;
+    }
+    Ok(())
+}
+
+/// Appends all Log viewer filter predicates (`severityTexts`, `excludedSeverityTexts`,
+/// `bodySearchText`, `traceIds`, `spanIds`, `sessionIds`).
+pub(super) fn append_log_filters(stmt: &mut Statement, body: &Map<String, Value>) {
+    if let Some(sevs) = extract_opt_string_vec(body, "severityTexts").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND severityText IN ");
+        stmt.push_text_array_param(&sevs, ParamOptions::plain());
+    }
+    if let Some(ex) =
+        extract_opt_string_vec(body, "excludedSeverityTexts").filter(|v| !v.is_empty())
+    {
+        stmt.push_sql(" AND severityText NOT IN ");
+        stmt.push_text_array_param(&ex, ParamOptions::plain());
+    }
+    if let Some(search) = body
+        .get("bodySearchText")
+        .or_else(|| body.get("body"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        stmt.push_sql(" AND body ILIKE ");
+        stmt.push_text_param(
+            &format!("%{}%", escape_ilike_pattern(search)),
+            ParamOptions::plain(),
+        );
+    }
+    if let Some(tids) = extract_opt_string_vec(body, "traceIds").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND traceId IN ");
+        stmt.push_text_array_param(&tids, ParamOptions::plain());
+    }
+    if let Some(sids) = extract_opt_string_vec(body, "spanIds").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND spanId IN ");
+        stmt.push_text_array_param(&sids, ParamOptions::plain());
+    }
+    if let Some(sess) = extract_opt_string_vec(body, "sessionIds").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND sessionId IN ");
+        stmt.push_text_array_param(&sess, ParamOptions::plain());
+    }
+}
+
+/// Appends all Trace viewer filter predicates (`parseTraceFilterBody`).
+pub(super) fn append_trace_filters(
+    stmt: &mut Statement,
+    body: &Map<String, Value>,
+) -> Result<(), AnalyticsApiError> {
+    append_trace_status_filters(stmt, body);
+
+    if let Some(kinds) = extract_opt_string_vec(body, "spanKinds").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND kind IN ");
+        stmt.push_text_array_param(&kinds, ParamOptions::plain());
+    }
+    if let Some(ex) = extract_opt_string_vec(body, "excludedSpanKinds").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND kind NOT IN ");
+        stmt.push_text_array_param(&ex, ParamOptions::plain());
+    }
+    if let Some(names) = extract_opt_string_vec(body, "spanNames").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND name IN ");
+        stmt.push_text_array_param(&names, ParamOptions::plain());
+    }
+    if let Some(ex) = extract_opt_string_vec(body, "excludedSpanNames").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND name NOT IN ");
+        stmt.push_text_array_param(&ex, ParamOptions::plain());
+    }
+    if let Some(searches) =
+        extract_opt_string_vec(body, "spanNameSearches").filter(|v| !v.is_empty())
+    {
+        stmt.push_sql(" AND (");
+        for (idx, term) in searches.iter().take(10).enumerate() {
+            if idx > 0 {
+                stmt.push_sql(" OR ");
+            }
+            stmt.push_sql("name ILIKE ");
+            stmt.push_text_param(
+                &format!("%{}%", escape_ilike_pattern(term)),
+                ParamOptions::plain(),
+            );
+        }
+        stmt.push_sql(")");
+    }
+    if let Some(s) = body
+        .get("nameSearchText")
+        .or_else(|| body.get("spanName"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        stmt.push_sql(" AND name ILIKE ");
+        stmt.push_text_param(
+            &format!("%{}%", escape_ilike_pattern(s)),
+            ParamOptions::plain(),
+        );
+    }
+    if let Some(s) = body
+        .get("statusMessageSearchText")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        stmt.push_sql(" AND statusMessage ILIKE ");
+        stmt.push_text_param(
+            &format!("%{}%", escape_ilike_pattern(s)),
+            ParamOptions::plain(),
+        );
+    }
+    if let Some(msgs) = extract_opt_string_vec(body, "statusMessages").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND statusMessage IN ");
+        stmt.push_text_array_param(&msgs, ParamOptions::plain());
+    }
+    if let Some(tids) = extract_opt_string_vec(body, "traceIds").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND traceId IN ");
+        stmt.push_text_array_param(&tids, ParamOptions::plain());
+    }
+    if let Some(sids) = extract_opt_string_vec(body, "spanIds").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND spanId IN ");
+        stmt.push_text_array_param(&sids, ParamOptions::plain());
+    }
+    if let Some(has_exc) = body.get("hasException").and_then(Value::as_bool) {
+        stmt.push_sql(if has_exc {
+            " AND hasException = true"
+        } else {
+            " AND hasException = false"
+        });
+    }
+    if body.get("rootOnly").and_then(Value::as_bool) == Some(true) {
+        stmt.push_sql(" AND isRootSpan = true");
+    }
+    if body.get("entryOnly").and_then(Value::as_bool) == Some(true) {
+        stmt.push_sql(" AND isEntrySpan = true");
+    }
+    if let Some(min_ns) = json_to_i64(body.get("minDurationNano")) {
+        stmt.push_sql(" AND durationUnixNano > ");
+        stmt.push_param(ChParamType::Int64, min_ns.to_string());
+    }
+    if let Some(at_least) = json_to_i64(body.get("atLeastDurationNano")) {
+        stmt.push_sql(" AND durationUnixNano >= ");
+        stmt.push_param(ChParamType::Int64, at_least.to_string());
+    }
+    if let Some(max_ns) = json_to_i64(body.get("maxDurationNano")) {
+        stmt.push_sql(" AND durationUnixNano < ");
+        stmt.push_param(ChParamType::Int64, max_ns.to_string());
+    }
+    if let Some(at_most) = json_to_i64(body.get("atMostDurationNano")) {
+        stmt.push_sql(" AND durationUnixNano <= ");
+        stmt.push_param(ChParamType::Int64, at_most.to_string());
+    }
+    if let Some(exact_ns) = json_to_i64(body.get("exactDurationNano")) {
+        stmt.push_sql(" AND durationUnixNano = ");
+        stmt.push_param(ChParamType::Int64, exact_ns.to_string());
+    }
+    if let Some(min_ms) = body
+        .get("minimumDurationInMs")
+        .and_then(|v| v.as_f64().filter(|f| f.is_finite() && *f > 0.0))
+    {
+        let min_ns = (min_ms * 1_000_000.0) as i64;
+        stmt.push_sql(" AND durationUnixNano >= ");
+        stmt.push_param(ChParamType::Int64, min_ns.to_string());
+    }
+    if let Some(searches) = body.get("attributeSearches").and_then(Value::as_object) {
+        for (k, v) in searches {
+            let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            validate_attribute_key(k)?;
+            stmt.push_sql(" AND ");
+            stmt.append(&rows_with_attribute(k));
+            stmt.push_sql(" AND attributes[");
+            stmt.push_text_param(k, ParamOptions::plain());
+            stmt.push_sql("] ILIKE ");
+            stmt.push_text_param(
+                &format!("%{}%", escape_ilike_pattern(s)),
+                ParamOptions::plain(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Appends all Exception viewer filter predicates (`exceptionTypes`, `excludedExceptionTypes`,
+/// `environments`, `excludedEnvironments`, `fingerprints`, `traceIds`, `escaped`, `messageSearchText`).
+pub(super) fn append_exception_filters(stmt: &mut Statement, body: &Map<String, Value>) {
+    if let Some(types) = extract_opt_string_vec(body, "exceptionTypes").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND exceptionType IN ");
+        stmt.push_text_array_param(&types, ParamOptions::plain());
+    }
+    if let Some(ex) =
+        extract_opt_string_vec(body, "excludedExceptionTypes").filter(|v| !v.is_empty())
+    {
+        stmt.push_sql(" AND exceptionType NOT IN ");
+        stmt.push_text_array_param(&ex, ParamOptions::plain());
+    }
+    if let Some(envs) = extract_opt_string_vec(body, "environments").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND environment IN ");
+        stmt.push_text_array_param(&envs, ParamOptions::plain());
+    }
+    if let Some(ex) = extract_opt_string_vec(body, "excludedEnvironments").filter(|v| !v.is_empty())
+    {
+        stmt.push_sql(" AND environment NOT IN ");
+        stmt.push_text_array_param(&ex, ParamOptions::plain());
+    }
+    if let Some(fps) = extract_opt_string_vec(body, "fingerprints").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND fingerprint IN ");
+        stmt.push_text_array_param(&fps, ParamOptions::plain());
+    }
+    if let Some(tids) = extract_opt_string_vec(body, "traceIds").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND traceId IN ");
+        stmt.push_text_array_param(&tids, ParamOptions::plain());
+    }
+    if let Some(escaped) = body
+        .get("escaped")
+        .or_else(|| body.get("unhandledOnly"))
+        .and_then(Value::as_bool)
+    {
+        stmt.push_sql(if escaped {
+            " AND escaped = true"
+        } else {
+            " AND (escaped = false OR isNull(escaped))"
+        });
+    }
+    if let Some(msg) = body
+        .get("messageSearchText")
+        .or_else(|| body.get("message"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        stmt.push_sql(" AND message ILIKE ");
+        stmt.push_text_param(
+            &format!("%{}%", escape_ilike_pattern(msg)),
+            ParamOptions::plain(),
+        );
+    }
+}
+
+pub(super) fn append_metric_filters(stmt: &mut Statement, body: &Map<String, Value>) {
+    if let Some(names) = extract_opt_string_vec(body, "metricNames").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND name IN ");
+        stmt.push_text_array_param(&names, ParamOptions::plain());
+    }
+}
+
+pub(super) fn append_originals_only(stmt: &mut Statement, sig: SignalSpec) {
+    if sig.table == SIG_EXCEPTION.table {
+        stmt.push_sql(" AND duplicateOf = ''");
+    }
+}
+
+pub(super) fn append_signal_filters(
+    stmt: &mut Statement,
+    sig: SignalSpec,
+    body: &Map<String, Value>,
+) -> Result<(), AnalyticsApiError> {
+    match sig.table {
+        "LogItemV3" => append_log_filters(stmt, body),
+        "SpanItemV3" => append_trace_filters(stmt, body)?,
+        "ExceptionItemV3" => append_exception_filters(stmt, body),
+        "MetricItemV3" => append_metric_filters(stmt, body),
+        _ => {}
+    }
+    Ok(())
+}

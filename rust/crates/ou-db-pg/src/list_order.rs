@@ -57,7 +57,7 @@ pub struct ListOrderChange {
 /// JavaScript's `trim()`: its white space and line terminators, which are Unicode's white
 /// space without U+0085, and U+FEFF.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()))
+    ou_config::js::trim(text)
 }
 
 /// JavaScript's `Number(text)`, of text that is not blank: a decimal, or a `0x` / `0o` / `0b`

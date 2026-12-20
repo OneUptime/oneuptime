@@ -1,0 +1,2665 @@
+{
+  "setupTestRuleId": "acf2a37e-301a-46de-87c7-d4343f3a8445",
+  "recommendedRuleIds": [
+    "acf2a37e-301a-46de-87c7-d4343f3a8445",
+    "c6b500e1-8b3c-4be3-b303-ef90a0355345",
+    "e16d3ff9-32d3-4180-b4fc-c3c2fd4ca835",
+    "1e112332-583d-4fd9-b688-9b5d715d5896",
+    "aee4cdc7-f786-4023-a636-135397c6ff49",
+    "deeb8c3e-02d1-465e-bc88-83b49be848b5",
+    "738efe94-2259-4435-b346-f52c488409a0",
+    "bbfee430-70b5-4d88-83aa-ef34aca8a8aa",
+    "e431079d-c7d4-4ae3-9bfc-b6407f2697b8",
+    "0a8c9dcc-c2b4-46a0-8b41-8ac0c8b532a1",
+    "3d89d3d5-2b7e-4650-bee7-dac72b6704c3",
+    "388b42f9-2239-40bb-bf1a-2a476ad099c0",
+    "066bf906-3932-4e5d-9920-131825734ea0",
+    "2917bec0-2331-4e59-bdd4-a81211529156",
+    "cfdf6ad4-7138-4201-8a1c-6bf962335cee",
+    "68d61e5d-79d2-4f41-8c1b-c017f6d0bd52",
+    "866b7566-304e-442b-b1ad-ca08264af493",
+    "37aac329-ce8b-4ced-9255-4ae49d564451",
+    "fe1afb71-1434-444c-8091-baa8f5b83d1f",
+    "1ce3af71-a3d5-409a-b477-34e4a734aa83",
+    "44e60520-facd-443a-bf1f-8c741819be91",
+    "f18675fc-8708-44ff-9393-13e9c15250c0",
+    "a3d31a45-a620-48d2-895e-84b44f834b65",
+    "48612a6d-c4b3-4ffb-a5da-0bc4e1e8a45b",
+    "51a51214-ca6e-43bc-b9ba-abf06cf4a135",
+    "d281b129-d12e-44e7-9b5b-957029e9a5a8",
+    "2d9c0872-c111-4db5-8651-33621280dcff"
+  ],
+  "rules": [
+    {
+      "id": "acf2a37e-301a-46de-87c7-d4343f3a8445",
+      "title": "Brute force from one IP address",
+      "description": "Ten or more failed sign-ins from the same IP address within five minutes: someone guessing passwords.",
+      "sigmaRuleYaml": "title: Brute force from one IP address\nid: acf2a37e-301a-46de-87c7-d4343f3a8445\ndescription: Many failed sign-ins from one IP address in a short time.\nlevel: high\ntags:\n  - attack.credential_access\n  - attack.t1110.001\ndetection:\n  selection:\n    className: Authentication\n    statusName: Failure\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalIp",
+      "distinctCountField": null,
+      "matchCountThreshold": 10,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "signin-success-after-failures",
+          "phase": "Confirm",
+          "text": "Check whether any sign-in from the same address succeeded during or after the failures."
+        },
+        {
+          "id": "reset-signed-in-accounts",
+          "phase": "Contain",
+          "text": "Reset the password of every account that signed in from the same address, and end its sessions."
+        },
+        {
+          "id": "mfa-and-lockout",
+          "phase": "Fix",
+          "text": "Make sure every account it went after uses MFA, and lock an account out after repeated failed sign-ins."
+        }
+      ]
+    },
+    {
+      "id": "c6b500e1-8b3c-4be3-b303-ef90a0355345",
+      "title": "Password spraying",
+      "description": "One IP address failing to sign in as five or more different accounts within ten minutes: one common password tried against many users.",
+      "sigmaRuleYaml": "title: Password spraying\nid: c6b500e1-8b3c-4be3-b303-ef90a0355345\ndescription: One IP address failing to sign in as many different accounts.\nlevel: high\ntags:\n  - attack.credential_access\n  - attack.t1110.003\ndetection:\n  selection:\n    className: Authentication\n    statusName: Failure\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 10,
+      "groupByField": "principalIp",
+      "distinctCountField": "principalUser",
+      "matchCountThreshold": 5,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "spray-accounts-signed-in",
+          "phase": "Confirm",
+          "text": "List the accounts it tried, and check whether any of them signed in successfully afterwards."
+        },
+        {
+          "id": "reset-signed-in-accounts",
+          "phase": "Contain",
+          "text": "Reset the password of every account that signed in from the same address, and end its sessions."
+        },
+        {
+          "id": "ban-weak-passwords",
+          "phase": "Fix",
+          "text": "Block common and breached passwords, and require MFA for every account."
+        }
+      ]
+    },
+    {
+      "id": "e16d3ff9-32d3-4180-b4fc-c3c2fd4ca835",
+      "title": "Repeated failed sign-ins for one account",
+      "description": "Fifteen or more failed sign-ins for the same account within fifteen minutes, from wherever they come: a targeted guessing attack, or a stolen password being tried.",
+      "sigmaRuleYaml": "title: Repeated failed sign-ins for one account\nid: e16d3ff9-32d3-4180-b4fc-c3c2fd4ca835\ndescription: Many failed sign-ins for one account in a short time.\nlevel: medium\ntags:\n  - attack.credential_access\n  - attack.t1110\ndetection:\n  selection:\n    className: Authentication\n    statusName: Failure\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 15,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 15,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "ask-owner-was-signing-in",
+          "phase": "Confirm",
+          "text": "Ask the account's owner whether they were trying to sign in, and from where."
+        },
+        {
+          "id": "check-failed-signin-sources",
+          "phase": "Confirm",
+          "text": "Check where the failed sign-ins came from: one address, or many at once."
+        },
+        {
+          "id": "mfa-and-lockout",
+          "phase": "Fix",
+          "text": "Make sure every account it went after uses MFA, and lock an account out after repeated failed sign-ins."
+        }
+      ]
+    },
+    {
+      "id": "dfcaef4f-07f2-438d-a869-4db25e1a1fc0",
+      "title": "MFA push fatigue",
+      "description": "Five or more Okta push challenges sent to one person within ten minutes: an attacker with the password hoping they tap Approve.",
+      "sigmaRuleYaml": "title: MFA push fatigue\nid: dfcaef4f-07f2-438d-a869-4db25e1a1fc0\ndescription: Many MFA push challenges sent to one person in a short time.\nlevel: high\ntags:\n  - attack.credential_access\n  - attack.t1621\ndetection:\n  selection:\n    eventType: system.push.send_factor_verify_push\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 10,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 5,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "ask-owner-approved-push",
+          "phase": "Confirm",
+          "text": "Ask the account's owner whether they approved a sign-in they did not start."
+        },
+        {
+          "id": "reset-password-end-sessions",
+          "phase": "Contain",
+          "text": "If the sign-in was not the owner's, reset the account's password and end every session it has."
+        },
+        {
+          "id": "mfa-number-matching",
+          "phase": "Fix",
+          "text": "Move the account to number matching or a phishing-resistant factor, and limit how many pushes can be sent."
+        }
+      ]
+    },
+    {
+      "id": "6096316d-9af5-4ed4-9b00-5e61f9f0d3de",
+      "title": "MFA push rejected or reported",
+      "description": "Somebody rejected an Okta push they did not start, or reported the sign-in as suspicious: their password is likely known to someone else.",
+      "sigmaRuleYaml": "title: MFA push rejected or reported\nid: 6096316d-9af5-4ed4-9b00-5e61f9f0d3de\ndescription: A person rejected an MFA push or reported a sign-in as suspicious.\nlevel: high\ntags:\n  - attack.credential_access\n  - attack.t1621\ndetection:\n  selection:\n    eventType:\n      - user.mfa.okta_verify.deny_push\n      - user.account.report_suspicious_activity_by_enduser\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "ask-owner-was-signing-in",
+          "phase": "Confirm",
+          "text": "Ask the account's owner whether they were trying to sign in, and from where."
+        },
+        {
+          "id": "reset-password-now",
+          "phase": "Contain",
+          "text": "Reset the account's password now: whoever started the sign-in has it."
+        },
+        {
+          "id": "mfa-number-matching",
+          "phase": "Fix",
+          "text": "Move the account to number matching or a phishing-resistant factor, and limit how many pushes can be sent."
+        }
+      ]
+    },
+    {
+      "id": "ca851016-9804-44ae-97e5-3687241e6d41",
+      "title": "Account locked out",
+      "description": "Okta locked an account after too many failed sign-ins.",
+      "sigmaRuleYaml": "title: Account locked out\nid: ca851016-9804-44ae-97e5-3687241e6d41\ndescription: An account was locked after too many failed sign-ins.\nlevel: medium\ntags:\n  - attack.credential_access\n  - attack.t1110\ndetection:\n  selection:\n    eventType: user.account.lock\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "ask-owner-was-signing-in",
+          "phase": "Confirm",
+          "text": "Ask the account's owner whether they were trying to sign in, and from where."
+        },
+        {
+          "id": "check-failed-signin-sources",
+          "phase": "Confirm",
+          "text": "Check where the failed sign-ins came from: one address, or many at once."
+        },
+        {
+          "id": "mfa-and-lockout",
+          "phase": "Fix",
+          "text": "Make sure every account it went after uses MFA, and lock an account out after repeated failed sign-ins."
+        }
+      ]
+    },
+    {
+      "id": "254307b4-0ef4-4399-8db9-6c405b16d4bb",
+      "title": "Admin privileges granted",
+      "description": "An Okta user or group was given administrator privileges. Expected during onboarding; worth a second look any other time.",
+      "sigmaRuleYaml": "title: Admin privileges granted\nid: 254307b4-0ef4-4399-8db9-6c405b16d4bb\ndescription: A user or group was given administrator privileges.\nlevel: medium\ntags:\n  - attack.persistence\n  - attack.privilege_escalation\n  - attack.t1098\ndetection:\n  selection:\n    eventType:\n      - user.account.privilege.grant\n      - group.privilege.grant\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "targetUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-grant-approved",
+          "phase": "Confirm",
+          "text": "Check who made the change, and whether a ticket or a change request asked for it."
+        },
+        {
+          "id": "remove-unapproved-admin",
+          "phase": "Contain",
+          "text": "If nobody asked for it, take the admin rights away now."
+        },
+        {
+          "id": "restrict-admin-grants",
+          "phase": "Fix",
+          "text": "Limit who can grant admin rights, and require a second person to approve it."
+        }
+      ]
+    },
+    {
+      "id": "da8d444e-14af-459d-9688-c7236c1e67c5",
+      "title": "MFA factors reset",
+      "description": "Somebody's Okta MFA factors were reset or removed. An attacker who resets them can enroll their own.",
+      "sigmaRuleYaml": "title: MFA factors reset\nid: da8d444e-14af-459d-9688-c7236c1e67c5\ndescription: A user's MFA factors were reset or removed.\nlevel: medium\ntags:\n  - attack.credential_access\n  - attack.defense_impairment\n  - attack.t1556\ndetection:\n  selection:\n    eventType:\n      - user.mfa.factor.reset_all\n      - user.mfa.factor.deactivate\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "targetUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-mfa-reset",
+          "phase": "Confirm",
+          "text": "Confirm with the account's owner and your help desk that someone asked for the MFA reset."
+        },
+        {
+          "id": "undo-mfa-reset",
+          "phase": "Contain",
+          "text": "If nobody asked for it, remove the new factors, reset the password and end every session of the account."
+        },
+        {
+          "id": "verify-before-mfa-reset",
+          "phase": "Fix",
+          "text": "Make your help desk confirm who is asking before it resets anyone's MFA."
+        }
+      ]
+    },
+    {
+      "id": "48dfd028-6a09-4efa-8a2f-8526a6cca13c",
+      "title": "API token created",
+      "description": "A new Okta API token was created. Tokens act with their creator's privileges and outlive a password change.",
+      "sigmaRuleYaml": "title: API token created\nid: 48dfd028-6a09-4efa-8a2f-8526a6cca13c\ndescription: A new API token was created.\nlevel: low\ntags:\n  - attack.persistence\n  - attack.t1098.001\ndetection:\n  selection:\n    eventType: system.api_token.create\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-token-created",
+          "phase": "Confirm",
+          "text": "Check who created the key or token, what it can do, and whether they meant to."
+        },
+        {
+          "id": "revoke-new-token",
+          "phase": "Contain",
+          "text": "If nobody meant to create it, revoke it now."
+        },
+        {
+          "id": "token-hygiene",
+          "phase": "Fix",
+          "text": "Give keys and tokens an expiry and only the access they need, and review the long-lived ones."
+        }
+      ]
+    },
+    {
+      "id": "84e62bfa-318e-437c-bc5e-6f0c225570dc",
+      "title": "Admin impersonation session started",
+      "description": "An Okta administrator started a session impersonating another user.",
+      "sigmaRuleYaml": "title: Admin impersonation session started\nid: 84e62bfa-318e-437c-bc5e-6f0c225570dc\ndescription: An administrator started a session impersonating another user.\nlevel: medium\ntags:\n  - attack.privilege_escalation\n  - attack.t1078\ndetection:\n  selection:\n    eventType: user.session.impersonation.initiate\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-impersonation",
+          "phase": "Confirm",
+          "text": "Check who started the session, and whether a support request asked for it."
+        },
+        {
+          "id": "end-impersonation",
+          "phase": "Contain",
+          "text": "If nobody asked for it, end the session and suspend the admin who started it."
+        },
+        {
+          "id": "limit-impersonation",
+          "phase": "Fix",
+          "text": "Let only a few admins impersonate users, and require a reason for each session."
+        }
+      ]
+    },
+    {
+      "id": "4eae9e9c-f247-4290-9d97-fb5042309b67",
+      "title": "Sign-in from a malicious IP address",
+      "description": "Okta ThreatInsight flagged a request from an IP address it knows to be malicious.",
+      "sigmaRuleYaml": "title: Sign-in from a malicious IP address\nid: 4eae9e9c-f247-4290-9d97-fb5042309b67\ndescription: A request came from an IP address known to be malicious.\nlevel: high\ntags:\n  - attack.initial_access\n  - attack.t1078\ndetection:\n  selection:\n    eventType: security.threat.detected\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalIp",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "ask-owner-signin-theirs",
+          "phase": "Confirm",
+          "text": "Ask the account's owner whether the sign-in was theirs. Travel or a new VPN can explain one from a new place."
+        },
+        {
+          "id": "reset-password-end-sessions",
+          "phase": "Contain",
+          "text": "If the sign-in was not the owner's, reset the account's password and end every session it has."
+        },
+        {
+          "id": "block-malicious-signins",
+          "phase": "Fix",
+          "text": "Block sign-ins from known malicious addresses with a conditional access or sign-on policy."
+        }
+      ]
+    },
+    {
+      "id": "d4663a7b-417b-4e52-a4a1-0cea57462f33",
+      "title": "New account created",
+      "description": "An account was created. Attackers add accounts to keep their access after a password reset.",
+      "sigmaRuleYaml": "title: New account created\nid: d4663a7b-417b-4e52-a4a1-0cea57462f33\ndescription: An account was created.\nlevel: low\ntags:\n  - attack.persistence\n  - attack.t1136\ndetection:\n  selection_class:\n    className: Account Change\n    activityName: Create\n  selection_okta:\n    eventType: user.lifecycle.create\n  condition: 1 of selection_*\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "targetUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-account-created",
+          "phase": "Confirm",
+          "text": "Check who created the account, and whether an onboarding ticket asked for it."
+        },
+        {
+          "id": "disable-new-account",
+          "phase": "Contain",
+          "text": "If nobody asked for the account, disable it."
+        },
+        {
+          "id": "review-new-accounts",
+          "phase": "Fix",
+          "text": "Require approval for new accounts, and review accounts nobody owns."
+        }
+      ]
+    },
+    {
+      "id": "1e112332-583d-4fd9-b688-9b5d715d5896",
+      "title": "Failed sign-ins, then a success from the same address",
+      "description": "Five or more failed sign-ins from one IP address, then one from it that worked, within ten minutes: a password that was guessed.",
+      "sigmaRuleYaml": "title: Failed sign-ins, then a success from the same address\nid: 1e112332-583d-4fd9-b688-9b5d715d5896\ndescription: Many failed sign-ins from one IP address, then one from it that worked.\nlevel: high\ntags:\n  - attack.credential_access\n  - attack.t1110\n  - attack.initial_access\n  - attack.t1078\ncorrelation:\n  type: temporal_ordered\n  rules:\n    - failed_sign_ins\n    - successful_sign_in\n  group-by:\n    - principalIp\n  timespan: 10m\n---\ntitle: Five failed sign-ins\nname: failed_sign_ins\ncorrelation:\n  type: event_count\n  rules:\n    - failed_sign_in\n  group-by:\n    - principalIp\n  timespan: 10m\n  condition:\n    gte: 5\n---\ntitle: Failed sign-in\nname: failed_sign_in\ndetection:\n  selection:\n    className: Authentication\n    statusName: Failure\n  condition: selection\n---\ntitle: Successful sign-in\nname: successful_sign_in\ndetection:\n  selection:\n    className: Authentication\n    statusName: Success\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": null,
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "ask-owner-success-theirs",
+          "phase": "Confirm",
+          "text": "Ask the account's owner whether the successful sign-in after the failures was theirs."
+        },
+        {
+          "id": "reset-password-end-sessions",
+          "phase": "Contain",
+          "text": "If the sign-in was not the owner's, reset the account's password and end every session it has."
+        },
+        {
+          "id": "mfa-and-lockout",
+          "phase": "Fix",
+          "text": "Make sure every account it went after uses MFA, and lock an account out after repeated failed sign-ins."
+        }
+      ]
+    },
+    {
+      "id": "e65a43a0-6eb3-4441-beff-ecdfc5f0b8f4",
+      "title": "Sign-in from an address the account never used",
+      "description": "An account signed in from an IP address it has not signed in from in two weeks. Expected after travel or on a new network; worth a look for admins.",
+      "sigmaRuleYaml": "title: Sign-in from an address the account never used\nid: e65a43a0-6eb3-4441-beff-ecdfc5f0b8f4\ndescription: The first sign-in of an account from an IP address in two weeks.\nlevel: low\ntags:\n  - attack.initial_access\n  - attack.t1078\ncorrelation:\n  type: new_value\n  rules:\n    - successful_sign_in\n  group-by:\n    - principalUser\n  timespan: 14d\n  condition:\n    field: principalIp\n---\ntitle: Successful sign-in\nname: successful_sign_in\ndetection:\n  selection:\n    className: Authentication\n    statusName: Success\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 15,
+      "groupByField": null,
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "ask-owner-signin-theirs",
+          "phase": "Confirm",
+          "text": "Ask the account's owner whether the sign-in was theirs. Travel or a new VPN can explain one from a new place."
+        },
+        {
+          "id": "reset-password-end-sessions",
+          "phase": "Contain",
+          "text": "If the sign-in was not the owner's, reset the account's password and end every session it has."
+        },
+        {
+          "id": "mfa-new-locations",
+          "phase": "Fix",
+          "text": "Require MFA for sign-ins from new places and new devices."
+        }
+      ]
+    },
+    {
+      "id": "99749e02-7b91-4139-96ca-fdc1ad7a0c53",
+      "title": "Okta sign-in from a new country",
+      "description": "A person signed in to Okta from a country they have not signed in from in thirty days: travel, or someone else with their password.",
+      "sigmaRuleYaml": "title: Okta sign-in from a new country\nid: 99749e02-7b91-4139-96ca-fdc1ad7a0c53\ndescription: The first Okta sign-in of a person from a country in thirty days.\nlevel: medium\ntags:\n  - attack.initial_access\n  - attack.t1078.004\ncorrelation:\n  type: new_value\n  rules:\n    - okta_sign_in\n  group-by:\n    - principalUser\n  timespan: 30d\n  condition:\n    field: client.geographicalContext.country\n---\ntitle: Okta sign-in\nname: okta_sign_in\ndetection:\n  selection:\n    eventType: user.session.start\n    outcome.result: SUCCESS\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 15,
+      "groupByField": null,
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "ask-owner-signin-theirs",
+          "phase": "Confirm",
+          "text": "Ask the account's owner whether the sign-in was theirs. Travel or a new VPN can explain one from a new place."
+        },
+        {
+          "id": "reset-password-end-sessions",
+          "phase": "Contain",
+          "text": "If the sign-in was not the owner's, reset the account's password and end every session it has."
+        },
+        {
+          "id": "mfa-new-locations",
+          "phase": "Fix",
+          "text": "Require MFA for sign-ins from new places and new devices."
+        }
+      ]
+    },
+    {
+      "id": "497508d7-8051-41b8-905f-c149c008eca4",
+      "title": "New account given admin rights within an hour",
+      "description": "An account was created and given administrator privileges less than an hour later: how an attacker keeps the access they got.",
+      "sigmaRuleYaml": "title: New account given admin rights within an hour\nid: 497508d7-8051-41b8-905f-c149c008eca4\ndescription: An account was created, then given administrator privileges within an hour.\nlevel: high\ntags:\n  - attack.persistence\n  - attack.t1136\n  - attack.privilege_escalation\n  - attack.t1098\ncorrelation:\n  type: temporal_ordered\n  rules:\n    - account_created\n    - admin_granted\n  group-by:\n    - targetUser\n  timespan: 1h\n---\ntitle: Account created\nname: account_created\ndetection:\n  selection_class:\n    className: Account Change\n    activityName: Create\n  selection_okta:\n    eventType: user.lifecycle.create\n  condition: 1 of selection_*\n---\ntitle: Admin privileges granted\nname: admin_granted\ndetection:\n  selection:\n    eventType: user.account.privilege.grant\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": null,
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-account-created",
+          "phase": "Confirm",
+          "text": "Check who created the account, and whether an onboarding ticket asked for it."
+        },
+        {
+          "id": "disable-new-admin",
+          "phase": "Contain",
+          "text": "If nobody asked for the account, disable it and remove its admin rights."
+        },
+        {
+          "id": "restrict-admin-grants",
+          "phase": "Fix",
+          "text": "Limit who can grant admin rights, and require a second person to approve it."
+        }
+      ]
+    },
+    {
+      "id": "6520677f-9137-4245-a64f-de99b1de1f80",
+      "title": "Risky sign-in to Microsoft Entra ID",
+      "description": "Microsoft Entra ID Protection rated a sign-in high risk: a leaked password, an anonymous address or a token used where it should not be.",
+      "sigmaRuleYaml": "title: Risky sign-in to Microsoft Entra ID\nid: 6520677f-9137-4245-a64f-de99b1de1f80\ndescription: Microsoft Entra ID Protection rated a sign-in high risk.\nlevel: high\ntags:\n  - attack.initial_access\n  - attack.t1078.004\ndetection:\n  selection_during:\n    className: Authentication\n    riskLevelDuringSignIn: high\n  selection_aggregated:\n    className: Authentication\n    riskLevelAggregated: high\n  condition: 1 of selection_*\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "entra-check-risk",
+          "phase": "Confirm",
+          "text": "Open the sign-in in Entra ID's risky sign-ins report, and check why it was flagged."
+        },
+        {
+          "id": "entra-confirm-compromised",
+          "phase": "Contain",
+          "text": "If it was not the owner, confirm the user compromised in Entra ID, reset the password and revoke their sessions."
+        },
+        {
+          "id": "entra-risk-policy",
+          "phase": "Fix",
+          "text": "Turn on a sign-in risk policy that requires MFA for risky sign-ins, or blocks them."
+        }
+      ]
+    },
+    {
+      "id": "bcb2b1ec-2c44-4ca3-b7b1-6a3d8ecb2ac9",
+      "title": "Admin role assigned in Microsoft Entra ID",
+      "description": "Someone was made a member of a directory role. Expected when an administrator joins; worth a second look any other time.",
+      "sigmaRuleYaml": "title: Admin role assigned in Microsoft Entra ID\nid: bcb2b1ec-2c44-4ca3-b7b1-6a3d8ecb2ac9\ndescription: A user was added to a Microsoft Entra ID directory role.\nlevel: medium\ntags:\n  - attack.privilege_escalation\n  - attack.persistence\n  - attack.t1098.003\ndetection:\n  selection:\n    activityDisplayName:\n      - Add member to role\n      - Add eligible member to role\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "targetUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-grant-approved",
+          "phase": "Confirm",
+          "text": "Check who made the change, and whether a ticket or a change request asked for it."
+        },
+        {
+          "id": "remove-unapproved-role",
+          "phase": "Contain",
+          "text": "If nobody asked for it, remove the role assignment now."
+        },
+        {
+          "id": "entra-pim",
+          "phase": "Fix",
+          "text": "Use Privileged Identity Management, so admin roles are granted only when needed and approved."
+        }
+      ]
+    },
+    {
+      "id": "2fce0248-3fca-4bd8-90bf-e3c6517a6236",
+      "title": "App given consent in Microsoft Entra ID",
+      "description": "Someone consented to an application reading the organization's data. A consent phishing attack ends this way.",
+      "sigmaRuleYaml": "title: App given consent in Microsoft Entra ID\nid: 2fce0248-3fca-4bd8-90bf-e3c6517a6236\ndescription: A user or an administrator consented to an application.\nlevel: medium\ntags:\n  - attack.credential_access\n  - attack.t1528\ndetection:\n  selection:\n    activityDisplayName: Consent to application\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-app-consent",
+          "phase": "Confirm",
+          "text": "Check which app was given consent, by whom, and to which permissions."
+        },
+        {
+          "id": "revoke-app-consent",
+          "phase": "Contain",
+          "text": "If it is not an app your team uses, revoke its consent and disable it."
+        },
+        {
+          "id": "require-consent-approval",
+          "phase": "Fix",
+          "text": "Require an admin to approve an app before users can consent to it."
+        }
+      ]
+    },
+    {
+      "id": "12325932-bdc4-4ac0-b298-89bacf24e4a4",
+      "title": "Credentials added to an app in Microsoft Entra ID",
+      "description": "A secret or certificate was added to an application or service principal: a way to keep access that outlives a password reset.",
+      "sigmaRuleYaml": "title: Credentials added to an app in Microsoft Entra ID\nid: 12325932-bdc4-4ac0-b298-89bacf24e4a4\ndescription: A secret or certificate was added to an application or service principal.\nlevel: medium\ntags:\n  - attack.persistence\n  - attack.t1098.001\ndetection:\n  selection:\n    activityDisplayName|contains:\n      - Add service principal credentials\n      - Certificates and secrets management\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "targetResource",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-app-credential",
+          "phase": "Confirm",
+          "text": "Check who added the credential, to which app or user, and whether they meant to."
+        },
+        {
+          "id": "remove-app-credential",
+          "phase": "Contain",
+          "text": "If nobody meant to add it, remove the credential and check what signed in with it since."
+        },
+        {
+          "id": "limit-app-credentials",
+          "phase": "Fix",
+          "text": "Limit who can add credentials to apps, and prefer certificates or managed identities to secrets."
+        }
+      ]
+    },
+    {
+      "id": "f05db5ba-80cc-4504-a44b-94052681e077",
+      "title": "Mail forwarding set up in Microsoft 365",
+      "description": "An inbox rule, a mailbox setting or a transport rule now sends mail on to another address: how a taken mailbox keeps leaking after its password is reset.",
+      "sigmaRuleYaml": "title: Mail forwarding set up in Microsoft 365\nid: f05db5ba-80cc-4504-a44b-94052681e077\ndescription: An inbox rule, a mailbox setting or a transport rule sends mail on to another address.\nlevel: medium\ntags:\n  - attack.collection\n  - attack.t1114.003\ndetection:\n  selection:\n    microsoft365.forwardsMail: 'true'\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-mail-forwarding",
+          "phase": "Confirm",
+          "text": "Check where the mail is forwarded to, and ask the mailbox's owner whether they set it up."
+        },
+        {
+          "id": "remove-mail-forwarding",
+          "phase": "Contain",
+          "text": "If the owner did not set it up, remove the forwarding and reset their password."
+        },
+        {
+          "id": "block-external-forwarding",
+          "phase": "Fix",
+          "text": "Block automatic forwarding to addresses outside your organization."
+        }
+      ]
+    },
+    {
+      "id": "65ae2039-ead2-466f-af67-bd67bcb85a95",
+      "title": "Suspicious sign-in flagged by Google",
+      "description": "Google flagged a Google Workspace sign-in as suspicious, warned of a government-backed attack, or disabled an account it judged hijacked.",
+      "sigmaRuleYaml": "title: Suspicious sign-in flagged by Google\nid: 65ae2039-ead2-466f-af67-bd67bcb85a95\ndescription: Google flagged a Google Workspace sign-in or account as compromised.\nlevel: high\ntags:\n  - attack.initial_access\n  - attack.t1078.004\ndetection:\n  selection:\n    id.applicationName: login\n    event.name:\n      - suspicious_login\n      - suspicious_login_less_secure_app\n      - suspicious_programmatic_login\n      - gov_attack_warning\n      - account_disabled_hijacked\n      - account_disabled_password_leak\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "ask-owner-signin-theirs",
+          "phase": "Confirm",
+          "text": "Ask the account's owner whether the sign-in was theirs. Travel or a new VPN can explain one from a new place."
+        },
+        {
+          "id": "reset-password-end-sessions",
+          "phase": "Contain",
+          "text": "If the sign-in was not the owner's, reset the account's password and end every session it has."
+        },
+        {
+          "id": "require-2sv",
+          "phase": "Fix",
+          "text": "Require 2-Step Verification for every account."
+        }
+      ]
+    },
+    {
+      "id": "9d46ee62-1005-412e-9041-4a67045449e6",
+      "title": "Admin privileges granted in Google Workspace",
+      "description": "A Google Workspace user was made an administrator or given an admin role. Expected during onboarding; worth a second look any other time.",
+      "sigmaRuleYaml": "title: Admin privileges granted in Google Workspace\nid: 9d46ee62-1005-412e-9041-4a67045449e6\ndescription: A Google Workspace user was given administrator privileges.\nlevel: high\ntags:\n  - attack.privilege_escalation\n  - attack.persistence\n  - attack.t1098.003\ndetection:\n  selection:\n    id.applicationName: admin\n    event.name:\n      - GRANT_ADMIN_PRIVILEGE\n      - ASSIGN_ROLE\n      - GRANT_DELEGATED_ADMIN_PRIVILEGES\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "targetUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-grant-approved",
+          "phase": "Confirm",
+          "text": "Check who made the change, and whether a ticket or a change request asked for it."
+        },
+        {
+          "id": "remove-unapproved-admin",
+          "phase": "Contain",
+          "text": "If nobody asked for it, take the admin rights away now."
+        },
+        {
+          "id": "restrict-admin-grants",
+          "phase": "Fix",
+          "text": "Limit who can grant admin rights, and require a second person to approve it."
+        }
+      ]
+    },
+    {
+      "id": "117c666a-49c3-452a-b222-4ba4706e06d1",
+      "title": "2-Step Verification turned off in Google Workspace",
+      "description": "A Google Workspace account stopped using 2-Step Verification, by its owner or an administrator, leaving it one password away from being taken.",
+      "sigmaRuleYaml": "title: 2-Step Verification turned off in Google Workspace\nid: 117c666a-49c3-452a-b222-4ba4706e06d1\ndescription: A Google Workspace account stopped using 2-Step Verification.\nlevel: medium\ntags:\n  - attack.persistence\n  - attack.t1556\ndetection:\n  selection:\n    event.name:\n      - 2sv_disable\n      - TURN_OFF_2_STEP_VERIFICATION\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "targetUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-2sv-off",
+          "phase": "Confirm",
+          "text": "Check who turned 2-Step Verification off, and for which accounts."
+        },
+        {
+          "id": "turn-2sv-on",
+          "phase": "Contain",
+          "text": "Turn 2-Step Verification back on, and end the sessions of the accounts it covers."
+        },
+        {
+          "id": "enforce-2sv",
+          "phase": "Fix",
+          "text": "Enforce 2-Step Verification for the whole organization, so it cannot be turned off account by account."
+        }
+      ]
+    },
+    {
+      "id": "8ec42d8b-ddfc-4247-8288-1241c6b5e297",
+      "title": "Domain-wide delegation granted in Google Workspace",
+      "description": "An app was given domain-wide delegation: it can now act as any user in the organization, within the scopes it was granted.",
+      "sigmaRuleYaml": "title: Domain-wide delegation granted in Google Workspace\nid: 8ec42d8b-ddfc-4247-8288-1241c6b5e297\ndescription: An app was given domain-wide delegation in Google Workspace.\nlevel: high\ntags:\n  - attack.persistence\n  - attack.t1671\ndetection:\n  selection:\n    id.applicationName: admin\n    event.name: AUTHORIZE_API_CLIENT_ACCESS\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-delegation",
+          "phase": "Confirm",
+          "text": "Check which client was given domain-wide delegation, and with which scopes."
+        },
+        {
+          "id": "remove-delegation",
+          "phase": "Contain",
+          "text": "If nobody meant to grant it, delete the delegation."
+        },
+        {
+          "id": "review-delegations",
+          "phase": "Fix",
+          "text": "Review every domain-wide delegation, and keep only the scopes each app needs."
+        }
+      ]
+    },
+    {
+      "id": "f55f5b08-dbc1-49aa-b58a-cffd44360774",
+      "title": "File made public in Google Drive",
+      "description": "A Google Drive file was opened to anyone with its link, or published to the web: whoever has the address can read it.",
+      "sigmaRuleYaml": "title: File made public in Google Drive\nid: f55f5b08-dbc1-49aa-b58a-cffd44360774\ndescription: A Google Drive file was opened to anyone with its link or published to the web.\nlevel: low\ntags:\n  - attack.exfiltration\n  - attack.t1567\ndetection:\n  selection:\n    id.applicationName: drive\n    event.name: change_document_visibility\n    parameters.visibility:\n      - people_with_link\n      - public_on_the_web\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-public-file",
+          "phase": "Confirm",
+          "text": "Check what the file holds, and who made it public."
+        },
+        {
+          "id": "unshare-file",
+          "phase": "Contain",
+          "text": "Turn off sharing by link for the file."
+        },
+        {
+          "id": "limit-drive-sharing",
+          "phase": "Fix",
+          "text": "Limit sharing outside your organization in Google Drive's sharing settings."
+        }
+      ]
+    },
+    {
+      "id": "5968082b-ec2d-4c85-9788-d019b1cde11a",
+      "title": "Member added to a Windows administrators group",
+      "description": "Someone was added to Administrators, Domain Admins or another group that runs Windows machines or the domain.",
+      "sigmaRuleYaml": "title: Member added to a Windows administrators group\nid: 5968082b-ec2d-4c85-9788-d019b1cde11a\ndescription: A member was added to a privileged Windows or Active Directory group.\nlevel: high\ntags:\n  - attack.persistence\n  - attack.privilege_escalation\n  - attack.t1098\ndetection:\n  selection:\n    EventID:\n      - 4728\n      - 4732\n      - 4756\n    TargetUserName:\n      - Administrators\n      - Domain Admins\n      - Enterprise Admins\n      - Schema Admins\n      - Account Operators\n      - Backup Operators\n      - Server Operators\n      - DnsAdmins\n      - Group Policy Creator Owners\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "targetUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-grant-approved",
+          "phase": "Confirm",
+          "text": "Check who made the change, and whether a ticket or a change request asked for it."
+        },
+        {
+          "id": "remove-unapproved-admin",
+          "phase": "Contain",
+          "text": "If nobody asked for it, take the admin rights away now."
+        },
+        {
+          "id": "review-admin-groups",
+          "phase": "Fix",
+          "text": "Manage the administrators groups from one place, and review who is in them every month."
+        }
+      ]
+    },
+    {
+      "id": "62ad4fdd-7d48-4374-97ea-da0fee709161",
+      "title": "Windows account locked out",
+      "description": "Windows locked an account after too many failed sign-ins: someone guessing its password, or a forgotten one still in use.",
+      "sigmaRuleYaml": "title: Windows account locked out\nid: 62ad4fdd-7d48-4374-97ea-da0fee709161\ndescription: An account was locked after too many failed sign-ins.\nlevel: medium\ntags:\n  - attack.credential_access\n  - attack.t1110\ndetection:\n  selection:\n    EventID: 4740\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "targetUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "ask-owner-was-signing-in",
+          "phase": "Confirm",
+          "text": "Ask the account's owner whether they were trying to sign in, and from where."
+        },
+        {
+          "id": "check-failed-signin-sources",
+          "phase": "Confirm",
+          "text": "Check where the failed sign-ins came from: one address, or many at once."
+        },
+        {
+          "id": "mfa-and-lockout",
+          "phase": "Fix",
+          "text": "Make sure every account it went after uses MFA, and lock an account out after repeated failed sign-ins."
+        }
+      ]
+    },
+    {
+      "id": "4b0f1c6b-3ac8-4963-8fa4-802cdbf2a956",
+      "title": "Remote Desktop sign-in from the internet",
+      "description": "Someone signed in to a Windows machine over Remote Desktop from a public address: a machine open to the internet, or a stolen password used from outside.",
+      "sigmaRuleYaml": "title: Remote Desktop sign-in from the internet\nid: 4b0f1c6b-3ac8-4963-8fa4-802cdbf2a956\ndescription: A successful Remote Desktop sign-in from a public address.\nlevel: medium\ntags:\n  - attack.initial_access\n  - attack.t1133\ndetection:\n  selection:\n    EventID: 4624\n    LogonType: 10\n  filter_private:\n    principalIp|cidr:\n      - 10.0.0.0/8\n      - 172.16.0.0/12\n      - 192.168.0.0/16\n      - 100.64.0.0/10\n      - 169.254.0.0/16\n      - fc00::/7\n      - fe80::/10\n  filter_none:\n    principalIp: ''\n  condition: selection and not filter_private and not filter_none\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalIp",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-rdp-signin",
+          "phase": "Confirm",
+          "text": "Check who signed in over Remote Desktop, from where, and whether they should reach the machine that way."
+        },
+        {
+          "id": "close-rdp",
+          "phase": "Contain",
+          "text": "Close Remote Desktop to the internet, on the machine and at the firewall in front of it."
+        },
+        {
+          "id": "rdp-behind-vpn",
+          "phase": "Fix",
+          "text": "Put Remote Desktop behind a VPN or a gateway that requires MFA."
+        }
+      ]
+    },
+    {
+      "id": "50e60fa4-eddb-4138-b68b-1f928a8f1f10",
+      "title": "Encoded PowerShell command",
+      "description": "PowerShell started with a base64-encoded command, a common way to hide what a script does.",
+      "sigmaRuleYaml": "title: Encoded PowerShell command\nid: 50e60fa4-eddb-4138-b68b-1f928a8f1f10\ndescription: PowerShell started with a base64-encoded command.\nlevel: high\ntags:\n  - attack.execution\n  - attack.stealth\n  - attack.t1059.001\n  - attack.t1027\ndetection:\n  selection_powershell:\n    CommandLine|contains:\n      - powershell\n      - pwsh\n  selection_encoded:\n    CommandLine|contains:\n      - ' -enc '\n      - ' -encodedcommand '\n      - ' -ec '\n      - ' -e JAB'\n  condition: selection_powershell and selection_encoded\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "decode-powershell",
+          "phase": "Confirm",
+          "text": "Decode the command, and check what it does and what started it."
+        },
+        {
+          "id": "check-other-persistence",
+          "phase": "Fix",
+          "text": "Check the host for other ways it was set to run again: services, scheduled tasks, startup entries and accounts."
+        },
+        {
+          "id": "powershell-logging",
+          "phase": "Fix",
+          "text": "Turn on PowerShell script block logging, and Constrained Language Mode where you can."
+        }
+      ]
+    },
+    {
+      "id": "0117bc13-9c29-4468-a916-af69bc488fca",
+      "title": "Shadow copies deleted",
+      "description": "Volume shadow copies or the backup catalog were deleted. Ransomware does this right before it encrypts, so recovery is harder.",
+      "sigmaRuleYaml": "title: Shadow copies deleted\nid: 0117bc13-9c29-4468-a916-af69bc488fca\ndescription: Volume shadow copies or the backup catalog were deleted.\nlevel: critical\ntags:\n  - attack.impact\n  - attack.t1490\ndetection:\n  selection_vssadmin:\n    CommandLine|contains|all:\n      - vssadmin\n      - delete\n      - shadows\n  selection_wmic:\n    CommandLine|contains|all:\n      - wmic\n      - shadowcopy\n      - delete\n  selection_wbadmin:\n    CommandLine|contains|all:\n      - wbadmin\n      - delete\n      - catalog\n  condition: 1 of selection_*\n",
+      "evaluationIntervalInMinutes": 1,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-ransomware",
+          "phase": "Confirm",
+          "text": "Check whether files on the host are being encrypted: deleting shadow copies is often ransomware's first step."
+        },
+        {
+          "id": "isolate-host-now",
+          "phase": "Contain",
+          "text": "Cut the host off the network now, before it reaches other machines."
+        },
+        {
+          "id": "restore-offline-backups",
+          "phase": "Fix",
+          "text": "Restore what was lost from backups kept offline, and check that they are complete."
+        }
+      ]
+    },
+    {
+      "id": "a2999ff2-396e-449d-a3a4-484fb4c8b7b6",
+      "title": "Credential dumping tool",
+      "description": "A command line that reads passwords out of memory: Mimikatz commands, or a dump of the LSASS process.",
+      "sigmaRuleYaml": "title: Credential dumping tool\nid: a2999ff2-396e-449d-a3a4-484fb4c8b7b6\ndescription: A command line that reads credentials out of memory.\nlevel: critical\ntags:\n  - attack.credential_access\n  - attack.t1003.001\ndetection:\n  selection_mimikatz:\n    CommandLine|contains:\n      - 'sekurlsa::'\n      - 'lsadump::'\n      - 'kerberos::golden'\n      - mimikatz\n  selection_lsass_dump:\n    CommandLine|contains|all:\n      - lsass\n      - dump\n  selection_comsvcs:\n    CommandLine|contains|all:\n      - comsvcs\n      - MiniDump\n  condition: 1 of selection_*\n",
+      "evaluationIntervalInMinutes": 1,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-tool-account",
+          "phase": "Confirm",
+          "text": "Check which account ran it, and how that account got the rights to."
+        },
+        {
+          "id": "isolate-host-now",
+          "phase": "Contain",
+          "text": "Cut the host off the network now, before it reaches other machines."
+        },
+        {
+          "id": "reset-host-accounts",
+          "phase": "Fix",
+          "text": "Reset the passwords of every account that signed in to the host, starting with the admins."
+        }
+      ]
+    },
+    {
+      "id": "08213b34-020a-4ab7-9d3b-e500079a7754",
+      "title": "File downloaded with certutil",
+      "description": "certutil, a Windows certificate tool, was used to download a file: a classic way to pull in a payload with a trusted binary.",
+      "sigmaRuleYaml": "title: File downloaded with certutil\nid: 08213b34-020a-4ab7-9d3b-e500079a7754\ndescription: certutil was used to download a file.\nlevel: high\ntags:\n  - attack.command_and_control\n  - attack.t1105\ndetection:\n  selection:\n    CommandLine|contains|all:\n      - certutil\n      - urlcache\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-downloaded-file",
+          "phase": "Confirm",
+          "text": "Find the file it downloaded, and check it with your antivirus or a sandbox."
+        },
+        {
+          "id": "remove-downloaded-file",
+          "phase": "Contain",
+          "text": "Delete the file, and block the address it came from."
+        },
+        {
+          "id": "block-lolbin-downloads",
+          "phase": "Fix",
+          "text": "Stop certutil and other built-in tools from reaching the internet."
+        }
+      ]
+    },
+    {
+      "id": "aee4cdc7-f786-4023-a636-135397c6ff49",
+      "title": "Download piped into a shell",
+      "description": "curl or wget output piped straight into sh or bash: code run from the internet without being saved or checked.",
+      "sigmaRuleYaml": "title: Download piped into a shell\nid: aee4cdc7-f786-4023-a636-135397c6ff49\ndescription: curl or wget output piped straight into a shell.\nlevel: high\ntags:\n  - attack.execution\n  - attack.t1059.004\n  - attack.t1105\ndetection:\n  selection_download:\n    CommandLine|contains:\n      - curl\n      - wget\n  selection_shell:\n    CommandLine|contains:\n      - '| sh'\n      - '|sh'\n      - '| bash'\n      - '|bash'\n  condition: selection_download and selection_shell\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-downloaded-script",
+          "phase": "Confirm",
+          "text": "Find the script it downloaded, and check what it ran."
+        },
+        {
+          "id": "remove-downloaded-file",
+          "phase": "Contain",
+          "text": "Delete the file, and block the address it came from."
+        },
+        {
+          "id": "remove-script-changes",
+          "phase": "Fix",
+          "text": "Undo what the script changed, and stop running scripts straight from the internet."
+        }
+      ]
+    },
+    {
+      "id": "deeb8c3e-02d1-465e-bc88-83b49be848b5",
+      "title": "Reverse shell",
+      "description": "A command line that hands a shell to a remote machine, the way an attacker takes interactive control of a host.",
+      "sigmaRuleYaml": "title: Reverse shell\nid: deeb8c3e-02d1-465e-bc88-83b49be848b5\ndescription: A command line that hands a shell to a remote machine.\nlevel: critical\ntags:\n  - attack.execution\n  - attack.command_and_control\n  - attack.t1059.004\n  - attack.t1095\ndetection:\n  selection:\n    CommandLine|contains:\n      - /dev/tcp/\n      - /dev/udp/\n      - 'nc -e '\n      - 'ncat -e '\n      - 'bash -i >&'\n      - 'sh -i >&'\n      - 'socat exec:'\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 1,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-reverse-shell",
+          "phase": "Confirm",
+          "text": "Find the process that opened the connection, and the address it connects to."
+        },
+        {
+          "id": "isolate-host-now",
+          "phase": "Contain",
+          "text": "Cut the host off the network now, before it reaches other machines."
+        },
+        {
+          "id": "rebuild-host",
+          "phase": "Fix",
+          "text": "Find how the attacker got in, and rebuild the host from a known-good image."
+        }
+      ]
+    },
+    {
+      "id": "738efe94-2259-4435-b346-f52c488409a0",
+      "title": "Shell history cleared or disabled",
+      "description": "Shell history was cleared or turned off, so the commands that follow leave no trace.",
+      "sigmaRuleYaml": "title: Shell history cleared or disabled\nid: 738efe94-2259-4435-b346-f52c488409a0\ndescription: Shell history was cleared or turned off.\nlevel: medium\ntags:\n  - attack.defense_impairment\n  - attack.t1690\ndetection:\n  selection:\n    CommandLine|contains:\n      - 'history -c'\n      - 'unset HISTFILE'\n      - 'HISTFILE=/dev/null'\n      - 'HISTSIZE=0'\n      - '.bash_history'\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-history-cleared",
+          "phase": "Confirm",
+          "text": "Check who cleared the history, and what else they did on the host."
+        },
+        {
+          "id": "central-shell-logging",
+          "phase": "Fix",
+          "text": "Send shell activity to central logging, so clearing a history hides nothing."
+        }
+      ]
+    },
+    {
+      "id": "bbfee430-70b5-4d88-83aa-ef34aca8a8aa",
+      "title": "Password hashes read on Linux",
+      "description": "A process read /etc/shadow, where Linux keeps password hashes. Only a few system tools ever should.",
+      "sigmaRuleYaml": "title: Password hashes read on Linux\nid: bbfee430-70b5-4d88-83aa-ef34aca8a8aa\ndescription: A process read /etc/shadow.\nlevel: high\ntags:\n  - attack.credential_access\n  - attack.t1003.008\ndetection:\n  selection:\n    CommandLine|contains: /etc/shadow\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-tool-account",
+          "phase": "Confirm",
+          "text": "Check which account ran it, and how that account got the rights to."
+        },
+        {
+          "id": "isolate-host-now",
+          "phase": "Contain",
+          "text": "Cut the host off the network now, before it reaches other machines."
+        },
+        {
+          "id": "reset-host-accounts",
+          "phase": "Fix",
+          "text": "Reset the passwords of every account that signed in to the host, starting with the admins."
+        }
+      ]
+    },
+    {
+      "id": "66da2b4b-eb78-4bbf-8641-9e1bd9bf5add",
+      "title": "Scheduled task created",
+      "description": "A Windows scheduled task was created from the command line, a common way to make malware start again after a reboot.",
+      "sigmaRuleYaml": "title: Scheduled task created\nid: 66da2b4b-eb78-4bbf-8641-9e1bd9bf5add\ndescription: A scheduled task was created from the command line.\nlevel: medium\ntags:\n  - attack.execution\n  - attack.persistence\n  - attack.t1053.005\ndetection:\n  selection:\n    CommandLine|contains|all:\n      - schtasks\n      - /create\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-scheduled-task",
+          "phase": "Confirm",
+          "text": "Check what the task runs, who created it, and whether a deployment explains it."
+        },
+        {
+          "id": "remove-scheduled-task",
+          "phase": "Contain",
+          "text": "If nobody expected it, disable the task and delete it."
+        },
+        {
+          "id": "check-other-persistence",
+          "phase": "Fix",
+          "text": "Check the host for other ways it was set to run again: services, scheduled tasks, startup entries and accounts."
+        }
+      ]
+    },
+    {
+      "id": "bb4c1441-ead6-4741-a55d-ffed4df9cd6e",
+      "title": "Service installed from the command line",
+      "description": "A Windows service was created with sc.exe. Malware installs itself as a service to run with SYSTEM rights on every boot.",
+      "sigmaRuleYaml": "title: Service installed from the command line\nid: bb4c1441-ead6-4741-a55d-ffed4df9cd6e\ndescription: A service was created with sc.exe.\nlevel: medium\ntags:\n  - attack.persistence\n  - attack.privilege_escalation\n  - attack.t1543.003\ndetection:\n  selection:\n    CommandLine|contains|all:\n      - 'sc'\n      - 'create'\n      - 'binpath='\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-new-service",
+          "phase": "Confirm",
+          "text": "Check what the service runs, who installed it, and whether a deployment explains it."
+        },
+        {
+          "id": "remove-new-service",
+          "phase": "Contain",
+          "text": "If nobody expected it, stop the service and delete it."
+        },
+        {
+          "id": "check-other-persistence",
+          "phase": "Fix",
+          "text": "Check the host for other ways it was set to run again: services, scheduled tasks, startup entries and accounts."
+        }
+      ]
+    },
+    {
+      "id": "1c5de9c5-c305-422c-b485-af1dbbe9e763",
+      "title": "Cryptocurrency miner",
+      "description": "A process that looks like a cryptocurrency miner: someone is spending your compute on their wallet.",
+      "sigmaRuleYaml": "title: Cryptocurrency miner\nid: 1c5de9c5-c305-422c-b485-af1dbbe9e763\ndescription: A process that looks like a cryptocurrency miner.\nlevel: high\ntags:\n  - attack.impact\n  - attack.t1496\ndetection:\n  selection:\n    CommandLine|contains:\n      - xmrig\n      - minerd\n      - cpuminer\n      - 'stratum+tcp://'\n      - 'stratum+ssl://'\n      - '--donate-level'\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-miner",
+          "phase": "Confirm",
+          "text": "Check the process's CPU use, and the mining pool it connects to."
+        },
+        {
+          "id": "stop-miner",
+          "phase": "Contain",
+          "text": "Stop the miner, and block the mining pool's address."
+        },
+        {
+          "id": "find-miner-entry",
+          "phase": "Fix",
+          "text": "Find how the miner got on the host, and rebuild the host if you cannot tell."
+        }
+      ]
+    },
+    {
+      "id": "fd186eb5-3937-48af-bf0e-288a8385b45b",
+      "title": "Antivirus protection turned off",
+      "description": "Microsoft Defender's real-time protection was turned off with PowerShell.",
+      "sigmaRuleYaml": "title: Antivirus protection turned off\nid: fd186eb5-3937-48af-bf0e-288a8385b45b\ndescription: Defender real-time protection was turned off with PowerShell.\nlevel: high\ntags:\n  - attack.defense_impairment\n  - attack.t1685\ndetection:\n  selection_cmdlet:\n    CommandLine|contains: Set-MpPreference\n  selection_setting:\n    CommandLine|contains:\n      - DisableRealtimeMonitoring\n      - DisableBehaviorMonitoring\n      - DisableIOAVProtection\n      - DisableScriptScanning\n  condition: selection_cmdlet and selection_setting\n",
+      "evaluationIntervalInMinutes": 1,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-protection-off",
+          "phase": "Confirm",
+          "text": "Check who turned protection off, and whether they meant to."
+        },
+        {
+          "id": "protection-on-scan",
+          "phase": "Contain",
+          "text": "Turn protection back on now, and run a full scan of the host."
+        },
+        {
+          "id": "tamper-protection",
+          "phase": "Fix",
+          "text": "Turn on tamper protection, so protection cannot be turned off on the host."
+        }
+      ]
+    },
+    {
+      "id": "aab531be-d7c5-4749-8f40-eb4e22b9c21a",
+      "title": "Host firewall turned off",
+      "description": "The host firewall was turned off or flushed from the command line.",
+      "sigmaRuleYaml": "title: Host firewall turned off\nid: aab531be-d7c5-4749-8f40-eb4e22b9c21a\ndescription: The host firewall was turned off or flushed.\nlevel: high\ntags:\n  - attack.defense_impairment\n  - attack.t1686\ndetection:\n  selection:\n    CommandLine|contains:\n      - 'advfirewall set allprofiles state off'\n      - 'advfirewall set currentprofile state off'\n      - 'ufw disable'\n      - 'systemctl stop firewalld'\n      - 'systemctl disable firewalld'\n      - 'iptables -F'\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-firewall-off",
+          "phase": "Confirm",
+          "text": "Check who turned the firewall off, and whether they meant to."
+        },
+        {
+          "id": "firewall-on",
+          "phase": "Contain",
+          "text": "Turn the host's firewall back on now."
+        },
+        {
+          "id": "firewall-policy",
+          "phase": "Fix",
+          "text": "Manage the host firewall from a central policy, so it cannot be turned off on the host."
+        }
+      ]
+    },
+    {
+      "id": "0c1e122c-da8e-41a5-94c9-27de63f2a7db",
+      "title": "Local administrator added",
+      "description": "An account was added to the local Administrators or sudo group from the command line.",
+      "sigmaRuleYaml": "title: Local administrator added\nid: 0c1e122c-da8e-41a5-94c9-27de63f2a7db\ndescription: An account was added to a local administrators group.\nlevel: high\ntags:\n  - attack.persistence\n  - attack.privilege_escalation\n  - attack.t1098\ndetection:\n  selection_windows:\n    CommandLine|contains|all:\n      - localgroup\n      - administrators\n      - /add\n  selection_linux:\n    CommandLine|contains:\n      - 'usermod -aG sudo'\n      - 'usermod -aG wheel'\n      - 'usermod -a -G sudo'\n      - 'usermod -a -G wheel'\n  condition: 1 of selection_*\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-grant-approved",
+          "phase": "Confirm",
+          "text": "Check who made the change, and whether a ticket or a change request asked for it."
+        },
+        {
+          "id": "remove-unapproved-admin",
+          "phase": "Contain",
+          "text": "If nobody asked for it, take the admin rights away now."
+        },
+        {
+          "id": "local-admin-management",
+          "phase": "Fix",
+          "text": "Manage local administrators centrally, with a tool such as LAPS, and review them every month."
+        }
+      ]
+    },
+    {
+      "id": "0b55cc2f-57df-49ed-b98b-2e6b7f976d32",
+      "title": "First sudo on a host by a user",
+      "description": "A user ran a command with sudo on a host where they had not used sudo in two weeks: a new admin, or someone else's account.",
+      "sigmaRuleYaml": "title: First sudo on a host by a user\nid: 0b55cc2f-57df-49ed-b98b-2e6b7f976d32\ndescription: The first sudo command of a user on a host in two weeks.\nlevel: medium\ntags:\n  - attack.privilege_escalation\n  - attack.t1548.003\ncorrelation:\n  type: new_value\n  rules:\n    - sudo_command\n  group-by:\n    - principalHost\n  timespan: 14d\n  condition:\n    field: principalUser\n---\ntitle: Command run with sudo\nname: sudo_command\ndetection:\n  selection:\n    productName: sudo\n    activityName: Launch\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 15,
+      "groupByField": null,
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "ask-sudo-reason",
+          "phase": "Confirm",
+          "text": "Ask the user why they ran sudo on this host, and check what they ran."
+        },
+        {
+          "id": "limit-sudo",
+          "phase": "Fix",
+          "text": "Limit sudo to the people and the commands that need it."
+        }
+      ]
+    },
+    {
+      "id": "4ebb2d0b-0d0c-4942-a9b5-d5f49a8792f1",
+      "title": "Windows event log cleared",
+      "description": "The Security or System log of a Windows machine was cleared: the record of what happened on it is gone.",
+      "sigmaRuleYaml": "title: Windows event log cleared\nid: 4ebb2d0b-0d0c-4942-a9b5-d5f49a8792f1\ndescription: The Security or System event log was cleared.\nlevel: high\ntags:\n  - attack.stealth\n  - attack.t1070.001\ndetection:\n  selection:\n    Provider_Name: Microsoft-Windows-Eventlog\n    EventID:\n      - 1102\n      - 104\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 1,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-log-cleared",
+          "phase": "Confirm",
+          "text": "Check who cleared the log, and what they did on the host before."
+        },
+        {
+          "id": "forward-event-logs",
+          "phase": "Fix",
+          "text": "Forward the host's event logs as they are written, so clearing them hides nothing."
+        }
+      ]
+    },
+    {
+      "id": "57eeee36-6dea-4aa0-b2cc-c008d1471170",
+      "title": "Service installed that runs a command or a script",
+      "description": "A new Windows service runs a command interpreter, PowerShell, a script host or a file from a user's AppData folder: how PsExec-style tools and much malware start on a machine.",
+      "sigmaRuleYaml": "title: Service installed that runs a command or a script\nid: 57eeee36-6dea-4aa0-b2cc-c008d1471170\ndescription: A new Windows service runs a command interpreter, PowerShell or a script host.\nlevel: high\ntags:\n  - attack.persistence\n  - attack.t1543.003\n  - attack.execution\n  - attack.t1569.002\ndetection:\n  selection_event:\n    EventID:\n      - 7045\n      - 4697\n  selection_command:\n    CommandLine|contains:\n      - '%COMSPEC%'\n      - 'cmd.exe /c'\n      - 'cmd /c'\n      - powershell\n      - pwsh\n      - mshta\n      - rundll32\n      - regsvr32\n      - AppData\n  condition: selection_event and selection_command\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-new-service",
+          "phase": "Confirm",
+          "text": "Check what the service runs, who installed it, and whether a deployment explains it."
+        },
+        {
+          "id": "remove-new-service",
+          "phase": "Contain",
+          "text": "If nobody expected it, stop the service and delete it."
+        },
+        {
+          "id": "check-other-persistence",
+          "phase": "Fix",
+          "text": "Check the host for other ways it was set to run again: services, scheduled tasks, startup entries and accounts."
+        }
+      ]
+    },
+    {
+      "id": "21d2996d-991f-4b0e-8c5e-7a702cfcdb22",
+      "title": "LSASS memory read by another process",
+      "description": "A process opened LSASS, where Windows keeps sign-in credentials, with the access a credential dumper needs.",
+      "sigmaRuleYaml": "title: LSASS memory read by another process\nid: 21d2996d-991f-4b0e-8c5e-7a702cfcdb22\ndescription: A process opened LSASS with the access a credential dumper needs.\nlevel: high\ntags:\n  - attack.credential_access\n  - attack.t1003.001\ndetection:\n  selection:\n    Provider_Name: Microsoft-Windows-Sysmon\n    EventID: 10\n    TargetImage|endswith: lsass.exe\n    GrantedAccess|contains:\n      - '0x1010'\n      - '0x1410'\n      - '0x1438'\n      - '0x143a'\n      - '0x1fffff'\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 1,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-tool-account",
+          "phase": "Confirm",
+          "text": "Check which account ran it, and how that account got the rights to."
+        },
+        {
+          "id": "isolate-host-now",
+          "phase": "Contain",
+          "text": "Cut the host off the network now, before it reaches other machines."
+        },
+        {
+          "id": "reset-host-accounts",
+          "phase": "Fix",
+          "text": "Reset the passwords of every account that signed in to the host, starting with the admins."
+        },
+        {
+          "id": "lsa-protection",
+          "phase": "Fix",
+          "text": "Turn on LSA protection and Credential Guard, so other processes cannot read sign-in secrets."
+        }
+      ]
+    },
+    {
+      "id": "cd308b82-2c9e-4f9c-b471-64b17691c323",
+      "title": "Microsoft Defender found malware",
+      "description": "Microsoft Defender Antivirus found malware on a Windows machine, or found it and could not remove it.",
+      "sigmaRuleYaml": "title: Microsoft Defender found malware\nid: cd308b82-2c9e-4f9c-b471-64b17691c323\ndescription: Microsoft Defender Antivirus found malware, or could not remove it.\nlevel: high\ntags:\n  - attack.execution\n  - attack.t1204.002\ndetection:\n  selection:\n    Provider_Name: Microsoft-Windows-Windows Defender\n    EventID:\n      - 1006\n      - 1116\n      - 1008\n      - 1118\n      - 1119\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 1,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "defender-check-action",
+          "phase": "Confirm",
+          "text": "Check in Microsoft Defender whether the file was blocked, quarantined or ran."
+        },
+        {
+          "id": "defender-full-scan",
+          "phase": "Contain",
+          "text": "If it ran, run a full scan of the device, and check the other devices it reached."
+        },
+        {
+          "id": "find-malware-entry",
+          "phase": "Fix",
+          "text": "Find how the file arrived - mail, a download, a USB drive - and block that way in."
+        }
+      ]
+    },
+    {
+      "id": "245f9cf4-f26c-4ce0-a471-b1b386229ebe",
+      "title": "Microsoft Defender protection turned off",
+      "description": "Real-time protection, or scanning for viruses or spyware, was turned off in Microsoft Defender Antivirus - often the step before malware runs.",
+      "sigmaRuleYaml": "title: Microsoft Defender protection turned off\nid: 245f9cf4-f26c-4ce0-a471-b1b386229ebe\ndescription: Microsoft Defender Antivirus real-time protection or scanning was turned off.\nlevel: high\ntags:\n  - attack.defense_impairment\n  - attack.t1685\ndetection:\n  selection:\n    Provider_Name: Microsoft-Windows-Windows Defender\n    EventID:\n      - 5001\n      - 5010\n      - 5012\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 1,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-protection-off",
+          "phase": "Confirm",
+          "text": "Check who turned protection off, and whether they meant to."
+        },
+        {
+          "id": "protection-on-scan",
+          "phase": "Contain",
+          "text": "Turn protection back on now, and run a full scan of the host."
+        },
+        {
+          "id": "tamper-protection",
+          "phase": "Fix",
+          "text": "Turn on tamper protection, so protection cannot be turned off on the host."
+        }
+      ]
+    },
+    {
+      "id": "e431079d-c7d4-4ae3-9bfc-b6407f2697b8",
+      "title": "CloudTrail logging stopped",
+      "description": "An AWS CloudTrail trail was stopped or deleted: the audit log of everything that happens next is gone.",
+      "sigmaRuleYaml": "title: CloudTrail logging stopped\nid: e431079d-c7d4-4ae3-9bfc-b6407f2697b8\ndescription: A CloudTrail trail was stopped or deleted.\nlevel: high\ntags:\n  - attack.defense_impairment\n  - attack.t1685\ndetection:\n  selection:\n    eventSource: cloudtrail.amazonaws.com\n    eventName:\n      - StopLogging\n      - DeleteTrail\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": null,
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-trail-stopped",
+          "phase": "Confirm",
+          "text": "Check who stopped the trail, and what else they did in the account."
+        },
+        {
+          "id": "restart-cloudtrail",
+          "phase": "Contain",
+          "text": "Start the trail again now."
+        },
+        {
+          "id": "protect-cloudtrail",
+          "phase": "Fix",
+          "text": "Use an organization trail, and a service control policy that stops anyone turning it off."
+        }
+      ]
+    },
+    {
+      "id": "0a8c9dcc-c2b4-46a0-8b41-8ac0c8b532a1",
+      "title": "GuardDuty detector removed",
+      "description": "An AWS GuardDuty detector was deleted, turning off threat detection for that region.",
+      "sigmaRuleYaml": "title: GuardDuty detector removed\nid: 0a8c9dcc-c2b4-46a0-8b41-8ac0c8b532a1\ndescription: A GuardDuty detector was deleted.\nlevel: high\ntags:\n  - attack.defense_impairment\n  - attack.t1685\ndetection:\n  selection:\n    eventSource: guardduty.amazonaws.com\n    eventName: DeleteDetector\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": null,
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-guardduty-removed",
+          "phase": "Confirm",
+          "text": "Check who removed the detector, and what else they did in the account."
+        },
+        {
+          "id": "enable-guardduty",
+          "phase": "Contain",
+          "text": "Turn GuardDuty back on in the region now."
+        },
+        {
+          "id": "protect-guardduty",
+          "phase": "Fix",
+          "text": "Manage GuardDuty from your organization's delegated admin account, so member accounts cannot turn it off."
+        }
+      ]
+    },
+    {
+      "id": "3d89d3d5-2b7e-4650-bee7-dac72b6704c3",
+      "title": "AWS root account used",
+      "description": "The AWS account's root user made a request. Root should be locked away, with day-to-day work done through IAM roles.",
+      "sigmaRuleYaml": "title: AWS root account used\nid: 3d89d3d5-2b7e-4650-bee7-dac72b6704c3\ndescription: The AWS root user made a request.\nlevel: high\ntags:\n  - attack.privilege_escalation\n  - attack.t1078.004\ndetection:\n  selection:\n    userIdentity.type: Root\n  filter_service:\n    eventType: AwsServiceEvent\n  condition: selection and not filter_service\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "recipientAccountId",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-root-use",
+          "phase": "Confirm",
+          "text": "Check what the root account did, and who holds its credentials."
+        },
+        {
+          "id": "secure-root",
+          "phase": "Contain",
+          "text": "If nobody expected it, change the root password and its MFA device now."
+        },
+        {
+          "id": "limit-root",
+          "phase": "Fix",
+          "text": "Keep the root account for the few tasks that need it, behind a hardware MFA key."
+        }
+      ]
+    },
+    {
+      "id": "388b42f9-2239-40bb-bf1a-2a476ad099c0",
+      "title": "Console sign-in without MFA",
+      "description": "Somebody signed in to the AWS console without multi-factor authentication.",
+      "sigmaRuleYaml": "title: Console sign-in without MFA\nid: 388b42f9-2239-40bb-bf1a-2a476ad099c0\ndescription: An AWS console sign-in without multi-factor authentication.\nlevel: medium\ntags:\n  - attack.initial_access\n  - attack.t1078.004\ndetection:\n  selection:\n    eventName: ConsoleLogin\n    additionalEventData.MFAUsed: 'No'\n    responseElements.ConsoleLogin: Success\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "userIdentity.arn",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "ask-owner-signin-theirs",
+          "phase": "Confirm",
+          "text": "Ask the account's owner whether the sign-in was theirs. Travel or a new VPN can explain one from a new place."
+        },
+        {
+          "id": "require-mfa-console",
+          "phase": "Contain",
+          "text": "Require MFA for the user before they can sign in to the console again."
+        },
+        {
+          "id": "enforce-aws-mfa",
+          "phase": "Fix",
+          "text": "Enforce MFA for every IAM user with a policy that denies actions without it."
+        }
+      ]
+    },
+    {
+      "id": "066bf906-3932-4e5d-9920-131825734ea0",
+      "title": "Access key created",
+      "description": "A new AWS IAM access key was created: long-lived credentials that keep working after a password reset.",
+      "sigmaRuleYaml": "title: Access key created\nid: 066bf906-3932-4e5d-9920-131825734ea0\ndescription: A new IAM access key was created.\nlevel: low\ntags:\n  - attack.persistence\n  - attack.t1098.001\ndetection:\n  selection:\n    eventSource: iam.amazonaws.com\n    eventName: CreateAccessKey\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "userIdentity.arn",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "confirm-access-key",
+          "phase": "Confirm",
+          "text": "Check who created the access key, for which user, and whether they meant to."
+        },
+        {
+          "id": "deactivate-new-key",
+          "phase": "Contain",
+          "text": "If nobody meant to create the key, deactivate it now."
+        },
+        {
+          "id": "prefer-roles",
+          "phase": "Fix",
+          "text": "Use roles instead of long-lived access keys, and rotate the keys you keep."
+        }
+      ]
+    },
+    {
+      "id": "2917bec0-2331-4e59-bdd4-a81211529156",
+      "title": "Burst of access-denied API calls",
+      "description": "Twenty or more AWS API calls denied for one identity within ten minutes: someone probing what a stolen key can do. OneUptime's own reads of a connected account are left out.",
+      "sigmaRuleYaml": "title: Burst of access-denied API calls\nid: 2917bec0-2331-4e59-bdd4-a81211529156\ndescription: Many AWS API calls denied for one identity, other than OneUptime's own reads.\nlevel: medium\ntags:\n  - attack.discovery\n  - attack.t1580\ndetection:\n  selection:\n    errorCode:\n      - AccessDenied\n      - UnauthorizedOperation\n      - Client.UnauthorizedOperation\n  filter_oneuptime:\n    oneuptime.actor: oneuptime\n  condition: selection and not filter_oneuptime\n",
+      "evaluationIntervalInMinutes": 10,
+      "groupByField": "userIdentity.arn",
+      "distinctCountField": null,
+      "matchCountThreshold": 20,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-denied-calls",
+          "phase": "Confirm",
+          "text": "Check which identity made the calls, and what it tried to reach."
+        },
+        {
+          "id": "deactivate-identity-keys",
+          "phase": "Contain",
+          "text": "If its keys may have been stolen, deactivate them."
+        },
+        {
+          "id": "rotate-identity-credentials",
+          "phase": "Fix",
+          "text": "Find everywhere the identity's credentials are used, and rotate them."
+        }
+      ]
+    },
+    {
+      "id": "c71e033b-45d0-44cb-8835-c05cb59c9a96",
+      "title": "AWS activity in a region the account never used",
+      "description": "Calls in an AWS region the account had no activity in for thirty days: attackers start miners and hide resources in regions nobody watches.",
+      "sigmaRuleYaml": "title: AWS activity in a region the account never used\nid: c71e033b-45d0-44cb-8835-c05cb59c9a96\ndescription: The first calls in an AWS region of an account in thirty days.\nlevel: medium\ntags:\n  - attack.stealth\n  - attack.t1535\ncorrelation:\n  type: new_value\n  rules:\n    - cloudtrail_call\n  group-by:\n    - targetHost\n  timespan: 30d\n  condition:\n    field: awsRegion\n---\ntitle: CloudTrail call\nname: cloudtrail_call\ndetection:\n  selection:\n    productName: AWS CloudTrail\n    statusName: Success\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 15,
+      "groupByField": null,
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-new-region",
+          "phase": "Confirm",
+          "text": "Check what was created in the region, and whether your team works there."
+        },
+        {
+          "id": "remove-region-resources",
+          "phase": "Contain",
+          "text": "Delete what nobody expected there, such as instances started to mine cryptocurrency."
+        },
+        {
+          "id": "deny-unused-regions",
+          "phase": "Fix",
+          "text": "Deny the regions you do not use with a service control policy."
+        }
+      ]
+    },
+    {
+      "id": "5dcbc2ba-eb97-4180-8bf3-38012dba4d45",
+      "title": "Service account key created in Google Cloud",
+      "description": "A key was made for a Google Cloud service account: a credential that works from anywhere until someone deletes it.",
+      "sigmaRuleYaml": "title: Service account key created in Google Cloud\nid: 5dcbc2ba-eb97-4180-8bf3-38012dba4d45\ndescription: A key was created for a Google Cloud service account.\nlevel: medium\ntags:\n  - attack.persistence\n  - attack.t1098.001\ndetection:\n  selection:\n    protoPayload.methodName|endswith: CreateServiceAccountKey\n    statusName: Success\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-sa-key",
+          "phase": "Confirm",
+          "text": "Check who created the key, for which service account, and whether they meant to."
+        },
+        {
+          "id": "delete-sa-key",
+          "phase": "Contain",
+          "text": "If nobody meant to create the key, delete it now."
+        },
+        {
+          "id": "block-sa-keys",
+          "phase": "Fix",
+          "text": "Stop service account keys being created with an organization policy, and use workload identity instead."
+        }
+      ]
+    },
+    {
+      "id": "7949172c-ca9f-4b76-9e55-1671bbf396d0",
+      "title": "Google Cloud audit logs re-routed or deleted",
+      "description": "A log sink was changed or deleted, an exclusion added or a log deleted in Google Cloud: audit logs may no longer reach where they are kept.",
+      "sigmaRuleYaml": "title: Google Cloud audit logs re-routed or deleted\nid: 7949172c-ca9f-4b76-9e55-1671bbf396d0\ndescription: A log sink, an exclusion or a log was changed or deleted in Google Cloud.\nlevel: high\ntags:\n  - attack.defense_impairment\n  - attack.t1685\ndetection:\n  selection:\n    protoPayload.methodName|contains:\n      - ConfigServiceV2.DeleteSink\n      - ConfigServiceV2.UpdateSink\n      - ConfigServiceV2.CreateExclusion\n      - LoggingServiceV2.DeleteLog\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-log-sink",
+          "phase": "Confirm",
+          "text": "Check who changed the log sink, and where the logs go now."
+        },
+        {
+          "id": "restore-log-sink",
+          "phase": "Contain",
+          "text": "Put the sink back as it was."
+        },
+        {
+          "id": "protect-log-sinks",
+          "phase": "Fix",
+          "text": "Protect your log sinks and log buckets with IAM conditions and a locked retention policy."
+        }
+      ]
+    },
+    {
+      "id": "35ab59f2-2747-45d8-afc1-071b81de4c98",
+      "title": "Role assignment created in Azure",
+      "description": "Someone was given a role on an Azure subscription, resource group or resource. Expected for new access; worth a second look any other time.",
+      "sigmaRuleYaml": "title: Role assignment created in Azure\nid: 35ab59f2-2747-45d8-afc1-071b81de4c98\ndescription: A role assignment was created in an Azure subscription.\nlevel: medium\ntags:\n  - attack.privilege_escalation\n  - attack.t1098.003\ndetection:\n  selection:\n    activityName|contains: roleAssignments/write\n    statusName: Success\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-grant-approved",
+          "phase": "Confirm",
+          "text": "Check who made the change, and whether a ticket or a change request asked for it."
+        },
+        {
+          "id": "remove-unapproved-role",
+          "phase": "Contain",
+          "text": "If nobody asked for it, remove the role assignment now."
+        },
+        {
+          "id": "azure-pim",
+          "phase": "Fix",
+          "text": "Use Privileged Identity Management for privileged Azure roles, so they are granted only when needed."
+        }
+      ]
+    },
+    {
+      "id": "4e89bd36-5acc-453b-b4be-ce3980d532a5",
+      "title": "Azure diagnostic setting deleted",
+      "description": "A diagnostic setting was deleted in Azure: the logs it sent to your SIEM or storage stop arriving.",
+      "sigmaRuleYaml": "title: Azure diagnostic setting deleted\nid: 4e89bd36-5acc-453b-b4be-ce3980d532a5\ndescription: A diagnostic setting was deleted in Azure.\nlevel: high\ntags:\n  - attack.defense_impairment\n  - attack.t1685\ndetection:\n  selection:\n    activityName|contains: diagnosticSettings/delete\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-diagnostic-deleted",
+          "phase": "Confirm",
+          "text": "Check who deleted the diagnostic setting, and what it sent where."
+        },
+        {
+          "id": "restore-diagnostic",
+          "phase": "Contain",
+          "text": "Create the diagnostic setting again now."
+        },
+        {
+          "id": "azure-policy-diagnostics",
+          "phase": "Fix",
+          "text": "Deploy diagnostic settings with Azure Policy, so they are put back when someone removes them."
+        }
+      ]
+    },
+    {
+      "id": "3c85f9a3-095a-4f77-8035-6fb7158dd458",
+      "title": "Port scan",
+      "description": "One IP address reaching twenty or more different ports within five minutes: somebody mapping which services you run.",
+      "sigmaRuleYaml": "title: Port scan\nid: 3c85f9a3-095a-4f77-8035-6fb7158dd458\ndescription: One IP address reaching many different ports.\nlevel: medium\ntags:\n  - attack.discovery\n  - attack.t1046\ndetection:\n  selection:\n    className: Network Activity\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalIp",
+      "distinctCountField": "targetPort",
+      "matchCountThreshold": 20,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "close-open-ports",
+          "phase": "Fix",
+          "text": "Close the ports the scan found open that do not need to be reachable."
+        }
+      ]
+    },
+    {
+      "id": "8f0fe4f6-c29a-4eb1-9426-73bb4ae1f3aa",
+      "title": "Network sweep",
+      "description": "One IP address reaching twenty-five or more different hosts within five minutes: somebody looking for machines to move to.",
+      "sigmaRuleYaml": "title: Network sweep\nid: 8f0fe4f6-c29a-4eb1-9426-73bb4ae1f3aa\ndescription: One IP address reaching many different hosts.\nlevel: medium\ntags:\n  - attack.discovery\n  - attack.t1018\ndetection:\n  selection:\n    className: Network Activity\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalIp",
+      "distinctCountField": "targetIp",
+      "matchCountThreshold": 25,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "limit-reachable-hosts",
+          "phase": "Fix",
+          "text": "Check which hosts answered the sweep, and take off the network what should not be reachable."
+        }
+      ]
+    },
+    {
+      "id": "cfdf6ad4-7138-4201-8a1c-6bf962335cee",
+      "title": "SQL injection attempts",
+      "description": "Three or more requests from one IP address within five minutes carrying SQL injection patterns.",
+      "sigmaRuleYaml": "title: SQL injection attempts\nid: cfdf6ad4-7138-4201-8a1c-6bf962335cee\ndescription: Requests carrying SQL injection patterns.\nlevel: high\ntags:\n  - attack.initial_access\n  - attack.t1190\ndetection:\n  selection:\n    targetResource|contains:\n      - \"' or '1'='1\"\n      - \"' or 1=1\"\n      - '%27%20or%201%3D1'\n      - 'union select'\n      - 'union all select'\n      - 'union%20select'\n      - 'sleep('\n      - 'benchmark('\n      - 'information_schema'\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalIp",
+      "distinctCountField": null,
+      "matchCountThreshold": 3,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-db-queries",
+          "phase": "Confirm",
+          "text": "Check the database's logs for queries the attack may have changed."
+        },
+        {
+          "id": "parameterized-queries",
+          "phase": "Fix",
+          "text": "Build the route's database queries with parameters, never by joining in what the request sent."
+        }
+      ]
+    },
+    {
+      "id": "68d61e5d-79d2-4f41-8c1b-c017f6d0bd52",
+      "title": "Path traversal attempts",
+      "description": "Three or more requests from one IP address within five minutes trying to climb out of the web root with ../ sequences.",
+      "sigmaRuleYaml": "title: Path traversal attempts\nid: 68d61e5d-79d2-4f41-8c1b-c017f6d0bd52\ndescription: Requests trying to read files outside the web root.\nlevel: medium\ntags:\n  - attack.initial_access\n  - attack.t1190\ndetection:\n  selection:\n    targetResource|contains:\n      - '../../'\n      - '..%2f'\n      - '..%2F'\n      - '%2e%2e%2f'\n      - '%2E%2E%2F'\n      - '/etc/passwd'\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalIp",
+      "distinctCountField": null,
+      "matchCountThreshold": 3,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "safe-file-paths",
+          "phase": "Fix",
+          "text": "Check how the route builds file paths, and serve files only from a folder you allow."
+        }
+      ]
+    },
+    {
+      "id": "866b7566-304e-442b-b1ad-ca08264af493",
+      "title": "Log4Shell exploit attempt",
+      "description": "A request or log line carrying a JNDI lookup, the Log4Shell (CVE-2021-44228) exploit string.",
+      "sigmaRuleYaml": "title: Log4Shell exploit attempt\nid: 866b7566-304e-442b-b1ad-ca08264af493\ndescription: A request carrying a JNDI lookup string.\nlevel: high\ntags:\n  - attack.initial_access\n  - attack.t1190\ndetection:\n  selection_resource:\n    targetResource|contains: '${jndi:'\n  selection_message:\n    message|contains: '${jndi:'\n  condition: 1 of selection_*\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalIp",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-log4j",
+          "phase": "Confirm",
+          "text": "Check whether any of your services runs a Log4j older than 2.17.1."
+        },
+        {
+          "id": "upgrade-log4j",
+          "phase": "Fix",
+          "text": "Upgrade Log4j to 2.17.1 or later in every service."
+        }
+      ]
+    },
+    {
+      "id": "37aac329-ce8b-4ced-9255-4ae49d564451",
+      "title": "Scanning for sensitive files",
+      "description": "Requests from one IP address for three or more different well-known sensitive files or admin pages, such as /.env, /.git/config and /wp-admin, that your site refused or does not have, within five minutes: a scanner looking for secrets left on the server. A page your site serves never counts.",
+      "sigmaRuleYaml": "title: Scanning for sensitive files\nid: 37aac329-ce8b-4ced-9255-4ae49d564451\ndescription: Requests for well-known sensitive files and admin pages that the site refused or does not have.\nlevel: medium\ntags:\n  - attack.reconnaissance\n  - attack.t1595.003\ndetection:\n  selection:\n    web.attack.kind: sensitive-file\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalIp",
+      "distinctCountField": "web.sensitive_file.path",
+      "matchCountThreshold": 3,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-sensitive-files-served",
+          "phase": "Confirm",
+          "text": "Ask your site for each file the address asked for, from outside your network, and check that none of them is served."
+        },
+        {
+          "id": "rotate-served-secrets",
+          "phase": "Contain",
+          "text": "If one was served, rotate every secret it holds now: its passwords, keys and tokens."
+        },
+        {
+          "id": "keep-secrets-out-of-web-root",
+          "phase": "Fix",
+          "text": "Keep secrets and repositories out of the folders your web server serves, and have it refuse paths that start with a dot."
+        }
+      ]
+    },
+    {
+      "id": "fe1afb71-1434-444c-8091-baa8f5b83d1f",
+      "title": "Sensitive file served",
+      "description": "Your site answered a request for a well-known file that holds secrets, such as /.env, /.git/config or /.aws/credentials, with the file itself, not with its own page for a path it does not have: whoever asked holds the passwords, keys and tokens in it now.",
+      "sigmaRuleYaml": "title: Sensitive file served\nid: fe1afb71-1434-444c-8091-baa8f5b83d1f\ndescription: A request for a well-known file that holds secrets that the site answered with the file itself.\nlevel: critical\ntags:\n  - attack.credential_access\n  - attack.t1552.001\ndetection:\n  selection:\n    web.attack.kind: sensitive-file\n    web.sensitive_file.answer: file\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalIp",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-served-file-answer",
+          "phase": "Confirm",
+          "text": "Open the request and check what your site sent: its size and type, beside what it sends for a path it does not have. Ask for the file from outside your network to see whether it is still served."
+        },
+        {
+          "id": "take-served-file-down",
+          "phase": "Contain",
+          "text": "Take the file off your web server now, or have the server refuse its path."
+        },
+        {
+          "id": "rotate-exposed-secrets",
+          "phase": "Contain",
+          "text": "Rotate every secret the file holds - its passwords, keys and tokens - and check where each was used since it was served."
+        },
+        {
+          "id": "keep-secrets-out-of-web-root",
+          "phase": "Fix",
+          "text": "Keep secrets and repositories out of the folders your web server serves, and have it refuse paths that start with a dot."
+        }
+      ]
+    },
+    {
+      "id": "a1218db8-8e28-4afb-ae8e-ed4f0aef7595",
+      "title": "Injected SQL reached the database",
+      "description": "A request carrying SQL injection reached the database: a query it made holds the payload, or it waited as long as its SQL asked the database to sleep.",
+      "sigmaRuleYaml": "title: Injected SQL reached the database\nid: a1218db8-8e28-4afb-ae8e-ed4f0aef7595\ndescription: A request whose injected SQL ran in a query the app made.\nlevel: critical\ntags:\n  - attack.initial_access\n  - attack.t1190\ndetection:\n  selection:\n    requestOutcome: 'Reached Database'\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalIp",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-injected-query",
+          "phase": "Confirm",
+          "text": "Find the query the database ran, and what data it could read or change."
+        },
+        {
+          "id": "block-vulnerable-route",
+          "phase": "Contain",
+          "text": "Block the route at your WAF, or take it offline, until it is fixed."
+        },
+        {
+          "id": "parameterized-queries",
+          "phase": "Fix",
+          "text": "Build the route's database queries with parameters, never by joining in what the request sent."
+        },
+        {
+          "id": "rotate-db-credentials",
+          "phase": "Fix",
+          "text": "Rotate the database credentials the app uses."
+        }
+      ]
+    },
+    {
+      "id": "47d32cc6-462c-44f9-8bcb-b99d7b083860",
+      "title": "Attack request broke the app",
+      "description": "A request carrying an attack made the app fail: it answered with a server error, or threw an exception. The payload reached code that did not expect it.",
+      "sigmaRuleYaml": "title: Attack request broke the app\nid: 47d32cc6-462c-44f9-8bcb-b99d7b083860\ndescription: A request carrying an attack string that errored in the app.\nlevel: high\ntags:\n  - attack.initial_access\n  - attack.t1190\ndetection:\n  selection:\n    className: 'HTTP Activity'\n    requestOutcome: 'Errored'\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalIp",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-app-exception",
+          "phase": "Confirm",
+          "text": "Open the exception, and check what the request made the app do."
+        },
+        {
+          "id": "fix-exception-code",
+          "phase": "Fix",
+          "text": "Fix the code the exception points to, so a request like it is turned away instead."
+        }
+      ]
+    },
+    {
+      "id": "00146e5e-0b2d-4e09-ad97-91f6f54715fc",
+      "title": "Many Cloudflare managed rule hits from one address",
+      "description": "Twenty or more requests from one IP address within ten minutes that Cloudflare's WAF managed rules matched, blocked or not: a scanner working through your site, or an exploit being tried until it works.",
+      "sigmaRuleYaml": "title: Many Cloudflare managed rule hits from one address\nid: 00146e5e-0b2d-4e09-ad97-91f6f54715fc\ndescription: Cloudflare's WAF managed rules matched many requests from one address.\nlevel: medium\ntags:\n  - attack.initial_access\n  - attack.t1190\n  - attack.reconnaissance\n  - attack.t1595.002\ndetection:\n  selection:\n    productName: 'Cloudflare WAF'\n    cloudflare.source:\n      - firewallManaged\n      - waf\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 10,
+      "groupByField": "principalIp",
+      "distinctCountField": null,
+      "matchCountThreshold": 20,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-cloudflare-hits-reached-app",
+          "phase": "Confirm",
+          "text": "Check whether any of the address's requests got past Cloudflare to your app: the case's Impact shows Cloudflare's actions beside what reached it."
+        },
+        {
+          "id": "block-with-managed-rules",
+          "phase": "Fix",
+          "text": "Set the Cloudflare managed rules that only logged these requests to Block, on the routes they target."
+        }
+      ]
+    },
+    {
+      "id": "38bf7cff-c78b-4958-a56d-e75628ff87b2",
+      "title": "An address passed a Cloudflare challenge, then sent attacks",
+      "description": "An IP address passed a Cloudflare challenge and, within thirty minutes, sent a request carrying an attack or one Cloudflare's managed rules matched: a person, or a bot that solves challenges, behind the attack.",
+      "sigmaRuleYaml": "title: An address passed a Cloudflare challenge, then sent attacks\nid: 38bf7cff-c78b-4958-a56d-e75628ff87b2\ndescription: An address passed a Cloudflare challenge, then sent requests carrying attacks.\nlevel: high\ntags:\n  - attack.initial_access\n  - attack.t1190\ncorrelation:\n  type: temporal_ordered\n  rules:\n    - cloudflare_challenge_passed\n    - attack_request_after_challenge\n  group-by:\n    - principalIp\n  timespan: 30m\n---\ntitle: Passed a Cloudflare challenge\nname: cloudflare_challenge_passed\ndetection:\n  selection:\n    productName: 'Cloudflare WAF'\n    oneuptime.edge.action: passed-challenge\n  condition: selection\n---\ntitle: A request carrying an attack\nname: attack_request_after_challenge\ndetection:\n  selection_attack:\n    className: 'HTTP Activity'\n    web.attack.kind:\n      - sql-injection\n      - path-traversal\n      - log4shell\n  selection_managed_rule:\n    productName: 'Cloudflare WAF'\n    cloudflare.source:\n      - firewallManaged\n      - waf\n  condition: 1 of selection_*\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": null,
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-after-challenge",
+          "phase": "Confirm",
+          "text": "Check what the address asked for after it passed the challenge, and whether any of it reached your app."
+        },
+        {
+          "id": "block-instead-of-challenge",
+          "phase": "Fix",
+          "text": "Block attack payloads on the routes it targeted with a Cloudflare managed rule set to Block, not a challenge a bot can solve."
+        }
+      ]
+    },
+    {
+      "id": "237b4117-52ca-42e3-85e8-cbcc518ccbae",
+      "title": "An attack Cloudflare let through reached your app",
+      "description": "Cloudflare logged an attack from an IP address, or a rule of yours let one through, and within fifteen minutes your app's own logs or traces show a request from that address reached the app.",
+      "sigmaRuleYaml": "title: An attack Cloudflare let through reached your app\nid: 237b4117-52ca-42e3-85e8-cbcc518ccbae\ndescription: Cloudflare logged or let through attack requests from an address, and the app's own logs or traces show requests from it reached the app.\nlevel: high\ntags:\n  - attack.initial_access\n  - attack.t1190\ncorrelation:\n  type: temporal\n  rules:\n    - cloudflare_let_attack_through\n    - request_reached_app\n  group-by:\n    - principalIp\n  timespan: 15m\n---\ntitle: Cloudflare logged or let through an attack\nname: cloudflare_let_attack_through\ndetection:\n  selection:\n    productName: 'Cloudflare WAF'\n    oneuptime.edge.action:\n      - logged\n      - let-through\n  condition: selection\n---\ntitle: A request reached the app\nname: request_reached_app\ndetection:\n  selection:\n    className: 'HTTP Activity'\n    requestOutcome:\n      - 'Reached App'\n      - 'Errored'\n      - 'Reached Database'\n  filter_edge:\n    productName: 'Cloudflare WAF'\n  condition: selection and not filter_edge\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": null,
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-let-through-reached",
+          "phase": "Confirm",
+          "text": "Find the requests that reached your app, and check what the app did with each."
+        },
+        {
+          "id": "block-vulnerable-route",
+          "phase": "Contain",
+          "text": "Block the route at your WAF, or take it offline, until it is fixed."
+        },
+        {
+          "id": "narrow-skip-rule",
+          "phase": "Fix",
+          "text": "Narrow the Cloudflare rule that skipped the WAF or only logged, so attacks on this route are blocked."
+        }
+      ]
+    },
+    {
+      "id": "1ce3af71-a3d5-409a-b477-34e4a734aa83",
+      "title": "Shell opened in a pod",
+      "description": "Somebody ran kubectl exec into a running pod. Fine during an outage; worth knowing about any other time.",
+      "sigmaRuleYaml": "title: Shell opened in a pod\nid: 1ce3af71-a3d5-409a-b477-34e4a734aa83\ndescription: kubectl exec was run against a pod.\nlevel: medium\ntags:\n  - attack.execution\n  - attack.t1609\ndetection:\n  selection:\n    objectRef.resource: pods\n    objectRef.subresource: exec\n    verb: create\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "user.username",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-pod-shell",
+          "phase": "Confirm",
+          "text": "Check who opened the shell, and what they ran in it."
+        },
+        {
+          "id": "replace-pod",
+          "phase": "Contain",
+          "text": "If nobody expected it, delete the pod, so a clean one takes its place."
+        },
+        {
+          "id": "limit-pod-exec",
+          "phase": "Fix",
+          "text": "Allow pods/exec only to the people who need it, with RBAC."
+        }
+      ]
+    },
+    {
+      "id": "44e60520-facd-443a-bf1f-8c741819be91",
+      "title": "Privileged pod created",
+      "description": "A pod was created with a privileged container, which can take over the node it runs on.",
+      "sigmaRuleYaml": "title: Privileged pod created\nid: 44e60520-facd-443a-bf1f-8c741819be91\ndescription: A pod was created with a privileged container.\nlevel: high\ntags:\n  - attack.privilege_escalation\n  - attack.execution\n  - attack.t1610\n  - attack.t1611\ndetection:\n  selection:\n    objectRef.resource: pods\n    verb: create\n    requestObject.spec.containers.0.securityContext.privileged: 'true'\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "user.username",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-privileged-pod",
+          "phase": "Confirm",
+          "text": "Check who created the pod, from which image, and why it needs to be privileged."
+        },
+        {
+          "id": "delete-pod",
+          "phase": "Contain",
+          "text": "If nobody expected it, delete the pod."
+        },
+        {
+          "id": "pod-security",
+          "phase": "Fix",
+          "text": "Enforce the restricted Pod Security Standard in the namespaces that do not need privileged pods."
+        }
+      ]
+    },
+    {
+      "id": "f18675fc-8708-44ff-9393-13e9c15250c0",
+      "title": "Cluster-admin granted",
+      "description": "A ClusterRoleBinding to cluster-admin was created: full control of the cluster for whoever it names.",
+      "sigmaRuleYaml": "title: Cluster-admin granted\nid: f18675fc-8708-44ff-9393-13e9c15250c0\ndescription: A ClusterRoleBinding to cluster-admin was created.\nlevel: high\ntags:\n  - attack.privilege_escalation\n  - attack.persistence\n  - attack.t1098.006\ndetection:\n  selection:\n    objectRef.resource: clusterrolebindings\n    verb: create\n    requestObject.roleRef.name: cluster-admin\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "user.username",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "confirm-grant-approved",
+          "phase": "Confirm",
+          "text": "Check who made the change, and whether a ticket or a change request asked for it."
+        },
+        {
+          "id": "delete-binding",
+          "phase": "Contain",
+          "text": "If nobody asked for it, delete the binding now."
+        },
+        {
+          "id": "review-cluster-admin",
+          "phase": "Fix",
+          "text": "Keep cluster-admin for break-glass accounts, and review its bindings every month."
+        }
+      ]
+    },
+    {
+      "id": "861ed734-f8ec-46da-a0f8-cadeb0e1c750",
+      "title": "First shell in a namespace by a user",
+      "description": "Somebody ran kubectl exec into a pod in a namespace where they had not opened a shell in thirty days.",
+      "sigmaRuleYaml": "title: First shell in a namespace by a user\nid: 861ed734-f8ec-46da-a0f8-cadeb0e1c750\ndescription: The first kubectl exec of a user in a namespace in thirty days.\nlevel: medium\ntags:\n  - attack.execution\n  - attack.t1609\ncorrelation:\n  type: new_value\n  rules:\n    - pod_shell\n  group-by:\n    - user.username\n  timespan: 30d\n  condition:\n    field: objectRef.namespace\n---\ntitle: Shell opened in a pod\nname: pod_shell\ndetection:\n  selection:\n    objectRef.resource: pods\n    objectRef.subresource: exec\n    verb: create\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 15,
+      "groupByField": null,
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-pod-shell",
+          "phase": "Confirm",
+          "text": "Check who opened the shell, and what they ran in it."
+        },
+        {
+          "id": "replace-pod",
+          "phase": "Contain",
+          "text": "If nobody expected it, delete the pod, so a clean one takes its place."
+        },
+        {
+          "id": "limit-pod-exec",
+          "phase": "Fix",
+          "text": "Allow pods/exec only to the people who need it, with RBAC."
+        }
+      ]
+    },
+    {
+      "id": "6e7a4f92-2d3b-4b31-9a55-1f0c8e7d4a10",
+      "title": "OpenStack failed logins burst",
+      "description": "Ten or more failed sign-ins to Keystone from one address within five minutes: someone guessing passwords, or something using a password that has changed.",
+      "sigmaRuleYaml": "title: OpenStack failed logins burst\nid: 6e7a4f92-2d3b-4b31-9a55-1f0c8e7d4a10\ndescription: Many failed Keystone sign-ins from one address in a short time.\nlevel: medium\ntags:\n  - attack.credential_access\n  - attack.t1110\ndetection:\n  selection:\n    openstack.audit.event_type: identity.authenticate\n    openstack.audit.outcome: failure\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalIp",
+      "distinctCountField": null,
+      "matchCountThreshold": 10,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-failed-signin-sources",
+          "phase": "Confirm",
+          "text": "Check where the failed sign-ins came from: one address, or many at once."
+        },
+        {
+          "id": "signin-success-after-failures",
+          "phase": "Confirm",
+          "text": "Check whether any sign-in from the same address succeeded during or after the failures."
+        },
+        {
+          "id": "keystone-lockout",
+          "phase": "Fix",
+          "text": "Lock accounts out after repeated failed sign-ins in Keystone, and require MFA."
+        }
+      ]
+    },
+    {
+      "id": "b1d2c8a4-4e0f-4a1c-8f43-73a6d5e2c901",
+      "title": "OpenStack role granted on a protected project",
+      "description": "A role was granted on the project that administers the cloud, or the one its services run as. Add your own protected projects to the rule's list.",
+      "sigmaRuleYaml": "title: OpenStack role granted on a protected project\nid: b1d2c8a4-4e0f-4a1c-8f43-73a6d5e2c901\ndescription: A role was granted on a project that holds the cloud's own administration.\nlevel: high\ntags:\n  - attack.privilege_escalation\n  - attack.persistence\n  - attack.t1098\ndetection:\n  selection:\n    openstack.audit.event_type: identity.role_assignment.created\n    openstack.audit.project_name:\n      - admin\n      - service\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "targetResource",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-grant-approved",
+          "phase": "Confirm",
+          "text": "Check who made the change, and whether a ticket or a change request asked for it."
+        },
+        {
+          "id": "remove-unapproved-role",
+          "phase": "Contain",
+          "text": "If nobody asked for it, remove the role assignment now."
+        },
+        {
+          "id": "restrict-admin-grants",
+          "phase": "Fix",
+          "text": "Limit who can grant admin rights, and require a second person to approve it."
+        }
+      ]
+    },
+    {
+      "id": "c94e1b77-8a26-4d57-b2f1-0ea3f6d81c22",
+      "title": "OpenStack admin credential used from a new address",
+      "description": "The admin account was used from an address it had not used in thirty days: a sign-in, a change or a call through the audit filter. If it is not someone you know, its password is somewhere it should not be. Add your other administrators to the rule's list.",
+      "sigmaRuleYaml": "title: OpenStack admin credential used from a new address\nid: c94e1b77-8a26-4d57-b2f1-0ea3f6d81c22\ndescription: The first use of the admin account from an address in thirty days.\nlevel: high\ntags:\n  - attack.initial_access\n  - attack.t1078\ncorrelation:\n  type: new_value\n  rules:\n    - openstack_admin_used\n  group-by:\n    - principalUser\n  timespan: 30d\n  condition:\n    field: principalIp\n---\ntitle: OpenStack admin account used\nname: openstack_admin_used\ndetection:\n  selection:\n    openstack.audit.outcome: success\n    openstack.audit.initiator_name:\n      - admin\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 15,
+      "groupByField": null,
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "ask-owner-signin-theirs",
+          "phase": "Confirm",
+          "text": "Ask the account's owner whether the sign-in was theirs. Travel or a new VPN can explain one from a new place."
+        },
+        {
+          "id": "rotate-openstack-admin",
+          "phase": "Contain",
+          "text": "If it was not the admin, rotate their password and application credentials."
+        },
+        {
+          "id": "restrict-admin-networks",
+          "phase": "Fix",
+          "text": "Let admin credentials be used only from your own networks."
+        }
+      ]
+    },
+    {
+      "id": "0a5d3e68-71f2-4c8b-a9d4-6b2f1e0c7d35",
+      "title": "OpenStack application credential created",
+      "description": "Someone made an application credential. Keystone's notification reads the same for one that is unrestricted, the kind that can make more of itself, so this fires on each of them, and openstack application credential show says which it was.",
+      "sigmaRuleYaml": "title: OpenStack application credential created\nid: 0a5d3e68-71f2-4c8b-a9d4-6b2f1e0c7d35\ndescription: A Keystone application credential was created.\nlevel: medium\ntags:\n  - attack.persistence\n  - attack.t1098.001\ndetection:\n  selection:\n    openstack.audit.event_type: identity.application_credential.created\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-app-credential",
+          "phase": "Confirm",
+          "text": "Check who added the credential, to which app or user, and whether they meant to."
+        },
+        {
+          "id": "delete-app-credential",
+          "phase": "Contain",
+          "text": "If nobody meant to create the application credential, delete it."
+        },
+        {
+          "id": "token-hygiene",
+          "phase": "Fix",
+          "text": "Give keys and tokens an expiry and only the access they need, and review the long-lived ones."
+        }
+      ]
+    },
+    {
+      "id": "f7b2e94c-3a68-4e1d-b05f-92c7d1a4e680",
+      "title": "OpenStack security group opened to the world",
+      "description": "A security group rule lets anyone on the internet reach a sensitive port: SSH, RDP, a database or a cache. Every instance in that group is now open on it.",
+      "sigmaRuleYaml": "title: OpenStack security group opened to the world\nid: f7b2e94c-3a68-4e1d-b05f-92c7d1a4e680\ndescription: A security group rule opened a sensitive port to any address.\nlevel: high\ntags:\n  - attack.defense_evasion\n  - attack.t1562.007\ndetection:\n  selection:\n    openstack.audit.signal: security-group-open-sensitive\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "targetResource",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-open-security-group",
+          "phase": "Confirm",
+          "text": "Check which ports the rule opens, and on which servers."
+        },
+        {
+          "id": "narrow-security-group",
+          "phase": "Contain",
+          "text": "Narrow the rule to the addresses that need it, or remove it."
+        },
+        {
+          "id": "review-security-groups",
+          "phase": "Fix",
+          "text": "Review security groups regularly, and keep management ports closed to the internet."
+        }
+      ]
+    },
+    {
+      "id": "2d8c6f13-9be4-47a0-8c1d-e5f30a7b9246",
+      "title": "OpenStack public image published",
+      "description": "An image is public that was not seen public in the last thirty days, so every project in the cloud can boot from it. A public image holds whatever its owner left in it, and everyone trusts what it runs. An edit to an image already known to be public stays quiet, because Glance says what an image is and not what it was.",
+      "sigmaRuleYaml": "title: OpenStack public image published\nid: 2d8c6f13-9be4-47a0-8c1d-e5f30a7b9246\ndescription: The first time in thirty days a Glance image is seen public.\nlevel: medium\ntags:\n  - attack.resource_development\n  - attack.t1608\ncorrelation:\n  type: new_value\n  rules:\n    - openstack_image_public\n  group-by:\n    - targetHost\n  timespan: 30d\n  condition:\n    field: openstack.audit.target_id\n---\ntitle: OpenStack image is public\nname: openstack_image_public\ndetection:\n  selection:\n    openstack.audit.signal: image-public\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 15,
+      "groupByField": null,
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-public-image",
+          "phase": "Confirm",
+          "text": "Check what the image holds: keys, passwords or data."
+        },
+        {
+          "id": "make-image-private",
+          "phase": "Contain",
+          "text": "Make the image private again."
+        },
+        {
+          "id": "limit-public-images",
+          "phase": "Fix",
+          "text": "Limit who can publish public images."
+        }
+      ]
+    },
+    {
+      "id": "a3d31a45-a620-48d2-895e-84b44f834b65",
+      "title": "Server-side request forgery toward cloud metadata",
+      "description": "A request that names a cloud metadata address (169.254.169.254 and the like) in its URL: somebody trying to make your server fetch its own cloud credentials.",
+      "sigmaRuleYaml": "title: Server-side request forgery toward cloud metadata\nid: a3d31a45-a620-48d2-895e-84b44f834b65\ndescription: A request that names a cloud metadata address in its URL.\nlevel: high\ntags:\n  - attack.initial_access\n  - attack.t1190\n  - attack.credential_access\n  - attack.t1552\ndetection:\n  selection:\n    oneuptime.signal: ssrf\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalIp",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-ssrf-metadata",
+          "phase": "Confirm",
+          "text": "Check whether the request reached the metadata service and got credentials back."
+        },
+        {
+          "id": "rotate-instance-role",
+          "phase": "Contain",
+          "text": "If it got credentials, rotate the credentials of the instance's role now."
+        },
+        {
+          "id": "require-imdsv2",
+          "phase": "Fix",
+          "text": "Require IMDSv2, and check how the route fetches the addresses it is given."
+        }
+      ]
+    },
+    {
+      "id": "48612a6d-c4b3-4ffb-a5da-0bc4e1e8a45b",
+      "title": "Prompt injection attempt",
+      "description": "A prompt to one of your LLM features that tries to override its instructions or pull out its system prompt.",
+      "sigmaRuleYaml": "title: Prompt injection attempt\nid: 48612a6d-c4b3-4ffb-a5da-0bc4e1e8a45b\ndescription: A prompt that tries to override an LLM's instructions.\nlevel: medium\ntags:\n  - attack.initial_access\n  - attack.t1190\ndetection:\n  selection:\n    oneuptime.signal: prompt-injection\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-llm-response",
+          "phase": "Confirm",
+          "text": "Check what the model answered, and whether it called a tool or showed data it should not."
+        },
+        {
+          "id": "limit-llm-tools",
+          "phase": "Fix",
+          "text": "Limit what the model's tools can do, and treat what the model writes as untrusted."
+        }
+      ]
+    },
+    {
+      "id": "c3a5a3a9-2f46-418f-b9e5-cea6f11fd2ff",
+      "title": "Port scan seen in network flows",
+      "description": "One address reaching twenty-five or more service ports of one host within five minutes, as your network devices' flows show it.",
+      "sigmaRuleYaml": "title: Port scan seen in network flows\nid: c3a5a3a9-2f46-418f-b9e5-cea6f11fd2ff\ndescription: One address reaching many service ports of one host.\nlevel: medium\ntags:\n  - attack.discovery\n  - attack.t1046\ndetection:\n  selection:\n    oneuptime.signal: port-scan\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalIp",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "close-open-ports",
+          "phase": "Fix",
+          "text": "Close the ports the scan found open that do not need to be reachable."
+        }
+      ]
+    },
+    {
+      "id": "ed597f63-c407-4b6e-81ff-674b917b7dbe",
+      "title": "Network sweep seen in network flows",
+      "description": "One address reaching the same service port on thirty or more hosts within five minutes: somebody looking for machines to move to.",
+      "sigmaRuleYaml": "title: Network sweep seen in network flows\nid: ed597f63-c407-4b6e-81ff-674b917b7dbe\ndescription: One address reaching one service port on many hosts.\nlevel: medium\ntags:\n  - attack.discovery\n  - attack.t1018\ndetection:\n  selection:\n    oneuptime.signal: network-sweep\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalIp",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "limit-reachable-hosts",
+          "phase": "Fix",
+          "text": "Check which hosts answered the sweep, and take off the network what should not be reachable."
+        }
+      ]
+    },
+    {
+      "id": "b608ce0e-3d76-46c8-bcc2-1726de3fb3f3",
+      "title": "Large transfer out of your network",
+      "description": "A private address sending a gigabyte or more to one public address within five minutes. Backups do this too; anything else is worth a look.",
+      "sigmaRuleYaml": "title: Large transfer out of your network\nid: b608ce0e-3d76-46c8-bcc2-1726de3fb3f3\ndescription: A private address sending a lot of data to one public address.\nlevel: medium\ntags:\n  - attack.exfiltration\n  - attack.t1048\ndetection:\n  selection:\n    oneuptime.signal: large-outbound-transfer\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalIp",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-large-transfer",
+          "phase": "Confirm",
+          "text": "Find what was sent and where: the process on the host, and who owns the destination."
+        },
+        {
+          "id": "block-transfer-destination",
+          "phase": "Contain",
+          "text": "If it was not a backup or a sync your team runs, block the destination."
+        },
+        {
+          "id": "limit-egress",
+          "phase": "Fix",
+          "text": "Limit which hosts can send data out of your network, and to where."
+        }
+      ]
+    },
+    {
+      "id": "0b89c3b4-d695-45e3-b4cb-27693cb77ae7",
+      "title": "Packet capture downloaded from OneUptime",
+      "description": "Somebody downloaded a packet capture: a copy of your network traffic left OneUptime.",
+      "sigmaRuleYaml": "title: Packet capture downloaded from OneUptime\nid: 0b89c3b4-d695-45e3-b4cb-27693cb77ae7\ndescription: A packet capture was downloaded.\nlevel: low\ntags:\n  - attack.collection\n  - attack.t1040\ndetection:\n  selection:\n    oneuptime.signal: packet-capture-downloaded\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 15,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-pcap-download",
+          "phase": "Confirm",
+          "text": "Check who downloaded the packet capture, and whether they meant to."
+        },
+        {
+          "id": "limit-pcap-access",
+          "phase": "Fix",
+          "text": "Limit who can download packet captures, since they can hold passwords and data."
+        }
+      ]
+    },
+    {
+      "id": "0720ff0e-f7af-4adb-8e61-1ded25079a39",
+      "title": "New API key or MCP client in OneUptime",
+      "description": "Somebody created an API key or gave an MCP client access to the project: a new way in that does not sign in.",
+      "sigmaRuleYaml": "title: New API key or MCP client in OneUptime\nid: 0720ff0e-f7af-4adb-8e61-1ded25079a39\ndescription: An API key created, or an MCP client given access.\nlevel: low\ntags:\n  - attack.persistence\n  - attack.t1098\ndetection:\n  selection:\n    oneuptime.signal:\n      - api-key-created\n      - mcp-client-authorized\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 15,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-token-created",
+          "phase": "Confirm",
+          "text": "Check who created the key or token, what it can do, and whether they meant to."
+        },
+        {
+          "id": "revoke-new-token",
+          "phase": "Contain",
+          "text": "If nobody meant to create it, revoke it now."
+        },
+        {
+          "id": "token-hygiene",
+          "phase": "Fix",
+          "text": "Give keys and tokens an expiry and only the access they need, and review the long-lived ones."
+        }
+      ]
+    },
+    {
+      "id": "976f75a0-9773-4be7-9b69-94b0262614a1",
+      "title": "Roles changed in OneUptime",
+      "description": "A custom role was created or changed, or given to an API key or a team: who may do what in the project changed.",
+      "sigmaRuleYaml": "title: Roles changed in OneUptime\nid: 976f75a0-9773-4be7-9b69-94b0262614a1\ndescription: A custom role created, changed, or given to an API key or a team.\nlevel: medium\ntags:\n  - attack.privilege_escalation\n  - attack.t1098\ndetection:\n  selection:\n    oneuptime.signal: role-changed\n    activityName: Assign Privileges\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 15,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "confirm-grant-approved",
+          "phase": "Confirm",
+          "text": "Check who made the change, and whether a ticket or a change request asked for it."
+        },
+        {
+          "id": "revert-role-change",
+          "phase": "Contain",
+          "text": "If nobody meant to, put the roles back as they were."
+        },
+        {
+          "id": "restrict-admin-grants",
+          "phase": "Fix",
+          "text": "Limit who can grant admin rights, and require a second person to approve it."
+        }
+      ]
+    },
+    {
+      "id": "51a51214-ca6e-43bc-b9ba-abf06cf4a135",
+      "title": "Many records deleted at once in OneUptime",
+      "description": "One person, API key or workflow deleted twenty-five or more records within five minutes: a mistake worth catching, a workflow gone wrong, or somebody destroying what they found.",
+      "sigmaRuleYaml": "title: Many records deleted at once in OneUptime\nid: 51a51214-ca6e-43bc-b9ba-abf06cf4a135\ndescription: One actor deleting many records in a few minutes.\nlevel: high\ntags:\n  - attack.impact\n  - attack.t1485\ndetection:\n  selection:\n    oneuptime.signal: mass-delete\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-mass-delete",
+          "phase": "Confirm",
+          "text": "Check who or which workflow deleted the records, and whether a cleanup explains it."
+        },
+        {
+          "id": "stop-deleting-actor",
+          "phase": "Contain",
+          "text": "If a workflow or an API key deleted them, turn the workflow off or revoke the key until you know why."
+        },
+        {
+          "id": "restore-deleted-records",
+          "phase": "Fix",
+          "text": "Restore what was deleted from a backup, and limit who can delete records in bulk."
+        }
+      ]
+    },
+    {
+      "id": "d281b129-d12e-44e7-9b5b-957029e9a5a8",
+      "title": "Security controls changed in OneUptime",
+      "description": "A protected entity, an audit log export or a security playbook was changed or removed: the first thing somebody covering their tracks touches.",
+      "sigmaRuleYaml": "title: Security controls changed in OneUptime\nid: d281b129-d12e-44e7-9b5b-957029e9a5a8\ndescription: A protected entity, an audit log export or a security playbook changed or removed.\nlevel: medium\ntags:\n  - attack.defense_impairment\n  - attack.t1685\ndetection:\n  selection:\n    oneuptime.signal: security-control-changed\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 15,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "check-control-change",
+          "phase": "Confirm",
+          "text": "Check which control changed, who changed it, and whether they meant to."
+        },
+        {
+          "id": "revert-control-change",
+          "phase": "Contain",
+          "text": "If nobody meant to, set it back now."
+        },
+        {
+          "id": "limit-security-admins",
+          "phase": "Fix",
+          "text": "Let only a few admins change security settings."
+        }
+      ]
+    },
+    {
+      "id": "2d9c0872-c111-4db5-8651-33621280dcff",
+      "title": "Signed-in user in two countries within an hour",
+      "description": "One user of your app used it from two countries less than an hour apart, as session replays show: somebody else has their session or their password.",
+      "sigmaRuleYaml": "title: Signed-in user in two countries within an hour\nid: 2d9c0872-c111-4db5-8651-33621280dcff\ndescription: One identified user's sessions from two countries less than an hour apart.\nlevel: medium\ntags:\n  - attack.initial_access\n  - attack.t1078\ndetection:\n  selection:\n    oneuptime.signal: user-in-two-countries\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 15,
+      "groupByField": "rum.identified_user_key",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": true,
+      "responseSteps": [
+        {
+          "id": "ask-owner-signin-theirs",
+          "phase": "Confirm",
+          "text": "Ask the account's owner whether the sign-in was theirs. Travel or a new VPN can explain one from a new place."
+        },
+        {
+          "id": "reset-password-end-sessions",
+          "phase": "Contain",
+          "text": "If the sign-in was not the owner's, reset the account's password and end every session it has."
+        },
+        {
+          "id": "mfa-new-locations",
+          "phase": "Fix",
+          "text": "Require MFA for sign-ins from new places and new devices."
+        }
+      ]
+    },
+    {
+      "id": "7c8121cd-87ff-4e1c-bd5e-b1c3ab130737",
+      "title": "A sensitive bucket was made public",
+      "description": "The policy or ACL of a bucket Data Security found sensitive data in was changed, or its public access block removed: the changes that open a bucket to the internet.",
+      "sigmaRuleYaml": "title: A sensitive bucket was made public\nid: 7c8121cd-87ff-4e1c-bd5e-b1c3ab130737\ndescription: The policy or ACL of a bucket that holds sensitive data changed, or its public access block was removed.\nlevel: high\ntags:\n  - attack.collection\n  - attack.t1530\ndetection:\n  selection:\n    oneuptime.signal: data-security.store-change\n    oneuptime.cloud.operation:\n      - s3:PutBucketPolicy\n      - s3:PutBucketAcl\n      - s3:DeleteBucketPublicAccessBlock\n    statusName: Success\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "oneuptime.data_store.entity",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-public-bucket",
+          "phase": "Confirm",
+          "text": "Check what the bucket holds, and who made it public."
+        },
+        {
+          "id": "make-bucket-private",
+          "phase": "Contain",
+          "text": "Make the bucket private again now."
+        },
+        {
+          "id": "block-public-access",
+          "phase": "Fix",
+          "text": "Turn on Block Public Access for the account, so no bucket can be made public."
+        }
+      ]
+    },
+    {
+      "id": "281a4d7b-8fe9-4b78-b847-33b464cabe01",
+      "title": "A snapshot of a sensitive database was shared",
+      "description": "Who may restore a snapshot of a database Data Security found sensitive data in was changed, or the snapshot was copied: a whole copy of the data, on its way to another account.",
+      "sigmaRuleYaml": "title: A snapshot of a sensitive database was shared\nid: 281a4d7b-8fe9-4b78-b847-33b464cabe01\ndescription: A snapshot of a database that holds sensitive data was shared or copied.\nlevel: high\ntags:\n  - attack.exfiltration\n  - attack.t1537\ndetection:\n  selection:\n    oneuptime.signal: data-security.store-change\n    oneuptime.cloud.operation:\n      - rds:ModifyDBSnapshotAttribute\n      - rds:ModifyDBClusterSnapshotAttribute\n      - rds:CopyDBSnapshot\n    statusName: Success\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "oneuptime.data_store.entity",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-shared-snapshot",
+          "phase": "Confirm",
+          "text": "Check which account the snapshot was shared with, and whether it is one of yours."
+        },
+        {
+          "id": "unshare-snapshot",
+          "phase": "Contain",
+          "text": "Stop sharing the snapshot now."
+        },
+        {
+          "id": "limit-snapshot-sharing",
+          "phase": "Fix",
+          "text": "Limit who can share snapshots, and encrypt them with keys you control."
+        }
+      ]
+    },
+    {
+      "id": "f2dd0b9c-be85-4199-aa1a-ef64a520f887",
+      "title": "Protection was removed from a sensitive store",
+      "description": "A store Data Security found sensitive data in had its encryption removed, or its versioning or access logging turned off: its data is easier to read, destroy or take without a trace.",
+      "sigmaRuleYaml": "title: Protection was removed from a sensitive store\nid: f2dd0b9c-be85-4199-aa1a-ef64a520f887\ndescription: A store that holds sensitive data lost its encryption, its versioning or its access logging.\nlevel: medium\ntags:\n  - attack.defense_impairment\n  - attack.t1600\n  - attack.t1685\n  - attack.impact\n  - attack.t1490\ndetection:\n  selection:\n    oneuptime.signal: data-security.store-change\n    oneuptime.cloud.operation:\n      - s3:DeleteBucketEncryption\n      - s3:PutBucketVersioning\n      - s3:PutBucketLogging\n    oneuptime.data_store.protection_removed:\n      - encryption\n      - versioning\n      - access-logging\n    statusName: Success\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "oneuptime.data_store.entity",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-protection-removed",
+          "phase": "Confirm",
+          "text": "Check which protection was removed, and who removed it."
+        },
+        {
+          "id": "restore-protection",
+          "phase": "Contain",
+          "text": "Put the protection back now: encryption, versioning or deletion protection."
+        },
+        {
+          "id": "enforce-store-protection",
+          "phase": "Fix",
+          "text": "Enforce the protection with a policy, so it cannot be removed."
+        }
+      ]
+    },
+    {
+      "id": "6a40541c-7d7f-4463-af86-8efdf6c9be9c",
+      "title": "A sensitive database was exported",
+      "description": "A snapshot of a database Data Security found sensitive data in was exported to an S3 bucket, where it can be read without the database.",
+      "sigmaRuleYaml": "title: A sensitive database was exported\nid: 6a40541c-7d7f-4463-af86-8efdf6c9be9c\ndescription: A database that holds sensitive data was exported to a bucket.\nlevel: high\ntags:\n  - attack.exfiltration\n  - attack.t1537\ndetection:\n  selection:\n    oneuptime.signal: data-security.store-change\n    oneuptime.cloud.operation: rds:StartExportTask\n    statusName: Success\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "oneuptime.data_store.entity",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-db-export",
+          "phase": "Confirm",
+          "text": "Check where the export went, and who started it."
+        },
+        {
+          "id": "remove-db-export",
+          "phase": "Contain",
+          "text": "If nobody meant to, delete the export, and take away access to where it went."
+        },
+        {
+          "id": "limit-db-exports",
+          "phase": "Fix",
+          "text": "Limit who can export sensitive databases."
+        }
+      ]
+    }
+  ]
+}

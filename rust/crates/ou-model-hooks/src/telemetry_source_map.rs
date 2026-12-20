@@ -24,7 +24,6 @@ use ou_db_pg::{
     OnCreate, OnDelete, OnFind, PgRow,
 };
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
@@ -138,9 +137,7 @@ fn root_no_hooks() -> InteractionProps {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hex::encode(hasher.finalize())
+    ou_crypto::sha256_hex(bytes)
 }
 
 fn gzip_compress(bytes: &[u8]) -> Result<Vec<u8>, DbError> {

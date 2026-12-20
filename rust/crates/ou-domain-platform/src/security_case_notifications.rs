@@ -28,10 +28,19 @@
 //! read of theirs goes through - nobody is told about what they did themselves, and nobody is
 //! told about the setup test's case.
 //!
-//! Not here yet (`ou_workers::not_ported`, #14511): a Response Plan step that stopped holding
-//! (`StepRegressed`), and what a case OneUptime AI responded first to says when its hold ends. A
-//! job of one of those kinds fails, saying so, rather than reporting a notice it did not send.
+//! Covers all 7 notification kinds (`PriorityReached` including end of OneUptime AI's hold,
+//! `Assigned`, `ApprovalRequested` with email evidence and Slack/Microsoft Teams DM approval
+//! buttons, `TargetAlert`, `TaskAssigned`, `StepRegressed`, and `AiHandedOff`) as well as
+//! browser Web Push persistence (`requireInteraction`) and per-case replacement (`tag`).
 
+use crate::security_block_destinations::find_for_project;
+use crate::security_case_ai_hold_words::{
+    build_ai_hold_alert_markdown, build_ai_hold_resolved_lines, build_ai_hold_resolved_markdown,
+    describe_ai_hold_asked, describe_ai_hold_done, describe_ai_hold_done_line,
+    describe_ai_hold_end, held_minutes, is_ai_hold_alerting, is_ai_hold_handed_off,
+    is_response_step_of_kind, read_step_check_sentence_from_evidence, word_step_check_sentence,
+    AiHoldAction, AiHoldBlock, DescribeAiHoldEndInput,
+};
 use crate::security_case_targets::{
     describe_target_duration, minutes_left, read_target, CaseTarget, PriorityTargets,
     TargetAlertKind, TargetMoments, TargetState,
@@ -46,7 +55,8 @@ use crate::security_signals::security_case_grouping_key;
 use chrono::{DateTime, Utc};
 use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_db_pg::workspace_messaging::{
-    PlaybookApproval, WorkspaceEventType, WorkspaceMessage, WorkspaceRecord, WorkspaceUpdateKind,
+    PlaybookApproval, PlaybookApprovalDirectMessage, PlaybookApprovalEmailEvidence,
+    WorkspaceEventType, WorkspaceMessage, WorkspaceRecord, WorkspaceUpdateKind,
 };
 use ou_db_pg::DbError;
 use ou_jobs::EnqueueJob;
@@ -59,12 +69,16 @@ use ou_model_hooks::security_playbook::playbook_action;
 use ou_model_hooks::security_playbook_steps::parse_steps;
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::playbook_approval::{
+    acts_on_entities, undo_action_of, word_action_text, word_evidence_text, word_target_text,
+    word_undo_text, ApprovalEvidence, ApprovalTargetView,
+};
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_security::mitre::describe_mitre_id;
 use ou_workers::owner_words::{PUSH_DATA_VAR, PUSH_REQUIRE_INTERACTION_VAR, PUSH_TAG_VAR};
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
-    UserNotificationService,
+    UserNotificationDeliveryOptions, UserNotificationService, WorkspaceDirectMessageBlocks,
 };
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
@@ -357,6 +371,39 @@ pub fn target_alert_job(
     )
 }
 
+/// OneUptime AI handed a case to people (`SecurityCaseNotifications.aiHandedOff`).
+pub fn ai_handed_off_job(project_id: Uuid, case_id: Uuid, reason: &str) -> EnqueueJob {
+    notification_job(
+        json!({
+            "kind": NotificationKind::AiHandedOff.as_str(),
+            "projectId": project_id.to_string(),
+            "securityCaseId": case_id.to_string(),
+            "reason": reason,
+        }),
+        Duration::ZERO,
+    )
+}
+
+/// A Response Plan step that OneUptime verified stopped holding
+/// (`SecurityCaseNotifications.stepRegressed`).
+pub fn step_regressed_job(
+    project_id: Uuid,
+    case_id: Uuid,
+    step_key: &str,
+    step_title: &str,
+) -> EnqueueJob {
+    notification_job(
+        json!({
+            "kind": NotificationKind::StepRegressed.as_str(),
+            "projectId": project_id.to_string(),
+            "securityCaseId": case_id.to_string(),
+            "stepKey": step_key,
+            "stepTitle": step_title,
+        }),
+        Duration::ZERO,
+    )
+}
+
 // ---------- The job ----------
 
 /// What a run of the job did.
@@ -400,9 +447,19 @@ fn read_text<'a>(data: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// Sends one queued notice (`runJob`). A job without its project or case, or of a kind nobody
-/// knows, is dropped, as Node drops it; one of a kind this server cannot send yet fails, saying
-/// so.
+/// knows, is dropped, as Node drops it.
 pub async fn run_job(deps: &ExecutorDeps, data: &Value) -> Result<NotificationRun, String> {
+    let notifications = UserNotificationService::from_executor_deps(deps);
+    run_job_with_notifications(deps, notifications, data).await
+}
+
+/// [`run_job`] with a caller-supplied [`UserNotificationService`] (so tests can point Slack,
+/// Microsoft Teams, and Browser Web Push clients at local mock HTTP servers).
+pub async fn run_job_with_notifications(
+    deps: &ExecutorDeps,
+    notifications: UserNotificationService,
+    data: &Value,
+) -> Result<NotificationRun, String> {
     let (Some(project_id), Some(case_id)) =
         (read_id(data, "projectId"), read_id(data, "securityCaseId"))
     else {
@@ -422,7 +479,7 @@ pub async fn run_job(deps: &ExecutorDeps, data: &Value) -> Result<NotificationRu
             "A notification job of an unknown kind ({kind}) was dropped."
         )));
     };
-    let notifier = Notifier::new(deps).await;
+    let notifier = Notifier::with_notifications(deps, notifications).await;
     let ids = CaseIds {
         project_id,
         case_id,
@@ -475,10 +532,14 @@ pub async fn run_job(deps: &ExecutorDeps, data: &Value) -> Result<NotificationRu
             None => Vec::new(),
         },
         NotificationKind::StepRegressed => {
-            return Err(format!(
-                "A security case's {} notification is not sent by this OneUptime server yet (https://github.com/OneUptime/oneuptime/issues/14511); nobody was told.",
-                kind.as_str()
-            ));
+            match (read_text(data, "stepKey"), read_text(data, "stepTitle")) {
+                (Some(step_key), Some(step_title)) => {
+                    notifier
+                        .notify_step_regressed(ids, step_key, step_title)
+                        .await?
+                }
+                _ => Vec::new(),
+            }
         }
     };
     Ok(NotificationRun::told(kind, notified))
@@ -545,6 +606,13 @@ struct Message {
     force_immediate: bool,
 }
 
+/// What a held case says when OneUptime AI's hold ends (`aiHold` arg of `buildPriorityReachedMessage`).
+#[derive(Debug, Clone)]
+struct AiHoldNotice {
+    reason: String,
+    done: Vec<String>,
+}
+
 /// A case as the job reads it (`readCase`).
 #[derive(Debug, Clone)]
 struct CaseRow {
@@ -566,6 +634,11 @@ struct CaseRow {
     created_at: Option<DateTime<Utc>>,
     moments: TargetMoments,
     ai_hold_outcome: Option<String>,
+    ai_hold_ended_at: Option<DateTime<Utc>>,
+    ai_hold_ended_by_user_id: Option<Uuid>,
+    ai_hand_off_reason: Option<String>,
+    ai_verdict: Option<String>,
+    ai_took_case_at: Option<DateTime<Utc>>,
 }
 
 impl CaseRow {
@@ -788,13 +861,21 @@ fn channel_markdown(headline: &MarkdownText, facts: &Facts) -> String {
 
 /// What people are told when a case opens at their priority, or rises to it
 /// (`buildPriorityReachedMessage`).
-fn priority_reached_message(facts: &Facts, is_new: bool, minimum: &NotificationChoice) -> Message {
+fn priority_reached_message(
+    facts: &Facts,
+    is_new: bool,
+    minimum: &NotificationChoice,
+    ai_hold: Option<&AiHoldNotice>,
+) -> Message {
     let (number, priority, title) = (&facts.number, &facts.priority, &facts.title);
     let headline = if is_new {
         format!("New {priority} security case {number}")
     } else {
         format!("Security case {number} is now {priority}")
     };
+    let done_line = ai_hold
+        .map(|hold| describe_ai_hold_done_line(&hold.done))
+        .unwrap_or_default();
     let mut vars = case_email_vars(facts);
     vars.insert(
         "emailTitle".into(),
@@ -802,16 +883,19 @@ fn priority_reached_message(facts: &Facts, is_new: bool, minimum: &NotificationC
     );
     vars.insert(
         "leadSentence".into(),
-        json!(if is_new {
-            format!(
+        json!(match ai_hold {
+            Some(hold) => format!(
+                "A new {priority} security case opened in {}. {}",
+                facts.project_name, hold.reason
+            ),
+            None if is_new => format!(
                 "A new {priority} security case opened in {}. Nobody may be on it yet.",
                 facts.project_name
-            )
-        } else {
-            format!(
+            ),
+            None => format!(
                 "This security case in {} is now {priority}.",
                 facts.project_name
-            )
+            ),
         }),
     );
     vars.insert(
@@ -821,6 +905,12 @@ fn priority_reached_message(facts: &Facts, is_new: bool, minimum: &NotificationC
             minimum.describe()
         )),
     );
+    if let Some(hold) = ai_hold {
+        vars.insert("aiHoldReason".into(), json!(hold.reason));
+        if !done_line.is_empty() {
+            vars.insert("aiHoldDone".into(), json!(done_line));
+        }
+    }
     Message {
         event_type: EVENT_SECURITY_CASE_OPENED,
         subject: if is_new {
@@ -830,20 +920,29 @@ fn priority_reached_message(facts: &Facts, is_new: bool, minimum: &NotificationC
         },
         template: "SecurityCaseOpened.hbs",
         email_vars: vars,
-        sms: build_notification_sms(&if is_new {
-            format!("New {priority} security case {number}: {title}.")
-        } else {
-            format!("Security case {number} is now {priority}: {title}.")
+        sms: build_notification_sms(&match ai_hold {
+            Some(hold) => format!("New {priority} security case {number}: {title}. {}", hold.reason),
+            None if is_new => format!("New {priority} security case {number}: {title}."),
+            None => format!("Security case {number} is now {priority}: {title}."),
         }),
-        call: format!(
-            "This is a message from OneUptime. {headline}: {title}. Open OneUptime to look into it. {CALL_ENDING}"
-        ),
+        call: match ai_hold {
+            Some(hold) => format!(
+                "This is a message from OneUptime. {headline}: {title}. {} Open OneUptime to look into it. {CALL_ENDING}",
+                hold.reason
+            ),
+            None => format!(
+                "This is a message from OneUptime. {headline}: {title}. Open OneUptime to look into it. {CALL_ENDING}"
+            ),
+        },
         push_title: headline,
-        push_body: format!("{title} ({})", facts.project_name),
+        push_body: match ai_hold {
+            Some(hold) => format!("{title}: {}", hold.reason),
+            None => format!("{title} ({})", facts.project_name),
+        },
         push_type: "security-case-opened",
         require_interaction: facts.is_critical,
-        // A Critical case is never held back in an email rollup.
-        force_immediate: facts.is_critical,
+        // A Critical case is never held back in an email rollup, nor one that waited for OneUptime AI.
+        force_immediate: facts.is_critical || ai_hold.is_some(),
     }
 }
 
@@ -1082,6 +1181,57 @@ fn task_assigned_message(
     }
 }
 
+/// What a person is told when a step of a case's Response Plan that OneUptime saw done stops
+/// holding (`buildStepRegressedMessage`).
+fn step_regressed_message(
+    facts: &Facts,
+    line: &str,
+    step_title: &str,
+    is_on_case: bool,
+) -> Message {
+    let (number, priority) = (&facts.number, &facts.priority);
+    let mut vars = case_email_vars(facts);
+    vars.insert(
+        "emailTitle".into(),
+        json!(format!("A step stopped holding on {number}")),
+    );
+    vars.insert(
+        "leadSentence".into(),
+        json!(format!(
+            "A step of this {priority} security case's Response Plan that OneUptime saw done is not holding any more."
+        )),
+    );
+    vars.insert(
+        "reasonSentence".into(),
+        json!(if is_on_case {
+            format!("You are on this case. {SETTINGS_SENTENCE}")
+        } else {
+            format!(
+                "Nobody is on this case, and you are told about cases at its priority. {SETTINGS_SENTENCE}"
+            )
+        }),
+    );
+    vars.insert("evidenceLine".into(), json!(line));
+    vars.insert("stepTitle".into(), json!(step_title));
+    Message {
+        event_type: EVENT_SECURITY_CASE_STEP_REGRESSED,
+        subject: format!("[{number}] A step stopped holding: {line}"),
+        template: "SecurityCaseStepRegressed.hbs",
+        email_vars: vars,
+        sms: build_notification_sms(&format!(
+            "Security case {number}: a step stopped holding. {line}"
+        )),
+        call: format!(
+            "This is a message from OneUptime. A step of security case {number}, priority {priority}, stopped holding. {line} {CALL_ENDING}"
+        ),
+        push_title: format!("A step stopped holding on {number}"),
+        push_body: line.to_string(),
+        push_type: "security-case-step-regressed",
+        require_interaction: facts.is_critical,
+        force_immediate: true,
+    }
+}
+
 /// "step 2 (Block the address)": the step of `steps` at `index`, as a notice names it - its
 /// number alone when the run no longer has it (`describeStep`).
 fn describe_step(steps: Option<&Value>, index: usize) -> String {
@@ -1129,6 +1279,7 @@ struct WaitingStep {
 fn approval_requested_message(
     facts: &Facts,
     waiting: &WaitingStep,
+    evidence: Option<&PlaybookApprovalEmailEvidence>,
     is_on_case: bool,
     product: &str,
 ) -> Message {
@@ -1141,6 +1292,26 @@ fn approval_requested_message(
     } else {
         "You can approve playbook steps, and nobody the case is assigned to can."
     };
+    let step_targets = evidence
+        .filter(|e| !e.targets.is_empty())
+        .map(|e| e.targets.join("; "))
+        .unwrap_or_else(|| targets.clone());
+    let approval_action = evidence
+        .map(|e| e.action.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| waiting.title.clone());
+    let approval_left_alone = evidence
+        .map(|e| e.left_alone.join("; "))
+        .unwrap_or_default();
+    let approval_evidence = evidence.map(|e| e.evidence.join(" ")).unwrap_or_default();
+    let approval_undo = evidence
+        .map(|e| e.undo.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("Cannot be undone from {product}."));
+    let approval_url = evidence
+        .map(|e| e.approval_url.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| waiting.approval_url.clone());
     for (key, value) in [
         ("emailTitle", format!("Approval needed: {playbook}")),
         (
@@ -1150,15 +1321,13 @@ fn approval_requested_message(
         ("reasonSentence", format!("{reason} {SETTINGS_SENTENCE}")),
         ("playbookName", playbook.clone()),
         ("stepDescription", step.clone()),
-        ("stepTargets", targets.clone()),
+        ("stepTargets", step_targets),
         ("startedBy", waiting.started_by.clone()),
-        ("approvalAction", waiting.title.clone()),
-        // The steps this server waits on act on the case alone: none has an undo, and none
-        // leaves a protected entity alone.
-        ("approvalLeftAlone", String::new()),
-        ("approvalEvidence", String::new()),
-        ("approvalUndo", format!("Cannot be undone from {product}.")),
-        ("caseViewLink", waiting.approval_url.clone()),
+        ("approvalAction", approval_action),
+        ("approvalLeftAlone", approval_left_alone),
+        ("approvalEvidence", approval_evidence),
+        ("approvalUndo", approval_undo),
+        ("caseViewLink", approval_url),
     ] {
         vars.insert(key.to_string(), Value::String(value));
     }
@@ -1254,7 +1423,10 @@ struct Notifier<'a> {
 }
 
 impl<'a> Notifier<'a> {
-    async fn new(deps: &'a ExecutorDeps) -> Self {
+    async fn with_notifications(
+        deps: &'a ExecutorDeps,
+        notifications: UserNotificationService,
+    ) -> Self {
         let product = deps
             .branding
             .product_name()
@@ -1263,7 +1435,7 @@ impl<'a> Notifier<'a> {
             .unwrap_or_else(|| "OneUptime".to_string());
         Self {
             deps,
-            notifications: UserNotificationService::from_executor_deps(deps),
+            notifications,
             dashboard: DashboardUrl::from_env(&deps.env),
             ai_name: format!("{product} AI"),
             product,
@@ -1299,11 +1471,7 @@ impl<'a> Notifier<'a> {
             .is_some_and(|o| !o.is_empty())
             && case.notified_priority_id.is_none()
         {
-            return Err(format!(
-                "What a security case OneUptime AI responded first to says when its hold ends ({}) is not sent by this OneUptime server yet (https://github.com/OneUptime/oneuptime/issues/14511); nobody was told about case {}.",
-                case.ai_hold_outcome.as_deref().unwrap_or_default(),
-                case.id
-            ));
+            return self.notify_ai_hold_ended(&case, &values, actor).await;
         }
         let Some(priority) = values.priority(case.priority_id).cloned() else {
             return Ok(Vec::new());
@@ -1374,7 +1542,7 @@ impl<'a> Notifier<'a> {
         }
         let recipients = self.who_can_read(ids, reached, &[]).await;
         let notified = self
-            .send_to_people(&facts, &recipients, None, |recipient| {
+            .send_to_people(&facts, &recipients, None, None, None, |recipient| {
                 let choice = minimums
                     .get(&recipient.user_id)
                     .or(default_minimum.as_ref())
@@ -1385,7 +1553,7 @@ impl<'a> Notifier<'a> {
                         },
                         |minimum| values.notification_choice(minimum),
                     );
-                priority_reached_message(&facts, is_new, &choice)
+                priority_reached_message(&facts, is_new, &choice, None)
             })
             .await;
         let count = people(notified.len());
@@ -1439,6 +1607,337 @@ impl<'a> Notifier<'a> {
         )
         .await;
         Ok(notified)
+    }
+
+    // ---------- End of OneUptime AI's hold of a case ----------
+
+    async fn notify_ai_hold_ended(
+        &self,
+        case: &CaseRow,
+        values: &CaseValues,
+        actor: Option<Uuid>,
+    ) -> Result<Vec<Recipient>, String> {
+        let outcome = case.ai_hold_outcome.as_deref().unwrap_or_default();
+        let Some(priority) = values.priority(case.priority_id).cloned() else {
+            return Ok(Vec::new());
+        };
+
+        // Atomic CAS from NULL so only one worker announces the hold's end.
+        let claimed = sqlx::query(
+            r#"UPDATE "SecurityCase" SET "notifiedSecurityCasePriorityId" = $2
+               WHERE "_id" = $1 AND "notifiedSecurityCasePriorityId" IS NULL"#,
+        )
+        .bind(case.id)
+        .bind(priority.id)
+        .execute(self.pool())
+        .await
+        .map_err(|e| format!("The held case's notified priority could not be claimed: {e}"))?;
+        if claimed.rows_affected() == 0 {
+            return Ok(Vec::new());
+        }
+
+        let ids = CaseIds {
+            project_id: case.project_id,
+            case_id: case.id,
+        };
+        let facts = self.facts(case, values).await?;
+        let is_resolved = outcome == "Resolved";
+        let work = self.read_ai_hold_work(ids, is_resolved).await;
+        let is_closed = values.is_closed(case.status_id);
+
+        if is_resolved {
+            let until = if is_closed {
+                case.moments.closed_at
+            } else {
+                case.moments.contained_at
+            };
+            let took_ms = until
+                .zip(case.created_at)
+                .map(|(end, start)| (end - start).num_milliseconds());
+            let lines = build_ai_hold_resolved_lines(
+                &self.ai_name,
+                &facts.number,
+                case.ai_took_case_at.is_some(),
+                is_closed,
+                took_ms,
+                &work.blocks,
+                &work.destinations,
+                &work.actions,
+                work.is_nothing_through,
+            );
+            let headline = build_ai_hold_resolved_markdown(&lines);
+            self.post_to_channels(
+                &facts,
+                vec![WorkspaceUpdateKind::PriorityReached],
+                channel_markdown(&headline, &facts),
+                lines.headline,
+            )
+            .await;
+            return Ok(Vec::new());
+        }
+
+        let person_name = match case.ai_hold_ended_by_user_id {
+            Some(user_id) => self.actor_name(user_id).await?,
+            None => None,
+        };
+        let asked = describe_ai_hold_asked(&work.actions);
+        let reason = describe_ai_hold_end(&DescribeAiHoldEndInput {
+            outcome,
+            ai_name: &self.ai_name,
+            hand_off_reason: case.ai_hand_off_reason.as_deref(),
+            asked: (!asked.is_empty()).then_some(asked.as_str()),
+            ai_verdict: case.ai_verdict.as_deref(),
+            held_minutes: held_minutes(case.created_at, case.ai_hold_ended_at),
+            priority_name: Some(&priority.name),
+            person_name: person_name.as_deref(),
+        });
+        let done = describe_ai_hold_done(&work.actions);
+        let notification_text = format!(
+            "New {} security case {}: {}",
+            priority.name, facts.number, facts.title
+        );
+
+        if outcome == "TakenByPerson" {
+            let headline = FeedMarkdown::builder()
+                .lit("🛡️ **New ")
+                .text(&priority.name)
+                .lit(" security case.** ")
+                .text(&reason)
+                .build();
+            self.post_to_channels(
+                &facts,
+                vec![WorkspaceUpdateKind::PriorityReached],
+                channel_markdown(&headline, &facts),
+                notification_text,
+            )
+            .await;
+            return Ok(Vec::new());
+        }
+
+        if !is_ai_hold_alerting(Some(outcome)) || is_closed {
+            return Ok(Vec::new());
+        }
+
+        let is_handed_off = is_ai_hold_handed_off(Some(outcome));
+        let mut not_to_tell = HashSet::new();
+        if let Some(a) = actor {
+            not_to_tell.insert(a);
+        }
+        if let Some(ended_by) = case.ai_hold_ended_by_user_id {
+            not_to_tell.insert(ended_by);
+        }
+
+        let (watchers, minimums) = self
+            .priority_watchers(ids.project_id, case.priority_id, values)
+            .await?;
+        let watcher_ids: HashSet<Uuid> = watchers.iter().map(|p| p.user_id).collect();
+        let default_minimum = values.notification_minimum(None);
+        let eligible_watchers: Vec<Recipient> = watchers
+            .into_iter()
+            .filter(|p| !not_to_tell.contains(&p.user_id))
+            .collect();
+        let watcher_recipients = self.who_can_read(ids, eligible_watchers, &[]).await;
+        let ai_hold_notice = AiHoldNotice {
+            reason: reason.clone(),
+            done: done.clone(),
+        };
+        let notified = self
+            .send_to_people(&facts, &watcher_recipients, None, None, None, |recipient| {
+                let choice = minimums
+                    .get(&recipient.user_id)
+                    .or(default_minimum.as_ref())
+                    .map_or_else(
+                        || NotificationChoice {
+                            name: priority.name.clone(),
+                            kind: crate::security_case_values::NotificationChoiceKind::AndAbove,
+                        },
+                        |minimum| values.notification_choice(minimum),
+                    );
+                priority_reached_message(&facts, true, &choice, Some(&ai_hold_notice))
+            })
+            .await;
+
+        let mut told_on_case = Vec::new();
+        if is_handed_off {
+            let on_case: Vec<Recipient> = self
+                .people_on_case(case)
+                .await?
+                .into_iter()
+                .filter(|p| !not_to_tell.contains(&p.user_id) && !watcher_ids.contains(&p.user_id))
+                .collect();
+            let on_case_recipients = self.who_can_read(ids, on_case, &[]).await;
+            told_on_case = self
+                .send_to_people(&facts, &on_case_recipients, None, None, None, |_| {
+                    ai_handed_off_message(&facts, &reason, true, &self.ai_name)
+                })
+                .await;
+        }
+
+        let mut all_notified = notified;
+        all_notified.extend(told_on_case);
+        let count = people(all_notified.len());
+        let feed = feed_line(
+            &[
+                ("🔔 Notified ", &count),
+                (" of this new **", &priority.name),
+                ("** case, which ", &self.ai_name),
+            ],
+            " held while it responded first.",
+        );
+        self.record_in_feed(&facts, &all_notified, &feed, YELLOW_500)
+            .await;
+
+        let update_kinds = if is_handed_off {
+            vec![
+                WorkspaceUpdateKind::PriorityReached,
+                WorkspaceUpdateKind::Ai,
+            ]
+        } else {
+            vec![WorkspaceUpdateKind::PriorityReached]
+        };
+        let headline = build_ai_hold_alert_markdown(&priority.name, &reason, &done);
+        self.post_to_channels(
+            &facts,
+            update_kinds,
+            channel_markdown(&headline, &facts),
+            notification_text,
+        )
+        .await;
+
+        Ok(all_notified)
+    }
+
+    async fn read_ai_hold_work(&self, ids: CaseIds, is_resolved: bool) -> AiHoldWork {
+        const AI_HOLD_ACTIONS_LIMIT: i64 = 50;
+        const AI_HOLD_BLOCKS_LIMIT: i64 = 20;
+        const AI_HOLD_CHECKS_LIMIT: i64 = 50;
+
+        let mut work = AiHoldWork::default();
+
+        if let Ok(rows) = sqlx::query(
+            r#"SELECT "kind", "status", "target", "evidence"
+               FROM "SecurityCaseAiAction"
+               WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC
+               LIMIT $3"#,
+        )
+        .bind(ids.project_id)
+        .bind(ids.case_id)
+        .bind(AI_HOLD_ACTIONS_LIMIT)
+        .fetch_all(self.pool())
+        .await
+        {
+            for row in rows {
+                let Some(kind) = row
+                    .try_get::<Option<String>, _>("kind")
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let Some(status) = row
+                    .try_get::<Option<String>, _>("status")
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let evidence: Option<Value> = row.try_get("evidence").ok().flatten();
+                let verdict = evidence
+                    .as_ref()
+                    .and_then(|e| e.get("verdict"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                work.actions.push(AiHoldAction {
+                    kind,
+                    status,
+                    target: row
+                        .try_get::<Option<String>, _>("target")
+                        .ok()
+                        .flatten()
+                        .filter(|s| !s.is_empty()),
+                    verdict,
+                });
+            }
+        }
+
+        if !is_resolved {
+            return work;
+        }
+
+        if let Ok(rows) = sqlx::query(
+            r#"SELECT "value", "createdAt", "expiresAt"
+               FROM "SecurityBlock"
+               WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC
+               LIMIT $3"#,
+        )
+        .bind(ids.project_id)
+        .bind(ids.case_id)
+        .bind(AI_HOLD_BLOCKS_LIMIT)
+        .fetch_all(self.pool())
+        .await
+        {
+            for row in rows {
+                let Some(value) = row
+                    .try_get::<Option<String>, _>("value")
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").ok().flatten();
+                let expires_at: Option<DateTime<Utc>> = row.try_get("expiresAt").ok().flatten();
+                work.blocks.push(AiHoldBlock {
+                    value,
+                    created_at,
+                    is_until_lifted: expires_at.is_none(),
+                    expires_at,
+                });
+            }
+        }
+
+        if !work.blocks.is_empty() {
+            let found = find_for_project(&self.deps.service, ids.project_id).await;
+            work.destinations = found.destinations.into_iter().map(|d| d.name).collect();
+        }
+
+        if let Ok(rows) = sqlx::query(
+            r#"SELECT "stepKey", "state"
+               FROM "SecurityCaseStepCheck"
+               WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "deletedAt" IS NULL
+               LIMIT $3"#,
+        )
+        .bind(ids.project_id)
+        .bind(ids.case_id)
+        .bind(AI_HOLD_CHECKS_LIMIT)
+        .fetch_all(self.pool())
+        .await
+        {
+            let requests: Vec<String> = rows
+                .into_iter()
+                .filter_map(|row| {
+                    let key = row.try_get::<Option<String>, _>("stepKey").ok().flatten()?;
+                    if !is_response_step_of_kind(&key, "confirm:requests") {
+                        return None;
+                    }
+                    Some(
+                        row.try_get::<Option<String>, _>("state")
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default(),
+                    )
+                })
+                .collect();
+            work.is_nothing_through =
+                !requests.is_empty() && requests.iter().all(|state| state == "Verified");
+        }
+
+        work
     }
 
     // ---------- A case assigned ----------
@@ -1505,7 +2004,7 @@ impl<'a> Notifier<'a> {
             .who_can_read(ids, by_user.into_iter().map(|(r, _)| r).collect(), &[])
             .await;
         let notified = self
-            .send_to_people(&facts, &recipients, None, |recipient| {
+            .send_to_people(&facts, &recipients, None, None, None, |recipient| {
                 let team_name = team
                     .as_deref()
                     .filter(|_| via_team.contains(&recipient.user_id));
@@ -1615,7 +2114,7 @@ impl<'a> Notifier<'a> {
             now,
         };
         let notified = self
-            .send_to_people(&facts, &recipients, None, |recipient| {
+            .send_to_people(&facts, &recipients, None, None, None, |recipient| {
                 let audience = TargetAudience {
                     is_on_case,
                     team_name: team
@@ -1785,7 +2284,7 @@ impl<'a> Notifier<'a> {
         // The case's Tasks page: where the email's button and the push open.
         let tasks_url = format!("{}/tasks", facts.url);
         let notified = self
-            .send_to_people(&facts, &recipients, Some(&tasks_url), |_| {
+            .send_to_people(&facts, &recipients, Some(&tasks_url), None, None, |_| {
                 task_assigned_message(&facts, &task_title, assigned_by.as_deref(), &tasks_url)
             })
             .await;
@@ -1825,7 +2324,7 @@ impl<'a> Notifier<'a> {
         };
         let recipients = self.who_can_read(ids, people_told, &[]).await;
         let notified = self
-            .send_to_people(&facts, &recipients, None, |_| {
+            .send_to_people(&facts, &recipients, None, None, None, |_| {
                 ai_handed_off_message(&facts, reason, is_on_case, &self.ai_name)
             })
             .await;
@@ -1849,6 +2348,78 @@ impl<'a> Notifier<'a> {
         );
         self.record_in_feed(&facts, &notified, &feed, YELLOW_500)
             .await;
+        Ok(notified)
+    }
+
+    // ---------- A Response Plan step that stopped holding ----------
+
+    async fn notify_step_regressed(
+        &self,
+        ids: CaseIds,
+        step_key: &str,
+        step_title: &str,
+    ) -> Result<Vec<Recipient>, String> {
+        let Some(case) = self.read_case(ids).await? else {
+            return Ok(Vec::new());
+        };
+        if case.is_setup_test() {
+            return Ok(Vec::new());
+        }
+        let check = sqlx::query(
+            r#"SELECT "state", "evidence" FROM "SecurityCaseStepCheck"
+               WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "stepKey" = $3
+                 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(ids.project_id)
+        .bind(ids.case_id)
+        .bind(step_key)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|e| format!("The step check could not be read: {e}"))?;
+        let Some(check) = check else {
+            return Ok(Vec::new());
+        };
+        let state = check
+            .try_get::<Option<String>, _>("state")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if state != "Regressed" {
+            return Ok(Vec::new());
+        }
+        let raw_evidence: Option<Value> = check.try_get("evidence").ok().flatten();
+        let Some(sentence) = read_step_check_sentence_from_evidence(raw_evidence.as_ref()) else {
+            return Ok(Vec::new());
+        };
+        let values = CaseValues::read(self.pool(), ids.project_id).await?;
+        let facts = self.facts(&case, &values).await?;
+        let on_case = self.people_on_case(&case).await?;
+        let is_on_case = !on_case.is_empty();
+        let people_told = if is_on_case {
+            on_case
+        } else {
+            self.priority_watchers(ids.project_id, case.priority_id, &values)
+                .await?
+                .0
+        };
+        let recipients = self.who_can_read(ids, people_told, &[]).await;
+        let notified = self
+            .send_to_people(&facts, &recipients, None, None, None, |recipient| {
+                let line = word_step_check_sentence(
+                    &sentence,
+                    recipient.timezone.as_deref(),
+                    recipient.clock_format.as_deref(),
+                );
+                step_regressed_message(&facts, &line, step_title, is_on_case)
+            })
+            .await;
+        let count = people(notified.len());
+        let feed = feed_line(
+            &[("🔔 Notified ", &count)],
+            " that a step of this case stopped holding.",
+        );
+        self.record_in_feed(&facts, &notified, &feed, RED_500).await;
         Ok(notified)
     }
 
@@ -1948,11 +2519,60 @@ impl<'a> Notifier<'a> {
             let members = not_starter(self.project_members(ids.project_id).await?);
             recipients = self.who_can_read(ids, members, approvers).await;
         }
-        let notified = self
-            .send_to_people(&facts, &recipients, Some(&waiting.approval_url), |_| {
-                approval_requested_message(&facts, &waiting, is_on_case, &self.product)
-            })
+        let approval = PlaybookApproval {
+            project_id: ids.project_id.to_string(),
+            run_id: run_id.to_string(),
+            step_index: u32::try_from(index).unwrap_or(0),
+        };
+        let rendered = self
+            .deps
+            .workspace_messaging
+            .render_playbook_approval(&approval)
             .await;
+        let email_evidence = match rendered.as_ref() {
+            Some(r) => Some(r.email.clone()),
+            None => {
+                self.read_fallback_approval_email_evidence(
+                    ids,
+                    steps.as_ref(),
+                    results.as_ref(),
+                    index,
+                    &waiting.approval_url,
+                )
+                .await
+            }
+        };
+        let approval_url = email_evidence
+            .as_ref()
+            .map(|e| e.approval_url.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&waiting.approval_url);
+        let dm = rendered.as_ref().map(|r| &r.dm);
+        let notified = self
+            .send_to_people(
+                &facts,
+                &recipients,
+                Some(approval_url),
+                Some(run_id),
+                dm,
+                |_| {
+                    approval_requested_message(
+                        &facts,
+                        &waiting,
+                        email_evidence.as_ref(),
+                        is_on_case,
+                        &self.product,
+                    )
+                },
+            )
+            .await;
+        if dm.is_some() && !notified.is_empty() {
+            // Decided while DMs were in flight: refresh kept copies now (`keepDirectMessage`).
+            self.deps
+                .workspace_messaging
+                .refresh_playbook_approvals(&ids.project_id.to_string(), &run_id.to_string())
+                .await;
+        }
         let count = people(notified.len());
         let feed = feed_line(
             &[
@@ -1965,16 +2585,150 @@ impl<'a> Notifier<'a> {
         self.record_in_feed(&facts, &notified, &feed, YELLOW_500)
             .await;
         // The approval with its buttons, kept so every copy says later who decided.
-        let approval = PlaybookApproval {
-            project_id: ids.project_id.to_string(),
-            run_id: run_id.to_string(),
-            step_index: u32::try_from(index).unwrap_or(0),
-        };
         self.deps
             .workspace_messaging
             .post_playbook_approval(&approval)
             .await;
         Ok(notified)
+    }
+
+    /// Reads approval email evidence directly from PostgreSQL when `WorkspaceMessaging` did not
+    /// supply a pre-rendered approval (e.g. a server or test without a workspace engine).
+    async fn read_fallback_approval_email_evidence(
+        &self,
+        ids: CaseIds,
+        steps: Option<&Value>,
+        results: Option<&Value>,
+        index: usize,
+        approval_url: &str,
+    ) -> Option<PlaybookApprovalEmailEvidence> {
+        let step_val = steps?.as_array()?.get(index)?;
+        let action = step_val.get("action").and_then(Value::as_str)?;
+        let connection_id = step_val
+            .get("config")
+            .and_then(|c| c.get("connectionId"))
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::try_parse(s).ok());
+        let connection_name = match connection_id {
+            Some(cid) => sqlx::query_scalar::<_, Option<String>>(
+                r#"SELECT "name" FROM "SecurityEventConnection"
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(cid)
+            .bind(ids.project_id)
+            .fetch_optional(self.pool())
+            .await
+            .ok()
+            .flatten()
+            .flatten()
+            .filter(|n| !n.trim().is_empty()),
+            None => None,
+        };
+        let raw_targets = results
+            .and_then(|r| r.as_array()?.get(index)?.get("targets")?.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut targets = Vec::new();
+        let mut left_alone = Vec::new();
+        for raw_target in &raw_targets {
+            let value = raw_target
+                .get("value")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if value.is_empty() {
+                continue;
+            }
+            let state = raw_target
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let is_protected = state == "Protected";
+            let view = ApprovalTargetView {
+                value,
+                reason: raw_target
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                state,
+                detail: raw_target
+                    .get("detail")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                protected_by: raw_target
+                    .get("protectedBy")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                undone_by_name: None,
+                undone_at: None,
+            };
+            let plain = word_target_text(&view, &|at| at.format("%Y-%m-%d %H:%M UTC").to_string());
+            if is_protected {
+                left_alone.push(plain);
+            } else {
+                targets.push(plain);
+            }
+        }
+        let mut evidence_items = Vec::new();
+        if let Ok(det_rows) = sqlx::query_scalar::<_, Option<Value>>(
+            r#"SELECT "matchedEvents" FROM "SecurityDetection"
+               WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "deletedAt" IS NULL
+               LIMIT 100"#,
+        )
+        .bind(ids.project_id)
+        .bind(ids.case_id)
+        .fetch_all(self.pool())
+        .await
+        {
+            let (mut rejected, mut reached_app, mut errored, mut reached_database) =
+                (0_u64, 0_u64, 0_u64, 0_u64);
+            for matched in det_rows.into_iter().flatten() {
+                if let Some(outcomes) = matched.get("outcomes").and_then(Value::as_object) {
+                    let count_of = |key: &str| {
+                        outcomes
+                            .get(key)
+                            .and_then(|v| {
+                                v.as_u64().or_else(|| {
+                                    v.as_i64().map(|n| u64::try_from(n.max(0)).unwrap_or(0))
+                                })
+                            })
+                            .unwrap_or(0)
+                    };
+                    rejected += count_of("Rejected");
+                    reached_app += count_of("ReachedApp");
+                    errored += count_of("Errored");
+                    reached_database += count_of("ReachedDatabase");
+                }
+            }
+            if rejected + reached_app + errored + reached_database > 0 {
+                evidence_items.push(ApprovalEvidence::Requests {
+                    rejected,
+                    reached_app,
+                    errored,
+                    reached_database,
+                });
+            }
+        }
+        let acts_on = acts_on_entities(action);
+        let acts_on_some = raw_targets
+            .iter()
+            .any(|t| t.get("state").and_then(Value::as_str) != Some("Protected"));
+        if acts_on && acts_on_some {
+            evidence_items.push(ApprovalEvidence::NotProtected);
+        }
+        let undo_action = acts_on.then(|| undo_action_of(action)).flatten();
+        Some(PlaybookApprovalEmailEvidence {
+            action: word_action_text(action, connection_name.as_deref()),
+            targets,
+            left_alone,
+            evidence: word_evidence_text(&evidence_items),
+            undo: word_undo_text(undo_action),
+            approval_url: approval_url.to_owned(),
+        })
     }
 
     /// The people on the case: its team's members, and its assignee (`getPeopleOnCase`).
@@ -2214,7 +2968,9 @@ impl<'a> Notifier<'a> {
                       "detectionCount"::bigint AS "detectionCount", "assignedToUserId",
                       "assignedToTeamId", "groupingKey", "createdAt", "acknowledgedAt",
                       "containedAt", "closedAt", "acknowledgeDueAt", "containDueAt",
-                      "acknowledgeMissedAt", "containMissedAt", "aiHoldOutcome"
+                      "acknowledgeMissedAt", "containMissedAt", "aiHoldOutcome",
+                      "aiHoldEndedAt", "aiHoldEndedByUserId", "aiHandOffReason",
+                      "aiVerdict", "aiTookCaseAt"
                FROM "SecurityCase"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
@@ -2268,6 +3024,11 @@ impl<'a> Notifier<'a> {
                 ..TargetMoments::default()
             },
             ai_hold_outcome: text("aiHoldOutcome"),
+            ai_hold_ended_at: at("aiHoldEndedAt"),
+            ai_hold_ended_by_user_id: id("aiHoldEndedByUserId"),
+            ai_hand_off_reason: text("aiHandOffReason"),
+            ai_verdict: text("aiVerdict"),
+            ai_took_case_at: at("aiTookCaseAt"),
         }))
     }
 
@@ -2356,12 +3117,16 @@ impl<'a> Notifier<'a> {
         facts: &Facts,
         recipients: &[Recipient],
         url: Option<&str>,
+        run_id: Option<Uuid>,
+        workspace_dm: Option<&PlaybookApprovalDirectMessage>,
         message: F,
     ) -> Vec<Recipient>
     where
         F: Fn(&Recipient) -> Message,
     {
         let mut notified = Vec::new();
+        let push_url = url.unwrap_or(&facts.url);
+        let push_tag = format!("security-case-{}", facts.case_id);
         for recipient in recipients {
             let message = message(recipient);
             // A member who joined before these events existed gets them now.
@@ -2376,24 +3141,22 @@ impl<'a> Notifier<'a> {
                 continue;
             }
             let mut vars = message.email_vars;
-            let case_url = url.unwrap_or(&facts.url);
-            // The push opens the case (or its Tasks page) in the app (`createSecurityCaseNotification`).
+            // The push opens the case (or its Tasks / Approval screen) in the app
+            // (`createSecurityCaseNotification`), replaces earlier pushes for the case via `tag`,
+            // and stays on screen for critical cases (`requireInteraction`).
             vars.insert("pushEntityType".into(), json!("security-case"));
             vars.insert("pushEntityId".into(), json!(facts.case_id.to_string()));
-            vars.insert(
-                PUSH_DATA_VAR.into(),
-                json!({
-                    "type": message.push_type,
-                    "entityType": "security-case",
-                    "entityId": facts.case_id.to_string(),
-                    "projectId": facts.project_id.to_string(),
-                    "url": case_url,
-                }),
-            );
-            vars.insert(
-                PUSH_TAG_VAR.into(),
-                json!(format!("security-case-{}", facts.case_id)),
-            );
+            let mut push_data = Map::new();
+            push_data.insert("type".into(), json!(message.push_type));
+            push_data.insert("entityType".into(), json!("security-case"));
+            push_data.insert("entityId".into(), json!(facts.case_id.to_string()));
+            push_data.insert("projectId".into(), json!(facts.project_id.to_string()));
+            push_data.insert("url".into(), json!(push_url));
+            if let Some(rid) = run_id {
+                push_data.insert("runId".into(), json!(rid.to_string()));
+            }
+            vars.insert(PUSH_DATA_VAR.into(), Value::Object(push_data));
+            vars.insert(PUSH_TAG_VAR.into(), json!(push_tag));
             vars.insert(
                 PUSH_REQUIRE_INTERACTION_VAR.into(),
                 json!(message.require_interaction),
@@ -2415,7 +3178,7 @@ impl<'a> Notifier<'a> {
                 call_message: message.call,
                 push_title: message.push_title,
                 push_body: message.push_body,
-                push_url: Some(url.unwrap_or(&facts.url).to_string()),
+                push_url: Some(push_url.to_string()),
                 whatsapp: None,
                 telegram_html: None,
                 workspace_markdown: None,
@@ -2426,13 +3189,21 @@ impl<'a> Notifier<'a> {
                     ..NotificationAbout::default()
                 },
             };
-            let sent = if message.force_immediate {
-                self.notifications
-                    .send_user_notification_at_once(&request)
-                    .await
-            } else {
-                self.notifications.send_user_notification(&request).await
+            let options = UserNotificationDeliveryOptions {
+                at_once: message.force_immediate,
+                attachments: Vec::new(),
+                workspace_dm_blocks: workspace_dm.map(|dm| WorkspaceDirectMessageBlocks {
+                    slack_blocks: dm.slack_blocks.clone(),
+                    teams_card: dm.teams_card.clone(),
+                    notification_text: dm.notification_text.clone(),
+                    live_message_key: Some(dm.message_key.clone()),
+                    content_hash: Some(dm.content_hash.clone()),
+                }),
             };
+            let sent = self
+                .notifications
+                .send_user_notification_with_options(&request, &options)
+                .await;
             match sent {
                 Ok(_) => notified.push(recipient.clone()),
                 Err(error) => tracing::error!(
@@ -2505,6 +3276,15 @@ impl<'a> Notifier<'a> {
         message.update_kinds = Some(update_kinds);
         self.deps.workspace_messaging.post_message(&message).await;
     }
+}
+
+/// What was done on a held case (`SecurityCaseAiHoldWork`).
+#[derive(Debug, Default)]
+struct AiHoldWork {
+    actions: Vec<AiHoldAction>,
+    blocks: Vec<AiHoldBlock>,
+    destinations: Vec<String>,
+    is_nothing_through: bool,
 }
 
 /// A person of a `userId, name, email, timezone, clockFormat` row (`toRecipient`).
@@ -2619,7 +3399,7 @@ mod tests {
 
     #[test]
     fn a_new_case_at_a_persons_priority_reads_as_node_words_it() {
-        let message = priority_reached_message(&facts(), true, &high_and_above());
+        let message = priority_reached_message(&facts(), true, &high_and_above(), None);
         assert_eq!(
             message.subject,
             "[CASE-7] New High security case: Brute force on *ssh*"
@@ -2645,7 +3425,7 @@ mod tests {
         );
         assert!(!message.force_immediate);
 
-        let risen = priority_reached_message(&facts(), false, &high_and_above());
+        let risen = priority_reached_message(&facts(), false, &high_and_above(), None);
         assert_eq!(
             risen.subject,
             "[CASE-7] Security case is now High: Brute force on *ssh*"

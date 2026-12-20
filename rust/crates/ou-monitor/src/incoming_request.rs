@@ -60,6 +60,8 @@ pub struct IncomingRequestJobData {
     pub signature_problem: Option<String>,
     /// The verification handshake the endpoint answered for the request.
     pub answered_verification: Option<String>,
+    /// Upgrade-compatibility slot ID from an earlier release's `IncomingRequestLatestPayloadStore`.
+    pub coalesced_payload_id: Option<String>,
 }
 
 fn text(data: &Value, key: &str) -> Option<String> {
@@ -90,6 +92,7 @@ impl IncomingRequestJobData {
                 .collect(),
             signature_problem: text(data, "signatureProblem"),
             answered_verification: text(data, "answeredVerification"),
+            coalesced_payload_id: text(data, "coalescedPayloadId"),
         })
     }
 

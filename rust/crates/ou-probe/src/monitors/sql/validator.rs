@@ -212,7 +212,7 @@ pub(crate) fn without_trailing_statement_terminators(query: &str) -> &str {
 
 /// JavaScript's `String.prototype.trim`.
 pub(crate) fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_space)
+    ou_config::js::trim(text)
 }
 
 /// The query as the engines run it: without its trailing terminators, trimmed.

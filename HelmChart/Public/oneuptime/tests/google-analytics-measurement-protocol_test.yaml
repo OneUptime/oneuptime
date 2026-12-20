@@ -1,38 +1,71 @@
-# GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET let the Node.js server send
-# Google Analytics the purchase a converted free trial makes. The Rust server
-# sends no billing conversions to Google Analytics yet (#14695), so the setting
-# is retired (#14400): no pod and no Secret gets it, and a values file that
-# still sets it renders, with the chart's notes naming it.
+# GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET lets the server send Google
+# Analytics the purchase a converted free trial makes, which no browser is
+# present for. It is a secret a maintainer creates in Google Analytics, so the
+# chart ships it empty - and empty must reach the app as empty, which sends
+# nothing - while a value set under analytics.googleAnalytics must reach it
+# exactly as written.
 suite: google analytics measurement protocol api secret
 release:
   name: oneuptime
   namespace: oneuptime
 tests:
-  - it: gives no pod the secret, and keeps no copy of it, even from a values file that sets it
+  - it: is empty when the operator never set it
     templates:
       - templates/app.yaml
-      - templates/integrations-secret.yaml
-    set:
-      analytics.googleAnalytics.measurementProtocolApiSecret: ga-api-secret
+    # app.yaml renders both a Service and a Deployment under the same name,
+    # so select the Deployment by kind.
+    documentSelector:
+      path: kind
+      value: Deployment
     asserts:
-      - notContains:
+      - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET
-          any: true
+            value: ""
+
+  - it: stays empty when the analytics block exists without it
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      analytics:
+        host: https://eu.posthog.com
+        key: some-key
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET
+            value: ""
+
+  - it: carries the secret the operator set
+    templates:
+      - templates/app.yaml
+      - templates/integrations-secret.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      analytics:
+        googleAnalytics:
+          measurementProtocolApiSecret: mp-secret-value
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET
         template: templates/app.yaml
+      - equal:
+          path: stringData.GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET
+          value: mp-secret-value
+        template: templates/integrations-secret.yaml
         documentSelector:
           path: kind
-          value: Deployment
-      - hasDocuments:
-          count: 0
-        template: templates/integrations-secret.yaml
-
-  - it: names it in the notes when the values set it
-    templates:
-      - templates/NOTES.txt
-    set:
-      analytics.googleAnalytics.measurementProtocolApiSecret: ga-api-secret
-    asserts:
-      - matchRegexRaw:
-          pattern: '\n  analytics\.googleAnalytics\.measurementProtocolApiSecret: OneUptime does not send billing conversions to Google Analytics yet \(#14695\)\.\n'
+          value: Secret

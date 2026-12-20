@@ -103,7 +103,7 @@ impl<'a> Text<'a> {
 
 /// JavaScript's `\s`: what Node's reader takes for white space.
 fn is_js_whitespace(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+    ou_config::js::is_whitespace(c)
 }
 
 /// Reads structured data - the text that starts with its first `[`, the message after it or

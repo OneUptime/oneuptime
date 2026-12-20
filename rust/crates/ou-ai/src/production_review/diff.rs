@@ -582,7 +582,7 @@ pub fn parse_hunk_header(line: &str) -> Option<HunkHeader> {
 
 /// `text` without the white space `String.prototype.trim` takes away.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_white_space)
+    ou_config::js::trim(text)
 }
 
 /// Sorted, merged ranges out of a set of line numbers (`toLineRanges`): lines of 1 or more.

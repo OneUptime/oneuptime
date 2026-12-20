@@ -24,7 +24,6 @@ use ou_crypto::{derive_purpose_key, timing_safe_equal};
 use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 
@@ -110,30 +109,7 @@ fn first_bracket_group(name: &str) -> Option<&str> {
 
 /// Infallible RFC 2104 HMAC-SHA256 helper (accepts keys of any length).
 pub(crate) fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut block = [0u8; 64];
-    if key.len() > 64 {
-        let hashed = Sha256::digest(key);
-        block[..32].copy_from_slice(&hashed);
-    } else {
-        block[..key.len()].copy_from_slice(key);
-    }
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for i in 0..64 {
-        ipad[i] ^= block[i];
-        opad[i] ^= block[i];
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let inner_digest = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_digest);
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&outer.finalize());
-    out
+    ou_crypto::hmac_sha256_bytes(key, data)
 }
 
 /// A refusal as `Response.sendErrorResponse` sends it: `{ "message": ... }`.
@@ -592,65 +568,9 @@ fn is_base64url(s: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// `Email.isValid` (`Types/Email.ts`): at most 254 characters, and one address as its
-/// `ONE_EMAIL_ADDRESS` pattern reads one: a dot-atom or quoted local part, then a
-/// host of two or more labels or a bracketed literal.
+/// `Email.isValid` (`Types/Email.ts`): delegated to the shared check in `ou_config::js`.
 fn is_valid_email(email: &str) -> bool {
-    let bytes = email.as_bytes();
-    if bytes.is_empty() || bytes.len() > 254 {
-        return false;
-    }
-    local_part_length(bytes)
-        .is_some_and(|at| bytes.get(at) == Some(&b'@') && is_email_domain(&bytes[at + 1..]))
-}
-
-/// How many bytes the local part `address` opens with takes, if it opens with one.
-fn local_part_length(address: &[u8]) -> Option<usize> {
-    if address.first() == Some(&b'"') {
-        let mut at = 1;
-        loop {
-            match *address.get(at)? {
-                b'"' => return Some(at + 1),
-                b'\\' if matches!(address.get(at + 1)?, 0x01..=0x09 | 0x0b | 0x0c | 0x0e..=0x7f) => {
-                    at += 2;
-                }
-                0x01..=0x08 | 0x0b | 0x0c | 0x0e..=0x1f | 0x21 | 0x23..=0x5b | 0x5d..=0x7f => {
-                    at += 1
-                }
-                _ => return None,
-            }
-        }
-    }
-    let atom_text = |b: &u8| b.is_ascii_alphanumeric() || b"!#$%&'*+/=?^_`{|}~-".contains(b);
-    let length = address
-        .iter()
-        .position(|b| !atom_text(b) && *b != b'.')
-        .unwrap_or(address.len());
-    let local = &address[..length];
-    local
-        .split(|b| *b == b'.')
-        .all(|atom| !atom.is_empty())
-        .then_some(length)
-}
-
-/// A host of two or more labels (letters, digits and inner hyphens), or a literal
-/// of 1 to 64 letters, digits, `:`, `.`, `_` and `-` in brackets.
-fn is_email_domain(domain: &[u8]) -> bool {
-    if let Some(literal) = domain.strip_prefix(b"[").and_then(|d| d.strip_suffix(b"]")) {
-        return (1..=64).contains(&literal.len())
-            && literal
-                .iter()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'));
-    }
-    let mut labels = 0;
-    domain.split(|b| *b == b'.').all(|label| {
-        labels += 1;
-        label.first().is_some_and(u8::is_ascii_alphanumeric)
-            && label.last().is_some_and(u8::is_ascii_alphanumeric)
-            && label
-                .iter()
-                .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
-    }) && labels >= 2
+    ou_config::js::is_valid_email_strict(email)
 }
 
 /// Axum middleware enforcing `x-oneuptime-mcp-delegation` authorization rules.

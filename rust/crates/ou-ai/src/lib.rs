@@ -59,6 +59,7 @@ pub mod auto_remediation;
 pub mod billing;
 pub mod change_code;
 pub mod change_impact;
+pub mod chat_ops;
 pub mod closed_loop;
 pub mod cloud_live_read;
 pub mod code_connect;
@@ -89,6 +90,7 @@ pub(crate) mod investigation_engine;
 pub mod investigation_fix;
 pub mod investigation_grading;
 pub mod investigation_impact;
+pub mod investigation_recording;
 pub mod investigation_references;
 pub mod investigation_report;
 pub mod investigation_start;
@@ -212,6 +214,17 @@ pub use investigation::{
     AI_HOLD_OUTAGE_RECORD_COUNT, AI_HOLD_OUTAGE_WINDOW_MINUTES, AI_HOLD_PAGE_NOW_PRESSED,
     AI_HOLD_RECURRENCE_WINDOW_HOURS, DEFAULT_AI_HOLD_MINUTES, MAX_AI_HOLD_MINUTES,
     MIN_AI_HOLD_MINUTES,
+};
+pub use investigation_recording::{
+    compress_recording, get_for_run as get_investigation_recording, inflate_recording,
+    is_run_recorded, is_valid_recording, save_for_run as save_investigation_recording,
+    to_storable_json, InvestigationRecordedToolCall, InvestigationRecordedToolDefinition,
+    InvestigationRecorder, InvestigationRecording, InvestigationRecordingInputs,
+    InvestigationRecordingRunLimits, RecordedToolOutcome,
+    INVESTIGATION_RECORDING_MAX_ARGUMENT_CHARACTERS, INVESTIGATION_RECORDING_MAX_RESULT_CHARACTERS,
+    INVESTIGATION_RECORDING_MAX_TOOL_CALLS, INVESTIGATION_RECORDING_MAX_TOTAL_CHARACTERS,
+    INVESTIGATION_RECORDING_RETENTION_IN_DAYS, INVESTIGATION_RECORDING_VERSION,
+    MAX_INFLATED_RECORDING_BYTES, RECORDING_BROTLI_QUALITY,
 };
 pub use investigation_start::{
     catch_up_after_daily_limit, end_rule_waits, follow_changed_record,

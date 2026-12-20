@@ -2273,6 +2273,18 @@ notes and OneUptime Health say so where it hides the level these values give
 {{- $googleTagManagerEnabled := ((($.Values.analytics).googleTagManager).enabled) }}
 - name: GOOGLE_TAG_MANAGER_ENABLED
   value: {{ if kindIs "invalid" $googleTagManagerEnabled }}"true"{{ else }}{{ ternary "true" "false" $googleTagManagerEnabled | quote }}{{ end }}
+{{- if not $.WithoutIntegrations }}
+- name: GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" (($.Values.analytics).googleAnalytics).existingSecret "KeyOf" "measurementProtocolApiSecretKey" "Key" "measurementProtocolApiSecret") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  value: {{ default "" ((($.Values.analytics).googleAnalytics).measurementProtocolApiSecret) | quote }}
+  {{- end }}
+  {{- end }}
+{{- end }}
 - name: CAPTCHA_ENABLED
   value: {{ ternary "true" "false" (default false $.Values.captcha.enabled) | quote }}
 - name: CAPTCHA_SITE_KEY
@@ -3669,6 +3681,9 @@ values are set. Secrets can come from an existing Kubernetes secret.
   {{- end }}
 {{- end }}
 
+- name: OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL
+  value: {{ default "" $.Values.openSourceDeployment.webhookUrl | quote }}
+
 - name: NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER
   value: {{ include "oneuptime.envValue" $.Values.notifications.webhooks.slack.onCreateUser }}
 
@@ -4575,6 +4590,24 @@ project's owners about its custom domains' certificates (#12983).
 
 - name: SOURCE_MAP_RETENTION_DAYS
   value: {{ default 90 $.Values.sourceMaps.retentionDays | int64 | squote }}
+
+{{/*
+  What a grouped Incoming Request monitor keeps waiting to be evaluated, and
+  how many requests one job evaluates (#10652). The endpoint applies the
+  first two as it keeps each request, and the queue's workers the third, so
+  every pod reads the same block. Read through `dig` so a values file written
+  before these keys existed still renders, and `int64` for the reason above.
+  The schema holds each to its bounds; the app refuses a value outside them
+  too, and uses its default.
+*/}}
+- name: INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR
+  value: {{ dig "maxPendingRequestsPerMonitor" 1000 ($.Values.incomingRequests | default dict) | int64 | squote }}
+
+- name: INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR
+  value: {{ dig "maxPendingMegabytesPerMonitor" 16 ($.Values.incomingRequests | default dict) | int64 | squote }}
+
+- name: INCOMING_REQUEST_MAX_REQUESTS_PER_JOB
+  value: {{ dig "maxRequestsPerJob" 100 ($.Values.incomingRequests | default dict) | int64 | squote }}
 
 - name: WORKFLOW_SCRIPT_TIMEOUT_IN_MS
   value: {{ $.Values.script.workflowScriptTimeoutInMs | squote }}

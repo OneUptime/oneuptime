@@ -1,0 +1,12 @@
+//! Consolidated integration tests for `ou-sip-gateway` (#15509).
+
+#[path = "../common/mod.rs"]
+mod common;
+
+mod asterisk;
+mod gateway;
+mod inbound;
+mod node_vectors;
+mod registrar;
+mod srtp;
+mod trusted_ca;

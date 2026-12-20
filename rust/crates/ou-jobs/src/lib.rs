@@ -133,8 +133,14 @@ pub struct EnqueueJob {
     pub max_attempts: i32,
     /// Optional initial delay before the job becomes claimable.
     pub delay: Duration,
-    /// Optional deduplication key; duplicate active keys are ignored cleanly.
+    /// Optional deduplication key; duplicate active (`queued` or `running`) keys are ignored cleanly.
     pub idempotency_key: Option<String>,
+    /// Optional BullMQ-style `keepLastIfActive` deduplication key: at most one `queued` job
+    /// exists per `(queue, waiting_dedup_key)` (newer enqueues overwrite its payload and pull
+    /// `available_at` forward), while a second job may wait behind a currently `running` job
+    /// and is held until that running job finishes.
+    #[serde(default)]
+    pub waiting_dedup_key: Option<String>,
 }
 
 impl EnqueueJob {
@@ -147,6 +153,7 @@ impl EnqueueJob {
             max_attempts: 5,
             delay: Duration::ZERO,
             idempotency_key: None,
+            waiting_dedup_key: None,
         }
     }
 }
@@ -302,6 +309,15 @@ const CLAIM_NEXT_SQL: &str = r#"WITH next_job AS (
        WHERE "queue" = $1
          AND "status" = 'queued'
          AND "available_at" <= NOW()
+         AND (
+             "waiting_dedup_key" IS NULL
+             OR NOT EXISTS (
+                 SELECT 1 FROM "ou_jobs" r
+                 WHERE r."queue" = "ou_jobs"."queue"
+                   AND r."waiting_dedup_key" = "ou_jobs"."waiting_dedup_key"
+                   AND r."status" = 'running'
+             )
+         )
        ORDER BY "priority" DESC, "available_at" ASC, "id" ASC
        FOR UPDATE SKIP LOCKED
        LIMIT 1
@@ -349,6 +365,7 @@ const JOB_FAILURE_COLUMNS: &[(&str, &str, &str)] = &[
     ("ou_jobs", "processed_at", "TIMESTAMPTZ"),
     ("ou_jobs", "stack_trace", "JSONB"),
     ("ou_jobs", "logs", "JSONB"),
+    ("ou_jobs", "waiting_dedup_key", "VARCHAR(200)"),
     ("ou_job_dead_letters", "created_at", "TIMESTAMPTZ"),
     ("ou_job_dead_letters", "processed_at", "TIMESTAMPTZ"),
     ("ou_job_dead_letters", "processed_by", "VARCHAR(128)"),
@@ -365,6 +382,26 @@ const LATEST_DEAD_LETTERS_SQL: &str = r#"SELECT "id", "original_job_id", "queue"
    WHERE "queue" = $1
    ORDER BY "failed_at" DESC, "id" DESC
    LIMIT $2"#;
+
+/// Retires queue `$1`'s expired running `waiting_dedup_key` jobs when a newer
+/// waiting job with the same key is already queued (so re-queuing never collides
+/// with `idx_ou_jobs_waiting_dedup`).
+const RECLAIM_SUPERSEDED_DEDUP_SQL: &str = r#"UPDATE "ou_jobs" j
+   SET "status" = 'completed',
+       "locked_by" = NULL,
+       "lease_expires_at" = NULL,
+       "updated_at" = NOW()
+   WHERE j."queue" = $1
+     AND j."status" = 'running'
+     AND j."lease_expires_at" < NOW()
+     AND j."attempts" < j."max_attempts"
+     AND j."waiting_dedup_key" IS NOT NULL
+     AND EXISTS (
+         SELECT 1 FROM "ou_jobs" w
+         WHERE w."queue" = j."queue"
+           AND w."waiting_dedup_key" = j."waiting_dedup_key"
+           AND w."status" = 'queued'
+     )"#;
 
 /// Queues again queue `$1`'s running jobs whose lease lapsed with attempts
 /// left. It reads `idx_ou_jobs_running`.
@@ -472,7 +509,25 @@ impl PgJobQueue {
         .execute(&self.pool)
         .await?;
 
-        self.add_job_failure_columns().await
+        self.add_job_failure_columns().await?;
+
+        sqlx::query(
+            r#"CREATE UNIQUE INDEX IF NOT EXISTS idx_ou_jobs_waiting_dedup
+               ON "ou_jobs" ("queue", "waiting_dedup_key")
+               WHERE "waiting_dedup_key" IS NOT NULL AND "status" = 'queued'"#,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            r#"CREATE INDEX IF NOT EXISTS idx_ou_jobs_running_dedup
+               ON "ou_jobs" ("queue", "waiting_dedup_key")
+               WHERE "waiting_dedup_key" IS NOT NULL AND "status" = 'running'"#,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        Ok(())
     }
 
     /// Adds each of [`JOB_FAILURE_COLUMNS`] its table lacks. Only a column
@@ -502,33 +557,67 @@ impl PgJobQueue {
     }
 
     /// Inserts a durable job and broadcasts `NOTIFY ou_jobs_available` for immediate wakeup.
-    /// Returns `None` if an active job with the same `(queue, idempotency_key)` already exists.
+    /// Returns `None` if an active job with the same `(queue, idempotency_key)` already exists,
+    /// or `Some(id)` when inserted (or when updating an already-waiting `waiting_dedup_key` job).
     /// Counted in `queue.enqueue.count` by how it went.
     pub async fn enqueue(&self, job: &EnqueueJob) -> Result<Option<i64>, JobError> {
         let delay_secs = job.delay.as_secs_f64();
-        let inserted = sqlx::query(
-            r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "available_at")
-               VALUES ($1, $2, $3, $4, $5, NOW() + make_interval(secs => $6))
-               ON CONFLICT DO NOTHING
-               RETURNING "id""#,
-        )
-        .bind(&job.queue)
-        .bind(&job.payload)
-        .bind(job.priority)
-        .bind(job.max_attempts.max(1))
-        .bind(&job.idempotency_key)
-        .bind(delay_secs)
-        .fetch_optional(&self.pool)
-        .await;
+        let inserted = if job.waiting_dedup_key.is_some() && job.idempotency_key.is_none() {
+            sqlx::query(
+                r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key", "available_at")
+                   VALUES ($1, $2, $3, $4, $5, $6, NOW() + make_interval(secs => $7))
+                   ON CONFLICT ("queue", "waiting_dedup_key")
+                   WHERE "waiting_dedup_key" IS NOT NULL AND "status" = 'queued'
+                   DO UPDATE SET
+                       "payload" = EXCLUDED."payload",
+                       "priority" = GREATEST("ou_jobs"."priority", EXCLUDED."priority"),
+                       "available_at" = LEAST("ou_jobs"."available_at", EXCLUDED."available_at"),
+                       "updated_at" = NOW()
+                   RETURNING "id", (xmax = 0) AS "was_inserted""#,
+            )
+            .bind(&job.queue)
+            .bind(&job.payload)
+            .bind(job.priority)
+            .bind(job.max_attempts.max(1))
+            .bind(&job.idempotency_key)
+            .bind(&job.waiting_dedup_key)
+            .bind(delay_secs)
+            .fetch_optional(&self.pool)
+            .await
+            .map(|opt| {
+                opt.map(|r| {
+                    let id: i64 = r.get("id");
+                    let was_inserted: bool = r.get("was_inserted");
+                    (id, was_inserted)
+                })
+            })
+        } else {
+            sqlx::query(
+                r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key", "available_at")
+                   VALUES ($1, $2, $3, $4, $5, $6, NOW() + make_interval(secs => $7))
+                   ON CONFLICT DO NOTHING
+                   RETURNING "id""#,
+            )
+            .bind(&job.queue)
+            .bind(&job.payload)
+            .bind(job.priority)
+            .bind(job.max_attempts.max(1))
+            .bind(&job.idempotency_key)
+            .bind(&job.waiting_dedup_key)
+            .bind(delay_secs)
+            .fetch_optional(&self.pool)
+            .await
+            .map(|opt| opt.map(|r| (r.get::<i64, _>("id"), true)))
+        };
         let outcome = match &inserted {
-            Ok(Some(_)) => Enqueued::Enqueued,
-            Ok(None) => Enqueued::Deduplicated,
+            Ok(Some((_, true))) => Enqueued::Enqueued,
+            Ok(Some((_, false))) | Ok(None) => Enqueued::Deduplicated,
             Err(_) => Enqueued::Error,
         };
         count_enqueue(&job.queue, outcome);
         let row = inserted?;
 
-        let id = row.map(|r| r.get::<i64, _>("id"));
+        let id = row.map(|(id, _)| id);
         if id.is_some() {
             sqlx::query("SELECT pg_notify($1, $2)")
                 .bind(JOBS_NOTIFY_CHANNEL)
@@ -542,37 +631,119 @@ impl PgJobQueue {
     /// Inserts `jobs` in one statement, as BullMQ's `addBulk` added them in one round trip, and
     /// wakes the workers of each queue that took one (`NOTIFY ou_jobs_available`). A job whose
     /// `idempotency_key` an active job of its queue already holds is left out, as [`Self::enqueue`]
-    /// leaves it. Answers how many were inserted; each is counted in `queue.enqueue.count` by
-    /// how it went.
+    /// leaves it; a job with `waiting_dedup_key` deduplicates against waiting jobs only (keeping
+    /// the last payload when updated). Answers how many were inserted; each is counted in
+    /// `queue.enqueue.count` by how it went.
     pub async fn enqueue_many(&self, jobs: &[EnqueueJob]) -> Result<u64, JobError> {
         if jobs.is_empty() {
             return Ok(0);
         }
-        let queues: Vec<String> = jobs.iter().map(|job| job.queue.clone()).collect();
-        let payloads: Vec<Value> = jobs.iter().map(|job| job.payload.clone()).collect();
-        let priorities: Vec<i32> = jobs.iter().map(|job| job.priority).collect();
-        let max_attempts: Vec<i32> = jobs.iter().map(|job| job.max_attempts.max(1)).collect();
-        let keys: Vec<Option<String>> =
-            jobs.iter().map(|job| job.idempotency_key.clone()).collect();
-        let delays: Vec<f64> = jobs.iter().map(|job| job.delay.as_secs_f64()).collect();
-        let inserted = sqlx::query_scalar::<_, String>(
-            r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "available_at")
-               SELECT "queue", "payload", "priority", "max_attempts", "idempotency_key",
-                      NOW() + make_interval(secs => "delay")
-               FROM unnest($1::text[], $2::jsonb[], $3::int4[], $4::int4[], $5::text[], $6::float8[])
-                 WITH ORDINALITY AS "job"("queue", "payload", "priority", "max_attempts", "idempotency_key", "delay", "at")
-               ORDER BY "at"
-               ON CONFLICT DO NOTHING
-               RETURNING "queue""#,
-        )
-        .bind(&queues)
-        .bind(&payloads)
-        .bind(&priorities)
-        .bind(&max_attempts)
-        .bind(&keys)
-        .bind(&delays)
-        .fetch_all(&self.pool)
-        .await;
+        let has_waiting_dedup = jobs
+            .iter()
+            .any(|job| job.waiting_dedup_key.is_some() && job.idempotency_key.is_none());
+        let all_waiting_dedup = has_waiting_dedup
+            && jobs
+                .iter()
+                .all(|job| job.waiting_dedup_key.is_some() && job.idempotency_key.is_none());
+
+        // Collapse intra-batch duplicate `waiting_dedup_key` entries keeping the last payload
+        // (and earliest delay / highest priority) so a single bulk upsert never affects the same
+        // row twice.
+        let effective_jobs: Vec<&EnqueueJob> = if all_waiting_dedup {
+            let mut last_by_key: HashMap<(&str, &str), usize> = HashMap::new();
+            for (idx, job) in jobs.iter().enumerate() {
+                if let Some(key) = job.waiting_dedup_key.as_deref() {
+                    last_by_key.insert((job.queue.as_str(), key), idx);
+                }
+            }
+            jobs.iter()
+                .enumerate()
+                .filter(|(idx, job)| {
+                    job.waiting_dedup_key
+                        .as_deref()
+                        .is_none_or(|key| last_by_key.get(&(job.queue.as_str(), key)) == Some(idx))
+                })
+                .map(|(_, job)| job)
+                .collect()
+        } else {
+            jobs.iter().collect()
+        };
+
+        let queues: Vec<String> = effective_jobs.iter().map(|job| job.queue.clone()).collect();
+        let payloads: Vec<Value> = effective_jobs
+            .iter()
+            .map(|job| job.payload.clone())
+            .collect();
+        let priorities: Vec<i32> = effective_jobs.iter().map(|job| job.priority).collect();
+        let max_attempts: Vec<i32> = effective_jobs
+            .iter()
+            .map(|job| job.max_attempts.max(1))
+            .collect();
+        let keys: Vec<Option<String>> = effective_jobs
+            .iter()
+            .map(|job| job.idempotency_key.clone())
+            .collect();
+        let waiting_keys: Vec<Option<String>> = effective_jobs
+            .iter()
+            .map(|job| job.waiting_dedup_key.clone())
+            .collect();
+        let delays: Vec<f64> = effective_jobs
+            .iter()
+            .map(|job| job.delay.as_secs_f64())
+            .collect();
+
+        let inserted = if all_waiting_dedup {
+            sqlx::query_as::<_, (String, bool)>(
+                r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key", "available_at")
+                   SELECT "queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key",
+                          NOW() + make_interval(secs => "delay")
+                   FROM unnest($1::text[], $2::jsonb[], $3::int4[], $4::int4[], $5::text[], $6::text[], $7::float8[])
+                     WITH ORDINALITY AS "job"("queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key", "delay", "at")
+                   ORDER BY "at"
+                   ON CONFLICT ("queue", "waiting_dedup_key")
+                   WHERE "waiting_dedup_key" IS NOT NULL AND "status" = 'queued'
+                   DO UPDATE SET
+                       "payload" = EXCLUDED."payload",
+                       "priority" = GREATEST("ou_jobs"."priority", EXCLUDED."priority"),
+                       "available_at" = LEAST("ou_jobs"."available_at", EXCLUDED."available_at"),
+                       "updated_at" = NOW()
+                   RETURNING "queue", (xmax = 0) AS "was_inserted""#,
+            )
+            .bind(&queues)
+            .bind(&payloads)
+            .bind(&priorities)
+            .bind(&max_attempts)
+            .bind(&keys)
+            .bind(&waiting_keys)
+            .bind(&delays)
+            .fetch_all(&self.pool)
+            .await
+            .map(|rows| {
+                rows.into_iter()
+                    .filter_map(|(q, was_inserted)| was_inserted.then_some(q))
+                    .collect::<Vec<String>>()
+            })
+        } else {
+            sqlx::query_scalar::<_, String>(
+                r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key", "available_at")
+                   SELECT "queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key",
+                          NOW() + make_interval(secs => "delay")
+                   FROM unnest($1::text[], $2::jsonb[], $3::int4[], $4::int4[], $5::text[], $6::text[], $7::float8[])
+                     WITH ORDINALITY AS "job"("queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key", "delay", "at")
+                   ORDER BY "at"
+                   ON CONFLICT DO NOTHING
+                   RETURNING "queue""#,
+            )
+            .bind(&queues)
+            .bind(&payloads)
+            .bind(&priorities)
+            .bind(&max_attempts)
+            .bind(&keys)
+            .bind(&waiting_keys)
+            .bind(&delays)
+            .fetch_all(&self.pool)
+            .await
+        };
         let inserted = match inserted {
             Ok(inserted) => inserted,
             Err(error) => {
@@ -600,7 +771,16 @@ impl PgJobQueue {
                 count_enqueue(queue, Enqueued::Deduplicated);
             }
         }
-        for queue in taken.keys() {
+        let notify_queues: Vec<&str> = if all_waiting_dedup {
+            let mut set = std::collections::BTreeSet::new();
+            for job in jobs {
+                set.insert(job.queue.as_str());
+            }
+            set.into_iter().collect()
+        } else {
+            taken.keys().map(String::as_str).collect()
+        };
+        for queue in notify_queues {
             sqlx::query("SELECT pg_notify($1, $2)")
                 .bind(JOBS_NOTIFY_CHANNEL)
                 .bind(queue)
@@ -640,21 +820,36 @@ impl PgJobQueue {
         }))
     }
 
-    /// Marks a claimed job completed and releases its lease.
+    /// Marks a claimed job completed and releases its lease. When the completed job carried a
+    /// `waiting_dedup_key`, broadcasts `NOTIFY ou_jobs_available` so any follow-up job held
+    /// behind it wakes up immediately.
     pub async fn ack(&self, job_id: i64, worker_id: &str) -> Result<bool, JobError> {
-        let res = sqlx::query(
+        let row = sqlx::query(
             r#"UPDATE "ou_jobs"
                SET "status" = 'completed',
                    "locked_by" = NULL,
                    "lease_expires_at" = NULL,
                    "updated_at" = NOW()
-               WHERE "id" = $1 AND "status" = 'running' AND "locked_by" = $2"#,
+               WHERE "id" = $1 AND "status" = 'running' AND "locked_by" = $2
+               RETURNING "queue", "waiting_dedup_key""#,
         )
         .bind(job_id)
         .bind(worker_id)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await?;
-        Ok(res.rows_affected() == 1)
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let waiting_dedup_key: Option<String> = row.try_get("waiting_dedup_key")?;
+        if waiting_dedup_key.is_some() {
+            let queue: String = row.try_get("queue")?;
+            sqlx::query("SELECT pg_notify($1, $2)")
+                .bind(JOBS_NOTIFY_CHANNEL)
+                .bind(&queue)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(true)
     }
 
     /// Fails a claimed job: schedules an exponential backoff retry or moves it to
@@ -695,7 +890,7 @@ impl PgJobQueue {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
             r#"SELECT "queue", "payload", "attempts", "max_attempts", "created_at",
-                      "processed_at", "stack_trace", "logs"
+                      "processed_at", "stack_trace", "logs", "waiting_dedup_key"
                FROM "ou_jobs"
                WHERE "id" = $1 AND "status" = 'running' AND "locked_by" = $2
                FOR UPDATE"#,
@@ -709,6 +904,7 @@ impl PgJobQueue {
         let payload: Value = row.try_get("payload")?;
         let attempts: i32 = row.try_get("attempts")?;
         let max_attempts: i32 = row.try_get("max_attempts")?;
+        let waiting_dedup_key: Option<String> = row.try_get("waiting_dedup_key")?;
         let stack: Vec<String> = failure
             .stack
             .iter()
@@ -763,31 +959,80 @@ impl PgJobQueue {
             .await?;
 
             tx.commit().await?;
+            if waiting_dedup_key.is_some() {
+                sqlx::query("SELECT pg_notify($1, $2)")
+                    .bind(JOBS_NOTIFY_CHANNEL)
+                    .bind(&queue)
+                    .execute(&self.pool)
+                    .await?;
+            }
             return Ok(NackOutcome::DeadLettered);
         }
 
         let retry_delay = retry_backoff_for_attempt(base_backoff, max_backoff, attempts);
-        sqlx::query(
-            r#"UPDATE "ou_jobs"
-               SET "status" = 'queued',
-                   "locked_by" = NULL,
-                   "lease_expires_at" = NULL,
-                   "last_error" = $2,
-                   "stack_trace" = $4,
-                   "logs" = $5,
-                   "available_at" = NOW() + make_interval(secs => $3),
-                   "updated_at" = NOW()
-               WHERE "id" = $1"#,
-        )
-        .bind(job_id)
-        .bind(&failure.reason)
-        .bind(retry_delay.as_secs_f64())
-        .bind(&stack_trace)
-        .bind(&logs)
-        .execute(&mut *tx)
-        .await?;
+        let superseded = if let Some(ref wkey) = waiting_dedup_key {
+            let exists: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS(
+                       SELECT 1 FROM "ou_jobs"
+                       WHERE "queue" = $1 AND "waiting_dedup_key" = $2 AND "status" = 'queued'
+                   )"#,
+            )
+            .bind(&queue)
+            .bind(wkey)
+            .fetch_one(&mut *tx)
+            .await?;
+            exists
+        } else {
+            false
+        };
+        if superseded {
+            sqlx::query(
+                r#"UPDATE "ou_jobs"
+                   SET "status" = 'completed',
+                       "locked_by" = NULL,
+                       "lease_expires_at" = NULL,
+                       "last_error" = $2,
+                       "stack_trace" = $3,
+                       "logs" = $4,
+                       "updated_at" = NOW()
+                   WHERE "id" = $1"#,
+            )
+            .bind(job_id)
+            .bind(&failure.reason)
+            .bind(&stack_trace)
+            .bind(&logs)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            sqlx::query(
+                r#"UPDATE "ou_jobs"
+                   SET "status" = 'queued',
+                       "locked_by" = NULL,
+                       "lease_expires_at" = NULL,
+                       "last_error" = $2,
+                       "stack_trace" = $4,
+                       "logs" = $5,
+                       "available_at" = NOW() + make_interval(secs => $3),
+                       "updated_at" = NOW()
+                   WHERE "id" = $1"#,
+            )
+            .bind(job_id)
+            .bind(&failure.reason)
+            .bind(retry_delay.as_secs_f64())
+            .bind(&stack_trace)
+            .bind(&logs)
+            .execute(&mut *tx)
+            .await?;
+        }
 
         tx.commit().await?;
+        if superseded {
+            sqlx::query("SELECT pg_notify($1, $2)")
+                .bind(JOBS_NOTIFY_CHANNEL)
+                .bind(&queue)
+                .execute(&self.pool)
+                .await?;
+        }
         Ok(NackOutcome::ScheduledRetry { retry_delay })
     }
 
@@ -833,11 +1078,17 @@ impl PgJobQueue {
             .execute(&mut *tx)
             .await?
             .rows_affected();
+        let superseded = sqlx::query(RECLAIM_SUPERSEDED_DEDUP_SQL)
+            .bind(queue)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
         let requeued = sqlx::query(RECLAIM_REQUEUE_SQL)
             .bind(queue)
             .execute(&mut *tx)
             .await?
             .rows_affected();
+        let _ = superseded;
 
         tx.commit().await?;
         Ok(dead + requeued)
@@ -1781,6 +2032,123 @@ mod tests {
             .find(|s| s.queue == "Worker")
             .ok_or("missing Worker")?;
         assert_eq!(worker_after.workers, Some(0));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn waiting_dedup_key_implements_keep_last_if_active_and_serializes_execution(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let queue = PgJobQueue::new(pool);
+        queue.ensure_schema().await?;
+
+        let make = |seq: u64, delay: Duration| {
+            let mut job = EnqueueJob::new("MonitorIngest", json!({ "seq": seq }));
+            job.waiting_dedup_key = Some("incoming-request-pending-abc".to_string());
+            job.delay = delay;
+            job
+        };
+
+        // 1. Two queued jobs with the same waiting_dedup_key coalesce into one row with the
+        //    latest payload and earliest available_at.
+        let id1 = queue
+            .enqueue(&make(1, Duration::from_secs(60)))
+            .await?
+            .ok_or("inserted first")?;
+        let id2 = queue
+            .enqueue(&make(2, Duration::ZERO))
+            .await?
+            .ok_or("updated waiting")?;
+        assert_eq!(id1, id2);
+
+        // 2. Worker A claims the job -> status = 'running', payload has seq = 2.
+        let claimed1 = queue
+            .claim_next("MonitorIngest", "worker-a", Duration::from_secs(30))
+            .await?
+            .ok_or("claimed1")?;
+        assert_eq!(claimed1.id, id1);
+        assert_eq!(claimed1.payload["seq"], 2);
+
+        // 3. While Worker A is running, a new request enqueues (seq = 3), then another (seq = 4).
+        //    A single waiting follow-up row is created and updated to seq = 4.
+        let id3 = queue
+            .enqueue(&make(3, Duration::ZERO))
+            .await?
+            .ok_or("queued while running")?;
+        assert_ne!(id3, id1);
+        let id4 = queue
+            .enqueue(&make(4, Duration::ZERO))
+            .await?
+            .ok_or("updated waiting while running")?;
+        assert_eq!(id4, id3);
+
+        // 4. Worker B cannot claim the follow-up job while Worker A is still running the same key!
+        let blocked = queue
+            .claim_next("MonitorIngest", "worker-b", Duration::from_secs(30))
+            .await?;
+        assert!(blocked.is_none());
+
+        // 5. Once Worker A acks, Worker B immediately claims the follow-up job (seq = 4).
+        let mut listener = queue.listen().await?;
+        assert!(queue.ack(claimed1.id, "worker-a").await?);
+        let notice = tokio::time::timeout(Duration::from_secs(5), listener.recv()).await??;
+        assert_eq!(notice.payload(), "MonitorIngest");
+
+        let claimed2 = queue
+            .claim_next("MonitorIngest", "worker-b", Duration::from_secs(30))
+            .await?
+            .ok_or("claimed2")?;
+        assert_eq!(claimed2.id, id3);
+        assert_eq!(claimed2.payload["seq"], 4);
+
+        // 6. If Worker B fails while ANOTHER waiting job (seq = 5) was queued behind it, fail()
+        //    retires Worker B's attempt cleanly without unique-constraint collision, and seq = 5 runs.
+        let id5 = queue
+            .enqueue(&make(5, Duration::ZERO))
+            .await?
+            .ok_or("queued behind worker-b")?;
+        let outcome = queue
+            .nack(
+                claimed2.id,
+                "worker-b",
+                "transient error",
+                Duration::from_secs(1),
+                Duration::from_secs(10),
+            )
+            .await?;
+        assert!(matches!(outcome, NackOutcome::ScheduledRetry { .. }));
+        let claimed3 = queue
+            .claim_next("MonitorIngest", "worker-c", Duration::from_secs(30))
+            .await?
+            .ok_or("claimed3")?;
+        assert_eq!(claimed3.id, id5);
+        assert_eq!(claimed3.payload["seq"], 5);
+        assert!(queue.ack(claimed3.id, "worker-c").await?);
+
+        // 7. enqueue_many with waiting_dedup_key collapses intra-batch duplicates keeping last payload.
+        let bulk_taken = queue
+            .enqueue_many(&[make(10, Duration::ZERO), make(11, Duration::ZERO), {
+                let mut other = EnqueueJob::new("MonitorIngest", json!({ "seq": 99 }));
+                other.waiting_dedup_key = Some("incoming-request-pending-xyz".to_string());
+                other
+            }])
+            .await?;
+        assert_eq!(bulk_taken, 2);
+        let b1 = queue
+            .claim_next("MonitorIngest", "worker-d", Duration::from_secs(30))
+            .await?
+            .ok_or("b1")?;
+        let b2 = queue
+            .claim_next("MonitorIngest", "worker-d", Duration::from_secs(30))
+            .await?
+            .ok_or("b2")?;
+        let seqs: Vec<i64> = vec![
+            b1.payload["seq"].as_i64().unwrap_or_default(),
+            b2.payload["seq"].as_i64().unwrap_or_default(),
+        ];
+        assert_eq!(seqs, vec![11, 99]);
 
         Ok(())
     }

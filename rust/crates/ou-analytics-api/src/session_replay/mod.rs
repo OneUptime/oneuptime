@@ -1,0 +1,623 @@
+//! RUM Session Replay routes requiring PostgreSQL and Valkey (`#14250`):
+//! - `POST /telemetry/rum/session-replay/views` (`RumSessionReplayViewService.getViewsForSession`)
+//! - `POST /telemetry/rum/session-replay/for-exception` (`SessionReplayReadService.getSessionsForException`)
+//! - `POST /telemetry/rum/session-replay/target` (`SessionReplayTargeting` via Valkey / `CacheBackend`)
+//! - `POST /telemetry/{logs,traces,exceptions}/hashed-address-search` (`HashedAddressSearch`)
+
+mod chunks_flow_status;
+mod list_manifest;
+mod views_exceptions;
+
+pub(crate) use chunks_flow_status::*;
+pub(crate) use list_manifest::*;
+pub(crate) use views_exceptions::*;
+
+pub(super) use crate::audit_log_access::interaction_props_for_caller;
+pub(super) use crate::base_api::schema_table;
+pub(super) use crate::caller::RequestCaller;
+pub(super) use crate::hashed_address::{
+    extract_matched_addresses, hmac_sha256, holds_any_scrubbed_address,
+    project_is_hashing_addresses, HashedAddressSignal, MAX_HASHED_ADDRESS_SEARCH_TEXTS,
+    MAX_HASHED_ADDRESS_SEARCH_TEXT_LENGTH,
+};
+pub(super) use crate::scope::{CallerContext, OperationKind, TelemetryReadScope};
+pub(super) use crate::telemetry_api::{authorize_guarded_caller, authorize_guarded_read};
+pub(super) use crate::{AnalyticsApiError, AnalyticsApiState};
+pub(super) use axum::extract::State;
+pub(super) use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+pub(super) use axum::response::{IntoResponse, Response};
+pub(super) use axum::Json;
+pub(super) use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, TimeZone, Utc};
+pub(super) use ou_db_ch::{
+    format_clickhouse_datetime, parse_datetime_value, to_array_text, ChParamType, ParamOptions,
+    QuerySettings, Statement,
+};
+pub(super) use ou_db_pg::{
+    DatabaseRequestType, PgService, PgServiceConfig, RbacEngine, SqlxPgExecutor,
+};
+pub(super) use ou_schema_ir::find_pg_table;
+pub(super) use ou_wire::copy_safe_json_value;
+pub(super) use serde_json::{json, Map, Value};
+pub(super) use sqlx::{PgPool, Row};
+pub(super) use std::collections::{BTreeMap, BTreeSet, HashMap};
+pub(super) use std::path::Path;
+pub(super) use std::sync::{Arc, OnceLock};
+pub(super) use std::time::Duration;
+pub(super) use uuid::Uuid;
+
+/// Prefix shared with `ou-ingest/src/replay_valkey.rs` and Node's `SessionReplayTargeting.ts`.
+pub const TARGET_KEY_PREFIX: &str = "session-replay:target:";
+/// 24-hour TTL for targeted capture keys (`SESSION_REPLAY_TARGET_TTL_SECONDS`).
+pub const SESSION_REPLAY_TARGET_TTL_SECONDS: u64 = 24 * 60 * 60;
+/// Maximum UTF-16 code units allowed for a `userRef` (`SESSION_REPLAY_MAX_USER_REF_LENGTH`).
+pub const SESSION_REPLAY_MAX_USER_REF_LENGTH: usize = 512;
+/// Maximum session length used to bound exception-replay lookups (`4h`).
+pub const SESSION_REPLAY_MAX_SESSION_MS: i64 = 4 * 60 * 60 * 1000;
+/// Clock skew padding around an exception timestamp (`5m`).
+pub const SESSION_REPLAY_EXCEPTION_WINDOW_PADDING_MS: i64 = 5 * 60 * 1000;
+/// Default exception-replay lookback window when neither dates nor `errorTimeUnixMs` are given.
+pub(super) const DEFAULT_FOR_EXCEPTION_WINDOW_DAYS: i64 = 30;
+/// Maximum rows returned by `/telemetry/rum/session-replay/views`.
+pub(super) const MAX_VIEWS_LIMIT: i64 = 100;
+/// Maximum rows returned by `/telemetry/rum/session-replay/for-exception`.
+pub(super) const MAX_FOR_EXCEPTION_LIMIT: u64 = 20;
+
+/// Permissions required for `/telemetry/rum/session-replay/views`, `/manifest`,
+/// `/chunks`, and `/heartbeat` (`SESSION_REPLAY_PAYLOAD_PERMISSIONS`).
+pub(super) const SESSION_REPLAY_PAYLOAD_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "TelemetryAdmin",
+    "RumAdmin",
+    "ReadRumSessionReplayPayload",
+];
+
+/// Narrower permissions required to read/filter by `identifiedUserLabel` /
+/// `identifiedUserTraits` (`SESSION_REPLAY_IDENTITY_PERMISSIONS`).
+pub(super) const SESSION_REPLAY_IDENTITY_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "RumAdmin",
+    "ReadRumSessionReplayIdentity",
+];
+
+/// Default per-project daily byte cap (`DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`).
+pub(super) const DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY: u64 = 1024 * 1024 * 1024;
+/// Maximum chunks returned per `/chunks` request (`MAX_SESSION_REPLAY_CHUNKS_PER_READ`).
+pub(super) const MAX_SESSION_REPLAY_CHUNKS_PER_READ: usize = 8;
+/// Maximum response bytes per `/chunks` request (`MAX_SESSION_REPLAY_READ_BYTES`).
+pub(super) const MAX_SESSION_REPLAY_READ_BYTES: usize = 8 * 1024 * 1024;
+/// Hard chunk cap per tab (`MAX_SESSION_REPLAY_CHUNKS_PER_SESSION`).
+pub(super) const MAX_SESSION_REPLAY_CHUNKS_PER_SESSION: i64 = 480;
+/// Grace period after every tab has ended before marking `hasRecordingEnded = true` (60s).
+pub(super) const SESSION_REPLAY_ENDED_FINALIZE_GRACE_MS: i64 = 60 * 1000;
+/// Row ceiling on one manifest (`MAX_MANIFEST_ROWS`).
+pub(super) const MAX_MANIFEST_ROWS: usize = 4096;
+/// Maximum search text length (`SESSION_REPLAY_LIST_SEARCH_MAX_LENGTH`).
+pub(super) const SESSION_REPLAY_LIST_SEARCH_MAX_LENGTH: usize = 128;
+/// Maximum search window in days (`SESSION_REPLAY_LIST_SEARCH_MAX_WINDOW_DAYS`).
+pub(super) const SESSION_REPLAY_LIST_SEARCH_MAX_WINDOW_DAYS: i64 = 30;
+/// Maximum session IDs in `/summaries` and `/resolve` batches.
+pub(super) const SESSION_REPLAY_SESSION_ID_BATCH_MAX: usize = 200;
+/// Maximum length of a single session ID.
+pub(super) const SESSION_REPLAY_SESSION_ID_MAX_LENGTH: usize = 128;
+/// User Flows default / max sessions per request.
+pub(super) const USER_FLOW_DEFAULT_MAX_SESSIONS: usize = 5000;
+pub(super) const USER_FLOW_MAX_SESSIONS: usize = 10_000;
+/// Maximum pages retained per session journey (`USER_FLOW_MAX_PAGES_PER_JOURNEY`).
+pub(super) const USER_FLOW_MAX_PAGES_PER_JOURNEY: usize = 100;
+/// Response header listing requested chunks omitted due to the 8 MiB read cap.
+pub(super) const SESSION_REPLAY_OMITTED_CHUNKS_HEADER: &str = "X-OneUptime-Replay-Omitted-Chunks";
+/// Default directory where the BrowserRecorder manifest is published.
+pub(super) const DEFAULT_RECORDER_PUBLIC_DIR: &str =
+    "/usr/src/app/FeatureSet/BrowserRecorder/public";
+
+/// Permissions required for `/telemetry/rum/session-replay/target` (`requireSessionReplayTargetAccess`).
+pub(super) const SESSION_REPLAY_TARGET_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "TelemetryAdmin",
+    "RumAdmin",
+    "RumMember",
+    "EditRumApplication",
+];
+
+/// Valid `ServiceType` wire strings accepted for `primaryEntityType` in `for-exception`.
+pub(super) const VALID_PRIMARY_ENTITY_TYPES: &[&str] = &[
+    "Service",
+    "Monitor",
+    "Host",
+    "KubernetesCluster",
+    "DockerHost",
+    "PodmanHost",
+    "DockerSwarmCluster",
+    "ProxmoxCluster",
+    "OpenStackCloud",
+    "VMwareVCenter",
+    "XcpNgPool",
+    "CephCluster",
+    "StorageArray",
+    "ServerlessFunction",
+    "IoTFleet",
+    "DatabaseServer",
+    "CloudResource",
+    "RealUserMonitor",
+    "NetworkDevice",
+];
+
+/// Whether `user_ref` is non-empty after trim and within 512 UTF-16 code units
+/// (`SessionReplayTargeting.isUsableUserRef`).
+pub fn is_usable_user_ref(user_ref: &str) -> bool {
+    !user_ref.trim().is_empty()
+        && user_ref.encode_utf16().count() <= SESSION_REPLAY_MAX_USER_REF_LENGTH
+}
+
+/// Computes the exact Valkey key consumed by `ou-ingest/src/replay_valkey.rs` and
+/// Node's `SessionReplayTargeting.buildTargetKey`.
+pub fn build_replay_target_key(
+    encryption_secret: &str,
+    project_id: &str,
+    app_identifier: &str,
+    user_ref: &str,
+) -> String {
+    let message = format!(
+        "{project_id}:{}:{}",
+        app_identifier.trim().to_lowercase(),
+        user_ref.trim()
+    );
+    let digest = hmac_sha256(encryption_secret.as_bytes(), message.as_bytes());
+    format!("{TARGET_KEY_PREFIX}{project_id}:{}", hex::encode(digest))
+}
+
+pub(super) fn require_tenant_id(
+    caller: &CallerContext,
+    err_msg: &str,
+) -> Result<String, AnalyticsApiError> {
+    caller
+        .tenant_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .ok_or_else(|| AnalyticsApiError::BadData(err_msg.to_string()))
+}
+
+pub(super) fn caller_holds_any_unblocked(caller: &CallerContext, required: &[&str]) -> bool {
+    if caller.is_root || caller.is_master_admin {
+        return true;
+    }
+    if required
+        .iter()
+        .any(|p| caller.blocked_permissions.contains(*p))
+    {
+        return false;
+    }
+    required.iter().any(|p| caller.permissions.contains(*p))
+}
+
+pub(super) fn read_optional_uuid(
+    body: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<String>, AnalyticsApiError> {
+    let Some(val) = body.get(key) else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(s) = val.as_str().map(str::trim) else {
+        return Err(AnalyticsApiError::BadData(format!(
+            "{key} must be a valid UUID"
+        )));
+    };
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let parsed = Uuid::parse_str(s)
+        .map_err(|_| AnalyticsApiError::BadData(format!("{key} must be a valid UUID")))?;
+    Ok(Some(parsed.to_string()))
+}
+
+pub(super) fn read_required_uuid(
+    body: &Map<String, Value>,
+    key: &str,
+) -> Result<String, AnalyticsApiError> {
+    read_optional_uuid(body, key)?
+        .ok_or_else(|| AnalyticsApiError::BadData(format!("{key} is required")))
+}
+
+pub(super) fn read_optional_datetime(
+    body: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<DateTime<Utc>>, AnalyticsApiError> {
+    let Some(val) = body.get(key) else {
+        return Ok(None);
+    };
+    if val.is_null() || val.as_str().is_some_and(|s| s.trim().is_empty()) {
+        return Ok(None);
+    }
+    parse_datetime_value(val)
+        .map(Some)
+        .map_err(AnalyticsApiError::from)
+}
+
+pub(super) fn pg_pool_required(state: &AnalyticsApiState) -> Result<&PgPool, AnalyticsApiError> {
+    state.pg_pool().ok_or_else(|| {
+        AnalyticsApiError::Internal("PostgreSQL pool is not configured for analytics API".into())
+    })
+}
+
+// ============================================================================
+// 5. Session Replay Read & Playback Endpoints (#14441)
+//    - POST /telemetry/rum/session-replay/list
+//    - POST /telemetry/rum/session-replay/summaries
+//    - POST /telemetry/rum/session-replay/resolve
+//    - POST /telemetry/rum/session-replay/users
+//    - POST /telemetry/rum/session-replay/user-flow
+//    - POST /telemetry/rum/session-replay/manifest
+//    - POST /telemetry/rum/session-replay/chunks
+//    - POST /telemetry/rum/session-replay/heartbeat
+//    - POST /telemetry/rum/session-replay/ingest-status
+// ============================================================================
+
+/// Derives every HMAC-SHA256 `identifiedUserKey` for `(project_id, user_ref)` under
+/// `ENCRYPTION_SECRET` (and `previous`, `ENCRYPTION_SECRET_PREVIOUS`, during key
+/// rotation), matching Node's `SessionReplayIdentity.buildUserKeys` and `ou-ingest`'s
+/// `derive_identified_user_key`. Both keys are used as they are set, as Node used them.
+pub fn build_identified_user_keys(
+    secret: &str,
+    previous: Option<&str>,
+    project_id: &str,
+    user_ref: &str,
+) -> Vec<String> {
+    let trimmed = user_ref.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let derive = |sec: &str| {
+        let project_key = format!("{sec}:{project_id}");
+        hex::encode(hmac_sha256(project_key.as_bytes(), trimmed.as_bytes()))
+    };
+    let mut keys = vec![derive(secret)];
+    if let Some(prev) = previous.filter(|prev| !prev.is_empty() && *prev != secret) {
+        let k = derive(prev);
+        if !keys.contains(&k) {
+            keys.push(k);
+        }
+    }
+    keys
+}
+
+pub(super) fn json_i64(obj: &Map<String, Value>, key: &str) -> i64 {
+    obj.get(key)
+        .and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_u64().and_then(|u| i64::try_from(u).ok()))
+                .or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f as i64))
+                .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                .or_else(|| {
+                    v.as_str()
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .filter(|f| f.is_finite())
+                        .map(|f| f as i64)
+                })
+        })
+        .unwrap_or(0)
+}
+
+pub(super) fn json_f64(obj: &Map<String, Value>, key: &str) -> f64 {
+    obj.get(key)
+        .and_then(|v| {
+            v.as_f64().filter(|f| f.is_finite()).or_else(|| {
+                v.as_str()
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .filter(|f| f.is_finite())
+            })
+        })
+        .unwrap_or(0.0)
+}
+
+pub(super) fn json_bool(obj: &Map<String, Value>, key: &str) -> bool {
+    obj.get(key)
+        .and_then(|v| {
+            v.as_bool()
+                .or_else(|| v.as_i64().map(|n| n != 0))
+                .or_else(|| {
+                    v.as_str()
+                        .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+                })
+        })
+        .unwrap_or(false)
+}
+
+pub(super) fn json_str(obj: &Map<String, Value>, key: &str) -> String {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+pub(super) fn json_string_vec(obj: &Map<String, Value>, key: &str) -> Vec<String> {
+    obj.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(super) fn json_i64_vec(obj: &Map<String, Value>, key: &str) -> Vec<i64> {
+    obj.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_u64().and_then(|u| i64::try_from(u).ok()))
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(super) fn json_string_map(obj: &Map<String, Value>, key: &str) -> Map<String, Value> {
+    obj.get(key)
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.iter()
+                .map(|(k, v)| {
+                    let s = v
+                        .as_str()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| v.to_string());
+                    (k.clone(), Value::String(s))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(super) fn parse_ch_timestamp_ms(val: Option<&Value>) -> (String, i64) {
+    let Some(v) = val else {
+        return (String::new(), 0);
+    };
+    if let Ok(dt) = parse_datetime_value(v) {
+        return (
+            dt.to_rfc3339_opts(SecondsFormat::Millis, true),
+            dt.timestamp_millis(),
+        );
+    }
+    if let Some(n) = v
+        .as_i64()
+        .or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f as i64))
+        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+    {
+        if let Some(dt) = Utc.timestamp_millis_opt(n).single() {
+            return (dt.to_rfc3339_opts(SecondsFormat::Millis, true), n);
+        }
+    }
+    (String::new(), 0)
+}
+
+pub(super) fn unix_ms_to_iso(ms: i64) -> String {
+    if ms <= 0 {
+        return String::new();
+    }
+    Utc.timestamp_millis_opt(ms)
+        .single()
+        .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+        .unwrap_or_default()
+}
+
+pub(super) fn read_opt_string_array(obj: &Map<String, Value>, key: &str) -> Option<Vec<String>> {
+    obj.get(key).and_then(Value::as_array).map(|arr| {
+        arr.iter()
+            .filter_map(|v| {
+                v.as_str().or_else(|| {
+                    v.as_object()
+                        .and_then(|o| o.get("value"))
+                        .and_then(Value::as_str)
+                })
+            })
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect()
+    })
+}
+
+pub(super) fn extract_requested_app_ids(
+    body: &Map<String, Value>,
+) -> Result<Option<Vec<String>>, AnalyticsApiError> {
+    if let Some(single) = read_optional_uuid(body, "rumApplicationId")? {
+        return Ok(Some(vec![single]));
+    }
+    if let Some(many) = read_opt_string_array(body, "rumApplicationIds") {
+        if !many.is_empty() {
+            return Ok(Some(many));
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn read_session_id_required(
+    body: &Map<String, Value>,
+) -> Result<String, AnalyticsApiError> {
+    let sid = body
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AnalyticsApiError::BadData("sessionId is required".into()))?;
+    if sid.len() > SESSION_REPLAY_SESSION_ID_MAX_LENGTH {
+        return Err(AnalyticsApiError::BadData(format!(
+            "sessionId must be at most {SESSION_REPLAY_SESSION_ID_MAX_LENGTH} characters"
+        )));
+    }
+    Ok(sid.to_string())
+}
+
+/// Computes `hasTabRecordingEnded` matching `Common/Utils/Rum/SessionReplayRecordingEnded.ts`.
+pub fn has_tab_recording_ended(has_final_chunk: bool, max_chunk_index: i64) -> bool {
+    has_final_chunk || max_chunk_index >= MAX_SESSION_REPLAY_CHUNKS_PER_SESSION - 1
+}
+
+/// Computes `hasSessionRecordingEnded`: true when the session is not yet finalized,
+/// has at least one tab, every tab has ended, and at least 60s have elapsed since
+/// the newest chunk was written.
+pub fn has_session_recording_ended(
+    is_finalized: bool,
+    tabs: &[(bool, i64)],
+    newest_chunk_created_ms: i64,
+    now_unix_ms: i64,
+) -> bool {
+    if is_finalized || tabs.is_empty() {
+        return false;
+    }
+    let all_ended = tabs
+        .iter()
+        .all(|&(has_final, max_idx)| has_tab_recording_ended(has_final, max_idx));
+    if !all_ended {
+        return false;
+    }
+    newest_chunk_created_ms > 0
+        && now_unix_ms.saturating_sub(newest_chunk_created_ms)
+            >= SESSION_REPLAY_ENDED_FINALIZE_GRACE_MS
+}
+
+/// Floors `seconds_watched` to the 15-second heartbeat cadence, clamped to `[0, 86400]`.
+pub fn normalize_seconds_watched(seconds_watched: f64) -> i32 {
+    if !seconds_watched.is_finite() || seconds_watched <= 0.0 {
+        return 0;
+    }
+    let clamped = seconds_watched.min(86_400.0);
+    ((clamped / 15.0).floor() as i32) * 15
+}
+
+/// Encodes `(chunk_index, payload_utf8)` pairs into the little-endian binary frame
+/// stream expected by `Dashboard`'s `ChunkLoader.ts`, enforcing `max_bytes` and
+/// returning `(encoded_bytes, omitted_chunk_indexes)`.
+pub fn encode_replay_chunk_frames(chunks: &[(u32, &str)], max_bytes: usize) -> (Vec<u8>, Vec<u32>) {
+    let mut out = Vec::new();
+    let mut omitted = Vec::new();
+    for &(chunk_index, payload) in chunks {
+        let bytes = payload.as_bytes();
+        let framed_len = bytes.len().saturating_add(8);
+        if !out.is_empty()
+            && (out.len().saturating_add(framed_len) > max_bytes || !omitted.is_empty())
+        {
+            omitted.push(chunk_index);
+            continue;
+        }
+        out.extend_from_slice(&chunk_index.to_le_bytes());
+        let len_u32 = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        out.extend_from_slice(&len_u32.to_le_bytes());
+        out.extend_from_slice(bytes);
+    }
+    (out, omitted)
+}
+
+pub(super) fn detect_published_recorder_version() -> Option<String> {
+    static CACHED: OnceLock<Option<String>> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let root = std::env::var("ONEUPTIME_FILES_ROOT").ok();
+            let candidates = [
+                root.as_ref().map(|d| {
+                    format!("{d}/packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json")
+                }),
+                root.as_ref()
+                    .map(|d| format!("{d}/FeatureSet/BrowserRecorder/public/dist/manifest.json")),
+                root.as_ref().map(|d| format!("{d}/dist/manifest.json")),
+                Some(format!("{DEFAULT_RECORDER_PUBLIC_DIR}/dist/manifest.json")),
+                Some("packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json".into()),
+                Some("FeatureSet/BrowserRecorder/public/dist/manifest.json".into()),
+            ];
+            for path_str in candidates.into_iter().flatten() {
+                if let Ok(raw) = std::fs::read_to_string(Path::new(&path_str)) {
+                    if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                        if let Some(ver) = val
+                            .get("recorderVersion")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            return Some(ver.to_string());
+                        }
+                    }
+                }
+            }
+            None
+        })
+        .clone()
+}
+
+pub(super) fn build_session_header_projection_sql(include_identity: bool) -> String {
+    let mut sql = String::from(
+        "SELECT \
+         sessionId, \
+         argMax(rumApplicationId, version) AS sRumApplicationId, \
+         argMax(startTime, version) AS sStartTime, \
+         argMax(endTime, version) AS sEndTime, \
+         argMax(clientReportedStartTime, version) AS sClientReportedStartTime, \
+         argMax(durationMs, version) AS sDurationMs, \
+         argMax(isFinalized, version) AS sIsFinalized, \
+         argMax(sealedReason, version) AS sSealedReason, \
+         argMax(chunkCount, version) AS sChunkCount, \
+         argMax(maxChunkIndex, version) AS sMaxChunkIndex, \
+         argMax(missingChunkCount, version) AS sMissingChunkCount, \
+         argMax(eventCount, version) AS sEventCount, \
+         argMax(payloadBytes, version) AS sPayloadBytes, \
+         argMax(hasError, version) AS sHasError, \
+         argMax(errorCount, version) AS sErrorCount, \
+         argMax(rageClickCount, version) AS sRageClickCount, \
+         argMax(deadClickCount, version) AS sDeadClickCount, \
+         argMax(errorClickCount, version) AS sErrorClickCount, \
+         argMax(refreshRageCount, version) AS sRefreshRageCount, \
+         argMax(pageCount, version) AS sPageCount, \
+         argMax(clickCount, version) AS sClickCount, \
+         argMax(customEventCount, version) AS sCustomEventCount, \
+         argMax(customSignalCount, version) AS sCustomSignalCount, \
+         argMax(customSignalFrustrationCount, version) AS sCustomSignalFrustrationCount, \
+         argMax(customSignalNames, version) AS sCustomSignalNames, \
+         argMax(activeMs, version) AS sActiveMs, \
+         argMax(firstErrorOffsetMs, version) AS sFirstErrorOffsetMs, \
+         argMax(triggerReason, version) AS sTriggerReason, \
+         argMax(maskingMode, version) AS sMaskingMode, \
+         argMax(consentState, version) AS sConsentState, \
+         argMax(recorderKind, version) AS sRecorderKind, \
+         argMax(recorderVersion, version) AS sRecorderVersion, \
+         argMax(rrwebVersion, version) AS sRrwebVersion, \
+         argMax(schemaVersion, version) AS sSchemaVersion, \
+         argMax(wireVersion, version) AS sWireVersion, \
+         argMax(entryUrl, version) AS sEntryUrl, \
+         argMax(exitUrl, version) AS sExitUrl, \
+         argMax(routes, version) AS sRoutes, \
+         argMax(browserName, version) AS sBrowserName, \
+         argMax(browserVersion, version) AS sBrowserVersion, \
+         argMax(osName, version) AS sOsName, \
+         argMax(deviceType, version) AS sDeviceType, \
+         argMax(countryCode, version) AS sCountryCode, \
+         argMax(viewportWidth, version) AS sViewportWidth, \
+         argMax(viewportHeight, version) AS sViewportHeight, \
+         argMax(fidelityNotices, version) AS sFidelityNotices, \
+         argMax(fullSnapshotChunkIndexes, version) AS sFullSnapshotChunkIndexes, \
+         argMax(traceIds, version) AS sTraceIds, \
+         argMax(exceptionFingerprints, version) AS sExceptionFingerprints, \
+         argMax(clockSkewMs, version) AS sClockSkewMs, \
+         argMax(identifiedUserKey, version) AS sIdentifiedUserKey, \
+         argMax(visitorId, version) AS sVisitorId, \
+         argMax(samplePercentageAtCapture, version) AS sSamplePercentageAtCapture, \
+         argMax(tags, version) AS sTags, \
+         argMax(attributes, version) AS sAttributes, \
+         argMax(retentionDate, version) AS sRetentionDate",
+    );
+    if include_identity {
+        sql.push_str(
+            ", argMax(identifiedUserLabel, version) AS sIdentifiedUserLabel, \
+             argMax(identifiedUserTraits, version) AS sIdentifiedUserTraits",
+        );
+    }
+    sql
+}
