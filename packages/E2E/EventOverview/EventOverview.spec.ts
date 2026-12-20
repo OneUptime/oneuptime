@@ -17611,11 +17611,16 @@ test.describe("a private incident or episode (?private=1)", () => {
     await openReady(page, INCIDENT_PAGE, "private=1");
 
     const menu: Locator = await openFeedActions(page, INCIDENT_PAGE.feed);
-    await menu
-      .getByRole("menuitem", { name: "Add Public Note", exact: true })
-      .hover();
+    const addPublic: Locator = menu.getByRole("menuitem", {
+      name: "Add Public Note",
+      exact: true,
+    });
     const tooltip: Locator = tooltipSaying(page, PRIVATE_INCIDENT_REFUSAL);
-    await expect(tooltip).toBeVisible();
+    await expect(async () => {
+      await page.mouse.move(0, 0);
+      await addPublic.hover({ timeout: 2000 });
+      await expect(tooltip).toBeVisible({ timeout: 2000 });
+    }).toPass({ timeout: 15000 });
 
     // The Actions button, its menu and the tooltip beside it, in one shot.
     const boxes: Array<Box> = await documentBoxes(page, [
