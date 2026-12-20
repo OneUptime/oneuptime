@@ -1428,11 +1428,12 @@ impl WorkspaceBotPosts {
     /// A Slack channel by its name (`getWorkspaceChannelByName`), returning any lookup error as text.
     pub(crate) async fn find_slack_channel_by_name(
         &self,
+        project_id: Uuid,
         auth: &ProjectAuth,
         channel_name: &str,
         team_id: Option<&str>,
     ) -> Result<Option<Channel>, String> {
-        self.find_slack_channel(auth, channel_name, team_id)
+        self.find_slack_channel(project_id, auth, channel_name, team_id, None)
             .await
             .map_err(|err| err.reason)
     }
