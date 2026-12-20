@@ -22,6 +22,7 @@ use super::lines::{self, StepName};
 use super::one_step::{is_one_step_run, TRIGGER_ONEUPTIME_AI};
 use super::result::{clamp_text, read_results, results_to_json, RunStatus, StepResult, StepStatus};
 use super::step::{parse_steps, Step};
+use super::targets;
 use chrono::{SecondsFormat, Utc};
 use ou_db_pg::InteractionProps;
 use ou_domain_platform::security_data_hooks::common::{enqueue, table, worker_job};
@@ -29,6 +30,7 @@ use ou_domain_platform::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
 };
 use ou_domain_platform::security_data_hooks::security_case_step_checks::request_check;
+use ou_domain_platform::security_signals::entities::ENTITY_IP_ADDRESS;
 use ou_markdown::{FeedMarkdown, MarkdownText};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
@@ -61,6 +63,8 @@ pub const EVENT_NOTIFICATION: &str = "Notification";
 pub const EVENT_THREAT_INTEL: &str = "ThreatIntel";
 /// A step looked up what the security events said of the case (`EntityActivity`).
 pub const EVENT_ENTITY_ACTIVITY: &str = "EntityActivity";
+/// A containment / block step acted on the case (`ResponseAction`).
+pub const EVENT_RESPONSE_ACTION: &str = "ResponseAction";
 
 const INDIGO_500: &str = "#6366f1";
 const GREEN_500: &str = "#22c55e";
@@ -134,6 +138,10 @@ pub struct Run {
     pub playbook_name: String,
     /// What started it.
     pub trigger: String,
+    /// The person who started it, when manual.
+    pub triggered_by_user_id: Option<Uuid>,
+    /// The automatic response policy that started it, if any.
+    pub automatic_response_policy_id: Option<Uuid>,
     /// Whether it is one step somebody, a policy or OneUptime AI started, and no playbook's.
     pub is_one_step: bool,
 }
@@ -322,6 +330,7 @@ async fn run_steps(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
         r#"UPDATE "SecurityPlaybookRun" SET "startedAt" = COALESCE("startedAt", NOW())
            WHERE "_id" = $1 AND "deletedAt" IS NULL
            RETURNING "projectId", "securityCaseId", "securityPlaybookId", "playbookName", "trigger",
+               "triggeredByUserId", "securityAutomaticResponsePolicyId",
                "steps", "stepResults", "currentStepIndex"::bigint AS "next",
                "threatIntelMatched""#,
     )
@@ -346,6 +355,8 @@ async fn run_steps(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
         project_id: id("projectId").ok_or(gone)?,
         case_id: id("securityCaseId").ok_or(gone)?,
         playbook_name: text("playbookName").unwrap_or_else(|| "Playbook".to_string()),
+        triggered_by_user_id: id("triggeredByUserId"),
+        automatic_response_policy_id: id("securityAutomaticResponsePolicyId"),
         is_one_step: trigger == TRIGGER_ONEUPTIME_AI
             || is_one_step_run(id("securityPlaybookId"), &steps),
         trigger,
@@ -422,9 +433,66 @@ async fn take_step(
         stop_run(run, steps.len(), index, step, progress).await?;
         return Ok(Next::Stop);
     }
+    // For taken steps that act on security entities (currently Block/Lift Address), choose the
+    // targets ahead of approval so an approver sees them — and skip if nothing is proposed.
+    let entity_type = match step.action {
+        PlaybookAction::BlockAddress | PlaybookAction::LiftAddressBlock => Some(ENTITY_IP_ADDRESS),
+        _ => None,
+    };
+    if let Some(entity_type) = entity_type {
+        if progress.results[index].targets.is_none() {
+            let deps = progress.deps;
+            let case_now = actions::read_case(deps, run.project_id, run.case_id)
+                .await?
+                .ok_or(CASE_GONE)?;
+            let selected =
+                targets::select_targets(deps, run.project_id, &case_now, entity_type).await?;
+            let has_target = selected.iter().any(|target| target.is_proposed());
+            progress.results[index].targets = Some(selected);
+            if !has_target {
+                let summary = targets::describe_nothing_to_act_on(
+                    entity_type,
+                    progress.results[index].targets.as_deref().unwrap_or(&[]),
+                );
+                progress.skip(index, summary.as_str()).await?;
+                run.record(
+                    deps,
+                    Entry {
+                        line: lines::playbook_step(name, &summary),
+                        details: None,
+                        event_type: EVENT_RESPONSE_ACTION,
+                        color: INDIGO_500,
+                    },
+                )
+                .await;
+                return Ok(Next::Step);
+            }
+        }
+    }
+    // A block of an address reached through an unvouched proxy never runs without approval,
+    // unless the person who picked the address started the one-step run themselves (#11389).
+    let mut waits_for_person = false;
+    if step.action == PlaybookAction::BlockAddress
+        && progress.results[index].targets.is_some()
+        && !progress.results[index].is_approved()
+    {
+        let current = progress.results[index].targets.take().unwrap_or_default();
+        let marked =
+            targets::mark_unvouched_addresses(progress.deps, run.project_id, run.case_id, current)
+                .await;
+        let is_persons_own_pick = run.is_one_step
+            && !run.is_ai()
+            && run.automatic_response_policy_id.is_none()
+            && run.triggered_by_user_id.is_some();
+        waits_for_person = !is_persons_own_pick
+            && marked
+                .iter()
+                .any(|target| target.is_proposed() && target.unvouched_proxy.is_some());
+        progress.results[index].targets = Some(marked);
+    }
     // Nobody is asked to approve what this server would not do: such a step fails when it runs.
     if actions::is_taken(step.action)
-        && step.needs_approval()
+        && (step.needs_approval() || waits_for_person)
         && !progress.results[index].is_approved()
     {
         wait_for_approval(run, name, index, progress).await?;
@@ -528,12 +596,14 @@ async fn run_step(
     progress.results[index].status = StepStatus::Running;
     progress.results[index].started_at = Some(started_at);
     progress.save(index).await?;
+    let step_targets = progress.results[index].targets.clone();
     let context = StepContext {
         deps,
         run,
         step,
         number: name.number,
         case: &case,
+        targets: step_targets.as_deref(),
     };
     let outcome = actions::execute(&context).await;
     progress.threat_intel_matched |= outcome.threat_intel_matched;
@@ -544,6 +614,9 @@ async fn run_step(
     result.error = outcome.error.as_deref().map(clamp_text);
     if outcome.found.is_some() {
         result.found = outcome.found;
+    }
+    if outcome.targets.is_some() {
+        result.targets = outcome.targets;
     }
     progress.save(index + 1).await?;
     // A step somebody approved: its approval message, in every channel and direct message it was
@@ -684,6 +757,8 @@ pub async fn recover_runs(deps: &ExecutorDeps) -> Result<Recovered, String> {
                 case_id,
                 playbook_name: name.clone(),
                 trigger: String::new(),
+                triggered_by_user_id: None,
+                automatic_response_policy_id: None,
                 is_one_step: false,
             });
         let ending = Ending::failed(

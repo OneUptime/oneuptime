@@ -3030,6 +3030,7 @@ dependencies = [
  "ou-markdown",
  "ou-model-hooks",
  "ou-notifications",
+ "ou-security",
  "ou-testkit",
  "ou-workers",
  "parking_lot",
