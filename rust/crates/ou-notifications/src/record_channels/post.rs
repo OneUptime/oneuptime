@@ -42,28 +42,39 @@ fn log_text(blocks: &[PostBlock], mentions: &[WorkspaceMention]) -> String {
     workspace_message_time::to_plain_text(&without_mentions(said.trim(), mentions))
 }
 
-/// The rows of buttons a message carries under it (`appendMessageBlocks`'
-/// `WorkspacePayloadButtons`), as a workspace draws them: the buttons drawn there, and no row
-/// without one.
-fn buttons_drawn_in(blocks: &[WorkspaceMessageBlocks], workspace: WorkspaceType) -> Vec<PostBlock> {
+/// The appended blocks a message carries under its lead Markdown (`appendMessageBlocks`), as a
+/// workspace draws them: Markdown sections, rows of buttons, and context notes targeting
+/// `workspace`, in order.
+pub(crate) fn appended_blocks_drawn_in(
+    blocks: &[WorkspaceMessageBlocks],
+    workspace: WorkspaceType,
+) -> Vec<PostBlock> {
     blocks
         .iter()
-        .filter_map(|block| {
-            let WorkspaceMessageBlocks::Buttons(buttons) = block else {
-                return None;
-            };
-            let drawn: Vec<PostButton> = buttons
-                .iter()
-                .filter(|button| button.workspaces.contains(&workspace))
-                .map(|button| PostButton {
-                    title: button.title.clone(),
-                    action_id: button.action_id.clone(),
-                    value: button.value.clone(),
-                    url: button.url.clone(),
-                    is_primary: button.is_primary,
-                })
-                .collect();
-            (!drawn.is_empty()).then_some(PostBlock::Buttons(drawn))
+        .filter_map(|block| match block {
+            WorkspaceMessageBlocks::Markdown { text, workspaces } => {
+                (workspaces.contains(&workspace) && !text.trim().is_empty())
+                    .then(|| PostBlock::Markdown(text.clone()))
+            }
+            WorkspaceMessageBlocks::Context { text, workspaces } => {
+                (workspaces.contains(&workspace) && !text.trim().is_empty())
+                    .then(|| PostBlock::Context(text.clone()))
+            }
+            WorkspaceMessageBlocks::Buttons(buttons) => {
+                let drawn: Vec<PostButton> = buttons
+                    .iter()
+                    .filter(|button| button.workspaces.contains(&workspace))
+                    .map(|button| PostButton {
+                        title: button.title.clone(),
+                        action_id: button.action_id.clone(),
+                        value: button.value.clone(),
+                        url: button.url.clone(),
+                        is_primary: button.is_primary,
+                    })
+                    .collect();
+                (!drawn.is_empty()).then_some(PostBlock::Buttons(drawn))
+            }
+            _ => None,
         })
         .collect()
 }
@@ -329,7 +340,7 @@ impl RecordChannels {
                     &self.public_base_url,
                 ));
             }
-            blocks.extend(buttons_drawn_in(&message.blocks, workspace));
+            blocks.extend(appended_blocks_drawn_in(&message.blocks, workspace));
             let text = message
                 .notification_text
                 .clone()
@@ -811,7 +822,7 @@ mod tests {
         ];
         // Each row the message carries, as the workspace draws it.
         let rows = |workspace: WorkspaceType| -> Vec<Vec<PostButton>> {
-            let drawn = buttons_drawn_in(&blocks, workspace);
+            let drawn = appended_blocks_drawn_in(&blocks, workspace);
             let rows: Vec<Vec<PostButton>> = drawn
                 .iter()
                 .filter_map(|block| match block {

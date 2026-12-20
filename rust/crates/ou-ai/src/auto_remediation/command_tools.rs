@@ -263,6 +263,47 @@ impl RemediationCommandToolkit {
         self.state.lock().await.commands_needing_approval.clone()
     }
 
+    /// Validates and proposes a single command from a non-LLM caller such as a workflow step
+    /// (`OpenStackWorkflowFix` -> `RemediationCommandToolkit.proposeOneCommand`).
+    ///
+    /// Always forces `PolicyVerdict::RequiresApproval` regardless of the target's unattended mode,
+    /// refuses read-only commands, and propagates OpenStack live reach scope refusals so a
+    /// protected target is never proposed to a human.
+    pub async fn propose_one_command(
+        &self,
+        obj: &Map<String, Value>,
+    ) -> Result<CommandPlan, String> {
+        let mut cmd = self.parse_and_validate_command(obj, 1, false, None).await?;
+        if cmd.step_type == CommandStepType::ResourceCommand {
+            if cmd.resource_command_tier == Some(CommandTier::Read) {
+                return Err(format!(
+                    "\"{}\" is read-only — it is not a fix.",
+                    cmd.command
+                ));
+            }
+            cmd.policy_verdict = PolicyVerdict::RequiresApproval;
+            if cmd.resource_type == Some(AiResourceType::OpenStackCloud) {
+                if let Some(refusal) = self.inspect_openstack_reach(&mut cmd, false).await {
+                    return Err(refusal);
+                }
+            }
+        } else if cmd.step_type == CommandStepType::Kubectl {
+            cmd.policy_verdict = PolicyVerdict::RequiresApproval;
+            self.enrich_proposed_command(&mut cmd).await;
+        }
+        let plan = CommandPlan {
+            commands: vec![cmd.clone()],
+            execution_status: Some(PlanExecutionStatus::NotStarted),
+            execution_started_at: None,
+            execution_completed_at: None,
+            rollback_status: Some(super::command_plan::RollbackStatus::NotAttempted),
+            rollback_heartbeat_at: None,
+            telemetry_verification_baseline: None,
+        };
+        self.state.lock().await.proposed_commands = vec![cmd];
+        Ok(plan)
+    }
+
     /// Lists connected targets eligible for this round (`list_command_targets`).
     async fn list_targets(&self) -> RunToolOutcome {
         let state = self.state.lock().await;

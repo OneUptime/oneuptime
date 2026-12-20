@@ -9,8 +9,8 @@ use ou_ai::auto_remediation::RemediationServices;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
-    WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany, WorkspaceMessaging,
-    WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
+    WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessagesOfMany,
+    WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
 };
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_jobs::PgJobQueue;
@@ -22,16 +22,22 @@ use uuid::Uuid;
 
 pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// The incident's and alert's channels, and what was posted in them.
+/// The incident's and alert's channels, and what was posted or refreshed in them.
 #[derive(Debug, Default)]
 pub struct Channels {
     posted: Mutex<Vec<WorkspaceMessage>>,
+    refreshed: Mutex<Vec<(String, String, Vec<WorkspaceMessageBlocks>)>>,
 }
 
 impl Channels {
     /// Everything posted so far, the first first.
     pub fn posted(&self) -> Vec<WorkspaceMessage> {
         self.posted.lock().clone()
+    }
+
+    /// Every `refresh_kept_message_blocks` call recorded so far: `(project_id, message_key, blocks)`.
+    pub fn refreshed(&self) -> Vec<(String, String, Vec<WorkspaceMessageBlocks>)> {
+        self.refreshed.lock().clone()
     }
 }
 
@@ -90,6 +96,19 @@ impl WorkspaceMessaging for Channels {
     }
 
     async fn refresh_playbook_approvals(&self, _project_id: &str, _run_id: &str) {}
+
+    async fn refresh_kept_message_blocks(
+        &self,
+        project_id: &str,
+        message_key: &str,
+        blocks: &[WorkspaceMessageBlocks],
+    ) {
+        self.refreshed.lock().push((
+            project_id.to_owned(),
+            message_key.to_owned(),
+            blocks.to_vec(),
+        ));
+    }
 }
 
 /// One entry of an incident's or alert's feed.

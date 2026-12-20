@@ -1888,6 +1888,16 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
             )
             .with_workspace_messaging(Arc::new(context.database.workspace_messaging())),
         )),
+        // A press of an AI remediation fix's buttons in Slack or Microsoft Teams (#15545).
+        remediation_approvals: Some(Arc::new(
+            ou_ai::auto_remediation::chat_actions::AiRemediationApprovalPresses::new(
+                context.datastores.postgres.clone(),
+                context.database.service(),
+                Arc::new(context.database.workspace_messaging()),
+                Some(context.config.base_url().to_owned()),
+                None,
+            ),
+        )),
         email_event_secrets: context.email_event_secrets.clone(),
         alt_callback_secrets,
         client_ip_resolver: ClientIpResolver::from_env(env),
@@ -2478,6 +2488,7 @@ fn ai(
     .with_log_store(log_store)
     .with_notifier(ai_core.notifier)
     .with_dashboard_url(ai_core.dashboard_url)
+    .with_workspace_messaging(Arc::new(context.database.workspace_messaging()))
     // What the project's plan holds Ask AI's setup actions to before their card is shown, as
     // a create of a monitor or a status page asks it on OneUptime Cloud (#15375).
     .with_plan_limits(ou_ai::setup_actions::plan_limits::PlanLimits {
@@ -2530,8 +2541,7 @@ fn ai(
         .with_server_products(products)
         .with_suggested_fixes(suggested_fixes)
         .with_code_tasks(Arc::clone(&code_state));
-    if let Some(ch_client) =
-        ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
+    if let Some(ch_client) = ai_clickhouse_query_client(context.env, &context.datastores.clickhouse)
     {
         state_builder = state_builder.with_clickhouse_client(ch_client);
     }
@@ -2693,6 +2703,8 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
             context.edition,
         ),
         products,
+        workspace_messaging: Arc::new(context.database.workspace_messaging()),
+        dashboard_url: Some(context.config.base_url().to_owned()),
     }
 }
 
@@ -2720,19 +2732,21 @@ pub fn external_mcp_access(
 }
 
 /// Builds the live HTTP ClickHouse query client used by AI toolbox queries
-/// (`query_logs`, `query_metrics`, `query_traces`, `query_exceptions`, `#14463` Finding 3).
+/// (`query_logs`, `query_metrics`, `query_traces`, `query_exceptions`, `query_feature_flag_impact`,
+/// `#14463` Finding 3, `#15566`).
 pub(crate) fn ai_clickhouse_query_client(
     env: &EnvSource,
-    active_database: &str,
+    native: &ou_db_ch::ClickHouseClient,
 ) -> Option<Arc<dyn ou_ai::ClickHouseQueryClient>> {
     let ch = DatastoreConfig::from_env(env).clickhouse;
+    let active_database = native.database();
     let database = if active_database.trim().is_empty() {
         ch.database.as_str()
     } else {
         active_database
     };
     match ou_ai::HttpClickHouseQueryClient::new(&ch.url, &ch.username, &ch.password, database) {
-        Ok(client) => Some(Arc::new(client)),
+        Ok(client) => Some(Arc::new(client.with_native_client(native.clone()))),
         Err(err) => {
             tracing::warn!(
                 error = %err,
