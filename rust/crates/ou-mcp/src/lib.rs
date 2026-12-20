@@ -55,13 +55,15 @@ pub use authorization::{
     McpOAuthAuthorizationRequest, McpOAuthClientKind, McpOAuthSignedToken,
     AUTHORIZATION_REQUEST_KEY_LABEL, AUTHORIZATION_REQUEST_TICKET, MCP_OAUTH_TICKET_MAX_LENGTH,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use catalog::InMemoryMcpBackend;
 pub use catalog::{
     execute_read_with_column_retry, extract_create_data, extract_owners_on_create,
     extract_update_data, find_closest_tool_names, normalize_toolset_name, not_run_message,
     parse_toolsets_param, sanitize_tool_suffix, takes_owners_on_create, unknown_toolsets_message,
-    waits_on, BackendReadError, InMemoryMcpBackend, McpCatalog, McpOperation, McpToolAccess,
-    McpToolBackend, McpToolDescriptor, ToolAnnotations, ToolCallRefusal, ToolExecutionContext,
-    WaitsOn, WritePolicy, AVAILABLE_TOOLSETS, CALL_READ_TOOL_NAME, CORE_TOOLSET_MAX_BYTES,
+    waits_on, BackendReadError, McpCatalog, McpOperation, McpToolAccess, McpToolBackend,
+    McpToolDescriptor, ToolAnnotations, ToolCallRefusal, ToolExecutionContext, WaitsOn,
+    WritePolicy, AVAILABLE_TOOLSETS, CALL_READ_TOOL_NAME, CORE_TOOLSET_MAX_BYTES,
     CORE_TOOLSET_MAX_TOOLS, CORE_TOOL_NAMES, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
     MAX_SELECT_COLUMN_RETRIES, NOT_OFFERED_YET_SUGGESTION, OWNER_TEAMS_ON_CREATE_KEY,
     OWNER_USERS_ON_CREATE_KEY, TABLES_TAKING_OWNERS_ON_CREATE, TOOLS_NOT_OFFERED_YET,
@@ -80,7 +82,9 @@ pub use closed_loop_events::{
     MCP_CLOSED_LOOP_EVENT_SEVERITIES, MCP_CLOSED_LOOP_EVENT_TYPES, MCP_EVENT_REDACTED_PLACEHOLDER,
     MIN_MCP_WEBHOOK_SECRET_LENGTH,
 };
-pub use consent::{InMemoryProjectDirectory, ProjectDirectory};
+#[cfg(any(test, feature = "testkit"))]
+pub use consent::InMemoryProjectDirectory;
+pub use consent::ProjectDirectory;
 pub use data_security_tools::{
     data_security_api_key_refusal, is_data_security_tool, is_deleting_call,
     is_mutating_data_security_tool, DATA_SECURITY_ACTION_RUN_PATH, DATA_SECURITY_READ_TOOL_NAMES,
@@ -113,12 +117,11 @@ pub use oauth::{
     is_loopback_redirect_uri, parse_basic_client_auth, redirect_uri_matches, redirect_uri_problem,
     validate_redirect_uri, AccessTokenRefusal, AuthenticatedOAuthPrincipal, AuthorizeParams,
     BearerChallenge, CimdDnsLookup, CimdResolver, ClientAuthMethod, ClientMetadata,
-    InMemoryLiveAccessChecker, InMemoryMcpOAuthStore, LiveAccessChecker, LiveUserAccess,
-    McpOAuthConfig, McpOAuthScope, McpOAuthSecret, McpOAuthServer, McpOAuthStore,
-    McpOAuthTokenType, McpRateLimitBucket, McpRateLimiter, OAuthError, OAuthGrantRecord,
-    OAuthParameters, ParamValue, Pkce, RateLimitRefusal, RegisterClientResponse,
-    RegisteredOAuthClient, RevocationParams, StoredOAuthToken, SystemCimdDnsLookup,
-    TokenEndpointParams, TokenEndpointResponse, ACCESS_TOKEN_TTL_SECS,
+    LiveAccessChecker, LiveUserAccess, McpOAuthConfig, McpOAuthScope, McpOAuthSecret,
+    McpOAuthServer, McpOAuthStore, McpOAuthTokenType, McpRateLimitBucket, McpRateLimiter,
+    OAuthError, OAuthGrantRecord, OAuthParameters, ParamValue, Pkce, RateLimitRefusal,
+    RegisterClientResponse, RegisteredOAuthClient, RevocationParams, StoredOAuthToken,
+    SystemCimdDnsLookup, TokenEndpointParams, TokenEndpointResponse, ACCESS_TOKEN_TTL_SECS,
     AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX, AUTH_CODE_TTL_SECS, AUTH_REQUEST_TTL_SECS,
     BASIC_CLIENT_CHALLENGE, CIMD_DEFAULT_CACHE_TTL_SECS, CIMD_FAILURE_CACHE_TTL_SECS,
     CIMD_FETCH_TIMEOUT_SECS, CIMD_MAX_CACHE_ENTRIES, CIMD_MAX_CACHE_TTL_SECS,
@@ -131,6 +134,8 @@ pub use oauth::{
     PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX, REFRESH_REUSE_GRACE_SECS, REFRESH_TOKEN_TTL_SECS,
     TOO_MANY_REQUESTS_DESCRIPTION,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use oauth::{InMemoryLiveAccessChecker, InMemoryMcpOAuthStore};
 pub use pg_store::{
     PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend, PgMcpOAuthStore,
     PgProjectDirectory, PgProjectEventAccessGuard,
@@ -138,9 +143,8 @@ pub use pg_store::{
 pub use server::{
     build_mcp_router, decode_bounded_body, mcp_server_version, negotiate_protocol_version,
     negotiate_response_format, parse_json_body, read_bounded_body, reads_mcp_body_as_json,
-    resolve_client_ip, ApiKeyIdentity, ApiKeyVerifier, BodyRefusal, InMemoryApiKeyVerifier,
-    InMemoryMcpAuditStore, McpAuditEntry, McpAuditStore, McpCredential, McpState,
-    ProjectEventAccessGuard, ProtocolNegotiationOutcome, ResponseFormat,
+    resolve_client_ip, ApiKeyIdentity, ApiKeyVerifier, BodyRefusal, McpAuditEntry, McpAuditStore,
+    McpCredential, McpState, ProjectEventAccessGuard, ProtocolNegotiationOutcome, ResponseFormat,
     DEFAULT_TRUSTED_PROXY_HOPS, HEADER_MCP_PROTOCOL_VERSION, HEADER_MCP_SESSION_ID,
     HEADER_X_API_KEY, JSONRPC_INTERNAL_ERROR, JSONRPC_INVALID_PARAMS, JSONRPC_INVALID_REQUEST,
     JSONRPC_METHOD_NOT_FOUND, JSONRPC_PARSE_ERROR, LATEST_PROTOCOL_VERSION, MAX_JSONRPC_BATCH_SIZE,
@@ -148,6 +152,8 @@ pub use server::{
     MCP_EVENTS_RETRY_MS, MCP_SERVER_NAME, MCP_WEBHOOKS_WRITE_PERMISSIONS, OAUTH_REQUEST_BODY_LIMIT,
     SUPPORTED_PROTOCOL_VERSIONS,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use server::{InMemoryApiKeyVerifier, InMemoryMcpAuditStore};
 pub use setup_health_tool::{is_setup_health_tool, GET_SETUP_HEALTH_TOOL_NAME};
 pub use setup_tools::{is_setup_tool, SETUP_TOOL_NAMES};
 pub use workflow_runs::{McpWorkflowRuns, WorkflowRunAsk, WorkflowRunRefusal};

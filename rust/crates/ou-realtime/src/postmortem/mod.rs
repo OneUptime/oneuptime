@@ -28,7 +28,8 @@ pub(super) use async_trait::async_trait;
 pub(super) use base64::engine::general_purpose::STANDARD;
 pub(super) use base64::Engine as _;
 pub(super) use chrono::{DateTime, Utc};
-pub(super) use parking_lot::Mutex;
+#[cfg(any(test, feature = "testkit"))]
+use parking_lot::Mutex;
 pub(super) use serde_json::{json, Value};
 pub(super) use sqlx::{PgConnection, PgPool, Row as _};
 pub(super) use std::collections::{HashMap, HashSet};
@@ -422,6 +423,7 @@ impl PostmortemDocumentLimits {
     /// Whether a document stored as `state`, with `pending` bytes of edits in its log, keeps
     /// an edit of `edit` bytes: its state's size read from the length of its base64, as the
     /// database reads it (`octet_length("state") / 4 * 3`).
+    #[cfg(any(test, feature = "testkit"))]
     fn keeps(&self, state: &[u8], pending: usize, edit: usize) -> bool {
         state.len().div_ceil(3) * 3 + pending + edit <= self.max_document_bytes
     }
@@ -560,6 +562,7 @@ fn failed(_: impl std::fmt::Display) -> PostmortemDocumentRefusal {
 // ============================================================================
 
 /// A recorded editing-session version in [`InMemoryPostmortemDocumentStore`].
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InMemoryPostmortemVersion {
     /// Version UUID.
@@ -579,6 +582,7 @@ pub struct InMemoryPostmortemVersion {
 }
 
 /// A recorded incident feed entry in [`InMemoryPostmortemDocumentStore`].
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InMemoryPostmortemFeedItem {
     /// Feed item UUID.
@@ -596,6 +600,7 @@ pub struct InMemoryPostmortemFeedItem {
 }
 
 /// A document, as the in-memory store keeps it.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone, Default)]
 struct MemoryDocument {
     project_id: String,
@@ -613,6 +618,7 @@ struct MemoryDocument {
     pending_bytes: usize,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl MemoryDocument {
     /// Folds the log into the state (`foldEditLog`): whether there was anything to fold.
     fn fold(&mut self) -> Result<bool, PostmortemDocumentRefusal> {
@@ -626,9 +632,9 @@ impl MemoryDocument {
     }
 }
 
-/// Postmortem documents kept in memory, for a server of its own and for tests, as the
-/// PostgreSQL store keeps them. Its incidents are those it is told of; any other is there,
-/// with an empty note.
+/// Postmortem documents kept in memory for tests, matching the PostgreSQL store's contract.
+/// Its incidents are those it is told of; any other is there with an empty note.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryPostmortemDocumentStore {
     notes: Mutex<HashMap<String, Option<String>>>,
@@ -640,6 +646,7 @@ pub struct InMemoryPostmortemDocumentStore {
     dashboard_url: Option<String>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryPostmortemDocumentStore {
     /// A store keeping documents within `limits`.
     pub fn with_limits(limits: PostmortemDocumentLimits) -> Self {
@@ -781,6 +788,7 @@ impl InMemoryPostmortemDocumentStore {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl PostmortemDocumentStore for InMemoryPostmortemDocumentStore {
     async fn open_document(

@@ -1,10 +1,12 @@
 //! Shared domain models, trait-based storage/provider interfaces, and
-//! complete in-memory reference implementations for `ou-domain-platform`.
+//! in-memory test implementations (behind the `testkit` feature) for `ou-domain-platform`.
 
+#[cfg(any(test, feature = "testkit"))]
 mod in_memory;
 mod models;
 mod traits;
 
+#[cfg(any(test, feature = "testkit"))]
 pub use in_memory::*;
 pub use models::*;
 pub use traits::*;
@@ -673,7 +675,9 @@ impl fmt::Debug for PlatformDomainState {
 }
 
 impl PlatformDomainState {
-    /// Constructs a `PlatformDomainState` with all in-memory reference implementations.
+    /// Constructs a `PlatformDomainState` with all in-memory test implementations.
+    /// Production servers use [`Self::for_server`].
+    #[cfg(any(test, feature = "testkit"))]
     pub fn in_memory() -> Self {
         Self::with_components(
             PlatformConfig::default(),
@@ -684,13 +688,33 @@ impl PlatformDomainState {
         )
     }
 
-    /// Constructs a `PlatformDomainState` with custom config and trait adapters.
+    /// Constructs a `PlatformDomainState` with custom config and trait adapters, backed by
+    /// [`RecordingSubscriberNotifier`] (for tests). Production servers use [`Self::for_server`].
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_components(
         config: PlatformConfig,
         store: Arc<dyn PlatformStore>,
         data_source_executor: Arc<dyn DataSourceExecutor>,
         oauth_provider: Arc<dyn OAuthProvider>,
         health_probe: Arc<dyn HealthProbe>,
+    ) -> Self {
+        Self::assemble_state(
+            config,
+            store,
+            data_source_executor,
+            oauth_provider,
+            health_probe,
+            Arc::new(RecordingSubscriberNotifier::default()),
+        )
+    }
+
+    fn assemble_state(
+        config: PlatformConfig,
+        store: Arc<dyn PlatformStore>,
+        data_source_executor: Arc<dyn DataSourceExecutor>,
+        oauth_provider: Arc<dyn OAuthProvider>,
+        health_probe: Arc<dyn HealthProbe>,
+        subscriber_notifier: Arc<dyn SubscriberNotifier>,
     ) -> Self {
         let rl_store = Arc::new(InMemoryRateLimitStore::new());
         let concurrency = config.calendar_render_concurrency.max(1);
@@ -723,7 +747,7 @@ impl PlatformDomainState {
             health_coordinator: Mutex::new(HealthCheckCoordinator::default()),
             server_disabled_products: RwLock::new(BTreeMap::new()),
             server_products: RwLock::new(None),
-            subscriber_notifier: Arc::new(RecordingSubscriberNotifier::default()),
+            subscriber_notifier,
             audit_emitter: None,
             workflow_emitter: None,
             realtime_emitter: None,
@@ -806,15 +830,15 @@ impl PlatformDomainState {
             let access = LinkAccess::from_env(env, is_billing_enabled);
             ExternalCalendarReader::new(pool.clone(), secrets, access)
         });
-        let mut state = Self::with_components(
+        let mut state = Self::assemble_state(
             config,
             store.clone(),
             data_source_executor,
             oauth_provider,
             not_served,
+            notifier,
         )
-        .with_rate_limits(rate_limits, env)
-        .with_subscriber_notifier(notifier);
+        .with_rate_limits(rate_limits, env);
         state.mail_service = mail_service;
         state.external_calendar_reader = external_calendar_reader;
         state.teams_connect = crate::teams_connect::TeamsConnectApp::from_env(env);

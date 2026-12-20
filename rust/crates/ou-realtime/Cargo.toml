@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# In-memory postmortem store test doubles excluded from production binaries.
+testkit = []
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
@@ -33,7 +37,9 @@ uuid.workspace = true
 yrs.workspace = true
 
 [dev-dependencies]
+ou-base-api = { workspace = true, features = ["testkit"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+ou-realtime = { path = ".", features = ["testkit"] }
 ou-testkit.workspace = true
 reqwest.workspace = true
 tokio-tungstenite.workspace = true

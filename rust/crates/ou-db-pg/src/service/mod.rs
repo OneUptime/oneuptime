@@ -41,6 +41,7 @@ mod create;
 mod emitters;
 mod events_and_diff;
 mod executor;
+#[cfg(any(test, feature = "testkit"))]
 mod in_memory;
 mod media_and_files;
 mod read;
@@ -53,10 +54,11 @@ mod write;
 pub use emitters::{
     can_emit_workflow_for_record, AuditEmitter, AuditEvent, AuditUpdate, ModelEventEmitters,
     NoopPgHooks, PgHooks, PubSubRealtimeEmitter, RealtimeEvent, RealtimeEventEmitter,
-    RealtimeWriteDecision, RecordingAuditEmitter, RecordingRealtimeEmitter,
-    RecordingWorkflowEmitter, SignInSettingsClearedAudit, WorkflowTriggerEmitter,
+    RealtimeWriteDecision, SignInSettingsClearedAudit, WorkflowTriggerEmitter,
     WorkflowTriggerEvent,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use emitters::{RecordingAuditEmitter, RecordingRealtimeEmitter, RecordingWorkflowEmitter};
 pub(crate) use executor::bind_sqlx_params;
 pub use executor::{
     compile_list_lock, compile_list_write, CountByGroupExecRequest, CountByGroupResult,
@@ -64,6 +66,7 @@ pub use executor::{
     ListPlace, LockListExecRequest, LockedList, M2mWrite, PgExecutor, SqlxPgExecutor,
     UpdateExecRequest,
 };
+#[cfg(any(test, feature = "testkit"))]
 pub use in_memory::InMemoryPgExecutor;
 pub use slug_and_errors::{
     compute_move_in_list, parse_list_changes, ListChange, ListChanges, MoveInListResult, MovedRow,
@@ -80,7 +83,10 @@ use executor::{
     check_required_fields, compiled_sql, database_error, is_rule_switch_on,
     normalize_bytea_base64_for_hooks, normalize_bytea_for_wire,
 };
-use in_memory::id_in;
+/// The record `row`'s `column` names, if it names one.
+fn id_in(row: &PgRow, column: &str) -> Option<Uuid> {
+    row.get(column).and_then(|id| extract_uuid(id).ok())
+}
 use slug_and_errors::{
     extract_list_entry_id, humanize_column_name, is_js_space, move_of_held_list, random_name,
     sent_whole_and_by_entry_message,

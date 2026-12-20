@@ -63,6 +63,7 @@ x509-parser.workspace = true
 log.workspace = true
 # A clock a test moves itself: the kept answer's deadlines (stored_answer.rs).
 tokio = { workspace = true, features = ["test-util"] }
+ou-base-api = { workspace = true, features = ["testkit"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 rcgen.workspace = true

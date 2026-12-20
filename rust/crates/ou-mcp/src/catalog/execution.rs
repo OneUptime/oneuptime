@@ -3,11 +3,16 @@
 //!   `AlwaysAskWrites` Data Security human-approval refusals, tenant/RBAC permission checks,
 //!   and 10-attempt restricted-column stripping on read retries.
 
+#[cfg(any(test, feature = "testkit"))]
 use crate::always_ask::{asks_in_every_mode_refusal, find_always_ask_changes};
 use async_trait::async_trait;
 use ou_db_pg::UserPermission;
-use serde_json::{json, Map, Value};
+#[cfg(any(test, feature = "testkit"))]
+use serde_json::json;
+use serde_json::{Map, Value};
+#[cfg(any(test, feature = "testkit"))]
 use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(any(test, feature = "testkit"))]
 use std::sync::Arc;
 
 /// Default pagination limit for MCP `list_*` tools.
@@ -327,6 +332,7 @@ pub trait McpToolBackend: Send + Sync + std::fmt::Debug {
 
 /// In-memory CRUD & helper tool backend enforcing tenant isolation, RBAC, AlwaysAskWrites,
 /// and restricted-column retries for unit and HTTP integration tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryMcpBackend {
     records: parking_lot::RwLock<BTreeMap<(String, String), BTreeMap<String, Value>>>,
@@ -334,6 +340,7 @@ pub struct InMemoryMcpBackend {
     docs_reader: Option<Arc<dyn crate::docs_tools::McpDocsReader>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryMcpBackend {
     /// Creates an empty in-memory backend.
     pub fn new() -> Self {
@@ -400,6 +407,7 @@ impl InMemoryMcpBackend {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl McpToolBackend for InMemoryMcpBackend {
     async fn execute_tool(

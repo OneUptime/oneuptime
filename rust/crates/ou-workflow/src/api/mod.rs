@@ -161,7 +161,7 @@ impl fmt::Debug for WorkflowState {
 
 impl WorkflowState {
     /// Creates an in-memory `WorkflowState` configured with `cluster_key`, for tests.
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(any(test, feature = "testkit"))]
     pub fn in_memory(
         cluster_key: impl Into<String>,
         store: Arc<crate::engine::InMemoryWorkflowStore>,

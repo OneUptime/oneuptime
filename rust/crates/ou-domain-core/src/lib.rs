@@ -92,9 +92,11 @@ pub use github::{
 pub use live_clients::{LiveCloudConnectionClient, LiveControllerProber};
 pub use not_served::NotServed;
 pub use pg_store::PgCoreStore;
+#[cfg(any(test, feature = "testkit"))]
+pub use reauthentication::InMemoryReauthenticationStore;
 pub use reauthentication::{
-    assert_admin_session_confirmed, CacheReauthenticationStore, InMemoryReauthenticationStore,
-    ReauthenticationPurpose, ReauthenticationStore,
+    assert_admin_session_confirmed, CacheReauthenticationStore, ReauthenticationPurpose,
+    ReauthenticationStore,
 };
 pub use server_config::ServerSettings;
 
@@ -107,9 +109,7 @@ pub use state::{
     DomainVerifier, EnterpriseFeatures, FailedAttemptIncrement, GitHubAppConfig, GitHubClient,
     GitHubCodeRepositoryRecord, GitHubConnectStateRecord, GitHubInstallationRepository,
     GitHubUserInstallation, GlobalConfigState, GlobalConfigStore, GlobalProbeMove,
-    GlobalRunnerRecord, HostLogSessionRecord, HostRecord, InMemoryAiQueryConverter,
-    InMemoryCloudConnectionClient, InMemoryControllerProber, InMemoryCoreStore,
-    InMemoryDomainVerifier, InMemoryGitHubClient, InMemoryProbeNotifier, LegacyChecklistCounts,
+    GlobalRunnerRecord, HostLogSessionRecord, HostRecord, LegacyChecklistCounts,
     MemberOnboardingState, MonitorGroupRecord, MonitorProbeTelemetry, MonitorRecord,
     MonitorStatusRecord, MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord,
     MonitorTemplateChangeSettings, MonitorTemplateRecord, NetworkDeviceRecord,
@@ -122,6 +122,11 @@ pub use state::{
     SettingsStore, StoredFileRecord, TeamMemberRecord, TeamRecord, TelegramChannelRecord,
     TestableChannelRecord, UserRecord, UserStore, UserTotpAuthenticator, UserWebAuthnCredential,
     VerificationChannelKind, WelcomeChecklistMutation, HELP_AND_SUPPORT_FEATURE,
+};
+#[cfg(any(test, feature = "testkit"))]
+pub use state::{
+    InMemoryAiQueryConverter, InMemoryCloudConnectionClient, InMemoryControllerProber,
+    InMemoryCoreStore, InMemoryDomainVerifier, InMemoryGitHubClient, InMemoryProbeNotifier,
 };
 
 use axum::body::Bytes;

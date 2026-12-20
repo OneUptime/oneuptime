@@ -239,6 +239,7 @@ pub struct AuditUpdate {
 }
 
 /// In-memory audit emitter useful for unit/integration tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct RecordingAuditEmitter {
     events: Mutex<Vec<AuditEvent>>,
@@ -247,6 +248,7 @@ pub struct RecordingAuditEmitter {
     updates: Mutex<Vec<AuditUpdate>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl RecordingAuditEmitter {
     /// Returns a snapshot of all recorded audit events.
     pub fn events(&self) -> Vec<AuditEvent> {
@@ -269,6 +271,7 @@ impl RecordingAuditEmitter {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl AuditEmitter for RecordingAuditEmitter {
     async fn emit_audit(&self, event: AuditEvent) {
@@ -368,11 +371,13 @@ pub trait WorkflowTriggerEmitter: Send + Sync {
 }
 
 /// In-memory workflow trigger emitter for tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct RecordingWorkflowEmitter {
     events: Mutex<Vec<WorkflowTriggerEvent>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl RecordingWorkflowEmitter {
     /// Returns a snapshot of all emitted workflow events.
     pub fn events(&self) -> Vec<WorkflowTriggerEvent> {
@@ -380,6 +385,7 @@ impl RecordingWorkflowEmitter {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl WorkflowTriggerEmitter for RecordingWorkflowEmitter {
     async fn emit_workflow(&self, event: WorkflowTriggerEvent) {
@@ -521,11 +527,13 @@ impl RealtimeEventEmitter for PubSubRealtimeEmitter {
 }
 
 /// In-memory realtime emitter for tests: keeps every event it is told.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct RecordingRealtimeEmitter {
     events: Mutex<Vec<RealtimeEvent>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl RecordingRealtimeEmitter {
     /// Returns a snapshot of all recorded realtime events.
     pub fn events(&self) -> Vec<RealtimeEvent> {
@@ -533,6 +541,7 @@ impl RecordingRealtimeEmitter {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl RealtimeEventEmitter for RecordingRealtimeEmitter {
     async fn emit_realtime(&self, event: RealtimeEvent) {

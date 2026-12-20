@@ -442,9 +442,6 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
         whatsapp_client: Some(Arc::new(WhatsAppClient::default())),
         whatsapp_app_secret: env.get_non_empty("WHATSAPP_META_APP_SECRET"),
         whatsapp_verify_token: env.get_non_empty("WHATSAPP_META_WEBHOOK_VERIFY_TOKEN"),
-        whatsapp_statuses: Arc::new(PgWhatsAppStatusStore::new(
-            context.datastores.postgres.clone(),
-        )),
         whatsapp_sends: WhatsAppSendsOnTheirWay::new(
             context.datastores.cache_backend(),
             context.datastores.distributed_lock(),
@@ -492,7 +489,9 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
             None,
             &mut Vec::new(),
         ),
-        ..NotificationRouterState::default()
+        ..NotificationRouterState::with_whatsapp_statuses(Arc::new(PgWhatsAppStatusStore::new(
+            context.datastores.postgres.clone(),
+        )))
     }
     .with_pg_stores(
         context.datastores.postgres.clone(),

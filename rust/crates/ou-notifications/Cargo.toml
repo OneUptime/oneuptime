@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Test doubles (`InMemoryWhatsAppStatusStore`, `NotificationRouterState::default`) excluded from production binaries.
+testkit = []
+
 [dependencies]
 async-trait.workspace = true
 aws-lc-rs.workspace = true
@@ -63,6 +67,8 @@ rustix = { workspace = true, features = ["fs"] }
 hmac.workspace = true
 http-body-util.workspace = true
 log.workspace = true
+ou-base-api = { workspace = true, features = ["testkit"] }
+ou-notifications = { path = ".", features = ["testkit"] }
 # The PostgreSQL tests use the fixtures, which only the feature builds.
 ou-db-pg = { workspace = true, features = ["testing"] }
 # A CA made at run time, and tests run again in a child process.

@@ -4,7 +4,7 @@
 use crate::engine::{kept_trigger_values, WORKFLOW_TURNED_OFF_MESSAGE};
 use crate::principal::RunAsGrant;
 use crate::run_records::RunRecordRead;
-#[cfg(any(test, feature = "testing"))]
+#[cfg(any(test, feature = "testkit"))]
 use crate::template::OAuth2TokenRefresher;
 use crate::types::{
     ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError, WorkflowLogRecord, WorkflowStatus,
@@ -14,9 +14,11 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::InteractionProps;
 use ou_schema_ir::PgTableDescriptor;
+#[cfg(any(test, feature = "testkit"))]
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+#[cfg(any(test, feature = "testkit"))]
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::time::Duration;
@@ -92,12 +94,14 @@ impl WorkflowQueue for PgWorkflowQueue {
     }
 }
 
-/// In-memory `WorkflowQueue` recording all enqueued jobs (including delayed resumes).
+/// In-memory `WorkflowQueue` recording all enqueued jobs (including delayed resumes), for tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryWorkflowQueue {
     jobs: Mutex<Vec<QueuedWorkflowJob>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryWorkflowQueue {
     /// Returns a snapshot of all queued jobs.
     pub fn queued_jobs(&self) -> Vec<QueuedWorkflowJob> {
@@ -115,6 +119,7 @@ impl InMemoryWorkflowQueue {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl WorkflowQueue for InMemoryWorkflowQueue {
     async fn enqueue(&self, job: QueuedWorkflowJob) -> Result<(), WorkflowError> {
@@ -437,6 +442,7 @@ pub async fn enqueue_workflow_run(
 pub const HUNTRESS_ERROR_RECORD_INTERVAL_MS: i64 = 60 * 1000;
 
 /// Thread-safe in-memory `WorkflowStore` suitable for unit, integration, and HTTP tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryWorkflowStore {
     workflows: Mutex<BTreeMap<String, WorkflowDefinition>>,
@@ -447,6 +453,7 @@ pub struct InMemoryWorkflowStore {
     blocked_projects: Mutex<BTreeSet<String>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryWorkflowStore {
     /// Registers or updates a workflow definition.
     pub fn upsert_workflow(&self, wf: WorkflowDefinition) {
@@ -484,6 +491,7 @@ impl InMemoryWorkflowStore {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl WorkflowStore for InMemoryWorkflowStore {
     async fn get_workflow(
@@ -719,11 +727,11 @@ impl WorkflowStore for InMemoryWorkflowStore {
 
 /// A stand-in OAuth 2.0 refresher for tests, failing every request: a production engine is
 /// built with [`crate::oauth2_token::PgOAuth2TokenRefresher`] ([`WorkflowEngine::new`]).
-#[cfg(any(test, feature = "testing"))]
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoopOAuth2Refresher;
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl OAuth2TokenRefresher for NoopOAuth2Refresher {
     async fn refresh_token(

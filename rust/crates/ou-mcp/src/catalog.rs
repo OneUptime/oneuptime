@@ -22,12 +22,13 @@ use std::collections::{BTreeMap, HashMap};
 mod execution;
 
 pub(crate) use execution::extract_written;
+#[cfg(any(test, feature = "testkit"))]
+pub use execution::InMemoryMcpBackend;
 pub use execution::{
     execute_read_with_column_retry, execute_read_with_column_retry_reporting_status,
     extract_create_data, extract_owners_on_create, extract_update_data, not_run_message,
-    takes_owners_on_create, BackendReadError, InMemoryMcpBackend, McpToolBackend, McpToolFailure,
-    ToolExecutionContext, OWNER_TEAMS_ON_CREATE_KEY, OWNER_USERS_ON_CREATE_KEY,
-    TABLES_TAKING_OWNERS_ON_CREATE,
+    takes_owners_on_create, BackendReadError, McpToolBackend, McpToolFailure, ToolExecutionContext,
+    OWNER_TEAMS_ON_CREATE_KEY, OWNER_USERS_ON_CREATE_KEY, TABLES_TAKING_OWNERS_ON_CREATE,
 };
 
 pub const LIST_DEFAULT_LIMIT: usize = 10;

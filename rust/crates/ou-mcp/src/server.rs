@@ -2,19 +2,23 @@
 //! OAuth 2.1 HTTP route handlers, Audit Log emission, Live Closed-Loop SSE events (`/mcp/events`),
 //! and SSRF-guarded Agent Webhooks (`/mcp/webhooks`).
 
+#[cfg(any(test, feature = "testkit"))]
+use crate::catalog::InMemoryMcpBackend;
 use crate::catalog::{
-    InMemoryMcpBackend, McpCatalog, McpToolAccess, McpToolBackend, ToolExecutionContext,
-    WritePolicy,
+    McpCatalog, McpToolAccess, McpToolBackend, ToolExecutionContext, WritePolicy,
 };
 use crate::closed_loop_events::McpClosedLoopEvent;
-use crate::consent::{InMemoryProjectDirectory, ProjectDirectory};
+use crate::consent::ProjectDirectory;
 use crate::event_broadcaster::{McpEventBroadcaster, McpEventPublishResult};
 use crate::oauth::{
     strip_auth_scheme, AccessTokenRefusal, AuthenticatedOAuthPrincipal, BearerChallenge,
-    CimdResolver, InMemoryLiveAccessChecker, LiveAccessChecker, McpOAuthConfig, McpOAuthSecret,
-    McpOAuthServer, McpRateLimitBucket, McpRateLimiter, OAuthError, RateLimitRefusal,
+    McpOAuthSecret, McpOAuthServer, McpRateLimitBucket, OAuthError, RateLimitRefusal,
     AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX, OAUTH_MAX_BODY_BYTES,
     PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX, TOO_MANY_REQUESTS_DESCRIPTION,
+};
+#[cfg(any(test, feature = "testkit"))]
+use crate::oauth::{
+    CimdResolver, InMemoryLiveAccessChecker, LiveAccessChecker, McpOAuthConfig, McpRateLimiter,
 };
 use crate::qs::FormRefusal;
 use async_trait::async_trait;
@@ -29,6 +33,7 @@ use chrono::{DateTime, Utc};
 use flate2::read::ZlibDecoder;
 use futures::StreamExt as _;
 use ou_base_api::AuthResolver;
+#[cfg(any(test, feature = "testkit"))]
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::UserPermission;
 use ou_http_kit::sign_oneuptime_webhook;
@@ -43,7 +48,9 @@ use ou_wire::{
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, VecDeque};
+#[cfg(any(test, feature = "testkit"))]
+use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -493,11 +500,13 @@ pub trait ApiKeyVerifier: Send + Sync + std::fmt::Debug {
 }
 
 /// In-memory API key store for unit & integration tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Default)]
 pub struct InMemoryApiKeyVerifier {
     keys: RwLock<HashMap<String, ApiKeyIdentity>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl std::fmt::Debug for InMemoryApiKeyVerifier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("InMemoryApiKeyVerifier")
@@ -507,6 +516,7 @@ impl std::fmt::Debug for InMemoryApiKeyVerifier {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryApiKeyVerifier {
     /// Creates an empty API key store.
     pub fn new() -> Self {
@@ -519,6 +529,7 @@ impl InMemoryApiKeyVerifier {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl ApiKeyVerifier for InMemoryApiKeyVerifier {
     async fn verify_api_key(&self, raw_key: &str) -> Option<ApiKeyIdentity> {
@@ -679,11 +690,13 @@ pub trait McpAuditStore: Send + Sync + std::fmt::Debug {
 }
 
 /// In-memory [`McpAuditStore`] used by default in tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryMcpAuditStore {
     entries: RwLock<Vec<McpAuditEntry>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryMcpAuditStore {
     /// Creates an empty in-memory audit store.
     pub fn new() -> Self {
@@ -691,6 +704,7 @@ impl InMemoryMcpAuditStore {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl McpAuditStore for InMemoryMcpAuditStore {
     async fn record(&self, entry: &McpAuditEntry) -> Result<(), String> {
@@ -745,7 +759,7 @@ pub struct McpState {
     /// a signed-in member, so a server without a way to check sessions grants nothing.
     pub(crate) consent_auth: Option<Arc<dyn AuthResolver>>,
     /// The names of the projects the consent screen lists.
-    pub(crate) project_directory: Arc<dyn ProjectDirectory>,
+    pub(crate) project_directory: Option<Arc<dyn ProjectDirectory>>,
     /// Reverse proxies we control in front of this server (`TRUSTED_PROXY_HOPS`).
     trusted_proxy_hops: usize,
     /// What a JSON-RPC request body is held to (the App's ordinary limit).
@@ -764,7 +778,9 @@ impl std::fmt::Debug for McpState {
 }
 
 impl McpState {
-    /// Creates an `McpState` with in-process cache, Schema-IR catalog, and in-memory backends.
+    /// Creates an `McpState` with in-process cache, Schema-IR catalog, and in-memory backends
+    /// (for tests). Production servers use [`Self::with_components`].
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new(oauth_config: McpOAuthConfig, write_policy: WritePolicy) -> Self {
         let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(10_000));
         let rate_limiter = Arc::new(McpRateLimiter::new(cache));
@@ -805,7 +821,7 @@ impl McpState {
             project_event_guard: None,
             sse_heartbeat_interval: Duration::from_secs(MCP_EVENTS_HEARTBEAT_SECS),
             consent_auth: None,
-            project_directory: Arc::new(InMemoryProjectDirectory::new()),
+            project_directory: None,
             trusted_proxy_hops: DEFAULT_TRUSTED_PROXY_HOPS,
             request_body_limit: RequestBodyLimit::ordinary(),
             server_version: mcp_server_version(None),
@@ -844,7 +860,7 @@ impl McpState {
 
     /// Names the projects the consent screen lists from `directory`.
     pub fn with_project_directory(mut self, directory: Arc<dyn ProjectDirectory>) -> Self {
-        self.project_directory = directory;
+        self.project_directory = Some(directory);
         self
     }
 

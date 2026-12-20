@@ -47,7 +47,6 @@ pub use events::{
 pub use postmortem::{
     adds_content, adds_content_beyond, empty_note_document, is_known_to_document,
     is_same_document_state, read_known_document_state, ClosedPostmortemEditingSession,
-    InMemoryPostmortemDocumentStore, InMemoryPostmortemFeedItem, InMemoryPostmortemVersion,
     PgPostmortemDocumentStore, PostmortemDocumentKnownState, PostmortemDocumentLimits,
     PostmortemDocumentOpening, PostmortemDocumentStore, PostmortemMentionDispatch,
     PostmortemMentionNotifier, PostmortemSettleResult, PostmortemWriteBack,
@@ -56,6 +55,10 @@ pub use postmortem::{
     POSTMORTEM_EDIT_LOG_FOLD_BYTES, POSTMORTEM_EDIT_LOG_FOLD_EDITS,
     POSTMORTEM_SESSION_CLOSE_GRACE_MS, POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
     POSTMORTEM_WRITE_BACK_QUIET_MS,
+};
+#[cfg(any(test, feature = "testkit"))]
+pub use postmortem::{
+    InMemoryPostmortemDocumentStore, InMemoryPostmortemFeedItem, InMemoryPostmortemVersion,
 };
 pub use protocol::{
     EngineOpenPayload, EnginePacket, ProtocolError, SocketPacket, DEFAULT_MAX_PAYLOAD_BYTES,

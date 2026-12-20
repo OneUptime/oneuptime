@@ -11,9 +11,11 @@ pub(super) use crate::bus::{
     tag_of, waiting_events, ActiveRoomRegistry, BatchKey, ClusterMessage, EngineAnswer,
     ModelEventBatcher, ReadersBeforeAnswer, RealtimeBus,
 };
+#[cfg(any(test, feature = "testkit"))]
+use crate::postmortem::InMemoryPostmortemDocumentStore;
 pub(super) use crate::postmortem::{
-    InMemoryPostmortemDocumentStore, PostmortemDocumentKnownState, PostmortemDocumentStore,
-    PostmortemSettleResult, PostmortemWriteBack, MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
+    PostmortemDocumentKnownState, PostmortemDocumentStore, PostmortemSettleResult,
+    PostmortemWriteBack, MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
     POSTMORTEM_EDITING_SESSION_IDLE_MS, POSTMORTEM_SESSION_CLOSE_GRACE_MS,
     POSTMORTEM_WRITE_BACK_MAX_WAIT_MS, POSTMORTEM_WRITE_BACK_QUIET_MS,
 };
@@ -460,7 +462,9 @@ impl RealtimeServerBuilder {
 }
 
 impl RealtimeServer {
-    /// Creates a single-node `RealtimeServer` (in-memory Tokio broadcast bus, zero Valkey).
+    /// Creates an in-memory `RealtimeServer` (Tokio broadcast bus, in-memory postmortem store)
+    /// for tests. Production servers use [`RealtimeServerBuilder`].
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new(provider: Arc<dyn RealtimeAuthProvider>) -> Arc<Self> {
         Self::with_components(
             provider,
