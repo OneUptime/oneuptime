@@ -51,6 +51,21 @@ use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// Log attribute set to `"true"` when no explicit severity keyword was parsed
+/// from the log body and the severity came only from a stream fallback.
+/// Downstream raw-body exception extraction and AI error-log detectors ignore
+/// stream-inferred error records so benign `stderr` chatter is never amplified
+/// into false exceptions or error-log spikes.
+pub const LOG_SEVERITY_INFERRED_ATTRIBUTE: &str = "oneuptime.severity.inferred";
+
+/// Returns `true` when the log record's severity was marked stream-inferred
+/// (`oneuptime.severity.inferred == "true"`).
+pub fn is_inferred_log_severity(attrs: &BTreeMap<String, String>) -> bool {
+    attrs
+        .get(LOG_SEVERITY_INFERRED_ATTRIBUTE)
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+}
+
 /// Maximum stack trace length inspected for grouping, in UTF-16 code units as Node counts.
 pub const MAX_GROUPING_STACK_TRACE_LEN: usize = 64 * 1024;
 /// Maximum message length inspected for grouping, in UTF-16 code units as Node counts.
@@ -1531,8 +1546,10 @@ fn extract_log_content(log: &LogItemV3, severity_number: i32) -> Option<Extracte
     }
 
     // Path B: Raw ERROR/FATAL log body stack-trace extraction (outside spans only).
+    // Stream-inferred error severity (`oneuptime.severity.inferred = true`) is skipped
+    // so unclassified stderr fallback chatter never creates false exception groups.
     let is_error_or_fatal = (17..=24).contains(&severity_number);
-    if !is_error_or_fatal {
+    if !is_error_or_fatal || is_inferred_log_severity(&log.attributes) {
         return None;
     }
     let has_trace_and_span = log.trace_id.as_deref().is_some_and(|s| !s.is_empty())
