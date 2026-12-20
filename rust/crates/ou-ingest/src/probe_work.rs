@@ -83,6 +83,8 @@ const PACKET_CAPTURE_MAX_FILE_SIZE_IN_MB: i64 = 25;
 pub const GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE: &str = "Packet capture runs only on a project's own probes. This is a global probe, so its captures stay off.";
 /// Default concurrency cap for agentless probe collection work claims.
 const AGENTLESS_COLLECTION_CLAIM_CAP: i64 = 4;
+/// Storage array collection claim cap (`STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY`).
+const STORAGE_ARRAY_COLLECTION_CLAIM_CAP: i64 = 2;
 /// Default batch size for pending agentless connection tests.
 const AGENTLESS_TEST_BATCH_SIZE: i64 = 4;
 /// Default batch size for data security / data observability store claims.
@@ -1684,8 +1686,9 @@ impl PgProbeWorkStore {
         let Some(probe_uuid) = parse_uuid(probe_id) else {
             return Ok((Vec::new(), Vec::new()));
         };
-        let col_limit =
-            (AGENTLESS_COLLECTION_CLAIM_CAP - i64::try_from(running_ids.len()).unwrap_or(0)).max(0);
+        let col_limit = (STORAGE_ARRAY_COLLECTION_CLAIM_CAP
+            - i64::try_from(running_ids.len()).unwrap_or(0))
+        .max(0);
         let mut collections = Vec::new();
         if col_limit > 0 {
             let rows = sqlx::query(
@@ -1715,7 +1718,7 @@ impl PgProbeWorkStore {
                      WHERE s."_id" = "due"."_id"
                      RETURNING s."_id", s."projectId", s."name", s."address", s."storageSystem",
                                s."username", s."password", s."trustedCertificateFingerprint",
-                               s."collectionSettingsVersion"
+                               s."collectionIntervalInMinutes", s."collectionSettingsVersion"
                    )
                    SELECT * FROM "claimed""#,
             )
@@ -1731,18 +1734,25 @@ impl PgProbeWorkStore {
                 let id: Uuid = row.try_get("_id")?;
                 let project_id: Uuid = row.try_get("projectId")?;
                 let address: Option<String> = row.try_get("address")?;
+                let name: Option<String> = row.try_get("name")?;
+                let interval_mins: i32 = row
+                    .try_get::<Option<i32>, _>("collectionIntervalInMinutes")?
+                    .filter(|&v| v > 0)
+                    .unwrap_or(5);
                 collections.push(json!({
                     "id": id.to_string(),
                     "storageArrayConnectionId": id.to_string(),
                     "projectId": project_id.to_string(),
-                    "name": row.try_get::<Option<String>, _>("name")?,
+                    "name": name,
+                    "connectionName": name.as_deref().unwrap_or(""),
                     "address": address,
                     "managementUrl": address,
                     "storageSystem": row.try_get::<Option<String>, _>("storageSystem")?,
                     "username": row.try_get::<Option<String>, _>("username")?,
                     "password": self.reveal_opt(row.try_get("password")?),
                     "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
-                    "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?,
+                    "collectionIntervalInMinutes": interval_mins,
+                    "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?.unwrap_or(0),
                 }));
             }
         }

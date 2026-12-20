@@ -996,6 +996,8 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         sa_work["collections"][0]["storageArrayConnectionId"],
         sa_id.to_string()
     );
+    assert_eq!(sa_work["collections"][0]["connectionName"], "ontap-1");
+    assert_eq!(sa_work["collections"][0]["collectionIntervalInMinutes"], 5);
     assert_eq!(sa_work["collections"][0]["password"], "sa-secret-9");
 
     // 5. OpenStack Cloud + OpenStack Cloud Checks (API + Lifecycle)
