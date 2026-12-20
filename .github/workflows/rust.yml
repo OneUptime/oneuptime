@@ -92,14 +92,14 @@ jobs:
         working-directory: rust
         run: cargo fmt --all -- --check
 
-      - name: Check production dead_code suppressions and unused Cargo dependencies
-        run: python3 rust/scripts/check_rust_hygiene.py --self-test --check-dead-code --check-unused-deps
+      - name: Check Rust hygiene (dead_code, unused deps, file and function sizes)
+        run: python3 rust/scripts/check_rust_hygiene.py --self-test --check-dead-code --check-unused-deps --check-file-sizes
 
       - name: Clippy check
         working-directory: rust
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-      - name: Check unreachable_pub on clean crates
+      - name: Check unreachable_pub across all workspace library crates
         run: python3 rust/scripts/check_rust_hygiene.py --check-unreachable-pub
 
       - name: Audit dependencies and licenses with cargo-deny
@@ -616,6 +616,10 @@ jobs:
       - name: Clippy check
         working-directory: ee/Rust
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Check unreachable_pub across Enterprise workspace library crates
+        working-directory: ee/Rust
+        run: cargo clippy --workspace --lib --no-deps -- -D warnings -D unreachable-pub
 
       # ee/Rust/deny.toml: rust/deny.toml's rules, and the Enterprise License
       # for the workspace's own crates.

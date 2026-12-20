@@ -42,23 +42,9 @@ try:
 except ModuleNotFoundError:  # Python < 3.11
     tomllib = None  # type: ignore[assignment]
 
-# Library crates that still have pre-existing `unreachable_pub` warnings as of
-# #14410. Shrink this list as each crate's visibility is tightened; new crates
-# and all other workspace crates are checked automatically.
-UNREACHABLE_PUB_BASELINE: FrozenSet[str] = frozenset(
-    {
-        "ou-ai",
-        "ou-app",
-        "ou-domain-core",
-        "ou-domain-incidents",
-        "ou-domain-platform",
-        "ou-frontend-host",
-        "ou-model-hooks",
-        "ou-runbook",
-        "ou-security",
-        "ou-telemetry",
-    }
-)
+# Library crates excluded from `-D unreachable-pub`. All workspace crates are
+# clean as of #14410, so this baseline is empty and every crate is enforced.
+UNREACHABLE_PUB_BASELINE: FrozenSet[str] = frozenset()
 
 # Crates whose Rust library identifier differs from `dep_name.replace("-", "_")`.
 CRATE_IDENT_ALIASES: Dict[str, Tuple[str, ...]] = {
