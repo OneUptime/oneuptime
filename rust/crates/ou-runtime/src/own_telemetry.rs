@@ -385,6 +385,19 @@ pub fn own_telemetry_collector() -> &'static OwnTelemetryCollector {
     })
 }
 
+/// Process-wide wakeup fired when `POST /api/admin/self-monitoring` toggles Monitor This
+/// OneUptime so the local server's watcher applies the change immediately without waiting
+/// for its 60-second poll tick.
+pub fn self_monitoring_change_notify() -> &'static Arc<Notify> {
+    static CHANGE_NOTIFY: OnceLock<Arc<Notify>> = OnceLock::new();
+    CHANGE_NOTIFY.get_or_init(|| Arc::new(Notify::new()))
+}
+
+/// Wakes any in-process Monitor This OneUptime watcher to re-read `GlobalConfig.selfMonitoring`.
+pub fn notify_self_monitoring_changed() {
+    self_monitoring_change_notify().notify_waiters();
+}
+
 /// Tracing target used internally by own-telemetry exporters for failure warnings so they
 /// never re-enter the OTLP log buffer in a feedback loop.
 pub const OWN_TELEMETRY_INTERNAL_TARGET: &str = "ou_runtime::own_telemetry::internal";

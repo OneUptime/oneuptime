@@ -201,6 +201,11 @@ impl TelemetryWriterClient {
             .http
             .post(&endpoint)
             .header("Content-Type", content_type);
+        if let Some(traceparent) =
+            ou_runtime::own_telemetry::traceparent_for_outbound_url(&endpoint)
+        {
+            request = request.header("traceparent", traceparent);
+        }
         if let Some(from) = from {
             // Each handoff on a connection of its own: one a replica refused is posted again,
             // and the Service may send the next connection to another replica.
