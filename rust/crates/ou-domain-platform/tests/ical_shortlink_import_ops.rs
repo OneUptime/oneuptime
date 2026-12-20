@@ -18,6 +18,10 @@ use common::{
     api_key_headers, bearer, labelled_member_headers, member_headers, outsider_headers, send,
     send_json, user_headers, TestResult,
 };
+use ou_domain_platform::calendar_feed_urls::{
+    encode_uri_component, GOOGLE_CALENDAR_SUBSCRIBE_URL_PREFIX, HOST_WARNING,
+    MAINTENANCE_PROTOCOL_WARNING, ON_CALL_PROTOCOL_WARNING,
+};
 use ou_domain_platform::ical_shortlink_import_ops::{
     hash_calendar_feed_token, ics_escape_text, ics_fold_line, ics_unfold,
     is_valid_calendar_token_shape, mint_calendar_feed_token, new_short_link_record,
@@ -3555,6 +3559,397 @@ async fn a_feed_status_gives_its_feeds_settings_for_its_kind() -> TestResult {
             );
         }
     }
+
+    pool.close().await;
+    drop(database);
+    Ok(())
+}
+
+/// Helper building a Postgres-backed `PlatformDomainState` with explicit `HOST` and `HTTP_PROTOCOL`.
+fn feeds_on_host(
+    pool: &sqlx::PgPool,
+    now: DateTime<Utc>,
+    host: &str,
+    http_protocol: &str,
+) -> Arc<PlatformDomainState> {
+    let config = PlatformConfig {
+        is_billing_enabled: false,
+        host: host.to_string(),
+        http_protocol: http_protocol.to_string(),
+        ..PlatformConfig::default()
+    };
+    let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    let state = Arc::new(PlatformDomainState::with_components(
+        config,
+        store,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+    ));
+    state.config.set_now(Some(now));
+    state
+}
+
+/// Regression (#15937): every on-call and maintenance calendar feed status (`/current`,
+/// `/rotate`, `/publish`, absent and refused) returns Node's `urls` (`https`, `webcal`,
+/// `googleAdd`), `hostWarning`, `protocolWarning`, `privateHost`, full absent fields, and
+/// `toISOString`-formatted timestamps for public, private, and loopback `HOST` configs.
+#[tokio::test]
+async fn feed_status_returns_node_urls_warnings_absent_fields_and_iso_dates() -> TestResult {
+    let (database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    ensure_project(&pool, project).await?;
+    let ola = oncall_member(&pool, project, "Ola Oncall", None).await?;
+    let now = dt(2026, 3, 10, 12, 0, 0)?;
+    let (primary, _) =
+        schedule_with_layer(&pool, project, "Primary", now - Duration::days(30), &[ola]).await?;
+
+    let (project_id, ola_id) = (project.to_string(), ola.to_string());
+    let auth = user_headers(&ola_id, &project_id);
+    let restricted = labelled_member_headers("restricted-reader", &project_id, "ProjectMember");
+    let personal = "/api/on-call-calendar/feed";
+    let schedule = format!("/api/on-call-calendar/schedule-feed/{primary}");
+    let shared = "/api/on-call-calendar/project-feed";
+    let maint = "/api/scheduled-maintenance-calendar/project-feed";
+
+    // 1. Public HTTPS installation: no warnings, full absent fields, then full URLs + ISO millis.
+    let public_router = common::router(feeds_on_host(&pool, now, "oneuptime.example.com", "https"));
+
+    let expected_personal_absent = json!({
+        "exists": false,
+        "feedId": Value::Null,
+        "isEnabled": false,
+        "needsRegeneration": false,
+        "tokenHint": Value::Null,
+        "rotatedAt": Value::Null,
+        "previousTokenExpiresAt": Value::Null,
+        "lastFetchedAt": Value::Null,
+        "lastFetchedClient": Value::Null,
+        "fetchCount": 0,
+        "lastRenderTruncated": false,
+        "settings": {
+            "includeCoveringShifts": true,
+            "pastDays": 2,
+            "futureDays": 90,
+        },
+        "urls": Value::Null,
+        "hostWarning": Value::Null,
+        "protocolWarning": Value::Null,
+        "privateHost": Value::Null,
+    });
+    assert_eq!(
+        send(
+            &public_router,
+            Method::GET,
+            &format!("{personal}/current"),
+            &auth,
+            None,
+        )
+        .await?
+        .json()?,
+        expected_personal_absent
+    );
+
+    let expected_shared_absent = json!({
+        "exists": false,
+        "feedId": Value::Null,
+        "isEnabled": false,
+        "needsRegeneration": false,
+        "tokenHint": Value::Null,
+        "rotatedAt": Value::Null,
+        "previousTokenExpiresAt": Value::Null,
+        "lastFetchedAt": Value::Null,
+        "lastFetchedClient": Value::Null,
+        "fetchCount": 0,
+        "lastRenderTruncated": false,
+        "settings": {
+            "includeCoverageGaps": false,
+            "minimumGapMinutes": 60,
+            "pastDays": 2,
+            "futureDays": 90,
+            "rotateWhenMemberLeaves": false,
+        },
+        "urls": Value::Null,
+        "hostWarning": Value::Null,
+        "protocolWarning": Value::Null,
+        "privateHost": Value::Null,
+    });
+    for path in [&schedule, shared] {
+        assert_eq!(
+            send(
+                &public_router,
+                Method::GET,
+                &format!("{path}/current"),
+                &auth,
+                None,
+            )
+            .await?
+            .json()?,
+            expected_shared_absent,
+            "{path}/current"
+        );
+    }
+
+    assert_eq!(
+        send(
+            &public_router,
+            Method::GET,
+            &format!("{maint}/current"),
+            &auth,
+            None,
+        )
+        .await?
+        .json()?,
+        json!({
+            "exists": false,
+            "feedId": Value::Null,
+            "isEnabled": false,
+            "needsRegeneration": false,
+            "tokenHint": Value::Null,
+            "rotatedAt": Value::Null,
+            "previousTokenExpiresAt": Value::Null,
+            "lastFetchedAt": Value::Null,
+            "lastFetchedClient": Value::Null,
+            "fetchCount": 0,
+            "lastRenderTruncated": false,
+            "settings": {
+                "pastDays": 90,
+                "futureDays": 365,
+            },
+            "urls": Value::Null,
+            "hostWarning": Value::Null,
+            "protocolWarning": Value::Null,
+            "privateHost": Value::Null,
+            "refusedReason": Value::Null,
+        })
+    );
+
+    // Mint/publish every feed on the public HTTPS install, rotate once more so
+    // previousTokenExpiresAt is set, and fetch once so lastFetchedAt is populated.
+    for (base_path, action, expected_prefix, expected_suffix) in [
+        (
+            personal,
+            "rotate",
+            "/api/on-call-calendar/user/",
+            "/shifts.ics",
+        ),
+        (
+            schedule.as_str(),
+            "publish",
+            "/api/on-call-calendar/schedule/",
+            "/schedule.ics",
+        ),
+        (
+            shared,
+            "publish",
+            "/api/on-call-calendar/project/",
+            "/project.ics",
+        ),
+        (
+            maint,
+            "publish",
+            "/api/scheduled-maintenance-calendar/project/",
+            "/maintenance.ics",
+        ),
+    ] {
+        let first = send(
+            &public_router,
+            Method::POST,
+            &format!("{base_path}/{action}"),
+            &auth,
+            None,
+        )
+        .await?;
+        assert_eq!(first.status, StatusCode::OK, "{base_path}/{action}");
+        let second = send(
+            &public_router,
+            Method::POST,
+            &format!("{base_path}/rotate"),
+            &auth,
+            None,
+        )
+        .await?;
+        assert_eq!(second.status, StatusCode::OK, "{base_path}/rotate");
+        let rotated_json = second.json()?;
+        let https_url = rotated_json["urls"]["https"]
+            .as_str()
+            .ok_or("urls.https missing")?;
+        let webcal_url = rotated_json["urls"]["webcal"]
+            .as_str()
+            .ok_or("urls.webcal missing")?;
+        let google_add = rotated_json["urls"]["googleAdd"]
+            .as_str()
+            .ok_or("urls.googleAdd missing")?;
+
+        assert!(
+            https_url.starts_with(&format!("https://oneuptime.example.com{expected_prefix}")),
+            "{https_url}"
+        );
+        assert!(https_url.ends_with(expected_suffix), "{https_url}");
+        assert_eq!(
+            webcal_url,
+            https_url.replacen("https://", "webcal://", 1),
+            "webcal must differ only in scheme and never use webcals://"
+        );
+        assert!(!webcal_url.starts_with("webcals://"));
+        assert_eq!(
+            google_add,
+            format!(
+                "{GOOGLE_CALENDAR_SUBSCRIBE_URL_PREFIX}{}",
+                encode_uri_component(webcal_url)
+            )
+        );
+        assert_eq!(rotated_json["hostWarning"], Value::Null);
+        assert_eq!(rotated_json["protocolWarning"], Value::Null);
+        assert_eq!(rotated_json["privateHost"], Value::Null);
+        assert_eq!(rotated_json["rotatedAt"], json!("2026-03-10T12:00:00.000Z"));
+        assert_eq!(
+            rotated_json["previousTokenExpiresAt"],
+            json!("2026-04-09T12:00:00.000Z")
+        );
+
+        // Trigger a public fetch so lastFetchedAt and lastFetchedClient are recorded.
+        let rel_path = https_url
+            .strip_prefix("https://oneuptime.example.com")
+            .ok_or("strip origin")?;
+        let fetched = send(
+            &public_router,
+            Method::GET,
+            rel_path,
+            &[("user-agent", "Google-Calendar-Importer")],
+            None,
+        )
+        .await?;
+        assert_eq!(fetched.status, StatusCode::OK, "{rel_path}");
+
+        let current_json = send(
+            &public_router,
+            Method::GET,
+            &format!("{base_path}/current"),
+            &auth,
+            None,
+        )
+        .await?
+        .json()?;
+        assert_eq!(current_json["urls"], rotated_json["urls"]);
+        assert_eq!(current_json["rotatedAt"], json!("2026-03-10T12:00:00.000Z"));
+        assert_eq!(
+            current_json["previousTokenExpiresAt"],
+            json!("2026-04-09T12:00:00.000Z")
+        );
+        assert_eq!(
+            current_json["lastFetchedAt"],
+            json!("2026-03-10T12:00:00.000Z")
+        );
+        assert_eq!(current_json["lastFetchedClient"], json!("Google Calendar"));
+        assert_eq!(current_json["fetchCount"], json!(1));
+        assert_eq!(current_json["hostWarning"], Value::Null);
+        assert_eq!(current_json["protocolWarning"], Value::Null);
+        assert_eq!(current_json["privateHost"], Value::Null);
+    }
+
+    // 2. Private HTTP installation: privateHost + protocolWarning on every endpoint, normalized URLs.
+    let private_router = common::router(feeds_on_host(
+        &pool,
+        now,
+        "http://oneuptime.internal:8080/",
+        "http",
+    ));
+    for (path, expected_proto_warning) in [
+        (format!("{personal}/current"), ON_CALL_PROTOCOL_WARNING),
+        (format!("{schedule}/current"), ON_CALL_PROTOCOL_WARNING),
+        (format!("{shared}/current"), ON_CALL_PROTOCOL_WARNING),
+        (format!("{maint}/current"), MAINTENANCE_PROTOCOL_WARNING),
+    ] {
+        let status = send(&private_router, Method::GET, &path, &auth, None)
+            .await?
+            .json()?;
+        assert_eq!(status["hostWarning"], Value::Null, "{path}");
+        assert_eq!(
+            status["protocolWarning"],
+            json!(expected_proto_warning),
+            "{path}"
+        );
+        assert_eq!(status["privateHost"], json!("oneuptime.internal"), "{path}");
+        let https_url = status["urls"]["https"].as_str().ok_or("https")?;
+        let webcal_url = status["urls"]["webcal"].as_str().ok_or("webcal")?;
+        let google_add = status["urls"]["googleAdd"].as_str().ok_or("googleAdd")?;
+        assert!(
+            https_url.starts_with("http://oneuptime.internal:8080/api/"),
+            "{https_url}"
+        );
+        assert!(
+            webcal_url.starts_with("webcal://oneuptime.internal:8080/api/"),
+            "{webcal_url}"
+        );
+        assert!(!webcal_url.starts_with("webcals://"));
+        assert_eq!(
+            google_add,
+            format!(
+                "{GOOGLE_CALENDAR_SUBSCRIBE_URL_PREFIX}{}",
+                encode_uri_component(webcal_url)
+            )
+        );
+    }
+
+    // Refused project feeds carry full absent-status fields (and warnings per Node's rules).
+    let refused_oncall = send(
+        &private_router,
+        Method::GET,
+        &format!("{shared}/current"),
+        &restricted,
+        None,
+    )
+    .await?
+    .json()?;
+    assert_eq!(refused_oncall["exists"], json!(false));
+    assert_eq!(refused_oncall["rotatedAt"], Value::Null);
+    assert_eq!(refused_oncall["fetchCount"], json!(0));
+    assert_eq!(refused_oncall["lastRenderTruncated"], json!(false));
+    assert_eq!(refused_oncall["privateHost"], json!("oneuptime.internal"));
+    assert_eq!(
+        refused_oncall["protocolWarning"],
+        json!(ON_CALL_PROTOCOL_WARNING)
+    );
+    assert!(refused_oncall["refusedReason"].as_str().is_some());
+
+    let refused_maint = send(
+        &private_router,
+        Method::GET,
+        &format!("{maint}/current"),
+        &restricted,
+        None,
+    )
+    .await?
+    .json()?;
+    assert_eq!(refused_maint["exists"], json!(false));
+    assert_eq!(refused_maint["rotatedAt"], Value::Null);
+    assert_eq!(refused_maint["fetchCount"], json!(0));
+    assert_eq!(refused_maint["hostWarning"], Value::Null);
+    assert_eq!(refused_maint["protocolWarning"], Value::Null);
+    assert_eq!(refused_maint["privateHost"], Value::Null);
+    assert_eq!(
+        refused_maint["refusedReason"],
+        json!("You can see only some of this project's maintenance events, so its calendar link, which shows every event, is not yours to use. Ask a Project Admin for access to every event.")
+    );
+
+    // 3. Loopback HTTP installation: hostWarning fires, privateHost stays null (never double-warned).
+    let loopback_router = common::router(feeds_on_host(&pool, now, "localhost:3002", "http"));
+    let loopback_status = send(
+        &loopback_router,
+        Method::GET,
+        &format!("{personal}/current"),
+        &auth,
+        None,
+    )
+    .await?
+    .json()?;
+    assert_eq!(loopback_status["hostWarning"], json!(HOST_WARNING));
+    assert_eq!(
+        loopback_status["protocolWarning"],
+        json!(ON_CALL_PROTOCOL_WARNING)
+    );
+    assert_eq!(loopback_status["privateHost"], Value::Null);
 
     pool.close().await;
     drop(database);

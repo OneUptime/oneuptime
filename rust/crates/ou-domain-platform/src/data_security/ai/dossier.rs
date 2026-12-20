@@ -410,7 +410,9 @@ async fn read_security_case_ids(
 
 /// `DATA_SECURITY_RESPONSE_ACTION_KINDS` and `DATA_SECURITY_RESPONSE_ACTION_CHECKS`: the kinds of
 /// store each response action can change, and the checks it fixes.
-fn response_action_reach(action: &str) -> (&'static [&'static str], &'static [&'static str]) {
+pub(crate) fn response_action_reach(
+    action: &str,
+) -> (&'static [&'static str], &'static [&'static str]) {
     use crate::data_security::kinds::kind as k;
     match action {
         "Block public access" => (

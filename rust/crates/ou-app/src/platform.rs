@@ -17,6 +17,7 @@
 use std::sync::Arc;
 
 use axum::Router;
+use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::ProjectLlm;
 use ou_base_api::AuthResolver;
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
@@ -68,6 +69,7 @@ pub fn router<C>(
     auth: Arc<dyn AuthResolver>,
     cache: Arc<C>,
     project_llm: Option<Arc<dyn ProjectLlm>>,
+    code_tasks: Option<Arc<CodeTaskApiState>>,
 ) -> (Router, WiredParts)
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + 'static,
@@ -164,6 +166,10 @@ where
         Some(llm) => state
             .with_project_llm(Arc::clone(&llm))
             .with_import_query_converter(Arc::new(LiveImportQueryConverter::new(llm))),
+        None => state,
+    };
+    let state = match code_tasks {
+        Some(code_tasks) => state.with_code_tasks(code_tasks),
         None => state,
     };
     let wiring = state.wiring();

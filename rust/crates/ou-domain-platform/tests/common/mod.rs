@@ -10,7 +10,10 @@ use axum::http::{Method, Request, Response, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt as _;
-use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_base_api::{
+    InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
+    HEADER_MCP_DELEGATION,
+};
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::policy_runs::shift_materializer::MaterializedShift;
 use ou_domain_platform::oncall_calendar_feed::ScheduleSegments;
@@ -322,6 +325,67 @@ pub fn member_with_grants<'a>(
     };
     resolver().set_user_tenant_permissions(user_id, project_id, permissions, Vec::new());
     vec![("authorization", bearer(user_id)), ("tenantid", project_id)]
+}
+
+/// Shared auth resolver used by `router()`.
+pub fn auth_resolver() -> Arc<InMemoryAuthResolver> {
+    resolver()
+}
+
+/// The session of a member of `project_id` holding `allow_perms` and blocked by a team from
+/// `blocked_perms`.
+pub fn member_with_blocked_headers<'a>(
+    user_id: &'a str,
+    project_id: &'a str,
+    allow_perms: &'a str,
+    blocked_perms: &'a str,
+) -> Vec<(&'a str, &'a str)> {
+    register_project(project_id);
+    let mut permissions = rows(allow_perms, &[]).permissions;
+    for name in blocked_perms
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        permissions.push(UserPermission {
+            is_block_permission: true,
+            ..UserPermission::allow(name)
+        });
+    }
+    resolver().set_user_tenant_permissions(
+        user_id,
+        project_id,
+        UserTenantAccessPermission {
+            permissions,
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    vec![("authorization", bearer(user_id)), ("tenantid", project_id)]
+}
+
+/// An MCP OAuth delegation token for `user_id` in `project_id`, read-only when `!can_write`.
+pub fn mcp_member_headers(
+    user_id: &str,
+    project_id: &str,
+    perms: &str,
+    can_write: bool,
+) -> Vec<(&'static str, &'static str)> {
+    register_project(project_id);
+    resolver().set_user_tenant_permissions(user_id, project_id, rows(perms, &[]), Vec::new());
+    let token = leak(format!("mcp-test-{}", Uuid::new_v4()));
+    resolver().add_mcp_token(
+        token,
+        McpDelegationClaims {
+            grant_id: Uuid::new_v4().to_string(),
+            client_id: "test-mcp-client".to_string(),
+            client_name: "Test MCP Client".to_string(),
+            user_id: user_id.to_string(),
+            project_id: project_id.to_string(),
+            can_write,
+        },
+    );
+    vec![(HEADER_MCP_DELEGATION, token)]
 }
 
 /// A signed-in session naming `project_id`, of someone who is not its member.

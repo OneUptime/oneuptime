@@ -12,6 +12,7 @@ use crate::calendar_feed_cache::{
     maintenance_key, segments_key, CachedCalendarBody, CalendarFeedCache, FeedCacheKeys,
     RenderClaim,
 };
+use crate::calendar_feed_urls;
 use crate::oncall_calendar_feed as oncall;
 use crate::state::{
     CachedHealthOutcome, CalendarFeedFacts, CalendarFeedKind, CalendarFeedRecord,
@@ -40,6 +41,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use subtle::ConstantTimeEq as _;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -67,6 +69,10 @@ pub const DEFAULT_ON_CALL_FUTURE_DAYS: u32 = 90;
 pub const MIN_ON_CALL_FUTURE_DAYS: u32 = 7;
 /// Max future days for on-call calendar feeds.
 pub const MAX_ON_CALL_FUTURE_DAYS: u32 = 180;
+/// Default past days for scheduled maintenance team calendar feeds (`TEAM_CALENDAR_PAST_DAYS`).
+pub const TEAM_MAINTENANCE_PAST_DAYS: u32 = 90;
+/// Default future days for scheduled maintenance team calendar feeds (`TEAM_CALENDAR_FUTURE_DAYS`).
+pub const TEAM_MAINTENANCE_FUTURE_DAYS: u32 = 365;
 /// Allowed HTTP methods on public `.ics` feed routes.
 pub const CALENDAR_FEED_ALLOWED_METHODS: &str = "GET, HEAD, OPTIONS";
 /// Stale-while-error `Warning` header value.
@@ -1594,31 +1600,29 @@ fn build_ics_http_response(
 /// A feed's settings as its status gives them (`buildFeedStatus`): a personal feed's whether
 /// it shows the shifts its owner covers for others, and its days; a schedule or project
 /// feed's whether it shows coverage gaps and the shortest it shows, its days, and whether
-/// its link is regenerated when a member leaves; a maintenance feed's days. A feed that does
-/// not exist yet has the on-call settings a new one starts with (`defaultSettings`).
-fn feed_settings_json(feed: Option<&CalendarFeedRecord>, kind: CalendarFeedKind) -> Option<Value> {
+/// its link is regenerated when a member leaves; a maintenance feed's fixed window (`90`..`365`).
+/// A feed that does not exist yet has the settings a new one starts with (`defaultSettings`).
+fn feed_settings_json(feed: Option<&CalendarFeedRecord>, kind: CalendarFeedKind) -> Value {
     let (past_days, future_days) = feed.map_or(
         (DEFAULT_ON_CALL_PAST_DAYS, DEFAULT_ON_CALL_FUTURE_DAYS),
         |f| (f.past_days, f.future_days),
     );
     match kind {
-        CalendarFeedKind::OnCallUser => Some(json!({
+        CalendarFeedKind::OnCallUser => json!({
             "includeCoveringShifts": feed.is_none_or(|f| f.include_covering_shifts),
             "pastDays": past_days,
             "futureDays": future_days,
-        })),
-        CalendarFeedKind::OnCallSchedule | CalendarFeedKind::OnCallProject => Some(json!({
+        }),
+        CalendarFeedKind::OnCallSchedule | CalendarFeedKind::OnCallProject => json!({
             "includeCoverageGaps": feed.is_some_and(|f| f.include_coverage_gaps),
             "minimumGapMinutes": feed.map_or(60, |f| f.minimum_gap_minutes),
             "pastDays": past_days,
             "futureDays": future_days,
             "rotateWhenMemberLeaves": feed.is_some_and(|f| f.rotate_when_member_leaves),
-        })),
-        CalendarFeedKind::ScheduledMaintenanceProject => feed.map(|_| {
-            json!({
-                "pastDays": past_days,
-                "futureDays": future_days,
-            })
+        }),
+        CalendarFeedKind::ScheduledMaintenanceProject => json!({
+            "pastDays": TEAM_MAINTENANCE_PAST_DAYS,
+            "futureDays": TEAM_MAINTENANCE_FUTURE_DAYS,
         }),
     }
 }
@@ -1629,6 +1633,11 @@ fn build_feed_status_json(
     kind: CalendarFeedKind,
 ) -> Value {
     let settings = feed_settings_json(feed, kind);
+    let host_warning = calendar_feed_urls::get_host_warning(&state.config.host);
+    let protocol_warning =
+        calendar_feed_urls::get_protocol_warning(kind, &state.config.http_protocol);
+    let private_host = calendar_feed_urls::get_private_host(&state.config.host);
+
     let Some(f) = feed else {
         let mut absent = json!({
             "exists": false,
@@ -1636,52 +1645,77 @@ fn build_feed_status_json(
             "isEnabled": false,
             "needsRegeneration": false,
             "tokenHint": Value::Null,
+            "rotatedAt": Value::Null,
+            "previousTokenExpiresAt": Value::Null,
+            "lastFetchedAt": Value::Null,
+            "lastFetchedClient": Value::Null,
+            "fetchCount": 0,
+            "lastRenderTruncated": false,
+            "settings": settings,
             "urls": Value::Null,
+            "hostWarning": host_warning,
+            "protocolWarning": protocol_warning,
+            "privateHost": private_host,
         });
-        if let (Some(fields), Some(settings)) = (absent.as_object_mut(), settings) {
-            fields.insert("settings".to_string(), settings);
+        if kind == CalendarFeedKind::ScheduledMaintenanceProject {
+            if let Some(fields) = absent.as_object_mut() {
+                fields.insert("refusedReason".to_string(), Value::Null);
+            }
         }
         return absent;
     };
-    let decrypted = ou_crypto::decrypt_strict(&f.encrypted_token, &state.config.encryption_secret);
-    let needs_regeneration = decrypted.is_none();
-    let urls = decrypted.map(|tok| {
-        let base = format!(
-            "{}://{}/api",
-            state.config.http_protocol.trim_end_matches("://"),
-            state.config.host
-        );
-        let path = match kind {
-            CalendarFeedKind::OnCallUser => {
-                format!("{base}/on-call-calendar/user/{tok}/shifts.ics")
-            }
-            CalendarFeedKind::OnCallSchedule => {
-                format!("{base}/on-call-calendar/schedule/{tok}/schedule.ics")
-            }
-            CalendarFeedKind::OnCallProject => {
-                format!("{base}/on-call-calendar/project/{tok}/project.ics")
-            }
-            CalendarFeedKind::ScheduledMaintenanceProject => {
-                format!("{base}/scheduled-maintenance-calendar/project/{tok}/maintenance.ics")
-            }
-        };
-        json!({ "https": path })
+
+    let token = ou_crypto::decrypt_strict(&f.encrypted_token, &state.config.encryption_secret)
+        .filter(|tok| {
+            is_valid_calendar_token_shape(tok)
+                && !f.token_hash.is_empty()
+                && bool::from(
+                    hash_calendar_feed_token(tok)
+                        .as_bytes()
+                        .ct_eq(f.token_hash.to_ascii_lowercase().as_bytes()),
+                )
+        });
+    let needs_regeneration = token.is_none();
+    let urls = token.map(|tok| {
+        calendar_feed_urls::build_feed_urls(
+            kind,
+            &tok,
+            &state.config.host,
+            &state.config.http_protocol,
+        )
     });
-    json!({
+    let token_hint = (!f.token_hint.is_empty()).then_some(f.token_hint.as_str());
+    let last_fetched_client = f.last_fetched_client.as_deref().filter(|s| !s.is_empty());
+    let last_render_truncated = if kind == CalendarFeedKind::ScheduledMaintenanceProject {
+        false
+    } else {
+        f.last_render_truncated
+    };
+
+    let mut status = json!({
         "exists": true,
         "feedId": f.id,
         "isEnabled": f.is_enabled,
         "needsRegeneration": needs_regeneration,
-        "tokenHint": f.token_hint,
-        "rotatedAt": f.rotated_at.to_rfc3339(),
-        "previousTokenExpiresAt": f.previous_token_expires_at.map(|d| d.to_rfc3339()),
-        "lastFetchedAt": f.last_fetched_at.map(|d| d.to_rfc3339()),
-        "lastFetchedClient": f.last_fetched_client,
+        "tokenHint": token_hint,
+        "rotatedAt": oncall::iso_millis(f.rotated_at),
+        "previousTokenExpiresAt": f.previous_token_expires_at.map(oncall::iso_millis),
+        "lastFetchedAt": f.last_fetched_at.map(oncall::iso_millis),
+        "lastFetchedClient": last_fetched_client,
         "fetchCount": f.fetch_count,
-        "lastRenderTruncated": f.last_render_truncated,
+        "lastRenderTruncated": last_render_truncated,
         "settings": settings,
         "urls": urls,
-    })
+        "hostWarning": host_warning,
+        "protocolWarning": protocol_warning,
+        "privateHost": private_host,
+    });
+    if kind == CalendarFeedKind::ScheduledMaintenanceProject {
+        if let Some(fields) = status.as_object_mut() {
+            fields.insert("refusedReason".to_string(), Value::Null);
+        }
+    }
+    status
 }
 
 async fn rotate_or_mint_feed(
@@ -1857,10 +1891,17 @@ async fn on_call_project_feed_current(
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     if !principal.reads_every_record_of("OnCallDutyPolicySchedule") {
-        return Ok(Json(json!({
-            "exists": false,
-            "refusedReason": "You can see only some of this project's on-call schedules, so its calendar link, which shows every schedule, is not yours to use. Ask a Project Admin for access to every schedule."
-        })));
+        let mut refused = build_feed_status_json(&state, None, CalendarFeedKind::OnCallProject);
+        if let Some(fields) = refused.as_object_mut() {
+            fields.insert(
+                "refusedReason".to_string(),
+                Value::String(
+                    "You can see only some of this project's on-call schedules, so its calendar link, which shows every schedule, is not yours to use. Ask a Project Admin for access to every schedule."
+                        .to_string(),
+                ),
+            );
+        }
+        return Ok(Json(refused));
     }
     let existing = state
         .store
@@ -2023,10 +2064,21 @@ async fn maintenance_project_feed_current(
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     if !principal.reads_every_record_of("ScheduledMaintenance") {
-        return Ok(Json(json!({
-            "exists": false,
-            "refusedReason": "You can see only some of this project's scheduled maintenances, so its project-wide calendar link is not yours to use."
-        })));
+        let mut refused =
+            build_feed_status_json(&state, None, CalendarFeedKind::ScheduledMaintenanceProject);
+        if let Some(fields) = refused.as_object_mut() {
+            fields.insert("hostWarning".to_string(), Value::Null);
+            fields.insert("protocolWarning".to_string(), Value::Null);
+            fields.insert("privateHost".to_string(), Value::Null);
+            fields.insert(
+                "refusedReason".to_string(),
+                Value::String(
+                    "You can see only some of this project's maintenance events, so its calendar link, which shows every event, is not yours to use. Ask a Project Admin for access to every event."
+                        .to_string(),
+                ),
+            );
+        }
+        return Ok(Json(refused));
     }
     let existing = state
         .store

@@ -1657,11 +1657,18 @@ async fn record_pending_work_hint(
     probe_id: &str,
     feature: &str,
     has_work: bool,
+    poll_started_at: DateTime<Utc>,
     next_due_at: Option<DateTime<Utc>>,
 ) {
     if let Some(hints) = &state.heartbeat_stores.pending_work_hints {
         hints
-            .record_poll_outcome(probe_id, feature, has_work, next_due_at)
+            .record_poll_outcome(
+                probe_id,
+                feature,
+                has_work,
+                Some(poll_started_at),
+                next_due_at,
+            )
             .await;
     }
 }
@@ -2080,6 +2087,7 @@ async fn monitor_list(
             &probe.id,
             pending_work_feature::MONITORS,
             false,
+            poll_started_at,
             next_at,
         )
         .await;
@@ -2224,6 +2232,7 @@ async fn network_device_list(
             &probe.id,
             pending_work_feature::NETWORK_DEVICES,
             false,
+            poll_started_at,
             next_due,
         )
         .await;
@@ -2233,6 +2242,7 @@ async fn network_device_list(
             &probe.id,
             pending_work_feature::NETWORK_DEVICES,
             true,
+            poll_started_at,
             None,
         )
         .await;
@@ -2372,8 +2382,9 @@ async fn network_device_diagnostic_list(
         .and_then(Value::as_i64)
         .filter(|&n| n >= 1)
         .unwrap_or(MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM);
+    let poll_started_at = Utc::now();
     let jobs = work
-        .claim_network_device_diagnostics(&probe.id, limit, Utc::now())
+        .claim_network_device_diagnostics(&probe.id, limit, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
     record_pending_work_hint(
@@ -2381,6 +2392,7 @@ async fn network_device_diagnostic_list(
         &probe.id,
         pending_work_feature::NETWORK_DEVICE_DIAGNOSTICS,
         !jobs.is_empty(),
+        poll_started_at,
         None,
     )
     .await;
@@ -2454,6 +2466,7 @@ async fn discovery_scan_list(
     let Some(work) = &state.work_store else {
         return Ok((StatusCode::OK, Json(empty_answer)).into_response());
     };
+    let poll_started_at = Utc::now();
     let scans = work
         .claim_discovery_scans(&probe.id, &excluded)
         .await
@@ -2464,6 +2477,7 @@ async fn discovery_scan_list(
             &probe.id,
             pending_work_feature::DISCOVERY_SCANS,
             !scans.is_empty(),
+            poll_started_at,
             None,
         )
         .await;
@@ -2636,6 +2650,7 @@ async fn packet_capture_list(
     )
     .await?;
 
+    let poll_started_at = Utc::now();
     let claimed = work
         .claim_packet_captures(&probe.id, probe.is_global_probe, limit)
         .await
@@ -2645,6 +2660,7 @@ async fn packet_capture_list(
         &probe.id,
         pending_work_feature::PACKET_CAPTURES,
         !claimed.is_empty() || !stop_ids.is_empty(),
+        poll_started_at,
         None,
     )
     .await;
@@ -3286,15 +3302,17 @@ async fn host_work(
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
     let running = parse_uuid_list(data.get("runningHostIds"), 200);
+    let poll_started_at = Utc::now();
     let (collections, tests) = work
-        .claim_host_work(&probe.id, &running, Utc::now())
+        .claim_host_work(&probe.id, &running, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
     record_pending_work_hint(
         &state,
         &probe.id,
-        "hostCollection",
+        pending_work_feature::HOST_COLLECTION,
         !collections.is_empty() || !tests.is_empty(),
+        poll_started_at,
         None,
     )
     .await;
@@ -3326,15 +3344,17 @@ async fn vmware_work(
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
     let running = parse_uuid_list(data.get("runningVMwareVCenterIds"), 100);
+    let poll_started_at = Utc::now();
     let (collections, tests) = work
-        .claim_vmware_work(&probe.id, &running, Utc::now())
+        .claim_vmware_work(&probe.id, &running, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
     record_pending_work_hint(
         &state,
         &probe.id,
-        "vmware",
+        pending_work_feature::VMWARE,
         !collections.is_empty() || !tests.is_empty(),
+        poll_started_at,
         None,
     )
     .await;
@@ -3366,15 +3386,17 @@ async fn xcp_ng_work(
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
     let running = parse_uuid_list(data.get("runningXcpNgConnectionIds"), 100);
+    let poll_started_at = Utc::now();
     let (collections, tests) = work
-        .claim_xcp_ng_work(&probe.id, &running, Utc::now())
+        .claim_xcp_ng_work(&probe.id, &running, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
     record_pending_work_hint(
         &state,
         &probe.id,
-        "xcpNg",
+        pending_work_feature::XCP_NG,
         !collections.is_empty() || !tests.is_empty(),
+        poll_started_at,
         None,
     )
     .await;
@@ -3406,15 +3428,17 @@ async fn storage_array_work(
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
     let running = parse_uuid_list(data.get("runningStorageArrayConnectionIds"), 100);
+    let poll_started_at = Utc::now();
     let (collections, tests) = work
-        .claim_storage_array_work(&probe.id, &running, Utc::now())
+        .claim_storage_array_work(&probe.id, &running, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
     record_pending_work_hint(
         &state,
         &probe.id,
-        "storageArray",
+        pending_work_feature::STORAGE_ARRAY,
         !collections.is_empty() || !tests.is_empty(),
+        poll_started_at,
         None,
     )
     .await;
@@ -3446,15 +3470,17 @@ async fn openstack_work(
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
     let running = parse_uuid_list(data.get("runningOpenStackCloudIds"), 100);
+    let poll_started_at = Utc::now();
     let (collections, tests) = work
-        .claim_openstack_work(&probe.id, &running, Utc::now())
+        .claim_openstack_work(&probe.id, &running, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
     record_pending_work_hint(
         &state,
         &probe.id,
-        "openStackWork",
+        pending_work_feature::OPENSTACK_WORK,
         !collections.is_empty() || !tests.is_empty(),
+        poll_started_at,
         None,
     )
     .await;
@@ -3602,15 +3628,17 @@ async fn openstack_checks_work(
     };
     let running_api = parse_uuid_list(data.get("runningApiCheckIds"), 100);
     let running_lc = parse_uuid_list(data.get("runningLifecycleCheckIds"), 100);
+    let poll_started_at = Utc::now();
     let (api_checks, lifecycle_checks) = work
-        .claim_openstack_checks_work(&probe.id, &running_api, &running_lc, Utc::now())
+        .claim_openstack_checks_work(&probe.id, &running_api, &running_lc, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
     record_pending_work_hint(
         &state,
         &probe.id,
-        "openStackChecks",
+        pending_work_feature::OPENSTACK_CHECKS,
         !api_checks.is_empty() || !lifecycle_checks.is_empty(),
+        poll_started_at,
         None,
     )
     .await;
@@ -3661,11 +3689,20 @@ async fn data_security_work(
     let Some(work) = &state.work_store else {
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
+    let poll_started_at = Utc::now();
     let stores = work
-        .claim_data_security_work(&probe.id, Utc::now())
+        .claim_data_security_work(&probe.id, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
-    record_pending_work_hint(&state, &probe.id, "dataSecurity", !stores.is_empty(), None).await;
+    record_pending_work_hint(
+        &state,
+        &probe.id,
+        pending_work_feature::DATA_SECURITY,
+        !stores.is_empty(),
+        poll_started_at,
+        None,
+    )
+    .await;
     Ok((StatusCode::OK, Json(json!({ "stores": stores }))).into_response())
 }
 
@@ -3706,15 +3743,17 @@ async fn data_observability_work(
     let Some(work) = &state.work_store else {
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
+    let poll_started_at = Utc::now();
     let stores = work
-        .claim_data_observability_work(&probe.id, Utc::now())
+        .claim_data_observability_work(&probe.id, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
     record_pending_work_hint(
         &state,
         &probe.id,
-        "dataObservability",
+        pending_work_feature::DATA_OBSERVABILITY,
         !stores.is_empty(),
+        poll_started_at,
         None,
     )
     .await;

@@ -13,7 +13,8 @@
 mod facts;
 pub mod model;
 pub mod schedule;
-mod service;
+pub(crate) mod service;
+pub mod tool;
 
 pub(crate) use facts::read_server_can_send_email;
 pub use service::{ProjectFindings, SetupHealthHub};

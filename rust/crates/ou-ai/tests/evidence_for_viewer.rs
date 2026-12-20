@@ -1,14 +1,17 @@
 //! A citation's evidence loaded again for someone who may read only part of what it read
 //! (#14462), on PostgreSQL: as Node ran the tool under the viewer's own props, they are shown
 //! what of it they may read - the monitors their labels reach, the telemetry of the resources
-//! they may read, the records they may count - and refused, in Node's words, a tool whose
-//! permissions a team of theirs blocks.
+//! they may read, the setup health and the chain of a monitor as they may see them - and
+//! refused, in Node's words, a tool whose permissions a team of theirs blocks.
 
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::Utc;
 use http_body_util::BodyExt as _;
+use ou_ai::incidents_tool_reads::{
+    install_incidents_tool_reader, no_monitor_named, IncidentsToolRead, IncidentsToolReader,
+};
 use ou_ai::*;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::server_products::ServerProducts;
@@ -57,6 +60,49 @@ impl ClickHouseQueryClient for Telemetry {
         Ok(vec![
             json!({ "time": "2026-12-18 10:00:00", "body": "pool exhausted" }),
         ])
+    }
+}
+
+/// The incidents domain, as the app installs it: it says whom it read as, and finds a monitor
+/// by its name among `monitors`.
+#[derive(Debug)]
+struct Incidents {
+    monitors: Vec<(&'static str, Uuid)>,
+}
+
+#[async_trait]
+impl IncidentsToolReader for Incidents {
+    async fn setup_health(
+        &self,
+        _project_id: Uuid,
+        props: &InteractionProps,
+        _include_dismissed: bool,
+    ) -> Result<IncidentsToolRead, String> {
+        Ok(IncidentsToolRead::json(
+            &json!({ "readAs": props.user_id }),
+            0,
+        ))
+    }
+
+    async fn who_is_told(
+        &self,
+        _project_id: Uuid,
+        props: &InteractionProps,
+        monitor: &str,
+    ) -> Result<IncidentsToolRead, String> {
+        let (_, id) = self
+            .monitors
+            .iter()
+            .find(|(name, _)| *name == monitor)
+            .ok_or_else(|| no_monitor_named(monitor))?;
+        Ok(IncidentsToolRead {
+            text: format!(
+                "{monitor} tells the on-call team (read as {}).",
+                props.user_id.as_deref().unwrap_or_default()
+            ),
+            row_count: 1,
+            found_monitor: Some(*id),
+        })
     }
 }
 
@@ -277,6 +323,9 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
         .bind(checkout)
         .execute(&pool)
         .await?;
+    install_incidents_tool_reader(Arc::new(Incidents {
+        monitors: vec![("Checkout API", monitors[0]), ("Billing API", monitors[1])],
+    }));
 
     // The incident investigated, and a private one only its owners and the admins read.
     let incident = seed_incident(&pool, project, "Checkout API 503 spike", false).await?;
@@ -356,6 +405,8 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
             "get_incident_timeline",
             json!({ "incidentId": private.to_string() }),
         ),
+        ("C5", "who_is_told", json!({ "monitor": "Checkout API" })),
+        ("C6", "who_is_told", json!({ "monitor": "Billing API" })),
     ];
     for (sequence, (citation, tool, arguments)) in (1_i32..).zip(calls) {
         sqlx::query(
@@ -430,14 +481,41 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
         );
     }
 
-    // The setup health counts what the viewer may count: Bea's block keeps a monitor out.
-    let (status, rows) = post(&app, &bea, evidence("C2")).await?;
+    // The setup health is read again as the viewer, who is told only of what they may read.
+    for viewer in [&bea, &owner] {
+        let (status, rows) = post(&app, viewer, evidence("C2")).await?;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        assert_eq!(
+            answer_of(&rows)?["readAs"],
+            json!(viewer.user_id.to_string())
+        );
+        assert_eq!(rows["toolName"], json!("get_setup_health"));
+    }
+
+    // Who a monitor tells is read again as the viewer, of a monitor they may read; one their
+    // labels do not reach is not found, in Node's words.
+    let (status, rows) = post(&app, &pat, evidence("C5")).await?;
     assert_eq!(status, StatusCode::OK, "{rows}");
-    let answer = answer_of(&rows)?;
-    assert_eq!(answer["monitors"], json!(1));
-    let (status, rows) = post(&app, &owner, evidence("C2")).await?;
+    assert_eq!(
+        rows["text"],
+        json!(format!(
+            "Checkout API tells the on-call team (read as {}).",
+            pat.user_id
+        ))
+    );
+    assert_eq!(rows["rowCount"], json!(1));
+    let (status, answer) = post(&app, &pat, evidence("C6")).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer["message"], json!(no_monitor_named("Billing API")));
+    let (status, rows) = post(&app, &owner, evidence("C6")).await?;
     assert_eq!(status, StatusCode::OK, "{rows}");
-    assert_eq!(answer_of(&rows)?["monitors"], json!(2));
+    assert_eq!(
+        rows["text"],
+        json!(format!(
+            "Billing API tells the on-call team (read as {}).",
+            owner.user_id
+        ))
+    );
 
     // The logs are read from the resources the viewer may read, and from every one for the
     // owner.
