@@ -4674,6 +4674,9 @@ pub struct PlatformDomainState {
     /// What the install charges for watched tables, and how a project's way to pay is read
     /// (`WatchedTableLimit`): nothing is charged where no server composed it.
     pub watched_table_billing: crate::data_observability::watched_tables::WatchedTableBilling,
+    /// The clouds Data Security and cloud readers reach (`ou_domain_core::cloud_savings::clouds::Clouds`):
+    /// real clouds on a server, or a local test double; `None` where none is wired.
+    pub clouds: Option<Arc<ou_domain_core::cloud_savings::clouds::Clouds>>,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -4758,6 +4761,7 @@ impl PlatformDomainState {
             teams_connect: crate::teams_connect::TeamsConnectApp::default(),
             slack_connect: crate::slack_connect::SlackConnectApp::default(),
             watched_table_billing: Default::default(),
+            clouds: None,
         }
     }
 
@@ -4826,6 +4830,9 @@ impl PlatformDomainState {
         state.external_calendar_reader = external_calendar_reader;
         state.teams_connect = crate::teams_connect::TeamsConnectApp::from_env(env);
         state.slack_connect = crate::slack_connect::SlackConnectApp::from_env(env);
+        state.clouds = ou_domain_core::cloud_savings::clouds::Clouds::new(Arc::new(env.clone()))
+            .ok()
+            .map(Arc::new);
         state.oauth_states_in_valkey = oauth_states.as_valkey().is_some();
         // Where the server has Valkey, every process keeps the feeds' bodies there, as Node
         // kept them in Redis; without it, this process is the whole cluster.
@@ -5040,6 +5047,15 @@ impl PlatformDomainState {
     /// Attaches Code's task runner & repository access for Fix with AI.
     pub fn with_code_tasks(mut self, code_tasks: Arc<ou_ai::code_task::CodeTaskApiState>) -> Self {
         self.code_tasks = Some(code_tasks);
+        self
+    }
+
+    /// Reaches AWS / Azure / GCP through `clouds` (for server wiring or a local fake cloud in tests).
+    pub fn with_clouds(
+        mut self,
+        clouds: Arc<ou_domain_core::cloud_savings::clouds::Clouds>,
+    ) -> Self {
+        self.clouds = Some(clouds);
         self
     }
 

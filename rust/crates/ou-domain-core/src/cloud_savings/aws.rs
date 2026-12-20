@@ -419,6 +419,142 @@ pub(crate) async fn read_query(
     Ok(send(clouds, &query, fields).await?)
 }
 
+/// Encodes each `/`-separated path segment with AWS's RFC-3986 unreserved set (`encodeAwsPath`).
+fn encode_aws_path(path: &str) -> String {
+    if path.is_empty() || path == "/" {
+        return "/".to_string();
+    }
+    let normalized = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    };
+    normalized
+        .split('/')
+        .map(|segment| utf8_percent_encode(segment, FORM).to_string())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Encodes sorted AWS query parameters (`encodeAwsQuery`), preserving empty values like `logging=`.
+fn encode_aws_query(query: &[(&str, &str)]) -> String {
+    let mut pairs: Vec<(String, String)> = query
+        .iter()
+        .map(|(k, v)| {
+            (
+                utf8_percent_encode(k, FORM).to_string(),
+                utf8_percent_encode(v, FORM).to_string(),
+            )
+        })
+        .collect();
+    pairs.sort();
+    pairs
+        .into_iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Reads an S3 REST endpoint (`GET`), signed with SigV4 through `settings` (Node's
+/// `sendAwsRestRequest` for `service: "s3"`): returns at most `max_body_bytes` of the response
+/// body, streaming so oversized objects never exhaust memory. Retries on AWS throttling and
+/// transient 5xx failures.
+#[allow(clippy::too_many_arguments)]
+pub async fn read_s3_rest(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    region: &str,
+    account: &str,
+    path: &str,
+    query: &[(&str, &str)],
+    max_body_bytes: usize,
+    step: &str,
+) -> Result<Vec<u8>, CloudError> {
+    let region = if region.trim().is_empty() {
+        "us-east-1"
+    } else {
+        region.trim()
+    };
+    let base = clouds.endpoints.aws("s3", region);
+    let encoded_path = encode_aws_path(path);
+    let encoded_query = encode_aws_query(query);
+    let url = if encoded_query.is_empty() {
+        format!("{}{encoded_path}", base.trim_end_matches('/'))
+    } else {
+        format!(
+            "{}{encoded_path}?{encoded_query}",
+            base.trim_end_matches('/')
+        )
+    };
+    let mut attempt = 0u32;
+    'retry: loop {
+        attempt += 1;
+        let call = sign_in(clouds, settings, region, account).await?;
+        let keys = &call.keys;
+        let secrets: Vec<&str> = std::iter::once(keys.secret_access_key.as_str())
+            .chain(keys.session_token.as_deref())
+            .collect();
+        let headers = ou_notifications::sign_aws_sigv4(
+            "GET",
+            &url,
+            region,
+            "s3",
+            keys.access_key_id.trim(),
+            &keys.secret_access_key,
+            keys.session_token.as_deref(),
+            b"",
+            Utc::now(),
+        )
+        .map_err(|e| CloudError::settings(format!("The AWS request could not be signed: {e}")))?;
+        let sent = clouds.http.get(&url).headers(headers).send().await;
+        let mut response = match sent {
+            Ok(response) => response,
+            Err(error) => {
+                if attempt < clouds.attempts {
+                    clouds.pause(attempt).await;
+                    continue 'retry;
+                }
+                return Err(CloudError::unreachable("AWS S3", step, &error));
+            }
+        };
+        let status = response.status().as_u16();
+        if (200..300).contains(&status) {
+            let mut bytes: Vec<u8> = Vec::new();
+            while bytes.len() < max_body_bytes {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => {
+                        let remaining = max_body_bytes.saturating_sub(bytes.len());
+                        let take = chunk.len().min(remaining);
+                        bytes.extend_from_slice(&chunk[..take]);
+                        if take < chunk.len() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        if attempt < clouds.attempts {
+                            clouds.pause(attempt).await;
+                            continue 'retry;
+                        }
+                        return Err(CloudError::unreachable("AWS S3", step, &error));
+                    }
+                }
+            }
+            return Ok(bytes);
+        }
+        let text = response.text().await.unwrap_or_default();
+        let code = error_code(&text);
+        let throttled = THROTTLING_CODES.contains(&code.as_str()) || status == 429;
+        let transient =
+            TRANSIENT_CODES.contains(&code.as_str()) || matches!(status, 500 | 502 | 503 | 504);
+        if (throttled || transient) && attempt < clouds.attempts {
+            clouds.pause(attempt).await;
+            continue 'retry;
+        }
+        return Err(classify(step, status, &text, &secrets));
+    }
+}
+
 /// Who a key is on AWS (Node's `AwsCallerIdentity`): its account, and its ARN.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AwsCallerIdentity {
