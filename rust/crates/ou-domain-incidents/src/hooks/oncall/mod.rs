@@ -1006,7 +1006,7 @@ const POLICY_KEYS: [&str; 2] = ["onCallDutyPolicyId", "onCallDutyPolicy"];
 /// (`ALLOWED_ESCALATION_RULES_PER_POLICY_IN_FREE_PLAN`).
 const ALLOWED_ESCALATION_RULES_PER_POLICY_IN_FREE_PLAN: u64 = 1;
 /// What a Free plan's second rule on a policy is told (`FREE_PLAN_ESCALATION_RULE_LIMIT_MESSAGE`).
-pub const FREE_PLAN_ESCALATION_RULE_LIMIT_MESSAGE: &str =
+const FREE_PLAN_ESCALATION_RULE_LIMIT_MESSAGE: &str =
     "You can only create one escalation rule in free plan.";
 /// Where a create hands the schedules a rule pages the next person in the rotation of
 /// (`NEXT_IN_ROTATION_SCHEDULES_KEY`).

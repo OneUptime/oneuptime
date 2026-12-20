@@ -23,12 +23,14 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use hmac::{Hmac, Mac};
 use ou_admin::certificates::{EncryptionSecrets, ACME_ACCOUNT_KEY_RECORD_DOMAIN};
 use ou_http_kit::{node_tls_config, unanswered_code, unanswered_reason, CertificateCheck};
+#[cfg(any(test, feature = "testing"))]
 use parking_lot::RwLock;
 use rustls::sign::CertifiedKey;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+#[cfg(any(test, feature = "testing"))]
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
@@ -537,6 +539,7 @@ impl AcmeStorage for PgAcmeStorage {
 }
 
 /// In-memory [`AcmeStorage`] for unit and integration tests.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Default)]
 pub struct InMemoryAcmeStorage {
     account_key: RwLock<Option<String>>,
@@ -544,6 +547,7 @@ pub struct InMemoryAcmeStorage {
     certificates: RwLock<HashMap<String, StoredAcmeCertificate>>,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl InMemoryAcmeStorage {
     /// Creates an empty in-memory ACME storage.
     pub fn new() -> Self {
@@ -556,6 +560,7 @@ impl InMemoryAcmeStorage {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl AcmeStorage for InMemoryAcmeStorage {
     async fn load_account_key(&self) -> Result<Option<String>, TlsError> {

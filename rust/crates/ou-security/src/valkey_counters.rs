@@ -22,7 +22,7 @@ use fred::types::{Expiration, SetOptions, Value};
 /// seconds (`EXPIRE`) only when the key has no expiry yet (`TTL < 0`), so a
 /// disconnect can never leave a counter without an expiry and subsequent
 /// increments never extend the fixed window.
-pub const INCREMENT_COUNTER_SCRIPT: &str = concat!(
+const INCREMENT_COUNTER_SCRIPT: &str = concat!(
     "local count = redis.call('INCRBY', KEYS[1], ARGV[1])\n",
     "if redis.call('TTL', KEYS[1]) < 0 then\n",
     "  redis.call('EXPIRE', KEYS[1], ARGV[2])\n",
@@ -34,7 +34,7 @@ pub const INCREMENT_COUNTER_SCRIPT: &str = concat!(
 /// in seconds (`EXPIRE`) only when the key has no expiry yet (`TTL < 0`, e.g.
 /// when Valkey lost the key before rollback), so it is never left behind
 /// without an expiry.
-pub const DECREMENT_COUNTER_SCRIPT: &str = concat!(
+const DECREMENT_COUNTER_SCRIPT: &str = concat!(
     "local count = redis.call('DECRBY', KEYS[1], ARGV[1])\n",
     "if redis.call('TTL', KEYS[1]) < 0 then\n",
     "  redis.call('EXPIRE', KEYS[1], ARGV[2])\n",
@@ -49,7 +49,7 @@ pub const DECREMENT_COUNTER_SCRIPT: &str = concat!(
 /// `""` to add nothing; `ARGV[2]` and `ARGV[3]`: how many different values the address,
 /// and the addresses of its `/64` together, may present; `ARGV[4]`: a set's lifetime in
 /// seconds, given only by the request that made it. Answers `{refusedBy, wentOver}`.
-pub const DIFFERENT_VALUES_SCRIPT: &str = concat!(
+const DIFFERENT_VALUES_SCRIPT: &str = concat!(
     "if #KEYS > 1 and redis.call('SCARD', KEYS[2]) > tonumber(ARGV[3]) then\n",
     "  return {2, 0}\n",
     "end\n",
@@ -72,17 +72,17 @@ pub const DIFFERENT_VALUES_SCRIPT: &str = concat!(
 );
 
 /// What `countDifferent` throws for an empty value.
-pub const EMPTY_DIFFERENT_VALUE: &str = "An empty value cannot be counted as a different one";
+const EMPTY_DIFFERENT_VALUE: &str = "An empty value cannot be counted as a different one";
 
 /// What `countDifferent` throws for an answer its script never gives.
-pub const UNEXPECTED_DIFFERENT_VALUES_ANSWER: &str =
+const UNEXPECTED_DIFFERENT_VALUES_ANSWER: &str =
     "The different values counter answered something else";
 
 /// What `ClientRateLimitCounter.read` throws for a counter that holds no number.
-pub const NON_NUMERIC_COUNTER: &str = "Rate limit counter holds a non-numeric value";
+const NON_NUMERIC_COUNTER: &str = "Rate limit counter holds a non-numeric value";
 
 /// Why nothing was counted while the client is not connected.
-pub const NOT_CONNECTED: &str = "Valkey is not connected";
+const NOT_CONNECTED: &str = "Valkey is not connected";
 
 impl From<fred::error::Error> for RateLimitStoreError {
     fn from(error: fred::error::Error) -> Self {
@@ -112,7 +112,7 @@ fn count_of(n: i64) -> u64 {
 }
 
 /// How many requests `key` has counted so far (`GET`): none when it does not exist.
-pub async fn get_count(valkey: &Client, key: &str) -> Result<u64, RateLimitStoreError> {
+pub(crate) async fn get_count(valkey: &Client, key: &str) -> Result<u64, RateLimitStoreError> {
     let value: Option<String> = connected(valkey)?.get(key).await?;
     match value {
         None => Ok(0),
@@ -168,7 +168,7 @@ fn node_number(text: &str) -> Option<f64> {
 /// (`EXPIRE`) only when the key has no expiry yet, in one Lua script, so a
 /// disconnect can never leave a counter without an expiry and subsequent
 /// increments never extend the fixed window.
-pub async fn increment_by(
+pub(crate) async fn increment_by(
     valkey: &Client,
     key: &str,
     delta: u64,
@@ -188,7 +188,7 @@ pub async fn increment_by(
 /// Atomically takes `delta` back off `key` (`DECRBY`) and gives a counter with
 /// no expiry (such as one lost since it was counted) its expiry in one Lua
 /// script so it is never left behind without one.
-pub async fn decrement_by(
+pub(crate) async fn decrement_by(
     valkey: &Client,
     key: &str,
     delta: u64,
@@ -207,7 +207,7 @@ pub async fn decrement_by(
 
 /// Checks a client against the different values it presented, and adds `value`
 /// (`countDifferent`), in one `DIFFERENT_VALUES_SCRIPT`.
-pub async fn check_and_add_distinct(
+pub(crate) async fn check_and_add_distinct(
     valkey: &Client,
     address_key: &str,
     network_key: Option<&str>,
@@ -267,7 +267,7 @@ fn unexpected_answer() -> RateLimitStoreError {
 
 /// Claims `key` for `ttl_seconds`, holding `value` (`SET key value EX ttl NX`): true for
 /// the first claim, false while the key is held.
-pub async fn claim_once(
+pub(crate) async fn claim_once(
     valkey: &Client,
     key: &str,
     value: &str,
