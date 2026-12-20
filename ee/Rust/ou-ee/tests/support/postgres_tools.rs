@@ -104,8 +104,25 @@ printf '{DUMP}'
             &format!(
                 r#"
 [ "$1" = "--version" ] && echo "pg_restore (PostgreSQL) 18.1" && exit 0
-[ "$1" = "--list" ] && echo "1; 1259 16384 TABLE public Project postgres" && exit 0
+validate_archive() {{
+  file="$1"
+  if [ ! -f "$file" ]; then
+    echo "pg_restore: error: could not open input file \"$file\": No such file or directory" >&2
+    exit 1
+  fi
+  if [ "$(head -c 5 "$file" 2>/dev/null)" != "PGDMP" ]; then
+    echo "pg_restore: error: input file does not appear to be a valid archive" >&2
+    exit 1
+  fi
+}}
+if [ "$1" = "--list" ]; then
+  validate_archive "$2"
+  echo "1; 1259 16384 TABLE public Project postgres"
+  exit 0
+fi
 database="${{1#--dbname=}}"
+dump="${{@: -1}}"
+validate_archive "$dump"
 exec 3<>/dev/tcp/127.0.0.1/{port}
 printf 'GET /fill?database=%s HTTP/1.0\r\n\r\n' "$database" >&3
 answer="$(cat <&3)"

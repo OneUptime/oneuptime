@@ -22,10 +22,12 @@ use chrono::{Duration as ChronoDuration, Utc};
 use fake_clickhouse::status;
 use fred::interfaces::KeysInterface;
 use ou_ee::backup_postgres::{suffixed_database_name, PostgresDatabases};
+use ou_ee::postgres_tools::{restore_dump, verify_dump, PostgresToolEnvironment};
 use ou_ee::restore_runner::{clear_cached_permissions, RestoreState};
-use postgres_tools::database_of;
+use postgres_tools::{database_of, PostgresTools};
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool};
+use std::path::Path;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -1061,5 +1063,55 @@ async fn a_switch_that_fails_half_way_keeps_the_live_database_as_it_was() -> Tes
     assert_eq!(database, live);
     assert_eq!(projects(&pool).await?, vec!["Shop"]);
     databases.drop(&aside).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_restore_test_tools_reject_missing_or_corrupted_archives() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let tools = PostgresTools::new(&pool, 0.0).await?;
+    let (_, bin_dir) = tools.setting();
+    let pg_restore = Path::new(&bin_dir).join("pg_restore");
+    let pg_cfg = ou_config::DatastoreConfig::from_env(&ou_config::EnvSource::from_pairs([
+        ("DATABASE_HOST", "127.0.0.1"),
+        ("DATABASE_PORT", "5432"),
+        ("DATABASE_USERNAME", "postgres"),
+        ("DATABASE_PASSWORD", ""),
+        ("DATABASE_NAME", &database_of(&pool)),
+    ]))
+    .postgres;
+    let env = PostgresToolEnvironment::new(&pg_cfg)?;
+    let scratch = tempfile::TempDir::new()?;
+    let missing = scratch.path().join("missing.dump");
+    let corrupt = scratch.path().join("corrupt.dump");
+    std::fs::write(&corrupt, b"not-a-pg-custom-archive")?;
+
+    let missing_list = verify_dump(&pg_restore, &missing, &env).await;
+    assert!(
+        missing_list
+            .as_ref()
+            .is_err_and(|err| err.contains("could not open input file")),
+        "expected missing archive failure, got {missing_list:?}"
+    );
+    let corrupt_list = verify_dump(&pg_restore, &corrupt, &env).await;
+    assert!(
+        corrupt_list
+            .as_ref()
+            .is_err_and(|err| err.contains("does not appear to be a valid archive")),
+        "expected invalid archive failure on --list, got {corrupt_list:?}"
+    );
+    let corrupt_restore = restore_dump(&pg_restore, &corrupt, "unused_target", &env).await;
+    assert!(
+        corrupt_restore
+            .as_ref()
+            .is_err_and(|err| err.contains("does not appear to be a valid archive")),
+        "expected invalid archive failure on restore, got {corrupt_restore:?}"
+    );
+    assert!(
+        tools.restored_into().is_empty(),
+        "corrupted archive must never trigger database restore"
+    );
     Ok(())
 }

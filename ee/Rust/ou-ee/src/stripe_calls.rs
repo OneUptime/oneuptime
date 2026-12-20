@@ -58,7 +58,7 @@ pub struct StripeInvoiceEmailDetails {
 pub const PAYMENT_METHOD_TYPES: [&str; 4] = ["card", "sepa_debit", "us_bank_account", "bacs_debit"];
 /// The customer metadata that keeps when its metered usage starts to be
 /// billed (`METERED_BILLING_START_METADATA_KEY`).
-pub const METERED_BILLING_START_METADATA_KEY: &str = "oneuptime_pay_as_you_go_started_at";
+const METERED_BILLING_START_METADATA_KEY: &str = "oneuptime_pay_as_you_go_started_at";
 /// Subscription statuses that are over: their payment method is never
 /// touched (`FINISHED_SUBSCRIPTION_STATUSES`).
 const FINISHED_SUBSCRIPTION_STATUSES: [&str; 2] = ["canceled", "incomplete_expired"];

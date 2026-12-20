@@ -459,7 +459,7 @@ impl CloudMarketplaceBilling<'_> {
     /// every purchase - whatever has happened to it since - with a report still
     /// waiting to be confirmed. A purchase whose report failed does not stop the
     /// others; the run says how many failed.
-    pub async fn report_all(
+    pub(crate) async fn report_all(
         &self,
         job_name: &str,
         deadline: &JobDeadline,
@@ -498,7 +498,7 @@ impl CloudMarketplaceBilling<'_> {
 
     /// The purchase's waiting reports, then the period since its last report
     /// (`reportForPurchase`), under the purchase's report lock.
-    pub async fn report_for_purchase(
+    pub(crate) async fn report_for_purchase(
         &self,
         purchase: &MarketplacePurchase,
         is_final: bool,
@@ -728,7 +728,7 @@ impl CloudMarketplaceBilling<'_> {
     /// The plan's per-user monthly price (`getSeatPricePerMonth`): whatever plan ID
     /// the project is on, as a marketplace bills month to month; nothing for a plan
     /// priced by agreement.
-    pub fn seat_price_per_month(&self, plan_id: Option<&str>) -> f64 {
+    pub(crate) fn seat_price_per_month(&self, plan_id: Option<&str>) -> f64 {
         plan_id
             .and_then(|plan_id| self.plans.by_id(plan_id))
             .filter(|plan| !plan.is_custom_pricing())
@@ -1281,7 +1281,7 @@ impl CloudMarketplaceBilling<'_> {
     /// (`syncAll`), so one whose webhook or event never arrived still ends, or
     /// resumes, within a day. Every marketplace API rate-limits: a quarter of a
     /// second between purchases.
-    pub async fn sync_all(
+    pub(crate) async fn sync_all(
         &self,
         job_name: &str,
         deadline: &JobDeadline,
@@ -1309,7 +1309,7 @@ impl CloudMarketplaceBilling<'_> {
 
     /// One purchase read back (`syncPurchase`): billed for what it used when the
     /// marketplace says it ended, then written down.
-    pub async fn sync_purchase(&self, purchase: &MarketplacePurchase) -> Result<(), String> {
+    pub(crate) async fn sync_purchase(&self, purchase: &MarketplacePurchase) -> Result<(), String> {
         let Some(adapter) = self.adapters.get(purchase.marketplace) else {
             return Ok(());
         };
@@ -1332,7 +1332,7 @@ impl CloudMarketplaceBilling<'_> {
     /// A new status and facts for a purchase on record (`updatePurchase`): only the
     /// columns the marketplace spoke of change, and a new status reaches the linked
     /// project at once.
-    pub async fn update_purchase(
+    pub(crate) async fn update_purchase(
         &self,
         purchase: &MarketplacePurchase,
         facts: &MarketplacePurchaseFacts,
