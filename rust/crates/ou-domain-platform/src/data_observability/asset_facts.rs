@@ -6,7 +6,7 @@
 
 use crate::data_observability::metric_rows::MetricDefinition;
 use chrono::{DateTime, Duration, Utc};
-use ou_database_agent::check_types::asset_kind;
+pub use ou_database_agent::check_types::asset_kind;
 use ou_database_agent::js::utf16_prefix;
 use ou_database_agent::work::DatabaseAgentColumn;
 use serde_json::Value;
@@ -19,6 +19,9 @@ pub type DataAssetColumn = DatabaseAgentColumn;
 pub const MAX_COLUMNS_PER_DATA_ASSET: usize = 1600;
 /// The longest column name kept.
 pub const MAX_COLUMN_NAME_LENGTH: usize = 256;
+/// Days without reads after which a table is considered unused (`UNUSED_AFTER_DAYS`).
+pub const UNUSED_AFTER_DAYS: i64 = 90;
+
 /// The longest column type kept.
 pub const MAX_COLUMN_TYPE_LENGTH: usize = 128;
 

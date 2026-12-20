@@ -40,6 +40,13 @@ const ENGINES_BILLED_BY_BYTES: [&str; 2] = ["bigquery", "athena"];
 /// Why a check of a dropped table does not run.
 pub const TABLE_GONE_REFUSAL: &str = "The table is no longer in its database.";
 
+/// Optional limits enforced while executing one check aggregate (`DataCheckLimits`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CheckLimits {
+    /// The most bytes the check may scan, where the warehouse bills by bytes scanned.
+    pub max_bytes_scanned: Option<u64>,
+}
+
 /// One check to run at a collection: its statement, built by the server.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlannedDataCheck {
