@@ -142,29 +142,30 @@ async fn seed_connection(
     Ok(id)
 }
 
-async fn seed_run(
-    pool: &PgPool,
+struct SeedRun<'a> {
     project: Uuid,
     case_id: Uuid,
-    playbook_name: &str,
-    action: &str,
+    playbook_name: &'a str,
+    action: &'a str,
     connection_id: Uuid,
-    entity_type: &str,
-    target_value: &str,
-) -> TestResult<Uuid> {
+    entity_type: &'a str,
+    target_value: &'a str,
+}
+
+async fn seed_run(pool: &PgPool, spec: SeedRun<'_>) -> TestResult<Uuid> {
     let run_id = Uuid::new_v4();
     let steps = json!([{
         "id": "step-1",
-        "action": action,
-        "config": { "connectionId": connection_id.to_string() },
+        "action": spec.action,
+        "config": { "connectionId": spec.connection_id.to_string() },
     }]);
     let step_results = json!([{
         "stepId": "step-1",
-        "action": action,
+        "action": spec.action,
         "status": "Succeeded",
         "targets": [{
-            "type": entity_type,
-            "value": target_value,
+            "type": spec.entity_type,
+            "value": spec.target_value,
             "reason": "Grouped On",
             "state": "Done",
             "detail": "contained",
@@ -177,9 +178,9 @@ async fn seed_run(
            VALUES ($1, 1, $2, $3, $4, 'Manual', 'Succeeded', 1, $5, $6)"#,
     )
     .bind(run_id)
-    .bind(project)
-    .bind(case_id)
-    .bind(playbook_name)
+    .bind(spec.project)
+    .bind(spec.case_id)
+    .bind(spec.playbook_name)
     .bind(steps)
     .bind(step_results)
     .execute(pool)
@@ -250,7 +251,9 @@ async fn undo_releases_contained_targets_across_all_six_products_and_refuses_inv
             return status_json(500, json!({ "errorSummary": "Okta temporary outage" }));
         }
         if req.url.contains("okta.com") && req.method == Method::GET {
-            ok_json(json!({ "id": "00u-1", "status": "SUSPENDED", "profile": { "login": "alice@acme.com" } }))
+            ok_json(
+                json!({ "id": "00u-1", "status": "SUSPENDED", "profile": { "login": "alice@acme.com" } }),
+            )
         } else if req.url.ends_with("/oauth2/token")
             || req.url.contains("/oauth2/v2.0/token")
             || req.url == "https://oauth2.googleapis.com/token"
@@ -263,9 +266,13 @@ async fn undo_releases_contained_targets_across_all_six_products_and_refuses_inv
         } else if req.method == Method::POST && req.url.ends_with("/v1/auth") {
             ok_json(json!({ "token": { "token": "nv-tok" } }))
         } else if req.method == Method::GET && req.url.contains("/v1/workload?") {
-            ok_json(json!({ "workloads": [{ "id": "pod-1", "name": "api", "domain": "prod", "state": "quarantined" }] }))
+            ok_json(
+                json!({ "workloads": [{ "id": "pod-1", "name": "api", "domain": "prod", "state": "quarantined" }] }),
+            )
         } else if req.url.contains("graph.microsoft.com") && req.method == Method::GET {
-            ok_json(json!({ "id": "eid-1", "userPrincipalName": "alice@acme.com", "accountEnabled": false }))
+            ok_json(
+                json!({ "id": "eid-1", "userPrincipalName": "alice@acme.com", "accountEnabled": false }),
+            )
         } else if req.url.contains("admin.googleapis.com") && req.method == Method::GET {
             ok_json(json!({ "id": "gw-1", "primaryEmail": "alice@acme.com", "suspended": true }))
         } else {
@@ -370,25 +377,63 @@ async fn undo_releases_contained_targets_across_all_six_products_and_refuses_inv
 
     // Exercise all 6 external product undo flows.
     let cases = [
-        ("Suspend Okta User", okta_conn, "User", "alice@acme.com", "unsuspended"),
-        ("Contain CrowdStrike Host", cs_conn, "Host", "web-01", "containment lifted"),
-        ("Isolate Defender Device", def_conn, "Host", "web-01", "released from isolation"),
-        ("Quarantine NeuVector Workload", nv_conn, "Container", "prod/api", "released from quarantine"),
-        ("Disable Entra ID User", entra_conn, "User", "alice@acme.com", "enabled"),
-        ("Suspend Google Workspace User", gw_conn, "User", "alice@acme.com", "unsuspended"),
+        (
+            "Suspend Okta User",
+            okta_conn,
+            "User",
+            "alice@acme.com",
+            "unsuspended",
+        ),
+        (
+            "Contain CrowdStrike Host",
+            cs_conn,
+            "Host",
+            "web-01",
+            "containment lifted",
+        ),
+        (
+            "Isolate Defender Device",
+            def_conn,
+            "Host",
+            "web-01",
+            "released from isolation",
+        ),
+        (
+            "Quarantine NeuVector Workload",
+            nv_conn,
+            "Container",
+            "prod/api",
+            "released from quarantine",
+        ),
+        (
+            "Disable Entra ID User",
+            entra_conn,
+            "User",
+            "alice@acme.com",
+            "enabled",
+        ),
+        (
+            "Suspend Google Workspace User",
+            gw_conn,
+            "User",
+            "alice@acme.com",
+            "unsuspended",
+        ),
     ];
 
     let mut okta_run = Uuid::nil();
     for (action, conn, kind, value, expected_detail) in cases {
         let run_id = seed_run(
             &pool,
-            project,
-            case_id,
-            "Account containment",
-            action,
-            conn,
-            kind,
-            value,
+            SeedRun {
+                project,
+                case_id,
+                playbook_name: "Account containment",
+                action,
+                connection_id: conn,
+                entity_type: kind,
+                target_value: value,
+            },
         )
         .await?;
         if action == "Suspend Okta User" {
@@ -402,7 +447,12 @@ async fn undo_releases_contained_targets_across_all_six_products_and_refuses_inv
             &json!({ "stepId": "step-1", "value": value }),
         )
         .await?;
-        assert_eq!(resp.status, StatusCode::OK, "action={action} body={:?}", resp.json());
+        assert_eq!(
+            resp.status,
+            StatusCode::OK,
+            "action={action} body={:?}",
+            resp.json()
+        );
         let body = resp.json()?;
         assert_eq!(body["state"], "Undone");
         assert_eq!(body["detail"], expected_detail);
@@ -432,13 +482,27 @@ async fn undo_releases_contained_targets_across_all_six_products_and_refuses_inv
 
     // Verify all 6 external release HTTP calls actually went out (including NeuVector session close).
     let calls = transport.recorded();
-    assert!(calls.iter().any(|(m, u, _)| m == "POST" && u.ends_with("/users/00u-1/lifecycle/unsuspend")));
-    assert!(calls.iter().any(|(m, u, _)| m == "POST" && u.contains("action_name=lift_containment")));
-    assert!(calls.iter().any(|(m, u, b)| m == "POST" && u.ends_with("/api/machines/m-1/unisolate") && b.contains("SEC-7")));
-    assert!(calls.iter().any(|(m, u, b)| m == "PATCH" && u.ends_with("/v1/workload/pod-1") && b.contains("\"quarantine\":false")));
-    assert!(calls.iter().any(|(m, u, _)| m == "DELETE" && u.ends_with("/v1/auth")));
-    assert!(calls.iter().any(|(m, u, b)| m == "PATCH" && u.ends_with("/v1.0/users/eid-1") && b.contains("\"accountEnabled\":true")));
-    assert!(calls.iter().any(|(m, u, b)| m == "PUT" && u.ends_with("/users/gw-1") && b.contains("\"suspended\":false")));
+    assert!(calls
+        .iter()
+        .any(|(m, u, _)| m == "POST" && u.ends_with("/users/00u-1/lifecycle/unsuspend")));
+    assert!(calls
+        .iter()
+        .any(|(m, u, _)| m == "POST" && u.contains("action_name=lift_containment")));
+    assert!(calls.iter().any(|(m, u, b)| m == "POST"
+        && u.ends_with("/api/machines/m-1/unisolate")
+        && b.contains("SEC-7")));
+    assert!(calls.iter().any(|(m, u, b)| m == "PATCH"
+        && u.ends_with("/v1/workload/pod-1")
+        && b.contains("\"quarantine\":false")));
+    assert!(calls
+        .iter()
+        .any(|(m, u, _)| m == "DELETE" && u.ends_with("/v1/auth")));
+    assert!(calls.iter().any(|(m, u, b)| m == "PATCH"
+        && u.ends_with("/v1.0/users/eid-1")
+        && b.contains("\"accountEnabled\":true")));
+    assert!(calls.iter().any(|(m, u, b)| m == "PUT"
+        && u.ends_with("/users/gw-1")
+        && b.contains("\"suspended\":false")));
 
     // Already undone target refuses with 400.
     let again = send_json(
@@ -458,13 +522,15 @@ async fn undo_releases_contained_targets_across_all_six_products_and_refuses_inv
     // Non-reversible action (`End Okta Sessions`) refuses cleanly.
     let non_rev_run = seed_run(
         &pool,
-        project,
-        case_id,
-        "Sessions",
-        "End Okta Sessions",
-        okta_conn,
-        "User",
-        "alice@acme.com",
+        SeedRun {
+            project,
+            case_id,
+            playbook_name: "Sessions",
+            action: "End Okta Sessions",
+            connection_id: okta_conn,
+            entity_type: "User",
+            target_value: "alice@acme.com",
+        },
     )
     .await?;
     let non_rev = send_json(
@@ -484,13 +550,15 @@ async fn undo_releases_contained_targets_across_all_six_products_and_refuses_inv
     // Missing connection refuses in Node's exact words.
     let missing_conn_run = seed_run(
         &pool,
-        project,
-        case_id,
-        "Missing conn",
-        "Suspend Okta User",
-        Uuid::new_v4(),
-        "User",
-        "alice@acme.com",
+        SeedRun {
+            project,
+            case_id,
+            playbook_name: "Missing conn",
+            action: "Suspend Okta User",
+            connection_id: Uuid::new_v4(),
+            entity_type: "User",
+            target_value: "alice@acme.com",
+        },
     )
     .await?;
     let missing_resp = send_json(
@@ -511,13 +579,15 @@ async fn undo_releases_contained_targets_across_all_six_products_and_refuses_inv
     *fail_okta.lock() = true;
     let err_run = seed_run(
         &pool,
-        project,
-        case_id,
-        "Outage",
-        "Suspend Okta User",
-        okta_conn,
-        "User",
-        "alice@acme.com",
+        SeedRun {
+            project,
+            case_id,
+            playbook_name: "Outage",
+            action: "Suspend Okta User",
+            connection_id: okta_conn,
+            entity_type: "User",
+            target_value: "alice@acme.com",
+        },
     )
     .await?;
     let err_resp = send_json(
@@ -529,18 +599,20 @@ async fn undo_releases_contained_targets_across_all_six_products_and_refuses_inv
     )
     .await?;
     assert_eq!(err_resp.status, StatusCode::BAD_REQUEST);
-    let err_msg = err_resp.json()?["message"].as_str().unwrap_or("").to_owned();
+    let err_msg = err_resp.json()?["message"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
     assert!(
         err_msg.starts_with("Unsuspend the user in Okta did not work for alice@acme.com:")
             && err_msg.contains("Okta temporary outage"),
         "err_msg={err_msg}"
     );
-    let step_results: Value = sqlx::query_scalar(
-        r#"SELECT "stepResults" FROM "SecurityPlaybookRun" WHERE "_id" = $1"#,
-    )
-    .bind(err_run)
-    .fetch_one(&pool)
-    .await?;
+    let step_results: Value =
+        sqlx::query_scalar(r#"SELECT "stepResults" FROM "SecurityPlaybookRun" WHERE "_id" = $1"#)
+            .bind(err_run)
+            .fetch_one(&pool)
+            .await?;
     assert_eq!(step_results[0]["targets"][0]["state"], "Done");
 
     Ok(())

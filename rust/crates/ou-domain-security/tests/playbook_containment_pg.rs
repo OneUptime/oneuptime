@@ -165,8 +165,20 @@ async fn setup_world(pool: &PgPool) -> TestResult<World> {
     .await?;
 
     for (id, name, email, team, perm) in [
-        (ana, "Ana Admin", "ana@acme.com", team_admin, "SecurityAdmin"),
-        (ben, "Ben Approver", "ben@acme.com", team_member, "SecurityMember"),
+        (
+            ana,
+            "Ana Admin",
+            "ana@acme.com",
+            team_admin,
+            "SecurityAdmin",
+        ),
+        (
+            ben,
+            "Ben Approver",
+            "ben@acme.com",
+            team_member,
+            "SecurityMember",
+        ),
     ] {
         sqlx::query(
             r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
@@ -348,7 +360,10 @@ impl World {
         let data = Map::from_iter([
             ("projectId".to_owned(), json!(self.project.to_string())),
             ("securityCaseId".to_owned(), json!(case_id.to_string())),
-            ("securityPlaybookId".to_owned(), json!(playbook_id.to_string())),
+            (
+                "securityPlaybookId".to_owned(),
+                json!(playbook_id.to_string()),
+            ),
         ]);
         let row = self
             .deps
@@ -371,11 +386,18 @@ impl World {
         .bind(run_id)
         .fetch_one(&self.pool)
         .await?;
-        let results = row.2.and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        let results = row
+            .2
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
         Ok((row.0, i64::from(row.1), results, row.3))
     }
 
-    async fn feed_lines(&self, case_id: Uuid, event_type: &str) -> TestResult<Vec<(String, Option<String>)>> {
+    async fn feed_lines(
+        &self,
+        case_id: Uuid,
+        event_type: &str,
+    ) -> TestResult<Vec<(String, Option<String>)>> {
         let rows: Vec<(String, Option<String>)> = sqlx::query_as(
             r#"SELECT "feedInfoInMarkdown", "moreInformationInMarkdown"
                FROM "SecurityCaseFeed"
@@ -474,9 +496,13 @@ async fn okta_suspend_approval_narrowing_protected_already_done_end_sessions_and
 
     let transport = ScriptedTransport::new(|req| {
         if req.method == Method::GET && req.url.ends_with("/users/alice%40acme.com") {
-            ok_json(json!({ "id": "00u-alice", "status": "ACTIVE", "profile": { "login": "alice@acme.com" } }))
+            ok_json(
+                json!({ "id": "00u-alice", "status": "ACTIVE", "profile": { "login": "alice@acme.com" } }),
+            )
         } else if req.method == Method::GET && req.url.ends_with("/users/bob%40acme.com") {
-            ok_json(json!({ "id": "00u-bob", "status": "ACTIVE", "profile": { "login": "bob@acme.com" } }))
+            ok_json(
+                json!({ "id": "00u-bob", "status": "ACTIVE", "profile": { "login": "bob@acme.com" } }),
+            )
         } else {
             ok_json(json!({}))
         }
@@ -514,7 +540,10 @@ async fn okta_suspend_approval_narrowing_protected_already_done_end_sessions_and
     let (status, index, results, _) = w.run_row(run_id).await?;
     assert_eq!(status, "Waiting for Approval");
     assert_eq!(index, 0);
-    assert!(transport.recorded().is_empty(), "must not call Okta before approval");
+    assert!(
+        transport.recorded().is_empty(),
+        "must not call Okta before approval"
+    );
     let proposed: Vec<&str> = results[0]["targets"]
         .as_array()
         .into_iter()
@@ -546,13 +575,14 @@ async fn okta_suspend_approval_narrowing_protected_already_done_end_sessions_and
             targets: Some(&kept),
             expected: None,
             from: None,
+            audit: None,
         },
     )
     .await?;
 
     // Second pass via SecurityResponseExecutor (exercising the real worker job handler too).
-    let executor = SecurityResponseExecutor::new(w.deps.clone())
-        .with_containment_transport(transport.clone());
+    let executor =
+        SecurityResponseExecutor::new(w.deps.clone()).with_containment_transport(transport.clone());
     let spec = find_job_spec(RUN_PLAYBOOK_JOB, false).ok_or("RunPlaybook spec")?;
     let ctx = WorkerJobContext::new(
         RUN_PLAYBOOK_JOB,
@@ -588,9 +618,12 @@ async fn okta_suspend_approval_narrowing_protected_already_done_end_sessions_and
     assert!(calls
         .iter()
         .any(|(m, u, _)| m == "POST" && u.ends_with("/users/00u-alice/lifecycle/suspend")));
-    assert!(calls
-        .iter()
-        .any(|(m, u, _)| m == "DELETE" && u.contains("/users/00u-alice/sessions?oauthTokens=true")));
+    assert!(
+        calls
+            .iter()
+            .any(|(m, u, _)| m == "DELETE"
+                && u.contains("/users/00u-alice/sessions?oauthTokens=true"))
+    );
     // Step 3: Unsuspend saw ACTIVE (from our mock GET) -> AlreadyDone ("not suspended")!
     assert_eq!(results[2]["status"], "Succeeded");
     assert_eq!(results[2]["targets"][0]["state"], "Already Done");
@@ -602,11 +635,22 @@ async fn okta_suspend_approval_narrowing_protected_already_done_end_sessions_and
     // Timeline recorded ResponseAction lines with bulleted target details, and queued step check.
     let feed = w.feed_lines(case_id, "ResponseAction").await?;
     assert!(feed.len() >= 3, "feed={feed:?}");
-    assert!(feed[0].0.contains("Suspend the user in Okta: done for `alice@acme.com`."));
+    assert!(feed[0]
+        .0
+        .contains("Suspend the user in Okta: done for `alice@acme.com`."));
     let details = feed[0].1.as_deref().unwrap_or("");
-    assert!(details.contains("`alice@acme.com`: suspended"), "details={details}");
-    assert!(details.contains("`bob@acme.com`: left out by the approver"), "details={details}");
-    assert!(details.contains("`ceo@acme.com`: protected"), "details={details}");
+    assert!(
+        details.contains("`alice@acme.com`: suspended"),
+        "details={details}"
+    );
+    assert!(
+        details.contains("`bob@acme.com`: left out by the approver"),
+        "details={details}"
+    );
+    assert!(
+        details.contains("`ceo@acme.com`: protected"),
+        "details={details}"
+    );
     assert!(w.queued_jobs(STEP_CHECK_JOB).await? >= 1);
 
     Ok(())
@@ -702,12 +746,15 @@ async fn crowdstrike_and_defender_contain_isolate_selective_and_release_hosts() 
     assert_eq!(results[0]["targets"][0]["detail"], "contained");
     assert_eq!(results[1]["targets"][0]["detail"], "isolated (selective)");
     assert_eq!(results[2]["targets"][0]["detail"], "containment lifted");
-    assert_eq!(results[3]["targets"][0]["detail"], "released from isolation");
+    assert_eq!(
+        results[3]["targets"][0]["detail"],
+        "released from isolation"
+    );
 
     let calls = transport.recorded();
-    assert!(calls
-        .iter()
-        .any(|(m, u, b)| m == "POST" && u.contains("action_name=contain") && b.contains("aid-web-1")));
+    assert!(calls.iter().any(|(m, u, b)| m == "POST"
+        && u.contains("action_name=contain")
+        && b.contains("aid-web-1")));
     assert!(calls.iter().any(|(m, u, b)| m == "POST"
         && u.ends_with("/api/machines/m-web-1/isolate")
         && b.contains("\"IsolationType\":\"Selective\"")
@@ -749,9 +796,13 @@ async fn neuvector_entra_id_google_workspace_and_failure_stops_run() -> TestResu
         if req.method == Method::POST && req.url.ends_with("/v1/auth") {
             ok_json(json!({ "token": { "token": "nv-sess-1" } }))
         } else if req.method == Method::GET && req.url.ends_with("/v1/workload/abcdef123456") {
-            ok_json(json!({ "workload": { "id": "abcdef123456", "name": "app", "domain": "prod", "state": "discover", "share_ns_with": "pod-uid-9" } }))
+            ok_json(
+                json!({ "workload": { "id": "abcdef123456", "name": "app", "domain": "prod", "state": "discover", "share_ns_with": "pod-uid-9" } }),
+            )
         } else if req.method == Method::GET && req.url.ends_with("/v1/workload/pod-uid-9") {
-            ok_json(json!({ "workload": { "id": "pod-uid-9", "name": "api-pod", "domain": "prod", "state": "discover" } }))
+            ok_json(
+                json!({ "workload": { "id": "pod-uid-9", "name": "api-pod", "domain": "prod", "state": "discover" } }),
+            )
         } else {
             ok_json(json!({}))
         }
@@ -784,9 +835,9 @@ async fn neuvector_entra_id_google_workspace_and_failure_stops_run() -> TestResu
     assert_eq!(results[1]["targets"][0]["state"], "Already Done");
     assert_eq!(results[1]["targets"][0]["detail"], "not quarantined");
     let nv_calls = nv_transport.recorded();
-    assert!(nv_calls
-        .iter()
-        .any(|(m, u, b)| m == "PATCH" && u.ends_with("/v1/workload/pod-uid-9") && b.contains("\"quarantine\":true")));
+    assert!(nv_calls.iter().any(|(m, u, b)| m == "PATCH"
+        && u.ends_with("/v1/workload/pod-uid-9")
+        && b.contains("\"quarantine\":true")));
     assert!(nv_calls
         .iter()
         .any(|(m, u, _)| m == "DELETE" && u.ends_with("/v1/auth")));
@@ -824,7 +875,12 @@ async fn neuvector_entra_id_google_workspace_and_failure_stops_run() -> TestResu
                     json!({ "connectionId": nv_conn.to_string() }),
                     Some(false),
                 ),
-                step_json("after", "Add Case Note", json!({ "note": "Should not run" }), None),
+                step_json(
+                    "after",
+                    "Add Case Note",
+                    json!({ "note": "Should not run" }),
+                    None
+                ),
             ]),
         )
         .await?;
@@ -832,7 +888,9 @@ async fn neuvector_entra_id_google_workspace_and_failure_stops_run() -> TestResu
     execute_run_with(&w.deps, ambig_run, Some(ambig_transport.clone()), None).await?;
     let (status, _, results, err) = w.run_row(ambig_run).await?;
     assert_eq!(status, "Failed");
-    assert!(err.unwrap_or_default().contains("matches 2 pods (prod, staging)"));
+    assert!(err
+        .unwrap_or_default()
+        .contains("matches 2 pods (prod, staging)"));
     assert_eq!(results[1]["status"], "Pending");
 
     // 3. Microsoft Entra ID (mail fallback) + Google Workspace (when openssl generates test RSA key).
@@ -860,9 +918,14 @@ async fn neuvector_entra_id_google_workspace_and_failure_stops_run() -> TestResu
         if req.url.contains("/oauth2/v2.0/token") {
             ok_json(json!({ "access_token": "e-tok" }))
         } else if req.method == Method::GET && req.url.contains("/users/dana%40acme.com") {
-            status_json(404, json!({ "error": { "code": "Request_ResourceNotFound" } }))
+            status_json(
+                404,
+                json!({ "error": { "code": "Request_ResourceNotFound" } }),
+            )
         } else if req.method == Method::GET && req.url.contains("filter=mail") {
-            ok_json(json!({ "value": [{ "id": "eid-dana", "userPrincipalName": "dana_ext@acme.onmicrosoft.com", "accountEnabled": true }] }))
+            ok_json(
+                json!({ "value": [{ "id": "eid-dana", "userPrincipalName": "dana_ext@acme.onmicrosoft.com", "accountEnabled": true }] }),
+            )
         } else {
             ok_json(json!({}))
         }
@@ -871,9 +934,24 @@ async fn neuvector_entra_id_google_workspace_and_failure_stops_run() -> TestResu
         .create_playbook(
             "Entra Containment",
             json!([
-                step_json("e-dis", "Disable Entra ID User", json!({ "connectionId": entra_conn.to_string() }), Some(false)),
-                step_json("e-out", "Sign Out Entra ID User", json!({ "connectionId": entra_conn.to_string() }), Some(false)),
-                step_json("e-en", "Enable Entra ID User", json!({ "connectionId": entra_conn.to_string() }), Some(false)),
+                step_json(
+                    "e-dis",
+                    "Disable Entra ID User",
+                    json!({ "connectionId": entra_conn.to_string() }),
+                    Some(false)
+                ),
+                step_json(
+                    "e-out",
+                    "Sign Out Entra ID User",
+                    json!({ "connectionId": entra_conn.to_string() }),
+                    Some(false)
+                ),
+                step_json(
+                    "e-en",
+                    "Enable Entra ID User",
+                    json!({ "connectionId": entra_conn.to_string() }),
+                    Some(false)
+                ),
             ]),
         )
         .await?;
@@ -891,7 +969,13 @@ async fn neuvector_entra_id_google_workspace_and_failure_stops_run() -> TestResu
 
     // 4. Google Workspace end-to-end when openssl is available to mint an ephemeral test RSA key.
     if let Ok(output) = Command::new("openssl")
-        .args(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"])
+        .args([
+            "genpkey",
+            "-algorithm",
+            "RSA",
+            "-pkeyopt",
+            "rsa_keygen_bits:2048",
+        ])
         .output()
     {
         if output.status.success() {
@@ -915,7 +999,9 @@ async fn neuvector_entra_id_google_workspace_and_failure_stops_run() -> TestResu
                 if req.url == "https://oauth2.googleapis.com/token" {
                     ok_json(json!({ "access_token": "gw-tok" }))
                 } else if req.method == Method::GET && req.url.contains("/users/dana%40acme.com") {
-                    ok_json(json!({ "id": "gw-1", "primaryEmail": "dana@acme.com", "suspended": false }))
+                    ok_json(
+                        json!({ "id": "gw-1", "primaryEmail": "dana@acme.com", "suspended": false }),
+                    )
                 } else {
                     ok_json(json!({}))
                 }
@@ -924,9 +1010,24 @@ async fn neuvector_entra_id_google_workspace_and_failure_stops_run() -> TestResu
                 .create_playbook(
                     "Workspace Containment",
                     json!([
-                        step_json("g-sus", "Suspend Google Workspace User", json!({ "connectionId": gw_conn.to_string() }), Some(false)),
-                        step_json("g-out", "Sign Out Google Workspace User", json!({ "connectionId": gw_conn.to_string() }), Some(false)),
-                        step_json("g-un", "Unsuspend Google Workspace User", json!({ "connectionId": gw_conn.to_string() }), Some(false)),
+                        step_json(
+                            "g-sus",
+                            "Suspend Google Workspace User",
+                            json!({ "connectionId": gw_conn.to_string() }),
+                            Some(false)
+                        ),
+                        step_json(
+                            "g-out",
+                            "Sign Out Google Workspace User",
+                            json!({ "connectionId": gw_conn.to_string() }),
+                            Some(false)
+                        ),
+                        step_json(
+                            "g-un",
+                            "Unsuspend Google Workspace User",
+                            json!({ "connectionId": gw_conn.to_string() }),
+                            Some(false)
+                        ),
                     ]),
                 )
                 .await?;
@@ -1209,8 +1310,18 @@ async fn data_store_response_blocks_public_access_revokes_sharing_and_skips_publ
         .create_playbook(
             "Close Data Stores",
             json!([
-                step_json("block-pub", "Block Data Store Public Access", json!({}), Some(false)),
-                step_json("revoke-share", "Revoke Data Store Sharing", json!({}), Some(false)),
+                step_json(
+                    "block-pub",
+                    "Block Data Store Public Access",
+                    json!({}),
+                    Some(false)
+                ),
+                step_json(
+                    "revoke-share",
+                    "Revoke Data Store Sharing",
+                    json!({}),
+                    Some(false)
+                ),
             ]),
         )
         .await?;
@@ -1288,7 +1399,10 @@ async fn data_store_response_blocks_public_access_revokes_sharing_and_skips_publ
     let (status, _, results, _) = w.run_row(run3).await?;
     assert_eq!(status, "Succeeded");
     assert_eq!(results[0]["status"], "Skipped");
-    assert_eq!(results[0]["message"], json!("The case names no data store."));
+    assert_eq!(
+        results[0]["message"],
+        json!("The case names no data store.")
+    );
 
     server_handle.abort();
     Ok(())

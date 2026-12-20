@@ -1,14 +1,16 @@
 //! What each step of a playbook does (`SecurityPlaybookActions.ts`). Every step acts as OneUptime
 //! itself on the case's own project: each record it names is looked up within that project.
 //!
-//! This server takes the steps that change the case - assign it, set its priority or status, add
-//! a note, labels or tasks - those that look into it ([`super::investigate`]: threat intel, entity
-//! activity), the ones that escalate it ([`super::escalate`]: a page, an incident), a status page
-//! announcement ([`super::respond`]), the steps that tell
-//! people ([`super::notify`]: email, Slack and Microsoft Teams), those that hand the case on
-//! ([`super::automate`]: a webhook, a workflow), and the Stop step ([`super::engine`]). Any other
-//! step fails, saying this server does not take it yet, and stops the run unless it carries on
-//! past a failure: nothing says it contained or escalated what it did not.
+//! This server takes every action in [`PlaybookAction::ALL`]: changing the case (assign, priority,
+//! status, note, labels, tasks), investigating it ([`super::investigate`]: threat intel, entity
+//! activity, preserve evidence), escalating it ([`super::escalate`]: page on-call with OneUptime
+//! AI hold, declare an incident linked to named infrastructure), responding ([`super::respond`]:
+//! status page announcement, runbook, Fix with AI), telling people ([`super::notify`]: email,
+//! notify data store owners, Slack, Microsoft Teams), containing and undoing
+//! ([`super::address_blocks`]: blocklist; [`super::containment`]: Okta, CrowdStrike, Microsoft
+//! Defender, NeuVector, Microsoft Entra ID, Google Workspace; [`super::data_store_response`]:
+//! cloud data store public access & sharing), handing the case on ([`super::automate`]: webhook,
+//! workflow), and Stop ([`super::engine`]).
 
 use super::action::PlaybookAction;
 use super::address_blocks::{self, read_block_address_config, BlockStepRequest};
@@ -780,27 +782,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn containment_and_data_store_response_steps_are_taken() {
-        assert!(is_taken(PlaybookAction::AddCaseNote));
-        assert!(is_taken(PlaybookAction::BlockAddress));
-        assert!(is_taken(PlaybookAction::LiftAddressBlock));
-        assert!(is_taken(PlaybookAction::SuspendOktaUser));
-        assert!(is_taken(PlaybookAction::UnsuspendOktaUser));
-        assert!(is_taken(PlaybookAction::EndOktaSessions));
-        assert!(is_taken(PlaybookAction::ContainCrowdStrikeHost));
-        assert!(is_taken(PlaybookAction::LiftCrowdStrikeContainment));
-        assert!(is_taken(PlaybookAction::IsolateDefenderDevice));
-        assert!(is_taken(PlaybookAction::ReleaseDefenderDevice));
-        assert!(is_taken(PlaybookAction::QuarantineNeuVectorWorkload));
-        assert!(is_taken(PlaybookAction::UnquarantineNeuVectorWorkload));
-        assert!(is_taken(PlaybookAction::DisableEntraIdUser));
-        assert!(is_taken(PlaybookAction::EnableEntraIdUser));
-        assert!(is_taken(PlaybookAction::SignOutEntraIdUser));
-        assert!(is_taken(PlaybookAction::SuspendGoogleWorkspaceUser));
-        assert!(is_taken(PlaybookAction::UnsuspendGoogleWorkspaceUser));
-        assert!(is_taken(PlaybookAction::SignOutGoogleWorkspaceUser));
-        assert!(is_taken(PlaybookAction::BlockDataStorePublicAccess));
-        assert!(is_taken(PlaybookAction::RevokeDataStoreSharing));
+    fn every_playbook_action_is_taken() {
+        for action in PlaybookAction::ALL {
+            assert!(is_taken(*action), "{action:?} should be taken");
+        }
     }
 
     #[test]

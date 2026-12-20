@@ -19,7 +19,7 @@ use crate::security_data_hooks::security_record_hooks::{
     blocklist_feed_secret_hint, generate_blocklist_feed_secret,
 };
 use crate::security_playbook_containment::{undo_containment_target, ContainmentAction};
-use crate::security_playbook_decision::{decide_step, StepDecision};
+use crate::security_playbook_decision::{decide_step, nudge_ai_look_now, StepDecision};
 use crate::security_protected_addresses::ProtectedAddressGroup;
 use crate::state::{
     BlocklistFeedEntry, CallerPrincipal, DataSourceQueryRequest, DataSourceRecord,
@@ -2588,11 +2588,19 @@ async fn playbook_run_undo(
             .and_then(|r| r.try_get::<Option<Value>, _>("stepResults").ok().flatten());
         let playbook_name: String = run_row
             .as_ref()
-            .and_then(|r| r.try_get::<Option<String>, _>("playbookName").ok().flatten())
+            .and_then(|r| {
+                r.try_get::<Option<String>, _>("playbookName")
+                    .ok()
+                    .flatten()
+            })
             .unwrap_or_default();
         let db_case_uuid: Option<Uuid> = run_row
             .as_ref()
-            .and_then(|r| r.try_get::<Option<Uuid>, _>("securityCaseId").ok().flatten())
+            .and_then(|r| {
+                r.try_get::<Option<Uuid>, _>("securityCaseId")
+                    .ok()
+                    .flatten()
+            })
             .or_else(|| {
                 run.security_case_id
                     .as_deref()
@@ -2632,72 +2640,75 @@ async fn playbook_run_undo(
 
         let actor_uuid = Uuid::parse_str(&user_id).ok();
 
-        let (undo_title, step_title, undo_detail): (String, String, String) =
-            if let Some(containment_action) = ContainmentAction::parse(raw_action) {
-                let undo_action = containment_action.undo_action().ok_or_else(|| {
-                    PlatformError::BadData(format!(
-                        "Nothing undoes \"{}\": what it did cannot be taken back.",
-                        containment_action.title()
-                    ))
-                })?;
-                let case_number: String = match db_case_uuid {
-                    Some(case_uuid) => sqlx::query_scalar::<_, Option<String>>(
-                        r#"SELECT "caseNumberWithPrefix" FROM "SecurityCase"
+        let (undo_title, step_title, undo_detail): (String, String, String) = if let Some(
+            containment_action,
+        ) =
+            ContainmentAction::parse(raw_action)
+        {
+            let undo_action = containment_action.undo_action().ok_or_else(|| {
+                PlatformError::BadData(format!(
+                    "Nothing undoes \"{}\": what it did cannot be taken back.",
+                    containment_action.title()
+                ))
+            })?;
+            let case_number: String = match db_case_uuid {
+                Some(case_uuid) => sqlx::query_scalar::<_, Option<String>>(
+                    r#"SELECT "caseNumberWithPrefix" FROM "SecurityCase"
                            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(case_uuid)
-                    .bind(project_uuid)
-                    .fetch_optional(pool)
-                    .await
-                    .map_err(|e| PlatformError::Internal(e.to_string()))?
-                    .flatten()
-                    .unwrap_or_default(),
-                    None => String::new(),
-                };
-                let service = state
-                    .hooked_service
-                    .clone()
-                    .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
-                let env = EnvSource::from_process_env().unwrap_or_default();
-                let transport = state
-                    .security_connections
-                    .as_ref()
-                    .map(|conns| conns.transport());
-                let outcome = undo_containment_target(
-                    &service,
-                    &env,
-                    state.config.is_billing_enabled,
-                    project_uuid,
-                    step_connection_id,
-                    containment_action,
-                    &released,
-                    &case_number,
-                    transport,
                 )
+                .bind(case_uuid)
+                .bind(project_uuid)
+                .fetch_optional(pool)
                 .await
-                .map_err(PlatformError::BadData)?;
-                (
-                    undo_action.title().to_owned(),
-                    containment_action.title().to_owned(),
-                    outcome.detail,
-                )
-            } else {
-                let lowered = raw_action.to_ascii_lowercase();
-                let is_block_action = raw_action.is_empty()
-                    || raw_action == "Block Address"
-                    || lowered.contains("block")
-                    || target.kind.eq_ignore_ascii_case("ip")
-                    || target.kind.eq_ignore_ascii_case("ip address")
-                    || parse_address_block(&released).is_some();
+                .map_err(|e| PlatformError::Internal(e.to_string()))?
+                .flatten()
+                .unwrap_or_default(),
+                None => String::new(),
+            };
+            let service = state
+                .hooked_service
+                .clone()
+                .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
+            let env = EnvSource::from_process_env().unwrap_or_default();
+            let transport = state
+                .security_connections
+                .as_ref()
+                .map(|conns| conns.transport());
+            let outcome = undo_containment_target(
+                &service,
+                &env,
+                state.config.is_billing_enabled,
+                project_uuid,
+                step_connection_id,
+                containment_action,
+                &released,
+                &case_number,
+                transport,
+            )
+            .await
+            .map_err(PlatformError::BadData)?;
+            (
+                undo_action.title().to_owned(),
+                containment_action.title().to_owned(),
+                outcome.detail,
+            )
+        } else {
+            let lowered = raw_action.to_ascii_lowercase();
+            let is_block_action = raw_action.is_empty()
+                || raw_action == "Block Address"
+                || lowered.contains("block")
+                || target.kind.eq_ignore_ascii_case("ip")
+                || target.kind.eq_ignore_ascii_case("ip address")
+                || parse_address_block(&released).is_some();
 
-                if !is_block_action {
-                    return Err(PlatformError::BadData(format!(
-                        "Nothing undoes \"{raw_action}\": what it did cannot be taken back."
-                    )));
-                }
+            if !is_block_action {
+                return Err(PlatformError::BadData(format!(
+                    "Nothing undoes \"{raw_action}\": what it did cannot be taken back."
+                )));
+            }
 
-                // Lift any active SecurityBlock matching this address/value and queue reconciler.
-                let lifted = sqlx::query(
+            // Lift any active SecurityBlock matching this address/value and queue reconciler.
+            let lifted = sqlx::query(
                     r#"UPDATE "SecurityBlock"
                        SET "state" = 'Lifted',
                            "liftedAt" = NOW(),
@@ -2717,24 +2728,24 @@ async fn playbook_run_undo(
                 .await
                 .map_err(|e| PlatformError::Internal(e.to_string()))?;
 
-                let detail = if lifted.rows_affected() > 0 {
-                    enqueue_platform_worker_job(
-                        pool,
-                        SECURITY_BLOCKLIST_RECONCILE_JOB,
-                        json!({ "projectId": project_id }),
-                        Some(format!("security-blocklist-reconcile-{project_id}")),
-                    )
-                    .await;
-                    "block lifted".to_owned()
-                } else {
-                    "was not blocked".to_owned()
-                };
-                (
-                    "Lift the block on the address".to_owned(),
-                    "Block the address".to_owned(),
-                    detail,
+            let detail = if lifted.rows_affected() > 0 {
+                enqueue_platform_worker_job(
+                    pool,
+                    SECURITY_BLOCKLIST_RECONCILE_JOB,
+                    json!({ "projectId": project_id }),
+                    Some(format!("security-blocklist-reconcile-{project_id}")),
                 )
+                .await;
+                "block lifted".to_owned()
+            } else {
+                "was not blocked".to_owned()
             };
+            (
+                "Lift the block on the address".to_owned(),
+                "Block the address".to_owned(),
+                detail,
+            )
+        };
 
         // Preserve every step & target field in raw JSONB via atomic CAS.
         for _ in 0..UNDO_WRITE_ATTEMPTS {
@@ -2853,6 +2864,7 @@ async fn playbook_run_undo(
                     )
                     .await;
                     request_case_step_check(Some(pool), &project_id, &case_uuid.to_string()).await;
+                    nudge_ai_look_now(pool, project_uuid, case_uuid).await;
                 }
                 return Ok(Json(json!({
                     "runId": run_id,
