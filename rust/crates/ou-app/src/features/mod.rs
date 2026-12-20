@@ -624,6 +624,7 @@ pub struct Routes {
     mqtt_broker: watch::Sender<Option<Arc<ingest::MqttBroker>>>,
     background: Arc<Mutex<BackgroundHandles>>,
     master_admins: watch::Sender<Option<MasterAdmins>>,
+    self_monitoring_db: watch::Sender<Option<crate::own_telemetry::SelfMonitoringDbSource>>,
 }
 
 impl Default for Routes {
@@ -634,6 +635,7 @@ impl Default for Routes {
             mqtt_broker: watch::Sender::new(None),
             background: Arc::new(Mutex::new(BackgroundHandles::default())),
             master_admins: watch::Sender::new(None),
+            self_monitoring_db: watch::Sender::new(None),
         }
     }
 }
@@ -689,6 +691,13 @@ impl Routes {
                 );
                 routes.otlp_service.send_replace(composition.otlp_service());
                 routes.mqtt_broker.send_replace(composition.mqtt_broker());
+                routes.self_monitoring_db.send_replace(Some(
+                    crate::own_telemetry::SelfMonitoringDbSource::from_env(
+                        composition.datastores.postgres.clone(),
+                        &composition.env,
+                        composition.config.port,
+                    ),
+                ));
                 routes
                     .mounted
                     .send_replace(Some((router, Arc::new(mounts))));
@@ -734,6 +743,13 @@ impl Routes {
     /// The shared production [`ingest::MqttBroker`], once Telemetry has mounted (`#14435`).
     pub fn mqtt_broker(&self) -> Option<Arc<ingest::MqttBroker>> {
         self.mqtt_broker.borrow().clone()
+    }
+
+    /// Subscribes to the PostgreSQL self-monitoring source once boot mounts (`#12833`).
+    pub fn subscribe_self_monitoring_db(
+        &self,
+    ) -> watch::Receiver<Option<crate::own_telemetry::SelfMonitoringDbSource>> {
+        self.self_monitoring_db.subscribe()
     }
 
     /// Subscribes to the shared production [`ingest::MqttBroker`] as it mounts (`#14435`).

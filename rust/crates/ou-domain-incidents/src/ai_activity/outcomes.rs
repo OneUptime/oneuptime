@@ -50,7 +50,7 @@ fn outcomes_week_starts(window_start: DateTime<Utc>) -> Vec<String> {
 
 /// Whether `c` is space JavaScript's `trim` takes away.
 fn is_js_space(c: char) -> bool {
-    c.is_whitespace() || c == '\u{feff}'
+    ou_config::js::is_whitespace(c)
 }
 
 /// `clipText` of the AI Results records: the text trimmed, and cut with an ellipsis when it is

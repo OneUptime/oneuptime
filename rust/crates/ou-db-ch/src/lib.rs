@@ -95,12 +95,12 @@ pub use settings::{
     INTERACTIVE_MAX_EXECUTION_TIME_SECS, SUGGESTION_MAX_EXECUTION_TIME_SECS,
 };
 pub use statement::{
-    any_kept_out_of_plan, bare_identifier, escape_ilike_pattern, format_clickhouse_datetime,
-    format_clickhouse_datetime64, glob_to_like_pattern, holds_scrub_hash_token,
-    holds_security_scan_word, is_kept_out_of_plan, is_scrub_hash_token, parse_datetime_str,
-    parse_datetime_value, to_array_text, to_hex_pieces_with_limit, to_int32_array_text,
-    ChParamType, ParamOptions, QualifiedColumn, Statement, MAX_HEX_PARAMETER_LENGTH,
-    MAX_WILDCARD_PATTERNS,
+    any_kept_out_of_plan, bare_identifier, escape_clickhouse_string, escape_ilike_pattern,
+    format_clickhouse_datetime, format_clickhouse_datetime64, glob_to_like_pattern,
+    holds_scrub_hash_token, holds_security_scan_word, is_kept_out_of_plan, is_scrub_hash_token,
+    parse_datetime_str, parse_datetime_value, quote_clickhouse_in_list, quote_clickhouse_string,
+    to_array_text, to_hex_pieces_with_limit, to_int32_array_text, ChParamType, ParamOptions,
+    QualifiedColumn, Statement, MAX_HEX_PARAMETER_LENGTH, MAX_WILDCARD_PATTERNS,
 };
 pub use telemetry_writer::{
     TelemetryWriterClient, TelemetryWriterSettings, ROWS_REFUSED,

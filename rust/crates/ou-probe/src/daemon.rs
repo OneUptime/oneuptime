@@ -397,7 +397,6 @@ impl ProbeDaemon {
         let agentless = AgentlessCoordinator::new(
             config.clone(),
             client.clone(),
-            executor.clone(),
             pending_work.clone(),
             server_busy.clone(),
         );
@@ -551,14 +550,7 @@ impl ProbeDaemon {
 
     /// Overrides the monitor executor (useful for injecting custom SSRF policy in tests).
     pub fn with_executor(mut self, executor: MonitorExecutor) -> Self {
-        self.executor = executor.clone();
-        self.agentless = AgentlessCoordinator::new(
-            self.config.clone(),
-            self.client.clone(),
-            executor,
-            self.pending_work.clone(),
-            self.server_busy.clone(),
-        );
+        self.executor = executor;
         self
     }
 

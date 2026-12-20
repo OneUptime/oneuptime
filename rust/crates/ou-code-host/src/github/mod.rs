@@ -7,6 +7,8 @@
 //! - [`binding`]: which project an installation of the app belongs to
 //!   (`GitHubInstallationBinding`).
 //! - [`command`]: what a comment asks of the App (`GitHubCommandParser`).
+//! - [`oauth`]: GitHub App OAuth code exchange, installation administration checks,
+//!   and paginated installation repository listing (`GitHubUtil`).
 //! - [`reply_composer`]: the words the App writes in a thread about a run
 //!   (`GitHubReplyComposer`).
 //! - [`write_failure`]: whether a write GitHub did not take is refused for good, or may be
@@ -15,5 +17,6 @@
 pub mod app;
 pub mod binding;
 pub mod command;
+pub mod oauth;
 pub mod reply_composer;
 pub mod write_failure;

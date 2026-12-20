@@ -2055,11 +2055,6 @@ fn db_err(err: sqlx::Error) -> HandlerError {
     HandlerError::Failed(err.to_string())
 }
 
-#[allow(dead_code)]
-fn _touch_row_import(_r: &sqlx::postgres::PgRow) -> Option<Uuid> {
-    _r.try_get("_id").ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{

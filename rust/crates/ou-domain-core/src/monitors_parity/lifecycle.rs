@@ -1,0 +1,949 @@
+use super::*;
+
+/// Builds synced `monitorSteps` for a linked monitor matching `MonitorTemplateService.buildMonitorStepsUpdate`:
+/// 1. Preserves `doNotSyncFields` declared on template steps (or strips the policy key).
+/// 2. For `Network Device` templates, rebinds every step to the monitor's own device ID.
+/// 3. For device-provisioned target monitors (`Ping`, `IP`, `Port`, `NTP`, `Website`, `API`,
+///    `SSL Certificate` with `auto_provisioned_network_device_id`), preserves each monitor's own
+///    target address or URL host.
+pub fn build_monitor_steps_for_template_sync(
+    template_monitor_type: &str,
+    template_monitor_steps: Option<&Value>,
+    current_monitor_steps: Option<&Value>,
+    auto_provisioned_network_device_id: Option<&str>,
+) -> Result<Value, DomainError> {
+    let Some(steps) = template_monitor_steps else {
+        return Err(DomainError::BadData(
+            "Monitor template steps are required to sync criteria.".to_string(),
+        ));
+    };
+
+    let has_steps_array = unwrap_step_container(steps)
+        .and_then(|c| c.get("monitorStepsInstanceArray"))
+        .is_some_and(Value::is_array);
+    if !has_steps_array {
+        return Ok(steps.clone());
+    }
+
+    let mut merged = if has_excluded_sync_fields(Some(steps))? {
+        if template_monitor_type.trim().is_empty() {
+            return Err(DomainError::BadData(
+                TEMPLATE_WITHOUT_TYPE_REFUSAL.to_string(),
+            ));
+        }
+        build_synced_monitor_steps(Some(steps), current_monitor_steps, template_monitor_type)?
+    } else {
+        strip_do_not_sync_fields_from_steps(steps)
+    };
+
+    let provenance_device_id = auto_provisioned_network_device_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if template_monitor_type.trim() == "Network Device" {
+        merged = if let Some(dev_id) = provenance_device_id {
+            rebind_network_device_monitor_steps(Some(&merged), dev_id)?
+        } else {
+            build_synced_network_device_monitor_steps(Some(&merged), current_monitor_steps, None)?
+        };
+    } else if is_device_target_monitor_type(template_monitor_type) && provenance_device_id.is_some()
+    {
+        merged = keep_device_target_address(
+            Some(&merged),
+            current_monitor_steps,
+            Some(template_monitor_type),
+        )?;
+    }
+
+    Ok(merged)
+}
+
+/// Applies the requested `fields` from `template` onto `monitor`, preserving excluded
+/// step fields (`doNotSyncFields`), Network Device bindings, device-provisioned target
+/// addresses/hosts, and overlaying non-blank `customFields` defaults
+/// (`MonitorTemplateService.buildMonitorStepsUpdate` + `MonitorTemplateCustomFieldUtil.applyDefaults`).
+pub fn apply_template_fields_to_monitor_with_provenance(
+    template: &MonitorTemplateRecord,
+    monitor: &mut MonitorRecord,
+    fields: &[String],
+    auto_provisioned_network_device_id: Option<&str>,
+) -> Result<(), DomainError> {
+    for field in fields {
+        match field.as_str() {
+            "monitorSteps" => {
+                if let Some(steps) = &template.monitor_steps {
+                    let effective_type = if !template.monitor_type.trim().is_empty() {
+                        template.monitor_type.as_str()
+                    } else {
+                        monitor.monitor_type.as_str()
+                    };
+                    monitor.monitor_steps = Some(build_monitor_steps_for_template_sync(
+                        effective_type,
+                        Some(steps),
+                        monitor.monitor_steps.as_ref(),
+                        auto_provisioned_network_device_id,
+                    )?);
+                }
+            }
+            "monitoringInterval" => {
+                if let Some(interval) = &template.monitoring_interval {
+                    monitor.monitoring_interval = Some(interval.clone());
+                }
+            }
+            "minimumProbeAgreement" => {
+                if let Some(agree) = template.minimum_probe_agreement {
+                    monitor.minimum_probe_agreement = Some(agree);
+                }
+            }
+            "labels" => {
+                if !template.label_ids.is_empty() {
+                    monitor.label_ids = template.label_ids.clone();
+                }
+            }
+            "customFields"
+                if has_template_custom_field_defaults(template.custom_fields.as_ref()) =>
+            {
+                monitor.custom_fields = overlay_template_custom_fields(
+                    monitor.custom_fields.as_ref(),
+                    template.custom_fields.as_ref(),
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Applies the requested `fields` from `template` onto `monitor`, using `monitor.network_device_id`
+/// as fallback device provenance when called without an explicit PostgreSQL provenance lookup.
+pub fn apply_template_fields_to_monitor(
+    template: &MonitorTemplateRecord,
+    monitor: &mut MonitorRecord,
+    fields: &[String],
+) -> Result<(), DomainError> {
+    let provenance = monitor.network_device_id.clone();
+    apply_template_fields_to_monitor_with_provenance(
+        template,
+        monitor,
+        fields,
+        provenance.as_deref(),
+    )
+}
+
+/// Parses & validates `MonitorTemplateChangeSettings` matching Node's `assertMonitorTemplateChangeSettings`.
+pub fn parse_template_change_settings(
+    payload: &Map<String, Value>,
+    has_template: bool,
+) -> Result<MonitorTemplateChangeSettings, DomainError> {
+    let settings_obj = payload.get("settings").and_then(Value::as_object);
+    let kind_raw = settings_obj
+        .and_then(|s| s.get("kind"))
+        .and_then(Value::as_str)
+        .or_else(|| payload.get("kind").and_then(Value::as_str))
+        .unwrap_or("link");
+    let kind = match kind_raw.trim().to_ascii_lowercase().as_str() {
+        "link" => "link".to_string(),
+        "unlink" => "unlink".to_string(),
+        _ => {
+            return Err(DomainError::BadData(
+                "Invalid monitor template change kind. Expected \"link\" or \"unlink\"."
+                    .to_string(),
+            ));
+        }
+    };
+    let apply_template_settings = settings_obj
+        .and_then(|s| s.get("applyTemplateSettings"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let clear_template_settings = settings_obj
+        .and_then(|s| s.get("clearTemplateSettings"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let delete_template_when_done = settings_obj
+        .and_then(|s| s.get("deleteTemplateWhenDone"))
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            payload
+                .get("deleteTemplateWhenDone")
+                .and_then(Value::as_bool)
+        })
+        .unwrap_or(false);
+
+    if kind == "link" && !has_template {
+        return Err(DomainError::BadData(
+            "Pick the template to link the monitors to, then try again.".to_string(),
+        ));
+    }
+    if delete_template_when_done && (kind != "unlink" || !has_template) {
+        return Err(DomainError::BadData(
+            "Only a change that unlinks a template's monitors can delete the template when it is done."
+                .to_string(),
+        ));
+    }
+
+    Ok(MonitorTemplateChangeSettings {
+        kind,
+        apply_template_settings,
+        clear_template_settings,
+        delete_template_when_done,
+    })
+}
+
+/// Serializes `MonitorTemplateChangeRecord` into Node's `MonitorTemplateChangeView` JSON.
+pub fn serialize_template_change_view(
+    change: &MonitorTemplateChangeRecord,
+    include_all_lines: bool,
+) -> Value {
+    let all_lines = &change.results;
+    let is_truncated = !include_all_lines && all_lines.len() > TEMPLATE_CHANGE_DEFAULT_LINES_LIMIT;
+    let lines: Vec<Value> = if include_all_lines {
+        all_lines.clone()
+    } else {
+        all_lines
+            .iter()
+            .take(TEMPLATE_CHANGE_DEFAULT_LINES_LIMIT)
+            .cloned()
+            .collect()
+    };
+
+    let mut changed = 0u64;
+    let mut unchanged = 0u64;
+    let mut skipped = 0u64;
+    let mut failed = 0u64;
+    let mut not_reached = 0u64;
+    for entry in all_lines {
+        match entry.get("outcome").and_then(Value::as_str) {
+            Some("changed") => changed += 1,
+            Some("unchanged") => unchanged += 1,
+            Some("skipped") => skipped += 1,
+            Some("failed") => failed += 1,
+            Some("notReached") => not_reached += 1,
+            _ => {}
+        }
+    }
+    let processed = changed + unchanged + skipped + failed + not_reached;
+    let retryable_count = failed + not_reached;
+    let total = u64::try_from(change.target_monitor_ids.len()).unwrap_or(0);
+
+    let progress = change.progress.clone().unwrap_or_else(|| {
+        json!({
+            "total": total,
+            "processed": processed,
+            "changed": changed,
+            "unchanged": unchanged,
+            "skipped": skipped,
+            "failed": failed,
+            "notReached": not_reached,
+            "resolvedIncidents": 0,
+            "resolvedAlerts": 0,
+        })
+    });
+
+    let mut out = Map::new();
+    out.insert("id".to_string(), Value::String(change.id.clone()));
+    out.insert("status".to_string(), Value::String(change.status.clone()));
+    out.insert(
+        "settings".to_string(),
+        json!({
+            "kind": change.settings.kind,
+            "applyTemplateSettings": change.settings.apply_template_settings,
+            "clearTemplateSettings": change.settings.clear_template_settings,
+            "deleteTemplateWhenDone": change.settings.delete_template_when_done,
+        }),
+    );
+    if !change.monitor_template_id.is_empty() {
+        out.insert(
+            "monitorTemplateId".to_string(),
+            Value::String(change.monitor_template_id.clone()),
+        );
+    }
+    if let Some(name) = &change.monitor_template_name {
+        out.insert(
+            "monitorTemplateName".to_string(),
+            Value::String(name.clone()),
+        );
+    }
+    out.insert("progress".to_string(), progress);
+    out.insert("lines".to_string(), Value::Array(lines));
+    out.insert("isLinesTruncated".to_string(), Value::Bool(is_truncated));
+    if let Some(err) = &change.error {
+        out.insert("error".to_string(), Value::String(err.clone()));
+    }
+    out.insert(
+        "isStopRequested".to_string(),
+        Value::Bool(change.stop_requested_at_ms.is_some()),
+    );
+    out.insert("retryableCount".to_string(), json!(retryable_count));
+    out.insert(
+        "isTemplateDeleted".to_string(),
+        Value::Bool(change.is_template_deleted),
+    );
+    if let Some(aid) = &change.auto_import_rule_id {
+        out.insert("autoImportRuleId".to_string(), Value::String(aid.clone()));
+    }
+    if let Some(aname) = &change.auto_import_rule_name {
+        out.insert(
+            "autoImportRuleName".to_string(),
+            Value::String(aname.clone()),
+        );
+    }
+    out.insert("isAutoImportRulePointed".to_string(), Value::Bool(false));
+    if let Some(ms) = change.created_at_ms {
+        out.insert("createdAt".to_string(), Value::String(iso_ms(ms)));
+    }
+    if let Some(ms) = change.started_at_ms {
+        out.insert("startedAt".to_string(), Value::String(iso_ms(ms)));
+    }
+    if let Some(ms) = change.completed_at_ms {
+        out.insert("completedAt".to_string(), Value::String(iso_ms(ms)));
+    }
+    Value::Object(out)
+}
+
+/// Extracts unique hostnames from `Monitor.monitorSteps` JSON for cloud resource matching.
+pub fn extract_hosts_from_monitor_steps(steps: Option<&Value>) -> Vec<String> {
+    let mut hosts = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(val) = steps {
+        walk_monitor_steps_for_hosts(val, &mut seen, &mut hosts);
+    }
+    hosts.truncate(10);
+    hosts
+}
+
+pub(super) fn walk_monitor_steps_for_hosts(
+    val: &Value,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<String>,
+) {
+    if out.len() >= 10 {
+        return;
+    }
+    match val {
+        Value::String(s) => {
+            if let Some(host) = extract_host_from_string(s) {
+                if seen.insert(host.clone()) {
+                    out.push(host);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                walk_monitor_steps_for_hosts(item, seen, out);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                if matches!(
+                    k.as_str(),
+                    "monitorDestination"
+                        | "hostname"
+                        | "host"
+                        | "url"
+                        | "value"
+                        | "monitorStepsInstanceArray"
+                        | "data"
+                ) {
+                    walk_monitor_steps_for_hosts(v, seen, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn extract_host_from_string(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return None;
+    }
+    if let Ok(parsed) = url::Url::parse(trimmed) {
+        if let Some(h) = parsed.host_str() {
+            let norm = h.trim_end_matches('.').to_ascii_lowercase();
+            if !norm.is_empty() {
+                return Some(norm);
+            }
+        }
+    }
+    if trimmed.contains('.') && !trimmed.contains(' ') && !trimmed.contains('/') {
+        let host = trimmed.split(':').next().unwrap_or(trimmed);
+        let norm = host.trim_end_matches('.').to_ascii_lowercase();
+        if !norm.is_empty()
+            && norm
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        {
+            return Some(norm);
+        }
+    }
+    None
+}
+
+/// Normalizes a cloud endpoint host (lowercased, stripping trailing `.` and `dualstack.`).
+pub fn normalize_cloud_endpoint_host(raw: &str) -> String {
+    let lower = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    let host = if let Ok(url) = url::Url::parse(&lower) {
+        url.host_str().unwrap_or(&lower).to_string()
+    } else {
+        lower.split(':').next().unwrap_or(&lower).to_string()
+    };
+    host.strip_prefix("dualstack.").unwrap_or(&host).to_string()
+}
+
+/// Production `ProbeNotifier` implementing Node's `MonitorService.refreshMonitorCurrentStatus`
+/// directly over `CoreStore` (`#14075`, `#14036`): checks open `MonitorStatusTimeline` rows
+/// (`endsAt IS NULL ORDER BY startsAt DESC LIMIT 2`); if exactly 1 open row exists and differs
+/// from `Monitor.currentMonitorStatusId`, repairs `Monitor.currentMonitorStatusId` and returns `{}`.
+#[derive(Debug)]
+pub struct StoreMonitorRefresher {
+    pub(super) store: Arc<dyn CoreStore>,
+}
+
+impl StoreMonitorRefresher {
+    /// Creates a `StoreMonitorRefresher` backed by `store`.
+    pub fn new(store: Arc<dyn CoreStore>) -> Self {
+        Self { store }
+    }
+}
+
+#[async_trait]
+impl ProbeNotifier for StoreMonitorRefresher {
+    async fn trigger_monitor_refresh(
+        &self,
+        _project_id: &str,
+        monitor_id: &str,
+    ) -> Result<Value, DomainError> {
+        refresh_monitor_current_status(self.store.as_ref(), monitor_id).await?;
+        Ok(json!({}))
+    }
+}
+
+/// Repairs drifted `Monitor.currentMonitorStatusId` from open `MonitorStatusTimeline` rows
+/// matching Node's `MonitorService.refreshMonitorCurrentStatus`.
+pub async fn refresh_monitor_current_status(
+    store: &dyn CoreStore,
+    monitor_id: &str,
+) -> Result<(), DomainError> {
+    let Some(monitor) = store.get_monitor(monitor_id).await? else {
+        return Ok(());
+    };
+    let rows = store.list_monitor_timeline(monitor_id).await?;
+    let mut open: Vec<&MonitorStatusTimelineRow> =
+        rows.iter().filter(|r| r.ends_at_ms.is_none()).collect();
+    open.sort_by_key(|a| std::cmp::Reverse(a.starts_at_ms));
+    if open.len() == 1
+        && !open[0]
+            .monitor_status_id
+            .eq_ignore_ascii_case(&monitor.current_monitor_status_id)
+    {
+        store
+            .set_current_monitor_status(monitor_id, &open[0].monitor_status_id)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Formats `SeriesOpenRecords` request validation errors matching Node's `MonitorSeriesOpenRecords.ts`.
+pub fn parse_series_open_records_request(
+    payload: &Map<String, Value>,
+) -> Result<(String, &'static str, Vec<String>), DomainError> {
+    let monitor_id = payload
+        .get("monitorId")
+        .and_then(Value::as_str)
+        .and_then(|s| uuid::Uuid::parse_str(s.trim()).ok())
+        .map(|u| u.to_string())
+        .ok_or_else(|| {
+            DomainError::BadData("The request must name the monitor by its id.".to_string())
+        })?;
+    let kind = match payload.get("kind").and_then(Value::as_str) {
+        Some("Incident") => "Incident",
+        Some("Alert") => "Alert",
+        _ => {
+            return Err(DomainError::BadData(
+                "The request must name the kind of record: Incident or Alert.".to_string(),
+            ));
+        }
+    };
+    let Some(fps_arr) = payload.get("fingerprints").and_then(Value::as_array) else {
+        return Err(DomainError::BadData(
+            "The request must name the series by their fingerprints.".to_string(),
+        ));
+    };
+    if fps_arr.len() > 100 {
+        return Err(DomainError::BadData(
+            "A request may name at most 100 series.".to_string(),
+        ));
+    }
+    let mut fingerprints = Vec::with_capacity(fps_arr.len());
+    for item in fps_arr {
+        let Some(fp) = item.as_str().map(str::trim) else {
+            return Err(DomainError::BadData(
+                "Each series' fingerprint must be text of 1 to 256 characters.".to_string(),
+            ));
+        };
+        if fp.is_empty() || fp.len() > 256 {
+            return Err(DomainError::BadData(
+                "Each series' fingerprint must be text of 1 to 256 characters.".to_string(),
+            ));
+        }
+        fingerprints.push(fp.to_string());
+    }
+    Ok((monitor_id, kind, fingerprints))
+}
+
+/// Validates `{ monitorIds: UUID[] }` for `POST /monitor/list-telemetry`.
+pub fn parse_list_telemetry_monitor_ids(
+    payload: &Map<String, Value>,
+) -> Result<Vec<String>, DomainError> {
+    let Some(arr) = payload.get("monitorIds").and_then(Value::as_array) else {
+        return Err(DomainError::BadData(
+            "Send the monitors to read as monitorIds, a list of monitor IDs.".to_string(),
+        ));
+    };
+    if arr.len() > 100 {
+        return Err(DomainError::BadData(
+            "Ask about at most 100 monitors at once.".to_string(),
+        ));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(s) = item.as_str() else {
+            return Err(DomainError::BadData(
+                "Each monitor ID must be a UUID.".to_string(),
+            ));
+        };
+        let Ok(u) = uuid::Uuid::parse_str(s.trim()) else {
+            return Err(DomainError::BadData(
+                "Each monitor ID must be a UUID.".to_string(),
+            ));
+        };
+        out.push(u.to_string());
+    }
+    Ok(out)
+}
+
+/// Snapshot of a `Monitor` row captured before update so `MonitorLifecycleHooks`
+/// can auto-resolve open incidents and alerts when criteria/templates are removed
+/// or when a monitor is disabled or archived (`#14433`).
+#[derive(Debug, Clone)]
+pub(super) struct MonitorUpdateSnapshot {
+    pub(super) id: Uuid,
+    pub(super) project_id: Uuid,
+    pub(super) name: String,
+    pub(super) monitor_steps: Option<Value>,
+    pub(super) disable_active_monitoring: bool,
+    pub(super) is_archived: bool,
+}
+
+pub(super) struct MonitorLifecycleCarry {
+    pub(super) before: Vec<MonitorUpdateSnapshot>,
+    pub(super) new_steps: Option<Value>,
+    pub(super) sets_disabled: Option<bool>,
+    pub(super) sets_archived: Option<bool>,
+}
+
+/// `ModelHooks` for `"Monitor"` handling monitor lifecycle transitions (`#14433`):
+/// - When `disableActiveMonitoring` flips `false -> true` or `isArchived` flips `false -> true`,
+///   auto-resolves open auto-resolvable incidents and alerts through `PgService`.
+/// - When `monitorSteps` removes criteria or auto-resolve templates, auto-resolves open
+///   incidents and alerts created by those removed criteria or templates through `PgService`.
+#[derive(Debug, Default)]
+pub struct MonitorLifecycleHooks;
+
+/// Registers [`MonitorLifecycleHooks`] on `"Monitor"`.
+///
+/// Wire into `ou-domain-core/src/hooks.rs::register_model_hooks_with_billing`:
+/// `crate::monitors_parity::register_monitor_lifecycle_hooks(registry)?;`
+pub fn register_monitor_lifecycle_hooks(
+    registry: &mut PgHookRegistry,
+) -> Result<(), HookRegistryError> {
+    registry.register("Monitor", Arc::new(MonitorLifecycleHooks))
+}
+
+#[async_trait]
+impl ModelHooks for MonitorLifecycleHooks {
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let touches_steps = update_by.data.contains_key("monitorSteps");
+        let sets_disabled = update_by
+            .data
+            .get("disableActiveMonitoring")
+            .and_then(Value::as_bool);
+        let sets_archived = update_by.data.get("isArchived").and_then(Value::as_bool);
+
+        if !touches_steps && sets_disabled != Some(true) && sets_archived != Some(true) {
+            return Ok(OnUpdate::new(update_by));
+        }
+
+        let mut select = Map::new();
+        for col in [
+            "_id",
+            "projectId",
+            "name",
+            "monitorSteps",
+            "disableActiveMonitoring",
+            "isArchived",
+        ] {
+            select.insert(col.to_string(), Value::Bool(true));
+        }
+        let mut root_no_hooks = InteractionProps::root();
+        root_no_hooks.ignore_hooks = true;
+        let rows = ctx
+            .service
+            .find_by(
+                ctx.table,
+                update_by.query.clone(),
+                Some(&select),
+                None,
+                0,
+                1_000,
+                &root_no_hooks,
+                false,
+            )
+            .await?
+            .rows;
+
+        let mut before = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(id) = row
+                .get("_id")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok())
+            else {
+                continue;
+            };
+            let Some(project_id) = row
+                .get("projectId")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok())
+            else {
+                continue;
+            };
+            before.push(MonitorUpdateSnapshot {
+                id,
+                project_id,
+                name: row
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Monitor")
+                    .to_string(),
+                monitor_steps: row.get("monitorSteps").cloned(),
+                disable_active_monitoring: row
+                    .get("disableActiveMonitoring")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                is_archived: row
+                    .get("isArchived")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            });
+        }
+
+        if before.is_empty() {
+            return Ok(OnUpdate::new(update_by));
+        }
+
+        let new_steps = touches_steps
+            .then(|| update_by.data.get("monitorSteps").cloned())
+            .flatten();
+        let carry = MonitorLifecycleCarry {
+            before,
+            new_steps,
+            sets_disabled,
+            sets_archived,
+        };
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(carry),
+        ))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(carry) = on_update.carry_forward.take::<MonitorLifecycleCarry>() else {
+            return Ok(());
+        };
+        let Some(pool) = ctx.service.primary_pool() else {
+            return Ok(());
+        };
+        let updated_set: HashSet<Uuid> = updated_ids.iter().copied().collect();
+
+        for snap in carry.before {
+            if !updated_set.is_empty() && !updated_set.contains(&snap.id) {
+                continue;
+            }
+            let newly_archived = carry.sets_archived == Some(true) && !snap.is_archived;
+            let newly_disabled =
+                carry.sets_disabled == Some(true) && !snap.disable_active_monitoring;
+
+            if newly_archived || newly_disabled {
+                let templates = extract_auto_resolve_templates(snap.monitor_steps.as_ref());
+                if !templates.is_empty() {
+                    let cause = if newly_archived {
+                        "Monitor was archived."
+                    } else {
+                        "Monitor was disabled."
+                    };
+                    resolve_monitor_records_via_service(
+                        pool,
+                        ctx.service,
+                        snap.project_id,
+                        snap.id,
+                        &templates,
+                        cause,
+                    )
+                    .await;
+                }
+                continue;
+            }
+
+            if let Some(after_steps) = carry.new_steps.as_ref() {
+                let removed_criteria = auto_resolve_templates_of_criteria_removed(
+                    snap.monitor_steps.as_ref(),
+                    Some(after_steps),
+                );
+                if !removed_criteria.is_empty() {
+                    let inc_cause = criteria_replaced_root_cause(
+                        true,
+                        CriteriaReplacedBecause::CriteriaChanged,
+                        &snap.name,
+                        "",
+                        false,
+                    );
+                    let alert_cause = criteria_replaced_root_cause(
+                        false,
+                        CriteriaReplacedBecause::CriteriaChanged,
+                        &snap.name,
+                        "",
+                        false,
+                    );
+                    resolve_monitor_records_with_causes(
+                        pool,
+                        ctx.service,
+                        snap.project_id,
+                        snap.id,
+                        &removed_criteria,
+                        &inc_cause,
+                        &alert_cause,
+                    )
+                    .await;
+                }
+
+                let removed_templates = auto_resolve_templates_of_templates_removed(
+                    snap.monitor_steps.as_ref(),
+                    Some(after_steps),
+                );
+                if !removed_templates.is_empty() {
+                    let inc_cause = criteria_replaced_root_cause(
+                        true,
+                        CriteriaReplacedBecause::CriteriaChanged,
+                        &snap.name,
+                        "",
+                        true,
+                    );
+                    let alert_cause = criteria_replaced_root_cause(
+                        false,
+                        CriteriaReplacedBecause::CriteriaChanged,
+                        &snap.name,
+                        "",
+                        true,
+                    );
+                    resolve_monitor_records_with_causes(
+                        pool,
+                        ctx.service,
+                        snap.project_id,
+                        snap.id,
+                        &removed_templates,
+                        &inc_cause,
+                        &alert_cause,
+                    )
+                    .await;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn resolve_monitor_records_via_service(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: Uuid,
+    monitor_id: Uuid,
+    templates: &AutoResolveTemplateIds,
+    root_cause: &str,
+) {
+    resolve_monitor_records_with_causes(
+        pool, service, project_id, monitor_id, templates, root_cause, root_cause,
+    )
+    .await;
+}
+
+/// Resolves open auto-resolvable incidents and alerts for `monitor_id` matching
+/// `templates`, writing state timeline rows through `service` so downstream
+/// incident/alert hooks (feeds, workflows, realtime, status pages) fire.
+pub async fn resolve_monitor_records_with_causes(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: Uuid,
+    monitor_id: Uuid,
+    templates: &AutoResolveTemplateIds,
+    incident_root_cause: &str,
+    alert_root_cause: &str,
+) {
+    // 1. Resolve matching open incidents.
+    if !templates.incidents.is_empty() {
+        if let Some((resolved_id, unresolved_ids)) =
+            load_project_state_ids(pool, "IncidentState", project_id).await
+        {
+            if let Ok(rows) = sqlx::query(
+                r#"SELECT i."_id", i."createdCriteriaId", i."createdIncidentTemplateId"
+                   FROM "Incident" i
+                   JOIN "IncidentMonitor" im ON im."incidentId" = i."_id"
+                   WHERE im."monitorId" = $1
+                     AND i."projectId" = $2
+                     AND i."currentIncidentStateId" = ANY($3)
+                     AND i."deletedAt" IS NULL
+                   LIMIT 1000"#,
+            )
+            .bind(monitor_id)
+            .bind(project_id)
+            .bind(&unresolved_ids)
+            .fetch_all(pool)
+            .await
+            {
+                if let Some(table) = find_table("IncidentStateTimeline") {
+                    for row in rows {
+                        let Ok(inc_id) = row.try_get::<Uuid, _>("_id") else {
+                            continue;
+                        };
+                        let cid: Option<String> = row.try_get("createdCriteriaId").ok().flatten();
+                        let tid: Option<String> =
+                            row.try_get("createdIncidentTemplateId").ok().flatten();
+                        if !templates.matches_incident(cid.as_deref(), tid.as_deref()) {
+                            continue;
+                        }
+                        let mut data = Map::new();
+                        data.insert("projectId".to_string(), json!(project_id));
+                        data.insert("incidentId".to_string(), json!(inc_id));
+                        data.insert("incidentStateId".to_string(), json!(resolved_id));
+                        data.insert("rootCause".to_string(), json!(incident_root_cause));
+                        if let Err(err) = service
+                            .create_with(table, CreateBy::new(data, InteractionProps::root()))
+                            .await
+                        {
+                            tracing::warn!(
+                                monitor_id = %monitor_id,
+                                incident_id = %inc_id,
+                                error = %err,
+                                "failed to auto-resolve incident on monitor update"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Resolve matching open alerts.
+    if !templates.alerts.is_empty() {
+        if let Some((resolved_id, unresolved_ids)) =
+            load_project_state_ids(pool, "AlertState", project_id).await
+        {
+            if let Ok(rows) = sqlx::query(
+                r#"SELECT "_id", "createdCriteriaId"
+                   FROM "Alert"
+                   WHERE "monitorId" = $1
+                     AND "projectId" = $2
+                     AND "currentAlertStateId" = ANY($3)
+                     AND "deletedAt" IS NULL
+                   LIMIT 1000"#,
+            )
+            .bind(monitor_id)
+            .bind(project_id)
+            .bind(&unresolved_ids)
+            .fetch_all(pool)
+            .await
+            {
+                if let Some(table) = find_table("AlertStateTimeline") {
+                    for row in rows {
+                        let Ok(alert_id) = row.try_get::<Uuid, _>("_id") else {
+                            continue;
+                        };
+                        let cid: Option<String> = row.try_get("createdCriteriaId").ok().flatten();
+                        if !templates.matches_alert(cid.as_deref()) {
+                            continue;
+                        }
+                        let mut data = Map::new();
+                        data.insert("projectId".to_string(), json!(project_id));
+                        data.insert("alertId".to_string(), json!(alert_id));
+                        data.insert("alertStateId".to_string(), json!(resolved_id));
+                        data.insert("rootCause".to_string(), json!(alert_root_cause));
+                        if let Err(err) = service
+                            .create_with(table, CreateBy::new(data, InteractionProps::root()))
+                            .await
+                        {
+                            tracing::warn!(
+                                monitor_id = %monitor_id,
+                                alert_id = %alert_id,
+                                error = %err,
+                                "failed to auto-resolve alert on monitor update"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(super) async fn load_project_state_ids(
+    pool: &PgPool,
+    state_table: &str,
+    project_id: Uuid,
+) -> Option<(Uuid, Vec<Uuid>)> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id", "order", COALESCE("isResolvedState", FALSE) AS "isResolvedState"
+           FROM "{state_table}"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "order" ASC NULLS LAST, "_id" ASC"#
+    )))
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .ok()?;
+    let mut resolved_id: Option<Uuid> = None;
+    let mut resolved_order: Option<i16> = None;
+    let mut parsed = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Ok(id) = row.try_get::<Uuid, _>("_id") else {
+            continue;
+        };
+        let order: Option<i16> = row.try_get("order").ok().flatten();
+        let is_res: bool = row.try_get("isResolvedState").unwrap_or(false);
+        if resolved_id.is_none() && is_res {
+            resolved_id = Some(id);
+            resolved_order = order;
+        }
+        parsed.push((id, order, is_res));
+    }
+    let res_id = resolved_id?;
+    let unresolved: Vec<Uuid> = parsed
+        .into_iter()
+        .filter(|&(_, ord, is_res)| {
+            !is_res && !matches!((ord, resolved_order), (Some(o), Some(r)) if o >= r)
+        })
+        .map(|(id, _, _)| id)
+        .collect();
+    if unresolved.is_empty() {
+        return None;
+    }
+    Some((res_id, unresolved))
+}

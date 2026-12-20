@@ -48,12 +48,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use hmac::{Hmac, Mac};
 use ou_cache::{CacheMode, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use parking_lot::Mutex;
 use serde_json::Value;
-use sha2::Sha256;
 
 use crate::health_history::iso;
 use crate::process_health::{
@@ -226,17 +224,10 @@ fn read_setting(env: &EnvSource, name: &str) -> String {
 
 /// 64 bits of an HMAC-SHA256 of `message` keyed with `key`, in hex.
 fn fingerprint(key: &[u8], message: &[u8]) -> String {
-    match <Hmac<Sha256> as Mac>::new_from_slice(key) {
-        Ok(mut mac) => {
-            mac.update(message);
-            hex::encode(mac.finalize().into_bytes())
-                .chars()
-                .take(16)
-                .collect()
-        }
-        // HMAC takes a key of any length: never met.
-        Err(_) => String::new(),
-    }
+    ou_crypto::hmac_sha256_hex(key, message)
+        .chars()
+        .take(16)
+        .collect()
 }
 
 /// A fingerprint of each setting every process must share

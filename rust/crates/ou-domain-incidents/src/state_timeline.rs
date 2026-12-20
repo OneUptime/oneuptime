@@ -216,19 +216,6 @@ pub const fn only_state_delete_message(record: StateTimelineRecordKind) -> &'sta
     }
 }
 
-/// Effect of deleting one state timeline row based on its neighbors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StateRowDeleteEffect {
-    /// Refused: sole remaining row.
-    OnlyState,
-    /// Deleted row was newest: predecessor becomes current again (`ends_at = None`).
-    PreviousIsCurrentAgain,
-    /// Deleted row was in the middle: predecessor chains `ends_at = next.starts_at`.
-    PreviousTakesOver,
-    /// Deleted row was oldest: nothing else moves.
-    NothingMoves,
-}
-
 /// The permissions that post a state change's private note, its public note, and
 /// write its root cause, for each record kind: the create lists of the note models
 /// (`IncidentInternalNote`, `AlertInternalNote`, `IncidentEpisodeInternalNote`,
@@ -327,19 +314,6 @@ const fn side_effect_permissions(record_kind: StateTimelineRecordKind) -> SideEf
             ]),
             None,
         ),
-    }
-}
-
-/// Decides single-row deletion effect from predecessor/successor presence.
-pub const fn decide_state_row_delete(
-    has_state_before: bool,
-    has_state_after: bool,
-) -> StateRowDeleteEffect {
-    match (has_state_before, has_state_after) {
-        (false, false) => StateRowDeleteEffect::OnlyState,
-        (false, true) => StateRowDeleteEffect::NothingMoves,
-        (true, false) => StateRowDeleteEffect::PreviousIsCurrentAgain,
-        (true, true) => StateRowDeleteEffect::PreviousTakesOver,
     }
 }
 
@@ -509,7 +483,7 @@ impl NumberPrefixUtil {
 /// `String.prototype.trim`: JavaScript's white space and line terminators, which are Rust's
 /// `char::is_whitespace` less U+0085 (NEXT LINE) and plus U+FEFF (the byte order mark).
 fn js_trim(value: &str) -> &str {
-    value.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+    ou_config::js::trim(value)
 }
 
 /// Result of atomically allocating a record number on a project.
@@ -803,71 +777,6 @@ impl StateTimelineEngine {
         Ok(new_row)
     }
 
-    /// Deletes a single state timeline row by ID. Refuses deleting the sole remaining row
-    /// with exact `ONLY_STATE_DELETE_MESSAGES`, and re-chains predecessor `ends_at` otherwise.
-    pub async fn delete_timeline_row(
-        &self,
-        record_kind: StateTimelineRecordKind,
-        record_id: &str,
-        row_id: &str,
-    ) -> Result<StateRowDeleteEffect, DomainError> {
-        let _guard = self.record_lock(record_kind, record_id).await;
-
-        let rows = self
-            .store
-            .list_timeline_rows(record_kind, record_id)
-            .await?;
-        let target_idx = rows
-            .iter()
-            .position(|r| r.id.eq_ignore_ascii_case(row_id))
-            .ok_or_else(|| DomainError::NotFound("State timeline row not found.".to_string()))?;
-
-        let before = target_idx.checked_sub(1).and_then(|i| rows.get(i));
-        let after = rows.get(target_idx + 1);
-        let effect = decide_state_row_delete(before.is_some(), after.is_some());
-
-        // The row the record is in once this one is gone: none when it is the only row.
-        let Some(latest) = rows
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(i, row)| (i != target_idx).then_some(row))
-        else {
-            return Err(DomainError::BadData(
-                only_state_delete_message(record_kind).to_string(),
-            ));
-        };
-
-        self.store
-            .delete_timeline_row(record_kind, record_id, row_id)
-            .await?;
-
-        // The row before runs on to the start of the row after, or on with no end when the
-        // deleted row was the newest.
-        if let Some(prev) = before {
-            let mut prev = prev.clone();
-            prev.ends_at = after.map(|next| next.starts_at);
-            self.store.save_timeline_row(prev).await?;
-        }
-
-        // The record is where its latest row now puts it (`onDeleteSuccess`): deleting the
-        // row that resolved it reopens it, and one resolved again keeps the time it was
-        // resolved at, or takes the time its latest row started.
-        let states = self
-            .store
-            .list_states(&latest.project_id, record_kind)
-            .await?;
-        let resolved = is_resolved_among(&states, &latest.state_id);
-        let resolved_at = self
-            .resolved_at_of(record_kind, record_id, resolved, latest.starts_at)
-            .await?;
-        self.store
-            .set_record_current_state(record_kind, record_id, &latest.state_id, resolved_at)
-            .await?;
-
-        Ok(effect)
-    }
-
     /// When a record whose latest row is in a `resolved` state was resolved
     /// (`IncidentEpisodeStateTimelineService`, `AlertEpisodeStateTimelineService`): an
     /// episode keeps the time it was resolved at while it moves on from one resolved
@@ -897,43 +806,5 @@ impl StateTimelineEngine {
             _ => None,
         };
         Ok(Some(episode.and_then(|e| e.resolved_at).unwrap_or(at)))
-    }
-
-    /// Bulk / retention delete for a record's timeline rows older than `cutoff`
-    /// (`StateTimelineRowsKept` parity): ALWAYS preserves the record's current (newest) row
-    /// and returns the number of deleted rows.
-    pub async fn purge_rows_older_than(
-        &self,
-        record_kind: StateTimelineRecordKind,
-        record_id: &str,
-        cutoff: DateTime<Utc>,
-    ) -> Result<usize, DomainError> {
-        let _guard = self.record_lock(record_kind, record_id).await;
-
-        let rows = self
-            .store
-            .list_timeline_rows(record_kind, record_id)
-            .await?;
-        if rows.len() <= 1 {
-            return Ok(0);
-        }
-
-        // `rows` is sorted ascending by `(starts_at, ends_at NULLS LAST, id)`,
-        // so the last entry is the current row and MUST be kept.
-        let keep_count = 1;
-        let candidates = &rows[..rows.len() - keep_count];
-        let mut deleted = 0usize;
-        for row in candidates {
-            let effective_end = row.ends_at.unwrap_or(row.starts_at);
-            if effective_end <= cutoff
-                && self
-                    .store
-                    .delete_timeline_row(record_kind, record_id, &row.id)
-                    .await?
-            {
-                deleted += 1;
-            }
-        }
-        Ok(deleted)
     }
 }

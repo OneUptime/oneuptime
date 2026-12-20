@@ -1,0 +1,1187 @@
+use super::*;
+
+// ---------------------------------------------------------------------------------------------
+// Candidate selection, grouping, ClickHouse reads, and Postgres writer
+// ---------------------------------------------------------------------------------------------
+
+/// A `CloudResource` row loaded for right-sizing.
+#[derive(Debug, Clone)]
+pub struct ResourceRow {
+    /// Row ID.
+    pub id: Uuid,
+    /// Display name.
+    pub name: String,
+    /// Provider (`aws`, `azure`, `gcp`).
+    pub provider: String,
+    /// Catalog resource type.
+    pub resource_type: String,
+    /// `cloudProperties` JSON.
+    pub cloud_properties: Option<Value>,
+    /// `telemetryAttributes` JSON.
+    pub telemetry_attributes: Option<Value>,
+    /// Provider resource ID (ARN, ARM ID, GCP full name).
+    pub provider_resource_id: String,
+    /// Cloud account / subscription / project ID.
+    pub cloud_account_id: String,
+    /// Cloud region.
+    pub cloud_region: String,
+    /// Whether archived.
+    pub is_archived: bool,
+}
+
+/// Candidate resource eligible for right-sizing (`CloudRightSizingCandidate`).
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    /// `CloudResource` row ID.
+    pub id: Uuid,
+    /// Trimmed name.
+    pub name: String,
+    /// Provider.
+    pub provider: &'static str,
+    /// Catalog resource type.
+    pub resource_type: &'static str,
+    /// Right-sizing profile.
+    pub profile: RightSizingProfile,
+    /// Current size string.
+    pub size: String,
+    /// Cloud account / subscription / project ID.
+    pub account_id: String,
+    /// Cloud region.
+    pub region: String,
+    /// Provider resource ID.
+    pub provider_resource_id: String,
+    /// Non-empty string telemetry attributes.
+    pub telemetry_attributes: BTreeMap<String, String>,
+    /// VM facts for linking to a `Host` row.
+    pub vm: VmFacts,
+}
+
+/// Candidates sharing a type and attribute key schema (`CloudRightSizingReadGroup`).
+#[derive(Debug, Clone)]
+pub struct ReadGroup {
+    /// Profile shared by all candidates in the group.
+    pub profile: RightSizingProfile,
+    /// Sorted attribute keys identifying each candidate.
+    pub keys: Vec<String>,
+    /// Attributes shared identically by every candidate in the group.
+    pub filter: BTreeMap<String, String>,
+    /// Candidates in this group.
+    pub candidates: Vec<Candidate>,
+}
+
+/// One right-sizing recommendation row (`CloudRightSizingRecord`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RightSizingRecord {
+    /// Resource row ID.
+    pub cloud_resource_id: Uuid,
+    /// Account ID in its cloud.
+    pub account_id: String,
+    /// `"oneuptime-rightsize:<cloudResourceId>"`.
+    pub recommendation_id: String,
+    /// Cloud region.
+    pub region: String,
+    /// Provider resource ID.
+    pub resource_id: String,
+    /// Human-readable resource type matching cloud recommenders.
+    pub resource_type: &'static str,
+    /// Resource display name.
+    pub resource_name: String,
+    /// Current size.
+    pub current_configuration: String,
+    /// Recommended smaller size.
+    pub recommended_configuration: String,
+    /// Estimated monthly savings.
+    pub monthly_savings: f64,
+    /// Estimated monthly cost (if known).
+    pub monthly_cost: Option<f64>,
+    /// Currency code.
+    pub currency: String,
+    /// Structured evidence JSON.
+    pub evidence: Value,
+}
+
+/// Summary of one right-sizing pass (`CloudRightSizingWriteResult`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RightSizingWriteResult {
+    /// Resources judged (had enough history).
+    pub judged: usize,
+    /// Of those judged, sized on linked host memory.
+    pub sized_on_host_memory: usize,
+    /// Over-provisioned recommendations created or updated.
+    pub kept: usize,
+    /// Stale or orphaned right-sizing rows deleted.
+    pub removed: usize,
+}
+
+pub(super) fn read_attributes(value: Option<&Value>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Some(map) = value.and_then(Value::as_object) else {
+        return out;
+    };
+    for (key, entry) in map {
+        if let Some(text) = entry.as_str() {
+            if !key.is_empty() && !js::trim(text).is_empty() {
+                out.insert(key.clone(), text.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// `CloudRightSizingWriter.selectCandidates`: selects up to [`CLOUD_RIGHT_SIZING_MAX_RESOURCES`]
+/// active, known-size, non-burstable resources not already covered by a cloud recommender.
+pub fn select_candidates(
+    resources: &[ResourceRow],
+    covered_by_recommender: &HashSet<Uuid>,
+) -> Vec<Candidate> {
+    let mut candidates = Vec::new();
+    for resource in resources {
+        if candidates.len() >= CLOUD_RIGHT_SIZING_MAX_RESOURCES {
+            break;
+        }
+        if resource.is_archived || covered_by_recommender.contains(&resource.id) {
+            continue;
+        }
+        let Some(profile) = get_right_sizing_profile(&resource.provider, &resource.resource_type)
+        else {
+            continue;
+        };
+        let Some(size) = read_cloud_resource_size(&profile, resource.cloud_properties.as_ref())
+        else {
+            continue;
+        };
+        let steps = get_cloud_size_steps(profile.ladder, Some(&size));
+        let telemetry_attributes = read_attributes(resource.telemetry_attributes.as_ref());
+        if !steps.is_known || steps.is_burstable || telemetry_attributes.is_empty() {
+            continue;
+        }
+        let vm = VmFacts {
+            id: resource.id.to_string(),
+            provider: resource.provider.clone(),
+            resource_type: resource.resource_type.clone(),
+            account_id: resource.cloud_account_id.clone(),
+            region: resource.cloud_region.clone(),
+            provider_resource_id: resource.provider_resource_id.clone(),
+            telemetry_attributes: resource.telemetry_attributes.clone(),
+            properties: resource.cloud_properties.clone(),
+            is_archived: resource.is_archived,
+        };
+        candidates.push(Candidate {
+            id: resource.id,
+            name: js::trim(&resource.name).to_string(),
+            provider: profile.provider,
+            resource_type: profile.resource_type,
+            profile,
+            size,
+            account_id: js::trim(&resource.cloud_account_id).to_string(),
+            region: js::trim(&resource.cloud_region).to_string(),
+            provider_resource_id: js::trim(&resource.provider_resource_id).to_string(),
+            telemetry_attributes,
+            vm,
+        });
+    }
+    candidates
+}
+
+/// `CloudRightSizingWriter.groupForReads`: groups candidates by `(provider, type, sorted keys)`
+/// and extracts attributes shared by every member of each group as its filter.
+pub fn group_for_reads(candidates: Vec<Candidate>) -> Vec<ReadGroup> {
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: HashMap<String, ReadGroup> = HashMap::new();
+    for candidate in candidates {
+        let keys: Vec<String> = candidate.telemetry_attributes.keys().cloned().collect();
+        let group_key = json!([candidate.provider, candidate.resource_type, &keys]).to_string();
+        if !groups.contains_key(&group_key) {
+            order.push(group_key.clone());
+            groups.insert(
+                group_key.clone(),
+                ReadGroup {
+                    profile: candidate.profile.clone(),
+                    keys,
+                    filter: BTreeMap::new(),
+                    candidates: Vec::new(),
+                },
+            );
+        }
+        if let Some(group) = groups.get_mut(&group_key) {
+            group.candidates.push(candidate);
+        }
+    }
+
+    let mut result = Vec::with_capacity(order.len());
+    for group_key in order {
+        let Some(mut group) = groups.remove(&group_key) else {
+            continue;
+        };
+        for key in &group.keys {
+            let values: BTreeSet<&str> = group
+                .candidates
+                .iter()
+                .map(|c| c.telemetry_attributes.get(key).map_or("", String::as_str))
+                .collect();
+            if values.len() == 1 {
+                if let Some(only) = values.into_iter().next() {
+                    group.filter.insert(key.clone(), only.to_string());
+                }
+            }
+        }
+        result.push(group);
+    }
+    result
+}
+
+/// One aggregated group row returned by [`query_window_by_attributes`].
+#[derive(Debug, Clone)]
+pub struct WindowGroupRow {
+    /// Earliest reading timestamp in the window (Unix ms).
+    pub first_time_ms: i64,
+    /// Aggregated values in the exact order requested.
+    pub values: Vec<Option<f64>>,
+    /// Grouped attribute values in the exact order of `group_by_keys`.
+    pub group_values: Vec<String>,
+}
+
+/// Inputs to [`build_window_statement`].
+#[derive(Debug)]
+pub struct WindowQuery<'a> {
+    /// Owning project.
+    pub project_id: Uuid,
+    /// Metric names to scan.
+    pub names: &'a [String],
+    /// Aggregations to compute in one scan.
+    pub aggregations: &'a [AggregationType],
+    /// Exact `attributes[k] = v` filters.
+    pub filter: &'a BTreeMap<String, String>,
+    /// Optional `attributes[k] IN (...)` filter.
+    pub in_filter: Option<(&'a str, &'a [String])>,
+    /// Attribute keys to group by.
+    pub group_by_keys: &'a [String],
+    /// Window start (inclusive).
+    pub start: DateTime<Utc>,
+    /// Window end (inclusive).
+    pub end: DateTime<Utc>,
+}
+
+/// Parameterized ClickHouse statement matching Node's `MetricService.aggregateWindowByAttributes`:
+/// computes all requested aggregations over `[start, end]` in a single scan of `MetricItemV3`,
+/// excluding expired rows and stale markers (`isNotNull(value) OR isNotNull(count)`).
+pub fn build_window_statement(query: &WindowQuery<'_>) -> Statement {
+    let needs_p95 = query.aggregations.contains(&AggregationType::P95);
+
+    let mut statement = Statement::from_sql("SELECT ");
+    for (index, agg) in query.aggregations.iter().enumerate() {
+        let expr = match agg {
+            AggregationType::P95 => {
+                "quantileExactWeightedArray(0.95)(arrayMap(__pcl_pair -> __pcl_pair.1, __pcl_pairs_0), arrayMap(__pcl_pair -> toUInt64(greatest(0, round(__pcl_pair.2))), __pcl_pairs_0))".to_string()
+            }
+            other => distribution_aware_aggregation_expression(*other, "value"),
+        };
+        statement.push_sql(&format!("{expr} AS __window_value_{index}, "));
+    }
+    statement.push_sql("toUnixTimestamp64Milli(min(time)) AS firstTimeMs");
+    for index in 0..query.group_by_keys.len() {
+        statement.push_sql(&format!(", __attr_grp_{index}"));
+    }
+    statement.push_sql(" FROM (SELECT time, value, sum, count, min, max");
+    if needs_p95 {
+        statement.push_sql(&format!(
+            ", {} AS __pcl_pairs_0",
+            percentile_sample_fanout_expression(0.95)
+        ));
+    }
+    for (index, key) in query.group_by_keys.iter().enumerate() {
+        statement.push_sql(", attributes[");
+        statement.push_text_param(key, ParamOptions::plain());
+        statement.push_sql(&format!("] AS __attr_grp_{index}"));
+    }
+    statement.push_sql(&format!(" FROM {METRIC_TABLE} WHERE projectId = "));
+    statement.push_text_param(&query.project_id.to_string(), ParamOptions::plain());
+    statement.push_sql(" AND name IN ");
+    statement.push_text_in_list(query.names, false);
+    statement.push_sql(" AND time >= ");
+    statement.push_param(
+        ChParamType::DateTime64,
+        format_clickhouse_datetime64(query.start),
+    );
+    statement.push_sql(" AND time <= ");
+    statement.push_param(
+        ChParamType::DateTime64,
+        format_clickhouse_datetime64(query.end),
+    );
+    statement.push_sql(&format!(
+        " AND retentionDate >= now() AND {METRIC_ROW_HAS_RECORDED_VALUE_SQL}"
+    ));
+    for (key, value) in query.filter {
+        statement.push_sql(" AND attributes[");
+        statement.push_text_param(key, ParamOptions::plain());
+        statement.push_sql("] = ");
+        statement.push_text_param(value, ParamOptions::plain());
+    }
+    if let Some((key, values)) = query.in_filter {
+        statement.push_sql(" AND attributes[");
+        statement.push_text_param(key, ParamOptions::plain());
+        statement.push_sql("] IN ");
+        statement.push_text_in_list(values, false);
+    }
+    statement.push_sql(") GROUP BY ");
+    for index in 0..query.group_by_keys.len() {
+        if index > 0 {
+            statement.push_sql(", ");
+        }
+        statement.push_sql(&format!("__attr_grp_{index}"));
+    }
+    statement.push_sql(&format!(" ORDER BY min(time) DESC LIMIT {LIMIT_MAX}"));
+    statement
+}
+
+pub(super) fn read_ch_f64(value: Option<&Value>) -> Option<f64> {
+    match value {
+        Some(Value::Number(n)) => n.as_f64().filter(|v| v.is_finite()),
+        Some(Value::String(s)) => s.trim().parse::<f64>().ok().filter(|v| v.is_finite()),
+        _ => None,
+    }
+}
+
+pub(super) fn read_ch_i64(value: Option<&Value>) -> Option<i64> {
+    match value {
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .or_else(|| n.as_f64().filter(|v| v.is_finite()).map(|v| v as i64)),
+        Some(Value::String(s)) => s.trim().parse::<i64>().ok().or_else(|| {
+            s.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .map(|v| v as i64)
+        }),
+        _ => None,
+    }
+}
+
+pub(super) async fn query_window_by_attributes(
+    clickhouse: &ClickHouseClient,
+    statement: &Statement,
+    agg_count: usize,
+    group_key_count: usize,
+) -> Result<Vec<WindowGroupRow>, ou_db_ch::ClickHouseError> {
+    let settings = QuerySettings {
+        max_execution_time_secs: Some(45),
+        timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
+        ..QuerySettings::default()
+    };
+    let rows = clickhouse
+        .query_statement_json_values(statement, &settings)
+        .await?;
+    let mut parsed = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(first_time_ms) = read_ch_i64(row.get("firstTimeMs")) else {
+            continue;
+        };
+        let values = (0..agg_count)
+            .map(|i| read_ch_f64(row.get(format!("__window_value_{i}"))))
+            .collect();
+        let group_values = (0..group_key_count)
+            .map(|i| {
+                row.get(format!("__attr_grp_{i}"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_default()
+            })
+            .collect();
+        parsed.push(WindowGroupRow {
+            first_time_ms,
+            values,
+            group_values,
+        });
+    }
+    Ok(parsed)
+}
+
+pub(super) fn candidate_attr_key(keys: &[String], attrs: &BTreeMap<String, String>) -> Vec<String> {
+    keys.iter()
+        .map(|k| attrs.get(k).cloned().unwrap_or_default())
+        .collect()
+}
+
+/// Converts grouped ClickHouse CPU and memory rows into per-candidate [`UsageObservation`]s.
+pub fn to_observations(
+    group: &ReadGroup,
+    cpu_rows: &[WindowGroupRow],
+    memory_rows: &[WindowGroupRow],
+    end: DateTime<Utc>,
+) -> HashMap<Uuid, UsageObservation> {
+    let mut by_attrs: HashMap<Vec<String>, Uuid> = HashMap::with_capacity(group.candidates.len());
+    for candidate in &group.candidates {
+        by_attrs.insert(
+            candidate_attr_key(&group.keys, &candidate.telemetry_attributes),
+            candidate.id,
+        );
+    }
+
+    let mut cpu_matched: HashMap<Uuid, &WindowGroupRow> = HashMap::new();
+    for row in cpu_rows {
+        if let Some(&id) = by_attrs.get(&row.group_values) {
+            cpu_matched.entry(id).or_insert(row);
+        }
+    }
+    let mut mem_matched: HashMap<Uuid, &WindowGroupRow> = HashMap::new();
+    for row in memory_rows {
+        if let Some(&id) = by_attrs.get(&row.group_values) {
+            mem_matched.entry(id).or_insert(row);
+        }
+    }
+
+    let cpu_scale = group.profile.cpu.to_percent;
+    let memory_scale = group
+        .profile
+        .memory
+        .as_ref()
+        .map_or(1.0, |metric| metric.to_percent);
+    let end_ms = end.timestamp_millis() as f64;
+    let mut observations = HashMap::new();
+
+    for candidate in &group.candidates {
+        let Some(cpu_row) = cpu_matched.get(&candidate.id) else {
+            continue;
+        };
+        let cpu_p95 = cpu_row.values.first().copied().flatten();
+        let cpu_max = cpu_row.values.get(1).copied().flatten();
+        let cpu_count = cpu_row.values.get(2).copied().flatten();
+        let mem_row = mem_matched.get(&candidate.id);
+        let mem_peak = mem_row.and_then(|r| r.values.first().copied().flatten());
+        let mem_count = mem_row.and_then(|r| r.values.get(1).copied().flatten());
+
+        let observed_hours = ((end_ms - (cpu_row.first_time_ms as f64)) / HOUR_MS).max(0.0);
+        let samples = cpu_count.map_or(0, |c| js::round(c).max(0.0) as u64);
+
+        let mut observation = UsageObservation {
+            cpu_p95_percent: cpu_p95.map(|v| v * cpu_scale),
+            cpu_max_percent: cpu_max.map(|v| v * cpu_scale),
+            memory_peak_percent: mem_peak.map(|v| v * memory_scale),
+            samples,
+            observed_hours,
+            memory_samples: None,
+            memory_source: None,
+            memory_host: None,
+        };
+        if mem_peak.is_some() {
+            observation.memory_source = Some(MemorySource::Cloud);
+            observation.memory_samples =
+                Some(mem_count.map_or(0, |c| js::round(c).max(0.0) as u64));
+        }
+        observations.insert(candidate.id, observation);
+    }
+
+    observations
+}
+
+pub(super) async fn read_observations(
+    clickhouse: &ClickHouseClient,
+    project_id: Uuid,
+    candidates: &[Candidate],
+    now: DateTime<Utc>,
+) -> HashMap<Uuid, UsageObservation> {
+    let start = now - ChronoDuration::days(CLOUD_RIGHT_SIZING_WINDOW_DAYS);
+    let mut observations = HashMap::new();
+    for group in group_for_reads(candidates.to_vec()) {
+        if group.keys.len() > CLOUD_RIGHT_SIZING_MAX_GROUP_KEYS {
+            continue;
+        }
+        let cpu_aggs = [
+            AggregationType::P95,
+            AggregationType::Max,
+            AggregationType::Count,
+        ];
+        let cpu_stmt = build_window_statement(&WindowQuery {
+            project_id,
+            names: &group.profile.cpu.names,
+            aggregations: &cpu_aggs,
+            filter: &group.filter,
+            in_filter: None,
+            group_by_keys: &group.keys,
+            start,
+            end: now,
+        });
+        let cpu_rows = match query_window_by_attributes(
+            clickhouse,
+            &cpu_stmt,
+            cpu_aggs.len(),
+            group.keys.len(),
+        )
+        .await
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::error!(
+                    resource_type = group.profile.resource_type,
+                    "Cloud right-sizing: the readings of {} could not be read: {error}",
+                    group.profile.resource_type
+                );
+                continue;
+            }
+        };
+        if cpu_rows.is_empty() {
+            continue;
+        }
+
+        let is_vm = is_host_vm_profile(&group.profile);
+        let memory_rows = if let Some(memory) = &group.profile.memory {
+            let mem_aggs: &[AggregationType] = if is_vm {
+                &[AggregationType::Max, AggregationType::Count]
+            } else {
+                &[AggregationType::Max]
+            };
+            let mem_stmt = build_window_statement(&WindowQuery {
+                project_id,
+                names: &memory.names,
+                aggregations: mem_aggs,
+                filter: &group.filter,
+                in_filter: None,
+                group_by_keys: &group.keys,
+                start,
+                end: now,
+            });
+            match query_window_by_attributes(
+                clickhouse,
+                &mem_stmt,
+                mem_aggs.len(),
+                group.keys.len(),
+            )
+            .await
+            {
+                Ok(rows) => rows,
+                Err(error) => {
+                    tracing::error!(
+                        resource_type = group.profile.resource_type,
+                        "Cloud right-sizing: the readings of {} could not be read: {error}",
+                        group.profile.resource_type
+                    );
+                    continue;
+                }
+            }
+        } else {
+            Vec::new()
+        };
+
+        observations.extend(to_observations(&group, &cpu_rows, &memory_rows, now));
+    }
+    observations
+}
+
+/// Converts grouped host-memory ClickHouse rows into per-host [`MemoryReading`]s.
+pub fn to_host_memory_readings(
+    hosts: &[LinkedHost],
+    rows: &[WindowGroupRow],
+    end: DateTime<Utc>,
+) -> HashMap<String, MemoryReading> {
+    let mut by_name: HashMap<String, &WindowGroupRow> = HashMap::new();
+    for row in rows {
+        if let Some(name) = row.group_values.first() {
+            let key = js::trim(name).to_lowercase();
+            if !key.is_empty() {
+                by_name.entry(key).or_insert(row);
+            }
+        }
+    }
+    let end_ms = end.timestamp_millis() as f64;
+    let mut readings = HashMap::new();
+    for host in hosts {
+        let key = js::trim(&host.host_identifier).to_lowercase();
+        if key.is_empty() {
+            continue;
+        }
+        let Some(row) = by_name.get(&key) else {
+            continue;
+        };
+        let Some(peak) = row.values.first().copied().flatten() else {
+            continue;
+        };
+        let samples = row
+            .values
+            .get(1)
+            .copied()
+            .flatten()
+            .map_or(0, |c| js::round(c).max(0.0) as u64);
+        let observed_hours = ((end_ms - (row.first_time_ms as f64)) / HOUR_MS).max(0.0);
+        let name = if host.name.is_empty() {
+            host.host_identifier.clone()
+        } else {
+            host.name.clone()
+        };
+        readings.insert(
+            host.id.clone(),
+            MemoryReading {
+                source: MemorySource::Host,
+                peak_percent: Some((peak * CLOUD_HOST_MEMORY_TO_PERCENT).max(0.0)),
+                samples,
+                observed_hours,
+                host: Some(MemoryHost {
+                    id: host.id.clone(),
+                    name,
+                }),
+            },
+        );
+    }
+    readings
+}
+
+pub(super) async fn read_host_memory(
+    pool: &PgPool,
+    clickhouse: &ClickHouseClient,
+    project_id: Uuid,
+    candidates: &[&Candidate],
+    now: DateTime<Utc>,
+) -> HashMap<Uuid, MemoryReading> {
+    let vms: Vec<VmFacts> = candidates
+        .iter()
+        .filter(|c| is_host_vm_profile(&c.profile))
+        .map(|c| c.vm.clone())
+        .collect();
+    if vms.is_empty() {
+        return HashMap::new();
+    }
+    let hosts_by_vm = match linked_hosts_of_vms(pool, project_id, &vms).await {
+        Ok(map) => map,
+        Err(error) => {
+            tracing::error!(
+                "Cloud right-sizing: the memory of the hosts the VMs are could not be read: {error}"
+            );
+            return HashMap::new();
+        }
+    };
+    if hosts_by_vm.is_empty() {
+        return HashMap::new();
+    }
+
+    let start = now - ChronoDuration::days(CLOUD_RIGHT_SIZING_WINDOW_DAYS);
+    let linked: Vec<LinkedHost> = hosts_by_vm.values().cloned().collect();
+    let mut readings_by_host_id: HashMap<String, MemoryReading> = HashMap::new();
+    let names = vec![CLOUD_HOST_MEMORY_METRIC.to_string()];
+    let mut filter = BTreeMap::new();
+    filter.insert(
+        CLOUD_HOST_MEMORY_STATE_ATTRIBUTE.to_string(),
+        CLOUD_HOST_MEMORY_STATE_USED.to_string(),
+    );
+    let group_keys = vec![CLOUD_HOST_NAME_ATTRIBUTE.to_string()];
+    let aggs = [AggregationType::Max, AggregationType::Count];
+
+    for batch in linked.chunks(CLOUD_RIGHT_SIZING_HOSTS_PER_READ) {
+        let host_names: Vec<String> = batch.iter().map(|h| h.host_identifier.clone()).collect();
+        let stmt = build_window_statement(&WindowQuery {
+            project_id,
+            names: &names,
+            aggregations: &aggs,
+            filter: &filter,
+            in_filter: Some((CLOUD_HOST_NAME_ATTRIBUTE, &host_names)),
+            group_by_keys: &group_keys,
+            start,
+            end: now,
+        });
+        match query_window_by_attributes(clickhouse, &stmt, aggs.len(), group_keys.len()).await {
+            Ok(rows) if !rows.is_empty() => {
+                readings_by_host_id.extend(to_host_memory_readings(batch, &rows, now));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::error!(
+                    "Cloud right-sizing: the memory of the hosts the VMs are could not be read: {error}"
+                );
+                return HashMap::new();
+            }
+        }
+    }
+
+    let mut result = HashMap::new();
+    for (vm_id_str, host) in hosts_by_vm {
+        if let (Ok(vm_id), Some(reading)) = (
+            Uuid::parse_str(&vm_id_str),
+            readings_by_host_id.get(&host.id),
+        ) {
+            result.insert(vm_id, reading.clone());
+        }
+    }
+    result
+}
+
+/// `CloudRightSizingWriter.buildDailyCostsStatement`: parameterized ClickHouse query for each
+/// candidate's total billed cost and billed day count over `[start, end)`.
+pub fn build_daily_costs_statement(
+    project_id: Uuid,
+    resource_keys: &[String],
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Statement {
+    let mut statement = Statement::from_sql(format!(
+        "SELECT resourceId AS resourceKey, currency AS currencyCode, sum(cost) AS total, uniqExact(toDate(day, 'UTC')) AS days FROM {COST_TABLE} WHERE projectId = "
+    ));
+    statement.push_text_param(&project_id.to_string(), ParamOptions::plain());
+    statement.push_sql(" AND resourceId IN ");
+    statement.push_text_in_list(resource_keys, false);
+    statement.push_sql(" AND day >= ");
+    statement.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+    statement.push_sql(" AND day < ");
+    statement.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+    statement.push_sql(" GROUP BY resourceKey, currencyCode");
+    statement
+}
+
+/// `CloudRightSizingWriter.readDailyCostRows`: keeps the currency with the highest total spend
+/// per resource key.
+pub fn read_daily_cost_rows(rows: &[Value]) -> HashMap<String, ResourceDailyCost> {
+    let mut costs: HashMap<String, (f64, ResourceDailyCost)> = HashMap::new();
+    for row in rows {
+        let key = row
+            .get("resourceKey")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let Some(total) = read_ch_f64(row.get("total")) else {
+            continue;
+        };
+        let days = read_ch_f64(row.get("days"))
+            .map(|d| js::round(d) as i64)
+            .unwrap_or(0);
+        if key.is_empty() || total <= 0.0 || days <= 0 {
+            continue;
+        }
+        let currency = row
+            .get("currencyCode")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+            .unwrap_or(CLOUD_COST_DEFAULT_CURRENCY)
+            .to_string();
+        let amount = total / (days as f64);
+        let capped_days = days.min(CLOUD_RIGHT_SIZING_COST_DAYS);
+        let replace = costs
+            .get(&key)
+            .is_none_or(|(prev_total, _)| *prev_total < total);
+        if replace {
+            costs.insert(
+                key,
+                (
+                    total,
+                    ResourceDailyCost {
+                        amount,
+                        currency,
+                        days: capped_days,
+                    },
+                ),
+            );
+        }
+    }
+    costs.into_iter().map(|(k, (_, v))| (k, v)).collect()
+}
+
+pub(super) async fn read_daily_costs(
+    clickhouse: &ClickHouseClient,
+    project_id: Uuid,
+    candidates: &[&Candidate],
+    now: DateTime<Utc>,
+) -> HashMap<String, ResourceDailyCost> {
+    let mut keys: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for candidate in candidates {
+        let key = resource_key(candidate.provider, &candidate.provider_resource_id);
+        if !key.is_empty() && seen.insert(key.clone()) {
+            keys.push(key);
+        }
+    }
+    if keys.is_empty() {
+        return HashMap::new();
+    }
+    let end_day = add_days(now.date_naive(), 1);
+    let start_day = add_days(end_day, -CLOUD_RIGHT_SIZING_COST_DAYS);
+    let Some(start) = start_day.and_hms_opt(0, 0, 0).map(|dt| dt.and_utc()) else {
+        return HashMap::new();
+    };
+    let Some(end) = end_day.and_hms_opt(0, 0, 0).map(|dt| dt.and_utc()) else {
+        return HashMap::new();
+    };
+    let stmt = build_daily_costs_statement(project_id, &keys, start, end);
+    let settings = QuerySettings {
+        max_execution_time_secs: Some(60),
+        timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
+        ..QuerySettings::default()
+    };
+    match clickhouse
+        .query_statement_json_values(&stmt, &settings)
+        .await
+    {
+        Ok(rows) => read_daily_cost_rows(&rows),
+        Err(error) => {
+            tracing::error!(
+                "Cloud right-sizing: what the resources cost could not be read: {error}"
+            );
+            HashMap::new()
+        }
+    }
+}
+
+/// `CloudRightSizingWriter.toRecord`: turns an over-provisioned sizing with a target size into
+/// the recommendation row to persist; `None` for any other verdict.
+pub fn to_record(candidate: &Candidate, sizing: &RightSizing) -> Option<RightSizingRecord> {
+    if sizing.verdict != RightSizingVerdict::Overprovisioned || !has_right_sizing_change(sizing) {
+        return None;
+    }
+    Some(RightSizingRecord {
+        cloud_resource_id: candidate.id,
+        account_id: candidate.account_id.clone(),
+        recommendation_id: right_sizing_recommendation_id(candidate.id),
+        region: candidate.region.clone(),
+        resource_id: candidate.provider_resource_id.clone(),
+        resource_type: candidate.profile.saving_resource_type,
+        resource_name: candidate.name.clone(),
+        current_configuration: sizing.current_size.clone().unwrap_or_default(),
+        recommended_configuration: sizing.recommended_size.clone().unwrap_or_default(),
+        monthly_savings: sizing.monthly_savings,
+        monthly_cost: sizing.monthly_cost,
+        currency: sizing
+            .currency
+            .clone()
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| CLOUD_COST_DEFAULT_CURRENCY.to_string()),
+        evidence: to_right_sizing_evidence(sizing),
+    })
+}
+
+pub(super) async fn load_resources(
+    pool: &PgPool,
+    project_id: Uuid,
+    connection_id: Uuid,
+    provider: &str,
+) -> Result<Vec<ResourceRow>, sqlx::Error> {
+    let types: Vec<String> = right_sizing_profiles()
+        .into_iter()
+        .filter(|profile| profile.provider == provider)
+        .map(|profile| profile.resource_type.to_string())
+        .collect();
+    if types.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        r#"SELECT "_id", COALESCE("name", '') AS "name", COALESCE("cloudProvider", '') AS "cloudProvider",
+                  COALESCE("cloudResourceType", '') AS "cloudResourceType",
+                  "cloudProperties", "telemetryAttributes",
+                  COALESCE("providerResourceId", '') AS "providerResourceId",
+                  COALESCE("cloudAccountId", '') AS "cloudAccountId",
+                  COALESCE("cloudRegion", '') AS "cloudRegion",
+                  COALESCE("isArchived", FALSE) AS "isArchived"
+           FROM "CloudResource"
+           WHERE "projectId" = $1
+             AND "cloudConnectionId" = $2
+             AND "cloudResourceKind" = 'resource'
+             AND "cloudResourceType" = ANY($3)
+             AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC, "_id" ASC
+           LIMIT $4"#,
+    )
+    .bind(project_id)
+    .bind(connection_id)
+    .bind(&types)
+    .bind(LIMIT_MAX as i64)
+    .fetch_all(pool)
+    .await?;
+
+    let mut resources = Vec::with_capacity(rows.len());
+    for row in rows {
+        resources.push(ResourceRow {
+            id: row.try_get("_id")?,
+            name: row.try_get("name")?,
+            provider: row.try_get("cloudProvider")?,
+            resource_type: row.try_get("cloudResourceType")?,
+            cloud_properties: row.try_get("cloudProperties")?,
+            telemetry_attributes: row.try_get("telemetryAttributes")?,
+            provider_resource_id: row.try_get("providerResourceId")?,
+            cloud_account_id: row.try_get("cloudAccountId")?,
+            cloud_region: row.try_get("cloudRegion")?,
+            is_archived: row.try_get("isArchived")?,
+        });
+    }
+    Ok(resources)
+}
+
+pub(super) async fn keep_records(
+    pool: &PgPool,
+    project_id: Uuid,
+    provider: &str,
+    account_rows: &HashMap<String, Uuid>,
+    records: &[RightSizingRecord],
+    existing: &HashMap<String, Uuid>,
+    now: DateTime<Utc>,
+) -> usize {
+    let mut kept = 0;
+    for record in records {
+        let Some(&cloud_account_id) =
+            account_rows.get(&js::trim(&record.account_id).to_lowercase())
+        else {
+            continue;
+        };
+        let region = js::slice(&record.region, COLUMN_SHORT_TEXT);
+        let resource_id = js::slice(&record.resource_id, COLUMN_LONG_TEXT);
+        let resource_type = js::slice(record.resource_type, COLUMN_SHORT_TEXT);
+        let resource_name = js::slice(&record.resource_name, COLUMN_SHORT_TEXT);
+        let current_config = js::slice(&record.current_configuration, COLUMN_LONG_TEXT);
+        let recommended_config = js::slice(&record.recommended_configuration, COLUMN_LONG_TEXT);
+        let currency = js::slice(&record.currency, COLUMN_SHORT_TEXT);
+        let rec_id = js::slice(&record.recommendation_id, COLUMN_LONG_TEXT);
+
+        let written = match existing.get(&record.recommendation_id).copied() {
+            Some(existing_id) => sqlx::query(
+                r#"UPDATE "CloudCostRecommendation"
+                   SET "cloudAccountId" = $2, "cloudResourceId" = $3, "region" = $4,
+                       "resourceId" = $5, "resourceType" = $6, "resourceName" = $7,
+                       "kind" = $8, "action" = $9, "currentConfiguration" = $10,
+                       "recommendedConfiguration" = $11,
+                       "monthlySavings" = $12::float8::numeric,
+                       "monthlyCost" = COALESCE($13::float8::numeric, "monthlyCost"),
+                       "currency" = $14, "effort" = $15, "source" = $16,
+                       "evidence" = $17, "lastSeenAt" = $18,
+                       "version" = "version" + 1, "updatedAt" = $18
+                   WHERE "_id" = $1"#,
+            )
+            .bind(existing_id)
+            .bind(cloud_account_id)
+            .bind(record.cloud_resource_id)
+            .bind(region)
+            .bind(resource_id)
+            .bind(resource_type)
+            .bind(resource_name)
+            .bind(SavingKind::Rightsize.as_str())
+            .bind(CLOUD_RIGHT_SIZING_ACTION)
+            .bind(current_config)
+            .bind(recommended_config)
+            .bind(record.monthly_savings)
+            .bind(record.monthly_cost)
+            .bind(currency)
+            .bind(CLOUD_RIGHT_SIZING_EFFORT)
+            .bind(SAVINGS_SOURCE_ONEUPTIME)
+            .bind(&record.evidence)
+            .bind(now)
+            .execute(pool)
+            .await
+            .map(|_| ()),
+            None => sqlx::query(
+                r#"INSERT INTO "CloudCostRecommendation"
+                     ("_id", "createdAt", "updatedAt", "version", "projectId", "provider",
+                      "recommendationId", "cloudAccountId", "cloudResourceId", "region",
+                      "resourceId", "resourceType", "resourceName", "kind", "action",
+                      "currentConfiguration", "recommendedConfiguration", "monthlySavings",
+                      "monthlyCost", "currency", "effort", "source", "evidence", "lastSeenAt")
+                   VALUES ($1, $2, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                           $15, $16::float8::numeric, $17::float8::numeric, $18, $19, $20, $21,
+                           $2)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(now)
+            .bind(project_id)
+            .bind(provider)
+            .bind(rec_id)
+            .bind(cloud_account_id)
+            .bind(record.cloud_resource_id)
+            .bind(region)
+            .bind(resource_id)
+            .bind(resource_type)
+            .bind(resource_name)
+            .bind(SavingKind::Rightsize.as_str())
+            .bind(CLOUD_RIGHT_SIZING_ACTION)
+            .bind(current_config)
+            .bind(recommended_config)
+            .bind(record.monthly_savings)
+            .bind(record.monthly_cost)
+            .bind(currency)
+            .bind(CLOUD_RIGHT_SIZING_EFFORT)
+            .bind(SAVINGS_SOURCE_ONEUPTIME)
+            .bind(&record.evidence)
+            .execute(pool)
+            .await
+            .map(|_| ()),
+        };
+        match written {
+            Ok(()) => kept += 1,
+            Err(error) => {
+                tracing::error!("Cloud right-sizing: a right-sizing could not be kept: {error}");
+            }
+        }
+    }
+    kept
+}
+
+pub(super) async fn run_right_sizing_inner(
+    pool: &PgPool,
+    clickhouse: Option<&ClickHouseClient>,
+    project_id: Uuid,
+    connection_id: Uuid,
+    provider: &str,
+    account_rows: &HashMap<String, Uuid>,
+    now: DateTime<Utc>,
+) -> Result<RightSizingWriteResult, sqlx::Error> {
+    let Some(ch) = clickhouse else {
+        return Ok(RightSizingWriteResult::default());
+    };
+    let mut result = RightSizingWriteResult::default();
+    let resources = load_resources(pool, project_id, connection_id, provider).await?;
+    let resource_ids: Vec<Uuid> = resources.iter().map(|r| r.id).collect();
+
+    let mut covered: HashSet<Uuid> = HashSet::new();
+    let mut kept_rows: HashMap<String, Uuid> = HashMap::new();
+    if !resource_ids.is_empty() {
+        let existing = sqlx::query(
+            r#"SELECT "_id", "recommendationId", "cloudResourceId", "kind"
+               FROM "CloudCostRecommendation"
+               WHERE "projectId" = $1
+                 AND "cloudResourceId" = ANY($2)
+                 AND "deletedAt" IS NULL
+               LIMIT $3"#,
+        )
+        .bind(project_id)
+        .bind(&resource_ids)
+        .bind(LIMIT_MAX as i64)
+        .fetch_all(pool)
+        .await?;
+        for row in existing {
+            let id: Uuid = row.try_get("_id")?;
+            let rec_id: String = row.try_get("recommendationId")?;
+            let Some(resource_id) = row.try_get::<Option<Uuid>, _>("cloudResourceId")? else {
+                continue;
+            };
+            let kind: String = row.try_get("kind")?;
+            if is_right_sizing_recommendation_id(&rec_id) {
+                kept_rows.insert(rec_id, id);
+            } else if is_recommender_size_recommendation(&kind, &rec_id) {
+                covered.insert(resource_id);
+            }
+        }
+    }
+
+    let candidates = select_candidates(&resources, &covered);
+    let mut records: Vec<RightSizingRecord> = Vec::new();
+    if !candidates.is_empty() {
+        let observations = read_observations(ch, project_id, &candidates, now).await;
+        let read_candidates: Vec<&Candidate> = candidates
+            .iter()
+            .filter(|c| observations.contains_key(&c.id))
+            .collect();
+        let costs = if read_candidates.is_empty() {
+            HashMap::new()
+        } else {
+            read_daily_costs(ch, project_id, &read_candidates, now).await
+        };
+        let host_memory = if read_candidates.is_empty() {
+            HashMap::new()
+        } else {
+            read_host_memory(pool, ch, project_id, &read_candidates, now).await
+        };
+
+        for candidate in &candidates {
+            let Some(cloud_obs) = observations.get(&candidate.id) else {
+                continue;
+            };
+            let observation = match host_memory.get(&candidate.id) {
+                Some(host_reading) => with_memory_reading(cloud_obs, Some(host_reading)),
+                None => cloud_obs.clone(),
+            };
+            let cost_key = resource_key(candidate.provider, &candidate.provider_resource_id);
+            let sizing = build_cloud_right_sizing(
+                &candidate.profile,
+                Some(&candidate.size),
+                &observation,
+                costs.get(&cost_key),
+            );
+            if sizing.verdict == RightSizingVerdict::NotEnoughHistory {
+                continue;
+            }
+            result.judged += 1;
+            if sizing.memory_source == Some(MemorySource::Host) {
+                result.sized_on_host_memory += 1;
+            }
+            if let Some(record) = to_record(candidate, &sizing) {
+                records.push(record);
+            }
+        }
+    }
+
+    result.kept = keep_records(
+        pool,
+        project_id,
+        provider,
+        account_rows,
+        &records,
+        &kept_rows,
+        now,
+    )
+    .await;
+
+    // Remove stale OneUptime right-sizing rows (no longer over-provisioned, covered by cloud
+    // recommender, archived, or too few readings) and orphaned rows whose resource was deleted.
+    let written: HashSet<&str> = records
+        .iter()
+        .map(|r| r.recommendation_id.as_str())
+        .collect();
+    let stale: Vec<Uuid> = kept_rows
+        .iter()
+        .filter(|(rec_id, _)| !written.contains(rec_id.as_str()))
+        .map(|(_, id)| *id)
+        .collect();
+    if !stale.is_empty() {
+        let deleted = sqlx::query(
+            r#"DELETE FROM "CloudCostRecommendation"
+               WHERE "projectId" = $1 AND "_id" = ANY($2)"#,
+        )
+        .bind(project_id)
+        .bind(&stale)
+        .execute(pool)
+        .await?
+        .rows_affected();
+        result.removed += deleted as usize;
+    }
+    let orphaned = sqlx::query(
+        r#"DELETE FROM "CloudCostRecommendation"
+           WHERE "projectId" = $1
+             AND "provider" = $2
+             AND "source" = $3
+             AND "cloudResourceId" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(provider)
+    .bind(SAVINGS_SOURCE_ONEUPTIME)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    result.removed += orphaned as usize;
+
+    Ok(result)
+}
+
+/// `CloudRightSizingWriter.run`: computes OneUptime's own right-sizing recommendations for a
+/// connection's resources and keeps `CloudCostRecommendation` (`source = "OneUptime"`) in step.
+/// Never fails the surrounding savings read: any error is logged and a zeroed result returned.
+pub async fn run_right_sizing(
+    pool: &PgPool,
+    clickhouse: Option<&ClickHouseClient>,
+    project_id: Uuid,
+    connection_id: Uuid,
+    provider: &str,
+    account_rows: &HashMap<String, Uuid>,
+    now: DateTime<Utc>,
+) -> RightSizingWriteResult {
+    match run_right_sizing_inner(
+        pool,
+        clickhouse,
+        project_id,
+        connection_id,
+        provider,
+        account_rows,
+        now,
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::error!(
+                connection_id = %connection_id,
+                "Cloud connection {connection_id}: OneUptime's right-sizing could not be kept: {error}"
+            );
+            RightSizingWriteResult::default()
+        }
+    }
+}

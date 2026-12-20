@@ -255,8 +255,8 @@ pub async fn read_clickhouse_disks(
     cluster: &str,
 ) -> Option<Vec<ClickhouseDiskReading>> {
     let across = format!(
-        "clusterAllReplicas('{}', system.disks)",
-        cluster.replace('\\', "\\\\").replace('\'', "\\'")
+        "clusterAllReplicas({}, system.disks)",
+        ou_db_ch::quote_clickhouse_string(cluster)
     );
     let rows = match tokio::time::timeout(
         READ_TIMEOUT,

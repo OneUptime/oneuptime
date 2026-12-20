@@ -118,7 +118,7 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
             "{ported}: {info}"
         );
     }
-    // MonitorIngest, TelemetryMonitorEvaluation, Workflow, Runbook, and all 6
+    // MonitorIngest, TelemetryMonitorEvaluation, Workflow, Runbook, and all 5
     // background consumer queues are worked via also_work and registered.
     for queue_name in [
         "MonitorIngest",
@@ -130,7 +130,6 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
         "RecordCreatedFollowUp",
         "AIInvestigation",
         "Telemetry",
-        "SessionReplay",
     ] {
         assert!(
             info["queuesWorked"]
@@ -365,7 +364,7 @@ async fn the_jobs_get_the_servers_stores_name_environment_and_billing() -> TestR
 }
 
 #[tokio::test]
-async fn workers_start_with_all_351_core_jobs_and_6_queue_consumers_without_valkey() -> TestResult {
+async fn workers_start_with_all_351_core_jobs_and_5_queue_consumers_without_valkey() -> TestResult {
     logged();
     let Some(services) = Services::start().await? else {
         return Ok(());
@@ -393,7 +392,6 @@ async fn workers_start_with_all_351_core_jobs_and_6_queue_consumers_without_valk
         "RecordCreatedFollowUp",
         "AIInvestigation",
         "Telemetry",
-        "SessionReplay",
         "MonitorIngest",
         "TelemetryMonitorEvaluation",
         "Workflow",
@@ -406,8 +404,83 @@ async fn workers_start_with_all_351_core_jobs_and_6_queue_consumers_without_valk
             "expected {queue_name} in single-node queuesWorked: {info}"
         );
     }
+    // Single-node zero-Valkey mode records and reads scheduled job run history in PostgreSQL.
+    let source = workers::scheduled_job_records(&jobs.runtime, &comp.datastores)
+        .ok_or("expected PostgreSQL-backed scheduled_job_records in single-node mode")?;
+    let read = source
+        .read(Utc::now())
+        .await
+        .map_err(|unread| format!("expected readable PG scheduled jobs: {unread:?}"))?;
+    assert!(
+        !read.jobs.is_empty(),
+        "single-node scheduled job history should list registered scheduled jobs"
+    );
     comp.gate.begin_shutdown();
     let _report = tokio::time::timeout(LIMIT, jobs.driver).await???;
+    Ok(())
+}
+
+/// `core_domain::state` wires `AppDatabase::rehash_on_use()` onto `PgCoreStore` so
+/// credentials verified during `ENCRYPTION_SECRET` rotation are cleared from
+/// `EncryptionSecretPendingRehash` (#14410 F8).
+#[tokio::test]
+async fn core_domain_wires_rehash_on_use_during_encryption_secret_rotation() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let comp = composition(
+        &services,
+        &[
+            ("ENCRYPTION_SECRET", "rotated-current-secret"),
+            ("ENCRYPTION_SECRET_PREVIOUS", "rotated-previous-secret"),
+        ],
+    )
+    .await?;
+    let pool = &comp.datastores.postgres;
+    let user_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "EncryptionSecretPendingRehash"
+           ("version", "credentialTable", "credentialColumn", "credentialId")
+           VALUES (1, 'User', 'password', $1)"#,
+    )
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+
+    let signing_key = ou_app::keys::token_signing_key(pool, &comp.env).await?;
+    let resolver = ou_app::auth::resolver(
+        ou_app::auth::auth_settings(&comp.env, &comp.env_names, &comp.edition),
+        pool.clone(),
+        comp.datastores.cache.clone(),
+        &signing_key,
+        None,
+    )
+    .await?;
+    let state = ou_app::core_domain::state(
+        &comp.config,
+        &comp.env,
+        &comp.datastores,
+        &comp.database,
+        &comp.edition,
+        resolver,
+        comp.datastores.app_cache(),
+    );
+    state
+        .store
+        .mark_password_presented(&user_id.to_string())
+        .await;
+
+    let remaining: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "EncryptionSecretPendingRehash" WHERE "credentialId" = $1"#,
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        remaining, 0,
+        "core_domain's PgCoreStore must clear EncryptionSecretPendingRehash via RehashOnUse"
+    );
     Ok(())
 }
 

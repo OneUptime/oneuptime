@@ -114,15 +114,11 @@ fn actor_of(user_id: Option<&str>) -> &'static str {
     }
 }
 
-/// How each value Node keeps encrypted begins (`ENCRYPTED_VALUE_PREFIX`: `Salted__`, in
-/// base64).
-const ENCRYPTED_VALUE_PREFIX: &str = "U2FsdGVkX1";
-
 /// A column Node keeps encrypted, as it was written (`EncryptedColumnValue`): a value written
 /// before the column was encrypted is read as it is, and one no secret opens is empty.
 fn decrypted(stored: Option<String>, secret: &str, previous: Option<&str>) -> Option<String> {
     stored.map(|value| {
-        if value.starts_with(ENCRYPTED_VALUE_PREFIX) {
+        if value.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
             ou_crypto::decrypt_with_rotation(&value, secret, previous).unwrap_or_default()
         } else {
             value

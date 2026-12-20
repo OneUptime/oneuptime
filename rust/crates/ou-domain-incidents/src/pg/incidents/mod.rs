@@ -419,16 +419,6 @@ impl IncidentsStore for PgIncidentsStore {
         self.save_timeline_row_impl(row).await
     }
 
-    async fn delete_timeline_row(
-        &self,
-        record_kind: StateTimelineRecordKind,
-        record_id: &str,
-        row_id: &str,
-    ) -> Result<bool, DomainError> {
-        self.delete_timeline_row_impl(record_kind, record_id, row_id)
-            .await
-    }
-
     async fn set_record_current_state(
         &self,
         record_kind: StateTimelineRecordKind,

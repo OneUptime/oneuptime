@@ -50,7 +50,6 @@ pub mod executors {
     pub mod code_fix_queue;
     pub mod credentials_at_rest;
     pub mod data_migration_markers;
-    pub mod domain_jobs;
     pub mod domain_sweeps;
     pub mod finding_alerts;
     pub mod health_record;
@@ -106,7 +105,7 @@ pub use crate::executors::support::{
     RecordOnCallPolicyStarter, TelemetryImporter,
 };
 pub use crate::process_registry::PgProcessRegistry;
-pub use crate::run_history::ValkeyRunRecorder;
+pub use crate::run_history::{PgRunRecorder, ValkeyRunRecorder};
 
 /// Registers `ou-workers`' executors on `registry`: one per domain of the
 /// core catalog (plus dedicated per-job overrides), reading and writing
@@ -673,7 +672,8 @@ pub struct InMemoryJobRow {
     pub last_error: Option<String>,
 }
 
-/// Complete in-memory [`WorkerQueueBackend`] mirroring Postgres `ou_jobs` semantics:
+/// In-memory test [`WorkerQueueBackend`] mirroring Postgres `ou_jobs` semantics for unit
+/// and integration tests (production workers run on [`ou_jobs::PgJobQueue`]):
 /// priority ordering, active `idempotency_key` partial unique constraint, lease expiry,
 /// exponential retry backoff, dead-letter queue, `move_to_delayed`, startup failed-job
 /// retention (`AuditLogWrite`), and KEDA backlog accounting.
@@ -1852,6 +1852,22 @@ impl WorkerRuntime {
             startup_jobs_deduplicated,
             startup_failed_purged,
         })
+    }
+
+    /// Opens the worker job-pulling gate after datastore readiness is confirmed,
+    /// when database and startup migrations have already run externally before
+    /// worker startup.
+    pub fn open_boot_gate(
+        &self,
+        postgres_connected: bool,
+        clickhouse_connected: bool,
+    ) -> Result<BootStatus, WorkerError> {
+        let status = self.boot.open_after_external_migrations(
+            postgres_connected,
+            clickhouse_connected,
+            self.config.clickhouse_connect_non_fatal,
+        )?;
+        Ok(status)
     }
 
     /// Runs the boot readiness & migration gate; opens the worker job-pulling gate upon success.

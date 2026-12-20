@@ -285,29 +285,6 @@ impl PgIncidentsStore {
         Ok(())
     }
 
-    pub(super) async fn delete_timeline_row_impl(
-        &self,
-        record_kind: StateTimelineRecordKind,
-        record_id: &str,
-        row_id: &str,
-    ) -> Result<bool, DomainError> {
-        let (Some(record_id), Some(row_id)) = (uuid_of(record_id), uuid_of(row_id)) else {
-            return Ok(false);
-        };
-        let tl = timeline_table(record_kind);
-        let done = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"DELETE FROM "{table}" WHERE "_id" = $1 AND "{record}" = $2"#,
-            table = tl.table,
-            record = tl.record,
-        )))
-        .bind(row_id)
-        .bind(record_id)
-        .execute(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(done.rows_affected() > 0)
-    }
-
     pub(super) async fn set_record_current_state_impl(
         &self,
         record_kind: StateTimelineRecordKind,

@@ -19,7 +19,6 @@ use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
 
-const BATCH_LIMIT: i64 = 500;
 const MAX_STUCK_PER_TABLE: i64 = 100;
 /// `SubscriberNotificationTiming.STUCK_AFTER_IN_MS` (`JOB_TIMEOUT_IN_MS` 30m + 10m = 40 minutes).
 const SUBSCRIBER_STUCK_AFTER_MINUTES: i64 = 40;
@@ -60,7 +59,10 @@ impl DomainJobExecutor for StatusPagesExecutor {
     ) -> Result<JobExecutionResult, HandlerError> {
         let count = match spec.name {
             "ScheduledMaintenance:ScheduleRecurringEvents" => {
-                schedule_recurring_events(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(
+                    "ScheduledMaintenance:ScheduleRecurringEvents is run by ou_domain_incidents, which this process did not register."
+                        .to_string(),
+                ));
             }
             "ScheduledMaintenance:RefreshExternalCalendars" => {
                 refresh_external_calendars(&self.deps, &ctx.deadline).await?
@@ -135,132 +137,6 @@ impl DomainJobExecutor for StatusPagesExecutor {
             summary: format!("{}: processed {count} records", spec.name),
         })
     }
-}
-
-/// Schedules due recurring maintenance events from `ScheduledMaintenanceTemplate`.
-async fn schedule_recurring_events(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let templates = sqlx::query(
-        r#"SELECT "_id", "projectId", "title", "description",
-                  "firstEventStartsAt", "firstEventEndsAt",
-                  "shouldStatusPageSubscribersBeNotifiedOnEventCreated",
-                  "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing",
-                  "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded"
-           FROM "ScheduledMaintenanceTemplate"
-           WHERE "deletedAt" IS NULL
-             AND "isRecurringEvent" = TRUE
-             AND "scheduleNextEventAt" IS NOT NULL
-             AND "scheduleNextEventAt" <= $1
-           ORDER BY "scheduleNextEventAt" ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut scheduled = 0u64;
-    for tpl in templates {
-        if deadline.has_passed() {
-            break;
-        }
-        let tpl_id: Uuid = tpl.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = tpl.try_get("projectId").map_err(failed)?;
-        let title: String = tpl.try_get("title").map_err(failed)?;
-        let description: Option<String> = tpl.try_get("description").map_err(failed)?;
-        let first_start: Option<chrono::DateTime<Utc>> =
-            tpl.try_get("firstEventStartsAt").map_err(failed)?;
-        let first_end: Option<chrono::DateTime<Utc>> =
-            tpl.try_get("firstEventEndsAt").map_err(failed)?;
-        let notify_created: bool = tpl
-            .try_get::<Option<bool>, _>("shouldStatusPageSubscribersBeNotifiedOnEventCreated")
-            .map_err(failed)?
-            .unwrap_or(true);
-        let notify_ongoing: bool = tpl
-            .try_get::<Option<bool>, _>(
-                "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing",
-            )
-            .map_err(failed)?
-            .unwrap_or(true);
-        let notify_ended: bool = tpl
-            .try_get::<Option<bool>, _>(
-                "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded",
-            )
-            .map_err(failed)?
-            .unwrap_or(true);
-
-        let duration = match (first_start, first_end) {
-            (Some(s), Some(e)) if e > s => e.signed_duration_since(s),
-            _ => ChronoDuration::hours(1),
-        };
-        let starts_at = now + ChronoDuration::hours(1);
-        let ends_at = starts_at + duration;
-
-        let scheduled_state: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id"
-               FROM "ScheduledMaintenanceState"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-                 AND "isScheduledState" = TRUE
-               ORDER BY "order" ASC, "createdAt" ASC
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-        if let Some(state_id) = scheduled_state {
-            let event_id = Uuid::new_v4();
-            let slug = format!("maintenance-{}", event_id.simple());
-            sqlx::query(
-                r#"INSERT INTO "ScheduledMaintenance"
-                   ("_id", "version", "projectId", "title", "description", "slug",
-                    "currentScheduledMaintenanceStateId", "startsAt", "endsAt",
-                    "shouldStatusPageSubscribersBeNotifiedOnEventCreated",
-                    "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing",
-                    "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded",
-                    "subscriberNotificationStatusOnEventScheduled")
-                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'Pending')"#,
-            )
-            .bind(event_id)
-            .bind(project_id)
-            .bind(title)
-            .bind(description.unwrap_or_default())
-            .bind(slug)
-            .bind(state_id)
-            .bind(starts_at)
-            .bind(ends_at)
-            .bind(notify_created)
-            .bind(notify_ongoing)
-            .bind(notify_ended)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            scheduled = scheduled.saturating_add(1);
-        }
-
-        let next_schedule = now + ChronoDuration::days(7);
-        sqlx::query(
-            r#"UPDATE "ScheduledMaintenanceTemplate"
-               SET "scheduleNextEventAt" = $2,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(tpl_id)
-        .bind(next_schedule)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-    }
-    Ok(scheduled)
 }
 
 /// Reads the calendars drawn on the projects' maintenance calendars that are due

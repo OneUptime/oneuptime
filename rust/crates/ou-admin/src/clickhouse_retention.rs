@@ -400,7 +400,7 @@ fn parse_row(row: FootprintRow) -> Option<PartitionFootprint> {
 }
 
 fn literal(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('\'', "\\'")
+    ou_db_ch::escape_clickhouse_string(text)
 }
 
 /// Every partition of OneUptime's tables on each disk of every replica that

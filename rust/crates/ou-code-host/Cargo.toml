@@ -9,9 +9,10 @@ workspace = true
 
 [features]
 default = ["server"]
-# The server's side: what reads and writes OneUptime's database, and what the server asks
-# GitHub as the OneUptime GitHub App (signed with the App's private key, which only the
-# server holds). Without it, only the Git-server clients are built, as the Runner links them.
+# The server's side: what reads and writes OneUptime's database, the guarded Git-host
+# HTTP clients, and what the server asks GitHub as the OneUptime GitHub App (signed with
+# the App's private key, which only the server holds). Without it, only the pure
+# code-host domain types are built.
 server = [
     "dep:async-trait",
     "dep:aws-lc-rs",

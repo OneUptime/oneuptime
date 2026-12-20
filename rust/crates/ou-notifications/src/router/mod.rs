@@ -34,7 +34,6 @@ use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
-use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 pub mod admin_email;
@@ -533,7 +532,7 @@ pub(crate) fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a s
 }
 
 pub(crate) fn constant_time_str_eq(a: &str, b: &str) -> bool {
-    a.as_bytes().ct_eq(b.as_bytes()).into()
+    ou_crypto::constant_time_eq_bytes(a.as_bytes(), b.as_bytes())
 }
 
 pub(crate) fn parse_form_params(body: &[u8]) -> BTreeMap<String, Vec<String>> {

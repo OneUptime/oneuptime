@@ -3,7 +3,7 @@ name = "ou-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The oneuptime binary's server roles, composed as packages/App composes the Node app: datastores, Node's middleware, and each feature set's routers on real stores"
+description = "The oneuptime binary's server roles, composed as packages/App composes the Node app: datastores, Node's middleware, and each feature set's routers on PostgreSQL, ClickHouse, and Valkey (or local cache in single-node mode)"
 
 [lints]
 workspace = true
@@ -12,7 +12,6 @@ workspace = true
 async-trait.workspace = true
 axum.workspace = true
 chrono.workspace = true
-futures.workspace = true
 hex.workspace = true
 ou-admin = { version = "18.8.0", path = "../ou-admin" }
 ou-ai = { version = "18.8.0", path = "../ou-ai" }
@@ -66,6 +65,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+futures.workspace = true
 http-body-util.workspace = true
 # The Database Agent's own client, for the conversation it has with the server.
 ou-agent.workspace = true

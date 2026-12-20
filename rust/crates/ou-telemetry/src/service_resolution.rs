@@ -2900,7 +2900,7 @@ fn same_text(name: &str) -> String {
 
 /// JavaScript's `trim()`: Unicode's white space less U+0085, and U+FEFF.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()))
+    ou_config::js::trim(text)
 }
 
 /// `Faker.generateName()`: 10 characters picked from `a-z`, `A-Z` and `0-9`.

@@ -432,8 +432,6 @@ This release records the tables of HTTP requests; background jobs and queues; sc
 
 ### Проверки работоспособности, журналы и сбои
 
-This release records the answers to the status checks, the lines OneUptime logs and the errors it met. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
-
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | Счётчик | `1` | — | Ответы на `/status` |
@@ -578,8 +576,6 @@ This release records the pages connected and what they follow, the requests to f
 
 ### Рабочие процессы, сборники инструкций, Runner и ИИ
 
-This release records the workflow runs and components, the runbook runs and steps, the calls to AI models and the tools OneUptime AI and its MCP server ran, and not yet the jobs a runner ran, which a runner records itself: `oneuptime.runner.job.count`, `oneuptime.runner.job.duration` and `oneuptime.runner.job.active`.
-
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
 | `oneuptime.workflow.run.count` | Счётчик | `1` | `outcome`, `mode` | Запуски рабочих процессов по `outcome` и `mode` |
@@ -602,8 +598,6 @@ This release records the workflow runs and components, the runbook runs and step
 | `oneuptime.mcp.tool.call.duration` | Гистограмма | `ms` | `mcp.tool.name`, `outcome` | Сколько длился каждый вызов |
 
 ### Входы, лимиты, биллинг и интеграции
-
-This release records the sign-in attempts, the requests the rate limits refused and the integrations a minute's run left due for a read, and not yet `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |

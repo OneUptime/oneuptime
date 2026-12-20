@@ -5,7 +5,6 @@
 //! .telemetryLeakFix` and `POST /api/data-security-issue/:id/fix-plan`). Field names and enum
 //! values match Node's wire contract verbatim.
 
-use super::leak_template::MAX_TELEMETRY_LEAK_TEMPLATE_LENGTH;
 use crate::data_security::ai::facts::sha256_hex;
 use crate::data_security::ai::proposals::stable_json_text;
 use crate::data_security::kinds::kind;
@@ -87,6 +86,17 @@ impl TelemetryLeakSignal {
             "RumSpans" => Some(Self::RumSpans),
             "RumSessions" => Some(Self::RumSessions),
             _ => None,
+        }
+    }
+
+    pub const fn preview_word(self) -> &'static str {
+        match self {
+            Self::Logs | Self::RumLogs => "logs",
+            Self::Spans | Self::RumSpans => "spans",
+            Self::Exceptions => "exceptions",
+            Self::AiCalls => "AI calls",
+            Self::Metrics => "metrics",
+            Self::RumSessions => "sessions",
         }
     }
 }
@@ -591,47 +601,6 @@ pub fn read_telemetry_leak_frame(value: &Value) -> Option<TelemetryLeakFrame> {
         function_name,
         line_number,
     })
-}
-
-/// Reads a `TelemetryLeakPlace` defensively from JSON (`readTelemetryLeakPlace`).
-#[allow(dead_code)]
-pub fn read_telemetry_leak_place(value: &Value) -> Option<TelemetryLeakPlace> {
-    let obj = value.as_object()?;
-    let read_opt = |key: &str, max: usize| -> Option<String> {
-        obj.get(key)
-            .and_then(Value::as_str)
-            .map(|s| utf16_prefix(s, max).trim().to_string())
-            .filter(|s| !s.is_empty())
-    };
-    let frames: Vec<TelemetryLeakFrame> = obj
-        .get("frames")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(read_telemetry_leak_frame)
-                .take(MAX_TELEMETRY_LEAK_FRAMES)
-                .collect()
-        })
-        .unwrap_or_default();
-    let place = TelemetryLeakPlace {
-        frames: (!frames.is_empty()).then_some(frames),
-        file_path: read_opt("filePath", MAX_TELEMETRY_LEAK_PATH_LENGTH),
-        function_name: read_opt("functionName", MAX_TELEMETRY_LEAK_NAME_LENGTH),
-        line_number: obj
-            .get("lineNumber")
-            .and_then(Value::as_u64)
-            .filter(|&n| n > 0 && n < 10_000_000)
-            .and_then(|n| u32::try_from(n).ok()),
-        span_name: read_opt("spanName", MAX_TELEMETRY_LEAK_NAME_LENGTH),
-        scope_name: read_opt("scopeName", MAX_TELEMETRY_LEAK_NAME_LENGTH),
-        exception_type: read_opt("exceptionType", MAX_TELEMETRY_LEAK_NAME_LENGTH),
-        metric_name: read_opt("metricName", MAX_TELEMETRY_LEAK_NAME_LENGTH),
-        template: read_opt("template", MAX_TELEMETRY_LEAK_TEMPLATE_LENGTH),
-        page: read_opt("page", MAX_TELEMETRY_LEAK_TEMPLATE_LENGTH),
-        recorder_call: read_opt("recorderCall", MAX_TELEMETRY_LEAK_NAME_LENGTH),
-        record_count: obj.get("recordCount").and_then(Value::as_u64).unwrap_or(0),
-    };
-    telemetry_leak_place_key(&place).map(|_| place)
 }
 
 #[cfg(test)]

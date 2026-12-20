@@ -2,7 +2,7 @@
 //! (`SecurityCaseStepCheckRunner.ts`, `SecurityCaseStepChecks.ts`,
 //! `SecurityCaseResponseNudge.ts`).
 
-use crate::security_case_context::matches::{build_case_matches, SecurityCaseMatchesJson};
+use crate::security_case_context::matches::build_case_matches;
 use crate::security_case_notifications::{is_setup_test_grouping_key, step_regressed_job};
 use crate::security_case_step_checks::checks::{get_step_check, get_step_checks};
 use crate::security_case_step_checks::evidence::{LiveEvidenceDeps, LiveStepCheckEvidence};
@@ -1227,7 +1227,3 @@ impl DomainJobExecutor for SecurityCaseStepCheckExecutor {
         }
     }
 }
-
-/// Helper keeping unused-import silence clean when `SecurityCaseMatchesJson` is referenced by callers.
-#[allow(dead_code)]
-fn _assert_matches_type(_: Option<&SecurityCaseMatchesJson>) {}

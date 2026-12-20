@@ -152,6 +152,7 @@ where
     let mut store = PgCoreStore::new(datastores.postgres.clone())
         .with_encryption_secret(&encryption_secret)
         .with_previous_encryption_secret(previous.as_deref())
+        .with_rehash_on_use(database.rehash_on_use())
         .with_access_changes(Arc::new(database.access_changes()))
         .with_atomic_cache(Arc::clone(&cache));
     if let Some(audit) = enterprise::audit_log_recorder(edition.module(), datastores) {
@@ -242,7 +243,8 @@ pub(crate) fn server_setup_source(
     let previous = env.previous_encryption_secret();
     let store = PgCoreStore::new(datastores.postgres.clone())
         .with_encryption_secret(&encryption_secret)
-        .with_previous_encryption_secret(previous.as_deref());
+        .with_previous_encryption_secret(previous.as_deref())
+        .with_rehash_on_use(database.rehash_on_use());
     Arc::new(ou_domain_core::setup_checklist::HealthServerSetup::new(
         Arc::new(store),
         config(app, env),

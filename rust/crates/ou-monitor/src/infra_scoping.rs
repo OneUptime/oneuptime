@@ -70,29 +70,14 @@ pub enum AbsenceKind {
     IoTDevice { fleet_identifier: String },
 }
 
-/// ClickHouse quote helper (single-quoted string literal, NUL stripped).
+/// ClickHouse quote helper (`ou_db_ch::quote_clickhouse_string`).
 pub fn ch_quote(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 2);
-    out.push('\'');
-    for ch in raw.chars() {
-        match ch {
-            '\0' => {}
-            '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\'"),
-            other => out.push(other),
-        }
-    }
-    out.push('\'');
-    out
+    ou_db_ch::quote_clickhouse_string(raw)
 }
 
-/// ClickHouse IN list helper (`'a', 'b'`).
+/// ClickHouse IN list helper (`ou_db_ch::quote_clickhouse_in_list`).
 pub fn ch_in_list(values: &[String]) -> String {
-    values
-        .iter()
-        .map(|v| ch_quote(v))
-        .collect::<Vec<_>>()
-        .join(", ")
+    ou_db_ch::quote_clickhouse_in_list(values)
 }
 
 /// ClickHouse `DateTime64(6, 'UTC')` literal helper.

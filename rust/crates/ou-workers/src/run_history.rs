@@ -21,6 +21,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use fred::clients::Client;
 use fred::interfaces::LuaInterface;
 use ou_log_redaction::{describe_run_error as shared_describe_run_error, redact_error_summary};
+use sqlx::PgPool;
 
 /// The prefix of a job's record (`RECORD_KEY_PREFIX`).
 pub const RECORD_KEY_PREFIX: &str = "scheduled-job-run:";
@@ -151,6 +152,172 @@ impl ScheduledJobRunRecorder for ValkeyRunRecorder {
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => drop(runtime.spawn(self.clone().write_or_say(record))),
             Err(_) => tracing::debug!("Could not record how a run of the scheduled job {} ended: no runtime to write it on", record.job_name),
+        }
+    }
+}
+
+/// [`ScheduledJobRunRecorder`] writing scheduled job run history to PostgreSQL
+/// (`ou_scheduled_job_runs`) so single-node zero-Valkey servers keep their run
+/// history across restarts and expose it to OneUptime Health.
+#[derive(Debug, Clone)]
+pub struct PgRunRecorder {
+    pool: PgPool,
+    key_prefix: String,
+}
+
+impl PgRunRecorder {
+    /// Records into `pool`'s `ou_scheduled_job_runs` table (ensured by `PgJobQueue::ensure_schema`).
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            pool,
+            key_prefix: String::new(),
+        }
+    }
+
+    /// Scopes rows under `prefix`, for tests sharing a PostgreSQL database.
+    pub fn with_key_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.key_prefix = prefix.into();
+        self
+    }
+
+    /// Stored row key for `job_name`.
+    pub fn row_key(&self, job_name: &str) -> String {
+        format!("{}{job_name}", self.key_prefix)
+    }
+
+    /// Stored row key for `records_since`.
+    pub fn records_since_row_key(&self) -> String {
+        format!("{}{RECORDS_SINCE_KEY}", self.key_prefix)
+    }
+
+    /// Writes how `run` ended into `ou_scheduled_job_runs`, matching
+    /// [`ValkeyRunRecorder::write`]'s field-retention semantics.
+    pub async fn write(&self, run: &ScheduledJobRunRecord) -> Result<(), sqlx::Error> {
+        let key = self.row_key(&run.job_name);
+        let outcome = outcome_word(run.outcome);
+        let took = (run.finished_at - run.started_at).num_milliseconds().max(0);
+        match run.outcome {
+            ScheduledJobOutcome::Skipped => {
+                sqlx::query(
+                    r#"INSERT INTO "ou_scheduled_job_runs"
+                       ("job_name", "attempted_at", "outcome", "skips_in_a_row", "failures_in_a_row", "updated_at")
+                       VALUES ($1, $2, 'skipped', 1, 0, $3)
+                       ON CONFLICT ("job_name") DO UPDATE SET
+                           "attempted_at" = EXCLUDED."attempted_at",
+                           "outcome" = 'skipped',
+                           "skips_in_a_row" = "ou_scheduled_job_runs"."skips_in_a_row" + 1,
+                           "updated_at" = EXCLUDED."updated_at""#,
+                )
+                .bind(&key)
+                .bind(run.started_at)
+                .bind(run.finished_at)
+                .execute(&self.pool)
+                .await?;
+            }
+            ScheduledJobOutcome::Success => {
+                let (records_processed, summary) = match &run.done {
+                    Some(done) => (
+                        Some(i64::try_from(done.records_processed).unwrap_or(i64::MAX)),
+                        Some(describe_run_summary(&done.summary)),
+                    ),
+                    None => (None, None),
+                };
+                sqlx::query(
+                    r#"INSERT INTO "ou_scheduled_job_runs"
+                       ("job_name", "attempted_at", "outcome", "started_at", "finished_at",
+                        "duration_ms", "succeeded_at", "failures_in_a_row", "skips_in_a_row",
+                        "records_processed", "summary", "updated_at")
+                       VALUES ($1, $2, 'success', $2, $3, $4, $3, 0, 0, $5, $6, $3)
+                       ON CONFLICT ("job_name") DO UPDATE SET
+                           "attempted_at" = EXCLUDED."attempted_at",
+                           "outcome" = 'success',
+                           "started_at" = EXCLUDED."started_at",
+                           "finished_at" = EXCLUDED."finished_at",
+                           "duration_ms" = EXCLUDED."duration_ms",
+                           "succeeded_at" = EXCLUDED."succeeded_at",
+                           "failures_in_a_row" = 0,
+                           "skips_in_a_row" = 0,
+                           "records_processed" = EXCLUDED."records_processed",
+                           "summary" = EXCLUDED."summary",
+                           "updated_at" = EXCLUDED."updated_at""#,
+                )
+                .bind(&key)
+                .bind(run.started_at)
+                .bind(run.finished_at)
+                .bind(took)
+                .bind(records_processed)
+                .bind(summary.as_deref())
+                .execute(&self.pool)
+                .await?;
+            }
+            ScheduledJobOutcome::Failed | ScheduledJobOutcome::TimedOut => {
+                let error = describe_run_error(run.error.as_deref());
+                sqlx::query(
+                    r#"INSERT INTO "ou_scheduled_job_runs"
+                       ("job_name", "attempted_at", "outcome", "started_at", "finished_at",
+                        "duration_ms", "failed_at", "error", "failures_in_a_row", "skips_in_a_row",
+                        "updated_at")
+                       VALUES ($1, $2, $3, $2, $4, $5, $4, $6, 1, 0, $4)
+                       ON CONFLICT ("job_name") DO UPDATE SET
+                           "attempted_at" = EXCLUDED."attempted_at",
+                           "outcome" = EXCLUDED."outcome",
+                           "started_at" = EXCLUDED."started_at",
+                           "finished_at" = EXCLUDED."finished_at",
+                           "duration_ms" = EXCLUDED."duration_ms",
+                           "failed_at" = EXCLUDED."failed_at",
+                           "error" = EXCLUDED."error",
+                           "failures_in_a_row" = "ou_scheduled_job_runs"."failures_in_a_row" + 1,
+                           "skips_in_a_row" = 0,
+                           "updated_at" = EXCLUDED."updated_at""#,
+                )
+                .bind(&key)
+                .bind(run.started_at)
+                .bind(outcome)
+                .bind(run.finished_at)
+                .bind(took)
+                .bind(&error)
+                .execute(&self.pool)
+                .await?;
+            }
+        }
+        sqlx::query(
+            r#"INSERT INTO "ou_scheduled_job_runs"
+               ("job_name", "attempted_at", "outcome", "updated_at")
+               VALUES ($1, $2, 'meta', $2)
+               ON CONFLICT ("job_name") DO UPDATE SET
+                   "attempted_at" = CASE
+                       WHEN "ou_scheduled_job_runs"."updated_at" < $2 - make_interval(secs => $3)
+                       THEN EXCLUDED."attempted_at"
+                       ELSE "ou_scheduled_job_runs"."attempted_at"
+                   END,
+                   "updated_at" = EXCLUDED."updated_at""#,
+        )
+        .bind(self.records_since_row_key())
+        .bind(run.finished_at)
+        .bind(RECORDS_SINCE_TTL_SECS as f64)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn write_or_say(self, run: ScheduledJobRunRecord) {
+        if let Err(err) = self.write(&run).await {
+            tracing::debug!(
+                "Could not record how a run of the scheduled job {} ended in PostgreSQL: {err}",
+                run.job_name
+            );
+        }
+    }
+}
+
+impl ScheduledJobRunRecorder for PgRunRecorder {
+    fn record(&self, record: ScheduledJobRunRecord) {
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn(self.clone().write_or_say(record))),
+            Err(_) => tracing::debug!(
+                "Could not record how a run of the scheduled job {} ended in PostgreSQL: no runtime to write it on",
+                record.job_name
+            ),
         }
     }
 }

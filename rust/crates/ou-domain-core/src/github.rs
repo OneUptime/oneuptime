@@ -22,9 +22,10 @@ use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::Utc;
-use hmac::{Hmac, Mac};
 use ou_auth::HttpProtocol;
-use ou_code_host::github::app::{slugify_app_name, GitHubApp, GitHubAppError};
+use ou_code_host::github::app::slugify_app_name;
+pub use ou_code_host::github::oauth::GITHUB_INSTALLATIONS_UNREADABLE_MESSAGE;
+use ou_code_host::github::oauth::{GitHubOAuthClient, GitHubOAuthConfig, GitHubOAuthError};
 use ou_code_host::webhooks::{self, WebhookRepository};
 use ou_crypto::{decrypt_with_rotation, timing_safe_equal};
 use ou_db_ch::{
@@ -35,7 +36,6 @@ use ou_db_ch::{
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -160,7 +160,7 @@ pub fn is_well_formed_token(value: &str) -> bool {
 
 /// SHA-256 hex digest of a token (state or browser-binding cookie).
 pub fn sha256_hex(value: &str) -> String {
-    hex::encode(Sha256::digest(value.as_bytes()))
+    ou_crypto::sha256_hex(value.as_bytes())
 }
 
 /// Extracts a named cookie value from request `Cookie` headers.
@@ -1365,9 +1365,7 @@ pub fn verify_gitlab_webhook_token(received: Option<&str>, secret: Option<&str>)
 
 /// Computes lowercase hex HMAC-SHA256 over exact raw webhook bytes.
 pub fn compute_code_host_hmac_sha256(raw_body: &[u8], secret: &str) -> Option<String> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).ok()?;
-    mac.update(raw_body);
-    Some(hex::encode(mac.finalize().into_bytes()))
+    Some(ou_crypto::hmac_sha256_hex(secret.as_bytes(), raw_body))
 }
 
 /// Timing-safe verification of Forgejo/Gitea HMAC-SHA256 webhook signatures: every one the
@@ -1769,88 +1767,34 @@ async fn handle_verified_code_host_event(
 }
 
 // ============================================================================
-// LiveGitHubClient (RS256 App JWT via aws-lc-rs + GitHub REST API)
+// LiveGitHubClient (backed by ou-code-host::github::oauth::GitHubOAuthClient)
 // ============================================================================
 
-/// The REST API version every request asks for, as Node's `GitHubUtil` does.
-const GITHUB_API_VERSION: &str = "2022-11-28";
-
-/// The most items GitHub answers on one page of a list; a shorter page is the last.
-const GITHUB_PAGE_SIZE: usize = 100;
-
-/// The most pages read of one list (100,000 items): a server that keeps answering full
-/// pages is refused rather than read forever, and never cut short without a word.
-const GITHUB_MAX_PAGES: usize = 1000;
-
-/// What a person reads when GitHub will not list their installations (Node's words).
-pub const GITHUB_INSTALLATIONS_UNREADABLE_MESSAGE: &str = "Could not read your GitHub App installations from GitHub. Please restart the installation from OneUptime.";
-
-/// Node's refusal while GitHub does not say who the person is.
-const GITHUB_ACCOUNT_UNREADABLE_MESSAGE: &str =
-    "Could not read your GitHub account from GitHub. Please restart the installation from OneUptime.";
-
-/// Node's refusal while GitHub does not say what the person may do in an installation's
-/// repositories.
-const GITHUB_ACCESS_UNREADABLE_MESSAGE: &str = "Could not read your access to the installation's repositories from GitHub. Please restart the installation from OneUptime.";
-
-/// Node's refusal while GitHub does not say which repositories an installation has.
-const GITHUB_REPOSITORIES_UNREADABLE_MESSAGE: &str = "Could not read the installation's repositories from GitHub. Please restart the installation from OneUptime.";
-
-/// At most the first 300 characters of what GitHub answered, for an error message.
-fn truncate_for_error(text: &str) -> String {
-    const MAX_CHARS: usize = 300;
-    let trimmed = text.trim();
-    if trimmed.chars().count() <= MAX_CHARS {
-        return trimmed.to_string();
-    }
-    let cut: String = trimmed.chars().take(MAX_CHARS).collect();
-    format!("{cut}...")
-}
-
-/// Production `GitHubClient` talking to GitHub OAuth & REST APIs.
-#[derive(Clone)]
-pub struct LiveGitHubClient {
-    config: GitHubAppConfig,
-    http: Result<reqwest::Client, String>,
-    app: Option<GitHubApp>,
-    api_base: String,
-    oauth_base: String,
-}
-
-impl std::fmt::Debug for LiveGitHubClient {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LiveGitHubClient")
-            .field("config", &self.config)
-            .field("api_base", &self.api_base)
-            .finish()
-    }
-}
-
-/// Translates [`GitHubAppError`] from `ou-code-host` into [`DomainError`].
-fn github_app_error(error: GitHubAppError) -> DomainError {
+/// Translates [`GitHubOAuthError`] from `ou-code-host` into [`DomainError`].
+fn github_oauth_error(error: GitHubOAuthError) -> DomainError {
     match error {
-        GitHubAppError::Key(_) => DomainError::Internal(error.to_string()),
-        GitHubAppError::InstallationNotFound | GitHubAppError::Failed(_) => {
-            DomainError::BadData(error.to_string())
-        }
+        GitHubOAuthError::Internal(message) => DomainError::Internal(message),
+        GitHubOAuthError::BadData(message) => DomainError::BadData(message),
     }
+}
+
+/// Production `GitHubClient` delegating all GitHub App & OAuth HTTP calls to
+/// [`ou_code_host::github::oauth::GitHubOAuthClient`].
+#[derive(Debug, Clone)]
+pub struct LiveGitHubClient {
+    inner: GitHubOAuthClient,
 }
 
 impl LiveGitHubClient {
     /// Creates a `LiveGitHubClient` targeting `https://api.github.com` and `https://github.com`.
     pub fn new(config: GitHubAppConfig) -> Self {
-        let http = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-            .timeout(Duration::from_secs(15))
-            .user_agent("OneUptime-GitHub-App")
-            .build()
-            .map_err(|e| format!("GitHub HTTP client initialization failed: {e}"));
-        let app = GitHubApp::from_settings(config.app_id.as_deref(), config.private_key.as_deref());
         Self {
-            config,
-            http,
-            app,
-            api_base: "https://api.github.com".to_string(),
-            oauth_base: "https://github.com".to_string(),
+            inner: GitHubOAuthClient::new(GitHubOAuthConfig {
+                app_id: config.app_id,
+                client_id: config.client_id,
+                client_secret: config.client_secret,
+                private_key: config.private_key,
+            }),
         }
     }
 
@@ -1862,327 +1806,14 @@ impl LiveGitHubClient {
         api_base: impl Into<String>,
         oauth_base: impl Into<String>,
     ) -> Self {
-        self.api_base = api_base.into().trim_end_matches('/').to_string();
-        self.oauth_base = oauth_base.into().trim_end_matches('/').to_string();
-        self.app = self.app.map(|app| app.with_api_base(self.api_base.clone()));
+        self.inner = self.inner.with_api_base(api_base, oauth_base);
         self
-    }
-
-    fn http_client(&self) -> Result<&reqwest::Client, DomainError> {
-        self.http
-            .as_ref()
-            .map_err(|e| DomainError::Internal(e.clone()))
-    }
-
-    fn github_app(&self) -> Result<&GitHubApp, DomainError> {
-        if let Some(app) = &self.app {
-            return Ok(app);
-        }
-        if self
-            .config
-            .app_id
-            .as_deref()
-            .is_none_or(|s| s.trim().is_empty())
-        {
-            return Err(DomainError::BadData(
-                "GITHUB_APP_ID is not configured.".to_string(),
-            ));
-        }
-        Err(DomainError::BadData(
-            "GITHUB_APP_PRIVATE_KEY is not configured.".to_string(),
-        ))
-    }
-
-    /// Every item of the list `field` GitHub answers at `path` (a path with no query),
-    /// read page by page - `?per_page=100&page=N` until a page holds fewer than 100, as
-    /// Node's `GitHubUtil` does. Any answer that is not 2xx, or holds no such list, fails
-    /// the whole read with `refusal` and what GitHub said: a partial list is never
-    /// answered as the whole one.
-    async fn list_every_page(
-        &self,
-        path: &str,
-        field: &str,
-        bearer_token: &str,
-        refusal: &str,
-    ) -> Result<Vec<Value>, DomainError> {
-        let mut items: Vec<Value> = Vec::new();
-        for page in 1..=GITHUB_MAX_PAGES {
-            let url = format!(
-                "{}{path}?per_page={GITHUB_PAGE_SIZE}&page={page}",
-                self.api_base
-            );
-            let resp = self
-                .http_client()?
-                .get(&url)
-                .bearer_auth(bearer_token)
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-                .send()
-                .await
-                .map_err(|e| {
-                    DomainError::BadData(format!("{refusal} GitHub could not be reached: {e}"))
-                })?;
-            let status = resp.status();
-            if !status.is_success() {
-                let text = resp.text().await.unwrap_or_default();
-                return Err(DomainError::BadData(format!(
-                    "{refusal} GitHub answered HTTP {} on page {page}: {}",
-                    status.as_u16(),
-                    truncate_for_error(&text)
-                )));
-            }
-            let body: Value = resp.json().await.map_err(|e| {
-                DomainError::BadData(format!("{refusal} GitHub's answer was not JSON: {e}"))
-            })?;
-            let Some(page_items) = body.get(field).and_then(Value::as_array) else {
-                return Err(DomainError::BadData(format!(
-                    "{refusal} GitHub's answer on page {page} has no \"{field}\" list."
-                )));
-            };
-            let count = page_items.len();
-            items.extend(page_items.iter().cloned());
-            if count < GITHUB_PAGE_SIZE {
-                return Ok(items);
-            }
-        }
-        Err(DomainError::BadData(format!(
-            "{refusal} GitHub kept answering full pages past page {GITHUB_MAX_PAGES}."
-        )))
     }
 
     /// Signs a short-lived RS256 GitHub App JWT (`iat = now - 60s`, `exp = now + 540s`)
     /// through [`ou_code_host::github::app::GitHubApp`].
     pub fn mint_app_jwt(&self) -> Result<String, DomainError> {
-        self.github_app()?.app_jwt().map_err(github_app_error)
-    }
-
-    async fn mint_installation_token(&self, installation_id: &str) -> Result<String, DomainError> {
-        self.mint_installation_token_for(installation_id, None)
-            .await
-    }
-
-    /// [`Self::mint_installation_token`], for `permissions` alone when some are given.
-    async fn mint_installation_token_for(
-        &self,
-        installation_id: &str,
-        permissions: Option<&[(&str, &str)]>,
-    ) -> Result<String, DomainError> {
-        self.github_app()?
-            .installation_access_token(installation_id, permissions)
-            .await
-            .map(|minted| minted.token)
-            .map_err(github_app_error)
-    }
-
-    async fn exchange_oauth_code(&self, code: &str) -> Result<String, DomainError> {
-        let client_id = self
-            .config
-            .client_id
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| DomainError::BadData("GITHUB_APP_CLIENT_ID is not set.".into()))?;
-        let client_secret = self
-            .config
-            .client_secret
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| DomainError::BadData("GITHUB_APP_CLIENT_SECRET is not set.".into()))?;
-        let url = format!("{}/login/oauth/access_token", self.oauth_base);
-        let resp = self
-            .http_client()?
-            .post(&url)
-            .header("Accept", "application/json")
-            .json(&json!({
-                "client_id": client_id,
-                "client_secret": client_secret,
-                "code": code,
-            }))
-            .send()
-            .await
-            .map_err(|e| DomainError::Internal(format!("GitHub OAuth exchange failed: {e}")))?;
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| DomainError::Internal(format!("GitHub OAuth decode failed: {e}")))?;
-        body.get("access_token")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| DomainError::BadData("GitHub OAuth returned no access token.".into()))
-    }
-}
-
-/// An installation GitHub lists to a person, with the account it is on.
-struct ListedInstallation {
-    installation: GitHubUserInstallation,
-    account_id: Option<i64>,
-}
-
-/// Who may connect an installation of the app to a project (Node's
-/// `GitHubUtil.userAdministersInstallation`).
-///
-/// Connecting one gives the project write access, through the app, to every repository in it, so
-/// only somebody who holds that access may: the owner of a personal account, or on an
-/// organization somebody with admin on every repository the installation can access. GitHub lists
-/// an installation to anybody who can read one of its repositories, which is not enough.
-impl LiveGitHubClient {
-    /// What GitHub answers at `path_and_query`, or `refusal`.
-    async fn read_json(
-        &self,
-        path_and_query: &str,
-        bearer_token: &str,
-        refusal: &str,
-    ) -> Result<Value, DomainError> {
-        let refused = |why: String| {
-            tracing::warn!("GitHub: {refusal} {why}");
-            DomainError::BadData(refusal.to_string())
-        };
-        let resp = self
-            .http_client()?
-            .get(format!("{}{path_and_query}", self.api_base))
-            .bearer_auth(bearer_token)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-            .send()
-            .await
-            .map_err(|e| refused(format!("It could not be reached: {e}")))?;
-        let status = resp.status();
-        if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(refused(format!(
-                "It answered HTTP {}: {}",
-                status.as_u16(),
-                truncate_for_error(&text)
-            )));
-        }
-        resp.json()
-            .await
-            .map_err(|e| refused(format!("Its answer was not JSON: {e}")))
-    }
-
-    /// The installations of the app GitHub lists to the person behind `user_token`
-    /// (`listInstallationsForUserAccessToken`), whether or not they administer them.
-    async fn installations_listed_to(
-        &self,
-        user_token: &str,
-    ) -> Result<Vec<ListedInstallation>, DomainError> {
-        let items = self
-            .list_every_page(
-                "/user/installations",
-                "installations",
-                user_token,
-                GITHUB_INSTALLATIONS_UNREADABLE_MESSAGE,
-            )
-            .await
-            .map_err(|err| {
-                tracing::warn!(error = %err, "GitHub: could not list the user's installations");
-                DomainError::BadData(GITHUB_INSTALLATIONS_UNREADABLE_MESSAGE.to_string())
-            })?;
-        Ok(items
-            .iter()
-            .filter_map(|item| {
-                let installation_id = match item.get("id")? {
-                    Value::Number(id) => id.to_string(),
-                    Value::String(id) if !id.is_empty() => id.clone(),
-                    _ => return None,
-                };
-                let account = item.get("account");
-                let text = |key: &str| {
-                    account
-                        .and_then(|account| account.get(key))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string()
-                };
-                Some(ListedInstallation {
-                    installation: GitHubUserInstallation {
-                        installation_id,
-                        account_login: text("login"),
-                        account_type: text("type"),
-                    },
-                    account_id: account
-                        .and_then(|account| account.get("id"))
-                        .and_then(Value::as_i64),
-                })
-            })
-            .collect())
-    }
-
-    /// The GitHub account behind `user_token` (`getUserForAccessToken`).
-    async fn account_id_of(&self, user_token: &str) -> Result<i64, DomainError> {
-        self.read_json("/user", user_token, GITHUB_ACCOUNT_UNREADABLE_MESSAGE)
-            .await?
-            .get("id")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| DomainError::BadData(GITHUB_ACCOUNT_UNREADABLE_MESSAGE.to_string()))
-    }
-
-    /// How many repositories an installation can access, as the app itself sees it
-    /// (`countRepositoriesForInstallation`).
-    async fn repositories_in_installation(
-        &self,
-        installation_id: &str,
-    ) -> Result<u64, DomainError> {
-        let app_token = self
-            .mint_installation_token_for(installation_id, Some(&[("metadata", "read")]))
-            .await?;
-        self.read_json(
-            "/installation/repositories?per_page=1",
-            &app_token,
-            GITHUB_REPOSITORIES_UNREADABLE_MESSAGE,
-        )
-        .await?
-        .get("total_count")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| DomainError::BadData(GITHUB_REPOSITORIES_UNREADABLE_MESSAGE.to_string()))
-    }
-
-    /// Whether the account `account_id`, behind `user_token`, administers `listed`.
-    async fn administers(
-        &self,
-        user_token: &str,
-        account_id: i64,
-        listed: &ListedInstallation,
-    ) -> Result<bool, DomainError> {
-        match listed.installation.account_type.as_str() {
-            "User" => return Ok(listed.account_id == Some(account_id)),
-            "Organization" => {}
-            _ => return Ok(false),
-        }
-        let installation_id = listed.installation.installation_id.as_str();
-        let in_installation = self.repositories_in_installation(installation_id).await?;
-        if in_installation == 0 {
-            return Ok(false);
-        }
-        let mut administered: u64 = 0;
-        for page in 1..=GITHUB_MAX_PAGES {
-            let answer = self
-                .read_json(
-                    &format!(
-                        "/user/installations/{}/repositories?per_page={GITHUB_PAGE_SIZE}&page={page}",
-                        encode_uri_component(installation_id)
-                    ),
-                    user_token,
-                    GITHUB_ACCESS_UNREADABLE_MESSAGE,
-                )
-                .await?;
-            let Some(repositories) = answer.get("repositories").and_then(Value::as_array) else {
-                return Err(DomainError::BadData(
-                    GITHUB_ACCESS_UNREADABLE_MESSAGE.to_string(),
-                ));
-            };
-            for repository in repositories {
-                if repository.pointer("/permissions/admin") != Some(&Value::Bool(true)) {
-                    return Ok(false);
-                }
-                administered += 1;
-            }
-            if repositories.len() < GITHUB_PAGE_SIZE || administered >= in_installation {
-                break;
-            }
-        }
-        // GitHub lists only the repositories the person can see, so a shorter list means
-        // repositories in the installation they cannot even read.
-        Ok(administered == in_installation)
+        self.inner.mint_app_jwt().map_err(github_oauth_error)
     }
 }
 
@@ -2196,15 +1827,19 @@ impl GitHubClient for LiveGitHubClient {
         &self,
         oauth_code: &str,
     ) -> Result<Vec<GitHubUserInstallation>, DomainError> {
-        let user_token = self.exchange_oauth_code(oauth_code).await?;
-        let account_id = self.account_id_of(&user_token).await?;
-        let mut administered = Vec::new();
-        for listed in self.installations_listed_to(&user_token).await? {
-            if self.administers(&user_token, account_id, &listed).await? {
-                administered.push(listed.installation);
-            }
-        }
-        Ok(administered)
+        let installations = self
+            .inner
+            .list_installations_for_oauth_code(oauth_code)
+            .await
+            .map_err(github_oauth_error)?;
+        Ok(installations
+            .into_iter()
+            .map(|inst| GitHubUserInstallation {
+                installation_id: inst.installation_id,
+                account_login: inst.account_login,
+                account_type: inst.account_type,
+            })
+            .collect())
     }
 
     async fn verify_user_controls_installation(
@@ -2212,34 +1847,21 @@ impl GitHubClient for LiveGitHubClient {
         oauth_code: &str,
         installation_id: &str,
     ) -> Result<bool, DomainError> {
-        let user_token = self.exchange_oauth_code(oauth_code).await?;
-        let listed = self
-            .installations_listed_to(&user_token)
-            .await?
-            .into_iter()
-            .find(|listed| listed.installation.installation_id == installation_id);
-        let Some(listed) = listed else {
-            return Ok(false);
-        };
-        let account_id = self.account_id_of(&user_token).await?;
-        self.administers(&user_token, account_id, &listed).await
+        self.inner
+            .verify_user_controls_installation(oauth_code, installation_id)
+            .await
+            .map_err(github_oauth_error)
     }
 
     async fn list_installation_repositories(
         &self,
         installation_id: &str,
     ) -> Result<Vec<GitHubInstallationRepository>, DomainError> {
-        let token = self.mint_installation_token(installation_id).await?;
         let items = self
-            .list_every_page(
-                "/installation/repositories",
-                "repositories",
-                &token,
-                &format!(
-                    "Could not read the repositories of GitHub App installation {installation_id}."
-                ),
-            )
-            .await?;
+            .inner
+            .list_installation_repositories_raw(installation_id)
+            .await
+            .map_err(github_oauth_error)?;
         Ok(extract_repos_from_payload_array(&items))
     }
 }
@@ -2315,7 +1937,7 @@ mod live_client_tests {
     use axum::routing::{get, post};
     use axum::Router;
     use base64::engine::general_purpose::STANDARD as BASE64_STD;
-    use ou_code_host::github::app::INSTALLATION_NOT_FOUND_MESSAGE;
+    use ou_code_host::github::app::{GITHUB_API_VERSION, INSTALLATION_NOT_FOUND_MESSAGE};
     use parking_lot::Mutex;
     use std::sync::Arc;
 

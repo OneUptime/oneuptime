@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 chrono.workspace = true
+ou-config.workspace = true
 ou-kubernetes.workspace = true
 ou-markdown.workspace = true
 ou-monitor-text.workspace = true

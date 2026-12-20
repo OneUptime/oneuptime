@@ -28,11 +28,11 @@ use crate::executors::{finding_alerts, health_record, instance_capacity, served_
 use crate::executors::{workspace_reaction_notes, workspace_summaries};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_admin::ingress_certificates::strip_port;
 use ou_crypto::{decrypt_with_rotation, encrypt, legacy_hash_bare, ENCRYPTED_VALUE_PREFIX};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_tz::Tz;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -45,8 +45,7 @@ const RUNBOOK_STUCK_GRACE_MINUTES: i64 = 15;
 const RUNBOOK_MAX_TIMEOUT_EXECUTIONS_PER_RUN: i64 = 100;
 const RUNNER_JOB_CLAIMED_UNLEASED_GRACE_MINUTES: i64 = 10;
 const EXPIRED_CERT_GRACE_DAYS: i64 = 30;
-const TOOL_IMPORT_STALE_MINUTES: i64 = 30;
-const TOOL_IMPORT_REVIEW_EXPIRES_HOURS: i64 = 24;
+const EXPIRED_CERT_MAX_PER_RUN: i64 = 100;
 const PROTECTED_AT_REST_MARKER: &str = "ProtectPresentedKeysAtRest";
 const REPAIR_LOOKUP_HASHES_MARKER: &str = "RepairPresentedKeyLookupHashes";
 const STORED_HASH_PREFIX: &str = "sha256$";
@@ -64,9 +63,6 @@ pub fn register(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
         Arc::new(AiAndPlatformExecutor { deps: deps.clone() });
     for domain in [
         JobDomain::Ai,
-        JobDomain::AiChat,
-        JobDomain::AiInsight,
-        JobDomain::AutoRemediation,
         JobDomain::InstanceHealth,
         JobDomain::ServerAlerts,
         JobDomain::Maintenance,
@@ -277,25 +273,24 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             "EmailRollup:FlushDueRollups" => {
                 status_page_subscribers::flush_due_email_rollups(&self.deps, &ctx.deadline).await?
             }
-            "ToolImport:SweepStaleToolImports" => {
-                sweep_stale_tool_imports(&self.deps, &ctx.deadline).await?
-            }
-            "ToolImport:RunToolImport" => run_tool_import(&self.deps, ctx).await?,
-            "WorkspaceNotificationSummary:SendSummary" => {
-                workspace_summaries::send_workspace_summaries(&self.deps, &ctx.deadline).await?
-            }
-            // An incident call's transcript is got from its provider, read by OneUptime AI and
-            // posted, and taken back with its sign-in, by `ou_app::call_transcripts`, which the
-            // server registers over this one (`RUN_BY_A_DOMAIN_CRATE`).
-            "VideoCall:GetIncidentCallTranscripts"
-            | "VideoCall:DeleteTranscriptsOfRemovedSignIns" => {
+            "ToolImport:SweepStaleToolImports" | "ToolImport:RunToolImport" => {
                 return Err(HandlerError::Failed(format!(
-                    "{} is run by the incidents' call transcripts (ou_app::call_transcripts), which this process did not register.",
+                    "{} is run by ou_domain_platform::tool_import, which this process did not register.",
                     spec.name
                 )));
             }
-            "VideoCall:KeepVideoCallSignInsAlive" => {
-                platform_jobs::keep_video_call_sign_ins_alive(&self.deps, &ctx.deadline).await?
+            "WorkspaceNotificationSummary:SendSummary" => {
+                workspace_summaries::send_workspace_summaries(&self.deps, &ctx.deadline).await?
+            }
+            // Video call OAuth keepalive and incident call transcripts are run by `ou-app`,
+            // which the server registers over this one (`RUN_BY_A_DOMAIN_CRATE`).
+            "VideoCall:KeepVideoCallSignInsAlive"
+            | "VideoCall:GetIncidentCallTranscripts"
+            | "VideoCall:DeleteTranscriptsOfRemovedSignIns" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by ou_app's video call executor, which this process did not register.",
+                    spec.name
+                )));
             }
             "MicrosoftTeams:CheckApp" => {
                 platform_jobs::check_microsoft_teams_app(&self.deps, &ctx.deadline).await?
@@ -954,9 +949,7 @@ async fn protect_presented_keys_at_rest(
 }
 
 fn sha256_hex(input: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(input.as_bytes());
-    hex::encode(hasher.finalize())
+    ou_crypto::sha256_hex(input.as_bytes())
 }
 
 /// Marks timed-out `WorkflowLog` executions as `'Timeout'`.
@@ -1736,7 +1729,9 @@ async fn timeout_stuck_runbook_executions(
     Ok(failed_execs.saturating_add(jobs.rows_affected()))
 }
 
-/// Removes expired `AcmeCertificate` rows unreferenced by any custom domain table.
+/// Removes expired `AcmeCertificate` rows unreferenced by any custom domain table
+/// or the installation's primary `HOST`, leaving internal `__oneuptime_*` rows intact
+/// (`GreenlockUtil.removeExpiredCertificatesNobodyOwns` + `CertificateOwners.getAll`).
 async fn remove_expired_unowned_certificates(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1745,129 +1740,53 @@ async fn remove_expired_unowned_certificates(
         return Ok(0);
     }
     let cutoff = Utc::now() - ChronoDuration::days(EXPIRED_CERT_GRACE_DAYS);
+    let primary_host = deps
+        .env
+        .get("HOST")
+        .map(|host| strip_port(&host.trim().to_lowercase()).trim().to_string())
+        .filter(|host| !host.is_empty());
     let res = sqlx::query(
         r#"DELETE FROM "AcmeCertificate" AS c
-           WHERE c."_id" IN (
-               SELECT ac."_id"
-               FROM "AcmeCertificate" AS ac
-               WHERE ac."expiresAt" IS NOT NULL
-                 AND ac."expiresAt" < $1
-                 AND NOT EXISTS (
-                     SELECT 1 FROM "StatusPageDomain" AS d
-                     WHERE d."deletedAt" IS NULL AND d."fullDomain" = ac."domain"
-                 )
-                 AND NOT EXISTS (
-                     SELECT 1 FROM "DashboardDomain" AS d
-                     WHERE d."deletedAt" IS NULL AND d."fullDomain" = ac."domain"
-                 )
-                 AND NOT EXISTS (
-                     SELECT 1 FROM "FormDomain" AS d
-                     WHERE d."deletedAt" IS NULL AND d."fullDomain" = ac."domain"
-                 )
-               ORDER BY ac."_id" ASC
-               LIMIT $2
-           )"#,
+           WHERE c."expiresAt" IS NOT NULL
+             AND c."expiresAt" < $1
+             AND c."_id" IN (
+                 SELECT ac."_id"
+                 FROM "AcmeCertificate" AS ac
+                 WHERE ac."expiresAt" IS NOT NULL
+                   AND ac."expiresAt" < $1
+                   AND ac."domain" IS NOT NULL
+                   AND TRIM(ac."domain") <> ''
+                   AND LOWER(TRIM(ac."domain")) NOT LIKE '__oneuptime_%'
+                   AND ($2::text IS NULL OR LOWER(TRIM(ac."domain")) <> $2)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM "StatusPageDomain" AS d
+                       WHERE d."deletedAt" IS NULL
+                         AND d."fullDomain" IS NOT NULL
+                         AND LOWER(TRIM(d."fullDomain")) = LOWER(TRIM(ac."domain"))
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM "DashboardDomain" AS d
+                       WHERE d."deletedAt" IS NULL
+                         AND d."fullDomain" IS NOT NULL
+                         AND LOWER(TRIM(d."fullDomain")) = LOWER(TRIM(ac."domain"))
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM "FormDomain" AS d
+                       WHERE d."deletedAt" IS NULL
+                         AND d."fullDomain" IS NOT NULL
+                         AND LOWER(TRIM(d."fullDomain")) = LOWER(TRIM(ac."domain"))
+                   )
+                 ORDER BY ac."expiresAt" ASC, ac."_id" ASC
+                 LIMIT $3
+             )"#,
     )
     .bind(cutoff)
-    .bind(BATCH_LIMIT)
+    .bind(primary_host.as_deref())
+    .bind(EXPIRED_CERT_MAX_PER_RUN)
     .execute(&deps.pool)
     .await
     .map_err(failed)?;
     Ok(res.rows_affected())
-}
-
-/// Marks stale `ToolImportRun` rows stuck in `'Reading'` or `'Importing'` as `'Failed'`
-/// (scrubbing stored `apiKey`, `snapshot`, `progress`, setting `completedAt` and `error`),
-/// and expires `'ReadyToReview'` runs older than 24 hours to `'Expired'` (`#14407`).
-async fn sweep_stale_tool_imports(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let cutoff = now - ChronoDuration::minutes(TOOL_IMPORT_STALE_MINUTES);
-    let failed_res = sqlx::query(
-        r#"UPDATE "ToolImportRun"
-           SET "status" = 'Failed',
-               "apiKey" = NULL,
-               "snapshot" = NULL,
-               "progress" = NULL,
-               "error" = CASE
-                   WHEN "status" = 'Reading' THEN 'The read stopped before it finished. Read the tool again.'
-                   ELSE 'The import stopped before it finished. What it created is kept: run the import again to bring over the rest.'
-               END,
-               "completedAt" = $1,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "ToolImportRun"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = ANY(ARRAY['Reading', 'Importing'])
-                 AND "updatedAt" < $2
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let review_cutoff = now - ChronoDuration::hours(TOOL_IMPORT_REVIEW_EXPIRES_HOURS);
-    let expired_res = sqlx::query(
-        r#"UPDATE "ToolImportRun"
-           SET "status" = 'Expired',
-               "apiKey" = NULL,
-               "snapshot" = NULL,
-               "completedAt" = $1,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "ToolImportRun"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'ReadyToReview'
-                 AND "updatedAt" < $2
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(review_cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    Ok(failed_res
-        .rows_affected()
-        .saturating_add(expired_res.rows_affected()))
-}
-
-/// `ToolImport:RunToolImport` reads a tool or makes what was chosen, which
-/// `ou-domain-platform` does (`tool_import::worker`, registered over this
-/// default by the server). A job naming no run has nothing to do; a worker
-/// without the platform's executor refuses a job naming one rather than
-/// claiming a run it did not do.
-async fn run_tool_import(
-    _deps: &ExecutorDeps,
-    ctx: &WorkerJobContext,
-) -> Result<u64, HandlerError> {
-    let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
-    let names_a_run = data
-        .get("runId")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|id| Uuid::parse_str(id).is_ok());
-    if !names_a_run {
-        return Ok(0);
-    }
-    Err(HandlerError::Failed(
-        "This worker cannot read tools or import from them: ToolImport:RunToolImport is run by the platform's executor."
-            .to_string(),
-    ))
 }
 
 #[cfg(test)]
@@ -1976,44 +1895,18 @@ mod tests {
         );
         assert!(!active_revoked);
 
-        // 2. SweepStaleToolImports clears apiKey on Failed and expires old ReadyToReview.
-        let stale_import: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "ToolImportRun" (version, "projectId", source, status, "apiKey", "updatedAt")
-               VALUES (1, $1, 'Datadog', 'Reading', 'secret-dd-key', $2) RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(now - ChronoDuration::minutes(45))
-        .fetch_one(&pool)
-        .await?;
-        let expired_review: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "ToolImportRun" (version, "projectId", source, status, "apiKey", "updatedAt")
-               VALUES (1, $1, 'Datadog', 'ReadyToReview', 'secret-dd-key-2', $2) RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(now - ChronoDuration::hours(30))
-        .fetch_one(&pool)
-        .await?;
-        run_spec(&deps, "ToolImport:SweepStaleToolImports").await?;
-        let (st1, key1): (String, Option<String>) =
-            sqlx::query_as(r#"SELECT status, "apiKey" FROM "ToolImportRun" WHERE "_id" = $1"#)
-                .bind(stale_import)
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(st1, "Failed");
-        assert!(
-            key1.is_none(),
-            "apiKey must be scrubbed on failed ToolImportRun"
-        );
-        let (st2, key2): (String, Option<String>) =
-            sqlx::query_as(r#"SELECT status, "apiKey" FROM "ToolImportRun" WHERE "_id" = $1"#)
-                .bind(expired_review)
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(st2, "Expired");
-        assert!(
-            key2.is_none(),
-            "apiKey must be scrubbed on expired ToolImportRun"
-        );
+        // 2. ToolImport jobs are owned by `ou_domain_platform` (`RUN_BY_A_DOMAIN_CRATE`) and
+        //    refused here if that crate's executor was not registered.
+        for tool_import_job in [
+            "ToolImport:SweepStaleToolImports",
+            "ToolImport:RunToolImport",
+        ] {
+            let refused = run_spec(&deps, tool_import_job).await;
+            assert!(
+                matches!(&refused, Err(HandlerError::Failed(message)) if message.contains("ou_domain_platform::tool_import")),
+                "{tool_import_job}: {refused:?}"
+            );
+        }
 
         // 3. Stale KubernetesAiAgent & ResourceAiAgent are swept offline by Runner:UpdateLiveStatus.
         let cluster_id: Uuid = sqlx::query_scalar(
@@ -2060,6 +1953,107 @@ mod tests {
             .await?,
             "disconnected"
         );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn remove_expired_unowned_certificates_matches_case_insensitively_and_protects_host_and_internal_rows(
+    ) -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let mut env = ou_config::EnvSource::new();
+        env.set("HOST", "OneUptime.Example.COM:8443");
+        let deps = test_deps(&pool).with_env(env);
+        let now = Utc::now();
+        let expired_40d = now - ChronoDuration::days(40);
+        let expired_10d = now - ChronoDuration::days(10);
+        let project_id = insert_project(&pool, "CertCleanup", false, false).await?;
+
+        let status_page_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "StatusPage" (version, "projectId", name, slug)
+               VALUES (1, $1, 'Status', 'status-cert-test') RETURNING "_id""#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        let domain_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Domain" (version, "projectId", domain, slug, "domainVerificationText")
+               VALUES (1, $1, 'example.org', 'example-org', 'verify-token') RETURNING "_id""#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "StatusPageDomain"
+               (version, "projectId", "statusPageId", "domainId", subdomain, "fullDomain", "cnameVerificationToken")
+               VALUES (1, $1, $2, $3, 'status', 'STATUS.Example.Org', 'cname-tok')"#,
+        )
+        .bind(project_id)
+        .bind(status_page_id)
+        .bind(domain_id)
+        .execute(&pool)
+        .await?;
+
+        let insert_cert = |domain: String, expires_at: DateTime<Utc>| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    r#"INSERT INTO "AcmeCertificate"
+                       (version, domain, certificate, "certificateKey", "issuedAt", "expiresAt")
+                       VALUES (1, $1, 'cert', 'key', $2 - INTERVAL '90 days', $2) RETURNING "_id""#,
+                )
+                .bind(domain)
+                .bind(expires_at)
+                .fetch_one(&pool)
+                .await
+            }
+        };
+
+        // Must be kept:
+        let owned_mixed_case = insert_cert("status.example.org".to_string(), expired_40d).await?;
+        let primary_host_cert =
+            insert_cert("oneuptime.example.com".to_string(), expired_40d).await?;
+        let internal_account_key =
+            insert_cert("__oneuptime_acme_account_key__".to_string(), expired_40d).await?;
+        let within_grace = insert_cert("recent.example.net".to_string(), expired_10d).await?;
+        // Must be deleted:
+        let abandoned = insert_cert("abandoned.example.net".to_string(), expired_40d).await?;
+
+        let result = run_spec(&deps, "Certificates:RemoveExpiredUnownedCertificates").await?;
+        assert_eq!(result.records_processed, 1);
+
+        for (id, should_exist, label) in [
+            (owned_mixed_case, true, "case-insensitively owned domain"),
+            (primary_host_cert, true, "primary HOST domain"),
+            (internal_account_key, true, "internal __oneuptime_* row"),
+            (within_grace, true, "expired < 30 days"),
+            (abandoned, false, "genuinely abandoned expired > 30 days"),
+        ] {
+            let exists: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS(SELECT 1 FROM "AcmeCertificate" WHERE "_id" = $1)"#,
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(exists, should_exist, "{label}");
+        }
+
+        // Verify IPv6 bracketed HOST (HostAddressUtil.stripPort parity: "[2001:db8::1]:8443" -> "[2001:db8::1]").
+        let mut ipv6_env = ou_config::EnvSource::new();
+        ipv6_env.set("HOST", "[2001:db8::1]:8443");
+        let ipv6_deps = test_deps(&pool).with_env(ipv6_env);
+        let ipv6_cert = insert_cert("[2001:db8::1]".to_string(), expired_40d).await?;
+        let ipv6_result =
+            run_spec(&ipv6_deps, "Certificates:RemoveExpiredUnownedCertificates").await?;
+        // Only the previously primary host (`oneuptime.example.com`) is now unowned; IPv6 host stays!
+        assert_eq!(ipv6_result.records_processed, 1);
+        let ipv6_exists: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(SELECT 1 FROM "AcmeCertificate" WHERE "_id" = $1)"#,
+        )
+        .bind(ipv6_cert)
+        .fetch_one(&pool)
+        .await?;
+        assert!(ipv6_exists, "bracketed IPv6 HOST certificate must be kept");
 
         Ok(())
     }

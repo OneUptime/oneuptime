@@ -1,10 +1,9 @@
-//! Live integration tests for all 6 production queue consumers:
+//! Live integration tests for all 5 production queue consumers:
 //! 1. `MarketingEvent` (HMAC-SHA256 webhook delivery + 500 retry + unset no-op)
 //! 2. `AuditLogWrite` (write-time `createdAt` stamping into live ClickHouse `AuditLogV2`)
 //! 3. `RecordCreatedFollowUp` (`RecordCreatedFollowUp`, `RecordStateChangeFollowUp`, `EpisodeMembersAddedPost` against live PostgreSQL + Valkey)
 //! 4. `AIInvestigation` (atomic claim `Queued -> Running -> Completed`, subject-lane exclusion, graceful shutdown hand-back, non-hand-back types)
 //! 5. `Telemetry` (staged gzip Valkey `bodyKey` -> live ClickHouse `LogItemV3` + `bodyKey` reclaim; ClickHouse refusal preserves `bodyKey` and sets backpressure)
-//! 6. `SessionReplay` (staged gzip Valkey `bodyKey` -> live ClickHouse `RumSessionChunkV1` + `bodyKey` reclaim)
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -1030,8 +1029,7 @@ async fn ai_investigation_consumer_claims_enforces_subject_lane_and_hands_back_o
 }
 
 #[tokio::test]
-async fn telemetry_and_session_replay_consumers_persist_to_ch_manage_valkey_and_backpressure(
-) -> TestResult {
+async fn telemetry_consumer_persists_to_ch_manages_valkey_and_backpressure() -> TestResult {
     ou_testkit::trace_everything();
     let (_ch_db, ch_client) = ou_testkit::or_skip!(fresh_clickhouse().await?);
     let valkey = ou_testkit::or_skip!(connect_valkey().await?);
@@ -1175,92 +1173,6 @@ async fn telemetry_and_session_replay_consumers_persist_to_ch_manage_valkey_and_
     );
     // Clean up test key in Valkey!
     let _: i64 = valkey.client().del(&keep_key).await?;
-
-    // 3. SessionReplay consumer: staged gzip chunk in real Valkey -> live ClickHouse `RumSessionChunkV1` + bodyKey reclaimed!
-    let replay_key = format!("{prefix}:replay:chunk0");
-    let rum_app_id = Uuid::new_v4().to_string();
-    let session_id = format!("sess-{}", Uuid::new_v4().simple());
-    let chunk_json = json!({
-        "events": [
-            { "type": 2, "timestamp": 1700000000000i64 },
-            { "type": 3, "timestamp": 1700000000500i64 }
-        ]
-    });
-    let gz_chunk = gzip_bytes(serde_json::to_string(&chunk_json)?.as_bytes())?;
-    let _: () = valkey
-        .client()
-        .set(&replay_key, gz_chunk, None, None, false)
-        .await?;
-
-    runtime
-        .queue_backend()
-        .enqueue(&EnqueueJob::new(
-            QueueName::SessionReplay.as_str(),
-            json!({
-                "type": "SessionReplay",
-                "bodyKey": replay_key,
-                "contentEncoding": "gzip",
-                "sessionReplayIngest": {
-                    "projectId": project_id,
-                    "rumApplicationId": rum_app_id,
-                    "sessionId": session_id,
-                    "chunkIndex": 0,
-                    "hasFullSnapshot": true,
-                    "url": "https://app.example.com/checkout"
-                }
-            }),
-        ))
-        .await?;
-
-    let replay_outcome = runtime
-        .process_next_job(QueueName::SessionReplay)
-        .await?
-        .ok_or("expected SessionReplay job")?;
-    assert!(
-        matches!(
-            replay_outcome,
-            JobProcessOutcome::OneOff {
-                succeeded: true,
-                ..
-            }
-        ),
-        "expected SessionReplay success, got {replay_outcome:?}"
-    );
-
-    let ch_chunk = ch_client
-        .execute(&format!(
-            "SELECT sessionId, chunkIndex, eventCount, hasFullSnapshot, url \
-             FROM RumSessionChunkV1 \
-             WHERE projectId = '{project_id}' AND sessionId = '{session_id}' \
-             FORMAT JSONEachRow"
-        ))
-        .await?;
-    let chunk_row: Value = serde_json::from_str(
-        ch_chunk
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .ok_or("expected inserted RumSessionChunkV1 row")?,
-    )?;
-    assert_eq!(
-        chunk_row.get("sessionId").and_then(Value::as_str),
-        Some(session_id.as_str())
-    );
-    assert_eq!(chunk_row.get("chunkIndex").and_then(Value::as_i64), Some(0));
-    assert_eq!(chunk_row.get("eventCount").and_then(Value::as_i64), Some(2));
-    assert_eq!(
-        chunk_row.get("hasFullSnapshot").and_then(Value::as_bool),
-        Some(true)
-    );
-    assert_eq!(
-        chunk_row.get("url").and_then(Value::as_str),
-        Some("https://app.example.com/checkout")
-    );
-
-    let remaining_replay_key: Option<Vec<u8>> = valkey.client().get(&replay_key).await?;
-    assert!(
-        remaining_replay_key.is_none(),
-        "SessionReplay consumer must reclaim bodyKey from Valkey after success"
-    );
 
     Ok(())
 }

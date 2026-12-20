@@ -416,6 +416,12 @@ const OwnLogsSettings: SettingGroupDefinition = {
       min: 1000,
       max: 120000,
     },
+    {
+      name: "OPENTELEMETRY_TRACE_PROPAGATION_HOSTS",
+      type: SettingType.String,
+      description:
+        "Extra comma-separated internal hostnames that outgoing requests may carry W3C traceparent headers to when trace export is active.",
+    },
   ] as Array<SettingDefinition>,
 };
 

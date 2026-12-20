@@ -4,117 +4,14 @@
 
 use serde_json::Value;
 
-/// `Number(text)`: JavaScript's white space trimmed; empty is `0`; a decimal
-/// literal (with an optional sign, fraction and exponent), `Infinity`, or a
-/// `0x`, `0o` or `0b` integer; anything else is `NaN`.
+/// `Number(text)` (`ou_config::js::number`).
 pub fn number_from_str(text: &str) -> f64 {
-    let trimmed = ou_config::js::trim(text);
-    if trimmed.is_empty() {
-        return 0.0;
-    }
-    if let Some(value) = non_decimal_integer(trimmed) {
-        return value;
-    }
-    let (sign, unsigned) = match trimmed.as_bytes().first() {
-        Some(b'+') => (1.0, &trimmed[1..]),
-        Some(b'-') => (-1.0, &trimmed[1..]),
-        _ => (1.0, trimmed),
-    };
-    if unsigned == "Infinity" {
-        return sign * f64::INFINITY;
-    }
-    if !is_decimal_literal(unsigned) {
-        return f64::NAN;
-    }
-    unsigned
-        .parse::<f64>()
-        .map(|value| sign * value)
-        .unwrap_or(f64::NAN)
+    ou_config::js::number(text)
 }
 
-/// `0x1F`, `0o17`, `0b101`: `None` when `text` does not start like one, `NaN`
-/// when it starts like one and is not.
-fn non_decimal_integer(text: &str) -> Option<f64> {
-    let mut chars = text.chars();
-    if chars.next() != Some('0') {
-        return None;
-    }
-    let radix = match chars.next() {
-        Some('x' | 'X') => 16,
-        Some('o' | 'O') => 8,
-        Some('b' | 'B') => 2,
-        _ => return None,
-    };
-    let digits = chars.as_str();
-    if digits.is_empty() {
-        return Some(f64::NAN);
-    }
-    let mut value = 0.0_f64;
-    for ch in digits.chars() {
-        let Some(digit) = ch.to_digit(radix) else {
-            return Some(f64::NAN);
-        };
-        value = value * f64::from(radix) + f64::from(digit);
-    }
-    Some(value)
-}
-
-/// `1`, `1.`, `.5`, `1.5e-3`: digits with an optional fraction and exponent,
-/// at least one digit before the exponent.
-fn is_decimal_literal(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    let mut mantissa_digits = 0;
-    while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-        index += 1;
-        mantissa_digits += 1;
-    }
-    if bytes.get(index) == Some(&b'.') {
-        index += 1;
-        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            index += 1;
-            mantissa_digits += 1;
-        }
-    }
-    if mantissa_digits == 0 {
-        return false;
-    }
-    if matches!(bytes.get(index), Some(b'e' | b'E')) {
-        index += 1;
-        if matches!(bytes.get(index), Some(b'+' | b'-')) {
-            index += 1;
-        }
-        let start = index;
-        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            index += 1;
-        }
-        if index == start {
-            return false;
-        }
-    }
-    index == bytes.len()
-}
-
-/// `parseInt(text, 10)`: leading white space skipped, an optional sign, then
-/// as many decimal digits as there are; `NaN` when there are none.
+/// `parseInt(text, 10)` (`ou_config::js::parse_int`).
 pub fn parse_int(text: &str) -> f64 {
-    let rest = text.trim_start_matches(ou_config::js::is_whitespace);
-    let (sign, rest) = match rest.as_bytes().first() {
-        Some(b'+') => (1.0, &rest[1..]),
-        Some(b'-') => (-1.0, &rest[1..]),
-        _ => (1.0, rest),
-    };
-    let digits: &str = &rest[..rest
-        .bytes()
-        .position(|byte| !byte.is_ascii_digit())
-        .unwrap_or(rest.len())];
-    if digits.is_empty() {
-        return f64::NAN;
-    }
-    digits
-        .parse::<f64>()
-        .map(|value| sign * value)
-        .unwrap_or(f64::NAN)
+    ou_config::js::parse_int(text, Some(10))
 }
 
 /// `text.trim()`, owned.

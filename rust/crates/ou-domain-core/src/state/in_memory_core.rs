@@ -71,7 +71,8 @@ pub(super) struct InMemoryData {
     pub(super) resource_ai_agents: HashMap<(String, String, String), ResourceAiAgentRecord>,
 }
 
-/// Complete thread-safe in-memory reference implementation of `CoreStore`.
+/// Thread-safe in-memory test implementation of `CoreStore` (production servers use
+/// [`crate::pg_store::PgCoreStore`]).
 #[derive(Debug, Default)]
 pub struct InMemoryCoreStore {
     pub(super) inner: RwLock<InMemoryData>,

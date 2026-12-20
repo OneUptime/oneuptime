@@ -432,8 +432,6 @@ Le registra ogni processo di OneUptime. Nel formato di Prometheus, `process.runt
 
 ### Controlli di stato, log ed errori
 
-This release records the answers to the status checks, the lines OneUptime logs and the errors it met. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
-
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | Contatore | `1` | — | Risposte a `/status` |
@@ -578,8 +576,6 @@ This release records the pages connected and what they follow, the requests to f
 
 ### Flussi di lavoro, runbook, il Runner e l'IA
 
-This release records the workflow runs and components, the runbook runs and steps, the calls to AI models and the tools OneUptime AI and its MCP server ran, and not yet the jobs a runner ran, which a runner records itself: `oneuptime.runner.job.count`, `oneuptime.runner.job.duration` and `oneuptime.runner.job.active`.
-
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
 | `oneuptime.workflow.run.count` | Contatore | `1` | `outcome`, `mode` | Esecuzioni dei flussi di lavoro, per `outcome` e `mode` |
@@ -602,8 +598,6 @@ This release records the workflow runs and components, the runbook runs and step
 | `oneuptime.mcp.tool.call.duration` | Istogramma | `ms` | `mcp.tool.name`, `outcome` | Quanto è durato ciascuno |
 
 ### Accessi, limiti, fatturazione e integrazioni
-
-This release records the sign-in attempts, the requests the rate limits refused and the integrations a minute's run left due for a read, and not yet `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |

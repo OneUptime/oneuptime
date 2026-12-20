@@ -26,11 +26,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
-const USAGE_RETENTION_DAYS: i64 = 90;
 const DEFAULT_METRIC_RETENTION_DAYS: i64 = 15;
 const FORMER_FINGERPRINT_MIN_AGE_HOURS: i64 = 24;
-const RELATIONSHIP_TTL_DAYS: i64 = 30;
-const RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES: i64 = 15;
 const RECORDING_RULE_MAX_CATCHUP_MINUTES: i64 = 60;
 /// Default number of recording rules evaluated in parallel (`RECORDING_RULE_CONCURRENCY`, `#14693`).
 pub const DEFAULT_RECORDING_RULE_CONCURRENCY: usize = 8;
@@ -45,35 +42,6 @@ const SESSION_REPLAY_ENDED_GRACE_SECS: i64 = 60;
 const SESSION_REPLAY_MAX_CHUNKS_PER_TAB: i64 = 480;
 const SESSION_REPLAY_PIN_FAR_FUTURE_DAYS: i64 = 3650;
 const SESSION_REPLAY_DEFAULT_RETENTION_DAYS: i64 = 7;
-
-/// Per-entity-type discovered TTLs matching `PruneStaleEntities.ts`.
-const ENTITY_TTL_HOURS: [(&str, i64); 25] = [
-    ("KubernetesPod", 24),
-    ("KubernetesDeployment", 24),
-    ("ServiceInstance", 24),
-    ("Container", 24),
-    ("Process", 24),
-    ("ProxmoxGuest", 24),
-    ("OpenStackInstance", 24),
-    ("VMwareVirtualMachine", 24),
-    ("KubernetesNode", 7 * 24),
-    ("KubernetesNamespace", 7 * 24),
-    ("ProxmoxNode", 7 * 24),
-    ("OpenStackHypervisor", 7 * 24),
-    ("VMwareHost", 7 * 24),
-    ("VMwareCluster", 7 * 24),
-    ("VMwareDatastore", 7 * 24),
-    ("Database", 7 * 24),
-    ("RemoteService", 7 * 24),
-    ("TelemetrySdk", 30 * 24),
-    ("Service", 30 * 24),
-    ("Host", 30 * 24),
-    ("KubernetesCluster", 30 * 24),
-    ("ProxmoxCluster", 30 * 24),
-    ("OpenStackCloud", 30 * 24),
-    ("CephCluster", 30 * 24),
-    ("DockerSwarmCluster", 30 * 24),
-];
 
 /// Registers executors for [`JobDomain::Telemetry`], [`JobDomain::Rum`], and
 /// [`JobDomain::LlmObservability`].
@@ -105,17 +73,15 @@ impl DomainJobExecutor for TelemetryExecutor {
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let count = match spec.name {
-            "TelemetryUsage:DeleteOldTelemetryUsage" => {
-                delete_old_telemetry_usage(&self.deps, &ctx.deadline).await?
-            }
-            "TelemetryEntity:PruneStaleEntities" => {
-                prune_stale_entities(&self.deps, &ctx.deadline).await?
-            }
-            "TelemetryEntity:SyncInventoryEntities" => {
-                sync_inventory_entities(&self.deps, &ctx.deadline).await?
-            }
-            "TelemetryEntity:ComputeServiceDependencies" => {
-                compute_service_dependencies(&self.deps, &ctx.deadline).await?
+            "TelemetryUsage:DeleteOldTelemetryUsage"
+            | "TelemetryEntity:PruneStaleEntities"
+            | "TelemetryEntity:SyncInventoryEntities"
+            | "TelemetryEntity:ComputeServiceDependencies"
+            | "Rum:CleanupStaleResources" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by ou_telemetry_jobs, which this process did not register.",
+                    spec.name
+                )));
             }
             "TelemetryException:RetireFormerFingerprints" => {
                 retire_former_fingerprints(&self.deps, &ctx.deadline).await?
@@ -134,9 +100,6 @@ impl DomainJobExecutor for TelemetryExecutor {
             "Traces:ComputeRecordingRules" => {
                 compute_recording_rules(&self.deps, RecordingRuleSource::Traces, &ctx.deadline)
                     .await?
-            }
-            "Rum:CleanupStaleResources" => {
-                cleanup_stale_rum_resources(&self.deps, &ctx.deadline).await?
             }
             "Rum:EnforceProductAnalyticsRetention" => {
                 enforce_product_analytics_retention(&self.deps, &ctx.deadline).await?
@@ -178,35 +141,8 @@ impl DomainJobExecutor for TelemetryExecutor {
     }
 }
 
-/// Deletes `TelemetryUsageBilling` rows older than retention (overridden in `ou-app` by `ou-telemetry-jobs`).
-async fn delete_old_telemetry_usage(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let cutoff = Utc::now() - ChronoDuration::days(USAGE_RETENTION_DAYS);
-    let res = sqlx::query(
-        r#"DELETE FROM "TelemetryUsageBilling"
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "TelemetryUsageBilling"
-               WHERE "createdAt" < $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
 fn escape_ch_lit(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\'', "\\'")
+    ou_db_ch::escape_clickhouse_string(s)
 }
 
 /// Resolves ` ON CLUSTER '<name>'` when ClickHouse has the configured cluster,
@@ -434,361 +370,6 @@ pub fn build_gauge_metric_row_full(
     })
 }
 
-/// Hard-deletes stale `discovered` `InventoryItem` and `InventoryItemRelationship` rows.
-async fn prune_stale_entities(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    let now = Utc::now();
-    let mut deleted = 0u64;
-
-    for &(entity_type, ttl_hours) in &ENTITY_TTL_HOURS {
-        if deadline.has_passed() {
-            break;
-        }
-        let cutoff = now - ChronoDuration::hours(ttl_hours);
-        let res = sqlx::query(
-            r#"DELETE FROM "InventoryItem"
-               WHERE "_id" IN (
-                   SELECT "_id"
-                   FROM "InventoryItem"
-                   WHERE "source" = 'discovered'
-                     AND "entityType" = $1
-                     AND "lastSeenAt" < $2
-                   ORDER BY "_id" ASC
-                   LIMIT $3
-               )"#,
-        )
-        .bind(entity_type)
-        .bind(cutoff)
-        .bind(BATCH_LIMIT)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        deleted = deleted.saturating_add(res.rows_affected());
-    }
-
-    if !deadline.has_passed() {
-        let edge_cutoff = now - ChronoDuration::days(RELATIONSHIP_TTL_DAYS);
-        let res = sqlx::query(
-            r#"DELETE FROM "InventoryItemRelationship"
-               WHERE "_id" IN (
-                   SELECT "_id"
-                   FROM "InventoryItemRelationship"
-                   WHERE "source" = 'discovered'
-                     AND "lastSeenAt" < $1
-                   ORDER BY "_id" ASC
-                   LIMIT $2
-               )"#,
-        )
-        .bind(edge_cutoff)
-        .bind(BATCH_LIMIT)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        deleted = deleted.saturating_add(res.rows_affected());
-    }
-
-    Ok(deleted)
-}
-
-/// Projects active services and poller-collected entities into `"InventoryItem"`
-/// using batched set-based `UNNEST` updates and inserts per source table (`#14409`).
-async fn sync_inventory_entities(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let mut synced = 0u64;
-
-    let sources: [(&str, &str, &str); 7] = [
-        ("Service", "Service", "service"),
-        ("Host", "Host", "host"),
-        ("KubernetesCluster", "KubernetesCluster", "k8s-cluster"),
-        ("DockerHost", "DockerHost", "docker-host"),
-        ("PodmanHost", "PodmanHost", "podman-host"),
-        ("RumApplication", "RumApplication", "rum-app"),
-        ("NetworkDevice", "NetworkDevice", "network-device"),
-    ];
-
-    for (table, entity_type, key_prefix) in sources {
-        if deadline.has_passed() {
-            break;
-        }
-        let sql = format!(
-            r#"SELECT "_id", "projectId", "name"
-               FROM "{table}"
-               WHERE "deletedAt" IS NULL
-               ORDER BY "_id" ASC
-               LIMIT $1"#
-        );
-        let rows = match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(BATCH_LIMIT)
-            .fetch_all(&deps.pool)
-            .await
-        {
-            Ok(r) => r,
-            Err(err) => {
-                tracing::warn!(
-                    table,
-                    error = %err,
-                    "Inventory:SyncInventoryEntities failed to read source table"
-                );
-                continue;
-            }
-        };
-        if rows.is_empty() {
-            continue;
-        }
-
-        let mut items: Vec<(Uuid, Uuid, String, String)> = Vec::with_capacity(rows.len());
-        for row in rows {
-            let Ok(id) = row.try_get::<Uuid, _>("_id") else {
-                continue;
-            };
-            let Ok(project_id) = row.try_get::<Uuid, _>("projectId") else {
-                continue;
-            };
-            let name: String = row
-                .try_get::<Option<String>, _>("name")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| id.to_string());
-            let entity_key = format!("{key_prefix}:{id}");
-            items.push((id, project_id, entity_key, name));
-        }
-        if items.is_empty() {
-            continue;
-        }
-
-        let proj_ids: Vec<Uuid> = items.iter().map(|(_, p, _, _)| *p).collect();
-        let keys: Vec<String> = items.iter().map(|(_, _, k, _)| k.clone()).collect();
-        let names: Vec<String> = items.iter().map(|(_, _, _, n)| n.clone()).collect();
-
-        let updated_rows: Vec<(Uuid, String)> = sqlx::query_as(
-            r#"UPDATE "InventoryItem" AS inv
-               SET "displayName" = u.display_name,
-                   "lastSeenAt" = $5,
-                   "updatedAt" = $5
-               FROM UNNEST($1::uuid[], $2::text[], $3::text[]) AS u(project_id, entity_key, display_name)
-               WHERE inv."projectId" = u.project_id
-                 AND inv."entityType" = $4
-                 AND inv."entityKey" = u.entity_key
-                 AND inv."deletedAt" IS NULL
-               RETURNING inv."projectId", inv."entityKey""#,
-        )
-        .bind(&proj_ids)
-        .bind(&keys)
-        .bind(&names)
-        .bind(entity_type)
-        .bind(now)
-        .fetch_all(&deps.pool)
-        .await
-        .map_err(failed)?;
-        let updated_set: HashSet<(Uuid, String)> = updated_rows.into_iter().collect();
-        synced = synced.saturating_add(u64::try_from(updated_set.len()).unwrap_or(0));
-
-        let missing: Vec<&(Uuid, Uuid, String, String)> = items
-            .iter()
-            .filter(|(_, p, k, _)| !updated_set.contains(&(*p, k.clone())))
-            .collect();
-        if !missing.is_empty() {
-            let ins_ids: Vec<Uuid> = (0..missing.len()).map(|_| Uuid::new_v4()).collect();
-            let ins_proj_ids: Vec<Uuid> = missing.iter().map(|(_, p, _, _)| *p).collect();
-            let ins_keys: Vec<String> = missing.iter().map(|(_, _, k, _)| k.clone()).collect();
-            let ins_names: Vec<String> = missing.iter().map(|(_, _, _, n)| n.clone()).collect();
-            let ins_res_ids: Vec<Uuid> = missing.iter().map(|(id, _, _, _)| *id).collect();
-            let inserted = sqlx::query(
-                r#"INSERT INTO "InventoryItem"
-                   ("_id", "createdAt", "updatedAt", "version", "projectId",
-                    "entityType", "entityKey", "displayName", "source",
-                    "resourceId", "resourceType", "firstSeenAt", "lastSeenAt")
-                   SELECT u.id, $7, $7, 1, u.project_id,
-                          $6, u.entity_key, u.display_name, 'inventory',
-                          u.res_id, $6, $7, $7
-                   FROM UNNEST($1::uuid[], $2::uuid[], $3::text[], $4::text[], $5::uuid[])
-                     AS u(id, project_id, entity_key, display_name, res_id)"#,
-            )
-            .bind(&ins_ids)
-            .bind(&ins_proj_ids)
-            .bind(&ins_keys)
-            .bind(&ins_names)
-            .bind(&ins_res_ids)
-            .bind(entity_type)
-            .bind(now)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            synced = synced.saturating_add(inserted.rows_affected());
-        }
-    }
-    Ok(synced)
-}
-
-/// Computes service-to-service dependency edges from ClickHouse `SpanItemV3`
-/// into `"InventoryItemRelationship"` in two batched set-based statements (`#14409`).
-async fn compute_service_dependencies(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let Some(ref ch) = deps.clickhouse else {
-        return Ok(0);
-    };
-    let now = Utc::now();
-    let since = (now - ChronoDuration::minutes(15))
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string();
-
-    #[derive(Debug, Deserialize)]
-    struct EdgeRow {
-        #[serde(rename = "projectId")]
-        project_id: String,
-        from_key: String,
-        to_key: String,
-        calls: u64,
-        errors: u64,
-        avg_ms: f64,
-    }
-
-    let sql = format!(
-        "SELECT toString(p.projectId) AS projectId, \
-                p.serviceEntityKey AS from_key, \
-                c.serviceEntityKey AS to_key, \
-                count() AS calls, \
-                countIf(c.statusCode = 2) AS errors, \
-                avg(toFloat64(c.durationUnixNano) / 1000000.0) AS avg_ms \
-         FROM SpanItemV3 AS c \
-         INNER JOIN SpanItemV3 AS p \
-           ON c.projectId = p.projectId AND c.traceId = p.traceId AND c.parentSpanId = p.spanId \
-         WHERE c.startTime >= '{since}' \
-           AND p.serviceEntityKey != '' \
-           AND c.serviceEntityKey != '' \
-           AND p.serviceEntityKey != c.serviceEntityKey \
-         GROUP BY p.projectId, from_key, to_key \
-         LIMIT 500"
-    );
-
-    let edges = match ch.query_readonly_json_rows::<EdgeRow>(&sql, 30).await {
-        Ok(rows) => rows,
-        Err(err) => {
-            tracing::warn!(
-                error = %err,
-                "Inventory:ComputeServiceDependencies ClickHouse span query failed"
-            );
-            return Err(HandlerError::Failed(format!(
-                "SpanItemV3 dependency query failed: {err}"
-            )));
-        }
-    };
-
-    let parsed: Vec<(Uuid, String, String, i64, i64, f64)> = edges
-        .into_iter()
-        .filter_map(|edge| {
-            let project_id = Uuid::parse_str(edge.project_id.trim()).ok()?;
-            let calls = i64::try_from(edge.calls).unwrap_or(i64::MAX);
-            let errors = i64::try_from(edge.errors).unwrap_or(i64::MAX);
-            let avg_ms = if edge.avg_ms.is_finite() {
-                edge.avg_ms
-            } else {
-                0.0
-            };
-            Some((
-                project_id,
-                edge.from_key,
-                edge.to_key,
-                calls,
-                errors,
-                avg_ms,
-            ))
-        })
-        .collect();
-    if parsed.is_empty() {
-        return Ok(0);
-    }
-
-    let proj_ids: Vec<Uuid> = parsed.iter().map(|r| r.0).collect();
-    let from_keys: Vec<String> = parsed.iter().map(|r| r.1.clone()).collect();
-    let to_keys: Vec<String> = parsed.iter().map(|r| r.2.clone()).collect();
-    let calls_vec: Vec<i64> = parsed.iter().map(|r| r.3).collect();
-    let errors_vec: Vec<i64> = parsed.iter().map(|r| r.4).collect();
-    let avg_ms_vec: Vec<f64> = parsed.iter().map(|r| r.5).collect();
-
-    let updated_rows: Vec<(Uuid, String, String)> = sqlx::query_as(
-        r#"UPDATE "InventoryItemRelationship" AS rel
-           SET "callCount" = COALESCE(rel."callCount", 0) + u.calls,
-               "errorCount" = COALESCE(rel."errorCount", 0) + u.errors,
-               "avgDurationMs" = u.avg_ms,
-               "lastSeenAt" = $7,
-               "updatedAt" = $7
-           FROM UNNEST($1::uuid[], $2::text[], $3::text[], $4::int8[], $5::int8[], $6::float8[])
-             AS u(project_id, from_key, to_key, calls, errors, avg_ms)
-           WHERE rel."projectId" = u.project_id
-             AND rel."fromEntityKey" = u.from_key
-             AND rel."toEntityKey" = u.to_key
-             AND rel."relationshipType" = 'depends-on'
-             AND rel."deletedAt" IS NULL
-           RETURNING rel."projectId", rel."fromEntityKey", rel."toEntityKey""#,
-    )
-    .bind(&proj_ids)
-    .bind(&from_keys)
-    .bind(&to_keys)
-    .bind(&calls_vec)
-    .bind(&errors_vec)
-    .bind(&avg_ms_vec)
-    .bind(now)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-    let updated_set: HashSet<(Uuid, String, String)> = updated_rows.into_iter().collect();
-    let mut upserted = u64::try_from(updated_set.len()).unwrap_or(0);
-
-    let missing: Vec<&(Uuid, String, String, i64, i64, f64)> = parsed
-        .iter()
-        .filter(|r| !updated_set.contains(&(r.0, r.1.clone(), r.2.clone())))
-        .collect();
-    if !missing.is_empty() {
-        let ins_ids: Vec<Uuid> = (0..missing.len()).map(|_| Uuid::new_v4()).collect();
-        let ins_projs: Vec<Uuid> = missing.iter().map(|r| r.0).collect();
-        let ins_froms: Vec<String> = missing.iter().map(|r| r.1.clone()).collect();
-        let ins_tos: Vec<String> = missing.iter().map(|r| r.2.clone()).collect();
-        let ins_calls: Vec<i64> = missing.iter().map(|r| r.3).collect();
-        let ins_errs: Vec<i64> = missing.iter().map(|r| r.4).collect();
-        let ins_avgs: Vec<f64> = missing.iter().map(|r| r.5).collect();
-        let inserted = sqlx::query(
-            r#"INSERT INTO "InventoryItemRelationship"
-               ("_id", "createdAt", "updatedAt", "version", "projectId",
-                "fromEntityKey", "toEntityKey", "relationshipType", "source",
-                "callCount", "errorCount", "avgDurationMs", "firstSeenAt", "lastSeenAt")
-               SELECT u.id, $8, $8, 1, u.project_id,
-                      u.from_key, u.to_key, 'depends-on', 'discovered',
-                      u.calls, u.errors, u.avg_ms, $8, $8
-               FROM UNNEST(
-                   $1::uuid[], $2::uuid[], $3::text[], $4::text[],
-                   $5::int8[], $6::int8[], $7::float8[]
-               ) AS u(id, project_id, from_key, to_key, calls, errors, avg_ms)"#,
-        )
-        .bind(&ins_ids)
-        .bind(&ins_projs)
-        .bind(&ins_froms)
-        .bind(&ins_tos)
-        .bind(&ins_calls)
-        .bind(&ins_errs)
-        .bind(&ins_avgs)
-        .bind(now)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        upserted = upserted.saturating_add(inserted.rows_affected());
-    }
-    Ok(upserted)
-}
-
 /// `TelemetryException:RetireFormerFingerprints` (`FormerExceptionFingerprints.ts`
 /// parity, `#14397`): **deletes** merged former-fingerprint `TelemetryException`
 /// rows at least 24 hours after their move once ClickHouse no longer carries any
@@ -857,7 +438,7 @@ async fn retire_former_fingerprints(
             }
             let fp_list: String = project_rows
                 .iter()
-                .map(|(_, fp)| format!("'{}'", fp.replace('\\', "\\\\").replace('\'', "''")))
+                .map(|(_, fp)| ou_db_ch::quote_clickhouse_string(fp))
                 .collect::<Vec<_>>()
                 .join(", ");
             if fp_list.is_empty() {
@@ -2086,39 +1667,6 @@ async fn compute_single_recording_rule(
     Ok(true)
 }
 
-/// `Rum:CleanupStaleResources` (`#14397` Finding 2): flips quiet `RumApplication`
-/// rows from `'connected'` to `'disconnected'` after 15 receiving minutes
-/// without traffic (`ReceivingCoverage`). Never deletes `RumApplicationClient` rows
-/// (Node had no job deleting them).
-async fn cleanup_stale_rum_resources(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let cutoff = crate::executors::domain_sweeps::compute_receiving_silence_cutoff(
-        &deps.pool,
-        RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES,
-        Utc::now(),
-    )
-    .await;
-    let res = sqlx::query(
-        r#"UPDATE "RumApplication"
-           SET "otelCollectorStatus" = 'disconnected',
-               "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "otelCollectorStatus" = 'connected'
-             AND "lastSeenAt" IS NOT NULL
-             AND "lastSeenAt" < $1"#,
-    )
-    .bind(cutoff)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
 /// Normalizes a Product Analytics retention tier to the valid set `{3, 6, 13, 25}`,
 /// defaulting to `13` months (`RumProductAnalyticsRetention.ts`).
 pub fn normalize_pa_retention_months(raw: Option<i32>) -> i32 {
@@ -2256,8 +1804,8 @@ async fn enforce_product_analytics_retention(
 
     #[derive(Debug, Deserialize)]
     struct ProbeRow {
-        #[allow(dead_code)]
-        found: u8,
+        #[serde(rename = "found")]
+        _found: u8,
     }
 
     for bucket in buckets {

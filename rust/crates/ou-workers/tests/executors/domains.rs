@@ -393,7 +393,7 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
     let inc_created = create_incident_state(&pool, project_id, "Created", 1, true, false).await?;
     let inc_resolved = create_incident_state(&pool, project_id, "Resolved", 2, false, true).await?;
     let inc_sev = create_incident_severity(&pool, project_id).await?;
-    let al_created = create_alert_state(&pool, project_id, "Created", 1, true, false).await?;
+    let _al_created = create_alert_state(&pool, project_id, "Created", 1, true, false).await?;
     let al_resolved = create_alert_state(&pool, project_id, "Resolved", 2, false, true).await?;
     let al_sev = create_alert_severity(&pool, project_id).await?;
     let now = Utc::now();
@@ -429,31 +429,8 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
     .fetch_one(&pool)
     .await?;
 
-    let sla_rule_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "IncidentSlaRule"
-           (version, "projectId", name, "order", "isEnabled", "responseTimeInMinutes", "resolutionTimeInMinutes")
-           VALUES (1, $1, 'P1 SLA', 1, TRUE, 15, 60) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-
-    let sla_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "IncidentSla"
-           (version, "projectId", "incidentId", "incidentSlaRuleId",
-            "responseDeadline", "resolutionDeadline", status, "slaStartedAt")
-           VALUES (1, $1, $2, $3, $4, $5, 'On Track', $6) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(open_inc_id)
-    .bind(sla_rule_id)
-    .bind(now - ChronoDuration::minutes(5))
-    .bind(now + ChronoDuration::minutes(30))
-    .bind(now - ChronoDuration::minutes(20))
-    .fetch_one(&pool)
-    .await?;
-
-    // 3. Old resolved alert + open AlertEpisode ready for auto-resolve
+    // 3. Old resolved alert (AlertEpisode:AutoResolve & IncidentSla:* are owned by
+    //    `ou-domain-incidents` and listed in `RUN_BY_A_DOMAIN_CRATE`).
     let old_alert_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Alert"
            (version, "projectId", title, "currentAlertStateId", "alertSeverityId", "createdAt", "updatedAt")
@@ -464,42 +441,6 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
     .bind(al_sev)
     .bind(now - ChronoDuration::days(14))
     .fetch_one(&pool)
-    .await?;
-
-    let resolved_member_alert_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Alert"
-           (version, "projectId", title, "currentAlertStateId", "alertSeverityId", "updatedAt")
-           VALUES (1, $1, 'Resolved Member Alert', $2, $3, $4) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(al_resolved)
-    .bind(al_sev)
-    .bind(now)
-    .fetch_one(&pool)
-    .await?;
-
-    let alert_ep_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "AlertEpisode"
-           (version, "projectId", title, "currentAlertStateId", "alertSeverityId", "allAlertsResolvedAt")
-           VALUES (1, $1, 'Episode 1', $2, $3, $4) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(al_created)
-    .bind(al_sev)
-    .bind(now - ChronoDuration::minutes(5))
-    .fetch_one(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "AlertEpisodeMember"
-           (version, "projectId", "alertEpisodeId", "alertId", "addedAt")
-           VALUES (1, $1, $2, $3, $4)"#,
-    )
-    .bind(project_id)
-    .bind(alert_ep_id)
-    .bind(resolved_member_alert_id)
-    .bind(now - ChronoDuration::minutes(10))
-    .execute(&pool)
     .await?;
 
     // 4. PostmortemDocument pending settle (valid base64 Yjs v1 state)
@@ -536,18 +477,6 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
         1
     );
     assert_eq!(
-        run_job(&deps, "AlertEpisode:AutoResolve", JobDeadline::none())
-            .await?
-            .records_processed,
-        1
-    );
-    assert_eq!(
-        run_job(&deps, "IncidentSla:CheckSlaBreaches", JobDeadline::none())
-            .await?
-            .records_processed,
-        1
-    );
-    assert_eq!(
         run_job(&deps, "PostmortemDocument:Settle", JobDeadline::none())
             .await?
             .records_processed,
@@ -577,20 +506,6 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
             .fetch_one(&pool)
             .await?;
     assert!(al_deleted);
-
-    let ep_state: Uuid =
-        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "AlertEpisode" WHERE _id = $1"#)
-            .bind(alert_ep_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(ep_state, al_resolved);
-
-    let sla_status: String =
-        sqlx::query_scalar(r#"SELECT status FROM "IncidentSla" WHERE _id = $1"#)
-            .bind(sla_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(sla_status, "Response Breached");
 
     let pm_pending: bool = sqlx::query_scalar(
         r#"SELECT "isWriteBackPending" FROM "IncidentPostmortemDocument" WHERE _id = $1"#,
@@ -678,71 +593,6 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
     .fetch_one(&pool)
     .await?;
 
-    // 3. Stale discovered InventoryItem (KubernetesPod >24h) vs manual InventoryItem (must NOT be pruned!)
-    let stale_pod_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "InventoryItem"
-           (version, "projectId", "entityType", "entityKey", "displayName", source, "firstSeenAt", "lastSeenAt")
-           VALUES (1, $1, 'KubernetesPod', 'k8s:pod:stale', 'stale-pod', 'discovered', $2, $2) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(now - ChronoDuration::hours(48))
-    .fetch_one(&pool)
-    .await?;
-    let manual_item_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "InventoryItem"
-           (version, "projectId", "entityType", "entityKey", "displayName", source, "firstSeenAt", "lastSeenAt")
-           VALUES (1, $1, 'KubernetesPod', 'k8s:pod:manual', 'manual-pod', 'manual', $2, $2) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(now - ChronoDuration::hours(48))
-    .fetch_one(&pool)
-    .await?;
-
-    // 4. Expired SecurityBlock + AI-held SecurityCase (a stuck playbook run is
-    // `ou-domain-security`'s to recover, `RUN_BY_A_DOMAIN_CRATE`)
-    let sec_block_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "SecurityBlock"
-           (version, "projectId", "indicatorType", value, action, state, "expiresAt")
-           VALUES (1, $1, 'IpAddress', '203.0.113.10', 'Block', 'Active', $2) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(now - ChronoDuration::minutes(5))
-    .fetch_one(&pool)
-    .await?;
-
-    let sec_status_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "SecurityCaseStatus"
-           (version, "projectId", name, slug, color, "order")
-           VALUES (1, $1, 'Open', $2, '#ff0000', 1) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(format!("sec-st-{}", Uuid::new_v4().simple()))
-    .fetch_one(&pool)
-    .await?;
-
-    let sec_priority_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "SecurityCasePriority"
-           (version, "projectId", name, slug, color, "order")
-           VALUES (1, $1, 'High', $2, '#ff0000', 1) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(format!("sec-pr-{}", Uuid::new_v4().simple()))
-    .fetch_one(&pool)
-    .await?;
-
-    let sec_case_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "SecurityCase"
-           (version, "projectId", title, "securityCaseStatusId", "securityCasePriorityId",
-            "aiHoldUntil", "acknowledgeDueAt")
-           VALUES (1, $1, 'Suspicious login', $2, $3, $4, $4) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(sec_status_id)
-    .bind(sec_priority_id)
-    .bind(now - ChronoDuration::minutes(10))
-    .fetch_one(&pool)
-    .await?;
-
     assert_eq!(
         run_job(
             &deps,
@@ -768,16 +618,6 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
     assert_eq!(
         run_job(
             &deps,
-            "TelemetryEntity:PruneStaleEntities",
-            JobDeadline::none()
-        )
-        .await?
-        .records_processed,
-        1
-    );
-    assert_eq!(
-        run_job(
-            &deps,
             "InstanceHealth:EvaluateInstanceCapacity",
             JobDeadline::none()
         )
@@ -792,32 +632,6 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
             .await?
             .records_processed,
         0
-    );
-    assert_eq!(
-        run_job(
-            &deps,
-            "SecurityBlocklist:ExpireSecurityBlocks",
-            JobDeadline::none()
-        )
-        .await?
-        .records_processed,
-        1
-    );
-    assert_eq!(
-        run_job(&deps, "SecurityCases:ReviewAiHolds", JobDeadline::none())
-            .await?
-            .records_processed,
-        1
-    );
-    assert_eq!(
-        run_job(
-            &deps,
-            "SecurityCases:CheckResponseTargets",
-            JobDeadline::none()
-        )
-        .await?
-        .records_processed,
-        1
     );
 
     let mon_row = sqlx::query(
@@ -849,41 +663,17 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
             .await?;
     assert_eq!(probe_status, "disconnected");
 
-    let stale_gone: bool =
-        sqlx::query_scalar(r#"SELECT NOT EXISTS(SELECT 1 FROM "InventoryItem" WHERE _id = $1)"#)
-            .bind(stale_pod_id)
-            .fetch_one(&pool)
-            .await?;
-    let manual_kept: bool =
-        sqlx::query_scalar(r#"SELECT EXISTS(SELECT 1 FROM "InventoryItem" WHERE _id = $1)"#)
-            .bind(manual_item_id)
-            .fetch_one(&pool)
-            .await?;
-    assert!(stale_gone);
-    assert!(manual_kept);
-
-    let block_state: String =
-        sqlx::query_scalar(r#"SELECT state FROM "SecurityBlock" WHERE _id = $1"#)
-            .bind(sec_block_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(block_state, "Expired");
-
-    let case_row = sqlx::query(
-        r#"SELECT "aiHoldOutcome", "acknowledgeMissedAt" FROM "SecurityCase" WHERE _id = $1"#,
-    )
-    .bind(sec_case_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(
-        case_row
-            .try_get::<Option<String>, _>("aiHoldOutcome")?
-            .as_deref(),
-        Some("TimedOut")
-    );
-    assert!(case_row
-        .try_get::<Option<chrono::DateTime<Utc>>, _>("acknowledgeMissedAt")?
-        .is_some());
+    // TelemetryEntity:PruneStaleEntities, SecurityBlocklist:ExpireSecurityBlocks, and
+    // SecurityCases:{ReviewAiHolds,CheckResponseTargets} are owned by `ou-telemetry-jobs` and
+    // `ou-domain-platform` (`RUN_BY_A_DOMAIN_CRATE`) and have no fallback executor in `ou-workers`.
+    for domain_job in [
+        "TelemetryEntity:PruneStaleEntities",
+        "SecurityBlocklist:ExpireSecurityBlocks",
+        "SecurityCases:ReviewAiHolds",
+        "SecurityCases:CheckResponseTargets",
+    ] {
+        assert!(ou_workers::catalog::is_run_by_a_domain_crate(domain_job));
+    }
 
     Ok(())
 }
@@ -1101,23 +891,12 @@ async fn incident_sla_note_reminders_postmortem_settle_episodes_and_owner_fallba
         .await?;
     }
 
-    // Seed Incident/Alert states & severities
+    // Seed Incident state & severity
     let inc_created = create_incident_state(&pool, project_id, "Created", 1, true, false).await?;
     let inc_sev = create_incident_severity(&pool, project_id).await?;
-    let al_created = create_alert_state(&pool, project_id, "Open", 1, true, false).await?;
-    let al_ack: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "AlertState"
-           (version, "projectId", name, color, "order",
-            "isCreatedState", "isAcknowledgedState", "isResolvedState")
-           VALUES (1, $1, 'Acknowledged', '#ffaa00', 2, FALSE, TRUE, FALSE) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    let al_resolved = create_alert_state(&pool, project_id, "Resolved", 3, false, true).await?;
-    let al_sev = create_alert_severity(&pool, project_id).await?;
 
-    // 1. SLA Note Reminders: public + private incidents; private incident MUST skip public note!
+    // IncidentSla:*, AlertEpisode:*, IncidentEpisode:* are owned by `ou-domain-incidents`
+    // (`RUN_BY_A_DOMAIN_CRATE`) and tested directly in `ou-domain-incidents`.
     let public_inc: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Incident"
            (version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId",
@@ -1144,221 +923,6 @@ async fn incident_sla_note_reminders_postmortem_settle_episodes_and_owner_fallba
     .bind(now - ChronoDuration::minutes(10))
     .fetch_one(&pool)
     .await?;
-
-    let sla_rule: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "IncidentSlaRule"
-           (version, "projectId", name, "order", "isEnabled",
-            "internalNoteReminderIntervalInMinutes", "publicNoteReminderIntervalInMinutes",
-            "internalNoteReminderTemplate", "publicNoteReminderTemplate",
-            "atRiskThresholdInPercentage")
-           VALUES (1, $1, 'SLA Reminders', 1, TRUE, 10, 10,
-                   'Internal check: {{incidentNumber}} {{incidentTitle}} [{{slaStatus}}]',
-                   'Public update: {{incidentNumber}} {{incidentTitle}}',
-                   80) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-
-    let public_sla: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "IncidentSla"
-           (version, "projectId", "incidentId", "incidentSlaRuleId", status, "slaStartedAt",
-            "responseDeadline", "resolutionDeadline", "respondedAt")
-           VALUES (1, $1, $2, $3, 'On Track', $4, $5, $6, $7) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(public_inc)
-    .bind(sla_rule)
-    .bind(now - ChronoDuration::minutes(90))
-    .bind(now - ChronoDuration::minutes(60))
-    .bind(now + ChronoDuration::minutes(10)) // 90/100 = 90% >= 80% -> At Risk via resolution deadline!
-    .bind(now - ChronoDuration::minutes(70))
-    .fetch_one(&pool)
-    .await?;
-    let private_sla: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "IncidentSla"
-           (version, "projectId", "incidentId", "incidentSlaRuleId", status, "slaStartedAt")
-           VALUES (1, $1, $2, $3, 'On Track', $4) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(private_inc)
-    .bind(sla_rule)
-    .bind(now - ChronoDuration::minutes(30))
-    .fetch_one(&pool)
-    .await?;
-
-    assert_eq!(
-        run_job(&deps, "IncidentSla:CheckSlaBreaches", JobDeadline::none())
-            .await?
-            .records_processed,
-        1
-    );
-    let pub_sla_status: String =
-        sqlx::query_scalar(r#"SELECT status FROM "IncidentSla" WHERE _id = $1"#)
-            .bind(public_sla)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(pub_sla_status, "At Risk");
-
-    assert_eq!(
-        run_job(&deps, "IncidentSla:SendNoteReminders", JobDeadline::none())
-            .await?
-            .records_processed,
-        3 // 2 internal notes (public + private) + 1 public note (public only!)
-    );
-    let pub_internal_note: String = sqlx::query_scalar(
-        r#"SELECT note FROM "IncidentInternalNote" WHERE "incidentId" = $1 LIMIT 1"#,
-    )
-    .bind(public_inc)
-    .fetch_one(&pool)
-    .await?;
-    assert!(pub_internal_note.contains(r"DB \*Outage\*"));
-    assert!(pub_internal_note.contains("#42"));
-
-    let private_public_notes: i64 =
-        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "IncidentPublicNote" WHERE "incidentId" = $1"#)
-            .bind(private_inc)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(private_public_notes, 0);
-    let private_pub_ts: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
-        r#"SELECT "lastPublicNoteReminderSentAt" FROM "IncidentSla" WHERE _id = $1"#,
-    )
-    .bind(private_sla)
-    .fetch_one(&pool)
-    .await?;
-    assert!(
-        private_pub_ts.is_none(),
-        "private incident must not advance lastPublicNoteReminderSentAt"
-    );
-
-    // 2. Empty AlertEpisode is NOT auto-resolved; all-acknowledged episode auto-acknowledges (#13511);
-    //    inactive AlertEpisode resolves AND cascades resolution to its open member alert.
-    let empty_ep: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "AlertEpisode"
-           (version, "projectId", title, "currentAlertStateId", "alertSeverityId", "allAlertsResolvedAt")
-           VALUES (1, $1, 'Empty Episode', $2, $3, $4) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(al_created)
-    .bind(al_sev)
-    .bind(now - ChronoDuration::minutes(10))
-    .fetch_one(&pool)
-    .await?;
-
-    let ack_alert: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Alert"
-           (version, "projectId", title, "currentAlertStateId", "alertSeverityId")
-           VALUES (1, $1, 'Acked Alert', $2, $3) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(al_ack)
-    .bind(al_sev)
-    .fetch_one(&pool)
-    .await?;
-    let ack_ep: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "AlertEpisode"
-           (version, "projectId", title, "currentAlertStateId", "alertSeverityId")
-           VALUES (1, $1, 'Ack Episode', $2, $3) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(al_created)
-    .bind(al_sev)
-    .fetch_one(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "AlertEpisodeMember" (version, "projectId", "alertEpisodeId", "alertId")
-           VALUES (1, $1, $2, $3)"#,
-    )
-    .bind(project_id)
-    .bind(ack_ep)
-    .bind(ack_alert)
-    .execute(&pool)
-    .await?;
-
-    assert_eq!(
-        run_job(&deps, "AlertEpisode:AutoResolve", JobDeadline::none())
-            .await?
-            .records_processed,
-        0
-    );
-    let empty_state: Uuid =
-        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "AlertEpisode" WHERE _id = $1"#)
-            .bind(empty_ep)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(empty_state, al_created, "empty episode must stay open");
-    let ack_ep_state: Uuid =
-        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "AlertEpisode" WHERE _id = $1"#)
-            .bind(ack_ep)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(
-        ack_ep_state, al_ack,
-        "episode with all acknowledged members must auto-acknowledge"
-    );
-
-    let inactive_rule: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "AlertGroupingRule"
-           (version, "projectId", name, priority, "isEnabled",
-            "enableInactivityTimeout", "inactivityTimeoutMinutes")
-           VALUES (1, $1, 'Inactive Timeout', 1, TRUE, TRUE, 30) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    let open_member_alert: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Alert"
-           (version, "projectId", title, "currentAlertStateId", "alertSeverityId")
-           VALUES (1, $1, 'Open Member', $2, $3) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(al_created)
-    .bind(al_sev)
-    .fetch_one(&pool)
-    .await?;
-    let inactive_ep: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "AlertEpisode"
-           (version, "projectId", title, "currentAlertStateId", "alertSeverityId",
-            "alertGroupingRuleId", "lastAlertAddedAt")
-           VALUES (1, $1, 'Stale Episode', $2, $3, $4, $5) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(al_created)
-    .bind(al_sev)
-    .bind(inactive_rule)
-    .bind(now - ChronoDuration::minutes(60))
-    .fetch_one(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "AlertEpisodeMember" (version, "projectId", "alertEpisodeId", "alertId")
-           VALUES (1, $1, $2, $3)"#,
-    )
-    .bind(project_id)
-    .bind(inactive_ep)
-    .bind(open_member_alert)
-    .execute(&pool)
-    .await?;
-
-    assert_eq!(
-        run_job(
-            &deps,
-            "AlertEpisode:ResolveInactiveEpisodes",
-            JobDeadline::none()
-        )
-        .await?
-        .records_processed,
-        1
-    );
-    let member_state: Uuid =
-        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "Alert" WHERE _id = $1"#)
-            .bind(open_member_alert)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(
-        member_state, al_resolved,
-        "ResolveInactiveEpisodes must cascade resolution to open members"
-    );
 
     // 3. PostmortemComment:SendMentionNotifications atomic merge + private incident filtering.
     let comment_id: Uuid = sqlx::query_scalar(

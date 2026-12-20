@@ -79,9 +79,6 @@ const INSERT_CHUNK_SIZE: usize = 500;
 
 const ACCEPT: &str = "text/calendar, text/plain;q=0.9, */*;q=0.1";
 
-/// What a value OneUptime encrypted starts with.
-const ENCRYPTED_VALUE_PREFIX: &str = "U2FsdGVkX1";
-
 /// Why a read of a link failed (Node's `ExternalCalendarReadError`), as it is stored on the
 /// calendar: the Dashboard says each in its reader's language. None of them names the link, which
 /// can be a secret.
@@ -420,7 +417,7 @@ impl LinkSecrets {
     /// A link as it was written.
     fn link(&self, stored: Option<&str>) -> String {
         let stored = stored.unwrap_or_default().trim();
-        if !stored.starts_with(ENCRYPTED_VALUE_PREFIX) {
+        if !stored.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
             return stored.to_string();
         }
         decrypt_with_rotation(stored, &self.current, self.previous.as_deref()).unwrap_or_default()

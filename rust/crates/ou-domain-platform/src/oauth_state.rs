@@ -16,7 +16,6 @@ use ou_crypto::timing_safe_equal;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::time::Duration;
 use url::Url;
@@ -275,7 +274,7 @@ pub fn is_well_formed_token(value: &str) -> bool {
 
 /// SHA-256 lowercase hex digest of a token.
 pub fn sha256_hex(value: &str) -> String {
-    hex::encode(Sha256::digest(value.as_bytes()))
+    ou_crypto::sha256_hex(value.as_bytes())
 }
 
 /// Cache key matching Node's `GlobalCache("workspace-oauth-state", sha256(state))`.

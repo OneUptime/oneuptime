@@ -47,15 +47,16 @@ const RUST_CLUSTER_KEY_CHECKERS = [
   "rust/crates/ou-ingest/src/monitor_ingest.rs",
   "rust/crates/ou-security/src/auth_middleware.rs",
   "rust/crates/ou-workflow/src/api.rs",
-  "ee/Rust/ou-ee/src/governance.rs",
   "ee/Rust/ou-ee/src/pg_governance.rs",
 ];
 
 const RUST_CLUSTER_KEY_SENDERS = [
-  "rust/crates/ou-frontend-host/src/tls.rs",
   "rust/crates/ou-ops/src/backup_check_in.rs",
+  "rust/crates/ou-ops/src/doctor/address.rs",
+  "rust/crates/ou-ops/src/doctor/logs_and_bundle.rs",
   "rust/crates/ou-ops/src/doctor/mod.rs",
   "rust/crates/ou-ops/src/doctor/quickstart.rs",
+  "rust/crates/ou-ops/src/doctor/schedules.rs",
   "rust/crates/ou-ops/src/in_container.rs",
   "rust/crates/ou-ops/src/in_container_diagnose.rs",
   "rust/crates/ou-ops/src/report.rs",
@@ -168,6 +169,8 @@ function collectRustProductFiles(rootRelative) {
       } else if (
         entry.isFile() &&
         entry.name.endsWith(".rs") &&
+        entry.name !== "tests.rs" &&
+        entry.name !== "test.rs" &&
         !entry.name.endsWith("_tests.rs") &&
         !entry.name.endsWith("_test.rs")
       ) {

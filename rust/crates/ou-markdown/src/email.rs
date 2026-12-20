@@ -1047,11 +1047,7 @@ pub struct EmailWithinLimit {
 /// `value` escaped for a double-quoted attribute as Node's `escapeHtmlAttribute` escapes it
 /// (EmailSize.ts): `&`, `"`, `<` and `>`, and nothing else.
 fn escape_html_attribute(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+    ou_config::escape::escape_html_basic(value)
 }
 
 /// Email byte-size measurement and budget enforcement (`MAX_EMAIL_BYTES = 3 MiB`).
@@ -1334,40 +1330,20 @@ pub fn decode_character_references(text: &str) -> String {
     out
 }
 
-/// Whitespace as JavaScript reads it in `\s`, `trim()` and `parseInt`: the space separators,
-/// the line terminators, tab, vertical tab, form feed and the byte order mark - but not
-/// U+0085, which Rust's `char::is_whitespace` counts.
+/// Whitespace as JavaScript reads it (`ou_config::js::is_whitespace`).
 const fn is_js_whitespace(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{B}' | '\u{C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-    )
+    ou_config::js::is_whitespace(c)
 }
 
-/// `text.trim()` as JavaScript trims.
+/// `text.trim()` as JavaScript trims (`ou_config::js::trim`).
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_whitespace)
+    ou_config::js::trim(text)
 }
 
-/// `parseInt(value, 10)` as JavaScript reads it: whitespace, a sign, then the digits up to
-/// the first character that is not one - `None` (`NaN`) when no digit follows. A number past
-/// what a double holds reads as infinity, as in Node.
+/// `parseInt(value, 10)` as JavaScript reads it (`ou_config::js::parse_int`).
 fn parse_js_int(value: &str) -> Option<f64> {
-    let rest = value.trim_start_matches(is_js_whitespace);
-    let (negative, unsigned) = match rest.strip_prefix('-') {
-        Some(unsigned) => (true, unsigned),
-        None => (false, rest.strip_prefix('+').unwrap_or(rest)),
-    };
-    let digits = unsigned.bytes().take_while(u8::is_ascii_digit).count();
-    let magnitude: f64 = unsigned[..digits].parse().ok()?;
-    Some(if negative { -magnitude } else { magnitude })
+    let parsed = ou_config::js::parse_int(value, Some(10));
+    (!parsed.is_nan()).then_some(parsed)
 }
 
 /// A whole number as JavaScript writes it (`String(n)`): its digits below 10^21, exponent

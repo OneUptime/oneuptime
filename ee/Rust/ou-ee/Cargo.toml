@@ -23,7 +23,6 @@ fred.workspace = true
 futures.workspace = true
 hex.workspace = true
 http.workspace = true
-http-body-util.workspace = true
 ou-app.workspace = true
 ou-auth.workspace = true
 ou-base-api.workspace = true
@@ -40,6 +39,7 @@ ou-http-kit.workspace = true
 ou-jobs.workspace = true
 ou-log-redaction.workspace = true
 ou-notifications.workspace = true
+ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
 ou-telemetry-jobs.workspace = true
@@ -57,14 +57,15 @@ subtle.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tower.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 hmac.workspace = true
+http-body-util.workspace = true
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-model-hooks.workspace = true
 ou-testkit.workspace = true
+tower.workspace = true

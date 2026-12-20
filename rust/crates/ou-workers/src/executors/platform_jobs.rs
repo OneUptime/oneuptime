@@ -42,7 +42,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
-const BATCH_LIMIT: i64 = 500;
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 const DAY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
@@ -467,7 +466,7 @@ pub fn is_daily_partition_id(partition_id: &str) -> bool {
 }
 
 fn escape_ch_string_literal(value: &str) -> String {
-    value.replace('\'', "''")
+    ou_db_ch::escape_clickhouse_string(value)
 }
 
 fn quote_ch_identifier(value: &str) -> String {
@@ -1622,37 +1621,4 @@ pub async fn poll_telegram_updates(
     .await
     .map_err(failed)?;
     Ok(result.handled_updates)
-}
-
-/// `VideoCall:KeepVideoCallSignInsAlive`: checks active `VideoCallConnection`
-/// rows idle for >= 7 days and advances refresh tracking.
-pub async fn keep_video_call_sign_ins_alive(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let cutoff = now - ChronoDuration::days(7);
-    let res = sqlx::query(
-        r#"UPDATE "VideoCallConnection"
-           SET "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "VideoCallConnection"
-               WHERE "deletedAt" IS NULL
-                 AND "authMethod" = 'OAuth'
-                 AND "updatedAt" < $2
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
 }
