@@ -165,7 +165,7 @@ describe("the sweep reads the code it claims to", () => {
     expect(swept).toEqual(
       expect.arrayContaining([
         "packages/App/FeatureSet/Dashboard/src/Pages/Runbook/Runners/Runners.tsx",
-        "rust/crates/ou-runbook/src/runner_runtime.rs",
+        "rust/crates/ou-runbook/src/runner_runtime/mod.rs",
         "rust/crates/ou-runbook/src/engine.rs",
         "packages/E2E/ExceptionDetail/Fixture/Fixture.js",
         "packages/E2E/Tests/Dashboard/RunnersUnderRunbooks.spec.ts",
@@ -330,7 +330,8 @@ describe("the messages people act on name Runbooks", () => {
           "crates",
           "ou-runbook",
           "src",
-          "runner_runtime.rs",
+          "runner_runtime",
+          "mod.rs",
         ),
         "utf8",
       )
@@ -560,7 +561,8 @@ describe("the messages people act on name Runbooks", () => {
           "crates",
           "ou-runbook",
           "src",
-          "runner_runtime.rs",
+          "runner_runtime",
+          "mod.rs",
         ),
         "utf8",
       )
@@ -583,7 +585,8 @@ describe("the messages people act on name Runbooks", () => {
           "crates",
           "ou-runbook",
           "src",
-          "runner_runtime.rs",
+          "runner_runtime",
+          "step_executor.rs",
         ),
         "utf8",
       )

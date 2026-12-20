@@ -72,6 +72,8 @@ function serverSourceFiles(root) {
         walk(full, ext);
       } else if (
         entry.name.endsWith(ext) &&
+        entry.name !== `tests${ext}` &&
+        entry.name !== `test${ext}` &&
         !entry.name.endsWith(`_test${ext}`) &&
         !entry.name.endsWith(`_tests${ext}`) &&
         !entry.name.endsWith(`.test${ext}`) &&

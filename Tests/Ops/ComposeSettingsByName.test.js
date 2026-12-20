@@ -67,6 +67,10 @@ const NOT_READ_IN_COMPOSE_APP_FILES = new Set([
   "runner_runtime.rs",
 ]);
 
+const NOT_READ_IN_COMPOSE_APP_PATH_PREFIXES = [
+  "rust/crates/ou-runbook/src/runner_runtime/",
+];
+
 /*
  * Rust-internal / container-level overrides or non-app settings that are
  * intentionally not listed in docker-compose.base.yml's `app` service.
@@ -143,7 +147,14 @@ const readOnlyOutsideComposeApp = (name) => {
   return (
     files.length > 0 &&
     files.every((file) => {
-      return NOT_READ_IN_COMPOSE_APP_FILES.has(path.basename(file));
+      const normalized = file.replace(/\\/g, "/");
+
+      return (
+        NOT_READ_IN_COMPOSE_APP_FILES.has(path.basename(file)) ||
+        NOT_READ_IN_COMPOSE_APP_PATH_PREFIXES.some((prefix) => {
+          return normalized.endsWith(prefix) || normalized.includes(prefix);
+        })
+      );
     })
   );
 };

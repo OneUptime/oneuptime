@@ -120,7 +120,10 @@ describe("a value another record holds", () => {
   test("Rust Postgres service translates unique-constraint violations cleanly", () => {
     const repoRoot: string = path.resolve(PACKAGES, "..");
     const source: string = fs.readFileSync(
-      path.join(repoRoot, "rust/crates/ou-db-pg/src/service.rs"),
+      path.join(
+        repoRoot,
+        "rust/crates/ou-db-pg/src/service/slug_and_errors.rs",
+      ),
       "utf8",
     );
 

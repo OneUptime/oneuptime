@@ -98,7 +98,7 @@ fn texts(value: Option<&Value>) -> Vec<String> {
 
 /// What finds a pattern's matches, in linear time, as the pattern was checked when it was saved;
 /// none for one that cannot run so.
-pub(crate) fn finder_of(pattern: &str, flags: &str) -> Option<Arc<dyn CandidateFinder>> {
+pub fn finder_of(pattern: &str, flags: &str) -> Option<Arc<dyn CandidateFinder>> {
     let regexp = linear_regexp(pattern, flags).ok()?;
     let find = move |text: &str| -> Vec<Range<usize>> {
         regexp

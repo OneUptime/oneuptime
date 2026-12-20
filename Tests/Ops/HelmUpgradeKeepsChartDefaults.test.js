@@ -54,7 +54,7 @@ const CODE_SOURCES = [
   "packages/App/FeatureSet/Dashboard/src/Pages/Kubernetes/Utils/KubernetesAiAccessSetup.ts",
   "packages/App/FeatureSet/Dashboard/src/Pages/Kubernetes/Utils/KubernetesAiAgentSettings.ts",
   "packages/App/FeatureSet/Dashboard/src/Pages/Kubernetes/Utils/KubernetesMetricsSetup.ts",
-  "rust/crates/ou-runbook/src/runner_runtime.rs",
+  "rust/crates/ou-runbook/src/runner_runtime/step_executor.rs",
   "rust/bins/oneuptime/src/migrate.rs",
   "rust/crates/ou-ops/src/backup_check_in.rs",
 ];
