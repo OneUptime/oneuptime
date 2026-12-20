@@ -1168,7 +1168,7 @@ pub(crate) fn is_open_stack_rule_scoped(rule: &PgRow) -> bool {
 
 /// `doesMatchRule`: by its conditions when it has any (a rule whose conditions are an empty list
 /// matching every resource), else by its columns.
-fn matches_rule(kind: &RuledResource, rule: &PgRow, resource: &PgRow) -> bool {
+pub fn matches_rule(kind: &RuledResource, rule: &PgRow, resource: &PgRow) -> bool {
     match kind.extra {
         Extra::CloudTagsOfKind if !does_cloud_rule_apply(rule, resource) => return false,
         Extra::OpenStackScope if is_open_stack_rule_scoped(rule) => return false,
@@ -2225,23 +2225,19 @@ pub async fn run_resource_pass(
 // A resource just created
 // ============================================================================
 
-/// The kinds whose own hooks apply their rules as one is created: a data asset's and a data
-/// store's with an engine of their own (`ou-domain-platform`'s `security_data_hooks`), a data
-/// pipeline's too ([`crate::data_pipeline_owner_rules`]), and a monitor's and an on-call
-/// policy's with this one ([`apply_rules_to_new_resource`]), from their own hooks between
-/// holding their announcement and writing their Created entry, which names the labels they
-/// add: the owners they add wait for it, and their notification rules match on them, as
-/// `MonitorService.onCreateSuccess` and `OnCallDutyPolicyService.onCreateSuccess` ran them. A
-/// monitor's run before its SLOs' and status pages' monitor rules place it
-/// ([`crate::monitor_rules`]), so a monitor given labels only by a rule still lands where they
-/// say.
-pub const RULES_APPLIED_BY_THEIR_OWN_HOOKS: [&str; 5] = [
-    "DataAsset",
-    "DataPipeline",
-    "DataStore",
-    "Monitor",
-    "OnCallDutyPolicy",
-];
+/// The kinds whose own hooks apply their rules as one is created, each calling
+/// [`apply_rules_to_new_resource`] from its own `on_create_success`:
+/// - `DataAsset` and `DataStore` (`ou-domain-platform`'s `security_data_hooks`), where a data
+///   store writes its `DataStoreCreated` timeline entry before its rules run;
+/// - `Monitor` (`ou-model-hooks`'s `resource_defaults`) and `OnCallDutyPolicy`
+///   (`ou-domain-core`), between holding their announcement and writing their Created entry, which
+///   names the labels they add: the owners they add wait for it, and their notification rules
+///   match on them, as `MonitorService.onCreateSuccess` and
+///   `OnCallDutyPolicyService.onCreateSuccess` ran them. A monitor's run before its SLOs' and
+///   status pages' monitor rules place it ([`crate::monitor_rules`]), so a monitor given labels
+///   only by a rule still lands where they say.
+pub const RULES_APPLIED_BY_THEIR_OWN_HOOKS: [&str; 4] =
+    ["DataAsset", "DataStore", "Monitor", "OnCallDutyPolicy"];
 
 /// The kind of resource kept in `table`, when this engine applies its rules.
 pub fn ruled_resource(table: &str) -> Option<&'static RuledResource> {
@@ -2751,7 +2747,7 @@ mod tests {
     /// The rules applied as a resource is created are this engine's hooks' for every kind but
     /// those whose own hooks apply theirs.
     #[test]
-    fn every_kind_but_five_is_ruled_on_create_by_these_hooks() {
+    fn every_kind_but_four_is_ruled_on_create_by_these_hooks() {
         let ruled: Vec<&str> = kinds_ruled_on_create().map(|kind| kind.table).collect();
         assert_eq!(
             ruled.len(),

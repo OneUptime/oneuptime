@@ -14,9 +14,7 @@
 use super::common::{date_text, id_of, now, select, text_of, truthy_text_of, SecurityDataHookDeps};
 use super::data_rows::{project_ids_of, rows_deleted};
 use super::data_security_jobs::queue_data_security_evaluations;
-use super::label_owner_rules::{apply_rules, label_ids_of, RuledRecords, RuledTable};
 use super::probe_stores::{make_due_now, tell_probes, DueColumn, ProbeStores};
-use super::rule_criteria::RuleFacts;
 use crate::data_security::feed::{store_markdown_link, BLUE_500, DATA_STORE_FEED, GRAY_500};
 use crate::data_security::issue_alerts::{resolve_for_closed_issues, ClosedIssue};
 use crate::data_security::kinds::{environment, kind, kind_info, provider, SEARCH_ENGINE_KINDS};
@@ -32,6 +30,7 @@ use ou_db_pg::{
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{create_feed_item, user_markdown, FeedItem};
+use ou_model_hooks::resource_rules::{apply_rules_to_new_resource, ruled_resource};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashSet};
@@ -83,19 +82,6 @@ pub const RECORD_PEOPLE: [&str; 12] = [
     "Members of the public",
 ];
 const RECORD_VALUE_NOT_ALLOWED: &str = "Pick one of the listed values, then save it again.";
-
-/// The tables whose rules give a data store its labels and owners.
-static DATA_STORES: RuledTable = RuledTable {
-    table: "DataStore",
-    id_column: "dataStoreId",
-    noun: "data store",
-    pattern_columns: &[
-        "nameRegexPattern",
-        "descriptionRegexPattern",
-        "cloudTagPattern",
-    ],
-    feed: DATA_STORE_FEED,
-};
 
 fn refuse<T>(message: impl Into<String>) -> Result<T, DbError> {
     Err(DbError::BadData(message.into()))
@@ -491,50 +477,6 @@ impl DataStoreHooks {
 }
 
 #[async_trait]
-impl RuledRecords for DataStoreHooks {
-    fn table(&self) -> &'static RuledTable {
-        &DATA_STORES
-    }
-
-    async fn facts(&self, pool: &PgPool, id: Uuid) -> Result<Option<RuleFacts>, sqlx::Error> {
-        let row: Option<(Option<String>, Option<String>, Option<Value>)> = sqlx::query_as(
-            r#"SELECT "name", "description", "cloudTags" FROM "DataStore" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(id)
-        .fetch_optional(pool)
-        .await?;
-        let Some((name, description, tags)) = row else {
-            return Ok(None);
-        };
-        Ok(Some(RuleFacts {
-            label_ids: label_ids_of(pool, &DATA_STORES, id).await?,
-            values: vec![
-                ("nameRegexPattern", name.into_iter().collect()),
-                ("descriptionRegexPattern", description.into_iter().collect()),
-                ("cloudTagPattern", cloud_tag_values(tags.as_ref())),
-            ],
-        }))
-    }
-
-    async fn link(&self, pool: &PgPool, project_id: &str, id: Uuid) -> MarkdownText {
-        let project = Uuid::parse_str(project_id).unwrap_or_default();
-        store_markdown_link(pool, &self.deps.dashboard_url, project, id).await
-    }
-}
-
-/// `getCloudTagRuleMatchValues`: a store's tags as a rule matches them, each `key=value`, so one
-/// pattern can say a key, a value or both.
-fn cloud_tag_values(tags: Option<&Value>) -> Vec<String> {
-    tags.and_then(Value::as_object)
-        .map(|tags| {
-            tags.iter()
-                .filter_map(|(key, value)| Some(format!("{key}={}", value.as_str()?)))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-#[async_trait]
 impl ModelHooks for DataStoreHooks {
     async fn on_before_create(
         &self,
@@ -649,7 +591,17 @@ impl ModelHooks for DataStoreHooks {
             },
         )
         .await;
-        apply_rules(self, ctx.service, pool, &project, id).await;
+        if let Some(kind) = ruled_resource("DataStore") {
+            apply_rules_to_new_resource(
+                pool,
+                ctx.service,
+                &self.deps.dashboard_url,
+                kind,
+                project_id,
+                id,
+            )
+            .await;
+        }
         queue_data_security_evaluations(Some(pool), [project.as_str()]).await;
         if relation_id::read_consistent(&created, &SCAN_PROBE, "Scan From Probe")?.is_some() {
             self.make_due(&[id], &DueColumn::ALL).await;
@@ -970,13 +922,5 @@ mod tests {
         );
         assert_eq!(due(json!({ "isArchived": false })), DueColumn::ALL.to_vec());
         assert!(due(json!({ "scanProbeId": null, "isContentScanEnabled": false })).is_empty());
-    }
-
-    #[test]
-    fn tags_are_matched_as_key_and_value() {
-        assert_eq!(
-            cloud_tag_values(Some(&json!({ "env": "prod", "n": 5 }))),
-            vec!["env=prod".to_string()]
-        );
     }
 }

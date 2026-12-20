@@ -17,8 +17,8 @@
 //! Plain code: OneUptime AI's part is the stores' owners, which this only reads. Never fails.
 
 use super::proposal::{
-    list_owner_names, owners_key, read_cloud_tags, read_named_owners, EvidenceSource, NamedOwner,
-    OwnerKind, OwnerRef, OwnersPlan, RulePattern, RulePlan, RulePreview,
+    list_owner_names, owners_key, read_named_owners, EvidenceSource, NamedOwner, OwnerKind,
+    OwnerRef, OwnersPlan, RulePattern, RulePlan, RulePreview,
 };
 use super::reader::owned_store_ids;
 use super::rule_groups::{rule_groups, GroupStore, RuleGroup};
@@ -29,10 +29,10 @@ use crate::data_security::ai::plan::{
     without_asking_verdict, Autonomy, ChangeFacts, ChangeSafety, ProposalKind, WorkDecision,
 };
 use crate::data_security::ai::proposals::{propose, PlannedChange, Proposal};
-use crate::security_data_hooks::rule_criteria::{rule_matches, RuleFacts};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_database_agent::js::{js_trim, utf16_prefix};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_model_hooks::resource_rules::{matches_rule, ruled_resource};
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -355,6 +355,9 @@ pub async fn stores_matching_rule(
     project_id: Uuid,
     pattern: &RulePattern,
 ) -> Result<Vec<(Uuid, String)>, sqlx::Error> {
+    let Some(kind) = ruled_resource("DataStore") else {
+        return Ok(Vec::new());
+    };
     let rule = rule_row(pattern);
     let stores: Vec<PreviewStoreRow> = sqlx::query_as(
         r#"SELECT "_id", "name", "description", "cloudTags" FROM "DataStore"
@@ -369,24 +372,17 @@ pub async fn stores_matching_rule(
     Ok(stores
         .into_iter()
         .filter(|(_, name, description, tags)| {
-            let facts = RuleFacts {
-                label_ids: Vec::new(),
-                values: vec![
-                    ("nameRegexPattern", name.iter().cloned().collect()),
-                    (
-                        "descriptionRegexPattern",
-                        description.iter().cloned().collect(),
-                    ),
-                    (
-                        "cloudTagPattern",
-                        read_cloud_tags(tags.as_ref())
-                            .into_iter()
-                            .map(|(key, value)| format!("{key}={value}"))
-                            .collect(),
-                    ),
-                ],
-            };
-            rule_matches(&facts, &rule) == Some(true)
+            let mut resource = Map::new();
+            if let Some(name) = name {
+                resource.insert("name".to_string(), json!(name));
+            }
+            if let Some(description) = description {
+                resource.insert("description".to_string(), json!(description));
+            }
+            if let Some(tags) = tags {
+                resource.insert("cloudTags".to_string(), tags.clone());
+            }
+            matches_rule(kind, &rule, &resource)
         })
         .map(|(id, name, _, _)| (id, name.unwrap_or_default()))
         .collect())
