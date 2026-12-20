@@ -1765,6 +1765,15 @@ async fn keys_stored_in_plaintext_before_read_as_themselves() -> TestResult {
         now - ChronoDuration::days(80),
         now + ChronoDuration::days(5),
     )?;
+    // `EncryptionSecrets::decrypt` falls back to crypto-js's lenient CBC unpadding, where a random
+    // wrong-key ciphertext has a ~1-in-250 chance of truncating to 1-3 valid UTF-8 garbage bytes.
+    // Pick a fresh `"another-secret"` ciphertext that this server's `secrets` genuinely rejects so
+    // the test deterministically exercises the unreadable-key renewal path.
+    let foreign_secrets = EncryptionSecrets::new("another-secret", None);
+    let foreign_encrypted_key = (0..16)
+        .map(|_| foreign_secrets.encrypt(&due.private_key_pem))
+        .find(|ct| secrets.decrypt(Some(ct.clone())).is_err())
+        .ok_or("could not produce a foreign ciphertext rejected by ENCRYPTION_SECRET")?;
     sqlx::query(
         r#"INSERT INTO "AcmeCertificate"
            ("_id", "domain", "certificate", "certificateKey", "issuedAt", "expiresAt",
@@ -1773,7 +1782,7 @@ async fn keys_stored_in_plaintext_before_read_as_themselves() -> TestResult {
     )
     .bind(Uuid::new_v4())
     .bind(&due.certificate_pem)
-    .bind(EncryptionSecrets::new("another-secret", None).encrypt(&due.private_key_pem))
+    .bind(&foreign_encrypted_key)
     .bind(now - ChronoDuration::days(80))
     .bind(now + ChronoDuration::days(5))
     .execute(&pool)

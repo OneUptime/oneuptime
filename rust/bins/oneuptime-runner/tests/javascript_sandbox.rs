@@ -61,6 +61,25 @@ fn processes_with(needle: &str) -> Vec<String> {
         .collect()
 }
 
+/// The processes here whose `argv[0]` is `program` (matching the step binary itself once
+/// `javascript-sandbox` / `javascript-sandbox-step` / `javascript-sandbox-no-network` have
+/// finished setting up uid/seccomp and `exec`ed it, never the wrapper before seccomp is loaded).
+fn processes_running(program: &str) -> Vec<String> {
+    ou_js_step_sandbox::identity::process_ids()
+        .into_iter()
+        .filter(|pid| {
+            std::fs::read(format!("/proc/{pid}/cmdline"))
+                .ok()
+                .and_then(|line| {
+                    line.split(|&byte| byte == 0)
+                        .next()
+                        .map(|arg0| arg0 == program.as_bytes())
+                })
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
 /// Whether the process `pid` still runs (a zombie does not).
 fn is_running(pid: &str) -> bool {
     ProcessStatus::of(pid).is_some_and(|status| !matches!(status.state, Some('Z' | 'X')))
@@ -166,9 +185,10 @@ async fn run_watched(
         let mut seen = Vec::new();
         let started = Instant::now();
         while seen.is_empty() && started.elapsed() < Duration::from_secs(20) {
-            seen = processes_with(&watching)
+            seen = processes_running(&watching)
                 .iter()
                 .filter_map(|pid| ProcessStatus::of(pid))
+                .filter(|status| !matches!(status.state, Some('Z' | 'X')))
                 .collect();
             std::thread::sleep(Duration::from_millis(20));
         }
