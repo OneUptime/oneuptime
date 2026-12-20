@@ -836,10 +836,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         // -- DataObservabilityAPI --
         .merge(crate::data_observability::store_routes::routes())
         .route(
-            "/data-observability/alerts/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DO_ALERT_ACTIONS),
-        )
-        .route(
             "/data-observability/checks/suggest",
             post(crate::data_observability::check_from_sentence::post_check_suggest),
         )
@@ -3894,9 +3890,6 @@ pub(crate) const DO_CONNECT: Unserved = Unserved::thrown(
     ],
     DATA_OBSERVABILITY_NOT_SERVED,
 );
-
-/// `/data-observability/alerts/:id/:action`.
-static DO_ALERT_ACTIONS: [(&str, Unserved); 1] = [("explanation", DO_READ)];
 
 // ---- Data Security ----------------------------------------------------------
 

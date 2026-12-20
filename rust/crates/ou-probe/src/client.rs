@@ -45,8 +45,8 @@ pub const PROBE_CLOCK_SKEW_WARN_MS: i64 = 30_000;
 /// Maximum `x-oneuptime-monitors-due-in-ms` cap (24 hours, matching `MAX_PROBE_PENDING_WORK_DUE_IN_MS`).
 pub const MAX_MONITORS_DUE_IN_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// Minimum upload timeout for Data Security and Data Observability result reports
-/// (`RESULT_UPLOAD_TIMEOUT_IN_MS` in `ScanDatabases.ts` and `CollectTableHealth.ts`: 2 minutes).
+/// Minimum upload timeout for Data Observability and Data Security result reports
+/// (`RESULT_UPLOAD_TIMEOUT_IN_MS` in `CollectTableHealth.ts` and `ScanDatabases.ts`: 2 minutes).
 pub const DATA_RESULT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
 const GZIP_REFUSED_WARNING: &str =
@@ -896,13 +896,20 @@ impl ProbeApiClient {
         Ok(resp.json)
     }
 
-    /// Posts a Data Observability table-health report (`POST /probe/data-observability/result`).
+    /// Posts a Data Observability table-health report (`POST /probe/data-observability/result`),
+    /// allowing at least [`DATA_RESULT_UPLOAD_TIMEOUT`] (2 minutes) for larger catalog snapshots.
     pub async fn ingest_data_observability_result(
         &self,
         report: Value,
     ) -> Result<(), ProbeClientError> {
+        let timeout = self.request_timeout.max(DATA_RESULT_UPLOAD_TIMEOUT);
         let _ = self
-            .post_authenticated_json("/probe/data-observability/result", report, true)
+            .post_authenticated_json_with_timeout(
+                "/probe/data-observability/result",
+                report,
+                true,
+                Some(timeout),
+            )
             .await?;
         Ok(())
     }

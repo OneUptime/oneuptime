@@ -1119,8 +1119,10 @@ impl ProbeIngestQueueConsumer {
         }
 
         let (status, counts_as_successful) = resolve_data_probe_status(result);
+        let snapshot = result.get("snapshot").filter(|v| v.is_object());
         let collected_at = result
             .get("collectedAt")
+            .or_else(|| snapshot.and_then(|s| s.get("collectedAt")))
             .and_then(Value::as_str)
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map_or_else(Utc::now, |dt| dt.with_timezone(&Utc));
@@ -1135,6 +1137,7 @@ impl ProbeIngestQueueConsumer {
         };
         let asset_count = result
             .get("tables")
+            .or_else(|| snapshot.and_then(|s| s.get("tables")))
             .and_then(Value::as_array)
             .and_then(|arr| i32::try_from(arr.len()).ok());
         let next_collection = collected_at + ChronoDuration::minutes(15);
@@ -1290,10 +1293,15 @@ pub fn resolve_data_probe_status(payload: &Value) -> (&'static str, bool) {
         None => {}
     }
 
+    if payload.get("snapshot").is_some_and(Value::is_object) {
+        return ("Succeeded", true);
+    }
+
     if let Some(res) = inner {
         if res.get("locations").is_some_and(Value::is_array)
             || res.get("tables").is_some_and(Value::is_array)
             || res.get("objectsRead").is_some_and(Value::is_number)
+            || res.get("snapshot").is_some_and(Value::is_object)
         {
             return ("Succeeded", true);
         }
@@ -1642,6 +1650,22 @@ mod tests {
                 &json!({ "succeeded": false, "errorCode": "CertificateChanged" })
             ),
             ("UntrustedIdentity", false)
+        );
+        assert_eq!(
+            resolve_data_probe_status(&json!({
+                "dataStoreId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "startedAt": "2026-12-20T00:00:00.000Z",
+                "snapshot": { "engine": "postgresql", "tables": [] }
+            })),
+            ("Succeeded", true)
+        );
+        assert_eq!(
+            resolve_data_probe_status(&json!({
+                "dataStoreId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "startedAt": "2026-12-20T00:00:00.000Z",
+                "error": "The probe has no environment variable ORDERS_DB_URL."
+            })),
+            ("Failed", false)
         );
     }
 
