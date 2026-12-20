@@ -42,29 +42,7 @@ fn holds_js_line_terminator(text: &str) -> bool {
 
 /// Escapes the five HTML characters (`&`, `<`, `>`, `"`, `'`) in linear time.
 pub fn safe_html_escape(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut pending = 0;
-
-    for (i, &b) in bytes.iter().enumerate() {
-        let replacement = match b {
-            b'&' => "&amp;",
-            b'<' => "&lt;",
-            b'>' => "&gt;",
-            b'"' => "&quot;",
-            b'\'' => "&#39;",
-            _ => continue,
-        };
-        out.push_str(&text[pending..i]);
-        out.push_str(replacement);
-        pending = i + 1;
-    }
-
-    if pending == 0 {
-        return text.to_owned();
-    }
-    out.push_str(&text[pending..]);
-    out
+    ou_config::escape::escape_html(text)
 }
 
 /// Compile-time distinct wrapper for HTML already produced safely by OneUptime.

@@ -58,7 +58,7 @@ impl TelemetryScope {
             ids.iter()
                 .map(|id| id.trim().to_lowercase())
                 .filter(|id| !id.is_empty())
-                .map(|id| format!("'{}'", id.replace('\\', "\\\\").replace('\'', "\\'")))
+                .map(|id| ou_db_ch::quote_clickhouse_string(&id))
                 .collect::<Vec<_>>()
         };
         let mut conditions = Vec::new();

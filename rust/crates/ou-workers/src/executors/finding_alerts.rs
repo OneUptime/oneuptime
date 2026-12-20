@@ -1046,18 +1046,7 @@ pub trait ServerAlertSenders: Send + Sync {
 
 /// Plain text as HTML (`SafeHtml.escape`).
 fn escape_html(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
-    }
-    out
+    ou_config::escape::escape_html(text)
 }
 
 /// A body of lines as the simple email's message: escaped, a line break

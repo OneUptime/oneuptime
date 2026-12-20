@@ -1047,11 +1047,7 @@ pub struct EmailWithinLimit {
 /// `value` escaped for a double-quoted attribute as Node's `escapeHtmlAttribute` escapes it
 /// (EmailSize.ts): `&`, `"`, `<` and `>`, and nothing else.
 fn escape_html_attribute(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+    ou_config::escape::escape_html_basic(value)
 }
 
 /// Email byte-size measurement and budget enforcement (`MAX_EMAIL_BYTES = 3 MiB`).

@@ -300,18 +300,7 @@ impl AiNotificationSender for RecordingAiNotificationSender {
 
 /// Escapes HTML special characters matching `Common/Types/SafeHtml.ts`.
 pub fn escape_html(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            other => out.push(other),
-        }
-    }
-    out
+    ou_config::escape::escape_html(text)
 }
 
 /// Escapes Slack mrkdwn special characters in untrusted text so project names like `<!channel>`

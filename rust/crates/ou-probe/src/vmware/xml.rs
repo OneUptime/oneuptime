@@ -154,18 +154,7 @@ pub fn decode_xml_entities(value: &str) -> String {
 
 /// Escapes XML special characters for SOAP request bodies (`escapeXml`).
 pub fn escape_xml(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            other => out.push(other),
-        }
-    }
-    out
+    ou_config::escape::escape_xml(value)
 }
 
 fn parse_attributes(source: &str) -> Result<BTreeMap<String, String>, XmlParseError> {

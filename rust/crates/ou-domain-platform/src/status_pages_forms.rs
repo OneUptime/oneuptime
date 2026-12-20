@@ -84,18 +84,7 @@ pub const FORM_PAGE_HEADER_VALUE: &str = "1";
 
 /// Escapes XML special characters for RSS 2.0 feeds and SVG badges.
 pub fn escape_xml(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            other => out.push(other),
-        }
-    }
-    out
+    ou_config::escape::escape_xml(input)
 }
 
 /// Renders an RSS 2.0 XML document for a public Status Page reached at `link`.

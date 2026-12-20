@@ -5436,17 +5436,7 @@ pub async fn resolve_url_ips_with(
 }
 
 fn escape_html_basic(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
-    out
+    ou_config::escape::escape_html_basic(s)
 }
 
 async fn load_personal_webhook_record(
