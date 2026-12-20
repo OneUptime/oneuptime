@@ -17,7 +17,6 @@ use crate::scrub_built_in_patterns::{does_key_name, utf16_ranges_to_bytes, Built
 use crate::scrub_json_keys::{hide_under_sensitive_keys, JsonKeysRule};
 use async_trait::async_trait;
 use chrono::{DateTime, Timelike, Utc};
-use hmac::{Hmac, Mac};
 use ou_cache::{CacheBackend, PubSubBackend};
 use ou_data_classifier::data_type_catalog::built_in_data_type;
 use ou_data_classifier::detector::digits_only;
@@ -38,15 +37,12 @@ use ou_model_hooks::linear_pattern::{linear_regexp, JsRegExp};
 use parking_lot::Mutex;
 use regex_automata::meta::Regex;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use sha2::Sha256;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use thiserror::Error;
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// Prefixes of OneUptime's own metric names: a metric that `RenameMetric`
 /// rules rename into one is dropped, as Node's `OtelMetricsIngestService`
@@ -1307,15 +1303,9 @@ pub fn canonicalize_ip(raw: &str) -> String {
     }
 }
 
-/// HMAC-SHA256 of `data` under `key`. HMAC takes a key of any length, so the
-/// zero fallback is never taken.
+/// HMAC-SHA256 of `data` under `key`.
 fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    HmacSha256::new_from_slice(key)
-        .map(|mut mac| {
-            mac.update(data);
-            mac.finalize().into_bytes().into()
-        })
-        .unwrap_or([0u8; 32])
+    ou_crypto::hmac_sha256_bytes(key, data)
 }
 
 /// Computes project-keyed HMAC scrub hash token (`[HASHED:<16-lower-hex>]`, never all digits).

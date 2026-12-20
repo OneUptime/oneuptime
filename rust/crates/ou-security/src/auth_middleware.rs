@@ -24,7 +24,6 @@ use ou_crypto::{derive_purpose_key, timing_safe_equal};
 use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 
@@ -110,30 +109,7 @@ fn first_bracket_group(name: &str) -> Option<&str> {
 
 /// Infallible RFC 2104 HMAC-SHA256 helper (accepts keys of any length).
 pub(crate) fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut block = [0u8; 64];
-    if key.len() > 64 {
-        let hashed = Sha256::digest(key);
-        block[..32].copy_from_slice(&hashed);
-    } else {
-        block[..key.len()].copy_from_slice(key);
-    }
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for i in 0..64 {
-        ipad[i] ^= block[i];
-        opad[i] ^= block[i];
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let inner_digest = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_digest);
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&outer.finalize());
-    out
+    ou_crypto::hmac_sha256_bytes(key, data)
 }
 
 /// A refusal as `Response.sendErrorResponse` sends it: `{ "message": ... }`.

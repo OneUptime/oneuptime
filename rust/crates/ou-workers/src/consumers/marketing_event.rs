@@ -9,13 +9,9 @@
 use crate::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use crate::executors::support::ExecutorDeps;
 use async_trait::async_trait;
-use hmac::{Hmac, Mac};
 use reqwest::Client;
 use serde_json::Value;
-use sha2::Sha256;
 use std::time::Duration;
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// Job/queue handler name registered on `QueueName::MarketingEvent`.
 pub const MARKETING_EVENT_HANDLER_NAME: &str = "MarketingEvent";
@@ -25,10 +21,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// Computes the hex-encoded HMAC-SHA256 digest of `body` keyed by `secret`,
 /// matching `MarketingEventWebhook.sign`.
 pub fn sign_marketing_webhook_body(secret: &str, body: &str) -> Result<String, HandlerError> {
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
-        .map_err(|err| HandlerError::Failed(format!("invalid HMAC key: {err}")))?;
-    mac.update(body.as_bytes());
-    Ok(hex::encode(mac.finalize().into_bytes()))
+    Ok(ou_crypto::hmac_sha256_hex(
+        secret.as_bytes(),
+        body.as_bytes(),
+    ))
 }
 
 /// Queue consumer delivering signed marketing webhook events.

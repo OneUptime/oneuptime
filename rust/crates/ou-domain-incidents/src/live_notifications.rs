@@ -103,9 +103,6 @@ struct PushLogEntry<'a> {
     about: &'a NotificationAbout,
 }
 
-/// Prefix of values encrypted by OneUptime (`ENCRYPTED_VALUE_PREFIX`).
-const ENCRYPTED_VALUE_PREFIX: &str = "U2FsdGVkX1";
-
 /// Maximum external holiday calendar payload size: 5 MiB (`EXTERNAL_CALENDAR_MAX_BYTES`).
 pub const MAX_HOLIDAY_CALENDAR_BYTES: usize = 5 * 1024 * 1024;
 
@@ -2201,7 +2198,7 @@ impl LiveNotificationDispatcher {
                             },
                             move |stored| {
                                 let trimmed = stored.trim();
-                                if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX)
+                                if trimmed.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX)
                                     && !self.encryption_secret.is_empty()
                                 {
                                     ou_crypto::decrypt_with_rotation(

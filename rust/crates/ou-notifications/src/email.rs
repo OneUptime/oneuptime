@@ -37,7 +37,6 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::time::Duration;
-use subtle::ConstantTimeEq;
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -2433,9 +2432,7 @@ impl EmailEventVerification {
 }
 
 fn ct_eq_secret(presented: &str, saved: &str) -> bool {
-    let a = Sha256::digest(presented.as_bytes());
-    let b = Sha256::digest(saved.as_bytes());
-    bool::from(a.as_slice().ct_eq(b.as_slice()))
+    ou_crypto::timing_safe_equal(presented, saved)
 }
 
 fn decode_pem_block(pem: &str, label_substr: &str) -> Result<Vec<u8>, EmailError> {
@@ -2598,7 +2595,7 @@ pub fn verify_mailgun_event(signing_key: &str, body: &Value) -> EmailEventVerifi
         signing_key.trim().as_bytes(),
         format!("{ts}{tok}").as_bytes(),
     );
-    if bool::from(presented.as_slice().ct_eq(expected.as_ref())) {
+    if ou_crypto::constant_time_eq_bytes(&presented, expected.as_ref()) {
         EmailEventVerification::ok()
     } else {
         EmailEventVerification::refused("Mailgun signature mismatch.")

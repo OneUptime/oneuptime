@@ -16,8 +16,23 @@ use thiserror::Error;
 type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
 type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
 
+/// Computes the 32-byte SHA-256 digest of `data`.
+pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    Sha256::digest(data).into()
+}
+
+/// Computes the lowercase 64-character hex SHA-256 digest of `data`.
+pub fn sha256_hex(data: &[u8]) -> String {
+    hex::encode(sha256_bytes(data))
+}
+
+/// Computes the base64url (no padding) SHA-256 digest of `data`.
+pub fn sha256_base64url(data: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(sha256_bytes(data))
+}
+
 /// Infallible RFC 2104 HMAC-SHA256 (accepts any key length without error branches).
-fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
+pub fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut block = [0u8; 64];
     if key.len() > 64 {
         let hashed = Sha256::digest(key);
@@ -42,6 +57,21 @@ fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     out.copy_from_slice(&outer.finalize());
     out
+}
+
+/// Lowercase 64-character hex RFC 2104 HMAC-SHA256 of `data` keyed by `key`.
+pub fn hmac_sha256_hex(key: &[u8], data: &[u8]) -> String {
+    hex::encode(hmac_sha256_bytes(key, data))
+}
+
+/// Standard base64 RFC 2104 HMAC-SHA256 of `data` keyed by `key`.
+pub fn hmac_sha256_base64(key: &[u8], data: &[u8]) -> String {
+    STANDARD.encode(hmac_sha256_bytes(key, data))
+}
+
+/// Base64url (no padding) RFC 2104 HMAC-SHA256 of `data` keyed by `key`.
+pub fn hmac_sha256_base64url(key: &[u8], data: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(hmac_sha256_bytes(key, data))
 }
 
 /// Constant base64 prefix of `"Salted__"` OpenSSL ciphertext headers.
@@ -435,6 +465,19 @@ pub fn verify_password_with_rotation(
 // ============================================================================
 // 3. Constant-Time Comparison, TokenSigningKey & InlineImageAccessTokenSync
 // ============================================================================
+
+/// Constant-time equality comparison on arbitrary byte slices (exact length + byte compare).
+pub fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && bool::from(a.ct_eq(b))
+}
+
+/// Constant-time verification of a hex-encoded 32-byte digest (trimmed, case-insensitive hex).
+pub fn constant_time_eq_hex_digest(presented_hex: &str, expected: &[u8; 32]) -> bool {
+    let Ok(presented) = hex::decode(presented_hex.trim()) else {
+        return false;
+    };
+    constant_time_eq_bytes(&presented, expected)
+}
 
 /// Fixed-length SHA-256 constant-time string comparison matching `SecretKeyComparison.timingSafeEqual`.
 pub fn timing_safe_equal(presented: &str, expected: &str) -> bool {
@@ -870,5 +913,67 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn sha256_and_hmac_sha256_match_nist_and_rfc4231_vectors() {
+        // NIST FIPS 180-4 SHA-256 test vectors
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_base64url(b"abc"),
+            "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0"
+        );
+
+        // RFC 4231 Test Case 1: 20-byte 0x0b key, "Hi There"
+        let key1 = [0x0bu8; 20];
+        let expected1 = "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7";
+        assert_eq!(hmac_sha256_hex(&key1, b"Hi There"), expected1);
+        assert_eq!(
+            hmac_sha256_base64(&key1, b"Hi There"),
+            "sDRMYdjbOFNcqK/OrwvxK4gdwgDJgz2nJuk3bC4yz/c="
+        );
+        assert_eq!(
+            hmac_sha256_base64url(&key1, b"Hi There"),
+            "sDRMYdjbOFNcqK_OrwvxK4gdwgDJgz2nJuk3bC4yz_c"
+        );
+
+        // RFC 4231 Test Case 2: key = "Jefe", data = "what do ya want for nothing?"
+        assert_eq!(
+            hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?"),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+
+        // RFC 4231 Test Case 6: 131-byte 0xaa key (> 64-byte SHA-256 block size)
+        let key6 = [0xaau8; 131];
+        assert_eq!(
+            hmac_sha256_hex(
+                &key6,
+                b"Test Using Larger Than Block-Size Key - Hash Key First"
+            ),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
+
+        // Constant-time comparisons
+        let digest = hmac_sha256_bytes(&key1, b"Hi There");
+        assert!(constant_time_eq_bytes(&digest, &digest));
+        assert!(!constant_time_eq_bytes(&digest, &[0u8; 32]));
+        assert!(!constant_time_eq_bytes(&digest, &digest[..31]));
+        assert!(constant_time_eq_hex_digest(expected1, &digest));
+        assert!(constant_time_eq_hex_digest(
+            &format!("  {}  ", expected1.to_uppercase()),
+            &digest
+        ));
+        assert!(!constant_time_eq_hex_digest("not-hex!", &digest));
+        assert!(!constant_time_eq_hex_digest("deadbeef", &digest));
+        assert!(timing_safe_equal("secret-value", "secret-value"));
+        assert!(!timing_safe_equal("secret-value", "secret-valuf"));
+        assert!(!timing_safe_equal("short", "much-longer-secret"));
     }
 }
