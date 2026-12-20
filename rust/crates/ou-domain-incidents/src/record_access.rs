@@ -390,7 +390,7 @@ pub fn parse_record_id(raw: &str) -> Result<(Uuid, String), DomainError> {
 
 /// JavaScript's `trim()`.
 fn js_trim(text: &str) -> &str {
-    text.trim_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()))
+    ou_config::js::trim(text)
 }
 
 /// The answer to `GET /<kind>/record-access/:recordId` for `record_id` (as the path named it,

@@ -797,13 +797,13 @@ const KIND_ALIASES: &[(&str, &str)] = &[
 /// Whether JavaScript reads `c` as white space (`/\s/`, `trim()`): Unicode's,
 /// without U+0085 and with U+FEFF.
 pub(crate) fn is_js_space(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
+    ou_config::js::is_whitespace(c)
 }
 
 /// JavaScript's `trim()`: its white space is Unicode's, without U+0085 and
 /// with U+FEFF.
 pub fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_space)
+    ou_config::js::trim(text)
 }
 
 /// `normalizeKubectlFlagName`: kubectl reads `_` in a flag name as `-`.

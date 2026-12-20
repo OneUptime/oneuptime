@@ -149,7 +149,7 @@ fn segments(pattern: &str) -> Vec<&str> {
 
 /// JavaScript's whitespace, as `\s` reads it.
 fn is_js_whitespace(character: char) -> bool {
-    character.is_whitespace() || character == '\u{feff}'
+    ou_config::js::is_whitespace(character)
 }
 
 /// `getErrorPatternLiteralRuns`: the text of a pattern every body grouped under it holds as

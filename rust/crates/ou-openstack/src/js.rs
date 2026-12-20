@@ -4,76 +4,16 @@
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_kubernetes::js::to_js_string;
-use ou_kubernetes::js_builtins::is_js_white_space;
 use serde_json::Value;
 
-/// `Number.parseFloat(text)`: leading white space, then the longest prefix that is a decimal
-/// literal (`"1e3px"` is 1000, `".5"` is 0.5, `"-Infinity"` is -Infinity); `NaN` for text
-/// with none.
+/// `Number.parseFloat(text)` (`ou_config::js::parse_float`).
 pub fn parse_float(text: &str) -> f64 {
-    let text = text.trim_start_matches(is_js_white_space);
-    let bytes = text.as_bytes();
-    let mut end = 0;
-    if matches!(bytes.first(), Some(b'+' | b'-')) {
-        end = 1;
-    }
-    if text[end..].starts_with("Infinity") {
-        return if text.starts_with('-') {
-            f64::NEG_INFINITY
-        } else {
-            f64::INFINITY
-        };
-    }
-    let digits = |from: usize| {
-        bytes[from..]
-            .iter()
-            .take_while(|byte| byte.is_ascii_digit())
-            .count()
-    };
-    let whole = digits(end);
-    end += whole;
-    let mut fraction = 0;
-    if bytes.get(end) == Some(&b'.') {
-        fraction = digits(end + 1);
-        if whole > 0 || fraction > 0 {
-            end += 1 + fraction;
-        }
-    }
-    if whole == 0 && fraction == 0 {
-        return f64::NAN;
-    }
-    if matches!(bytes.get(end), Some(b'e' | b'E')) {
-        let mut at = end + 1;
-        if matches!(bytes.get(at), Some(b'+' | b'-')) {
-            at += 1;
-        }
-        let exponent = digits(at);
-        if exponent > 0 {
-            end = at + exponent;
-        }
-    }
-    text[..end].parse::<f64>().unwrap_or(f64::NAN)
+    ou_config::js::parse_float(text)
 }
 
-/// `Number.parseInt(text, 10)`: leading white space, an optional sign, then the longest run
-/// of digits; `NaN` for text with none.
+/// `Number.parseInt(text, 10)` (`ou_config::js::parse_int`).
 pub fn parse_int(text: &str) -> f64 {
-    let text = text.trim_start_matches(is_js_white_space);
-    let (negative, rest) = match text.as_bytes().first() {
-        Some(b'-') => (true, &text[1..]),
-        Some(b'+') => (false, &text[1..]),
-        _ => (false, text),
-    };
-    let length = rest.bytes().take_while(u8::is_ascii_digit).count();
-    if length == 0 {
-        return f64::NAN;
-    }
-    let magnitude = rest[..length].parse::<f64>().unwrap_or(f64::NAN);
-    if negative {
-        -magnitude
-    } else {
-        magnitude
-    }
+    ou_config::js::parse_int(text, Some(10))
 }
 
 /// `typeof value === "number" ? value : Number.parseFloat(String(value))`, finite or `None`:

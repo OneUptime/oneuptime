@@ -9,7 +9,6 @@
 
 use ou_db_ch::MAX_WILDCARD_PATTERNS;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -61,37 +60,9 @@ pub const MAX_HASHED_ADDRESS_SEARCH_TEXT_LENGTH: usize = 2000;
 const PROJECT_KEY_DERIVATION_LABEL: &str = "oneuptime-telemetry-scrub-hash";
 const SCRUB_HASH_TOKEN_HEX_LENGTH: usize = 16;
 
-/// Pure-Rust RFC 2104 HMAC-SHA256 using `sha2::Sha256`.
+/// Pure-Rust RFC 2104 HMAC-SHA256 using `ou_crypto::hmac_sha256_bytes`.
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    const BLOCK_LEN: usize = 64;
-    let mut k_block = [0u8; BLOCK_LEN];
-    if key.len() > BLOCK_LEN {
-        let hashed = Sha256::digest(key);
-        k_block[..32].copy_from_slice(&hashed);
-    } else {
-        k_block[..key.len()].copy_from_slice(key);
-    }
-
-    let mut ipad = [0x36u8; BLOCK_LEN];
-    let mut opad = [0x5cu8; BLOCK_LEN];
-    for idx in 0..BLOCK_LEN {
-        ipad[idx] ^= k_block[idx];
-        opad[idx] ^= k_block[idx];
-    }
-
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let inner_digest = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_digest);
-    let outer_digest = outer.finalize();
-
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&outer_digest);
-    out
+    ou_crypto::hmac_sha256_bytes(key, data)
 }
 
 /// Selects the first 16-hex chunk of `digest_hex` that is NOT all ASCII digits,

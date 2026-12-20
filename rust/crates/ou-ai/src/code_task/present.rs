@@ -88,12 +88,12 @@ pub(crate) fn turn_state(turn: &Turn) -> &'static str {
 
 /// JavaScript's `trim`'s whitespace.
 pub(crate) fn is_js_space(character: char) -> bool {
-    (character.is_whitespace() && character != '\u{85}') || character == '\u{feff}'
+    ou_config::js::is_whitespace(character)
 }
 
 /// JavaScript's `trim`.
 pub(crate) fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_space)
+    ou_config::js::trim(text)
 }
 
 /// The first `units` UTF-16 code units of `text`, as JavaScript's `substring(0, units)`

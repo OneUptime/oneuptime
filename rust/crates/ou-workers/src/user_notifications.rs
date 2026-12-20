@@ -96,9 +96,6 @@ use std::time::Duration;
 use url::Url;
 use uuid::Uuid;
 
-/// Prefix of values encrypted by OneUptime (`ENCRYPTED_VALUE_PREFIX`).
-const ENCRYPTED_VALUE_PREFIX: &str = "U2FsdGVkX1";
-
 /// GlobalConfig singleton row ID (`ObjectID.getZeroObjectID()`).
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 
@@ -1221,7 +1218,7 @@ impl ChannelDispatcher {
                 if trimmed.is_empty() {
                     return None;
                 }
-                if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && !secret.is_empty() {
+                if trimmed.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) && !secret.is_empty() {
                     decrypt_with_rotation(trimmed, &secret, prev.as_deref()).ok()
                 } else {
                     Some(trimmed.to_owned())
@@ -1250,7 +1247,7 @@ impl ChannelDispatcher {
             },
             move |stored| {
                 let trimmed = stored.trim();
-                if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && !secret.is_empty() {
+                if trimmed.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) && !secret.is_empty() {
                     decrypt_with_rotation(trimmed, &secret, prev.as_deref())
                         .map_err(|e| e.to_string())
                 } else {
@@ -5436,17 +5433,7 @@ pub async fn resolve_url_ips_with(
 }
 
 fn escape_html_basic(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
-    out
+    ou_config::escape::escape_html_basic(s)
 }
 
 async fn load_personal_webhook_record(

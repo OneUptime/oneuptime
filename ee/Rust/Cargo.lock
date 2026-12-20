@@ -3120,6 +3120,7 @@ dependencies = [
  "ou-base-api",
  "ou-cache",
  "ou-config",
+ "ou-crypto",
  "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
@@ -3365,6 +3366,7 @@ name = "ou-command-redaction"
 version = "18.8.0"
 dependencies = [
  "fancy-regex",
+ "ou-config",
  "ou-resource-policy",
 ]
 
@@ -3402,6 +3404,7 @@ dependencies = [
  "flate2",
  "hmac 0.12.1",
  "icu_properties",
+ "ou-config",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3413,6 +3416,7 @@ name = "ou-database-agent"
 version = "18.8.0"
 dependencies = [
  "chrono",
+ "ou-config",
  "serde",
  "serde_json",
  "sqlx",
@@ -3425,6 +3429,7 @@ name = "ou-databases"
 version = "18.8.0"
 dependencies = [
  "chrono",
+ "ou-config",
  "regex-automata",
  "serde_json",
 ]
@@ -3708,6 +3713,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-dsym"
+version = "18.8.0"
+dependencies = [
+ "flate2",
+ "ou-config",
+]
+
+[[package]]
 name = "ou-ee"
 version = "18.8.0"
 dependencies = [
@@ -3827,6 +3840,7 @@ dependencies = [
  "http",
  "md-5 0.10.6",
  "minijinja",
+ "ou-config",
  "ou-http-kit",
  "ou-markdown",
  "ou-runtime",
@@ -3857,6 +3871,8 @@ dependencies = [
  "hex",
  "http",
  "hyper",
+ "ou-config",
+ "ou-crypto",
  "ou-runtime",
  "parking_lot",
  "reqwest",
@@ -3910,6 +3926,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-dsym",
  "ou-http-kit",
  "ou-jobs",
  "ou-model-hooks",
@@ -3963,6 +3980,7 @@ dependencies = [
 name = "ou-kubectl-policy"
 version = "18.8.0"
 dependencies = [
+ "ou-config",
  "serde_json",
 ]
 
@@ -3971,6 +3989,7 @@ name = "ou-kubernetes"
 version = "18.8.0"
 dependencies = [
  "chrono",
+ "ou-config",
  "serde",
  "serde_json",
 ]
@@ -3979,6 +3998,7 @@ dependencies = [
 name = "ou-log-redaction"
 version = "18.8.0"
 dependencies = [
+ "ou-config",
  "regex-automata",
  "serde_json",
 ]
@@ -3988,6 +4008,7 @@ name = "ou-markdown"
 version = "18.8.0"
 dependencies = [
  "base64 0.22.1",
+ "ou-config",
  "pulldown-cmark",
  "serde",
  "serde_json",
@@ -4013,6 +4034,7 @@ dependencies = [
  "ou-analytics-api",
  "ou-base-api",
  "ou-cache",
+ "ou-config",
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
@@ -4043,6 +4065,9 @@ dependencies = [
 [[package]]
 name = "ou-message-queues"
 version = "18.8.0"
+dependencies = [
+ "ou-config",
+]
 
 [[package]]
 name = "ou-model-hooks"
@@ -4138,6 +4163,7 @@ name = "ou-network-events"
 version = "18.8.0"
 dependencies = [
  "chrono",
+ "ou-config",
  "regex-automata",
  "serde",
  "serde_json",
@@ -4162,6 +4188,7 @@ dependencies = [
  "ou-billing",
  "ou-cache",
  "ou-config",
+ "ou-crypto",
  "ou-db-pg",
  "ou-delivery-ledger",
  "ou-http-kit",
@@ -4199,6 +4226,7 @@ name = "ou-openstack"
 version = "18.8.0"
 dependencies = [
  "chrono",
+ "ou-config",
  "ou-kubernetes",
  "ou-markdown",
  "ou-monitor-text",
@@ -4334,6 +4362,7 @@ dependencies = [
 name = "ou-resource-policy"
 version = "18.8.0"
 dependencies = [
+ "ou-config",
  "serde",
  "serde_json",
 ]
@@ -4393,6 +4422,7 @@ dependencies = [
  "chrono",
  "http",
  "http-body-util",
+ "ou-config",
  "parking_lot",
  "serde",
  "serde_json",
@@ -4414,6 +4444,7 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "md-5 0.10.6",
+ "ou-config",
  "ou-http-kit",
  "parking_lot",
  "percent-encoding",
@@ -4598,6 +4629,7 @@ dependencies = [
  "hmac 0.12.1",
  "ou-cache",
  "ou-config",
+ "ou-crypto",
  "ou-databases",
  "ou-db-ch",
  "ou-db-pg",

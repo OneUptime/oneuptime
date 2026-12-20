@@ -11,7 +11,6 @@ use crate::state::{
 use chrono::{DateTime, Utc};
 use ou_db_pg::Slug;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::{BTreeMap, HashSet};
@@ -33,7 +32,7 @@ fn slug_of(name: &str, fallback: &str) -> String {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+    ou_crypto::sha256_hex(bytes)
 }
 
 // ============================================================================

@@ -3235,7 +3235,7 @@ async fn load_email_event_secrets(
             if trimmed.is_empty() {
                 return None;
             }
-            if trimmed.starts_with("U2FsdGVkX1") {
+            if trimmed.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
                 decrypt_with_rotation(trimmed, &secret, previous.as_deref())
                     .ok()
                     .map(|d| d.trim().to_string())

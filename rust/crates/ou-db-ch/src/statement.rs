@@ -820,9 +820,57 @@ fn rewrite_placeholders(sql: &str, offset: usize) -> String {
     out
 }
 
+/// Escapes the inner contents of a ClickHouse single-quoted string literal:
+/// strips NUL (`\0`) bytes and escapes `\` as `\\` and `'` as `\'`.
+///
+/// ClickHouse interprets backslash escapes inside single-quoted string literals,
+/// so doubling single quotes (`''`) alone is unsafe when the input contains a
+/// backslash (e.g. a trailing `\` escapes the closing `'`).
+pub fn escape_clickhouse_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\0' => {}
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Quotes `raw` as a ClickHouse single-quoted SQL string literal (`'...'`),
+/// stripping NUL bytes and escaping `\` and `'`.
+pub fn quote_clickhouse_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('\'');
+    for ch in raw.chars() {
+        match ch {
+            '\0' => {}
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            other => out.push(other),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Formats a slice of string values as a ClickHouse SQL `IN` list (`'a', 'b'`).
+pub fn quote_clickhouse_in_list<S: AsRef<str>>(values: &[S]) -> String {
+    values
+        .iter()
+        .map(|v| quote_clickhouse_string(v.as_ref()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::as_url_query_value;
+    use super::{
+        as_url_query_value, escape_clickhouse_string, quote_clickhouse_in_list,
+        quote_clickhouse_string,
+    };
 
     /// What Node's `new URLSearchParams([["v", text]]).toString().slice(2)`
     /// gives for the same text (run through ts-node): `*-._` stay, a space
@@ -858,5 +906,18 @@ mod tests {
                 .as_deref(),
             Some("2026-12-17T09:33:20+00:00")
         );
+    }
+
+    #[test]
+    fn clickhouse_string_quoting_escapes_backslashes_quotes_and_strips_nul() {
+        assert_eq!(escape_clickhouse_string("plain"), "plain");
+        assert_eq!(escape_clickhouse_string("a'b\\c\0d"), r#"a\'b\\cd"#);
+        // Trailing backslash must not escape the closing quote.
+        assert_eq!(quote_clickhouse_string(r"foo\"), r"'foo\\'");
+        assert_eq!(
+            quote_clickhouse_string("a\\' OR 1=1--"),
+            r"'a\\\' OR 1=1--'"
+        );
+        assert_eq!(quote_clickhouse_in_list(&["a'b", r"c\"]), r"'a\'b', 'c\\'");
     }
 }

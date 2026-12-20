@@ -378,20 +378,7 @@ fn find_ascii(text: &[u16], from: usize, needle: &str) -> Option<usize> {
 
 /// ECMAScript's white space and line terminators: what `\s` matches and `trim` takes off.
 fn is_js_space(unit: u16) -> bool {
-    matches!(
-        unit,
-        0x09..=0x0D
-            | 0x20
-            | 0xA0
-            | 0x1680
-            | 0x2000..=0x200A
-            | 0x2028
-            | 0x2029
-            | 0x202F
-            | 0x205F
-            | 0x3000
-            | 0xFEFF
-    )
+    ou_config::js::is_whitespace_utf16(unit)
 }
 
 /// What `.` never matches.

@@ -37,17 +37,7 @@ const LONGEST_KEY: usize = 40 + 18 + 40;
 
 /// Whether `c` is white space to JavaScript (`\s`).
 pub(crate) fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-    )
+    ou_config::js::is_whitespace(c)
 }
 
 /// A character `\b` reads as a word character, without the `u` flag.

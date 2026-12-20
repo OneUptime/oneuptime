@@ -323,11 +323,7 @@ fn connection_page(workspace_type: WorkspaceType) -> &'static str {
 
 /// `SafeHtml.escape`.
 fn escape_html(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+    ou_config::escape::escape_html(text)
 }
 
 /// A moment as English readers read it (`formatEnglishTime`): `2026-12-19 17:25 UTC`.

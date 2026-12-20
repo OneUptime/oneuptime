@@ -13,7 +13,6 @@ use super::data::Data;
 use chrono::{DateTime, Utc};
 use ou_database_agent::js::utf16_len;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 
 /// The verdict (`DataSecurityAiVerdict`). Stored: never rename one.
@@ -1315,7 +1314,7 @@ pub fn analysis_view_at(
 
 /// `sha256Hex`.
 pub fn sha256_hex(text: &str) -> String {
-    hex::encode(Sha256::digest(text.as_bytes()))
+    ou_crypto::sha256_hex(text.as_bytes())
 }
 
 /// `getAnalysisInputHash`: what an analysis was written from, in sixty-four hex digits - the data

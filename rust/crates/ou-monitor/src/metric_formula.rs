@@ -1817,18 +1817,7 @@ fn ms_to_rfc3339(ms: i64) -> String {
 }
 
 fn ch_quote(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 2);
-    out.push('\'');
-    for ch in raw.chars() {
-        match ch {
-            '\0' => {}
-            '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\'"),
-            other => out.push(other),
-        }
-    }
-    out.push('\'');
-    out
+    ou_db_ch::quote_clickhouse_string(raw)
 }
 
 fn ch_ts(dt: DateTime<Utc>) -> String {

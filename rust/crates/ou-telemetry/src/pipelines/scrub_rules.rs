@@ -290,7 +290,7 @@ pub fn trim_js(text: &str) -> &str {
 /// Whether JavaScript's `\s` and `trim()` take a character as white space:
 /// Unicode's, but for U+0085, and U+FEFF.
 pub fn is_js_whitespace(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+    ou_config::js::is_whitespace(c)
 }
 
 /// The pattern a rule's own regular expression holds: the key denylist of a Sensitive Attribute
@@ -562,15 +562,9 @@ pub fn canonicalize_ip(raw: &str) -> String {
     }
 }
 
-/// HMAC-SHA256 of `data` under `key`. HMAC takes a key of any length, so the
-/// zero fallback is never taken.
+/// HMAC-SHA256 of `data` under `key`.
 pub(super) fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    HmacSha256::new_from_slice(key)
-        .map(|mut mac| {
-            mac.update(data);
-            mac.finalize().into_bytes().into()
-        })
-        .unwrap_or([0u8; 32])
+    ou_crypto::hmac_sha256_bytes(key, data)
 }
 
 /// Computes project-keyed HMAC scrub hash token (`[HASHED:<16-lower-hex>]`, never all digits).

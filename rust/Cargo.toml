@@ -6,6 +6,7 @@ members = [
     "crates/ou-wire",
     "crates/ou-schema-ir",
     "crates/ou-crypto",
+    "crates/ou-dsym",
     "crates/ou-i18n",
     "crates/ou-ical",
     "crates/ou-tz",
@@ -212,6 +213,7 @@ ou-databases = { version = "18.8.0", path = "crates/ou-databases" }
 ou-message-queues = { version = "18.8.0", path = "crates/ou-message-queues" }
 ou-openstack = { version = "18.8.0", path = "crates/ou-openstack" }
 ou-db-pg = { version = "18.8.0", path = "crates/ou-db-pg" }
+ou-dsym = { version = "18.8.0", path = "crates/ou-dsym" }
 ou-home = { version = "18.8.0", path = "crates/ou-home" }
 ou-http-kit = { version = "18.8.0", path = "crates/ou-http-kit" }
 ou-i18n = { version = "18.8.0", path = "crates/ou-i18n" }

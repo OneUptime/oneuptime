@@ -360,11 +360,10 @@ pub fn build_promql_selector_sql(
         let dot_variant = matcher.name.replace('_', ".");
         let has_alt = dot_variant != matcher.name;
         if has_alt {
+            let quoted_name = ou_db_ch::quote_clickhouse_string(&matcher.name);
+            let quoted_dot = ou_db_ch::quote_clickhouse_string(&dot_variant);
             let expr_sql = format!(
-                "if(attributes['{}'] != '', attributes['{}'], attributes['{}'])",
-                matcher.name.replace('\'', "\\'"),
-                matcher.name.replace('\'', "\\'"),
-                dot_variant.replace('\'', "\\'")
+                "if(attributes[{quoted_name}] != '', attributes[{quoted_name}], attributes[{quoted_dot}])"
             );
             stmt.push_sql(" AND ");
             append_label_op_sql(&mut stmt, &expr_sql, matcher.op, &matcher.value);
