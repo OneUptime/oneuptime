@@ -476,6 +476,22 @@ pub enum WorkspaceMessageBlocks {
     /// The record's created card - what it is, its state, its actions - as each record's
     /// `*WorkspaceMessages.get*CreateMessageBlocks` draws it.
     CreatedCard,
+    /// A Markdown section under the message (`WorkspacePayloadMarkdown`), drawn in the
+    /// workspaces it names.
+    Markdown {
+        /// What it says, in Markdown.
+        text: String,
+        /// The workspaces it is drawn in.
+        workspaces: Vec<WorkspaceType>,
+    },
+    /// A quiet context line under the message (`WorkspacePayloadContext`), drawn in the
+    /// workspaces it names.
+    Context {
+        /// What it says, in Markdown.
+        text: String,
+        /// The workspaces it is drawn in.
+        workspaces: Vec<WorkspaceType>,
+    },
     /// A row of buttons under the message (`WorkspacePayloadButtons`), each drawn in the
     /// workspaces it names.
     Buttons(Vec<WorkspaceButton>),
@@ -825,6 +841,17 @@ pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
     /// Draws every kept copy of a playbook run's approval requests again, as each stands now
     /// (`WorkspaceSecurityPlaybookApprovalMessages.refreshRun`, `refreshInBackground`).
     async fn refresh_playbook_approvals(&self, project_id: &str, run_id: &str);
+
+    /// Edits every kept post stored under `message_key` (`WorkspaceLiveMessage`) in place,
+    /// keeping each post's `leadBlocks` and replacing what follows them with the matching
+    /// workspace's blocks from `blocks` (`RemediationChatMessage.refreshKeptMessages`).
+    async fn refresh_kept_message_blocks(
+        &self,
+        _project_id: &str,
+        _message_key: &str,
+        _blocks: &[WorkspaceMessageBlocks],
+    ) {
+    }
 }
 
 /// The operations this process has said are not ported yet.
@@ -1054,6 +1081,17 @@ impl WorkspaceMessaging for WorkspaceMessagingRelay {
     async fn refresh_playbook_approvals(&self, project_id: &str, run_id: &str) {
         self.target()
             .refresh_playbook_approvals(project_id, run_id)
+            .await;
+    }
+
+    async fn refresh_kept_message_blocks(
+        &self,
+        project_id: &str,
+        message_key: &str,
+        blocks: &[WorkspaceMessageBlocks],
+    ) {
+        self.target()
+            .refresh_kept_message_blocks(project_id, message_key, blocks)
             .await;
     }
 }
