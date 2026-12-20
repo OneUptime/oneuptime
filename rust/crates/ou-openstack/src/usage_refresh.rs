@@ -25,8 +25,8 @@ use crate::spend::{
 };
 use crate::usage::{
     apply_usage_reading, project_holdings, sum_usage_quantities, usage_day, usage_interval,
-    usage_month, usage_totals, ProjectHolding, UsageByPeriod, UsageQuantities, UsageRows,
-    UsageTotals,
+    usage_month, usage_totals, AppliedReading, ProjectHolding, UsageByPeriod, UsageQuantities,
+    UsageRows, UsageTotals,
 };
 use crate::waste::{fact_time, WASTE_EVERY_MINUTES};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -401,10 +401,127 @@ fn kept_coverage(value: Option<&Value>) -> Option<SpendCoverage> {
         .and_then(|value| serde_json::from_value(value.clone()).ok())
 }
 
+struct SnapshotHistory {
+    days: Vec<Value>,
+    months: Vec<Value>,
+    month_at_last_midnight: Option<Midnight>,
+}
+
+fn compute_snapshot_coverage(
+    inputs: &RefreshInputs<'_>,
+    this_month: &str,
+    last_month: &str,
+    applied: &AppliedReading,
+    not_counted_hours: f64,
+) -> (SpendCoverage, Option<Value>) {
+    let previous = inputs.previous;
+    let previous_month_read = month_of(previous);
+    let is_same_month = previous_month_read == Some(this_month);
+    let month_start = month_start(inputs.now, 0);
+    let counted_from = inputs
+        .last_read_at
+        .filter(|last| *last > month_start)
+        .unwrap_or(month_start);
+    let previous_coverage = kept_coverage(previous.and_then(|previous| previous.get("coverage")));
+    let coverage = add_spend_coverage(
+        if is_same_month {
+            previous_coverage.as_ref()
+        } else {
+            None
+        },
+        applied.counted_hours(this_month),
+        not_counted_hours,
+        counted_from,
+    );
+    // A month that has just ended keeps what its last reading added to it.
+    let last_month_coverage: Option<Value> = if is_same_month {
+        previous.and_then(|previous| previous.get("lastMonthCoverage").cloned())
+    } else if previous_month_read == Some(last_month) {
+        Some(
+            serde_json::to_value(add_spend_coverage(
+                previous_coverage.as_ref(),
+                applied.counted_hours(last_month),
+                0.0,
+                inputs.last_read_at.unwrap_or(month_start),
+            ))
+            .unwrap_or(Value::Null),
+        )
+    } else {
+        Some(Value::Null)
+    };
+    (coverage, last_month_coverage)
+}
+
+fn compute_snapshot_history(
+    previous: Option<&Value>,
+    this_month: &str,
+    applied: &AppliedReading,
+    price_list: Option<&PriceList>,
+) -> SnapshotHistory {
+    let previous_month_read = month_of(previous);
+    let mut days = kept_list(previous, "days");
+    let mut months_kept = kept_list(previous, "months");
+    let mut month_at_last_midnight: Option<Midnight> = previous
+        .and_then(|previous| previous.get("monthAtLastMidnight"))
+        .filter(|value| !value.is_null())
+        .map(|value| Midnight::Kept(value.clone()));
+    let mut month_of_midnight: Option<String> = previous_month_read.map(str::to_string);
+    let mut closed: Vec<&(String, Vec<(String, UsageQuantities)>)> =
+        applied.closed_days.iter().collect();
+    closed.sort_by(|first, second| compare_code_units(&first.0, &second.0));
+    for (day, rows) in closed {
+        let month = day.get(..7).unwrap_or(day).to_string();
+        let at_midnight = usage_totals(&sum_usage_quantities(
+            rows.iter().map(|(_, quantities)| quantities),
+        ));
+        let before = if month_of_midnight.as_deref() == Some(month.as_str()) {
+            month_at_last_midnight.as_ref()
+        } else {
+            None
+        };
+        days.push(
+            serde_json::to_value(spend_day_since(day, &at_midnight, before)).unwrap_or(Value::Null),
+        );
+        month_at_last_midnight = Some(Midnight::Read(at_midnight));
+        month_of_midnight = Some(month);
+    }
+    // A month that has ended has its whole figures now, and a new month starts counting from
+    // nothing.
+    let empty: Vec<(String, UsageQuantities)> = Vec::new();
+    if let Some(ended_month) = previous_month_read.filter(|month| *month != this_month) {
+        let ended = applied.month(ended_month).unwrap_or(&empty);
+        let quantities = sum_usage_quantities(ended.iter().map(|(_, quantities)| quantities));
+        let cost = usage_cost(&quantities, price_list);
+        months_kept.retain(|entry| entry.get("month").and_then(Value::as_str) != Some(ended_month));
+        let mut entry = Map::new();
+        entry.insert("month".to_string(), json!(ended_month));
+        entry.insert(
+            "amount".to_string(),
+            cost.amount.map_or(Value::Null, |amount| {
+                serde_json::to_value(crate::usage::Number(amount)).unwrap_or(Value::Null)
+            }),
+        );
+        if let Ok(Value::Object(totals)) = serde_json::to_value(usage_totals(&quantities)) {
+            entry.extend(totals);
+        }
+        months_kept.push(Value::Object(entry));
+        month_at_last_midnight = None;
+    }
+    let keep_last = |mut list: Vec<Value>, kept: usize| {
+        let from = list.len().saturating_sub(kept);
+        list.drain(..from);
+        list
+    };
+    SnapshotHistory {
+        days: keep_last(days, DAYS_KEPT),
+        months: keep_last(months_kept, MONTHS_KEPT),
+        month_at_last_midnight,
+    }
+}
+
 /// `OpenStackUsageRefresh.refresh` of what was read: the rows to write and the snapshot to keep.
 pub fn refresh_reading(inputs: &RefreshInputs<'_>) -> Reading {
     let now = inputs.now;
-    let previous = inputs.previous;
     let price_list = inputs.price_list;
     let this_month = usage_month(now);
     let last_month = previous_month(now);
@@ -606,96 +723,14 @@ pub fn refresh_reading(inputs: &RefreshInputs<'_>) -> Reading {
         price_list,
         is_last_month_read,
     );
-
-    // getCoverage.
-    let previous_month_read = month_of(previous);
-    let is_same_month = previous_month_read == Some(this_month.as_str());
-    let month_start = month_start(now, 0);
-    let counted_from = inputs
-        .last_read_at
-        .filter(|last| *last > month_start)
-        .unwrap_or(month_start);
-    let previous_coverage = kept_coverage(previous.and_then(|previous| previous.get("coverage")));
-    let coverage = add_spend_coverage(
-        if is_same_month {
-            previous_coverage.as_ref()
-        } else {
-            None
-        },
-        applied.counted_hours(&this_month),
+    let (coverage, last_month_coverage) = compute_snapshot_coverage(
+        inputs,
+        &this_month,
+        &last_month,
+        &applied,
         interval.not_counted_hours,
-        counted_from,
     );
-    // A month that has just ended keeps what its last reading added to it.
-    let last_month_coverage: Option<Value> = if is_same_month {
-        previous.and_then(|previous| previous.get("lastMonthCoverage").cloned())
-    } else if previous_month_read == Some(last_month.as_str()) {
-        Some(
-            serde_json::to_value(add_spend_coverage(
-                previous_coverage.as_ref(),
-                applied.counted_hours(&last_month),
-                0.0,
-                inputs.last_read_at.unwrap_or(month_start),
-            ))
-            .unwrap_or(Value::Null),
-        )
-    } else {
-        Some(Value::Null)
-    };
-
-    // getHistory.
-    let mut days = kept_list(previous, "days");
-    let mut months_kept = kept_list(previous, "months");
-    let mut month_at_last_midnight: Option<Midnight> = previous
-        .and_then(|previous| previous.get("monthAtLastMidnight"))
-        .filter(|value| !value.is_null())
-        .map(|value| Midnight::Kept(value.clone()));
-    let mut month_of_midnight: Option<String> = previous_month_read.map(str::to_string);
-    let mut closed: Vec<&(String, Vec<(String, UsageQuantities)>)> =
-        applied.closed_days.iter().collect();
-    closed.sort_by(|first, second| compare_code_units(&first.0, &second.0));
-    for (day, rows) in closed {
-        let month = day.get(..7).unwrap_or(day).to_string();
-        let at_midnight = usage_totals(&sum_usage_quantities(
-            rows.iter().map(|(_, quantities)| quantities),
-        ));
-        let before = if month_of_midnight.as_deref() == Some(month.as_str()) {
-            month_at_last_midnight.as_ref()
-        } else {
-            None
-        };
-        days.push(
-            serde_json::to_value(spend_day_since(day, &at_midnight, before)).unwrap_or(Value::Null),
-        );
-        month_at_last_midnight = Some(Midnight::Read(at_midnight));
-        month_of_midnight = Some(month);
-    }
-    // A month that has ended has its whole figures now, and a new month starts counting from
-    // nothing.
-    if let Some(ended_month) = previous_month_read.filter(|month| *month != this_month) {
-        let ended = applied.month(ended_month).unwrap_or(&empty);
-        let quantities = sum_usage_quantities(ended.iter().map(|(_, quantities)| quantities));
-        let cost = usage_cost(&quantities, price_list);
-        months_kept.retain(|entry| entry.get("month").and_then(Value::as_str) != Some(ended_month));
-        let mut entry = Map::new();
-        entry.insert("month".to_string(), json!(ended_month));
-        entry.insert(
-            "amount".to_string(),
-            cost.amount.map_or(Value::Null, |amount| {
-                serde_json::to_value(crate::usage::Number(amount)).unwrap_or(Value::Null)
-            }),
-        );
-        if let Ok(Value::Object(totals)) = serde_json::to_value(usage_totals(&quantities)) {
-            entry.extend(totals);
-        }
-        months_kept.push(Value::Object(entry));
-        month_at_last_midnight = None;
-    }
-    let keep_last = |mut list: Vec<Value>, kept: usize| {
-        let from = list.len().saturating_sub(kept);
-        list.drain(..from);
-        list
-    };
+    let history = compute_snapshot_history(inputs.previous, &this_month, &applied, price_list);
 
     let mut snapshot = Map::new();
     snapshot.insert("readAt".to_string(), json!(iso(now)));
@@ -711,14 +746,13 @@ pub fn refresh_reading(inputs: &RefreshInputs<'_>) -> Reading {
     if let Some(last_month_coverage) = last_month_coverage {
         snapshot.insert("lastMonthCoverage".to_string(), last_month_coverage);
     }
-    snapshot.insert("days".to_string(), Value::Array(keep_last(days, DAYS_KEPT)));
-    snapshot.insert(
-        "months".to_string(),
-        Value::Array(keep_last(months_kept, MONTHS_KEPT)),
-    );
+    snapshot.insert("days".to_string(), Value::Array(history.days));
+    snapshot.insert("months".to_string(), Value::Array(history.months));
     snapshot.insert(
         "monthAtLastMidnight".to_string(),
-        month_at_last_midnight.map_or(Value::Null, |midnight| midnight.to_value()),
+        history
+            .month_at_last_midnight
+            .map_or(Value::Null, |midnight| midnight.to_value()),
     );
     snapshot.insert("waste".to_string(), inputs.waste.0.clone());
     snapshot.insert("wasteReadAt".to_string(), inputs.waste.1.clone());

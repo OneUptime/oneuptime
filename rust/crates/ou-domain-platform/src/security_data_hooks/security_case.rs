@@ -733,6 +733,217 @@ impl SecurityCaseHooks {
         values_by_project.get(project_id)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn record_status_change(
+        &self,
+        service: &PgService,
+        row: &PgRow,
+        project_id: &str,
+        case_id: &str,
+        carry: &CaseUpdateCarry,
+        new_status_str: &str,
+        values: Option<&CaseValues>,
+        stamps: &mut CaseStamps,
+        playbook_name: Option<&str>,
+        by_oneuptime_ai: bool,
+        by_step_checks: bool,
+        current_now: DateTime<Utc>,
+    ) {
+        let ai_name = by_oneuptime_ai.then_some("OneUptime AI");
+        let actor_str = carry.actor_user_id.as_deref().filter(|s| !s.is_empty());
+        let actor_uuid = parse_uuid(actor_str);
+        let project_uuid = parse_uuid(Some(project_id));
+        let case_uuid = parse_uuid(Some(case_id));
+        let old_status_id = id_of(row, "securityCaseStatusId");
+        let old_verdict = text_of(row, "verdict").map(str::to_string);
+        let old_acked_at = row.get("acknowledgedAt").and_then(date_of);
+        let old_contained_at = row.get("containedAt").and_then(date_of);
+        let old_ai_response_state = truthy_text_of(row, "aiResponseState").map(str::to_string);
+        let old_ai_closed_at = row.get("aiClosedAt").and_then(date_of);
+        let is_setup_test = is_setup_test_case(row);
+
+        let old_uuid = parse_uuid(old_status_id.as_deref());
+        let new_uuid = parse_uuid(Some(new_status_str));
+        let change = values
+            .map(|v| v.status_change(old_uuid, new_uuid))
+            .unwrap_or_default();
+        let is_closed_now = values.is_some_and(|v| v.is_closed(new_uuid));
+        let mut verdict_for_line: Option<String> = None;
+
+        if change.closes {
+            let verdict = carry
+                .requested_verdict
+                .as_deref()
+                .filter(|v| is_valid_verdict(v))
+                .map(str::to_string)
+                .or_else(|| old_verdict.clone())
+                .unwrap_or_else(|| "Undetermined".to_string());
+            stamps.verdict = Some(Some(verdict.clone()));
+            stamps.closed_at = Some(Some(current_now));
+            stamps.closed_by_user_id = Some(actor_uuid);
+            stamps.next_step_check_at = Some(None);
+            if old_ai_response_state.is_some() {
+                stamps.ai_response_state = Some(Some("Finished".to_string()));
+            }
+            stamps.ai_next_look_at = Some(None);
+            if by_oneuptime_ai {
+                stamps.ai_closed_at = Some(Some(current_now));
+            }
+            verdict_for_line = Some(verdict);
+        } else if change.reopens {
+            stamps.verdict = Some(None);
+            stamps.closed_at = Some(None);
+            stamps.closed_by_user_id = Some(None);
+            if old_ai_closed_at.is_some() {
+                stamps.ai_closed_at = Some(None);
+                if let (Some(pool), Some(p), Some(c)) =
+                    (self.deps.postgres.as_ref(), project_uuid, case_uuid)
+                {
+                    record_ai_close_reopened(pool, p, c, actor_uuid, current_now).await;
+                }
+            }
+            if !is_setup_test {
+                stamps.next_step_check_at = Some(Some(current_now));
+            }
+        } else if is_closed_now {
+            verdict_for_line = carry
+                .requested_verdict
+                .as_deref()
+                .filter(|v| is_valid_verdict(v))
+                .map(str::to_string)
+                .or(old_verdict);
+        }
+
+        if change.acknowledges && old_acked_at.is_none() {
+            stamps.acknowledged_at = Some(Some(current_now));
+        }
+        if change.contains && old_contained_at.is_none() {
+            stamps.contained_at = Some(Some(current_now));
+        }
+
+        let from_name = values
+            .and_then(|v| v.status(old_uuid))
+            .map(|s| s.name.as_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("an earlier one");
+        let to_name = values
+            .and_then(|v| v.status(new_uuid))
+            .map(|s| s.name.as_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("an earlier one");
+
+        let md = status_changed(
+            from_name,
+            to_name,
+            verdict_for_line.as_deref(),
+            Some(change.reopens),
+            playbook_name,
+            ai_name,
+            by_step_checks && change.contains,
+        );
+        let more_info = if change.closes {
+            carry.closing_note.as_deref()
+        } else {
+            None
+        };
+        create_security_case_feed_item(
+            service,
+            &SecurityCaseFeedItem {
+                project_id,
+                security_case_id: case_id,
+                feed_info_in_markdown: &md,
+                event_type: EVENT_STATUS_CHANGED,
+                more_information_in_markdown: more_info,
+                display_color: Some(if is_closed_now { GREEN_500 } else { PURPLE_500 }),
+                user_id: actor_str,
+                posted_at: None,
+            },
+        )
+        .await;
+
+        if change.closes {
+            if let Some(pool) = self.deps.postgres.as_ref() {
+                let what = format!(
+                    "SecurityCaseSourceAlerts: could not queue the closing of case {case_id}'s alerts:"
+                );
+                enqueue(Some(pool), &case_closed_job(project_id, case_id), &what).await;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_assignee_change(
+        &self,
+        service: &PgService,
+        project_id: &str,
+        case_id: &str,
+        carry: &CaseUpdateCarry,
+        old_user_id: Option<&str>,
+        old_team_id: Option<&str>,
+        old_acked_at: Option<DateTime<Utc>>,
+        user_changed: bool,
+        team_changed: bool,
+        playbook_name: Option<&str>,
+        actor_str: Option<&str>,
+        stamps: &mut CaseStamps,
+        current_now: DateTime<Utc>,
+    ) {
+        let effective_user = if user_changed {
+            carry.new_assignee_id.clone().flatten()
+        } else {
+            old_user_id.map(str::to_string)
+        };
+        let effective_team = if team_changed {
+            carry.new_team_id.clone().flatten()
+        } else {
+            old_team_id.map(str::to_string)
+        };
+
+        if user_changed && effective_user.is_some() && old_acked_at.is_none() {
+            stamps.acknowledged_at = Some(Some(current_now));
+        }
+
+        let notify_user = effective_user.as_deref().filter(|_| user_changed);
+        let notify_team = effective_team.as_deref().filter(|_| team_changed);
+        self.queue_assigned(
+            project_id,
+            case_id,
+            notify_user,
+            notify_team,
+            actor_str,
+            playbook_name,
+        )
+        .await;
+
+        let resolved_user = match effective_user.as_deref() {
+            Some(uid) => Some(resolve_user_name(service, uid, project_id).await),
+            None => None,
+        };
+        let resolved_team = match effective_team.as_deref() {
+            Some(tid) => Some(resolve_team_name(service, tid).await),
+            None => None,
+        };
+        let md = assignee_changed(
+            resolved_user.as_deref(),
+            resolved_team.as_deref(),
+            playbook_name,
+        );
+        create_security_case_feed_item(
+            service,
+            &SecurityCaseFeedItem {
+                project_id,
+                security_case_id: case_id,
+                feed_info_in_markdown: &md,
+                event_type: EVENT_ASSIGNEE_CHANGED,
+                more_information_in_markdown: None,
+                display_color: Some(GRAY_500),
+                user_id: actor_str,
+                posted_at: None,
+            },
+        )
+        .await;
+    }
+
     /// Records one updated case's stamps, target updates, timeline lines, notices, source alert
     /// closing, and AI-hold reaction (`SecurityCaseService.recordChanges`).
     #[allow(clippy::too_many_arguments)]
@@ -762,13 +973,9 @@ impl SecurityCaseHooks {
         let mut stamps = CaseStamps::default();
         let old_status_id = id_of(row, "securityCaseStatusId");
         let old_priority_id = id_of(row, "securityCasePriorityId");
-        let old_verdict = text_of(row, "verdict").map(str::to_string);
         let old_user_id = id_of(row, "assignedToUserId");
         let old_team_id = id_of(row, "assignedToTeamId");
         let old_acked_at = row.get("acknowledgedAt").and_then(date_of);
-        let old_contained_at = row.get("containedAt").and_then(date_of);
-        let old_ai_response_state = truthy_text_of(row, "aiResponseState").map(str::to_string);
-        let old_ai_closed_at = row.get("aiClosedAt").and_then(date_of);
         let old_ai_hold_outcome = truthy_text_of(row, "aiHoldOutcome").map(str::to_string);
         let is_setup_test = is_setup_test_case(row);
 
@@ -779,116 +986,21 @@ impl SecurityCaseHooks {
 
         if status_changed_now {
             if let Some(new_status_str) = carry.new_status_id.as_deref() {
-                let old_uuid = parse_uuid(old_status_id.as_deref());
-                let new_uuid = parse_uuid(Some(new_status_str));
-                let change = values
-                    .as_ref()
-                    .map(|v| v.status_change(old_uuid, new_uuid))
-                    .unwrap_or_default();
-                let is_closed_now = values.as_ref().is_some_and(|v| v.is_closed(new_uuid));
-                let mut verdict_for_line: Option<String> = None;
-
-                if change.closes {
-                    let verdict = carry
-                        .requested_verdict
-                        .as_deref()
-                        .filter(|v| is_valid_verdict(v))
-                        .map(str::to_string)
-                        .or_else(|| old_verdict.clone())
-                        .unwrap_or_else(|| "Undetermined".to_string());
-                    stamps.verdict = Some(Some(verdict.clone()));
-                    stamps.closed_at = Some(Some(current_now));
-                    stamps.closed_by_user_id = Some(actor_uuid);
-                    stamps.next_step_check_at = Some(None);
-                    if old_ai_response_state.is_some() {
-                        stamps.ai_response_state = Some(Some("Finished".to_string()));
-                    }
-                    stamps.ai_next_look_at = Some(None);
-                    if by_oneuptime_ai {
-                        stamps.ai_closed_at = Some(Some(current_now));
-                    }
-                    verdict_for_line = Some(verdict);
-                } else if change.reopens {
-                    stamps.verdict = Some(None);
-                    stamps.closed_at = Some(None);
-                    stamps.closed_by_user_id = Some(None);
-                    if old_ai_closed_at.is_some() {
-                        stamps.ai_closed_at = Some(None);
-                        if let (Some(pool), Some(p), Some(c)) =
-                            (self.deps.postgres.as_ref(), project_uuid, case_uuid)
-                        {
-                            record_ai_close_reopened(pool, p, c, actor_uuid, current_now).await;
-                        }
-                    }
-                    if !is_setup_test {
-                        stamps.next_step_check_at = Some(Some(current_now));
-                    }
-                } else if is_closed_now {
-                    verdict_for_line = carry
-                        .requested_verdict
-                        .as_deref()
-                        .filter(|v| is_valid_verdict(v))
-                        .map(str::to_string)
-                        .or_else(|| old_verdict.clone());
-                }
-
-                if change.acknowledges && old_acked_at.is_none() {
-                    stamps.acknowledged_at = Some(Some(current_now));
-                }
-                if change.contains && old_contained_at.is_none() {
-                    stamps.contained_at = Some(Some(current_now));
-                }
-
-                let from_name = values
-                    .as_ref()
-                    .and_then(|v| v.status(old_uuid))
-                    .map(|s| s.name.as_str())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or("an earlier one");
-                let to_name = values
-                    .as_ref()
-                    .and_then(|v| v.status(new_uuid))
-                    .map(|s| s.name.as_str())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or("an earlier one");
-
-                let md = status_changed(
-                    from_name,
-                    to_name,
-                    verdict_for_line.as_deref(),
-                    Some(change.reopens),
-                    playbook_name,
-                    ai_name,
-                    by_step_checks && change.contains,
-                );
-                let more_info = if change.closes {
-                    carry.closing_note.as_deref()
-                } else {
-                    None
-                };
-                create_security_case_feed_item(
+                self.record_status_change(
                     service,
-                    &SecurityCaseFeedItem {
-                        project_id,
-                        security_case_id: case_id,
-                        feed_info_in_markdown: &md,
-                        event_type: EVENT_STATUS_CHANGED,
-                        more_information_in_markdown: more_info,
-                        display_color: Some(if is_closed_now { GREEN_500 } else { PURPLE_500 }),
-                        user_id: actor_str,
-                        posted_at: None,
-                    },
+                    row,
+                    project_id,
+                    case_id,
+                    carry,
+                    new_status_str,
+                    values.as_ref(),
+                    &mut stamps,
+                    playbook_name,
+                    by_oneuptime_ai,
+                    by_step_checks,
+                    current_now,
                 )
                 .await;
-
-                if change.closes {
-                    if let Some(pool) = self.deps.postgres.as_ref() {
-                        let what = format!(
-                            "SecurityCaseSourceAlerts: could not queue the closing of case {case_id}'s alerts:"
-                        );
-                        enqueue(Some(pool), &case_closed_job(project_id, case_id), &what).await;
-                    }
-                }
             }
         }
 
@@ -951,58 +1063,20 @@ impl SecurityCaseHooks {
             user_changed && carry.new_assignee_id.as_ref().is_some_and(Option::is_some);
 
         if user_changed || team_changed {
-            let effective_user = if user_changed {
-                carry.new_assignee_id.clone().flatten()
-            } else {
-                old_user_id.clone()
-            };
-            let effective_team = if team_changed {
-                carry.new_team_id.clone().flatten()
-            } else {
-                old_team_id.clone()
-            };
-
-            if user_changed && effective_user.is_some() && old_acked_at.is_none() {
-                stamps.acknowledged_at = Some(Some(current_now));
-            }
-
-            let notify_user = effective_user.as_deref().filter(|_| user_changed);
-            let notify_team = effective_team.as_deref().filter(|_| team_changed);
-            self.queue_assigned(
+            self.record_assignee_change(
+                service,
                 project_id,
                 case_id,
-                notify_user,
-                notify_team,
+                carry,
+                old_user_id.as_deref(),
+                old_team_id.as_deref(),
+                old_acked_at,
+                user_changed,
+                team_changed,
+                playbook_name,
                 actor_str,
-                playbook_name,
-            )
-            .await;
-
-            let resolved_user = match effective_user.as_deref() {
-                Some(uid) => Some(resolve_user_name(service, uid, project_id).await),
-                None => None,
-            };
-            let resolved_team = match effective_team.as_deref() {
-                Some(tid) => Some(resolve_team_name(service, tid).await),
-                None => None,
-            };
-            let md = assignee_changed(
-                resolved_user.as_deref(),
-                resolved_team.as_deref(),
-                playbook_name,
-            );
-            create_security_case_feed_item(
-                service,
-                &SecurityCaseFeedItem {
-                    project_id,
-                    security_case_id: case_id,
-                    feed_info_in_markdown: &md,
-                    event_type: EVENT_ASSIGNEE_CHANGED,
-                    more_information_in_markdown: None,
-                    display_color: Some(GRAY_500),
-                    user_id: actor_str,
-                    posted_at: None,
-                },
+                &mut stamps,
+                current_now,
             )
             .await;
         }

@@ -688,52 +688,18 @@ impl PgPlatformStore {
             .cloned()
             .collect();
 
-        let mut collected_types: HashSet<String> = HashSet::new();
-        let mut collections: Vec<Value> = Vec::new();
-        let mut collection_total_resources: usize = 0;
-        let mut collection_active_resources: usize = 0;
-
-        if !infrastructure_types.is_empty() {
-            let mut tc_qb: QueryBuilder<Postgres> = QueryBuilder::new(
-                r#"SELECT i."entityType" AS "type", COUNT(*)::int AS "total", COUNT(*) FILTER (WHERE "#,
-            );
-            push_active_sql(&mut tc_qb, "i", range_start);
-            tc_qb.push(
-                r#")::int AS "active", floor(extract(epoch from MAX(i."lastSeenAt")) * 1000)::bigint AS "lastSeenAt", floor(extract(epoch from MAX(i."lastSeenAt") FILTER (WHERE "#,
-            );
-            push_active_sql(&mut tc_qb, "i", range_start);
-            tc_qb.push(r#")) * 1000)::bigint AS "activeLastSeenAt" FROM "InventoryItem" i WHERE "#);
-            push_live_item_where(&mut tc_qb, "i", project_uuid);
-            tc_qb.push(r#" AND i."entityType" = ANY("#);
-            tc_qb.push_bind(infrastructure_types.clone());
-            tc_qb.push(
-                r#"::text[]) GROUP BY i."entityType" ORDER BY i."entityType" COLLATE "C" ASC"#,
-            );
-
-            let tc_rows = tc_qb.build().fetch_all(&mut *tx).await.map_err(failed)?;
-            for row in &tc_rows {
-                let entity_type: String = row.try_get("type").map_err(failed)?;
-                let total_i32: i32 = row.try_get("total").map_err(failed)?;
-                let total = usize::try_from(total_i32).unwrap_or(0);
-                if is_flat_infrastructure_type(&entity_type) && total > INLINE_FLAT_ITEMS_PER_TYPE {
-                    let active_i32: i32 = row.try_get("active").map_err(failed)?;
-                    let active = usize::try_from(active_i32).unwrap_or(0);
-                    let last_seen_at: Option<i64> = row.try_get("lastSeenAt").map_err(failed)?;
-                    let active_last_seen_at: Option<i64> =
-                        row.try_get("activeLastSeenAt").map_err(failed)?;
-                    collected_types.insert(entity_type.clone());
-                    collection_total_resources += total;
-                    collection_active_resources += active;
-                    collections.push(json!({
-                        "type": entity_type,
-                        "total": total,
-                        "active": active,
-                        "lastSeenAt": last_seen_at,
-                        "activeLastSeenAt": active_last_seen_at,
-                    }));
-                }
-            }
-        }
+        let InfrastructureCollections {
+            collected_types,
+            collections,
+            total_resources: collection_total_resources,
+            active_resources: collection_active_resources,
+        } = read_infrastructure_collections(
+            &mut tx,
+            project_uuid,
+            range_start,
+            &infrastructure_types,
+        )
+        .await?;
 
         let node_types: Vec<String> = infrastructure_types
             .into_iter()
@@ -749,257 +715,39 @@ impl PgPlatformStore {
             }
         };
 
-        let mut node_rows: Vec<PgRow> = Vec::new();
-        let mut nodes_total: usize = 0;
-        let mut active_nodes: usize = 0;
-
-        if !node_types.is_empty() {
-            let rel_types: Vec<String> = NESTING_RELATIONSHIP_PRIORITY_ENTRIES
-                .iter()
-                .map(|(k, _)| (*k).to_string())
-                .collect();
-            let rel_priorities: Vec<i32> = NESTING_RELATIONSHIP_PRIORITY_ENTRIES
-                .iter()
-                .map(|(_, r)| *r)
-                .collect();
-            let container_types: Vec<String> = CONTAINER_SPECIFICITY_ENTRIES
-                .iter()
-                .map(|(k, _)| (*k).to_string())
-                .collect();
-            let container_specs: Vec<i32> = CONTAINER_SPECIFICITY_ENTRIES
-                .iter()
-                .map(|(_, r)| *r)
-                .collect();
-            let nestable_types: Vec<String> = NESTABLE_CHILD_TYPES
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect();
-
-            let mut qb: QueryBuilder<Postgres> = QueryBuilder::new("WITH ");
-            push_infrastructure_nodes_cte(&mut qb, project_uuid, range_start, &winner, &node_types);
-            qb.push(
-                r#", candidates AS MATERIALIZED (SELECT r."fromEntityKey" AS "child", r."toEntityKey" AS "parent", r."relationshipType" AS "via", ("#,
-            );
-            qb.push_bind(rel_priorities);
-            qb.push(r#"::int[])[array_position("#);
-            qb.push_bind(rel_types.clone());
-            qb.push(r#"::text[], r."relationshipType"::text)] AS "priority", ("#);
-            qb.push_bind(container_specs);
-            qb.push(r#"::int[])[array_position("#);
-            qb.push_bind(container_types.clone());
-            qb.push(
-                r#"::text[], p."type"::text)] AS "specificity", p."active" AS "parentActive" FROM "InventoryItemRelationship" r JOIN nodes child ON child."key" = r."fromEntityKey" JOIN nodes p ON p."key" = r."toEntityKey" WHERE "#,
-            );
-            push_in_range_rel_where(&mut qb, "r", project_uuid, range_start);
-            qb.push(r#" AND r."relationshipType" = ANY("#);
-            qb.push_bind(rel_types);
-            qb.push(
-                r#"::text[]) AND r."fromEntityKey" <> r."toEntityKey" AND child."type" = ANY("#,
-            );
-            qb.push_bind(nestable_types);
-            qb.push(r#"::text[]) AND p."type" = ANY("#);
-            qb.push_bind(container_types);
-            qb.push(
-                r#"::text[])), best AS (SELECT DISTINCT ON (c."child" COLLATE "C") c."child", c."parent", c."via", c."parentActive" FROM candidates c ORDER BY c."child" COLLATE "C", c."priority" DESC, c."specificity" DESC, c."parent" COLLATE "C" ASC), best_active AS (SELECT DISTINCT ON (c."child" COLLATE "C") c."child", c."parent", c."via" FROM candidates c WHERE c."parentActive" ORDER BY c."child" COLLATE "C", c."priority" DESC, c."specificity" DESC, c."parent" COLLATE "C" ASC) SELECT n."key" AS "key", n."type" AS "type", n."name" AS "name", n."source" AS "source", floor(extract(epoch from n."lastSeenAt") * 1000)::bigint AS "lastSeenAt", n."active" AS "active", b."parent" AS "parent", b."via" AS "parentVia", (b."parent" IS NOT NULL AND NOT b."parentActive") AS "parentInactive", ba."parent" AS "activeParent", ba."via" AS "activeParentVia" FROM nodes n LEFT JOIN best b ON b."child" = n."key" LEFT JOIN best_active ba ON ba."child" = n."key" ORDER BY n."type" COLLATE "C" ASC, n."key" COLLATE "C" ASC LIMIT "#,
-            );
-            qb.push_bind(i64::try_from(MAX_INFRASTRUCTURE_NODES + 1).unwrap_or(i64::MAX));
-
-            node_rows = qb.build().fetch_all(&mut *tx).await.map_err(failed)?;
-            if node_rows.len() > MAX_INFRASTRUCTURE_NODES {
-                node_rows.truncate(MAX_INFRASTRUCTURE_NODES);
-                let mut count_qb: QueryBuilder<Postgres> = QueryBuilder::new("WITH ");
-                push_infrastructure_nodes_cte(
-                    &mut count_qb,
-                    project_uuid,
-                    range_start,
-                    &winner,
-                    &node_types,
-                );
-                count_qb.push(
-                    r#" SELECT COUNT(*)::int AS "total", COUNT(*) FILTER (WHERE n."active")::int AS "active" FROM nodes n"#,
-                );
-                let count_row = count_qb.build().fetch_one(&mut *tx).await.map_err(failed)?;
-                let total_i32: i32 = count_row.try_get("total").map_err(failed)?;
-                let active_i32: i32 = count_row.try_get("active").map_err(failed)?;
-                nodes_total = usize::try_from(total_i32)
-                    .unwrap_or(MAX_INFRASTRUCTURE_NODES)
-                    .max(MAX_INFRASTRUCTURE_NODES);
-                active_nodes = usize::try_from(active_i32).unwrap_or(0);
-            } else {
-                nodes_total = node_rows.len();
-                for row in &node_rows {
-                    if row.try_get::<bool, _>("active").map_err(failed)? {
-                        active_nodes += 1;
-                    }
-                }
-            }
-        }
-
-        let mut node_index_by_key: HashMap<String, usize> = HashMap::with_capacity(node_rows.len());
-        for (idx, row) in node_rows.iter().enumerate() {
-            let key: String = row.try_get("key").map_err(failed)?;
-            node_index_by_key.insert(key, idx);
-        }
-
-        let mut nodes_json = Vec::with_capacity(node_rows.len());
-        for row in &node_rows {
-            let mut obj = lean_entity_from_row(row).map_err(failed)?;
-            let parent_key: Option<String> = row.try_get("parent").map_err(failed)?;
-            if let Some(parent_idx) = parent_key
-                .as_deref()
-                .and_then(|k| node_index_by_key.get(k).copied())
-            {
-                let parent_via: String = row
-                    .try_get::<Option<String>, _>("parentVia")
-                    .map_err(failed)?
-                    .unwrap_or_default();
-                obj.insert("parent".to_string(), json!(parent_idx));
-                obj.insert("parentVia".to_string(), Value::String(parent_via));
-                let parent_inactive = row
-                    .try_get::<Option<bool>, _>("parentInactive")
-                    .map_err(failed)?
-                    .unwrap_or(false);
-                if parent_inactive {
-                    let active_parent_key: Option<String> =
-                        row.try_get("activeParent").map_err(failed)?;
-                    match active_parent_key
-                        .as_deref()
-                        .and_then(|k| node_index_by_key.get(k).copied())
-                    {
-                        Some(active_idx) => {
-                            let active_via: String = row
-                                .try_get::<Option<String>, _>("activeParentVia")
-                                .map_err(failed)?
-                                .unwrap_or_default();
-                            obj.insert("activeParent".to_string(), json!(active_idx));
-                            obj.insert("activeParentVia".to_string(), Value::String(active_via));
-                        }
-                        None => {
-                            obj.insert("activeParent".to_string(), json!(-1));
-                        }
-                    }
-                }
-            }
-            nodes_json.push(Value::Object(obj));
-        }
-
+        let (node_rows, nodes_total, active_nodes) =
+            read_infrastructure_nodes(&mut tx, project_uuid, range_start, &winner, &node_types)
+                .await?;
+        let (node_index_by_key, nodes_json) = build_infrastructure_nodes_json(&node_rows)?;
         let truncation = if nodes_total > nodes_json.len() {
             json!({ "shown": nodes_json.len(), "total": nodes_total })
         } else {
             Value::Null
         };
 
-        let mut services: Vec<(String, Option<String>)> = Vec::new();
-        if has_services {
-            let mut svc_qb: QueryBuilder<Postgres> = QueryBuilder::new(
-                r#"SELECT i."entityKey" AS "key", i."displayName" AS "name" FROM "InventoryItem" i WHERE "#,
-            );
-            push_live_item_where(&mut svc_qb, "i", project_uuid);
-            svc_qb.push(r#" AND i."entityType" = "#);
-            svc_qb.push_bind(ENTITY_TYPE_SERVICE.to_string());
-            push_winner_filter(&mut svc_qb, "i", project_uuid, &winner);
-            svc_qb.push(r#" ORDER BY i."entityKey" COLLATE "C" ASC"#);
-            let svc_rows = svc_qb.build().fetch_all(&mut *tx).await.map_err(failed)?;
-            for row in &svc_rows {
-                services.push((
-                    row.try_get("key").map_err(failed)?,
-                    row.try_get("name").map_err(failed)?,
-                ));
-            }
-        }
-
+        let services = if has_services {
+            read_infrastructure_services(&mut tx, project_uuid, &winner).await?
+        } else {
+            Vec::new()
+        };
         let services_json: Vec<Value> = services
             .iter()
             .map(|(key, name)| json!({ "key": key, "name": name }))
             .collect();
 
-        let mut placements: Vec<[usize; 2]> = Vec::new();
-        let mut infra_deps: Vec<Value> = Vec::new();
-        let mut dependency_truncation = Value::Null;
-
-        if !services.is_empty() && !nodes_json.is_empty() {
-            let service_index_by_key: HashMap<&str, usize> = services
-                .iter()
-                .enumerate()
-                .map(|(idx, (k, _))| (k.as_str(), idx))
-                .collect();
-            let service_keys: Vec<String> = services.iter().map(|(k, _)| k.clone()).collect();
-            let raw_placements =
-                read_placements(&mut tx, project_uuid, range_start, &service_keys).await?;
-
-            let mut placement_set: BTreeSet<(usize, usize)> = BTreeSet::new();
-            for (svc_key, target_key) in raw_placements {
-                if let (Some(&svc_idx), Some(&node_idx)) = (
-                    service_index_by_key.get(svc_key.as_str()),
-                    node_index_by_key.get(target_key.as_str()),
-                ) {
-                    placement_set.insert((svc_idx, node_idx));
-                }
-            }
-            placements = placement_set.into_iter().map(|(s, n)| [s, n]).collect();
-
-            let placed_indexes: BTreeSet<usize> = placements.iter().map(|p| p[0]).collect();
-            if placed_indexes.len() >= 2 {
-                let placed_keys: Vec<String> = placed_indexes
-                    .iter()
-                    .filter_map(|&idx| services.get(idx).map(|(k, _)| k.clone()))
-                    .collect();
-                let (dep_rows, deps_total) = read_dependencies_capped(
+        let (placements, infra_deps, dependency_truncation) =
+            if !services.is_empty() && !nodes_json.is_empty() {
+                read_infrastructure_placements_and_deps(
                     &mut tx,
                     project_uuid,
                     range_start,
-                    &placed_keys,
-                    Some(&placed_keys),
-                    MAX_SERVICE_MAP_DEPENDENCIES,
+                    &services,
+                    &node_index_by_key,
                 )
-                .await?;
-                if deps_total > dep_rows.len() {
-                    dependency_truncation = json!({
-                        "shown": dep_rows.len(),
-                        "total": deps_total,
-                    });
-                }
-                type InfraDepEdge = (usize, usize, Option<i64>, Option<i64>, Option<i64>);
-                let mut shipped: Vec<InfraDepEdge> = Vec::new();
-                for row in &dep_rows {
-                    let from_key: String = row.try_get("from").map_err(failed)?;
-                    let to_key: String = row.try_get("to").map_err(failed)?;
-                    if let (Some(&from), Some(&to)) = (
-                        service_index_by_key.get(from_key.as_str()),
-                        service_index_by_key.get(to_key.as_str()),
-                    ) {
-                        if from != to {
-                            let call_count: Option<i32> =
-                                row.try_get("callCount").map_err(failed)?;
-                            let error_count: Option<i32> =
-                                row.try_get("errorCount").map_err(failed)?;
-                            let avg_duration_ms: Option<i32> =
-                                row.try_get("avgDurationMs").map_err(failed)?;
-                            shipped.push((
-                                from,
-                                to,
-                                call_count.map(i64::from),
-                                error_count.map(i64::from),
-                                avg_duration_ms.map(i64::from),
-                            ));
-                        }
-                    }
-                }
-                shipped.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-                infra_deps = shipped
-                    .into_iter()
-                    .map(|(from, to, call_count, error_count, avg_duration_ms)| {
-                        json!({
-                            "from": from,
-                            "to": to,
-                            "callCount": call_count,
-                            "errorCount": error_count,
-                            "avgDurationMs": avg_duration_ms,
-                        })
-                    })
-                    .collect();
-            }
-        }
+                .await?
+            } else {
+                (Vec::new(), Vec::new(), Value::Null)
+            };
 
         tx.commit().await.map_err(failed)?;
 
@@ -1484,4 +1232,329 @@ impl PgPlatformStore {
             "isScanLimited": is_scan_limited,
         }))
     }
+}
+
+struct InfrastructureCollections {
+    collected_types: HashSet<String>,
+    collections: Vec<Value>,
+    total_resources: usize,
+    active_resources: usize,
+}
+
+async fn read_infrastructure_collections(
+    tx: &mut Transaction<'_, Postgres>,
+    project_uuid: Uuid,
+    range_start: DateTime<Utc>,
+    infrastructure_types: &[String],
+) -> StoreResult<InfrastructureCollections> {
+    let mut collected_types: HashSet<String> = HashSet::new();
+    let mut collections: Vec<Value> = Vec::new();
+    let mut total_resources: usize = 0;
+    let mut active_resources: usize = 0;
+
+    if !infrastructure_types.is_empty() {
+        let mut tc_qb: QueryBuilder<Postgres> = QueryBuilder::new(
+            r#"SELECT i."entityType" AS "type", COUNT(*)::int AS "total", COUNT(*) FILTER (WHERE "#,
+        );
+        push_active_sql(&mut tc_qb, "i", range_start);
+        tc_qb.push(
+            r#")::int AS "active", floor(extract(epoch from MAX(i."lastSeenAt")) * 1000)::bigint AS "lastSeenAt", floor(extract(epoch from MAX(i."lastSeenAt") FILTER (WHERE "#,
+        );
+        push_active_sql(&mut tc_qb, "i", range_start);
+        tc_qb.push(r#")) * 1000)::bigint AS "activeLastSeenAt" FROM "InventoryItem" i WHERE "#);
+        push_live_item_where(&mut tc_qb, "i", project_uuid);
+        tc_qb.push(r#" AND i."entityType" = ANY("#);
+        tc_qb.push_bind(infrastructure_types.to_vec());
+        tc_qb.push(r#"::text[]) GROUP BY i."entityType" ORDER BY i."entityType" COLLATE "C" ASC"#);
+
+        let tc_rows = tc_qb.build().fetch_all(&mut **tx).await.map_err(failed)?;
+        for row in &tc_rows {
+            let entity_type: String = row.try_get("type").map_err(failed)?;
+            let total_i32: i32 = row.try_get("total").map_err(failed)?;
+            let total = usize::try_from(total_i32).unwrap_or(0);
+            if is_flat_infrastructure_type(&entity_type) && total > INLINE_FLAT_ITEMS_PER_TYPE {
+                let active_i32: i32 = row.try_get("active").map_err(failed)?;
+                let active = usize::try_from(active_i32).unwrap_or(0);
+                let last_seen_at: Option<i64> = row.try_get("lastSeenAt").map_err(failed)?;
+                let active_last_seen_at: Option<i64> =
+                    row.try_get("activeLastSeenAt").map_err(failed)?;
+                collected_types.insert(entity_type.clone());
+                total_resources += total;
+                active_resources += active;
+                collections.push(json!({
+                    "type": entity_type,
+                    "total": total,
+                    "active": active,
+                    "lastSeenAt": last_seen_at,
+                    "activeLastSeenAt": active_last_seen_at,
+                }));
+            }
+        }
+    }
+
+    Ok(InfrastructureCollections {
+        collected_types,
+        collections,
+        total_resources,
+        active_resources,
+    })
+}
+
+async fn read_infrastructure_nodes(
+    tx: &mut Transaction<'_, Postgres>,
+    project_uuid: Uuid,
+    range_start: DateTime<Utc>,
+    winner: &WinnerScope,
+    node_types: &[String],
+) -> StoreResult<(Vec<PgRow>, usize, usize)> {
+    if node_types.is_empty() {
+        return Ok((Vec::new(), 0, 0));
+    }
+    let rel_types: Vec<String> = NESTING_RELATIONSHIP_PRIORITY_ENTRIES
+        .iter()
+        .map(|(k, _)| (*k).to_string())
+        .collect();
+    let rel_priorities: Vec<i32> = NESTING_RELATIONSHIP_PRIORITY_ENTRIES
+        .iter()
+        .map(|(_, r)| *r)
+        .collect();
+    let container_types: Vec<String> = CONTAINER_SPECIFICITY_ENTRIES
+        .iter()
+        .map(|(k, _)| (*k).to_string())
+        .collect();
+    let container_specs: Vec<i32> = CONTAINER_SPECIFICITY_ENTRIES
+        .iter()
+        .map(|(_, r)| *r)
+        .collect();
+    let nestable_types: Vec<String> = NESTABLE_CHILD_TYPES
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new("WITH ");
+    push_infrastructure_nodes_cte(&mut qb, project_uuid, range_start, winner, node_types);
+    qb.push(
+        r#", candidates AS MATERIALIZED (SELECT r."fromEntityKey" AS "child", r."toEntityKey" AS "parent", r."relationshipType" AS "via", ("#,
+    );
+    qb.push_bind(rel_priorities);
+    qb.push(r#"::int[])[array_position("#);
+    qb.push_bind(rel_types.clone());
+    qb.push(r#"::text[], r."relationshipType"::text)] AS "priority", ("#);
+    qb.push_bind(container_specs);
+    qb.push(r#"::int[])[array_position("#);
+    qb.push_bind(container_types.clone());
+    qb.push(
+        r#"::text[], p."type"::text)] AS "specificity", p."active" AS "parentActive" FROM "InventoryItemRelationship" r JOIN nodes child ON child."key" = r."fromEntityKey" JOIN nodes p ON p."key" = r."toEntityKey" WHERE "#,
+    );
+    push_in_range_rel_where(&mut qb, "r", project_uuid, range_start);
+    qb.push(r#" AND r."relationshipType" = ANY("#);
+    qb.push_bind(rel_types);
+    qb.push(r#"::text[]) AND r."fromEntityKey" <> r."toEntityKey" AND child."type" = ANY("#);
+    qb.push_bind(nestable_types);
+    qb.push(r#"::text[]) AND p."type" = ANY("#);
+    qb.push_bind(container_types);
+    qb.push(
+        r#"::text[])), best AS (SELECT DISTINCT ON (c."child" COLLATE "C") c."child", c."parent", c."via", c."parentActive" FROM candidates c ORDER BY c."child" COLLATE "C", c."priority" DESC, c."specificity" DESC, c."parent" COLLATE "C" ASC), best_active AS (SELECT DISTINCT ON (c."child" COLLATE "C") c."child", c."parent", c."via" FROM candidates c WHERE c."parentActive" ORDER BY c."child" COLLATE "C", c."priority" DESC, c."specificity" DESC, c."parent" COLLATE "C" ASC) SELECT n."key" AS "key", n."type" AS "type", n."name" AS "name", n."source" AS "source", floor(extract(epoch from n."lastSeenAt") * 1000)::bigint AS "lastSeenAt", n."active" AS "active", b."parent" AS "parent", b."via" AS "parentVia", (b."parent" IS NOT NULL AND NOT b."parentActive") AS "parentInactive", ba."parent" AS "activeParent", ba."via" AS "activeParentVia" FROM nodes n LEFT JOIN best b ON b."child" = n."key" LEFT JOIN best_active ba ON ba."child" = n."key" ORDER BY n."type" COLLATE "C" ASC, n."key" COLLATE "C" ASC LIMIT "#,
+    );
+    qb.push_bind(i64::try_from(MAX_INFRASTRUCTURE_NODES + 1).unwrap_or(i64::MAX));
+
+    let mut node_rows = qb.build().fetch_all(&mut **tx).await.map_err(failed)?;
+    let (nodes_total, active_nodes) = if node_rows.len() > MAX_INFRASTRUCTURE_NODES {
+        node_rows.truncate(MAX_INFRASTRUCTURE_NODES);
+        let mut count_qb: QueryBuilder<Postgres> = QueryBuilder::new("WITH ");
+        push_infrastructure_nodes_cte(&mut count_qb, project_uuid, range_start, winner, node_types);
+        count_qb.push(
+            r#" SELECT COUNT(*)::int AS "total", COUNT(*) FILTER (WHERE n."active")::int AS "active" FROM nodes n"#,
+        );
+        let count_row = count_qb
+            .build()
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(failed)?;
+        let total_i32: i32 = count_row.try_get("total").map_err(failed)?;
+        let active_i32: i32 = count_row.try_get("active").map_err(failed)?;
+        (
+            usize::try_from(total_i32)
+                .unwrap_or(MAX_INFRASTRUCTURE_NODES)
+                .max(MAX_INFRASTRUCTURE_NODES),
+            usize::try_from(active_i32).unwrap_or(0),
+        )
+    } else {
+        let mut active = 0usize;
+        for row in &node_rows {
+            if row.try_get::<bool, _>("active").map_err(failed)? {
+                active += 1;
+            }
+        }
+        (node_rows.len(), active)
+    };
+    Ok((node_rows, nodes_total, active_nodes))
+}
+
+fn build_infrastructure_nodes_json(
+    node_rows: &[PgRow],
+) -> StoreResult<(HashMap<String, usize>, Vec<Value>)> {
+    let mut node_index_by_key: HashMap<String, usize> = HashMap::with_capacity(node_rows.len());
+    for (idx, row) in node_rows.iter().enumerate() {
+        let key: String = row.try_get("key").map_err(failed)?;
+        node_index_by_key.insert(key, idx);
+    }
+
+    let mut nodes_json = Vec::with_capacity(node_rows.len());
+    for row in node_rows {
+        let mut obj = lean_entity_from_row(row).map_err(failed)?;
+        let parent_key: Option<String> = row.try_get("parent").map_err(failed)?;
+        if let Some(parent_idx) = parent_key
+            .as_deref()
+            .and_then(|k| node_index_by_key.get(k).copied())
+        {
+            let parent_via: String = row
+                .try_get::<Option<String>, _>("parentVia")
+                .map_err(failed)?
+                .unwrap_or_default();
+            obj.insert("parent".to_string(), json!(parent_idx));
+            obj.insert("parentVia".to_string(), Value::String(parent_via));
+            let parent_inactive = row
+                .try_get::<Option<bool>, _>("parentInactive")
+                .map_err(failed)?
+                .unwrap_or(false);
+            if parent_inactive {
+                let active_parent_key: Option<String> =
+                    row.try_get("activeParent").map_err(failed)?;
+                match active_parent_key
+                    .as_deref()
+                    .and_then(|k| node_index_by_key.get(k).copied())
+                {
+                    Some(active_idx) => {
+                        let active_via: String = row
+                            .try_get::<Option<String>, _>("activeParentVia")
+                            .map_err(failed)?
+                            .unwrap_or_default();
+                        obj.insert("activeParent".to_string(), json!(active_idx));
+                        obj.insert("activeParentVia".to_string(), Value::String(active_via));
+                    }
+                    None => {
+                        obj.insert("activeParent".to_string(), json!(-1));
+                    }
+                }
+            }
+        }
+        nodes_json.push(Value::Object(obj));
+    }
+    Ok((node_index_by_key, nodes_json))
+}
+
+async fn read_infrastructure_services(
+    tx: &mut Transaction<'_, Postgres>,
+    project_uuid: Uuid,
+    winner: &WinnerScope,
+) -> StoreResult<Vec<(String, Option<String>)>> {
+    let mut svc_qb: QueryBuilder<Postgres> = QueryBuilder::new(
+        r#"SELECT i."entityKey" AS "key", i."displayName" AS "name" FROM "InventoryItem" i WHERE "#,
+    );
+    push_live_item_where(&mut svc_qb, "i", project_uuid);
+    svc_qb.push(r#" AND i."entityType" = "#);
+    svc_qb.push_bind(ENTITY_TYPE_SERVICE.to_string());
+    push_winner_filter(&mut svc_qb, "i", project_uuid, winner);
+    svc_qb.push(r#" ORDER BY i."entityKey" COLLATE "C" ASC"#);
+    let svc_rows = svc_qb.build().fetch_all(&mut **tx).await.map_err(failed)?;
+    let mut services = Vec::with_capacity(svc_rows.len());
+    for row in &svc_rows {
+        services.push((
+            row.try_get("key").map_err(failed)?,
+            row.try_get("name").map_err(failed)?,
+        ));
+    }
+    Ok(services)
+}
+
+async fn read_infrastructure_placements_and_deps(
+    tx: &mut Transaction<'_, Postgres>,
+    project_uuid: Uuid,
+    range_start: DateTime<Utc>,
+    services: &[(String, Option<String>)],
+    node_index_by_key: &HashMap<String, usize>,
+) -> StoreResult<(Vec<[usize; 2]>, Vec<Value>, Value)> {
+    let service_index_by_key: HashMap<&str, usize> = services
+        .iter()
+        .enumerate()
+        .map(|(idx, (k, _))| (k.as_str(), idx))
+        .collect();
+    let service_keys: Vec<String> = services.iter().map(|(k, _)| k.clone()).collect();
+    let raw_placements = read_placements(tx, project_uuid, range_start, &service_keys).await?;
+
+    let mut placement_set: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for (svc_key, target_key) in raw_placements {
+        if let (Some(&svc_idx), Some(&node_idx)) = (
+            service_index_by_key.get(svc_key.as_str()),
+            node_index_by_key.get(target_key.as_str()),
+        ) {
+            placement_set.insert((svc_idx, node_idx));
+        }
+    }
+    let placements: Vec<[usize; 2]> = placement_set.into_iter().map(|(s, n)| [s, n]).collect();
+
+    let placed_indexes: BTreeSet<usize> = placements.iter().map(|p| p[0]).collect();
+    if placed_indexes.len() < 2 {
+        return Ok((placements, Vec::new(), Value::Null));
+    }
+
+    let placed_keys: Vec<String> = placed_indexes
+        .iter()
+        .filter_map(|&idx| services.get(idx).map(|(k, _)| k.clone()))
+        .collect();
+    let (dep_rows, deps_total) = read_dependencies_capped(
+        tx,
+        project_uuid,
+        range_start,
+        &placed_keys,
+        Some(&placed_keys),
+        MAX_SERVICE_MAP_DEPENDENCIES,
+    )
+    .await?;
+    let dependency_truncation = if deps_total > dep_rows.len() {
+        json!({
+            "shown": dep_rows.len(),
+            "total": deps_total,
+        })
+    } else {
+        Value::Null
+    };
+    type InfraDepEdge = (usize, usize, Option<i64>, Option<i64>, Option<i64>);
+    let mut shipped: Vec<InfraDepEdge> = Vec::new();
+    for row in &dep_rows {
+        let from_key: String = row.try_get("from").map_err(failed)?;
+        let to_key: String = row.try_get("to").map_err(failed)?;
+        if let (Some(&from), Some(&to)) = (
+            service_index_by_key.get(from_key.as_str()),
+            service_index_by_key.get(to_key.as_str()),
+        ) {
+            if from != to {
+                let call_count: Option<i32> = row.try_get("callCount").map_err(failed)?;
+                let error_count: Option<i32> = row.try_get("errorCount").map_err(failed)?;
+                let avg_duration_ms: Option<i32> = row.try_get("avgDurationMs").map_err(failed)?;
+                shipped.push((
+                    from,
+                    to,
+                    call_count.map(i64::from),
+                    error_count.map(i64::from),
+                    avg_duration_ms.map(i64::from),
+                ));
+            }
+        }
+    }
+    shipped.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let infra_deps = shipped
+        .into_iter()
+        .map(|(from, to, call_count, error_count, avg_duration_ms)| {
+            json!({
+                "from": from,
+                "to": to,
+                "callCount": call_count,
+                "errorCount": error_count,
+                "avgDurationMs": avg_duration_ms,
+            })
+        })
+        .collect();
+    Ok((placements, infra_deps, dependency_truncation))
 }

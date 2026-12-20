@@ -187,14 +187,13 @@ fn done(records: u64, summary: String) -> JobExecutionResult {
     }
 }
 
-#[async_trait]
-impl DomainJobExecutor for DataSecurityAiExecutor {
-    async fn execute(
+impl DataSecurityAiExecutor {
+    async fn execute_issue_and_group_job(
         &self,
-        spec: &'static JobSpec,
+        name: &str,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        match spec.name {
+        match name {
             AI_EVALUATE_ISSUE_JOB => {
                 let (Some(project_id), Some(issue_id)) = (
                     id_in(&ctx.payload, "projectId"),
@@ -278,10 +277,7 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                     .group_project(project_id, now)
                     .await
                     .map_err(HandlerError::Failed)?;
-                // 7. Prove any applied group fixes whose issues were closed by them.
                 let proven = prove_for_project(&self.deps.pool, project_id, now).await;
-                // OneUptime AI names each open group whose name is not of its facts as they are
-                // now, while the project's AI works on its Data Security issues.
                 let named = name_groups(
                     &self.deps,
                     self.llm.as_ref(),
@@ -290,7 +286,6 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                     now,
                 )
                 .await;
-                // Propose fixes for open groups, changed groups first.
                 let changed: HashSet<Uuid> = outcome.changed_group_ids.iter().copied().collect();
                 let mut prioritized = outcome.open_group_ids.clone();
                 prioritized.sort_by_key(|id| !changed.contains(id));
@@ -315,27 +310,63 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                     ),
                 ))
             }
-            PROPOSE_STORE_OWNERS_SCHEDULE => {
-                if self.is_data_security_off().await {
-                    return Ok(done(0, "Data Security is off".into()));
-                }
-                let projects = automatic_ai_projects(&self.deps.pool)
-                    .await
-                    .map_err(|error| HandlerError::Failed(error.to_string()))?;
-                let mut queued = 0usize;
-                for project_id in projects {
-                    if ctx.deadline.has_passed() {
-                        break;
-                    }
-                    queued += usize::from(
-                        queue_store_owner_proposals(&self.deps.pool, project_id, None).await,
-                    );
-                }
-                Ok(done(
-                    count(queued),
-                    format!("Queued OneUptime AI's owners for the stores of {queued} projects"),
-                ))
+            other => Err(HandlerError::Failed(format!(
+                "{other} is no job of Data Security's OneUptime AI"
+            ))),
+        }
+    }
+
+    async fn execute_schedule_job(
+        &self,
+        name: &str,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        if self.is_data_security_off().await {
+            return Ok(done(0, "Data Security is off".into()));
+        }
+        let projects = match name {
+            DECIDE_DATA_TYPES_SCHEDULE => list_proving_project_ids(&self.deps.pool)
+                .await
+                .map_err(|error| HandlerError::Failed(error.to_string()))?,
+            _ => automatic_ai_projects(&self.deps.pool)
+                .await
+                .map_err(|error| HandlerError::Failed(error.to_string()))?,
+        };
+        let mut queued = 0usize;
+        for project_id in projects {
+            if ctx.deadline.has_passed() {
+                break;
             }
+            let did_queue = match name {
+                PROPOSE_STORE_OWNERS_SCHEDULE => {
+                    queue_store_owner_proposals(&self.deps.pool, project_id, None).await
+                }
+                DRAFT_RECORDS_SCHEDULE => queue_record_drafting(&self.deps.pool, project_id).await,
+                DECIDE_DATA_TYPES_SCHEDULE => {
+                    queue_data_type_discovery(&self.deps.pool, project_id).await
+                }
+                _ => false,
+            };
+            queued += usize::from(did_queue);
+        }
+        let summary = match name {
+            PROPOSE_STORE_OWNERS_SCHEDULE => {
+                format!("Queued OneUptime AI's owners for the stores of {queued} projects")
+            }
+            DRAFT_RECORDS_SCHEDULE => {
+                format!("Queued OneUptime AI's record drafts for {queued} projects")
+            }
+            _ => format!("Queued custom data type decisions for {queued} projects"),
+        };
+        Ok(done(count(queued), summary))
+    }
+
+    async fn execute_project_and_store_job(
+        &self,
+        name: &str,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        match name {
             PROPOSE_STORE_OWNERS_JOB => {
                 let Some(project_id) = id_in(&ctx.payload, "projectId") else {
                     return Ok(done(0, "The job names no project".into()));
@@ -370,25 +401,6 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                     format!("Project {project_id}: {proposed} owner rules proposed"),
                 ))
             }
-            DRAFT_RECORDS_SCHEDULE => {
-                if self.is_data_security_off().await {
-                    return Ok(done(0, "Data Security is off".into()));
-                }
-                let projects = automatic_ai_projects(&self.deps.pool)
-                    .await
-                    .map_err(|error| HandlerError::Failed(error.to_string()))?;
-                let mut queued = 0usize;
-                for project_id in projects {
-                    if ctx.deadline.has_passed() {
-                        break;
-                    }
-                    queued += usize::from(queue_record_drafting(&self.deps.pool, project_id).await);
-                }
-                Ok(done(
-                    count(queued),
-                    format!("Queued OneUptime AI's record drafts for {queued} projects"),
-                ))
-            }
             DRAFT_RECORDS_JOB => {
                 let Some(project_id) = id_in(&ctx.payload, "projectId") else {
                     return Ok(done(0, "The job names no project".into()));
@@ -409,26 +421,6 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                             outcome.stores_asked, outcome.stores_drafted
                         ),
                     },
-                ))
-            }
-            DECIDE_DATA_TYPES_SCHEDULE => {
-                if self.is_data_security_off().await {
-                    return Ok(done(0, "Data Security is off".into()));
-                }
-                let projects = list_proving_project_ids(&self.deps.pool)
-                    .await
-                    .map_err(|error| HandlerError::Failed(error.to_string()))?;
-                let mut queued = 0usize;
-                for project_id in projects {
-                    if ctx.deadline.has_passed() {
-                        break;
-                    }
-                    queued +=
-                        usize::from(queue_data_type_discovery(&self.deps.pool, project_id).await);
-                }
-                Ok(done(
-                    count(queued),
-                    format!("Queued custom data type decisions for {queued} projects"),
                 ))
             }
             DISCOVER_DATA_TYPES_JOB => {
@@ -537,6 +529,25 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
             other => Err(HandlerError::Failed(format!(
                 "{other} is no job of Data Security's OneUptime AI"
             ))),
+        }
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for DataSecurityAiExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        match spec.name {
+            AI_EVALUATE_ISSUE_JOB | ASSESS_EXPOSURE_JOB | GROUP_ISSUES_JOB => {
+                self.execute_issue_and_group_job(spec.name, ctx).await
+            }
+            PROPOSE_STORE_OWNERS_SCHEDULE | DRAFT_RECORDS_SCHEDULE | DECIDE_DATA_TYPES_SCHEDULE => {
+                self.execute_schedule_job(spec.name, ctx).await
+            }
+            _ => self.execute_project_and_store_job(spec.name, ctx).await,
         }
     }
 }

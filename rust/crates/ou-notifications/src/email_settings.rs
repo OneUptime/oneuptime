@@ -618,6 +618,138 @@ pub fn is_mailgun_domain(value: &str) -> bool {
             .is_some_and(|top| top.chars().any(|c| !c.is_ascii_digit()))
 }
 
+fn read_custom_smtp_environment(
+    reader: &mut EnvironmentReader<'_>,
+    settings: &mut ServerEmailSettings,
+    from_email: Option<String>,
+    from_name: Option<String>,
+) {
+    let transport = reader.choice(SMTP_TRANSPORT, SMTP_TRANSPORT_VALUES, "SMTP");
+    settings.smtp_transport_type = Some(transport.to_string());
+    settings.smtp_from_email = from_email;
+    settings.smtp_from_name = from_name;
+    let mut uses_oauth = transport == "Microsoft Graph";
+    let mut uses_jwt_bearer = false;
+    if transport == "SMTP" {
+        let host = reader.take(SMTP_HOST);
+        if host.is_empty() {
+            reader.not_set(
+                SMTP_HOST,
+                "email goes out through that mail server, such as smtp.example.com.",
+            );
+        } else if !is_bare_host(&host) {
+            reader.problems.push(format!(
+                "{SMTP_HOST}: \"{}\" is not a host name, such as smtp.example.com. The port goes in {SMTP_PORT}.",
+                refused_value(&host)
+            ));
+        } else {
+            settings.smtp_host = Some(host);
+        }
+
+        let port = reader.take(SMTP_PORT);
+        let number = (port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| port.parse::<u32>().ok())
+            .flatten()
+            .filter(|n| (1..=65535).contains(n))
+            .and_then(|n| u16::try_from(n).ok());
+        if port.is_empty() {
+            reader.not_set(SMTP_PORT, "most mail servers take 587.");
+        } else if let Some(number) = number {
+            settings.smtp_port = Some(number);
+        } else {
+            reader.problems.push(format!(
+                "{SMTP_PORT}: \"{}\" is not a port, a number from 1 to 65535 such as 587.",
+                refused_value(&port)
+            ));
+        }
+
+        let require_tls = reader.take(SMTP_REQUIRE_TLS).to_lowercase();
+        match require_tls.as_str() {
+            "true" => settings.is_smtp_secure = Some(true),
+            "" | "false" => settings.is_smtp_secure = Some(false),
+            _ => reader.problems.push(format!(
+                "{SMTP_REQUIRE_TLS} must be true or false, not \"{}\".",
+                refused_value(&require_tls)
+            )),
+        }
+
+        let auth_type = reader.choice(
+            SMTP_AUTH_TYPE,
+            SMTP_AUTH_TYPE_VALUES,
+            SMTP_AUTH_USERNAME_AND_PASSWORD,
+        );
+        settings.smtp_auth_type = Some(auth_type.to_string());
+        if auth_type == SMTP_AUTH_USERNAME_AND_PASSWORD {
+            let username = reader.take(SMTP_USERNAME);
+            let password = reader.take(SMTP_PASSWORD);
+            if !username.is_empty() && password.is_empty() {
+                reader.not_set(
+                    SMTP_PASSWORD,
+                    &format!("the mail server is signed in to with {SMTP_USERNAME} and a password. Set it, or set {SMTP_AUTH_TYPE} to none to send without signing in."),
+                );
+            } else if !password.is_empty() && username.is_empty() {
+                reader.not_set(
+                    SMTP_USERNAME,
+                    &format!(
+                        "the mail server is signed in to with a username and {SMTP_PASSWORD}."
+                    ),
+                );
+            }
+            settings.smtp_username = non_empty(username);
+            settings.smtp_password = non_empty(password);
+        } else if auth_type == SMTP_AUTH_OAUTH {
+            let provider_type = reader.choice(
+                SMTP_OAUTH_PROVIDER_TYPE,
+                SMTP_OAUTH_PROVIDER_TYPE_VALUES,
+                OAUTH_CLIENT_CREDENTIALS,
+            );
+            if !(reader.value)(SMTP_OAUTH_PROVIDER_TYPE).is_empty() {
+                settings.smtp_oauth_provider_type = Some(provider_type.to_string());
+            }
+            uses_jwt_bearer = provider_type == OAUTH_JWT_BEARER;
+            let username = reader.take(SMTP_USERNAME);
+            if username.is_empty() {
+                reader.not_set(
+                    SMTP_USERNAME,
+                    &format!("with {SMTP_AUTH_TYPE} oauth, the mail server is signed in to as that mailbox, such as alerts@example.com."),
+                );
+            }
+            settings.smtp_username = non_empty(username);
+            uses_oauth = true;
+        }
+    }
+    if uses_oauth {
+        let signs_in_with = if transport == "Microsoft Graph" {
+            "Microsoft Graph sends with an OAuth app's client ID, client secret, token URL and scope."
+        } else {
+            "the mail server is signed in to with an OAuth app's client ID, client secret, token URL and scope."
+        };
+        settings.smtp_client_id = non_empty(reader.needed(SMTP_OAUTH_CLIENT_ID, signs_in_with));
+        let client_secret = reader.needed(SMTP_OAUTH_CLIENT_SECRET, signs_in_with);
+        if !client_secret.is_empty()
+            && uses_jwt_bearer
+            && !(client_secret.contains("-----BEGIN") && client_secret.contains("PRIVATE KEY"))
+        {
+            reader.problems.push(format!(
+                "{SMTP_OAUTH_CLIENT_SECRET} is not a private key in PEM format (-----BEGIN PRIVATE KEY-----), which jwt-bearer signs in with."
+            ));
+        }
+        settings.smtp_client_secret = non_empty(client_secret);
+        let token_url = reader.needed(SMTP_OAUTH_TOKEN_URL, signs_in_with);
+        if !token_url.is_empty() {
+            if is_token_url(&token_url) {
+                settings.smtp_token_url = Some(token_url);
+            } else {
+                reader.problems.push(format!(
+                    "{SMTP_OAUTH_TOKEN_URL}: \"{}\" is not a URL, such as https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token.",
+                    refused_value(&token_url)
+                ));
+            }
+        }
+        settings.smtp_scope = non_empty(reader.needed(SMTP_OAUTH_SCOPE, signs_in_with));
+    }
+}
+
 /// The settings the `GLOBAL_EMAIL_` variables in `environment` describe, and what is
 /// wrong with them (`ServerEmailEnvironment.read`): a variable is set when it holds
 /// more than white space.
@@ -713,130 +845,7 @@ pub fn read_server_email_environment(
 
     match server_type {
         EmailServerType::CustomSmtp => {
-            let transport = reader.choice(SMTP_TRANSPORT, SMTP_TRANSPORT_VALUES, "SMTP");
-            settings.smtp_transport_type = Some(transport.to_string());
-            settings.smtp_from_email = from_email;
-            settings.smtp_from_name = from_name;
-            let mut uses_oauth = transport == "Microsoft Graph";
-            let mut uses_jwt_bearer = false;
-            if transport == "SMTP" {
-                let host = reader.take(SMTP_HOST);
-                if host.is_empty() {
-                    reader.not_set(
-                        SMTP_HOST,
-                        "email goes out through that mail server, such as smtp.example.com.",
-                    );
-                } else if !is_bare_host(&host) {
-                    reader.problems.push(format!(
-                        "{SMTP_HOST}: \"{}\" is not a host name, such as smtp.example.com. The port goes in {SMTP_PORT}.",
-                        refused_value(&host)
-                    ));
-                } else {
-                    settings.smtp_host = Some(host);
-                }
-
-                let port = reader.take(SMTP_PORT);
-                let number = (port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()))
-                    .then(|| port.parse::<u32>().ok())
-                    .flatten()
-                    .filter(|n| (1..=65535).contains(n))
-                    .and_then(|n| u16::try_from(n).ok());
-                if port.is_empty() {
-                    reader.not_set(SMTP_PORT, "most mail servers take 587.");
-                } else if let Some(number) = number {
-                    settings.smtp_port = Some(number);
-                } else {
-                    reader.problems.push(format!(
-                        "{SMTP_PORT}: \"{}\" is not a port, a number from 1 to 65535 such as 587.",
-                        refused_value(&port)
-                    ));
-                }
-
-                let require_tls = reader.take(SMTP_REQUIRE_TLS).to_lowercase();
-                match require_tls.as_str() {
-                    "true" => settings.is_smtp_secure = Some(true),
-                    "" | "false" => settings.is_smtp_secure = Some(false),
-                    _ => reader.problems.push(format!(
-                        "{SMTP_REQUIRE_TLS} must be true or false, not \"{}\".",
-                        refused_value(&require_tls)
-                    )),
-                }
-
-                let auth_type = reader.choice(
-                    SMTP_AUTH_TYPE,
-                    SMTP_AUTH_TYPE_VALUES,
-                    SMTP_AUTH_USERNAME_AND_PASSWORD,
-                );
-                settings.smtp_auth_type = Some(auth_type.to_string());
-                if auth_type == SMTP_AUTH_USERNAME_AND_PASSWORD {
-                    let username = reader.take(SMTP_USERNAME);
-                    let password = reader.take(SMTP_PASSWORD);
-                    if !username.is_empty() && password.is_empty() {
-                        reader.not_set(
-                            SMTP_PASSWORD,
-                            &format!("the mail server is signed in to with {SMTP_USERNAME} and a password. Set it, or set {SMTP_AUTH_TYPE} to none to send without signing in."),
-                        );
-                    } else if !password.is_empty() && username.is_empty() {
-                        reader.not_set(
-                            SMTP_USERNAME,
-                            &format!("the mail server is signed in to with a username and {SMTP_PASSWORD}."),
-                        );
-                    }
-                    settings.smtp_username = non_empty(username);
-                    settings.smtp_password = non_empty(password);
-                } else if auth_type == SMTP_AUTH_OAUTH {
-                    let provider_type = reader.choice(
-                        SMTP_OAUTH_PROVIDER_TYPE,
-                        SMTP_OAUTH_PROVIDER_TYPE_VALUES,
-                        OAUTH_CLIENT_CREDENTIALS,
-                    );
-                    if !value(SMTP_OAUTH_PROVIDER_TYPE).is_empty() {
-                        settings.smtp_oauth_provider_type = Some(provider_type.to_string());
-                    }
-                    uses_jwt_bearer = provider_type == OAUTH_JWT_BEARER;
-                    let username = reader.take(SMTP_USERNAME);
-                    if username.is_empty() {
-                        reader.not_set(
-                            SMTP_USERNAME,
-                            &format!("with {SMTP_AUTH_TYPE} oauth, the mail server is signed in to as that mailbox, such as alerts@example.com."),
-                        );
-                    }
-                    settings.smtp_username = non_empty(username);
-                    uses_oauth = true;
-                }
-            }
-            if uses_oauth {
-                let signs_in_with = if transport == "Microsoft Graph" {
-                    "Microsoft Graph sends with an OAuth app's client ID, client secret, token URL and scope."
-                } else {
-                    "the mail server is signed in to with an OAuth app's client ID, client secret, token URL and scope."
-                };
-                settings.smtp_client_id =
-                    non_empty(reader.needed(SMTP_OAUTH_CLIENT_ID, signs_in_with));
-                let client_secret = reader.needed(SMTP_OAUTH_CLIENT_SECRET, signs_in_with);
-                if !client_secret.is_empty()
-                    && uses_jwt_bearer
-                    && !(client_secret.contains("-----BEGIN")
-                        && client_secret.contains("PRIVATE KEY"))
-                {
-                    reader.problems.push(format!(
-                        "{SMTP_OAUTH_CLIENT_SECRET} is not a private key in PEM format (-----BEGIN PRIVATE KEY-----), which jwt-bearer signs in with."
-                    ));
-                }
-                settings.smtp_client_secret = non_empty(client_secret);
-                let token_url = reader.needed(SMTP_OAUTH_TOKEN_URL, signs_in_with);
-                if !token_url.is_empty() {
-                    if is_token_url(&token_url) {
-                        settings.smtp_token_url = Some(token_url);
-                    } else {
-                        reader.problems.push(format!(
-                            "{SMTP_OAUTH_TOKEN_URL}: \"{}\" is not a URL, such as https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token.",
-                            refused_value(&token_url)
-                        ));
-                    }
-                }
-                settings.smtp_scope = non_empty(reader.needed(SMTP_OAUTH_SCOPE, signs_in_with));
-            }
+            read_custom_smtp_environment(&mut reader, &mut settings, from_email, from_name);
         }
         EmailServerType::Sendgrid => {
             settings.sendgrid_api_key =

@@ -1031,50 +1031,15 @@ pub async fn record_snapshot(
     result.forgotten = forgotten_count;
 
     if snapshot.is_complete {
-        for asset in &existing {
-            if asset.key.is_empty()
-                || asset.previous.is_dropped
-                || seen_keys.contains(&asset.key)
-                || forgotten_keys.contains(&asset.key)
-            {
-                continue;
-            }
-            let marked = sqlx::query(
-                r#"UPDATE "DataAsset"
-                   SET "isDropped" = true, "droppedAt" = $2, "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(asset.previous.id)
-            .bind(collected_at)
-            .execute(ctx.pool)
-            .await;
-            if let Err(error) = marked {
-                tracing::error!(
-                    "Data Observability: could not mark table {} of store {} dropped: {error}",
-                    asset.key,
-                    store.id
-                );
-                continue;
-            }
-            let markdown = FeedMarkdown::template(
-                &["**", "** is gone from ", "."],
-                &[
-                    MarkdownArg::Text(&asset.key),
-                    MarkdownArg::Text(&store.name),
-                ],
-            );
-            write_feed_item(
-                ctx.service,
-                store.project_id,
-                asset.previous.id,
-                "AssetDropped",
-                RED_500,
-                markdown.as_str(),
-                collected_at,
-            )
-            .await;
-            result.dropped += 1;
-        }
+        result.dropped = mark_dropped_assets(
+            ctx,
+            store,
+            &existing,
+            &seen_keys,
+            &forgotten_keys,
+            collected_at,
+        )
+        .await;
     }
 
     if tables_left_out > 0 {
@@ -1094,11 +1059,95 @@ pub async fn record_snapshot(
     .map_err(|e| e.0)?;
     result.metric_rows = metric_rows.len();
 
+    record_optional_lineage_and_spend(
+        ctx,
+        store,
+        snapshot,
+        &existing,
+        &forgotten_keys,
+        &mut asset_id_by_key,
+        collected_at,
+    )
+    .await;
+
+    write_new_personal_data_columns(ctx.pool, store, &new_personal_data_columns, collected_at)
+        .await;
+    link_database_server(ctx.pool, store, snapshot.target.as_ref()).await;
+    update_store_table_health_status(ctx.pool, store.id, snapshot, seen_keys.len(), collected_at)
+        .await?;
+    Ok(result)
+}
+
+async fn mark_dropped_assets(
+    ctx: &IngestContext<'_>,
+    store: &IngestStore,
+    existing: &[ExistingAsset],
+    seen_keys: &HashSet<String>,
+    forgotten_keys: &HashSet<String>,
+    collected_at: DateTime<Utc>,
+) -> usize {
+    let mut dropped = 0usize;
+    for asset in existing {
+        if asset.key.is_empty()
+            || asset.previous.is_dropped
+            || seen_keys.contains(&asset.key)
+            || forgotten_keys.contains(&asset.key)
+        {
+            continue;
+        }
+        let marked = sqlx::query(
+            r#"UPDATE "DataAsset"
+               SET "isDropped" = true, "droppedAt" = $2, "updatedAt" = NOW()
+               WHERE "_id" = $1"#,
+        )
+        .bind(asset.previous.id)
+        .bind(collected_at)
+        .execute(ctx.pool)
+        .await;
+        if let Err(error) = marked {
+            tracing::error!(
+                "Data Observability: could not mark table {} of store {} dropped: {error}",
+                asset.key,
+                store.id
+            );
+            continue;
+        }
+        let markdown = FeedMarkdown::template(
+            &["**", "** is gone from ", "."],
+            &[
+                MarkdownArg::Text(&asset.key),
+                MarkdownArg::Text(&store.name),
+            ],
+        );
+        write_feed_item(
+            ctx.service,
+            store.project_id,
+            asset.previous.id,
+            "AssetDropped",
+            RED_500,
+            markdown.as_str(),
+            collected_at,
+        )
+        .await;
+        dropped += 1;
+    }
+    dropped
+}
+
+async fn record_optional_lineage_and_spend(
+    ctx: &IngestContext<'_>,
+    store: &IngestStore,
+    snapshot: &TableHealthSnapshot,
+    existing: &[ExistingAsset],
+    forgotten_keys: &HashSet<String>,
+    asset_id_by_key: &mut HashMap<String, Uuid>,
+    collected_at: DateTime<Utc>,
+) {
     // A storage path has no lineage: only a database's own catalog does.
     if let (Some(lineage), true) = (&snapshot.lineage, snapshot.engine != "storage") {
         // A cut table list leaves tables out that are still there.
         if !snapshot.is_complete {
-            for asset in &existing {
+            for asset in existing {
                 if !asset.key.is_empty()
                     && !asset.previous.is_dropped
                     && !forgotten_keys.contains(&asset.key)
@@ -1121,7 +1170,7 @@ pub async fn record_snapshot(
                 .and_then(|t| t.database_name.as_deref()),
             lineage,
             snapshot.is_view_lineage_complete,
-            &asset_id_by_key,
+            asset_id_by_key,
             collected_at,
         )
         .await
@@ -1141,7 +1190,7 @@ pub async fn record_snapshot(
             store.project_id,
             store.id,
             spend,
-            &asset_id_by_key,
+            asset_id_by_key,
             collected_at,
         )
         .await
@@ -1152,11 +1201,15 @@ pub async fn record_snapshot(
             );
         }
     }
+}
 
-    write_new_personal_data_columns(ctx.pool, store, &new_personal_data_columns, collected_at)
-        .await;
-    link_database_server(ctx.pool, store, snapshot.target.as_ref()).await;
-
+async fn update_store_table_health_status(
+    pool: &PgPool,
+    store_id: Uuid,
+    snapshot: &TableHealthSnapshot,
+    asset_count: usize,
+    collected_at: DateTime<Utc>,
+) -> Result<(), String> {
     let now = Utc::now();
     let message = (!snapshot.warnings.is_empty())
         .then(|| utf16_prefix(&snapshot.warnings.join("\n"), MAX_MESSAGE_LENGTH).to_string());
@@ -1179,12 +1232,12 @@ pub async fn record_snapshot(
                "updatedAt" = NOW()
            WHERE "_id" = $1"#,
     )
-    .bind(store.id)
+    .bind(store_id)
     .bind(collected_at)
     .bind(now)
     .bind(TABLE_HEALTH_COLLECTED)
     .bind(message)
-    .bind(i32::try_from(seen_keys.len()).unwrap_or(i32::MAX))
+    .bind(i32::try_from(asset_count).unwrap_or(i32::MAX))
     .bind(snapshot.target.as_ref().map(TableHealthTarget::to_json))
     .bind(update_skipped)
     .bind(skipped_json)
@@ -1192,10 +1245,10 @@ pub async fn record_snapshot(
         now,
         TABLE_HEALTH_COLLECTION_INTERVAL_IN_MINUTES,
     ))
-    .execute(ctx.pool)
+    .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
-    Ok(result)
+    Ok(())
 }
 
 const TABLES_FORGOTTEN_PER_DELETE: usize = 100;
