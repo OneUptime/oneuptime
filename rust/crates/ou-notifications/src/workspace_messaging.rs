@@ -1197,6 +1197,10 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
             }
         }
     }
+
+    async fn start_video_calls_for_record(&self, record: &WorkspaceRecord) {
+        self.records.start_video_calls_for_record(record).await;
+    }
 }
 
 /// What the keys of a run's approval messages start with, before the step

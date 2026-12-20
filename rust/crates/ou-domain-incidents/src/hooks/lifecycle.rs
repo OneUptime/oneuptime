@@ -398,7 +398,8 @@ impl ResolveGrading {
 /// 4. Releases held monitors (`holdsMonitors`, pause flag, operational status) on resolve.
 /// 5. Refreshes `nextReminderNotificationAt`.
 ///
-/// Answers with the linked alerts that moved along, whose channels are still to be told.
+/// Answers with `(moved_alerts, is_resolved)`: the linked alerts that moved along, whose
+/// channels are still to be told, and whether the incident's new state is resolved.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_incident_state_change_follow_ups(
     ctx: HookContext<'_>,
@@ -410,12 +411,12 @@ pub(crate) async fn run_incident_state_change_follow_ups(
     had_before: bool,
     actor_user_id: Option<&str>,
     grading: &ResolveGrading,
-) -> Vec<MovedRecord> {
+) -> (Vec<MovedRecord>, bool) {
     let states = match load_state_definitions(pool, "IncidentState", project_id).await {
         Ok(s) => s,
         Err(err) => {
             tracing::error!(project_id = %project_id, error = %err, "Failed loading IncidentState list in state follow-up");
-            return Vec::new();
+            return (Vec::new(), false);
         }
     };
     let mut moved = Vec::new();
@@ -536,7 +537,49 @@ pub(crate) async fn run_incident_state_change_follow_ups(
             "Failed refreshing incident reminder schedule on state change"
         );
     }
-    moved
+    (moved, is_resolved)
+}
+
+/// Whether `incident_id` is currently in a resolved state (`IncidentService.isIncidentResolved`).
+pub(crate) async fn is_incident_resolved(
+    pool: &PgPool,
+    project_id: Uuid,
+    incident_id: Uuid,
+) -> bool {
+    let current_state: Option<Option<Uuid>> = match sqlx::query_scalar(
+        r#"SELECT "currentIncidentStateId" FROM "Incident"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(incident_id)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(state) => state,
+        Err(err) => {
+            tracing::error!(
+                project_id = %project_id,
+                incident_id = %incident_id,
+                error = %err,
+                "Failed reading currentIncidentStateId for resolved check"
+            );
+            return false;
+        }
+    };
+    let Some(state_id) = current_state.flatten() else {
+        return false;
+    };
+    match load_state_definitions(pool, "IncidentState", project_id).await {
+        Ok(states) => is_resolved_among(&states, &state_id.to_string()),
+        Err(err) => {
+            tracing::error!(
+                project_id = %project_id,
+                incident_id = %incident_id,
+                error = %err,
+                "Failed reading IncidentState definitions for resolved check"
+            );
+            false
+        }
+    }
 }
 
 /// Runs all post-lock follow-ups when an `Alert`'s current state changes:
