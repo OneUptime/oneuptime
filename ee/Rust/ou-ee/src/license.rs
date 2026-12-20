@@ -4,18 +4,15 @@
 
 use async_trait::async_trait;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
-use axum::extract::{ConnectInfo, FromRequestParts, Path as AxumPath, State};
+use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::Extension;
-use axum::{Json, Router};
+use axum::Json;
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use ou_auth::message_limits::{MessageKind, MessageLimitConfig, MessageLimits};
-use ou_base_api::session_token::is_valid_email;
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_config::EnvSource;
 use ou_security::{
@@ -26,7 +23,7 @@ use ou_security::{
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
@@ -35,8 +32,6 @@ pub use crate::pg_license::*;
 use std::path::Path;
 use std::sync::Arc;
 use thiserror::Error;
-
-use crate::caller::{thrown, with_callers, Caller, EeAuth};
 
 /// Hard upper bound on a compact Ed25519 license token (bytes).
 pub const LICENSE_TOKEN_MAX_LENGTH: usize = 4096;
@@ -86,9 +81,6 @@ pub(crate) const TOO_MANY_INSTANCES: &str =
 /// Installations a license page link may issue offline tokens for on its own
 /// (`MAX_SELF_SERVED_OFFLINE_INSTALLATIONS`); another one takes a word with sales.
 pub const MAX_SELF_SERVED_OFFLINE_INSTALLATIONS: usize = 10;
-
-/// Activity recording the installation an offline token was issued for.
-const OFFLINE_TOKEN_ISSUED_ACTIVITY: &str = "OfflineTokenIssued:instance=";
 
 /// Forbidden JWS protected header parameters (immediate reject).
 pub const FORBIDDEN_JWS_HEADERS: &[&str] = &["crit", "jku", "jwk", "x5u", "x5c"];
@@ -2275,14 +2267,6 @@ impl LicenseServerRateLimiter {
         }
     }
 
-    /// The limiter reading its client through `resolver`'s proxies.
-    pub fn with_client_ip_resolver(self, resolver: ClientIpResolver) -> Self {
-        Self {
-            client_ip: resolver,
-            ..self
-        }
-    }
-
     /// The client address a request is counted against, as
     /// `resolveTrustedClientIp` reads it from `headers` and the socket `peer`.
     pub fn resolve_client_ip(&self, headers: &HeaderMap, peer: Option<IpAddr>) -> Option<String> {
@@ -2394,100 +2378,6 @@ impl LicenseServerRateLimiter {
     }
 }
 
-// ============================================================================
-// License Client & License Server State + Per-Route Axum Routers
-// ============================================================================
-
-/// Stored license record on the Cloud license server.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ManagedLicenseRecord {
-    /// License record ID.
-    pub id: String,
-    /// License key string.
-    pub license_key: String,
-    /// Company name.
-    pub company_name: String,
-    /// Optional seat limit.
-    pub user_limit: Option<u64>,
-    /// Evaluation flag.
-    pub is_evaluation: bool,
-    /// Entitled features.
-    pub features: Vec<String>,
-    /// Expiration timestamp.
-    pub expires_at: DateTime<Utc>,
-    /// Internal custom-branding flag (signed into Ed25519 token ONLY, never echoed in public JSON).
-    pub can_be_white_labelled: bool,
-    /// Registered instances keyed by `instance_id`.
-    pub instances: BTreeMap<String, StoredInstanceEntry>,
-    /// Active customer portal access tokens (`token_hash -> revoked`).
-    pub portal_tokens: HashMap<String, bool>,
-    /// Audit trail of license activities (never contains raw tokens).
-    pub activity_log: Vec<String>,
-}
-
-/// Never prints the license key, and of the portal's sign-in tokens only how
-/// many there are.
-impl fmt::Debug for ManagedLicenseRecord {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ManagedLicenseRecord")
-            .field("id", &self.id)
-            .field("company_name", &self.company_name)
-            .field("user_limit", &self.user_limit)
-            .field("is_evaluation", &self.is_evaluation)
-            .field("features", &self.features)
-            .field("expires_at", &self.expires_at)
-            .field("can_be_white_labelled", &self.can_be_white_labelled)
-            .field("instances", &self.instances)
-            .field("portal_tokens", &self.portal_tokens.len())
-            .field("activity_log", &self.activity_log)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Per-instance heartbeat record stored on the license server.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StoredInstanceEntry {
-    /// Instance ID.
-    pub instance_id: String,
-    /// Last reported user count.
-    pub user_count: u64,
-    /// Hashed user emails for cross-instance deduplication (stripped from active-usage response!).
-    pub user_email_hashes: BTreeSet<String>,
-    /// Last heartbeat timestamp.
-    pub last_seen_at: DateTime<Utc>,
-    /// Whether this instance counts toward usage.
-    pub is_counted_towards_usage: bool,
-}
-
-/// Shared state backing the self-hosted License Client and Cloud License Server routes.
-pub struct LicenseApiState {
-    /// Whether this node runs in Cloud billing mode (`IsBillingEnabled`).
-    pub is_billing_enabled: bool,
-    /// Cached self-hosted license provider.
-    pub provider: Arc<LicenseProvider>,
-    /// Signing key pair for issuing Ed25519 tokens on the Cloud license server.
-    pub signing_key: Option<Arc<Ed25519KeyPair>>,
-    /// Rate limiter for anonymous license-server routes.
-    pub rate_limiter: Arc<LicenseServerRateLimiter>,
-    /// Managed licenses on the license server (`id -> record`).
-    pub licenses: RwLock<HashMap<String, ManagedLicenseRecord>>,
-    /// Self-hosted stored license key/token for client endpoints.
-    pub client_stored_key: RwLock<Option<String>>,
-    /// Self-hosted stored offline token for client endpoints.
-    pub client_stored_token: RwLock<Option<String>>,
-}
-
-impl fmt::Debug for LicenseApiState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LicenseApiState")
-            .field("is_billing_enabled", &self.is_billing_enabled)
-            .field("has_signing_key", &self.signing_key.is_some())
-            .finish()
-    }
-}
-
 /// The transport peer's address, when the server is served with connect info:
 /// the client `resolveTrustedClientIp` falls back to when `X-Forwarded-For` holds
 /// fewer entries than the trusted proxies write (all of it, with
@@ -2535,701 +2425,10 @@ pub(crate) async fn license_server_rate_refusal(
     }
 }
 
-async fn license_server_refusal(
-    state: &LicenseApiState,
-    bucket: LicenseServerRateLimitBucket,
-    credential: Option<&str>,
-    headers: &HeaderMap,
-    peer: Option<IpAddr>,
-) -> Option<Response> {
-    license_server_rate_refusal(&state.rate_limiter, bucket, credential, headers, peer).await
-}
-
-/// Builds the self-hosted License Client router (mounted under `/api`).
-/// Every route enforces its own mode check inline, and takes its master admin
-/// from the session through the caller layer `auth` backs.
-pub fn build_license_client_router(state: Arc<LicenseApiState>, auth: EeAuth) -> Router {
-    let router = Router::new()
-        .route("/global-config/license", post(set_global_config_license))
-        .route(
-            "/global-config/license/refresh",
-            post(refresh_global_config_license),
-        )
-        .with_state(state);
-    with_callers(router, auth)
-}
-
-/// Builds the Cloud License Server & Customer Portal router (mounted under `/api`).
-/// Every route enforces its own mode/rate-limit check inline; the master admin
-/// routes take theirs from the session through the caller layer `auth` backs.
-pub fn build_license_server_router(state: Arc<LicenseApiState>, auth: EeAuth) -> Router {
-    let router = Router::new()
-        .route(
-            "/enterprise-license/{id}/active-usage",
-            get(get_license_active_usage),
-        )
-        .route("/enterprise-license/validate", post(validate_license_key))
-        .route(
-            "/enterprise-license/report-user-count",
-            post(report_license_user_count),
-        )
-        .route(
-            "/enterprise-license/{id}/offline-token",
-            post(issue_offline_token_handler),
-        )
-        .route(
-            "/enterprise-license/{id}/send-license-email",
-            post(send_license_email_handler),
-        )
-        .route(
-            "/enterprise-license/{id}/revoke-page-links",
-            post(revoke_page_links_handler),
-        )
-        .route(
-            "/enterprise-license-page/details",
-            post(license_page_details),
-        )
-        .route(
-            "/enterprise-license-page/license-key",
-            post(license_page_key),
-        )
-        .route(
-            "/enterprise-license-page/offline-token",
-            post(license_page_offline_token),
-        )
-        .route(
-            "/enterprise-license-page/request-link",
-            post(license_page_request_link),
-        )
-        .with_state(state);
-    with_callers(router, auth)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SetLicenseBody {
-    license_key: Option<String>,
-    license_token: Option<String>,
-}
-
-async fn set_global_config_license(
-    State(state): State<Arc<LicenseApiState>>,
-    Extension(caller): Extension<Caller>,
-    Json(body): Json<SetLicenseBody>,
-) -> Response {
-    if state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if let Err(refused) = caller.master_admin().await {
-        return refused;
-    }
-    let has_key = body
-        .license_key
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty());
-    let has_tok = body
-        .license_token
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty());
-    // `LicenseClientAPI`'s words for each.
-    if has_key && has_tok {
-        return thrown(
-            StatusCode::BAD_REQUEST,
-            "Send either a license key (online activation) or a license token (offline activation), not both.",
-        );
-    }
-    if !has_key && !has_tok {
-        return thrown(
-            StatusCode::BAD_REQUEST,
-            "License key is required. To activate an installation that cannot reach oneuptime.com, paste a signed license token instead.",
-        );
-    }
-    if has_key {
-        *state.client_stored_key.write() = body.license_key;
-    } else {
-        *state.client_stored_token.write() = body.license_token;
-    }
-    state.provider.invalidate();
-    let snap = state.provider.get_snapshot(Utc::now()).await;
-    (StatusCode::OK, Json(serde_json::json!({ "license": snap }))).into_response()
-}
-
-async fn refresh_global_config_license(
-    State(state): State<Arc<LicenseApiState>>,
-    Extension(caller): Extension<Caller>,
-) -> Response {
-    if state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if let Err(refused) = caller.master_admin().await {
-        return refused;
-    }
-    state.provider.invalidate();
-    let snap = state.provider.get_snapshot(Utc::now()).await;
-    (StatusCode::OK, Json(serde_json::json!({ "license": snap }))).into_response()
-}
-
-async fn get_license_active_usage(
-    State(state): State<Arc<LicenseApiState>>,
-    AxumPath(id): AxumPath<String>,
-    Extension(caller): Extension<Caller>,
-) -> Response {
-    if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if let Err(refused) = caller.master_admin().await {
-        return refused;
-    }
-    let guard = state.licenses.read();
-    let Some(rec) = guard.get(&id) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let mut distinct_emails: BTreeSet<String> = BTreeSet::new();
-    let mut instances_out = Vec::new();
-    for inst in rec.instances.values() {
-        if inst.is_counted_towards_usage {
-            for h in &inst.user_email_hashes {
-                distinct_emails.insert(h.clone());
-            }
-        }
-        // Strictly strip `userEmailHashes` from the returned usage snapshot!
-        instances_out.push(serde_json::json!({
-            "instanceId": inst.instance_id,
-            "userCount": inst.user_count,
-            "isCountedTowardsUsage": inst.is_counted_towards_usage,
-            "lastSeenAt": inst.last_seen_at,
-        }));
-    }
-    let aggregated = if distinct_emails.is_empty() {
-        rec.instances
-            .values()
-            .filter(|i| i.is_counted_towards_usage)
-            .map(|i| i.user_count)
-            .sum::<u64>()
-    } else {
-        distinct_emails.len() as u64
-    };
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "licenseId": rec.id,
-            "aggregatedUserCount": aggregated,
-            "instances": instances_out,
-        })),
-    )
-        .into_response()
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ValidateLicenseBody {
-    #[serde(default)]
-    license_key: String,
-    instance_id: String,
-}
-
-async fn validate_license_key(
-    State(state): State<Arc<LicenseApiState>>,
-    headers: HeaderMap,
-    ClientPeer(peer): ClientPeer,
-    Json(body): Json<ValidateLicenseBody>,
-) -> Response {
-    if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let now = Utc::now();
-    if let Some(refusal) = license_server_refusal(
-        &state,
-        LicenseServerRateLimitBucket::Validate,
-        Some(&body.license_key),
-        &headers,
-        peer,
-    )
-    .await
-    {
-        return refusal;
-    }
-
-    if body.license_key.is_empty() {
-        return thrown(StatusCode::BAD_REQUEST, "License key is required");
-    }
-    let mut guard = state.licenses.write();
-    let Some(rec) = guard
-        .values_mut()
-        .find(|r| r.license_key == body.license_key)
-    else {
-        return thrown(StatusCode::BAD_REQUEST, "License key is invalid");
-    };
-    // An expired license registers no instance and is handed no token.
-    if !is_license_live(rec.expires_at, now) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "License key has expired"})),
-        )
-            .into_response();
-    }
-    if !rec.instances.contains_key(&body.instance_id)
-        && rec.instances.len() >= MAX_INSTANCES_PER_LICENSE
-    {
-        return thrown(StatusCode::BAD_REQUEST, TOO_MANY_INSTANCES);
-    }
-    rec.instances
-        .entry(body.instance_id.clone())
-        .or_insert_with(|| StoredInstanceEntry {
-            instance_id: body.instance_id.clone(),
-            user_count: 0,
-            user_email_hashes: BTreeSet::new(),
-            last_seen_at: now,
-            is_counted_towards_usage: true,
-        })
-        .last_seen_at = now;
-
-    let token = sign_record_token(
-        state.signing_key.as_deref(),
-        rec,
-        Some(body.instance_id),
-        now,
-    );
-    // `canBeWhiteLabelled` is signed into the token ONLY, NEVER echoed in JSON response!
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "valid": now <= rec.expires_at,
-            "companyName": rec.company_name,
-            "userLimit": rec.user_limit,
-            "isEvaluation": rec.is_evaluation,
-            "features": rec.features,
-            "expiresAt": rec.expires_at,
-            "licenseToken": token,
-        })),
-    )
-        .into_response()
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ReportUserCountBody {
-    #[serde(default)]
-    license_key: String,
-    instance_id: String,
-    user_count: u64,
-    #[serde(default)]
-    user_email_hashes: Vec<String>,
-}
-
-async fn report_license_user_count(
-    State(state): State<Arc<LicenseApiState>>,
-    headers: HeaderMap,
-    ClientPeer(peer): ClientPeer,
-    Json(body): Json<ReportUserCountBody>,
-) -> Response {
-    if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let now = Utc::now();
-    if let Some(refusal) = license_server_refusal(
-        &state,
-        LicenseServerRateLimitBucket::ReportUserCount,
-        Some(&body.license_key),
-        &headers,
-        peer,
-    )
-    .await
-    {
-        return refusal;
-    }
-
-    // A report's key is read trimmed (`report-user-count`).
-    let license_key = body.license_key.trim();
-    if license_key.is_empty() {
-        return thrown(StatusCode::BAD_REQUEST, "License key is required");
-    }
-    let mut guard = state.licenses.write();
-    let Some(rec) = guard.values_mut().find(|r| r.license_key == license_key) else {
-        return thrown(StatusCode::BAD_REQUEST, "License key is invalid");
-    };
-    // A report registers its instance as validation does, under the same cap
-    // (`upsertLicenseInstance` serves both routes).
-    if !rec.instances.contains_key(&body.instance_id)
-        && rec.instances.len() >= MAX_INSTANCES_PER_LICENSE
-    {
-        return thrown(StatusCode::BAD_REQUEST, TOO_MANY_INSTANCES);
-    }
-    let entry = rec
-        .instances
-        .entry(body.instance_id.clone())
-        .or_insert_with(|| StoredInstanceEntry {
-            instance_id: body.instance_id.clone(),
-            user_count: body.user_count,
-            user_email_hashes: BTreeSet::new(),
-            last_seen_at: now,
-            is_counted_towards_usage: true,
-        });
-    entry.user_count = body.user_count;
-    entry.user_email_hashes = body.user_email_hashes.into_iter().collect();
-    entry.last_seen_at = now;
-
-    let mut dedup: BTreeSet<String> = BTreeSet::new();
-    for inst in rec
-        .instances
-        .values()
-        .filter(|i| i.is_counted_towards_usage)
-    {
-        dedup.extend(inst.user_email_hashes.iter().cloned());
-    }
-    let aggregated = if dedup.is_empty() {
-        rec.instances
-            .values()
-            .filter(|i| i.is_counted_towards_usage)
-            .map(|i| i.user_count)
-            .sum::<u64>()
-    } else {
-        dedup.len() as u64
-    };
-
-    // Unlike validation, an expired license still reports, but gets a null token.
-    let token = sign_record_token(
-        state.signing_key.as_deref(),
-        rec,
-        Some(body.instance_id),
-        now,
-    );
-
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "aggregatedUserCount": aggregated,
-            "userLimit": rec.user_limit,
-            "expiresAt": rec.expires_at,
-            "licenseToken": token,
-        })),
-    )
-        .into_response()
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OfflineTokenBody {
-    instance_id: String,
-    #[serde(default)]
-    environment: Option<LicenseEnvironment>,
-}
-
-async fn issue_offline_token_handler(
-    State(state): State<Arc<LicenseApiState>>,
-    AxumPath(id): AxumPath<String>,
-    Extension(caller): Extension<Caller>,
-    Json(body): Json<OfflineTokenBody>,
-) -> Response {
-    if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if let Err(refused) = caller.master_admin().await {
-        return refused;
-    }
-    let Some(instance_id) = parse_instance_id(&body.instance_id) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "instanceId must be a valid UUID"})),
-        )
-            .into_response();
-    };
-    let Some(kp) = state.signing_key.as_deref() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": OFFLINE_TOKEN_UNAVAILABLE_ERROR })),
-        )
-            .into_response();
-    };
-    let mut guard = state.licenses.write();
-    let Some(rec) = guard.get_mut(&id) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let now = Utc::now();
-    if !is_license_live(rec.expires_at, now) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": OFFLINE_TOKEN_EXPIRED_ERROR })),
-        )
-            .into_response();
-    }
-    let claims = record_claims(rec, Some(instance_id.clone()), body.environment, now);
-    let (_kid, token) = sign_license_token(kp, claims);
-    // Record OfflineTokenIssued activity without logging the raw token!
-    rec.activity_log
-        .push(format!("{OFFLINE_TOKEN_ISSUED_ACTIVITY}{instance_id}"));
-
-    (
-        StatusCode::OK,
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({ "licenseToken": token })),
-    )
-        .into_response()
-}
-
-async fn send_license_email_handler(
-    State(state): State<Arc<LicenseApiState>>,
-    AxumPath(id): AxumPath<String>,
-    Extension(caller): Extension<Caller>,
-) -> Response {
-    if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if let Err(refused) = caller.master_admin().await {
-        return refused;
-    }
-    let mut guard = state.licenses.write();
-    let Some(rec) = guard.get_mut(&id) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    rec.activity_log.push("LicenseEmailSent".to_string());
-    (StatusCode::OK, Json(serde_json::json!({ "sent": true }))).into_response()
-}
-
-async fn revoke_page_links_handler(
-    State(state): State<Arc<LicenseApiState>>,
-    AxumPath(id): AxumPath<String>,
-    Extension(caller): Extension<Caller>,
-) -> Response {
-    if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if let Err(refused) = caller.master_admin().await {
-        return refused;
-    }
-    let mut guard = state.licenses.write();
-    let Some(rec) = guard.get_mut(&id) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let mut revoked = 0usize;
-    for flag in rec.portal_tokens.values_mut() {
-        if !*flag {
-            *flag = true;
-            revoked += 1;
-        }
-    }
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({ "revokedCount": revoked })),
-    )
-        .into_response()
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PortalTokenBody {
-    token: String,
-    #[serde(default)]
-    instance_id: Option<String>,
-}
-
 pub(crate) fn no_store_json(status: StatusCode, body: serde_json::Value) -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     (status, headers, Json(body)).into_response()
-}
-
-async fn license_page_details(
-    State(state): State<Arc<LicenseApiState>>,
-    headers: HeaderMap,
-    ClientPeer(peer): ClientPeer,
-    Json(body): Json<PortalTokenBody>,
-) -> Response {
-    if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if let Some(refusal) = license_server_refusal(
-        &state,
-        LicenseServerRateLimitBucket::LicensePage,
-        Some(&body.token),
-        &headers,
-        peer,
-    )
-    .await
-    {
-        return refusal;
-    }
-    let token_hash = LicenseServerRateLimiter::hash_key(&body.token);
-    let guard = state.licenses.read();
-    let Some(rec) = guard
-        .values()
-        .find(|r| r.portal_tokens.get(&token_hash) == Some(&false))
-    else {
-        return no_store_json(
-            StatusCode::NOT_FOUND,
-            serde_json::json!({"error": "Not found"}),
-        );
-    };
-    no_store_json(
-        StatusCode::OK,
-        serde_json::json!({
-            "companyName": rec.company_name,
-            "userLimit": rec.user_limit,
-            "isEvaluation": rec.is_evaluation,
-            "features": rec.features,
-            "expiresAt": rec.expires_at,
-        }),
-    )
-}
-
-async fn license_page_key(
-    State(state): State<Arc<LicenseApiState>>,
-    headers: HeaderMap,
-    ClientPeer(peer): ClientPeer,
-    Json(body): Json<PortalTokenBody>,
-) -> Response {
-    if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if let Some(refusal) = license_server_refusal(
-        &state,
-        LicenseServerRateLimitBucket::LicensePage,
-        Some(&body.token),
-        &headers,
-        peer,
-    )
-    .await
-    {
-        return refusal;
-    }
-    let token_hash = LicenseServerRateLimiter::hash_key(&body.token);
-    let guard = state.licenses.read();
-    let Some(rec) = guard
-        .values()
-        .find(|r| r.portal_tokens.get(&token_hash) == Some(&false))
-    else {
-        return no_store_json(
-            StatusCode::NOT_FOUND,
-            serde_json::json!({"error": "Not found"}),
-        );
-    };
-    no_store_json(
-        StatusCode::OK,
-        serde_json::json!({ "licenseKey": rec.license_key }),
-    )
-}
-
-async fn license_page_offline_token(
-    State(state): State<Arc<LicenseApiState>>,
-    headers: HeaderMap,
-    ClientPeer(peer): ClientPeer,
-    Json(body): Json<PortalTokenBody>,
-) -> Response {
-    if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let now = Utc::now();
-    if let Some(refusal) = license_server_refusal(
-        &state,
-        LicenseServerRateLimitBucket::LicensePage,
-        Some(&body.token),
-        &headers,
-        peer,
-    )
-    .await
-    {
-        return refusal;
-    }
-    let Some(ref raw_instance_id) = body.instance_id else {
-        return no_store_json(
-            StatusCode::BAD_REQUEST,
-            serde_json::json!({"error": "instanceId is required"}),
-        );
-    };
-    let Some(inst_id) = parse_instance_id(raw_instance_id) else {
-        return no_store_json(
-            StatusCode::BAD_REQUEST,
-            serde_json::json!({"error": "instanceId must be a valid UUID"}),
-        );
-    };
-    let token_hash = LicenseServerRateLimiter::hash_key(&body.token);
-    let mut guard = state.licenses.write();
-    let Some(rec) = guard
-        .values_mut()
-        .find(|r| r.portal_tokens.get(&token_hash) == Some(&false))
-    else {
-        return no_store_json(
-            StatusCode::NOT_FOUND,
-            serde_json::json!({"error": "Not found"}),
-        );
-    };
-    // `assertMaySelfServeInstance`: the installations offline tokens were
-    // issued for, by anyone, bound how many more the link can add.
-    let installations: BTreeSet<&str> = rec
-        .activity_log
-        .iter()
-        .filter_map(|entry| entry.strip_prefix(OFFLINE_TOKEN_ISSUED_ACTIVITY))
-        .collect();
-    let known = installations.contains(inst_id.as_str());
-    let count = installations.len();
-    if !known && count >= MAX_SELF_SERVED_OFFLINE_INSTALLATIONS {
-        return no_store_json(
-            StatusCode::BAD_REQUEST,
-            serde_json::json!({ "error": format!(
-                "This license has offline license tokens for {count} installations already. To add another installation, write to sales@oneuptime.com."
-            ) }),
-        );
-    }
-    let Some(kp) = state.signing_key.as_deref() else {
-        return no_store_json(
-            StatusCode::BAD_REQUEST,
-            serde_json::json!({ "error": OFFLINE_TOKEN_UNAVAILABLE_ERROR }),
-        );
-    };
-    if !is_license_live(rec.expires_at, now) {
-        return no_store_json(
-            StatusCode::BAD_REQUEST,
-            serde_json::json!({ "error": OFFLINE_TOKEN_EXPIRED_ERROR }),
-        );
-    }
-    let (_kid, tok) = sign_license_token(kp, record_claims(rec, Some(inst_id.clone()), None, now));
-    rec.activity_log
-        .push(format!("{OFFLINE_TOKEN_ISSUED_ACTIVITY}{inst_id}"));
-    no_store_json(StatusCode::OK, serde_json::json!({ "licenseToken": tok }))
-}
-
-#[derive(Debug, Deserialize)]
-struct RequestLinkBody {
-    email: String,
-}
-
-async fn license_page_request_link(
-    State(state): State<Arc<LicenseApiState>>,
-    headers: HeaderMap,
-    ClientPeer(peer): ClientPeer,
-    Json(body): Json<RequestLinkBody>,
-) -> Response {
-    if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if let Some(refusal) = license_server_refusal(
-        &state,
-        LicenseServerRateLimitBucket::LicensePage,
-        None,
-        &headers,
-        peer,
-    )
-    .await
-    {
-        return refusal;
-    }
-    let email = body.email.trim().to_ascii_lowercase();
-    if is_valid_email(&email) {
-        if let Some(refusal) = state
-            .rate_limiter
-            .license_page_link_email_refusal(&headers, peer, &email)
-            .await
-        {
-            return refusal;
-        }
-    }
-    // Always respond identically regardless of email presence (anti-enumeration).
-    no_store_json(
-        StatusCode::OK,
-        serde_json::json!({
-            "message": "If an enterprise license is associated with this email, a fresh access link has been sent."
-        }),
-    )
 }
 
 /// An installation's instance id as `parseInstanceId` reads it: trimmed and
@@ -3258,45 +2457,6 @@ pub(crate) const OFFLINE_TOKEN_EXPIRED_ERROR: &str =
 /// What `LicenseSigner.getOfflineUnavailableMessage` answers when this server
 /// has no signing key: the legacy token cannot be verified offline.
 pub(crate) const OFFLINE_TOKEN_UNAVAILABLE_ERROR: &str = "Offline license tokens need EdDSA license signing, which is not configured on this server: ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY is not set. Set ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY to an Ed25519 key that this release trusts.";
-
-/// A token for `rec`, or none without a signing key or once the license is not live.
-fn sign_record_token(
-    signing_key: Option<&Ed25519KeyPair>,
-    rec: &ManagedLicenseRecord,
-    instance_id: Option<String>,
-    now: DateTime<Utc>,
-) -> Option<String> {
-    let kp = signing_key.filter(|_| is_license_live(rec.expires_at, now))?;
-    Some(sign_license_token(kp, record_claims(rec, instance_id, None, now)).1)
-}
-
-/// The claims a token for `rec` carries (`LicenseSigner.buildClaims`).
-fn record_claims(
-    rec: &ManagedLicenseRecord,
-    instance_id: Option<String>,
-    environment: Option<LicenseEnvironment>,
-    now: DateTime<Utc>,
-) -> LicenseTokenClaims {
-    LicenseTokenClaims {
-        iss: LICENSE_TOKEN_ISSUER.to_string(),
-        aud: LICENSE_TOKEN_AUDIENCE.to_string(),
-        sub: rec.id.clone(),
-        license_key: rec.license_key.clone(),
-        company_name: rec.company_name.clone(),
-        user_limit: rec.user_limit,
-        is_evaluation: rec.is_evaluation,
-        features: rec.features.clone(),
-        exp: rec.expires_at.timestamp(),
-        iat: Some(now.timestamp()),
-        instance_id,
-        environment,
-        can_be_white_labelled: if rec.can_be_white_labelled {
-            Some(true)
-        } else {
-            None
-        },
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -3739,5 +2899,107 @@ mod tests {
         );
         assert!(provider.key_ring().keys.is_empty());
         assert!(provider.cached_snapshot().is_none());
+    }
+
+    #[tokio::test]
+    async fn license_features_pem_declarative_seat_and_rate_limiter_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Every EnterpriseFeature round-trips cleanly; retired "sso" is rejected.
+        for wire in [
+            "*",
+            "scim",
+            "team-compliance",
+            "audit-logs",
+            "instance-health",
+            "telemetry-retention",
+            "custom-roles",
+            "ip-allowlists",
+            "status-page-branding",
+            "status-page-access-controls",
+            "backups",
+            "custom-notification-channels",
+            "session-length",
+            "help-and-support",
+        ] {
+            let parsed = EnterpriseFeature::parse(wire).ok_or("known feature must parse")?;
+            assert_eq!(parsed.as_str(), wire);
+        }
+        assert_eq!(EnterpriseFeature::parse("sso"), None);
+
+        // PEM parser rejects private key, missing block, invalid base64, and bad DER;
+        // key ring rejects thumbprint mismatch.
+        assert!(parse_ed25519_spki_pem(
+            "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----"
+        )
+        .is_err());
+        assert!(parse_ed25519_spki_pem("not a pem at all").is_err());
+        assert!(parse_ed25519_spki_pem(
+            "-----BEGIN PUBLIC KEY-----\n!!!\n-----END PUBLIC KEY-----"
+        )
+        .is_err());
+        assert!(parse_ed25519_spki_pem(
+            "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----"
+        )
+        .is_err());
+        let mut ring = TrustedLicenseKeyRing::empty();
+        assert!(ring
+            .insert_verified_pem("wrong-kid", PRODUCTION_LICENSE_PUBLIC_KEY_PEM)
+            .is_err());
+
+        // ClientPeer extractor handles both present and absent ConnectInfo.
+        let req_without = axum::http::Request::builder().uri("/").body(())?;
+        let (mut parts_without, ()) = req_without.into_parts();
+        let peer_without = ClientPeer::from_request_parts(&mut parts_without, &()).await;
+        assert_eq!(peer_without.ok().and_then(|p| p.0), None);
+        let addr: SocketAddr = "127.0.0.1:8443".parse()?;
+        let mut req_with = axum::http::Request::builder().uri("/").body(())?;
+        req_with.extensions_mut().insert(ConnectInfo(addr));
+        let (mut parts_with, ()) = req_with.into_parts();
+        let peer_with = ClientPeer::from_request_parts(&mut parts_with, &()).await;
+        assert_eq!(peer_with.ok().and_then(|p| p.0), Some(addr.ip()));
+
+        // LicenseServerRateLimiter logs invalid env overrides and first refusal in window.
+        let env = EnvSource::from_pairs([
+            (
+                "ENTERPRISE_LICENSE_VALIDATE_RATE_LIMIT_WINDOW_SECONDS",
+                "not-a-number",
+            ),
+            (
+                "ENTERPRISE_LICENSE_VALIDATE_RATE_LIMIT_PER_LICENSE_KEY_PER_WINDOW",
+                "1",
+            ),
+            (
+                "ENTERPRISE_LICENSE_VALIDATE_RATE_LIMIT_PER_IP_PER_WINDOW",
+                "10",
+            ),
+        ]);
+        let limiter = LicenseServerRateLimiter::from_env(
+            Arc::new(ou_cache::LocalCacheBackend::new(64)),
+            &env,
+        );
+        assert!(matches!(
+            limiter
+                .consume(
+                    LicenseServerRateLimitBucket::Validate,
+                    Some("lic-key-1"),
+                    Some("203.0.113.10")
+                )
+                .await,
+            RateLimitDecision::Allowed
+        ));
+        assert!(matches!(
+            limiter
+                .consume(
+                    LicenseServerRateLimitBucket::Validate,
+                    Some("lic-key-1"),
+                    Some("203.0.113.10")
+                )
+                .await,
+            RateLimitDecision::RateLimited {
+                is_first_rejection_in_window: true,
+                ..
+            }
+        ));
+        Ok(())
     }
 }

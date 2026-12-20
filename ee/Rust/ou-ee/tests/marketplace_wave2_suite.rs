@@ -36,8 +36,7 @@ use ou_ee::cloud_marketplace_adapters::{
 };
 use ou_ee::cloud_marketplace_apis::{AwsSellerApi, AzureSaasApi};
 use ou_ee::marketplace::{
-    build_cloud_marketplace_api_router, build_pg_cloud_marketplace_api_router,
-    CloudMarketplaceKind, CloudMarketplaceState, CompleteClaimError,
+    build_pg_cloud_marketplace_api_router, CloudMarketplaceKind, CompleteClaimError,
     HttpMarketplacePurchaseResolver, MarketplacePurchaseResolver, MarketplaceTokenRefusal,
     OidcJwtVerifier, OidcVerifyError, PgCloudMarketplaceState, PgMarketplaceStore,
     ResolvedMarketplacePurchase, SelfHostedUsageStore, AZURE_MARKETPLACE_API_RESOURCE_ID,
@@ -48,7 +47,6 @@ use ou_ee::marketplace_api::{
     GoogleServiceAccountKey, MARKETPLACE_HTTP_TIMEOUT,
 };
 use ou_ee::pg_marketplace::{LinkTarget, PurchaseLink};
-use parking_lot::RwLock;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -1715,67 +1713,6 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
         .await?
         .0,
         StatusCode::INTERNAL_SERVER_ERROR
-    );
-
-    // ---- 6. In-Memory CloudMarketplaceState Second-Claim Refusal (409 Conflict) ----
-    let mem_state = Arc::new(CloudMarketplaceState {
-        is_billing_enabled: true,
-        public_origin: "https://oneuptime.test".to_string(),
-        microsoft_sign_in_configured: false,
-        aws_events_secret: "s".to_string(),
-        azure_webhook_bearer: "b".to_string(),
-        gcp_events_bearer: "g".to_string(),
-        vercel_configured: false,
-        vercel_oidc_token: "v".to_string(),
-        vercel_webhook_secret: "vs".to_string(),
-        require_two_factor_for_master_admins: true,
-        purchase_resolver: Arc::new(StaticResolver("mem-purchase-1".to_string())),
-        claims: RwLock::new(HashMap::new()),
-        project_usage: RwLock::new(HashMap::new()),
-        vercel_installations: RwLock::new(HashMap::new()),
-        vercel_idempotency: RwLock::new(HashMap::new()),
-    });
-    let mem_app = build_cloud_marketplace_api_router(mem_state, ids.auth());
-    let (st, mhdrs, _) = send(
-        &mem_app,
-        "POST",
-        "/marketplace/aws/register",
-        &[],
-        Some(b"x-amzn-marketplace-token=t".to_vec()),
-        Some("application/x-www-form-urlencoded"),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
-    let mtok = extract_cookie_token(&mhdrs).ok_or("no mem cookie")?;
-    let mcookie: Header = (
-        "cookie",
-        Box::leak(format!("{MARKETPLACE_CLAIM_COOKIE}={mtok}").into_boxed_str()),
-    );
-    assert_eq!(
-        send(
-            &mem_app,
-            "POST",
-            "/marketplace/purchase/complete",
-            &[buyer, mcookie],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
-            &mem_app,
-            "POST",
-            "/marketplace/purchase/complete",
-            &[buyer, mcookie],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::CONFLICT
     );
 
     Ok(())

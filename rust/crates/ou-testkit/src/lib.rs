@@ -152,6 +152,17 @@ fn with_database(admin_url: &str, database: &str) -> Result<String, TestkitError
     Ok(url.to_string())
 }
 
+fn create_database_statement(name: &str, template: Option<&str>) -> String {
+    match template {
+        Some(template) => format!(
+            "CREATE DATABASE {} TEMPLATE {} STRATEGY WAL_LOG",
+            quote_pg_ident(name),
+            quote_pg_ident(template)
+        ),
+        None => format!("CREATE DATABASE {}", quote_pg_ident(name)),
+    }
+}
+
 /// A PostgreSQL database of a test's own, dropped with the fixture.
 #[derive(Debug)]
 pub struct TestPgDatabase {
@@ -186,14 +197,7 @@ impl TestPgDatabase {
     /// `template`.
     pub async fn create_on(admin_url: &str, template: Option<&str>) -> Result<Self, TestkitError> {
         let name = unique_name("ou_test");
-        let statement = match template {
-            Some(template) => format!(
-                "CREATE DATABASE {} TEMPLATE {} STRATEGY FILE_COPY",
-                quote_pg_ident(&name),
-                quote_pg_ident(template)
-            ),
-            None => format!("CREATE DATABASE {}", quote_pg_ident(&name)),
-        };
+        let statement = create_database_statement(&name, template);
         let url = with_database(admin_url, &name)?;
         execute_admin_with_retry(admin_url, &statement).await?;
         Ok(Self {
@@ -576,6 +580,122 @@ mod tests {
             execute_admin(&admin_url, "CREATE DATABASE \"\"").await,
             Err(TestkitError::Postgres(_))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn template_clone_statement_uses_wal_log_strategy() {
+        assert_eq!(
+            create_database_statement("ou_test_1", Some("ou_tpl_abc")),
+            r#"CREATE DATABASE "ou_test_1" TEMPLATE "ou_tpl_abc" STRATEGY WAL_LOG"#
+        );
+        assert_eq!(
+            create_database_statement("ou_test_1", None),
+            r#"CREATE DATABASE "ou_test_1""#
+        );
+    }
+
+    #[tokio::test]
+    async fn template_clones_with_wal_log_support_concurrent_clones(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let template = or_skip!(TestPgDatabase::create_empty().await?);
+        let admin_url = template.admin_url().to_string();
+        let template_name = template.name().to_string();
+
+        let seed_pool = template.connect().await?;
+        sqlx::query("CREATE TABLE cloned_check (id integer PRIMARY KEY)")
+            .execute(&seed_pool)
+            .await?;
+        sqlx::query("INSERT INTO cloned_check (id) VALUES (42)")
+            .execute(&seed_pool)
+            .await?;
+        seed_pool.close().await;
+
+        let mut tasks = Vec::new();
+        for _ in 0..4 {
+            let admin = admin_url.clone();
+            let tpl = template_name.clone();
+            tasks.push(tokio::spawn(async move {
+                let db = TestPgDatabase::create_on(&admin, Some(&tpl)).await?;
+                let pool = db.connect().await?;
+                let val: i32 = sqlx::query_scalar("SELECT id FROM cloned_check")
+                    .fetch_one(&pool)
+                    .await?;
+                pool.close().await;
+                drop(db);
+                Ok::<i32, TestkitError>(val)
+            }));
+        }
+        for task in tasks {
+            assert_eq!(task.await??, 42);
+        }
+        drop(template);
+        Ok(())
+    }
+
+    /// Holds consolidated crates to one integration test binary (`tests/integration/main.rs`)
+    /// so Rust Test's instrumented coverage job does not run out of disk building hundreds of
+    /// separately linked test binaries (#15509).
+    #[test]
+    fn integration_test_binaries_are_consolidated() -> Result<(), Box<dyn std::error::Error>> {
+        let rust_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(std::path::Path::parent)
+            .ok_or("ou-testkit lives under rust/crates/")?;
+
+        // Individual top-level `tests/*.rs` binaries pinned by external CI workflows or scripts.
+        let pinned_standalone = [
+            ("ou-ingest", "host_collector_install_sends_data.rs"),
+            ("ou-tz", "british_columbia.rs"),
+        ];
+
+        let mut violations = Vec::new();
+        for dir_name in ["crates", "bins"] {
+            let group_dir = rust_root.join(dir_name);
+            let Ok(entries) = std::fs::read_dir(&group_dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let crate_name = entry.file_name().to_string_lossy().to_string();
+                let tests_dir = entry.path().join("tests");
+                if !tests_dir.is_dir() {
+                    continue;
+                }
+                let has_consolidated = tests_dir.join("integration").join("main.rs").is_file();
+                let mut stray: Vec<String> = Vec::new();
+                for item in std::fs::read_dir(&tests_dir)?.flatten() {
+                    let path = item.path();
+                    if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                        let fname = item.file_name().to_string_lossy().to_string();
+                        if pinned_standalone.contains(&(crate_name.as_str(), fname.as_str())) {
+                            continue;
+                        }
+                        stray.push(fname);
+                    }
+                }
+                stray.sort();
+                if has_consolidated && !stray.is_empty() {
+                    violations.push(format!(
+                        "{crate_name} already consolidates tests in tests/integration/main.rs; \
+                         move {} into tests/integration/ and declare `mod ...;` in tests/integration/main.rs",
+                        stray.join(", ")
+                    ));
+                } else if !has_consolidated && stray.len() > 3 {
+                    violations.push(format!(
+                        "{crate_name} has {} top-level tests/*.rs binaries ({}); \
+                         consolidate them under tests/integration/main.rs (#15509)",
+                        stray.len(),
+                        stray.join(", ")
+                    ));
+                }
+            }
+        }
+        violations.sort();
+        assert!(
+            violations.is_empty(),
+            "Unconsolidated Rust integration test binaries found (#15509):\n{}",
+            violations.join("\n")
+        );
         Ok(())
     }
 

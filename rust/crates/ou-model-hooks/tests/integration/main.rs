@@ -1,0 +1,32 @@
+//! Consolidated integration tests for `ou-model-hooks` (#15509).
+
+mod account_writes;
+mod alert_episode_feed;
+mod alert_feed;
+mod api_key_grant_ceiling;
+mod authz_reads_and_writes;
+mod base_class_hooks;
+mod cloud_cost_report_hooks;
+mod cloud_hooks;
+mod core_table_hooks;
+mod data_pipeline_owner_rules;
+mod discovered_names;
+mod feed;
+mod incident_episode_feed;
+mod incident_feed;
+mod monitor_owner_feeds;
+mod not_null_columns_on_create;
+mod owner_feeds;
+mod owner_picks;
+mod resource_ai_access;
+mod resource_defaults;
+mod resource_feeds;
+mod resource_rules_on_create;
+mod service_reference_hooks;
+mod settings_change_log;
+mod state_guards;
+mod state_list_hooks;
+mod unique_names_on_rename;
+mod user_session_ends;
+mod webauthn_dashboard_form_runbook_hooks;
+mod xcp_ng_pool_events_postgres;

@@ -9,7 +9,6 @@ members = [
     "crates/ou-dsym",
     "crates/ou-i18n",
     "crates/ou-ical",
-    "crates/ou-geoip",
     "crates/ou-tz",
     "crates/ou-network-events",
     "crates/ou-http-kit",
@@ -23,7 +22,6 @@ members = [
     "crates/ou-analytics-api",
     "crates/ou-base-api",
     "crates/ou-jobs",
-    "crates/ou-harness",
     "crates/ou-home",
     "crates/ou-agent",
     "crates/ou-cli",
@@ -130,7 +128,6 @@ hyper-util = { version = "0.1", features = ["tokio", "server-auto", "http1", "ht
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-fat", "perf-inline"] }
 jiff-tzdb = "1.0"
 ruzstd = "0.8"
-maxminddb = "0.33"
 md-5 = "0.10"
 minijinja = { version = "2", features = ["builtins", "json", "loop_controls", "macros", "urlencode"] }
 moka = { version = "0.12", features = ["future"] }

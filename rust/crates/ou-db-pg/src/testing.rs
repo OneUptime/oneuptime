@@ -14,6 +14,9 @@
 //! the helpers return `None` and the test skips, unless
 //! `OU_TEST_REQUIRE_SERVICES=1`.
 
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
 use crate::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
     WorkspaceChannelsCreated, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany,
@@ -183,12 +186,26 @@ pub async fn fresh_database_on(
     match admin_url {
         Some(admin_url) => {
             let template = template_for(&admin_url, baseline, migrations).await?;
-            Ok(Some(
-                TestPgDatabase::create_on(&admin_url, Some(&template)).await?,
-            ))
+            match TestPgDatabase::create_on(&admin_url, Some(&template)).await {
+                Ok(db) => Ok(Some(db)),
+                Err(TestkitError::Postgres(err)) if is_missing_template(&err.to_string()) => {
+                    ready_templates()
+                        .lock()
+                        .remove(&(admin_url.clone(), template));
+                    let rebuilt = template_for(&admin_url, baseline, migrations).await?;
+                    Ok(Some(
+                        TestPgDatabase::create_on(&admin_url, Some(&rebuilt)).await?,
+                    ))
+                }
+                Err(err) => Err(err.into()),
+            }
         }
         None => Ok(None),
     }
+}
+
+fn is_missing_template(message: &str) -> bool {
+    message.contains("does not exist")
 }
 
 /// `fresh_database`, with a pool of connections to it.
@@ -223,18 +240,36 @@ pub async fn baseline_template(admin_url: &str) -> Result<String, TestingError> 
     template_for(admin_url, Baseline::embedded()?, &rust_schema_migrations()).await
 }
 
+static READY_TEMPLATES: OnceLock<Mutex<HashSet<(String, String)>>> = OnceLock::new();
+
+fn ready_templates() -> &'static Mutex<HashSet<(String, String)>> {
+    READY_TEMPLATES.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
 /// The name of the template holding `baseline`, then `migrations`, on the
 /// server `admin_url` names, built first if it is not there. Processes that
 /// start at once take turns at building it, under an advisory lock of the
-/// admin database.
+/// admin database. Once the template exists and is locked against direct
+/// connections (`ALLOW_CONNECTIONS false`), subsequent calls skip the
+/// advisory lock.
 pub async fn template_for(
     admin_url: &str,
     baseline: &Baseline,
     migrations: &[SqlMigration],
 ) -> Result<String, TestingError> {
     let template = template_name(baseline, migrations);
+    let cache_key = (admin_url.to_string(), template.clone());
+    if ready_templates().lock().contains(&cache_key) {
+        return Ok(template);
+    }
 
     let mut admin = PgConnection::connect(admin_url).await?;
+    if template_is_ready(&mut admin, &template).await? {
+        let _ = admin.close().await;
+        ready_templates().lock().insert(cache_key);
+        return Ok(template);
+    }
+
     let lock_key = template_lock_key(&template);
     sqlx::query("SELECT pg_advisory_lock($1)")
         .bind(lock_key)
@@ -247,7 +282,19 @@ pub async fn template_for(
         .execute(&mut admin)
         .await;
     let _ = admin.close().await;
-    built.map(|()| template)
+    built.map(|()| {
+        ready_templates().lock().insert(cache_key);
+        template
+    })
+}
+
+async fn template_is_ready(admin: &mut PgConnection, template: &str) -> Result<bool, TestingError> {
+    let allow_conn: Option<bool> =
+        sqlx::query_scalar("SELECT datallowconn FROM pg_database WHERE datname = $1")
+            .bind(template)
+            .fetch_optional(&mut *admin)
+            .await?;
+    Ok(allow_conn == Some(false))
 }
 
 /// How [`template_for`] makes a template, in its name: the baseline, then the migrations' statements,
@@ -280,12 +327,22 @@ async fn build_template_unless_there(
     migrations: &[SqlMigration],
     template: &str,
 ) -> Result<(), TestingError> {
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
+    let allow_conn: Option<bool> =
+        sqlx::query_scalar("SELECT datallowconn FROM pg_database WHERE datname = $1")
             .bind(template)
-            .fetch_one(&mut *admin)
+            .fetch_optional(&mut *admin)
             .await?;
-    if exists {
+    if let Some(allow_conn) = allow_conn {
+        if allow_conn {
+            execute_admin(
+                admin_url,
+                &format!(
+                    "ALTER DATABASE {} WITH ALLOW_CONNECTIONS false",
+                    quote_pg_ident(template)
+                ),
+            )
+            .await?;
+        }
         return Ok(());
     }
 
@@ -318,20 +375,22 @@ async fn build_template_unless_there(
         execute_admin(admin_url, &drop).await?;
         return Err(err);
     }
+    // Disallow connections BEFORE renaming into place, so no session can ever
+    // connect to the published template name and queue concurrent clones behind
+    // a RowExclusiveLock.
+    execute_admin(
+        admin_url,
+        &format!(
+            "ALTER DATABASE {} WITH ALLOW_CONNECTIONS false",
+            quote_pg_ident(&building)
+        ),
+    )
+    .await?;
     execute_admin(
         admin_url,
         &format!(
             "ALTER DATABASE {} RENAME TO {}",
             quote_pg_ident(&building),
-            quote_pg_ident(template)
-        ),
-    )
-    .await?;
-    // Nobody connects to it, so copying it never waits for a session to end.
-    execute_admin(
-        admin_url,
-        &format!(
-            "ALTER DATABASE {} WITH ALLOW_CONNECTIONS false",
             quote_pg_ident(template)
         ),
     )
@@ -444,6 +503,29 @@ CREATE TABLE public.{} (id integer);
         assert_eq!(migrations, 1);
         pool.close().await;
         drop(db);
+
+        // Template must disallow direct connections so no session can block clones.
+        let mut admin = PgConnection::connect(&admin_url).await?;
+        let allow_conn: bool =
+            sqlx::query_scalar("SELECT datallowconn FROM pg_database WHERE datname = $1")
+                .bind(&template)
+                .fetch_one(&mut admin)
+                .await?;
+        assert!(
+            !allow_conn,
+            "template {template} must set datallowconn=false"
+        );
+        admin.close().await?;
+
+        // Dropping a cached template externally is healed on the next fresh_database_on call.
+        execute_admin(
+            &admin_url,
+            &format!("DROP DATABASE {}", quote_pg_ident(&template)),
+        )
+        .await?;
+        let healed = fresh_database_on(Some(admin_url.clone()), &baseline, &[]).await?;
+        drop(healed);
+
         execute_admin(
             &admin_url,
             &format!("DROP DATABASE {}", quote_pg_ident(&template)),

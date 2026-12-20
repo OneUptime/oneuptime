@@ -12,7 +12,6 @@ workspace = true
 async-trait.workspace = true
 axum.workspace = true
 chrono.workspace = true
-futures.workspace = true
 hex.workspace = true
 ou-admin = { version = "18.8.0", path = "../ou-admin" }
 ou-ai = { version = "18.8.0", path = "../ou-ai" }
@@ -66,6 +65,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+futures.workspace = true
 http-body-util.workspace = true
 # The Database Agent's own client, for the conversation it has with the server.
 ou-agent.workspace = true
