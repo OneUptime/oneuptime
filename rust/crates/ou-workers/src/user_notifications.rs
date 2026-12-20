@@ -71,7 +71,7 @@ use ou_notifications::sending_health::{
     ProjectSendingOutcome, ProjectSendingPart, ServerSendingChannel, ServerSendingOutcome,
 };
 use ou_notifications::slack::{
-    build_slack_blocks, slack_failure_reason, SlackBlockInput, SlackClient,
+    build_slack_blocks, slack_failure_reason, BuiltSlackBlocks, SlackBlockInput, SlackClient,
 };
 use ou_notifications::smtp_egress::{HostResolver, SystemResolver};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
@@ -3703,6 +3703,30 @@ impl ChannelDispatcher {
         markdown_message: &str,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
+        self.send_workspace_dm_with_blocks(
+            workspace_type,
+            target_channel_or_user,
+            title,
+            markdown_message,
+            None,
+            about,
+        )
+        .await
+    }
+
+    /// [`Self::send_workspace_dm`], sending pre-built Slack Block Kit / Microsoft Teams Adaptive
+    /// Card payloads (such as approval buttons) when `dm_blocks` is provided, and keeping the sent
+    /// message in `"WorkspaceLiveMessage"` when `dm_blocks.live_message_key` is set so later
+    /// refreshes edit it in place.
+    pub async fn send_workspace_dm_with_blocks(
+        &self,
+        workspace_type: &str,
+        target_channel_or_user: &str,
+        title: &str,
+        markdown_message: &str,
+        dm_blocks: Option<&WorkspaceDirectMessageBlocks>,
+        about: &NotificationAbout,
+    ) -> ChannelDeliveryOutcome {
         // A workspace the counts have no channel for is not counted (`getDeliveryChannel`).
         let channel = workspace_delivery_channel(workspace_type);
         // To one person, through the workspace's own service (`WorkspaceUserNotificationService`).
@@ -3717,6 +3741,7 @@ impl ChannelDispatcher {
                 target_channel_or_user,
                 title,
                 markdown_message,
+                dm_blocks,
                 about,
                 &mut delivery,
             )
@@ -3734,6 +3759,7 @@ impl ChannelDispatcher {
         target_channel_or_user: &str,
         title: &str,
         markdown_message: &str,
+        dm_blocks: Option<&WorkspaceDirectMessageBlocks>,
         about: &NotificationAbout,
         delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
@@ -3748,10 +3774,12 @@ impl ChannelDispatcher {
             };
         };
 
+        let mut kept_dm_target: Option<(String, String, Option<String>, Option<String>)> = None;
+
         let send_res: Result<(Option<String>, String), String> = match workspace_type {
             "Slack" => {
-                let token_row: Option<String> = sqlx::query_scalar(
-                    r#"SELECT "authToken" FROM "WorkspaceProjectAuthToken"
+                let token_row: Option<(String, Option<String>)> = sqlx::query_as(
+                    r#"SELECT "authToken", "workspaceProjectId" FROM "WorkspaceProjectAuthToken"
                        WHERE "projectId" = $1 AND "workspaceType" = 'Slack'
                          AND "deletedAt" IS NULL
                        ORDER BY "createdAt" DESC LIMIT 1"#,
@@ -3759,43 +3787,64 @@ impl ChannelDispatcher {
                 .bind(project_id)
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(|e| e.to_string())
                 .ok()
                 .flatten();
-                match self.decrypt_secret(token_row) {
+                let workspace_project_id = token_row.as_ref().and_then(|(_, wpid)| wpid.clone());
+                match self.decrypt_secret(token_row.map(|(tok, _)| tok)) {
                     Some(auth_token) => {
                         let empty_uploads = HashMap::new();
-                        let built = build_slack_blocks(
-                            &[SlackBlockInput::Markdown(markdown_message.to_string())],
-                            &empty_uploads,
-                            false,
-                        );
-                        self.slack_client
+                        let (fallback_text, built) = match dm_blocks {
+                            Some(custom) => (
+                                custom.notification_text.as_str(),
+                                BuiltSlackBlocks {
+                                    blocks: custom.slack_blocks.clone(),
+                                    blocks_without_images: custom.slack_blocks.clone(),
+                                },
+                            ),
+                            None => (
+                                markdown_message,
+                                build_slack_blocks(
+                                    &[SlackBlockInput::Markdown(markdown_message.to_string())],
+                                    &empty_uploads,
+                                    false,
+                                ),
+                            ),
+                        };
+                        match self
+                            .slack_client
                             .chat_post_message(
                                 &auth_token,
                                 target_channel_or_user,
-                                markdown_message,
+                                fallback_text,
                                 &built,
                                 None,
                             )
                             .await
-                            .map(|res| {
-                                (
+                        {
+                            Ok(res) => {
+                                kept_dm_target = Some((
+                                    res.channel.clone(),
+                                    res.ts.clone(),
+                                    workspace_project_id,
+                                    None,
+                                ));
+                                Ok((
                                     Some(res.ts.clone()),
                                     format!("Slack message sent ({}).", res.ts),
-                                )
-                            })
-                            .map_err(|e| {
+                                ))
+                            }
+                            Err(e) => {
                                 delivery.set_failure_reason(slack_failure_reason(&e));
-                                e.to_string()
-                            })
+                                Err(e.to_string())
+                            }
+                        }
                     }
                     None => Err("Slack workspace token is not configured.".to_string()),
                 }
             }
             "MicrosoftTeams" => {
-                let token_row: Option<(String, Value)> = sqlx::query_as(
-                    r#"SELECT "authToken", "miscData" FROM "WorkspaceProjectAuthToken"
+                let token_row: Option<(String, Value, Option<String>)> = sqlx::query_as(
+                    r#"SELECT "authToken", "miscData", "workspaceProjectId" FROM "WorkspaceProjectAuthToken"
                        WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams'
                          AND "deletedAt" IS NULL
                        ORDER BY "createdAt" DESC LIMIT 1"#,
@@ -3806,7 +3855,7 @@ impl ChannelDispatcher {
                 .ok()
                 .flatten();
                 match token_row {
-                    Some((raw_token, misc)) => {
+                    Some((raw_token, misc, workspace_project_id)) => {
                         let service_url = misc.get("serviceUrl").and_then(Value::as_str);
                         let tenant_id = misc
                             .get("tenantId")
@@ -3902,27 +3951,61 @@ impl ChannelDispatcher {
                                     };
 
                                 match conversation_id_res {
-                                    Ok(conv_id) => self
-                                        .teams_client
-                                        .send_proactive_card(
-                                            service_url,
-                                            &conv_id,
-                                            &bot_token,
-                                            title,
-                                            markdown_message,
-                                            &[],
-                                        )
-                                        .await
-                                        .map(|res| {
-                                            (
-                                                Some(res.activity_id.clone()),
-                                                format!(
-                                                    "Microsoft Teams message sent ({}).",
-                                                    res.activity_id
-                                                ),
+                                    Ok(conv_id) => match dm_blocks {
+                                        Some(custom) => {
+                                            match self.teams_client.service_url_of(service_url) {
+                                                Ok(resolved_url) => match self
+                                                    .teams_client
+                                                    .send_card(
+                                                        &resolved_url,
+                                                        &conv_id,
+                                                        &bot_token,
+                                                        &custom.teams_card,
+                                                        Some(&custom.notification_text),
+                                                    )
+                                                    .await
+                                                {
+                                                    Ok(activity_id) => {
+                                                        kept_dm_target = Some((
+                                                            conv_id.clone(),
+                                                            activity_id.clone(),
+                                                            workspace_project_id,
+                                                            Some(resolved_url),
+                                                        ));
+                                                        Ok((
+                                                        Some(activity_id.clone()),
+                                                        format!(
+                                                            "Microsoft Teams message sent ({activity_id})."
+                                                        ),
+                                                    ))
+                                                    }
+                                                    Err(e) => Err(e.to_string()),
+                                                },
+                                                Err(e) => Err(e.to_string()),
+                                            }
+                                        }
+                                        None => self
+                                            .teams_client
+                                            .send_proactive_card(
+                                                service_url,
+                                                &conv_id,
+                                                &bot_token,
+                                                title,
+                                                markdown_message,
+                                                &[],
                                             )
-                                        })
-                                        .map_err(|e| e.to_string()),
+                                            .await
+                                            .map(|res| {
+                                                (
+                                                    Some(res.activity_id.clone()),
+                                                    format!(
+                                                        "Microsoft Teams message sent ({}).",
+                                                        res.activity_id
+                                                    ),
+                                                )
+                                            })
+                                            .map_err(|e| e.to_string()),
+                                    },
                                     Err(err) => Err(err),
                                 }
                             }
@@ -4101,6 +4184,74 @@ impl ChannelDispatcher {
             Err(err) => (false, "Error", None, clip_text(&err, MAX_STATUS_MSG_LEN)),
         };
 
+        // Keep sent interactive Slack / Microsoft Teams DMs in `WorkspaceLiveMessage` so
+        // `refresh_playbook_approvals` edits every DM copy in place once someone decides
+        // (`WorkspaceSecurityPlaybookApprovalMessages.keepDirectMessage`).
+        if sent {
+            if let (Some(custom), Some((channel_id, message_id, workspace_project_id, svc_url))) =
+                (dm_blocks, kept_dm_target)
+            {
+                if let (Some(message_key), Some(content_hash)) = (
+                    custom.live_message_key.as_deref(),
+                    custom.content_hash.as_deref(),
+                ) {
+                    if !channel_id.is_empty()
+                        && !message_id.is_empty()
+                        && channel_id.len() <= 500
+                        && message_id.len() <= 500
+                    {
+                        let mut data = Map::new();
+                        data.insert("language".to_owned(), Value::String("en".to_owned()));
+                        if let Some(uid) = about.user_id {
+                            data.insert(
+                                "directMessageUserId".to_owned(),
+                                Value::String(uid.to_string()),
+                            );
+                        }
+                        if let Some(wpid) = workspace_project_id.filter(|s| !s.is_empty()) {
+                            data.insert("workspaceProjectId".to_owned(), Value::String(wpid));
+                        }
+                        if let Some(svc) = svc_url.filter(|s| !s.is_empty()) {
+                            data.insert("serviceUrl".to_owned(), Value::String(svc));
+                        }
+                        let destination_type = if workspace_type == "MicrosoftTeams" {
+                            "Chat"
+                        } else {
+                            "Channel"
+                        };
+                        if let Err(error) = sqlx::query(
+                            r#"INSERT INTO "WorkspaceLiveMessage"
+                                   ("_id", "projectId", "workspaceType", "messageKey",
+                                    "destinationType", "channelId", "channelName", "teamId",
+                                    "messageId", "contentHash", "messageData",
+                                    "createdAt", "updatedAt", "version")
+                               VALUES ($1, $2, $3, $4, $5, $6, '', NULL, $7, $8, $9, NOW(), NOW(), 1)"#,
+                        )
+                        .bind(Uuid::new_v4())
+                        .bind(project_id)
+                        .bind(workspace_type)
+                        .bind(message_key)
+                        .bind(destination_type)
+                        .bind(&channel_id)
+                        .bind(&message_id)
+                        .bind(content_hash)
+                        .bind(Value::Object(data))
+                        .execute(&self.pool)
+                        .await
+                        {
+                            tracing::error!(
+                                %project_id,
+                                workspace_type,
+                                message_key,
+                                error = %error,
+                                "A playbook step's approval DM was sent, but OneUptime could not keep it in WorkspaceLiveMessage."
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         let _ = sqlx::query(
             r#"INSERT INTO "WorkspaceNotificationLog" (
                    "_id", "createdAt", "updatedAt", "version", "projectId",
@@ -4208,6 +4359,32 @@ pub struct SendUserNotificationRequest {
     pub workspace_markdown: Option<String>,
     /// Correlation IDs written to channel log tables.
     pub about: NotificationAbout,
+}
+
+/// Interactive Slack / Microsoft Teams direct message payload (e.g. playbook step approval buttons).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceDirectMessageBlocks {
+    /// Slack Block Kit JSON blocks.
+    pub slack_blocks: Vec<Value>,
+    /// Microsoft Teams Adaptive Card JSON.
+    pub teams_card: Value,
+    /// Fallback / notification preview text.
+    pub notification_text: String,
+    /// Optional `WorkspaceLiveMessage.messageKey` to persist the sent DM for in-place refresh.
+    pub live_message_key: Option<String>,
+    /// Optional `WorkspaceLiveMessage.contentHash` stored with the kept DM.
+    pub content_hash: Option<String>,
+}
+
+/// Extra delivery options for [`UserNotificationService::send_user_notification_with_options`].
+#[derive(Debug, Clone, Default)]
+pub struct UserNotificationDeliveryOptions {
+    /// Never hold emails back for a rollup (`forceImmediate`).
+    pub at_once: bool,
+    /// File attachments on every sent email.
+    pub attachments: Vec<EmailFileAttachment>,
+    /// Optional interactive Slack & Microsoft Teams direct-message card payload.
+    pub workspace_dm_blocks: Option<WorkspaceDirectMessageBlocks>,
 }
 
 /// Summary returned by [`UserNotificationService::send_user_notification`].
@@ -4369,7 +4546,8 @@ impl UserNotificationService {
         &self,
         req: &SendUserNotificationRequest,
     ) -> Result<SendUserNotificationSummary, sqlx::Error> {
-        self.send_user_notification_with_attachments(req, &[]).await
+        self.send_user_notification_with_options(req, &UserNotificationDeliveryOptions::default())
+            .await
     }
 
     /// [`Self::send_user_notification`], with `attachments` on each of its
@@ -4382,8 +4560,14 @@ impl UserNotificationService {
         req: &SendUserNotificationRequest,
         attachments: &[EmailFileAttachment],
     ) -> Result<SendUserNotificationSummary, sqlx::Error> {
-        self.send_user_notification_as(req, attachments, false)
-            .await
+        self.send_user_notification_with_options(
+            req,
+            &UserNotificationDeliveryOptions {
+                attachments: attachments.to_vec(),
+                ..UserNotificationDeliveryOptions::default()
+            },
+        )
+        .await
     }
 
     /// [`Self::send_user_notification`], sent at once: its emails are never held back for a
@@ -4394,15 +4578,33 @@ impl UserNotificationService {
         &self,
         req: &SendUserNotificationRequest,
     ) -> Result<SendUserNotificationSummary, sqlx::Error> {
-        self.send_user_notification_as(req, &[], true).await
+        self.send_user_notification_with_options(
+            req,
+            &UserNotificationDeliveryOptions {
+                at_once: true,
+                ..UserNotificationDeliveryOptions::default()
+            },
+        )
+        .await
+    }
+
+    /// [`Self::send_user_notification`] with full delivery options (rollup bypass, attachments,
+    /// browser push `tag`/`requireInteraction`, and interactive Slack/Teams DM blocks).
+    pub async fn send_user_notification_with_options(
+        &self,
+        req: &SendUserNotificationRequest,
+        options: &UserNotificationDeliveryOptions,
+    ) -> Result<SendUserNotificationSummary, sqlx::Error> {
+        self.send_user_notification_as(req, options).await
     }
 
     async fn send_user_notification_as(
         &self,
         req: &SendUserNotificationRequest,
-        attachments: &[EmailFileAttachment],
-        at_once: bool,
+        options: &UserNotificationDeliveryOptions,
     ) -> Result<SendUserNotificationSummary, sqlx::Error> {
+        let attachments = options.attachments.as_slice();
+        let at_once = options.at_once;
         let pool = self.dispatcher.pool();
         let row = sqlx::query(
             r#"SELECT s."alertByEmail", s."alertBySMS", s."alertByCall", s."alertByPush",
@@ -4705,7 +4907,14 @@ impl UserNotificationService {
                 for slack_uid in ids {
                     let out = self
                         .dispatcher
-                        .send_workspace_dm("Slack", &slack_uid, &req.push_title, &md, &about)
+                        .send_workspace_dm_with_blocks(
+                            "Slack",
+                            &slack_uid,
+                            &req.push_title,
+                            &md,
+                            options.workspace_dm_blocks.as_ref(),
+                            &about,
+                        )
                         .await;
                     record_outcome(&out);
                 }
@@ -4728,11 +4937,12 @@ impl UserNotificationService {
                 for teams_uid in ids {
                     let out = self
                         .dispatcher
-                        .send_workspace_dm(
+                        .send_workspace_dm_with_blocks(
                             "MicrosoftTeams",
                             &teams_uid,
                             &req.push_title,
                             &md,
+                            options.workspace_dm_blocks.as_ref(),
                             &about,
                         )
                         .await;

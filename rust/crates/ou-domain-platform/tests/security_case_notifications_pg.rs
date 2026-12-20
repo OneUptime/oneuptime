@@ -856,23 +856,25 @@ async fn nobody_is_told_of_the_setup_tests_case_nor_of_a_closed_or_held_one() ->
     w.send_queued().await?;
     assert!(w.mailbox.take().is_empty());
 
-    // What the end of a hold says is not sent by this server yet: the job fails, saying so,
-    // and tells nobody.
-    sqlx::query(r#"UPDATE "SecurityCase" SET "aiHoldOutcome" = 'TimeRanOut' WHERE "_id" = $1"#)
-        .bind(held)
-        .execute(&pool)
-        .await?;
-    let ended = w
-        .run(
-            SECURITY_CASE_NOTIFICATION_JOB,
-            json!({"kind": "PriorityReached", "projectId": w.project.to_string(), "securityCaseId": held.to_string()}),
-        )
-        .await;
-    assert!(
-        matches!(&ended, Err(HandlerError::Failed(why)) if why.contains("is not sent by this OneUptime server yet")),
-        "{ended:?}"
-    );
-    assert!(w.mailbox.take().is_empty());
+    // Once the hold ends with an alerting outcome (`TimeRanOut`), people at that priority are told
+    // why now, and the case's notified priority is claimed so a second run tells nobody.
+    sqlx::query(
+        r#"UPDATE "SecurityCase" SET "aiHoldOutcome" = 'TimeRanOut', "aiHoldEndedAt" = NOW() WHERE "_id" = $1"#,
+    )
+    .bind(held)
+    .execute(&pool)
+    .await?;
+    w.run(
+        SECURITY_CASE_NOTIFICATION_JOB,
+        json!({"kind": "PriorityReached", "projectId": w.project.to_string(), "securityCaseId": held.to_string()}),
+    )
+    .await?;
+    let ended_mail = w.mailbox.take();
+    assert_eq!(recipients(&ended_mail), to(&["ana", "ben", "eve"]));
+    assert!(ended_mail.iter().all(|m| m
+        .html
+        .contains("OneUptime AI responded first but did not finish")));
+    w.channels.take();
 
     // A closed case is told to nobody.
     let closed = w
@@ -900,19 +902,16 @@ async fn nobody_is_told_of_the_setup_tests_case_nor_of_a_closed_or_held_one() ->
     .await?;
     assert!(w.mailbox.take().is_empty());
 
-    // A Response Plan step that stopped holding is not told by this server yet: the job fails,
-    // saying so.
-    let regressed = w
-        .run(
-            SECURITY_CASE_NOTIFICATION_JOB,
-            json!({"kind": "StepRegressed", "projectId": w.project.to_string(),
-                   "securityCaseId": held.to_string()}),
-        )
-        .await;
-    assert!(
-        matches!(regressed, Err(HandlerError::Failed(_))),
-        "{regressed:?}"
-    );
+    // A StepRegressed job whose step check is not present (or no longer Regressed) tells nobody.
+    w.run(
+        SECURITY_CASE_NOTIFICATION_JOB,
+        json!({"kind": "StepRegressed", "projectId": w.project.to_string(),
+               "securityCaseId": held.to_string(),
+               "stepKey": "contain:block-ip:203.0.113.99",
+               "stepTitle": "Block 203.0.113.99"}),
+    )
+    .await?;
+    assert!(w.mailbox.take().is_empty());
     // The approval of a step whose run waits no more - decided, cancelled, or gone - asks nobody.
     w.run(
         SECURITY_CASE_NOTIFICATION_JOB,

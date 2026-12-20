@@ -98,24 +98,8 @@ pub struct NotPortedHook {
 /// answer; each entry's routes sorted.
 pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
     NotPortedRoute {
-        answer: "Approving OneUptime AI case actions is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/:caseId/ai-response/actions/:actionId/approve",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Declining OneUptime AI case actions is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/:caseId/ai-response/actions/:actionId/decline",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Reading how security is set up is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/setup/status",
-        ],
+        routes: &["POST /api/security-case/setup/status"],
         issue: 14511,
     },
     NotPortedRoute {
@@ -132,31 +116,14 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Responding to a security case with OneUptime AI is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/:caseId/ai-response/start",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Running a security test is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/setup/test",
-        ],
+        routes: &["POST /api/security-case/setup/test"],
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/:caseId/ai-triage/start",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Turning on the recommended security setup is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/setup/turn-on-recommended",
-        ],
+        answer:
+            "Turning on the recommended security setup is not served by this OneUptime server yet.",
+        routes: &["POST /api/security-case/setup/turn-on-recommended"],
         issue: 14511,
     },
 ];

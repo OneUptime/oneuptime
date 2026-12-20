@@ -17,6 +17,7 @@ use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
+use serde_json::Value;
 
 /// The kind of record a workspace rule is about, and so the kind a message is about
 /// (`NotificationRuleEventType`).
@@ -719,6 +720,48 @@ pub struct PlaybookApproval {
     pub step_index: u32,
 }
 
+/// Plain-text evidence rows of a playbook step approval email (`SecurityPlaybookApprovalEmailEvidence`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybookApprovalEmailEvidence {
+    /// What the step will do and through which connection.
+    pub action: String,
+    /// Proposed targets, each with why it is one.
+    pub targets: Vec<String>,
+    /// Protected targets left alone.
+    pub left_alone: Vec<String>,
+    /// Evidence lines (request outcomes, threat intel, not protected, not own address).
+    pub evidence: Vec<String>,
+    /// Undo instructions.
+    pub undo: String,
+    /// Approval page URL on the case.
+    pub approval_url: String,
+}
+
+/// Interactive Slack / Microsoft Teams direct-message copy of a playbook approval
+/// (`WorkspaceSecurityPlaybookApproval.getMessage` + `keepDirectMessage`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybookApprovalDirectMessage {
+    /// Slack Block Kit JSON blocks (including signed Approve / Approve Some… / Reject / Open Case buttons).
+    pub slack_blocks: Vec<Value>,
+    /// Microsoft Teams Adaptive Card JSON (including signed Action.Submit / Action.OpenUrl buttons).
+    pub teams_card: Value,
+    /// Plain-text fallback / notification preview.
+    pub notification_text: String,
+    /// Live message key (`SecurityPlaybookApproval:{runId}:{stepIndex}`) for keeping/updating copies.
+    pub message_key: String,
+    /// Content hash stored in `WorkspaceLiveMessage.contentHash`.
+    pub content_hash: String,
+}
+
+/// Both the email evidence and the interactive Slack/Teams DM card of a waiting playbook step approval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybookApprovalRendered {
+    /// Plain-text rows for the approval email.
+    pub email: PlaybookApprovalEmailEvidence,
+    /// Interactive blocks/card for Slack & Microsoft Teams direct messages.
+    pub dm: PlaybookApprovalDirectMessage,
+}
+
 /// What a record's hooks ask of the workspaces, where Node's services ask
 /// `WorkspaceNotificationRuleService` and the workspace utilities around it. No call fails the
 /// write that makes it: what cannot be posted is logged, as in Node.
@@ -821,6 +864,16 @@ pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
     /// project is connected to, and keeps each post
     /// (`WorkspaceSecurityPlaybookApprovalMessages.postToChannels`): how many were kept.
     async fn post_playbook_approval(&self, approval: &PlaybookApproval) -> usize;
+
+    /// Renders a playbook step's approval evidence (for email) and interactive Slack/Teams DM
+    /// cards (with signed Approve / Approve Some… / Reject buttons) so person notifications carry
+    /// the same evidence and interactive buttons as channel posts.
+    async fn render_playbook_approval(
+        &self,
+        _approval: &PlaybookApproval,
+    ) -> Option<PlaybookApprovalRendered> {
+        None
+    }
 
     /// Draws every kept copy of a playbook run's approval requests again, as each stands now
     /// (`WorkspaceSecurityPlaybookApprovalMessages.refreshRun`, `refreshInBackground`).
@@ -1049,6 +1102,13 @@ impl WorkspaceMessaging for WorkspaceMessagingRelay {
 
     async fn post_playbook_approval(&self, approval: &PlaybookApproval) -> usize {
         self.target().post_playbook_approval(approval).await
+    }
+
+    async fn render_playbook_approval(
+        &self,
+        approval: &PlaybookApproval,
+    ) -> Option<PlaybookApprovalRendered> {
+        self.target().render_playbook_approval(approval).await
     }
 
     async fn refresh_playbook_approvals(&self, project_id: &str, run_id: &str) {
