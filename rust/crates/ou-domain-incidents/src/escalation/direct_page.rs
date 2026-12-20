@@ -21,6 +21,7 @@ use crate::paging_feed::text::ALREADY_PAGED_TIMELINE_MESSAGE;
 use crate::schedule_math::{ScheduleResolution, UserOverrideRecord};
 use crate::state::DomainError;
 use chrono::{DateTime, Duration, Utc};
+use ou_delivery_ledger::timing;
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -383,9 +384,13 @@ impl EscalationEngine {
         };
         self.oncall_store.upsert_execution_log(run.clone()).await?;
 
-        let outcome = match self
-            .page_direct_targets(&mut run, &request.targets, now)
-            .await
+        let page_start =
+            timing::current_page_start().unwrap_or_else(|| timing::start_page(None, now));
+        let outcome = match timing::run_in_page_start(
+            page_start,
+            self.page_direct_targets(&mut run, &request.targets, now),
+        )
+        .await
         {
             Ok(outcome) => outcome,
             Err(err) => {

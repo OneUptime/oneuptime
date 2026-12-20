@@ -99,21 +99,6 @@ pub const fn partial(job: &'static str, issue: u32, missing: &'static str) -> No
 /// The jobs this server does less of than Node did, sorted by name.
 pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
-        "AIAgent:SyncPullRequestStates",
-        14464,
-        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, repairs failing CI, keeps the repository's lessons from a merged or closed one, and starts the production watch of a merged fix of an exception, a slow operation, an incident's or an alert's root cause, a slow function in a profile, a telemetry improvement, a log problem, a metric problem, a right-sizing, or a frontend UX problem; Node also started the watch of the fixes whose production checks are not ported here.",
-    ),
-    partial(
-        "AIAgent:VerifyFixesInProduction",
-        14464,
-        "Checks merged exception fixes (an exception, a failing operation, missing stack traces), slow operations' fixes, fixes of incidents' and alerts' root causes (their monitors' recurrence, noted on the incident's or alert's feed), profile fixes (the function's own-code share), telemetry improvements (whether what they add arrives), log fixes (their lines' rate, share or trace context), metric fixes (an attribute's values, a pattern's names, a histogram's buckets, missing metrics or a drift), right-sizing pull requests (their cost, against their workload's OOMKills, CPU throttling and p99), frontend UX fixes (frustration per session on a route, a Web Vital's p75, or a funnel step's conversion) and outside pull requests registered for their deploy's health, and after a verdict comments on the pull request (only a link on a public repository), lowers the lane's autonomy in its repository when it regressed, and queues a second-round fix where the project opted in; Node also checked the fixes of LLM quality, telemetry leaks and stores' configuration, and the pull requests linked to Data Security issues.",
-    ),
-    partial(
-        "CloudConnection:Read",
-        14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources, key metrics and the metrics people added to them from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics and the metrics people added to them from Azure Monitor - in regional batches, asked again while Azure is busy, and leaving out for a day the metrics Azure said it does not serve - and a Google Cloud connection's projects' resources, key metrics and the metrics people added to them from Cloud Monitoring - split by a label for each resource's busiest values, learned by PromQL - and every resource of an Azure connection's subscriptions with its tags, properties, relationships and endpoints from Resource Graph, and of a Google Cloud connection's projects from Cloud Asset Inventory, and of an AWS account's from Cloud Control and its services' own lists, ties the project's apps to the resources they run as, keeps on each resource the readings that say whether it is well, keeps what changed in the accounts - CloudTrail and AWS Health, the Azure Activity Log, Google Cloud's audit log and Service Health - as change events, each written once, filed under the resource it names and marked when OneUptime AI or OneUptime's own AWS session made it, reads, of the resources they read, the metrics their clouds deprecate that a monitor or a chart still reads, leaves out of what it writes the metrics an AWS account's metric stream, an Azure connection's event hubs, or a collector reading a Service Bus or Event Hubs namespace's queues deliver in its place (judging a streaming AWS account's health from its stream's readings when fresh), and once a day keeps the ways to spend less their cloud recommends - AWS Cost Optimization Hub, Azure Advisor, Google Cloud's Recommender - in step, works out OneUptime's own right-sizing from the resources' metrics beside them, updates each account's summary of them, of what its commitments cover, and of its accounts' commitments themselves (as the rows their alerts are judged on), and has OneUptime AI propose or make the ways to spend less a project lets it make; Node also kept the accounts' audit records as security events while the project's Cloud audit logs were on (#15658).",
-    ),
-    partial(
         "DataSecurity:AiEvaluateIssue",
         14516,
         "Analyzes each new or reopened issue, proposes owners for a store with none and records what each kind of work did, but proposes no scrub rules for a telemetry issue, weighs no code owners of the file that declares a store when it proposes its owners, and the analysis names no code that declares the store, all of which Node did.",
@@ -159,21 +144,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Had OneUptime AI propose fixes for sensitive data found in telemetry; nothing here does.",
     ),
     not_run(
-        "DataSecurity:ReadConnection",
-        14516,
-        "Read one cloud connection's stores and data; nothing here calls a cloud.",
-    ),
-    not_run(
-        "DataSecurity:ReadDueConnections",
-        14516,
-        "Queued a read for each cloud connection due; nothing here reads them.",
-    ),
-    partial(
-        "DataSecurity:ScanDueStores",
-        14516,
-        "Samples the PostgreSQL, MySQL, MariaDB and SQL Server databases that are due with Node's classifiers; Node also read buckets and BigQuery datasets through their cloud connection and Elasticsearch and OpenSearch, and ran its names-and-addresses model on free text.",
-    ),
-    not_run(
         "DataSecurity:SuggestFieldTypes",
         14516,
         "Had OneUptime AI suggest field types for a store; nothing here does.",
@@ -202,11 +172,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityCases:CheckResponseStepsNow",
         14511,
         "Checked one case's response steps right away; nothing here checks a step.",
-    ),
-    partial(
-        "SecurityCases:FollowLinkedPullRequests",
-        14511,
-        "Follows the pull requests linked to a security case to their merge or close and to the deploy that shipped them, but not a Data Security issue's linked fixes.",
     ),
     partial(
         "SecurityCases:ReviewAiHolds",
@@ -241,7 +206,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:ScanTelemetryForSecurityEvents",
         14511,
-        "Reads traces, network flows, the audit log and session replay with Node's cursors, but does not follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers; cloud audit logs are not read for security events.",
+        "Reads traces, network flows, the audit log and session replay with Node's cursors, but does not follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers.",
     ),
     partial(
         "SecurityPlaybooks:RunPlaybook",

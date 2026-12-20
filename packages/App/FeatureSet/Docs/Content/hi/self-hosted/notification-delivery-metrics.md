@@ -72,8 +72,6 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 
 ## मेट्रिक्स
 
-This release records the records that call for notifications, the messages handed to providers, how long each provider took and how the providers said they ended, and not yet `notification.time_to_send` and `notification.send.lag`: the panels and objectives that read those stay empty.
-
 | मेट्रिक | प्रकार | इकाई | यह किसका जवाब देता है |
 | --- | --- | --- | --- |
 | `notification.trigger.count` | काउंटर | `1` | कितने रिकॉर्ड को सूचनाओं की ज़रूरत पड़ी |

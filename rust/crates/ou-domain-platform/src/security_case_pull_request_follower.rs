@@ -1,19 +1,17 @@
 //! `SecurityCases:FollowLinkedPullRequests` for the pull requests people link to security cases
-//! as their fix (Node's `SecurityCasePullRequestFollower` on `LinkedPullRequestFollower`, #10604).
+//! and Data Security issues as their fix (Node's `SecurityCasePullRequestFollower` and
+//! `DataSecurityLinkedFixes` on `LinkedPullRequestFollower`, #10604, #10831).
 //!
 //! Every fifteen minutes each link still open is read through its repository's reader
 //! (`LinkedPullRequestReader`): merged, with the commit it merged as and when, or closed. Once
-//! merged, the deploys recorded since are searched for one that contains its merge commit - the
-//! same commit or a later one, by its host's compare (`FixProductionVerifier
-//! .findDeployContainingFix`) - for as long as OneUptime waits for an AI fix's deploy; the deploy
-//! found goes on the link's row and on the case's timeline. What changed is written on the link's
-//! row without the hooks a person's change runs, told to the pages open on it (the case's Response
-//! Plan), and the case's steps are checked at once. A link read as still open only has when it
-//! was followed written, `updatedAt` left as it was. Each link is followed on its own: a host that
-//! does not answer never stops the others, and is read again next time.
+//! merged:
+//! - a security case's link has the deploys recorded since searched for one that contains its
+//!   merge commit (`FixProductionVerifier.findDeployContainingFix`), written on the link's row
+//!   and on the case's timeline, told to pages open on it, and its case's steps checked at once;
+//! - a Data Security issue's link has its production check started immediately and followed by
+//!   `FixProductionVerifier` from there (`DataSecurityLinkedFixes`).
 //!
-//! Not here yet, as the jobs register says: a Data Security issue's linked fixes
-//! (`DataSecurityLinkedFixes`) are not followed.
+//! Each kind is followed in isolation: one that cannot be read never stops the other.
 
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -36,6 +34,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::data_security::linked_fixes::DataSecurityLinkedFixes;
 use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem, EVENT_RESPONSE_ACTION,
 };
@@ -196,6 +195,8 @@ impl FollowedLink {
             id: self.id,
             project_id: self.project_id,
             ai_run_id: None,
+            data_security_issue_id: None,
+            created_by_user_id: None,
             code_repository_id: self.repository.as_ref().map(|repository| repository.id),
             created_at: None,
             merge_commit_sha: Some(merge_commit_sha.to_string()),
@@ -220,6 +221,7 @@ impl FollowedLink {
                 repository_name: repository.repository_name.clone(),
                 github_app_installation_id: repository.github_app_installation_id.clone(),
             }),
+            linked_fix_shown_written: false,
         }
     }
 
@@ -270,6 +272,7 @@ pub struct SecurityCasePullRequestFollower {
     deploys: Option<Arc<dyn ShippedLinkDeploys>>,
     service: Option<Arc<PgService>>,
     realtime: Option<Arc<dyn RealtimeEventEmitter>>,
+    data_security_linked_fixes: Option<Arc<DataSecurityLinkedFixes>>,
 }
 
 impl fmt::Debug for SecurityCasePullRequestFollower {
@@ -279,6 +282,10 @@ impl fmt::Debug for SecurityCasePullRequestFollower {
             .field("deploys", &self.deploys)
             .field("writes_timelines", &self.service.is_some())
             .field("tells_pages", &self.realtime.is_some())
+            .field(
+                "follows_data_security_fixes",
+                &self.data_security_linked_fixes.is_some(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -292,7 +299,17 @@ impl SecurityCasePullRequestFollower {
             deploys: None,
             service: None,
             realtime: None,
+            data_security_linked_fixes: None,
         }
+    }
+
+    /// The same, also following pull requests linked to Data Security issues in isolation.
+    pub fn with_data_security_linked_fixes(
+        mut self,
+        follower: Arc<DataSecurityLinkedFixes>,
+    ) -> Self {
+        self.data_security_linked_fixes = Some(follower);
+        self
     }
 
     /// The same, finding the deploy of each merged link with `deploys`; without it a merged link
@@ -579,15 +596,64 @@ impl DomainJobExecutor for SecurityCasePullRequestFollower {
         _spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        let run = self
-            .follow_all(Utc::now(), || ctx.deadline.has_passed())
-            .await
-            .map_err(HandlerError::Failed)?;
+        let now = Utc::now();
+        let has_passed = || ctx.deadline.has_passed();
+        let case_result = self.follow_all(now, has_passed).await;
+        let ds_result = match &self.data_security_linked_fixes {
+            Some(ds_links) => Some(ds_links.follow_all(now, &has_passed).await),
+            None => None,
+        };
+
+        let (case_run, case_err) = match case_result {
+            Ok(run) => (run, None),
+            Err(err) => {
+                tracing::error!(
+                    "SecurityCases:FollowLinkedPullRequests: security case linked PRs failed: {err}"
+                );
+                (FollowRun::default(), Some(err))
+            }
+        };
+
+        let Some(ds_result) = ds_result else {
+            if let Some(err) = case_err {
+                return Err(HandlerError::Failed(err));
+            }
+            return Ok(JobExecutionResult {
+                records_processed: case_run.followed,
+                summary: format!(
+                    "Followed {} pull request(s) linked to security cases: {} merged, {} closed without merging, {} shipped",
+                    case_run.followed, case_run.merged, case_run.closed, case_run.shipped
+                ),
+            });
+        };
+
+        let (ds_run, ds_err) = match ds_result {
+            Ok(run) => (run, None),
+            Err(err) => {
+                tracing::error!(
+                    "SecurityCases:FollowLinkedPullRequests: Data Security linked fixes failed: {err}"
+                );
+                (Default::default(), Some(err))
+            }
+        };
+
+        if let (Some(c_err), Some(d_err)) = (case_err, ds_err) {
+            return Err(HandlerError::Failed(format!(
+                "security cases: {c_err}; Data Security: {d_err}"
+            )));
+        }
+
         Ok(JobExecutionResult {
-            records_processed: run.followed,
+            records_processed: case_run.followed + ds_run.followed,
             summary: format!(
-                "Followed {} pull request(s) linked to security cases: {} merged, {} closed without merging, {} shipped",
-                run.followed, run.merged, run.closed, run.shipped
+                "Followed {} pull request(s) linked to security cases: {} merged, {} closed without merging, {} shipped; followed {} pull request(s) linked to Data Security issues: {} merged, {} closed without merging",
+                case_run.followed,
+                case_run.merged,
+                case_run.closed,
+                case_run.shipped,
+                ds_run.followed,
+                ds_run.merged,
+                ds_run.closed
             ),
         })
     }

@@ -20,6 +20,7 @@ pub mod ingress;
 pub mod interface_addresses;
 pub mod monitors;
 pub mod network_device;
+pub mod openstack;
 pub mod outbound_proxy;
 pub mod packet_capture;
 pub mod pending_work;
@@ -29,6 +30,7 @@ pub mod recent_problems;
 pub(crate) mod registration;
 pub mod self_telemetry;
 pub mod server_busy;
+pub mod storage_array;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod trusted_ca;

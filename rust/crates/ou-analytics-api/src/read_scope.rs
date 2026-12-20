@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::metadata::{find_relation, find_table, join_table_columns};
 use ou_db_pg::{
     HeldPermissions, OwnerTableEntry, OwnerTableRegistry, PermissionScope, UserPermission,
 };
@@ -60,6 +61,54 @@ pub struct AiConnection {
     pub conversation_readers: String,
 }
 
+/// A resource table whose rows carry labels in a join table (`<Table>Label`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelledTable {
+    /// Resource table name (e.g. `"CloudAccount"`, `"Service"`).
+    pub table_name: String,
+    /// Many-to-many join table holding its labels (e.g. `"CloudAccountLabel"`).
+    pub join_table: String,
+    /// Column on `join_table` naming the resource (e.g. `"cloudAccountId"`).
+    pub source_fk: String,
+    /// Column on `join_table` naming the label (e.g. `"labelId"`).
+    pub target_fk: String,
+}
+
+impl LabelledTable {
+    /// Label table metadata for an `OwnerTableRegistry` entry.
+    pub fn from_owner(entry: &OwnerTableEntry) -> Self {
+        Self {
+            table_name: entry.table_name.to_string(),
+            join_table: format!("{}Label", entry.table_name),
+            source_fk: entry.fk_column.to_string(),
+            target_fk: "labelId".to_string(),
+        }
+    }
+
+    /// Label table metadata for `table_name`, from `OwnerTableRegistry` when registered or from
+    /// Schema-IR's `@TableAccessControl` relation for labelled tables without owner tables (such
+    /// as `CloudAccount` -> `CloudAccountLabel`).
+    pub fn for_table(table_name: &str) -> Option<Self> {
+        if let Some(entry) = OwnerTableRegistry::ALL
+            .iter()
+            .find(|entry| entry.table_name == table_name)
+        {
+            return Some(Self::from_owner(entry));
+        }
+        let table = find_table(table_name)?;
+        let col = table.access_control_column?;
+        let rel = find_relation(table, col)?;
+        let join_table = rel.join_table?;
+        let (source_fk, target_fk) = join_table_columns(table, rel);
+        Some(Self {
+            table_name: table.table_name.to_string(),
+            join_table: join_table.to_string(),
+            source_fk,
+            target_fk,
+        })
+    }
+}
+
 /// What Postgres says about the resources a caller's rows name.
 #[async_trait]
 pub trait ResourceScopeStore: Send + Sync {
@@ -76,7 +125,7 @@ pub trait ResourceScopeStore: Send + Sync {
     /// The resources of `kind` in `project_id` that carry one of `label_ids`.
     async fn labelled_ids(
         &self,
-        kind: &OwnerTableEntry,
+        kind: &LabelledTable,
         project_id: &str,
         label_ids: &[String],
     ) -> Result<Vec<String>, String>;
@@ -130,13 +179,12 @@ impl ResourceScopeStore for PgResourceScopeStore {
             .map_err(|e| e.to_string())
     }
 
-    /// A kind's labels are kept in `<Kind>Label`, whose rows name the
-    /// resource by the column its owner tables name it by. A deleted label
-    /// is on nothing, as a filter through the relation reads it
-    /// (`QueryHelper.anyOfEntitiesInManyToMany`).
+    /// A kind's labels are kept in its label join table (`<Kind>Label`), whose rows name the
+    /// resource by `source_fk` and the label by `target_fk`. A deleted label is on nothing, as a
+    /// filter through the relation reads it (`QueryHelper.anyOfEntitiesInManyToMany`).
     async fn labelled_ids(
         &self,
-        kind: &OwnerTableEntry,
+        kind: &LabelledTable,
         project_id: &str,
         label_ids: &[String],
     ) -> Result<Vec<String>, String> {
@@ -144,10 +192,12 @@ impl ResourceScopeStore for PgResourceScopeStore {
             r#"SELECT r."_id"::text FROM "{table}" r
                WHERE r."projectId" = $1::uuid AND r."deletedAt" IS NULL
                  AND r."_id" IN (
-                   SELECT j."{fk}" FROM "{table}Label" j WHERE j."labelId" IN (
+                   SELECT j."{source_fk}" FROM "{join_table}" j WHERE j."{target_fk}" IN (
                      SELECT l."_id" FROM "Label" l WHERE l."_id" = ANY($2::uuid[]) AND l."deletedAt" IS NULL))"#,
             table = kind.table_name,
-            fk = kind.fk_column,
+            join_table = kind.join_table,
+            source_fk = kind.source_fk,
+            target_fk = kind.target_fk,
         );
         sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(project_id)
@@ -278,9 +328,9 @@ impl ReadGrants {
     }
 }
 
-/// The kinds of resource a table's rows can name: its parent model alone, or
-/// every kind that can own telemetry (`ModelPermission.getOwnerTypesOfRead`).
-fn resource_kinds(owned: &OwnedThroughSpec) -> Vec<&'static OwnerTableEntry> {
+/// The kinds of resource with user/team owner tables that a table's rows can name: its parent
+/// model alone, or every kind that can own telemetry (`ModelPermission.getOwnerTypesOfRead`).
+fn owner_kinds(owned: &OwnedThroughSpec) -> Vec<&'static OwnerTableEntry> {
     OwnerTableRegistry::ALL
         .iter()
         .filter(|entry| {
@@ -291,6 +341,23 @@ fn resource_kinds(owned: &OwnedThroughSpec) -> Vec<&'static OwnerTableEntry> {
             }
         })
         .collect()
+}
+
+/// The labelled resource tables a table's rows can name: its parent model alone (even when the
+/// parent model carries labels without user/team owner tables, such as `CloudAccount` for
+/// `CloudCostV1`), or every kind that can own telemetry.
+fn labelled_kinds(owned: &OwnedThroughSpec) -> Vec<LabelledTable> {
+    if owned.only_parent_models {
+        LabelledTable::for_table(owned.parent_model)
+            .into_iter()
+            .collect()
+    } else {
+        OwnerTableRegistry::ALL
+            .iter()
+            .filter(|entry| entry.can_own_telemetry)
+            .map(LabelledTable::from_owner)
+            .collect()
+    }
 }
 
 /// One project's rows, held as the checks weigh them.
@@ -561,12 +628,13 @@ impl ReadScopes {
         op: OperationKind,
     ) -> Result<TelemetryReadScope, AnalyticsApiError> {
         let grants = ReadGrants::of(held, table, op);
-        let kinds = resource_kinds(owned);
+        let owners = owner_kinds(owned);
+        let labels = labelled_kinds(owned);
 
         let blocked = if grants.blocked_label_ids.is_empty() {
             BTreeSet::new()
         } else {
-            self.labelled(project, &kinds, &grants.blocked_label_ids)
+            self.labelled(project, &labels, &grants.blocked_label_ids)
                 .await?
         };
         let scope = if grants.is_project_wide {
@@ -577,7 +645,7 @@ impl ReadScopes {
         } else {
             let mut readable: BTreeSet<String> = BTreeSet::new();
             if grants.has_owned_grant {
-                for kind in &kinds {
+                for kind in &owners {
                     readable.extend(
                         self.store
                             .owned_ids(kind, project, user, &grants.owned_team_ids)
@@ -593,7 +661,7 @@ impl ReadScopes {
             }
             if !grants.granted_label_ids.is_empty() {
                 readable.extend(
-                    self.labelled(project, &kinds, &grants.granted_label_ids)
+                    self.labelled(project, &labels, &grants.granted_label_ids)
                         .await?,
                 );
             }
@@ -620,7 +688,7 @@ impl ReadScopes {
     async fn labelled(
         &self,
         project: &str,
-        kinds: &[&'static OwnerTableEntry],
+        kinds: &[LabelledTable],
         label_ids: &[String],
     ) -> Result<BTreeSet<String>, AnalyticsApiError> {
         let mut ids = BTreeSet::new();

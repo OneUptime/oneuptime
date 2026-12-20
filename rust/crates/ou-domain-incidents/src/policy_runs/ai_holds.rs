@@ -32,6 +32,8 @@ use crate::policy_runs::stuck::StuckIn;
 use crate::state::{DomainError, ManualClock, NotificationDispatcher, OnCallStore};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{DbError, InteractionProps, PgService};
+use ou_delivery_ledger::timing::{self, PageStartMoment};
+use ou_runtime::app_metrics::notification::PageStartKind;
 use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -905,7 +907,16 @@ async fn hand_off_record_runs(
                     Arc::clone(&deps.dispatcher),
                     Arc::new(ManualClock::new(now)),
                 );
-                if let Err(err) = engine.advance_execution(&run_id_str, None, true).await {
+                let page_start = PageStartMoment {
+                    started_at: due_at,
+                    start: PageStartKind::PageStarted,
+                };
+                if let Err(err) = timing::run_in_page_start(
+                    page_start,
+                    engine.advance_execution(&run_id_str, None, true),
+                )
+                .await
+                {
                     tracing::error!(
                         run_id = %run_id,
                         error = %err,

@@ -15,6 +15,7 @@
 //! regular expression with a repeat, so the time it takes grows in line with the line.
 
 pub mod access_log_format;
+pub mod azure_activity;
 pub mod cef;
 pub mod cisco_asa;
 pub mod client_address_trust;
@@ -23,6 +24,7 @@ pub mod cloudtrail;
 pub mod database_server;
 pub mod format;
 pub mod fortigate;
+pub mod google_cloud_audit;
 pub mod haproxy;
 pub mod helpers;
 pub mod js;

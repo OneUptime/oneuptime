@@ -32,6 +32,7 @@ const PROD: &str = "a0000000-0000-4000-8000-000000000001";
 const PAYER: &str = "a0000000-0000-4000-8000-000000000002";
 const LABEL_PROD: &str = "1abe1000-0000-4000-8000-000000000001";
 const LABEL_PAYER: &str = "1abe1000-0000-4000-8000-000000000002";
+const LABEL_EMPTY: &str = "1abe1000-0000-4000-8000-000000000003";
 const ENVIRONMENT: &str = "e0000000-0000-4000-8000-000000000001";
 
 fn grant(permission: &str, label_ids: &[&str]) -> UserPermission {
@@ -423,9 +424,10 @@ async fn live_focus_export_writes_the_rows_the_caller_may_read() -> TestResult {
         "{csv}"
     );
 
-    // A grant limited to labels reaches no account's costs: an account is
-    // not one of the kinds a label grant resolves (OwnerTableRegistry), as
-    // in Node. The file is its header alone.
+    // #14600: A grant limited to labels reads the costs of the accounts
+    // carrying those labels, and none of the other accounts. Because this
+    // reader cannot read the payer account, BillingAccountName falls back
+    // to the connection name.
     let prod_reader = bearer(&resolver, vec![grant("CloudViewer", &[LABEL_PROD])])?;
     let (status, csv) = send_json(
         &router,
@@ -439,11 +441,47 @@ async fn live_focus_export_writes_the_rows_the_caller_may_read() -> TestResult {
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{csv}");
+    let rows = read_csv(&csv);
+    assert_eq!(rows.len(), 3, "{csv}");
+    assert!(
+        rows.iter()
+            .all(|row| row.get("SubAccountId").map(String::as_str) == Some("111111111111")),
+        "{csv}"
+    );
+    assert!(!csv.contains("bucket-logs"), "{csv}");
+    let vm = find(
+        &rows,
+        &[("ResourceId", "i-0abc"), ("ChargeCategory", "Usage")],
+    )?;
+    assert_eq!(
+        vm.get("SubAccountName").map(String::as_str),
+        Some("prod-workloads")
+    );
+    assert_eq!(
+        vm.get("BillingAccountName").map(String::as_str),
+        Some("AWS organization")
+    );
+
+    // A label carried by no account still yields an empty FOCUS file (header alone).
+    let empty_label_reader = bearer(&resolver, vec![grant("CloudViewer", &[LABEL_EMPTY])])?;
+    let (status, csv) = send_json(
+        &router,
+        Method::POST,
+        "/cloud-cost/export",
+        &[
+            ("authorization", empty_label_reader.as_str()),
+            ("tenantid", TEST_TENANT_ID),
+        ],
+        Some(json!({"startDate": "2026-11-01", "endDate": "2026-11-30"})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{csv}");
     assert!(read_csv(&csv).is_empty(), "{csv}");
     assert!(csv.starts_with("BilledCost,BillingAccountId,"), "{csv}");
 
     // A reader who may not read the payer account (a block on its label)
-    // names the billing account by the connection it is read through.
+    // sees only the unblocked account's costs and names the billing account
+    // by the connection it is read through.
     let blocked_payer = bearer(
         &resolver,
         vec![
@@ -464,6 +502,8 @@ async fn live_focus_export_writes_the_rows_the_caller_may_read() -> TestResult {
     .await?;
     assert_eq!(status, StatusCode::OK, "{csv}");
     let rows = read_csv(&csv);
+    assert_eq!(rows.len(), 3, "{csv}");
+    assert!(!csv.contains("bucket-logs"), "{csv}");
     let vm = find(
         &rows,
         &[("ResourceId", "i-0abc"), ("ChargeCategory", "Usage")],
@@ -634,8 +674,9 @@ async fn live_breakdown_sums_the_costs_the_caller_may_read() -> TestResult {
         )
     );
 
-    // A grant limited to labels reaches no account's costs (as in Node):
-    // it sums to 0, written as 0 rather than -0.
+    // #14600: A grant limited to labels reads the costs of the accounts carrying those labels
+    // on both the breakdown and the Costs page (`POST /cloud-cost/get-list`), excluding accounts
+    // without the label.
     let prod_reader = bearer(&resolver, vec![grant("CloudViewer", &[LABEL_PROD])])?;
     let (status, body) = send_json(
         &router,
@@ -643,6 +684,62 @@ async fn live_breakdown_sums_the_costs_the_caller_may_read() -> TestResult {
         "/cloud-cost/breakdown",
         &[
             ("authorization", prod_reader.as_str()),
+            ("tenantid", TEST_TENANT_ID),
+        ],
+        Some(
+            json!({"by": "service", "startDate": "2026-11-01", "endDate": "2026-11-30",
+            "compareWithPrevious": false}),
+        ),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let answer: Value = serde_json::from_str(&body)?;
+    assert_eq!(answer["total"], json!(16.0), "{body}");
+    assert_eq!(
+        answer["shares"],
+        json!([
+            {"key": "Amazon Elastic Compute Cloud", "name": "Amazon Elastic Compute Cloud", "amount": 10.0},
+            {"key": "Amazon Elastic Container Service", "name": "Amazon Elastic Container Service", "amount": 6.0}
+        ]),
+        "{body}"
+    );
+
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        "/cloud-cost/get-list",
+        &[
+            ("authorization", prod_reader.as_str()),
+            ("tenantid", TEST_TENANT_ID),
+        ],
+        Some(json!({
+            "query": {},
+            "select": { "cloudAccountId": true, "resourceId": true, "cost": true },
+            "limit": 50,
+            "skip": 0
+        })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let list: Value = serde_json::from_str(&body)?;
+    let items = list["data"].as_array().ok_or("get-list data array")?;
+    assert_eq!(items.len(), 3, "{body}");
+    assert!(
+        items
+            .iter()
+            .all(|row| row["cloudAccountId"]["value"].as_str() == Some(PROD)),
+        "expected only PROD rows, got {body}"
+    );
+    assert!(!body.contains("bucket-logs"), "{body}");
+
+    // A grant limited to a label carried by no account sums to 0, written as 0 rather than -0.
+    let empty_label_reader = bearer(&resolver, vec![grant("CloudViewer", &[LABEL_EMPTY])])?;
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        "/cloud-cost/breakdown",
+        &[
+            ("authorization", empty_label_reader.as_str()),
             ("tenantid", TEST_TENANT_ID),
         ],
         Some(

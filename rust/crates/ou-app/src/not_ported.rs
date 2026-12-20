@@ -112,7 +112,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-security-issue-group/:id/fix-plan",
             "POST /api/data-security-issue/:id/analysis",
             "POST /api/data-security-issue/:id/code-fix",
-            "POST /api/data-security-issue/:id/containment",
             "POST /api/data-security-issue/:id/explain",
             "POST /api/data-security-issue/:id/fix-plan",
             "POST /api/data-security-issue/:id/fix-with-ai",
@@ -123,8 +122,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-store/:id/impact-assessment",
             "POST /api/data-store/:id/impact-assessment/draft",
             "POST /api/data-store/:id/impact-assessment/edit",
-            "POST /api/data-store/:id/respond",
-            "POST /api/data-store/:id/response-actions",
         ],
         issue: 14516,
     },
@@ -188,13 +185,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
 /// The tables whose Node service did something on a create, update, delete
 /// or read that this server does not do, wholly or in part, sorted by table.
 pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
-    NotPortedHook {
-        table: "DataSecurityIssuePullRequest",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14524,
-        missing: "Started following a linked fix at once: took a telemetry leak's baseline, set a pull request merged already waiting for the deploy that ships it and checked it, and said on the issue's timeline that OneUptime follows it to production.",
-    },
     NotPortedHook {
         table: "SecurityCasePullRequest",
         when: &[When::Create],

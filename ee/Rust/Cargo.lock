@@ -3665,6 +3665,7 @@ dependencies = [
  "percent-encoding",
  "rand 0.8.8",
  "regex-automata",
+ "reqwest",
  "rustls-pki-types",
  "serde",
  "serde_json",

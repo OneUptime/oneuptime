@@ -870,10 +870,11 @@ impl DatabaseServerWrites<'_> {
         .execute(self.pool)
         .await;
         match rekeyed {
-            Ok(_) => tracing::info!(
+            Ok(done) if done.rows_affected() > 0 => tracing::info!(
                 %project_id,
                 "DatabaseServerService: workload {previous_workload} is now {workload_identifier} - the same workload under an engine of the same family; database {previous_id} kept."
             ),
+            Ok(_) => {}
             Err(error) => tracing::debug!(
                 "DatabaseServerService: re-keying database {previous_id} to workload {workload_identifier} failed: {error}"
             ),

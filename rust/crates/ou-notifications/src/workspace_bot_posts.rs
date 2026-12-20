@@ -30,8 +30,8 @@ use chrono::Utc;
 use ou_db_pg::workspace_messaging::{WorkspaceMention, WorkspaceType};
 use ou_db_pg::PgService;
 use ou_delivery_ledger::{
-    DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryDispatch, DeliveryOutcome,
-    DeliveryProvider,
+    count_failed_before_send, count_not_sent, DeliveryChannel, DeliveryConfig, DeliveryDestination,
+    DeliveryDispatch, DeliveryOutcome, DeliveryProvider,
 };
 use ou_http_kit::{trusting_process_roots, SsrfPolicy};
 use ou_markdown::{
@@ -260,18 +260,72 @@ fn delivery_provider_of(workspace_type: WorkspaceType) -> DeliveryProvider {
     }
 }
 
-/// Counts `count` posts into channels of `workspace_type` for OneUptime Health > Delivery and
-/// `notification.send.count`, each `outcome`, as the Node release's `WorkspaceChannelPosts`
-/// counted them: posted into a channel (`getChannelPostStart`) as the project's own bot,
-/// through its workspace connection, and never an on-call page (a page reaches a person in a
-/// direct message). They are counted once the message is over, so none has a time of its own.
-fn count_channel_posts(workspace_type: WorkspaceType, count: usize, outcome: DeliveryOutcome) {
-    for _ in 0..count {
-        DeliveryDispatch::start(delivery_channel_of(workspace_type))
-            .via(delivery_provider_of(workspace_type))
-            .to_destination(DeliveryDestination::Channel)
-            .on_settings(DeliveryConfig::Project)
-            .end_untimed(outcome);
+/// What every post into a channel of `workspace_type` is recorded with
+/// (`WorkspaceDeliveryMetrics.getChannelPostStart`): posted into a channel as the project's own
+/// bot, through its workspace connection, and never an on-call page.
+fn channel_post_start(workspace_type: WorkspaceType) -> DeliveryDispatch {
+    DeliveryDispatch::start(delivery_channel_of(workspace_type))
+        .via(delivery_provider_of(workspace_type))
+        .to_destination(DeliveryDestination::Channel)
+        .on_settings(DeliveryConfig::Project)
+}
+
+/// The posts of one message into the channels it names (`WorkspaceChannelPosts`): each post into
+/// a channel starts its [`DeliveryDispatch`] right before asking the workspace and ends it timed
+/// (`notification.send.count` + `notification.send.duration`), while channels not found or
+/// unreadable before posting and whole-message failures are counted untimed as failures before
+/// send.
+struct WorkspaceChannelPosts<'a> {
+    workspace_type: WorkspaceType,
+    destination_count: usize,
+    except_channel_ids: &'a [String],
+    recorded_count: usize,
+}
+
+impl<'a> WorkspaceChannelPosts<'a> {
+    fn new(workspace_type: WorkspaceType, post: &'a BotPost<'a>) -> Self {
+        Self {
+            workspace_type,
+            destination_count: post.destination_count(),
+            except_channel_ids: post.except_channel_ids,
+            recorded_count: 0,
+        }
+    }
+
+    /// Starts timing one post into a channel or Teams chat (`WorkspaceChannelPosts.startPost`).
+    fn start_post(&mut self) -> DeliveryDispatch {
+        self.recorded_count += 1;
+        channel_post_start(self.workspace_type)
+    }
+
+    /// Counts a channel that could not be found or read before any post request was made, with no
+    /// duration (`WorkspaceChannelPosts.recordChannelNotFound`). A channel named by an id the
+    /// message excludes (`except_channel_ids`) is skipped.
+    fn record_channel_not_found(&mut self, channel_id: Option<&str>) {
+        if let Some(id) = channel_id {
+            if self.except_channel_ids.iter().any(|ex| ex == id) {
+                return;
+            }
+        }
+        self.recorded_count += 1;
+        count_failed_before_send(channel_post_start(self.workspace_type), None);
+    }
+
+    /// Counts every remaining destination of a message that failed as a whole before every
+    /// channel it names was tried (`WorkspaceChannelPosts.recordRestAsFailed`), with no duration.
+    fn record_rest_as_failed(&mut self) {
+        while self.recorded_count < self.destination_count {
+            self.recorded_count += 1;
+            count_failed_before_send(channel_post_start(self.workspace_type), None);
+        }
+    }
+
+    /// Counts every destination of a blocked project's message as deliberately not sent, with no
+    /// duration (`WorkspaceDeliveryMetrics.recordChannelPostsNotSent`).
+    fn record_not_sent(workspace_type: WorkspaceType, post: &BotPost<'_>) {
+        for _ in 0..post.destination_count() {
+            count_not_sent(channel_post_start(workspace_type));
+        }
     }
 }
 
@@ -1011,11 +1065,7 @@ impl WorkspaceBotPosts {
         if self.is_project_blocked(project_id).await {
             // Posted in none of the channels it names: each is not sent
             // (`recordChannelPostsNotSent`).
-            count_channel_posts(
-                post.workspace_type,
-                post.destination_count(),
-                DeliveryOutcome::NotSent,
-            );
+            WorkspaceChannelPosts::record_not_sent(post.workspace_type, post);
             return BotPostResponse::not_sent(not_sent_reason("Workspace message"));
         }
         let auth = match self.project_auth(project_id, post.workspace_type).await {
@@ -1071,35 +1121,23 @@ impl WorkspaceBotPosts {
         if !has_bot || auth.auth_token.trim().is_empty() {
             return BotPostResponse::not_sent(cannot_post_as_bot_reason(post.workspace_type, true));
         }
+        let mut posts = WorkspaceChannelPosts::new(post.workspace_type, post);
         let posted = match post.workspace_type {
-            WorkspaceType::Slack => self.post_in_slack(auth, post).await,
-            WorkspaceType::MicrosoftTeams => self.post_in_teams(project_id, auth, post).await,
-            WorkspaceType::Mattermost => self.post_in_mattermost(auth, post).await,
-            WorkspaceType::Matrix => self.post_in_matrix(auth, post).await,
-        };
-        // One post a channel, however many messages a long one is split into: each channel
-        // posted in went, each not posted in failed, and a message that failed as a whole
-        // failed in every channel it names (`recordRestAsFailed`).
-        let (mut response, thrown) = match posted {
-            Ok(response) => {
-                count_channel_posts(
-                    post.workspace_type,
-                    response.threads.len(),
-                    DeliveryOutcome::Sent,
-                );
-                count_channel_posts(
-                    post.workspace_type,
-                    response.errors.len(),
-                    DeliveryOutcome::Failed,
-                );
-                (response, None)
+            WorkspaceType::Slack => self.post_in_slack(auth, post, &mut posts).await,
+            WorkspaceType::MicrosoftTeams => {
+                self.post_in_teams(project_id, auth, post, &mut posts).await
             }
+            WorkspaceType::Mattermost => self.post_in_mattermost(auth, post, &mut posts).await,
+            WorkspaceType::Matrix => self.post_in_matrix(auth, post, &mut posts).await,
+        };
+        // One post a channel, however many messages a long one is split into: each post made to
+        // a channel was timed and ended above, each channel not found was counted untimed, and a
+        // message that failed as a whole fails every remaining destination untimed
+        // (`recordRestAsFailed`).
+        let (mut response, thrown) = match posted {
+            Ok(response) => (response, None),
             Err(not_posted) => {
-                count_channel_posts(
-                    post.workspace_type,
-                    post.destination_count(),
-                    DeliveryOutcome::Failed,
-                );
+                posts.record_rest_as_failed();
                 (
                     BotPostResponse::failed(post, not_posted.reason),
                     not_posted.refusal,
@@ -1158,6 +1196,7 @@ impl WorkspaceBotPosts {
         &self,
         auth: &ProjectAuth,
         post: &BotPost<'_>,
+        posts: &mut WorkspaceChannelPosts<'_>,
     ) -> Result<BotPostResponse, NotPosted> {
         let token = auth.auth_token.as_str();
         let mut response = BotPostResponse::default();
@@ -1166,6 +1205,7 @@ impl WorkspaceBotPosts {
             let name = channel_name.strip_prefix('#').unwrap_or(channel_name);
             if let Some(reason) = slack_workspace_not_added(auth, post.team_id) {
                 // The channel's, not the connection's: it works in the other workspaces.
+                posts.record_channel_not_found(None);
                 response.refused(
                     "",
                     name,
@@ -1177,12 +1217,15 @@ impl WorkspaceBotPosts {
             match self.find_slack_channel(auth, name, post.team_id).await? {
                 Some(channel) => channels.push(channel),
                 // The rule's channel takes none of its posts (#12939).
-                None => response.refused(
-                    "",
-                    name,
-                    channel_not_found_reason(WorkspaceType::Slack, name),
-                    Some(PostRefusal::of_channel("channel_not_found")),
-                ),
+                None => {
+                    posts.record_channel_not_found(None);
+                    response.refused(
+                        "",
+                        name,
+                        channel_not_found_reason(WorkspaceType::Slack, name),
+                        Some(PostRefusal::of_channel("channel_not_found")),
+                    );
+                }
             }
         }
         for channel_id in post.channel_ids {
@@ -1216,11 +1259,13 @@ impl WorkspaceBotPosts {
             .and_then(Value::as_str)
             .unwrap_or_default();
         for channel in channels {
+            let mut attempt = posts.start_post();
             match self
                 .post_slack_blocks(token, bot_user_id, &channel, &blocks, &without_images, post)
                 .await
             {
                 Ok((channel_id, parts, is_thread_gone)) => {
+                    attempt.end(DeliveryOutcome::Sent);
                     let posted_in = Channel {
                         id: channel_id,
                         ..channel
@@ -1228,6 +1273,7 @@ impl WorkspaceBotPosts {
                     response.posted(&posted_in, &parts, is_thread_gone);
                 }
                 Err(err) => {
+                    attempt.end(DeliveryOutcome::Failed);
                     let team_id = channel.team_id.as_deref().or(post.team_id);
                     let is_not_added = matches!(
                         &err,
@@ -1445,6 +1491,7 @@ impl WorkspaceBotPosts {
         project_id: Uuid,
         auth: &ProjectAuth,
         post: &BotPost<'_>,
+        posts: &mut WorkspaceChannelPosts<'_>,
     ) -> Result<BotPostResponse, NotPosted> {
         let mut response = BotPostResponse::default();
         let mut channels: Vec<Channel> = Vec::new();
@@ -1461,12 +1508,15 @@ impl WorkspaceBotPosts {
             {
                 Some(channel) => channels.push(channel),
                 // The rule's channel takes none of its posts (#12939).
-                None => response.refused(
-                    "",
-                    channel_name,
-                    channel_not_found_reason(WorkspaceType::MicrosoftTeams, channel_name),
-                    Some(PostRefusal::of_channel("ChannelNotFound")),
-                ),
+                None => {
+                    posts.record_channel_not_found(None);
+                    response.refused(
+                        "",
+                        channel_name,
+                        channel_not_found_reason(WorkspaceType::MicrosoftTeams, channel_name),
+                        Some(PostRefusal::of_channel("ChannelNotFound")),
+                    );
+                }
             }
         }
         for channel_id in post.channel_ids {
@@ -1494,6 +1544,7 @@ impl WorkspaceBotPosts {
             })
             .collect();
         for channel in channels {
+            let mut attempt = posts.start_post();
             let posted = self
                 .post_cards_in_teams_channel(
                     project_id,
@@ -1505,13 +1556,19 @@ impl WorkspaceBotPosts {
                 )
                 .await;
             match posted {
-                Ok((parts, is_thread_gone)) => response.posted(&channel, &parts, is_thread_gone),
-                Err(not_posted) => response.refused(
-                    &channel.id,
-                    &channel.name,
-                    not_posted.reason,
-                    not_posted.refusal,
-                ),
+                Ok((parts, is_thread_gone)) => {
+                    attempt.end(DeliveryOutcome::Sent);
+                    response.posted(&channel, &parts, is_thread_gone);
+                }
+                Err(not_posted) => {
+                    attempt.end(DeliveryOutcome::Failed);
+                    response.refused(
+                        &channel.id,
+                        &channel.name,
+                        not_posted.reason,
+                        not_posted.refusal,
+                    );
+                }
             }
         }
         for chat_id in post.chat_ids {
@@ -1524,12 +1581,17 @@ impl WorkspaceBotPosts {
                 .filter(|name| !name.is_empty())
                 .unwrap_or(chat_id)
                 .to_string();
+            let mut attempt = posts.start_post();
             match self
                 .post_cards_in_teams_chat(auth, chat_id, &cards, post.text)
                 .await
             {
-                Ok(parts) => response.posted(&Channel::new(chat_id, &name), &parts, false),
+                Ok(parts) => {
+                    attempt.end(DeliveryOutcome::Sent);
+                    response.posted(&Channel::new(chat_id, &name), &parts, false);
+                }
                 Err(not_posted) => {
+                    attempt.end(DeliveryOutcome::Failed);
                     response.refused(chat_id, &name, not_posted.reason, not_posted.refusal);
                 }
             }
@@ -2044,6 +2106,7 @@ impl WorkspaceBotPosts {
         &self,
         auth: &ProjectAuth,
         post: &BotPost<'_>,
+        posts: &mut WorkspaceChannelPosts<'_>,
     ) -> Result<BotPostResponse, NotPosted> {
         let server = mattermost_server(auth)?;
         let mut response = BotPostResponse::default();
@@ -2055,13 +2118,17 @@ impl WorkspaceBotPosts {
             {
                 Ok(Some(channel)) => channels.push(channel),
                 // The rule's channel takes none of its posts (#13055), as Slack's (#12939).
-                Ok(None) => response.refused(
-                    "",
-                    name,
-                    channel_not_found_reason(WorkspaceType::Mattermost, name),
-                    Some(PostRefusal::of_channel("channel_not_found")),
-                ),
+                Ok(None) => {
+                    posts.record_channel_not_found(None);
+                    response.refused(
+                        "",
+                        name,
+                        channel_not_found_reason(WorkspaceType::Mattermost, name),
+                        Some(PostRefusal::of_channel("channel_not_found")),
+                    );
+                }
                 Err(err) => {
+                    posts.record_channel_not_found(None);
                     let refusal = of_mattermost(err.status, &err.code);
                     response.refused("", name, err.message, refusal);
                 }
@@ -2080,12 +2147,16 @@ impl WorkspaceBotPosts {
                 .await;
             match read.map(|channel| mattermost_channel(&channel)) {
                 Ok(Some(channel)) => channels.push(channel),
-                Ok(None) => response.error(
-                    id,
-                    id,
-                    "Mattermost answered with a channel OneUptime could not read.".to_string(),
-                ),
+                Ok(None) => {
+                    posts.record_channel_not_found(Some(id));
+                    response.error(
+                        id,
+                        id,
+                        "Mattermost answered with a channel OneUptime could not read.".to_string(),
+                    );
+                }
                 Err(err) => {
+                    posts.record_channel_not_found(Some(id));
                     let refusal = of_mattermost(err.status, &err.code);
                     response.refused(id, id, err.message, refusal);
                 }
@@ -2098,6 +2169,7 @@ impl WorkspaceBotPosts {
                 continue;
             }
             posted_in.push(channel.id.clone());
+            let mut attempt = posts.start_post();
             let thread = post.thread_in(&channel.id);
             let mut is_thread_gone = false;
             let mut posted = self
@@ -2111,11 +2183,13 @@ impl WorkspaceBotPosts {
             }
             match posted {
                 Ok(id) => {
+                    attempt.end(DeliveryOutcome::Sent);
                     let mut parts = PostedParts::default();
                     parts.add(id);
                     response.posted(&channel, &parts, is_thread_gone);
                 }
                 Err(err) => {
+                    attempt.end(DeliveryOutcome::Failed);
                     let refusal = of_mattermost(err.status, &err.code);
                     response.refused(&channel.id, &channel.name, err.message, refusal);
                 }
@@ -2473,14 +2547,24 @@ impl WorkspaceBotPosts {
         &self,
         auth: &ProjectAuth,
         post: &BotPost<'_>,
+        posts: &mut WorkspaceChannelPosts<'_>,
     ) -> Result<BotPostResponse, NotPosted> {
         let mut response = BotPostResponse::default();
         let message = matrix_message(post.blocks, post.mentions, post.text);
         let mut posted_in: Vec<String> = Vec::new();
-        for name in post.channel_ids.iter().chain(post.channel_names) {
+        let targets = post
+            .channel_ids
+            .iter()
+            .map(|id| (Some(id.as_str()), id.as_str()))
+            .chain(post.channel_names.iter().map(|name| (None, name.as_str())));
+        for (by_id, name) in targets {
+            if by_id.is_some_and(|id| post.except_channel_ids.iter().any(|ex| ex == id)) {
+                continue;
+            }
             let room = match self.find_matrix_room(auth, name).await {
                 Ok(Some(room)) => room,
                 Ok(None) => {
+                    posts.record_channel_not_found(by_id);
                     response.error(
                         "",
                         name,
@@ -2489,6 +2573,7 @@ impl WorkspaceBotPosts {
                     continue;
                 }
                 Err(err) => {
+                    posts.record_channel_not_found(by_id);
                     let refusal = of_matrix(err.status, &err.code);
                     response.refused("", name, err.message, refusal);
                     continue;
@@ -2498,6 +2583,7 @@ impl WorkspaceBotPosts {
                 continue;
             }
             posted_in.push(room.id.clone());
+            let mut attempt = posts.start_post();
             let thread = post
                 .thread_in(&room.id)
                 .filter(|event| event.starts_with('$'));
@@ -2521,11 +2607,13 @@ impl WorkspaceBotPosts {
             }
             match posted {
                 Ok(event) => {
+                    attempt.end(DeliveryOutcome::Sent);
                     let mut parts = PostedParts::default();
                     parts.add(event);
                     response.posted(&room, &parts, is_thread_gone);
                 }
                 Err(err) => {
+                    attempt.end(DeliveryOutcome::Failed);
                     let refusal = of_matrix(err.status, &err.code);
                     response.refused(&room.id, &room.name, err.message, refusal);
                 }

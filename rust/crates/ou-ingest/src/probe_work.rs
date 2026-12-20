@@ -27,6 +27,7 @@ use ou_monitor::network_device_hydration::{build_snmp_monitor_config, SnmpCreden
 use ou_monitor::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
 use ou_monitor::snmp_tables::{to_walk_requests, MAX_SNMP_TABLES};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -83,10 +84,18 @@ const PACKET_CAPTURE_MAX_FILE_SIZE_IN_MB: i64 = 25;
 pub const GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE: &str = "Packet capture runs only on a project's own probes. This is a global probe, so its captures stay off.";
 /// Default concurrency cap for agentless probe collection work claims.
 const AGENTLESS_COLLECTION_CLAIM_CAP: i64 = 4;
+/// Storage array collection claim cap (`STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY`).
+const STORAGE_ARRAY_COLLECTION_CLAIM_CAP: i64 = 2;
 /// Concurrency cap for agentless host collection work claims (`HOST_PROBE_COLLECTION_CONCURRENCY`).
 const HOST_COLLECTION_CLAIM_CAP: i64 = 16;
 /// Batch size for pending host connection tests (`HOST_PROBE_TEST_BATCH_SIZE`).
 const HOST_TEST_BATCH_SIZE: i64 = 5;
+/// Batch size for pending OpenStack connection tests (`OPENSTACK_PROBE_TEST_BATCH_SIZE`).
+const OPENSTACK_TEST_BATCH_SIZE: i64 = 5;
+/// Concurrency cap for OpenStack API checks (`OPENSTACK_PROBE_API_CHECK_CONCURRENCY`).
+const OPENSTACK_API_CHECK_CLAIM_CAP: i64 = 16;
+/// Concurrency cap for OpenStack lifecycle checks (`OPENSTACK_PROBE_LIFECYCLE_CHECK_CONCURRENCY`).
+const OPENSTACK_LIFECYCLE_CHECK_CLAIM_CAP: i64 = 4;
 /// Default batch size for pending agentless connection tests.
 const AGENTLESS_TEST_BATCH_SIZE: i64 = 4;
 /// Default batch size for data security / data observability store claims.
@@ -1758,8 +1767,9 @@ impl PgProbeWorkStore {
         let Some(probe_uuid) = parse_uuid(probe_id) else {
             return Ok((Vec::new(), Vec::new()));
         };
-        let col_limit =
-            (AGENTLESS_COLLECTION_CLAIM_CAP - i64::try_from(running_ids.len()).unwrap_or(0)).max(0);
+        let col_limit = (STORAGE_ARRAY_COLLECTION_CLAIM_CAP
+            - i64::try_from(running_ids.len()).unwrap_or(0))
+        .max(0);
         let mut collections = Vec::new();
         if col_limit > 0 {
             let rows = sqlx::query(
@@ -1789,7 +1799,7 @@ impl PgProbeWorkStore {
                      WHERE s."_id" = "due"."_id"
                      RETURNING s."_id", s."projectId", s."name", s."address", s."storageSystem",
                                s."username", s."password", s."trustedCertificateFingerprint",
-                               s."collectionSettingsVersion"
+                               s."collectionIntervalInMinutes", s."collectionSettingsVersion"
                    )
                    SELECT * FROM "claimed""#,
             )
@@ -1805,18 +1815,25 @@ impl PgProbeWorkStore {
                 let id: Uuid = row.try_get("_id")?;
                 let project_id: Uuid = row.try_get("projectId")?;
                 let address: Option<String> = row.try_get("address")?;
+                let name: Option<String> = row.try_get("name")?;
+                let interval_mins: i32 = row
+                    .try_get::<Option<i32>, _>("collectionIntervalInMinutes")?
+                    .filter(|&v| v > 0)
+                    .unwrap_or(5);
                 collections.push(json!({
                     "id": id.to_string(),
                     "storageArrayConnectionId": id.to_string(),
                     "projectId": project_id.to_string(),
-                    "name": row.try_get::<Option<String>, _>("name")?,
+                    "name": name,
+                    "connectionName": name.as_deref().unwrap_or(""),
                     "address": address,
                     "managementUrl": address,
                     "storageSystem": row.try_get::<Option<String>, _>("storageSystem")?,
                     "username": row.try_get::<Option<String>, _>("username")?,
                     "password": self.reveal_opt(row.try_get("password")?),
                     "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
-                    "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?,
+                    "collectionIntervalInMinutes": interval_mins,
+                    "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?.unwrap_or(0),
                 }));
             }
         }
@@ -1923,8 +1940,9 @@ impl PgProbeWorkStore {
                                o."keystoneUsername", o."credentialSecret",
                                o."userDomainName", o."projectName", o."projectDomainName",
                                o."endpointInterface", o."collectionRegions",
-                               o."collectionOptions", o."trustedCertificateFingerprints",
-                               o."collectionSettingsVersion"
+                               o."collectionOptions", o."instanceMetricsOptions",
+                               o."trustedCertificateFingerprints",
+                               o."collectionIntervalInMinutes", o."collectionSettingsVersion"
                    )
                    SELECT * FROM "claimed""#,
             )
@@ -1939,25 +1957,79 @@ impl PgProbeWorkStore {
             for row in rows {
                 let id: Uuid = row.try_get("_id")?;
                 let project_id: Uuid = row.try_get("projectId")?;
-                collections.push(json!({
+                let name: Option<String> = row.try_get("name")?;
+                let credential_kind: Option<String> = row.try_get("credentialKind")?;
+                let app_cred_id: Option<String> = row.try_get("applicationCredentialId")?;
+                let keystone_username: Option<String> = row.try_get("keystoneUsername")?;
+                let credential_secret = self.reveal_opt(row.try_get("credentialSecret")?);
+                let user_domain_name: Option<String> = row.try_get("userDomainName")?;
+                let project_name: Option<String> = row.try_get("projectName")?;
+                let project_domain_name: Option<String> = row.try_get("projectDomainName")?;
+                let credential = build_openstack_credential(
+                    credential_kind.as_deref(),
+                    app_cred_id.as_deref(),
+                    keystone_username.as_deref(),
+                    credential_secret.as_deref(),
+                    user_domain_name.as_deref(),
+                    project_name.as_deref(),
+                    project_domain_name.as_deref(),
+                );
+                let endpoint_interface = row
+                    .try_get::<Option<String>, _>("endpointInterface")?
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "public".to_string());
+                let collection_regions: Option<Value> = row.try_get("collectionRegions")?;
+                let regions = collection_regions
+                    .clone()
+                    .filter(Value::is_array)
+                    .unwrap_or_else(|| json!([]));
+                let collection_options: Option<Value> = row.try_get("collectionOptions")?;
+                let instance_metrics_options: Option<Value> =
+                    row.try_get("instanceMetricsOptions")?;
+                let options = merge_openstack_job_options(
+                    collection_options.as_ref(),
+                    instance_metrics_options.as_ref(),
+                );
+                let fingerprints = row
+                    .try_get::<Option<Value>, _>("trustedCertificateFingerprints")?
+                    .filter(Value::is_array)
+                    .unwrap_or_else(|| json!([]));
+                let interval_mins = row
+                    .try_get::<Option<i32>, _>("collectionIntervalInMinutes")?
+                    .filter(|v| *v >= 1)
+                    .unwrap_or(5);
+                let settings_version = row
+                    .try_get::<Option<i32>, _>("collectionSettingsVersion")?
+                    .unwrap_or(0);
+                let mut item = json!({
                     "id": id.to_string(),
                     "openStackCloudId": id.to_string(),
                     "projectId": project_id.to_string(),
-                    "name": row.try_get::<Option<String>, _>("name")?,
+                    "name": name,
+                    "cloudName": name.as_deref().unwrap_or(""),
                     "authUrl": row.try_get::<Option<String>, _>("authUrl")?,
-                    "credentialKind": row.try_get::<Option<String>, _>("credentialKind")?,
-                    "applicationCredentialId": row.try_get::<Option<String>, _>("applicationCredentialId")?,
-                    "keystoneUsername": row.try_get::<Option<String>, _>("keystoneUsername")?,
-                    "credentialSecret": self.reveal_opt(row.try_get("credentialSecret")?),
-                    "userDomainName": row.try_get::<Option<String>, _>("userDomainName")?,
-                    "projectName": row.try_get::<Option<String>, _>("projectName")?,
-                    "projectDomainName": row.try_get::<Option<String>, _>("projectDomainName")?,
-                    "endpointInterface": row.try_get::<Option<String>, _>("endpointInterface")?,
-                    "collectionRegions": row.try_get::<Option<Value>, _>("collectionRegions")?,
-                    "collectionOptions": row.try_get::<Option<Value>, _>("collectionOptions")?,
-                    "trustedCertificateFingerprints": row.try_get::<Option<Value>, _>("trustedCertificateFingerprints")?,
-                    "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?,
-                }));
+                    "credentialKind": credential_kind,
+                    "applicationCredentialId": app_cred_id,
+                    "keystoneUsername": keystone_username,
+                    "credentialSecret": credential_secret,
+                    "userDomainName": user_domain_name,
+                    "projectName": project_name,
+                    "projectDomainName": project_domain_name,
+                    "endpointInterface": endpoint_interface,
+                    "collectionRegions": collection_regions,
+                    "regions": regions,
+                    "collectionOptions": collection_options,
+                    "trustedCertificateFingerprints": fingerprints,
+                    "collectionIntervalInMinutes": interval_mins,
+                    "settingsVersion": settings_version,
+                });
+                if let Some(cred) = credential {
+                    item["credential"] = cred;
+                }
+                if let Some(opts) = options {
+                    item["options"] = opts;
+                }
+                collections.push(item);
             }
         }
 
@@ -1993,7 +2065,7 @@ impl PgProbeWorkStore {
                ORDER BY "pending"."createdAt" ASC"#,
         )
         .bind(probe_uuid)
-        .bind(AGENTLESS_TEST_BATCH_SIZE)
+        .bind(OPENSTACK_TEST_BATCH_SIZE)
         .fetch_all(&self.pool)
         .await?;
 
@@ -2002,23 +2074,58 @@ impl PgProbeWorkStore {
             let id: Uuid = row.try_get("_id")?;
             let project_id: Uuid = row.try_get("projectId")?;
             let cloud_id: Option<Uuid> = row.try_get("openStackCloudId")?;
-            tests.push(json!({
+            let credential_kind: Option<String> = row.try_get("credentialKind")?;
+            let app_cred_id: Option<String> = row.try_get("applicationCredentialId")?;
+            let keystone_username: Option<String> = row.try_get("keystoneUsername")?;
+            let credential_secret = self.reveal_opt(row.try_get("credentialSecret")?);
+            let user_domain_name: Option<String> = row.try_get("userDomainName")?;
+            let project_name: Option<String> = row.try_get("projectName")?;
+            let project_domain_name: Option<String> = row.try_get("projectDomainName")?;
+            let credential = build_openstack_credential(
+                credential_kind.as_deref(),
+                app_cred_id.as_deref(),
+                keystone_username.as_deref(),
+                credential_secret.as_deref(),
+                user_domain_name.as_deref(),
+                project_name.as_deref(),
+                project_domain_name.as_deref(),
+            );
+            let endpoint_interface = row
+                .try_get::<Option<String>, _>("endpointInterface")?
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "public".to_string());
+            let collection_regions: Option<Value> = row.try_get("collectionRegions")?;
+            let regions = collection_regions
+                .clone()
+                .filter(Value::is_array)
+                .unwrap_or_else(|| json!([]));
+            let fingerprints = row
+                .try_get::<Option<Value>, _>("trustedCertificateFingerprints")?
+                .filter(Value::is_array)
+                .unwrap_or_else(|| json!([]));
+            let mut item = json!({
                 "id": id.to_string(),
+                "openStackCloudConnectionTestId": id.to_string(),
                 "openStackConnectionTestId": id.to_string(),
                 "projectId": project_id.to_string(),
                 "openStackCloudId": cloud_id.map(|u| u.to_string()),
                 "authUrl": row.try_get::<Option<String>, _>("authUrl")?,
-                "credentialKind": row.try_get::<Option<String>, _>("credentialKind")?,
-                "applicationCredentialId": row.try_get::<Option<String>, _>("applicationCredentialId")?,
-                "keystoneUsername": row.try_get::<Option<String>, _>("keystoneUsername")?,
-                "credentialSecret": self.reveal_opt(row.try_get("credentialSecret")?),
-                "userDomainName": row.try_get::<Option<String>, _>("userDomainName")?,
-                "projectName": row.try_get::<Option<String>, _>("projectName")?,
-                "projectDomainName": row.try_get::<Option<String>, _>("projectDomainName")?,
-                "endpointInterface": row.try_get::<Option<String>, _>("endpointInterface")?,
-                "collectionRegions": row.try_get::<Option<Value>, _>("collectionRegions")?,
-                "trustedCertificateFingerprints": row.try_get::<Option<Value>, _>("trustedCertificateFingerprints")?,
-            }));
+                "credentialKind": credential_kind,
+                "applicationCredentialId": app_cred_id,
+                "keystoneUsername": keystone_username,
+                "credentialSecret": credential_secret,
+                "userDomainName": user_domain_name,
+                "projectName": project_name,
+                "projectDomainName": project_domain_name,
+                "endpointInterface": endpoint_interface,
+                "collectionRegions": collection_regions,
+                "regions": regions,
+                "trustedCertificateFingerprints": fingerprints,
+            });
+            if let Some(cred) = credential {
+                item["credential"] = cred;
+            }
+            tests.push(item);
         }
 
         Ok((collections, tests))
@@ -2036,7 +2143,7 @@ impl PgProbeWorkStore {
             return Ok((Vec::new(), Vec::new()));
         };
 
-        let api_limit = (AGENTLESS_COLLECTION_CLAIM_CAP
+        let api_limit = (OPENSTACK_API_CHECK_CLAIM_CAP
             - i64::try_from(running_api_ids.len()).unwrap_or(0))
         .max(0);
         let mut api_checks = Vec::new();
@@ -2044,14 +2151,29 @@ impl PgProbeWorkStore {
             let rows = sqlx::query(
                 r#"WITH "due" AS (
                      SELECT c."_id",
-                            GREATEST(1, COALESCE(c."apiCheckIntervalInMinutes", 5)) AS "intervalMins"
+                            GREATEST(1, COALESCE(c."apiCheckIntervalInMinutes", 5)) AS "intervalMins",
+                            cloud."name" AS "cloudName",
+                            COALESCE(NULLIF(c."authUrl", ''), cloud."authUrl") AS "effectiveAuthUrl",
+                            COALESCE(NULLIF(c."endpointInterface", ''), cloud."endpointInterface") AS "effectiveEndpointInterface",
+                            COALESCE(c."regions", cloud."collectionRegions") AS "effectiveRegions",
+                            COALESCE(c."trustedCertificateFingerprints", cloud."trustedCertificateFingerprints") AS "effectiveFingerprints",
+                            cloud."credentialKind" AS "cloudCredentialKind",
+                            cloud."applicationCredentialId" AS "cloudApplicationCredentialId",
+                            cloud."keystoneUsername" AS "cloudKeystoneUsername",
+                            cloud."credentialSecret" AS "cloudCredentialSecret",
+                            cloud."userDomainName" AS "cloudUserDomainName",
+                            cloud."projectName" AS "cloudProjectName",
+                            cloud."projectDomainName" AS "cloudProjectDomainName",
+                            (c."probeId" IS NULL OR c."probeId" = cloud."collectionProbeId") AS "sameProbeAsCloud"
                      FROM "OpenStackCloudCheck" c
+                     INNER JOIN "OpenStackCloud" cloud ON c."openStackCloudId" = cloud."_id"
                      INNER JOIN "Project" p ON c."projectId" = p."_id"
-                     WHERE c."probeId" = $1
+                     WHERE (c."probeId" = $1 OR (c."probeId" IS NULL AND cloud."collectionProbeId" = $1))
                        AND c."isApiCheckEnabled" = true
                        AND c."deletedAt" IS NULL
+                       AND cloud."deletedAt" IS NULL
                        AND (c."nextApiCheckAt" IS NULL OR c."nextApiCheckAt" <= $2)
-                       AND NOT (c."openStackCloudId" = ANY($4::uuid[]))
+                       AND NOT (c."_id" = ANY($4::uuid[]))
                        AND p."deletedAt" IS NULL
                        AND p."isBlocked" = false
                        AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
@@ -2067,15 +2189,29 @@ impl PgProbeWorkStore {
                          "updatedAt" = CURRENT_TIMESTAMP
                      FROM "due"
                      WHERE c."_id" = "due"."_id"
-                     RETURNING c."_id", c."projectId", c."openStackCloudId", c."authUrl",
+                     RETURNING c."_id", c."projectId", c."openStackCloudId",
                                c."credentialKind", c."applicationCredentialId",
                                c."keystoneUsername", c."credentialSecret",
                                c."userDomainName", c."credentialProjectName",
-                               c."credentialProjectDomainName", c."endpointInterface",
-                               c."regions", c."trustedCertificateFingerprints",
-                               c."settingsVersion"
+                               c."credentialProjectDomainName", c."settingsVersion"
                    )
-                   SELECT * FROM "claimed""#,
+                   SELECT "claimed".*,
+                          "due"."intervalMins",
+                          "due"."cloudName",
+                          "due"."effectiveAuthUrl",
+                          "due"."effectiveEndpointInterface",
+                          "due"."effectiveRegions",
+                          "due"."effectiveFingerprints",
+                          "due"."cloudCredentialKind",
+                          "due"."cloudApplicationCredentialId",
+                          "due"."cloudKeystoneUsername",
+                          "due"."cloudCredentialSecret",
+                          "due"."cloudUserDomainName",
+                          "due"."cloudProjectName",
+                          "due"."cloudProjectDomainName",
+                          "due"."sameProbeAsCloud"
+                   FROM "claimed"
+                   INNER JOIN "due" ON "due"."_id" = "claimed"."_id""#,
             )
             .bind(probe_uuid)
             .bind(now)
@@ -2089,44 +2225,118 @@ impl PgProbeWorkStore {
                 let id: Uuid = row.try_get("_id")?;
                 let cloud_id: Uuid = row.try_get("openStackCloudId")?;
                 let project_id: Uuid = row.try_get("projectId")?;
-                api_checks.push(json!({
+                let own_secret = self.reveal_opt(row.try_get("credentialSecret")?);
+                let same_probe: bool = row.try_get("sameProbeAsCloud")?;
+                let use_own = own_secret.is_some();
+                let (
+                    credential_kind,
+                    app_cred_id,
+                    keystone_username,
+                    credential_secret,
+                    user_domain_name,
+                    project_name,
+                    project_domain_name,
+                ) = if use_own || !same_probe {
+                    (
+                        row.try_get::<Option<String>, _>("credentialKind")?,
+                        row.try_get::<Option<String>, _>("applicationCredentialId")?,
+                        row.try_get::<Option<String>, _>("keystoneUsername")?,
+                        own_secret,
+                        row.try_get::<Option<String>, _>("userDomainName")?,
+                        row.try_get::<Option<String>, _>("credentialProjectName")?,
+                        row.try_get::<Option<String>, _>("credentialProjectDomainName")?,
+                    )
+                } else {
+                    (
+                        row.try_get::<Option<String>, _>("cloudCredentialKind")?,
+                        row.try_get::<Option<String>, _>("cloudApplicationCredentialId")?,
+                        row.try_get::<Option<String>, _>("cloudKeystoneUsername")?,
+                        self.reveal_opt(row.try_get("cloudCredentialSecret")?),
+                        row.try_get::<Option<String>, _>("cloudUserDomainName")?,
+                        row.try_get::<Option<String>, _>("cloudProjectName")?,
+                        row.try_get::<Option<String>, _>("cloudProjectDomainName")?,
+                    )
+                };
+                let credential = build_openstack_credential(
+                    credential_kind.as_deref(),
+                    app_cred_id.as_deref(),
+                    keystone_username.as_deref(),
+                    credential_secret.as_deref(),
+                    user_domain_name.as_deref(),
+                    project_name.as_deref(),
+                    project_domain_name.as_deref(),
+                );
+                let endpoint_interface = row
+                    .try_get::<Option<String>, _>("effectiveEndpointInterface")?
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "public".to_string());
+                let regions = row
+                    .try_get::<Option<Value>, _>("effectiveRegions")?
+                    .filter(Value::is_array)
+                    .unwrap_or_else(|| json!([]));
+                let fingerprints = row
+                    .try_get::<Option<Value>, _>("effectiveFingerprints")?
+                    .filter(Value::is_array)
+                    .unwrap_or_else(|| json!([]));
+                let interval_mins: i32 = row.try_get("intervalMins")?;
+                let cloud_name: Option<String> = row.try_get("cloudName")?;
+                let settings_version = row
+                    .try_get::<Option<i32>, _>("settingsVersion")?
+                    .unwrap_or(0);
+                let mut item = json!({
                     "id": id.to_string(),
+                    "openStackCloudCheckId": id.to_string(),
                     "openStackCloudId": cloud_id.to_string(),
                     "projectId": project_id.to_string(),
-                    "authUrl": row.try_get::<Option<String>, _>("authUrl")?,
-                    "credentialKind": row.try_get::<Option<String>, _>("credentialKind")?,
-                    "applicationCredentialId": row.try_get::<Option<String>, _>("applicationCredentialId")?,
-                    "keystoneUsername": row.try_get::<Option<String>, _>("keystoneUsername")?,
-                    "credentialSecret": self.reveal_opt(row.try_get("credentialSecret")?),
-                    "userDomainName": row.try_get::<Option<String>, _>("userDomainName")?,
-                    "projectName": row.try_get::<Option<String>, _>("credentialProjectName")?,
-                    "projectDomainName": row.try_get::<Option<String>, _>("credentialProjectDomainName")?,
-                    "endpointInterface": row.try_get::<Option<String>, _>("endpointInterface")?,
-                    "regions": row.try_get::<Option<Value>, _>("regions")?,
-                    "trustedCertificateFingerprints": row.try_get::<Option<Value>, _>("trustedCertificateFingerprints")?,
-                    "settingsVersion": row.try_get::<Option<i32>, _>("settingsVersion")?,
-                }));
+                    "cloudName": cloud_name.as_deref().unwrap_or(""),
+                    "authUrl": row.try_get::<Option<String>, _>("effectiveAuthUrl")?,
+                    "credentialKind": credential_kind,
+                    "applicationCredentialId": app_cred_id,
+                    "keystoneUsername": keystone_username,
+                    "credentialSecret": credential_secret,
+                    "userDomainName": user_domain_name,
+                    "projectName": project_name,
+                    "projectDomainName": project_domain_name,
+                    "endpointInterface": endpoint_interface,
+                    "regions": regions,
+                    "trustedCertificateFingerprints": fingerprints,
+                    "settingsVersion": settings_version,
+                    "intervalInMinutes": interval_mins,
+                });
+                if let Some(cred) = credential {
+                    item["credential"] = cred;
+                }
+                api_checks.push(item);
             }
         }
 
-        let lc_limit = (2 - i64::try_from(running_lifecycle_ids.len()).unwrap_or(0)).max(0);
+        let lc_limit = (OPENSTACK_LIFECYCLE_CHECK_CLAIM_CAP
+            - i64::try_from(running_lifecycle_ids.len()).unwrap_or(0))
+        .max(0);
         let mut lifecycle_checks = Vec::new();
         if lc_limit > 0 {
             let rows = sqlx::query(
                 r#"WITH "due" AS (
                      SELECT c."_id",
-                            GREATEST(5, COALESCE(c."lifecycleCheckIntervalInMinutes", 60)) AS "intervalMins"
+                            GREATEST(5, COALESCE(c."lifecycleCheckIntervalInMinutes", 60)) AS "intervalMins",
+                            cloud."name" AS "cloudName",
+                            COALESCE(NULLIF(c."authUrl", ''), cloud."authUrl") AS "effectiveAuthUrl",
+                            COALESCE(NULLIF(c."endpointInterface", ''), cloud."endpointInterface") AS "effectiveEndpointInterface",
+                            COALESCE(c."regions", cloud."collectionRegions") AS "effectiveRegions",
+                            COALESCE(c."trustedCertificateFingerprints", cloud."trustedCertificateFingerprints") AS "effectiveFingerprints"
                      FROM "OpenStackCloudCheck" c
+                     INNER JOIN "OpenStackCloud" cloud ON c."openStackCloudId" = cloud."_id"
                      INNER JOIN "Project" p ON c."projectId" = p."_id"
-                     WHERE c."probeId" = $1
-                       AND c."isLifecycleCheckEnabled" = true
+                     WHERE (c."probeId" = $1 OR (c."probeId" IS NULL AND cloud."collectionProbeId" = $1))
+                       AND (c."isLifecycleCheckEnabled" = true OR c."isSweepPending" = true)
                        AND c."deletedAt" IS NULL
+                       AND cloud."deletedAt" IS NULL
                        AND (
                          c."nextLifecycleCheckAt" IS NULL
                          OR c."nextLifecycleCheckAt" <= $2
                          OR c."lifecycleRunRequestedAt" IS NOT NULL
                        )
-                       AND NOT (c."openStackCloudId" = ANY($4::uuid[]))
+                       AND NOT (c."_id" = ANY($4::uuid[]))
                        AND p."deletedAt" IS NULL
                        AND p."isBlocked" = false
                        AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
@@ -2143,15 +2353,24 @@ impl PgProbeWorkStore {
                          "updatedAt" = CURRENT_TIMESTAMP
                      FROM "due"
                      WHERE c."_id" = "due"."_id"
-                     RETURNING c."_id", c."projectId", c."openStackCloudId", c."authUrl",
+                     RETURNING c."_id", c."projectId", c."openStackCloudId",
                                c."credentialKind", c."applicationCredentialId",
                                c."keystoneUsername", c."credentialSecret",
-                               c."userDomainName", c."lifecycleProjectName",
+                               c."userDomainName", c."credentialProjectName",
+                               c."credentialProjectDomainName", c."lifecycleProjectName",
                                c."pinnedLifecycleProjectId", c."lifecycleCheckOptions",
-                               c."osProfilerKey", c."endpointInterface", c."regions",
-                               c."trustedCertificateFingerprints", c."settingsVersion"
+                               c."osProfilerKey", c."isLifecycleCheckEnabled",
+                               c."settingsVersion"
                    )
-                   SELECT * FROM "claimed""#,
+                   SELECT "claimed".*,
+                          "due"."intervalMins",
+                          "due"."cloudName",
+                          "due"."effectiveAuthUrl",
+                          "due"."effectiveEndpointInterface",
+                          "due"."effectiveRegions",
+                          "due"."effectiveFingerprints"
+                   FROM "claimed"
+                   INNER JOIN "due" ON "due"."_id" = "claimed"."_id""#,
             )
             .bind(probe_uuid)
             .bind(now)
@@ -2165,25 +2384,89 @@ impl PgProbeWorkStore {
                 let id: Uuid = row.try_get("_id")?;
                 let cloud_id: Uuid = row.try_get("openStackCloudId")?;
                 let project_id: Uuid = row.try_get("projectId")?;
-                lifecycle_checks.push(json!({
+                let credential_kind: Option<String> = row.try_get("credentialKind")?;
+                let app_cred_id: Option<String> = row.try_get("applicationCredentialId")?;
+                let keystone_username: Option<String> = row.try_get("keystoneUsername")?;
+                let credential_secret = self.reveal_opt(row.try_get("credentialSecret")?);
+                let user_domain_name: Option<String> = row.try_get("userDomainName")?;
+                let cred_project_name: Option<String> = row.try_get("credentialProjectName")?;
+                let cred_project_domain: Option<String> =
+                    row.try_get("credentialProjectDomainName")?;
+                let lifecycle_project_name: Option<String> = row.try_get("lifecycleProjectName")?;
+                let credential = build_openstack_credential(
+                    credential_kind.as_deref(),
+                    app_cred_id.as_deref(),
+                    keystone_username.as_deref(),
+                    credential_secret.as_deref(),
+                    user_domain_name.as_deref(),
+                    cred_project_name
+                        .as_deref()
+                        .or(lifecycle_project_name.as_deref()),
+                    cred_project_domain.as_deref(),
+                );
+                let endpoint_interface = row
+                    .try_get::<Option<String>, _>("effectiveEndpointInterface")?
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "public".to_string());
+                let regions = row
+                    .try_get::<Option<Value>, _>("effectiveRegions")?
+                    .filter(Value::is_array)
+                    .unwrap_or_else(|| json!([]));
+                let fingerprints = row
+                    .try_get::<Option<Value>, _>("effectiveFingerprints")?
+                    .filter(Value::is_array)
+                    .unwrap_or_else(|| json!([]));
+                let interval_mins: i32 = row.try_get("intervalMins")?;
+                let cloud_name: Option<String> = row.try_get("cloudName")?;
+                let pinned_project_id: Option<String> = row.try_get("pinnedLifecycleProjectId")?;
+                let lifecycle_check_options: Option<Value> =
+                    row.try_get("lifecycleCheckOptions")?;
+                let options = lifecycle_check_options
+                    .clone()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                let os_profiler_key = self.reveal_opt(row.try_get("osProfilerKey")?);
+                let is_lifecycle_enabled: bool = row.try_get("isLifecycleCheckEnabled")?;
+                let settings_version = row
+                    .try_get::<Option<i32>, _>("settingsVersion")?
+                    .unwrap_or(0);
+                let mut item = json!({
                     "id": id.to_string(),
+                    "openStackCloudCheckId": id.to_string(),
                     "openStackCloudId": cloud_id.to_string(),
                     "projectId": project_id.to_string(),
-                    "authUrl": row.try_get::<Option<String>, _>("authUrl")?,
-                    "credentialKind": row.try_get::<Option<String>, _>("credentialKind")?,
-                    "applicationCredentialId": row.try_get::<Option<String>, _>("applicationCredentialId")?,
-                    "keystoneUsername": row.try_get::<Option<String>, _>("keystoneUsername")?,
-                    "credentialSecret": self.reveal_opt(row.try_get("credentialSecret")?),
-                    "userDomainName": row.try_get::<Option<String>, _>("userDomainName")?,
-                    "lifecycleProjectName": row.try_get::<Option<String>, _>("lifecycleProjectName")?,
-                    "pinnedLifecycleProjectId": row.try_get::<Option<String>, _>("pinnedLifecycleProjectId")?,
-                    "lifecycleCheckOptions": row.try_get::<Option<Value>, _>("lifecycleCheckOptions")?,
-                    "osProfilerKey": self.reveal_opt(row.try_get("osProfilerKey")?),
-                    "endpointInterface": row.try_get::<Option<String>, _>("endpointInterface")?,
-                    "regions": row.try_get::<Option<Value>, _>("regions")?,
-                    "trustedCertificateFingerprints": row.try_get::<Option<Value>, _>("trustedCertificateFingerprints")?,
-                    "settingsVersion": row.try_get::<Option<i32>, _>("settingsVersion")?,
-                }));
+                    "cloudName": cloud_name.as_deref().unwrap_or(""),
+                    "authUrl": row.try_get::<Option<String>, _>("effectiveAuthUrl")?,
+                    "credentialKind": credential_kind,
+                    "applicationCredentialId": app_cred_id,
+                    "keystoneUsername": keystone_username,
+                    "credentialSecret": credential_secret,
+                    "userDomainName": user_domain_name,
+                    "lifecycleProjectName": lifecycle_project_name,
+                    "expectedProjectName": lifecycle_project_name.as_deref().unwrap_or(""),
+                    "pinnedLifecycleProjectId": pinned_project_id,
+                    "lifecycleCheckOptions": lifecycle_check_options,
+                    "options": options,
+                    "osProfilerKey": os_profiler_key,
+                    "endpointInterface": endpoint_interface,
+                    "regions": regions,
+                    "trustedCertificateFingerprints": fingerprints,
+                    "settingsVersion": settings_version,
+                    "intervalInMinutes": interval_mins,
+                    "checkKey": openstack_check_key(id),
+                });
+                if let Some(cred) = credential {
+                    item["credential"] = cred;
+                }
+                if let Some(ref pinned) = pinned_project_id {
+                    if !pinned.trim().is_empty() {
+                        item["pinnedProjectId"] = json!(pinned);
+                    }
+                }
+                if !is_lifecycle_enabled {
+                    item["isSweepOnly"] = json!(true);
+                }
+                lifecycle_checks.push(item);
             }
         }
 
@@ -2961,4 +3244,80 @@ fn read_model_resume_at(state: Option<&Value>) -> Option<String> {
         return None;
     }
     Some(resume.to_string())
+}
+
+/// Builds Node's structured `OpenStackCredential` object from stored columns
+/// (`OpenStackProbeCollectionStore.readCredential`).
+fn build_openstack_credential(
+    credential_kind: Option<&str>,
+    application_credential_id: Option<&str>,
+    keystone_username: Option<&str>,
+    credential_secret: Option<&str>,
+    user_domain_name: Option<&str>,
+    project_name: Option<&str>,
+    project_domain_name: Option<&str>,
+) -> Option<Value> {
+    let secret = credential_secret.filter(|s| !s.is_empty())?;
+    let kind = credential_kind?.trim();
+    if kind.eq_ignore_ascii_case("applicationCredential") {
+        let id = application_credential_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        return Some(json!({
+            "kind": "applicationCredential",
+            "id": id,
+            "secret": secret,
+        }));
+    }
+    if kind.eq_ignore_ascii_case("password") {
+        let username = keystone_username.map(str::trim).filter(|s| !s.is_empty())?;
+        let project = project_name.map(str::trim).filter(|s| !s.is_empty())?;
+        let user_domain = user_domain_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Default");
+        let project_domain = project_domain_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Default");
+        return Some(json!({
+            "kind": "password",
+            "username": username,
+            "password": secret,
+            "userDomainName": user_domain,
+            "projectName": project,
+            "projectDomainName": project_domain,
+        }));
+    }
+    None
+}
+
+/// Merges `collectionOptions` with `instanceMetricsOptions` (`mode` -> `instanceSeriesMode`,
+/// `projectIds` -> `keptProjectIds`) matching `OpenStackProbeCollectionStore.getJobOptions`.
+fn merge_openstack_job_options(
+    collection_options: Option<&Value>,
+    instance_metrics_options: Option<&Value>,
+) -> Option<Value> {
+    let mut map = collection_options
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(inst) = instance_metrics_options.and_then(Value::as_object) {
+        if let Some(mode) = inst.get("mode").and_then(Value::as_str) {
+            if !mode.trim().is_empty() {
+                map.insert("instanceSeriesMode".to_string(), json!(mode));
+            }
+        }
+        if let Some(ids) = inst.get("projectIds").and_then(Value::as_array) {
+            map.insert("keptProjectIds".to_string(), Value::Array(ids.clone()));
+        }
+    }
+    (!map.is_empty()).then_some(Value::Object(map))
+}
+
+/// Twelve hex characters of SHA-256 of the lowercase check ID (`getOpenStackCheckKey`).
+fn openstack_check_key(check_id: Uuid) -> String {
+    let digest = Sha256::digest(check_id.to_string().to_ascii_lowercase().as_bytes());
+    let full = hex::encode(digest);
+    full.chars().take(12).collect()
 }
