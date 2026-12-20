@@ -9,12 +9,19 @@ use axum::http::{Method, Request, StatusCode};
 use chrono::{Duration, Utc};
 use hmac::{Hmac, Mac};
 use http_body_util::BodyExt;
+use ou_ai::incidents_tool_reads::{no_monitor_named, IncidentsToolReader};
+use ou_ai::{ObservabilityToolExecutor, PgClickHouseToolExecutor, ToolCallerContext};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_config::EnvSource;
-use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    InteractionProps, PlanType, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
+use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
 use ou_domain_incidents::build_router;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
-use ou_domain_incidents::setup_health::model::iso;
+use ou_domain_incidents::setup_health::model::{iso, Fix};
+use ou_domain_incidents::setup_health::tool::fix_page;
 use ou_domain_incidents::setup_health::SetupHealthSettings;
 use ou_domain_incidents::state::{
     DomainClock, IncidentsDomainState, IncidentsSharedParts, IncidentsStore, ManualClock,
@@ -1011,5 +1018,200 @@ async fn the_caller_and_the_record_asked_about_are_checked_first() -> TestResult
             "Setup Health can't check that record, because its id is not valid. Send the id of the record whose page is open."
         )
     );
+    Ok(())
+}
+
+/// OneUptime AI's `get_setup_health` (Node's `GetSetupHealthTool`), as an investigation reads it:
+/// the findings the Setup Health page shows, each with the page that fixes it, the counts with
+/// the dismissed ones', and those dismissed - with why - only when asked.
+#[tokio::test]
+async fn oneuptime_ai_reads_setup_health_as_the_page_shows_it_with_where_each_is_fixed(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(pool).await?;
+    sqlx::query(
+        r#"INSERT INTO "RecommendationDismissal" ("_id", "projectId", "recommendationType", "recommendationId",
+               "resourceType", "resourceId", "dismissalReason", "createdByUserId", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'SetupHealth', 'policy_not_run', 'OnCallDutyPolicy', $3, 'Paged by hand', $4, 1, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project.id)
+    .bind(project.policy)
+    .bind(project.owner)
+    .execute(&project.pool)
+    .await?;
+    let (status, page) = project.get("/setup-health").await?;
+    assert_eq!(status, StatusCode::OK, "{page}");
+
+    let executor = PgClickHouseToolExecutor::new(
+        project.pool.clone(),
+        None,
+        ToolCallerContext {
+            project_id: project.id,
+            user_id: None,
+            ai_run_id: None,
+            allow_mutations: false,
+            allowed_label_ids: Vec::new(),
+            shared_report_of: None,
+        },
+    )
+    .with_incidents_tool_reader(Arc::new(IncidentsAiToolReader::new(Arc::clone(
+        &project.state,
+    ))));
+    let read = |arguments: Value| {
+        let executor = &executor;
+        let project_id = project.id.to_string();
+        async move {
+            let arguments = arguments.as_object().cloned().unwrap_or_default();
+            executor
+                .execute_observability_tool(&project_id, "get_setup_health", &arguments)
+                .await
+        }
+    };
+    let fixed_on = |finding: &Value| {
+        Fix::ALL
+            .iter()
+            .find(|fix| Some(fix.as_str()) == finding["fix"].as_str())
+            .map(|fix| fix_page(*fix))
+    };
+    let for_model = |finding: &Value| {
+        json!({
+            "level": finding["level"],
+            "check": finding["check"],
+            "finding": finding["sentence"],
+            "fixedOn": fixed_on(finding),
+        })
+    };
+
+    let outcome = read(json!({})).await?;
+    // As Node wrote it: JSON.stringify(data, null, 1).
+    assert!(outcome.text.starts_with("{\n \""), "{}", outcome.text);
+    let answer: Value = serde_json::from_str(&outcome.text)?;
+    let findings: Vec<Value> = page["findings"]
+        .as_array()
+        .map(|findings| findings.iter().map(for_model).collect())
+        .unwrap_or_default();
+    assert_eq!(findings.len(), 2, "{page}");
+    assert_eq!(answer["findings"], json!(findings));
+    assert_eq!(
+        answer["findings"][0]["fixedOn"],
+        json!("the on-call schedule's page")
+    );
+    assert_eq!(
+        answer["counts"],
+        json!({
+            "pagesWillNotArrive": page["counts"]["pagesWillNotArrive"],
+            "worthFixing": page["counts"]["worthFixing"],
+            "suggestion": page["counts"]["suggestion"],
+            "dismissed": 1,
+        })
+    );
+    assert_eq!(answer["monitorsChecked"], page["monitorCount"]);
+    assert_eq!(answer["checkedAt"], page["checkedAt"]);
+    assert_eq!(answer.get("dismissed"), None);
+    assert_eq!(answer.get("summary"), None);
+    assert_eq!(outcome.row_count, Some(2));
+
+    // The dismissed ones, with why, only when asked.
+    let answer: Value =
+        serde_json::from_str(&read(json!({ "includeDismissed": true })).await?.text)?;
+    assert_eq!(
+        answer["dismissed"],
+        json!([{
+            "level": page["dismissed"][0]["finding"]["level"],
+            "check": "policy_not_run",
+            "finding": "On-call policy Escalate pages nobody: no on-call rule and no monitor runs it.",
+            "fixedOn": fixed_on(&page["dismissed"][0]["finding"]),
+            "dismissedBecause": "Paged by hand",
+        }])
+    );
+    Ok(())
+}
+
+/// OneUptime AI's `who_is_told` reads the monitor through `PgService` as the caller (Node's
+/// `MonitorService.findBy` / `findOneBy` with `props: ctx.props`): a monitor carrying a label the
+/// caller is blocked from is not found, by name or by id, while a readable one is answered.
+#[tokio::test]
+async fn who_is_told_hides_monitors_the_caller_may_not_read() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(pool).await?;
+    let label = Uuid::new_v4();
+    let hidden = Uuid::new_v4();
+    let visible = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Restricted', 'restricted', '#000000', 1, NOW(), NOW())"#,
+    )
+    .bind(label)
+    .bind(project.id)
+    .execute(&project.pool)
+    .await?;
+    let status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "isOperationalState", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Online', 'online-who-is-told', '#22c55e', 1, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(status_id)
+    .bind(project.id)
+    .execute(&project.pool)
+    .await?;
+    for (id, name, slug) in [
+        (hidden, "Billing API", "billing-api"),
+        (visible, "Checkout API", "checkout-api"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, 'Website', $5, 1, NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(project.id)
+        .bind(name)
+        .bind(slug)
+        .bind(status_id)
+        .execute(&project.pool)
+        .await?;
+    }
+    sqlx::query(r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ($1, $2)"#)
+        .bind(hidden)
+        .bind(label)
+        .execute(&project.pool)
+        .await?;
+
+    let mut blocked_label = UserPermission::allow("ProjectMember");
+    blocked_label.is_block_permission = true;
+    blocked_label.label_ids = vec![label.to_string()];
+    let mut caller = InteractionProps {
+        user_id: Some(project.owner.to_string()),
+        tenant_id: Some(project.id.to_string()),
+        ..InteractionProps::default()
+    };
+    caller.user_tenant_access_permission.insert(
+        project.id.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow("ProjectMember"), blocked_label],
+        },
+    );
+
+    let reader = IncidentsAiToolReader::new(Arc::clone(&project.state));
+    let shown = reader
+        .who_is_told(project.id, &caller, "Checkout API")
+        .await
+        .map_err(|error| format!("readable monitor refused: {error}"))?;
+    assert!(
+        shown
+            .text
+            .starts_with("Who is told when monitor \"Checkout API\" goes down"),
+        "{}",
+        shown.text
+    );
+    assert_eq!(shown.found_monitor, Some(visible));
+
+    for asked in ["Billing API", &hidden.to_string()] {
+        assert_eq!(
+            reader.who_is_told(project.id, &caller, asked).await.err(),
+            Some(no_monitor_named(asked))
+        );
+    }
     Ok(())
 }

@@ -20,11 +20,13 @@
 //!   which owner and label rules inherit from (`MonitorResourceContext`).
 //! - [`resolve`]: every monitor's chain at once (`resolveProject`).
 //! - [`reader`]: the private records the chains would open that are hidden from one caller.
+//! - [`for_model`]: a monitor's whole chain as OneUptime AI's `who_is_told` hands it to the model.
 
 pub mod context;
 pub mod criteria;
 pub mod declarations;
 pub mod episodes;
+pub mod for_model;
 pub mod levels;
 pub mod model;
 pub mod owners;
