@@ -502,12 +502,22 @@ async fn probe_all_19_route_groups_queue_503_and_incoming_email() -> TestResult 
         ),
         (
             "/probe/packet-capture/capability",
-            auth_body(json!({"pcap": true})),
+            auth_body(json!({
+                "packetCaptureCapability": {
+                    "isEnabled": true,
+                    "isToolAvailable": true,
+                    "interfaces": [{ "name": "eth0", "addresses": [] }]
+                }
+            })),
         ),
         ("/probe/packet-capture/list", auth_body(json!({}))),
         (
             "/probe/packet-capture/response/ingest",
-            auth_body(json!({"captureId": "c1"})),
+            auth_body(json!({
+                "packetCaptureId": "33333333-3333-4333-8333-333333333333",
+                "status": "Failed",
+                "statusMessage": "stopped"
+            })),
         ),
         ("/probe/snmp-trap/receiver", auth_body(json!({}))),
         ("/probe/host/work", auth_body(json!({}))),

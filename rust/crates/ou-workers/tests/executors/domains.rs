@@ -1820,7 +1820,7 @@ async fn probe_ingest_raw_queue_consumers_persist_results_and_wipe_test_secrets(
     .execute(&pool)
     .await?;
 
-    // 1. Packet capture capability on non-global project probe
+    // 1. Packet capture capability on non-global project probe (sanitized as Node did)
     let cap_consumer = ProbeIngestQueueConsumer::new(
         worker_deps.clone(),
         ProbeIngestQueueKind::PacketCaptureCapability,
@@ -1832,7 +1832,15 @@ async fn probe_ingest_raw_queue_consumers_persist_results_and_wipe_test_secrets(
                 "packetCaptureCapability": {
                     "isEnabled": true,
                     "isToolAvailable": true,
-                    "interfaces": ["eth0"]
+                    "unknownKey": "dropped",
+                    "interfaces": [
+                        { "name": "-w", "addresses": [] },
+                        { "name": "eth0", "addresses": ["10.0.0.2/24", "not-an-ip"], "isUp": true }
+                    ],
+                    "limits": {
+                        "maxDurationInSeconds": 999999,
+                        "maxPackets": 500
+                    }
                 }
             }
         }))
@@ -1843,15 +1851,26 @@ async fn probe_ingest_raw_queue_consumers_persist_results_and_wipe_test_secrets(
             .fetch_one(&pool)
             .await?;
     assert_eq!(
-        stored_cap.as_ref().and_then(|v| v.get("isToolAvailable")),
-        Some(&json!(true))
+        stored_cap,
+        Some(json!({
+            "isEnabled": true,
+            "isToolAvailable": true,
+            "interfaces": [
+                { "name": "eth0", "addresses": ["10.0.0.2/24"], "isUp": true }
+            ],
+            "limits": {
+                "maxDurationInSeconds": 1800,
+                "maxPackets": 500,
+                "maxFileSizeInMB": 25
+            }
+        }))
     );
 
-    // 2. Packet capture completion writes private File + packetCount
+    // 2. Packet capture completion writes private File (Node filename, trimmed tail, known endReason only)
     let capture_id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "PacketCapture" ("_id", "projectId", "probeId", "name", "interfaceName", "status", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, 'Core Switch', 'eth0', 'Running', 1, NOW(), NOW())"#,
+        r#"INSERT INTO "PacketCapture" ("_id", "projectId", "probeId", "name", "interfaceName", "status", "startedAt", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, 'Core Switch', 'eth0', 'Running', '2026-10-09T08:30:00Z'::timestamptz, 1, NOW(), NOW())"#,
     )
     .bind(capture_id)
     .bind(project_id)
@@ -1865,6 +1884,12 @@ async fn probe_ingest_raw_queue_consumers_persist_results_and_wipe_test_secrets(
     pcap.extend_from_slice(&2u32.to_le_bytes());
     pcap.extend_from_slice(&2u32.to_le_bytes());
     pcap.extend_from_slice(&[0xaa, 0xbb]);
+    let whole_len = pcap.len();
+    // Append a half-written second packet that must be cut off on storage.
+    pcap.extend_from_slice(&[0u8; 8]);
+    pcap.extend_from_slice(&10u32.to_le_bytes());
+    pcap.extend_from_slice(&10u32.to_le_bytes());
+    pcap.push(0xcc);
     let cap_done =
         ProbeIngestQueueConsumer::new(worker_deps.clone(), ProbeIngestQueueKind::PacketCapture);
     cap_done
@@ -1878,18 +1903,29 @@ async fn probe_ingest_raw_queue_consumers_persist_results_and_wipe_test_secrets(
             }
         }))
         .await?;
-    let cap_row: (String, Option<i32>, Option<Uuid>) = sqlx::query_as(
-        r#"SELECT "status", "packetCount", "fileId" FROM "PacketCapture" WHERE "_id" = $1"#,
+    let cap_row: (String, Option<String>, Option<i32>, Option<i32>, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT "status", "endReason", "packetCount", "fileSizeInBytes", "fileId" FROM "PacketCapture" WHERE "_id" = $1"#,
     )
     .bind(capture_id)
     .fetch_one(&pool)
     .await?;
     assert_eq!(cap_row.0, "Completed");
-    assert_eq!(cap_row.1, Some(1));
-    assert!(
-        cap_row.2.is_some(),
-        "completed packet capture must store File"
+    assert_eq!(cap_row.1, None, "unknown endReason must not be stored");
+    assert_eq!(cap_row.2, Some(1));
+    assert_eq!(cap_row.3, Some(whole_len as i32));
+    let stored_file_id = cap_row
+        .4
+        .ok_or("completed packet capture must store File")?;
+    let stored_file: (String, Vec<u8>) =
+        sqlx::query_as(r#"SELECT "name", "file" FROM "File" WHERE "_id" = $1"#)
+            .bind(stored_file_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        stored_file.0,
+        "packet-capture-edge-probe-eth0-2026-10-09T08-30-00Z.pcap"
     );
+    assert_eq!(stored_file.1, &pcap[..whole_len]);
 
     // 3. Host connection test completes and wipes write-only credentials
     let host_test_id = Uuid::new_v4();

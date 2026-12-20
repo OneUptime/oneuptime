@@ -11,9 +11,10 @@ use crate::executors::support::ExecutorDeps;
 use crate::queues::QueueName;
 use crate::WorkerRuntime;
 use async_trait::async_trait;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_model_hooks::packet_capture::{
+    self, PacketCaptureDbError, PACKET_CAPTURE_MAX_UPLOAD_BASE64_LENGTH,
+};
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::sync::Arc;
@@ -492,29 +493,15 @@ impl ProbeIngestQueueConsumer {
         body: &Value,
     ) -> Result<(), HandlerError> {
         let payload = body.get("payload").unwrap_or(body);
-        let Some(capability) = payload
-            .get("packetCaptureCapability")
-            .filter(|v| v.is_object())
+        let Some(sanitized) =
+            packet_capture::sanitize_capability(payload.get("packetCaptureCapability"))
         else {
             return Ok(());
         };
         // Only non-global project probes advertise packet capture capability.
-        sqlx::query(
-            r#"UPDATE "Probe"
-               SET "packetCaptureCapability" = $2,
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1
-                 AND "projectId" IS NOT NULL
-                 AND COALESCE("isGlobalProbe", FALSE) = FALSE
-                 AND "deletedAt" IS NULL
-                 AND "packetCaptureCapability" IS DISTINCT FROM $2"#,
-        )
-        .bind(probe_id)
-        .bind(capability)
-        .execute(&self.deps.pool)
-        .await
-        .map_err(db_err)?;
+        packet_capture::record_probe_capability_pg(&self.deps.pool, probe_id, &sanitized)
+            .await
+            .map_err(db_err)?;
         Ok(())
     }
 
@@ -532,127 +519,68 @@ impl ProbeIngestQueueConsumer {
             Some("Failed") => "Failed",
             _ => return Ok(()),
         };
-        let status_message = payload
-            .get("statusMessage")
-            .and_then(Value::as_str)
-            .map(|s| clip_chars(s, MAX_STATUS_MESSAGE_CHARS));
-        let end_reason = payload
-            .get("endReason")
-            .and_then(Value::as_str)
-            .map(|s| clip_chars(s, 100));
+        let status_message = payload.get("statusMessage").and_then(Value::as_str);
 
         if status == "Failed" {
-            sqlx::query(
-                r#"UPDATE "PacketCapture"
-                   SET "status" = 'Failed',
-                       "statusMessage" = COALESCE($3, "statusMessage"),
-                       "endReason" = COALESCE($4, "endReason"),
-                       "completedAt" = NOW(),
-                       "updatedAt" = NOW(),
-                       "version" = "version" + 1
-                   WHERE "_id" = $1
-                     AND "probeId" = $2
-                     AND "status" = 'Running'
-                     AND "deletedAt" IS NULL"#,
+            packet_capture::record_failure_pg(
+                &self.deps.pool,
+                probe_id,
+                capture_id,
+                status_message.unwrap_or(""),
             )
-            .bind(capture_id)
-            .bind(probe_id)
-            .bind(status_message)
-            .bind(end_reason)
-            .execute(&self.deps.pool)
             .await
             .map_err(db_err)?;
             return Ok(());
         }
 
-        let row: Option<(Uuid, String)> = sqlx::query_as(
-            r#"SELECT "projectId", "name"
-               FROM "PacketCapture"
-               WHERE "_id" = $1
-                 AND "probeId" = $2
-                 AND "status" = 'Running'
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(capture_id)
-        .bind(probe_id)
-        .fetch_optional(&self.deps.pool)
-        .await
-        .map_err(db_err)?;
-        let Some((project_id, capture_name)) = row else {
-            return Ok(());
+        let pcap: Option<Vec<u8>> = match payload.get("pcapBase64") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) if text.is_empty() => None,
+            Some(Value::String(text)) if text.len() <= PACKET_CAPTURE_MAX_UPLOAD_BASE64_LENGTH => {
+                let Some(decoded) = packet_capture::decode_pcap_base64(text) else {
+                    tracing::warn!(
+                        capture_id = %capture_id,
+                        probe_id = %probe_id,
+                        "Dropped queued packet capture completion with invalid base64 payload"
+                    );
+                    return Ok(());
+                };
+                Some(decoded)
+            }
+            Some(_) => {
+                tracing::warn!(
+                    capture_id = %capture_id,
+                    probe_id = %probe_id,
+                    "Dropped queued packet capture completion exceeding size limit"
+                );
+                return Ok(());
+            }
         };
 
-        let mut file_id: Option<Uuid> = None;
-        let mut file_size_bytes: Option<i32> = None;
-        let mut packet_count: Option<i32> = payload
-            .get("packetCount")
-            .and_then(Value::as_i64)
-            .and_then(|n| i32::try_from(n.max(0)).ok());
+        let end_reason = packet_capture::parse_end_reason(payload.get("endReason"));
 
-        if let Some(b64) = payload
-            .get("pcapBase64")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            if let Ok(bytes) = BASE64_STANDARD.decode(b64) {
-                if !bytes.is_empty() {
-                    if packet_count.is_none() {
-                        packet_count = i32::try_from(count_pcap_packets(&bytes)).ok();
-                    }
-                    file_size_bytes = i32::try_from(bytes.len()).ok();
-                    let new_file_id = Uuid::new_v4();
-                    let file_name = format!(
-                        "{}-{}.pcap",
-                        sanitize_filename(&capture_name),
-                        &capture_id.simple().to_string()[..8]
-                    );
-                    let slug = format!("pcap-{}", new_file_id.simple());
-                    sqlx::query(
-                        r#"INSERT INTO "File" (
-                               "_id", "projectId", "file", "name", "fileType", "slug",
-                               "isPublic", "version", "createdAt", "updatedAt"
-                           ) VALUES ($1, $2, $3, $4, 'application/vnd.tcpdump.pcap', $5, FALSE, 1, NOW(), NOW())"#,
-                    )
-                    .bind(new_file_id)
-                    .bind(project_id)
-                    .bind(&bytes)
-                    .bind(clip_chars(&file_name, 100))
-                    .bind(slug)
-                    .execute(&self.deps.pool)
-                    .await
-                    .map_err(db_err)?;
-                    file_id = Some(new_file_id);
-                }
-            }
-        }
-
-        sqlx::query(
-            r#"UPDATE "PacketCapture"
-               SET "status" = 'Completed',
-                   "statusMessage" = COALESCE($3, "statusMessage"),
-                   "endReason" = COALESCE($4, "endReason"),
-                   "packetCount" = COALESCE($5, "packetCount"),
-                   "fileSizeInBytes" = COALESCE($6, "fileSizeInBytes"),
-                   "fileId" = COALESCE($7, "fileId"),
-                   "completedAt" = NOW(),
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1
-                 AND "probeId" = $2
-                 AND "status" = 'Running'
-                 AND "deletedAt" IS NULL"#,
+        match packet_capture::record_completion_pg(
+            &self.deps.pool,
+            probe_id,
+            capture_id,
+            pcap.as_deref(),
+            end_reason,
+            status_message,
         )
-        .bind(capture_id)
-        .bind(probe_id)
-        .bind(status_message)
-        .bind(end_reason)
-        .bind(packet_count)
-        .bind(file_size_bytes)
-        .bind(file_id)
-        .execute(&self.deps.pool)
         .await
-        .map_err(db_err)?;
-        Ok(())
+        {
+            Ok(_) => Ok(()),
+            Err(PacketCaptureDbError::BadData(reason)) => {
+                tracing::warn!(
+                    capture_id = %capture_id,
+                    probe_id = %probe_id,
+                    reason,
+                    "Dropped queued packet capture completion with invalid pcap upload"
+                );
+                Ok(())
+            }
+            Err(PacketCaptureDbError::Database(err)) => Err(db_err(err)),
+        }
     }
 
     async fn handle_agentless_collection(
@@ -1368,53 +1296,10 @@ fn clip_chars(raw: &str, max: usize) -> String {
     }
 }
 
-fn sanitize_filename(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let trimmed = cleaned.trim_matches('-');
-    if trimmed.is_empty() {
-        "capture".to_string()
-    } else {
-        clip_chars(trimmed, 60)
-    }
-}
-
 /// Counts packet records inside a standard libpcap (magic `0xa1b2c3d4` / `0xd4c3b2a1` /
 /// nanosecond variants) buffer. Returns 0 if the buffer is not a classic libpcap file.
 pub fn count_pcap_packets(bytes: &[u8]) -> usize {
-    if bytes.len() < 24 {
-        return 0;
-    }
-    let magic = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-    let little_endian = match magic {
-        0xa1b2_c3d4 | 0xa1b2_3c4d => true,
-        0xd4c3_b2a1 | 0x4d3c_b2a1 => false,
-        _ => return 0,
-    };
-    let mut offset = 24usize;
-    let mut count = 0usize;
-    while offset.saturating_add(16) <= bytes.len() {
-        let len_slice = &bytes[offset + 8..offset + 12];
-        let incl_len = if little_endian {
-            u32::from_le_bytes([len_slice[0], len_slice[1], len_slice[2], len_slice[3]])
-        } else {
-            u32::from_be_bytes([len_slice[0], len_slice[1], len_slice[2], len_slice[3]])
-        } as usize;
-        offset = offset.saturating_add(16).saturating_add(incl_len);
-        if offset > bytes.len() {
-            break;
-        }
-        count = count.saturating_add(1);
-    }
-    count
+    packet_capture::inspect_pcap(bytes).packet_count
 }
 
 fn extract_xcp_ng_token_expires_at(payload: &Value) -> Option<DateTime<Utc>> {
@@ -1511,7 +1396,7 @@ fn _touch_row_import(_r: &sqlx::postgres::PgRow) -> Option<Uuid> {
 mod tests {
     use super::{
         count_pcap_packets, resolve_agentless_collection_status, resolve_data_probe_status,
-        sanitize_filename, ProbeIngestQueueKind, PROBE_INGEST_RAW_QUEUES,
+        ProbeIngestQueueKind, PROBE_INGEST_RAW_QUEUES,
     };
     use serde_json::json;
 
@@ -1536,15 +1421,6 @@ mod tests {
         }
         assert_eq!(count_pcap_packets(&buf), 2);
         assert_eq!(count_pcap_packets(b"not-a-pcap"), 0);
-    }
-
-    #[test]
-    fn sanitize_filename_replaces_unsafe_chars() {
-        assert_eq!(
-            sanitize_filename("eth0 / core switch"),
-            "eth0---core-switch"
-        );
-        assert_eq!(sanitize_filename("///"), "capture");
     }
 
     #[test]
