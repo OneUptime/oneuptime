@@ -900,24 +900,9 @@ partway runs again from the start.
 
 #### Statement timeout behind the pooler
 
-OneUptime bounds PostgreSQL statements on both sides:
+When the app stops waiting for a statement (`DATABASE_QUERY_TIMEOUT_MS`, 35 seconds by default; `DATABASE_STATEMENT_TIMEOUT_MS + 5000` when unset, `0` disables it) it cancels it on the database from a second connection, waits up to 5 seconds for PostgreSQL's answer (or returns `Query read timeout`), and closes its connection instead of returning it to the pool. A transaction the statement was part of is rolled back with that connection, so a write the app reported as failed is never committed later by the next request to borrow the connection.
 
-- Each connection asks PostgreSQL for `statement_timeout`
-  (`DATABASE_STATEMENT_TIMEOUT_MS`, 30 seconds by default).
-- On the app's own side, `DATABASE_QUERY_TIMEOUT_MS` (by default
-  `DATABASE_STATEMENT_TIMEOUT_MS + 5000`, so 35 seconds; `0` disables it)
-  bounds statements even when the server-side `statement_timeout` does not
-  apply or a connection goes silent (#15434). When a statement outruns
-  `DATABASE_QUERY_TIMEOUT_MS`, OneUptime sends `pg_cancel_backend` from a
-  second connection, waits up to 5 seconds for PostgreSQL's answer (or returns
-  `Query read timeout`), and closes the timed-out connection instead of
-  returning it to the pool so any open transaction rolls back cleanly.
-
-Behind PgBouncer - the chart's, or a managed pooled endpoint that drops
-startup parameters too - the per-connection `statement_timeout` startup
-request never reaches PostgreSQL. Set `statement_timeout` on the role the app
-connects as so PostgreSQL still cancels lock contention and slow queries
-server-side first:
+A cancel cannot reach the database once the connection to it is gone - a network partition, a pooler restarting. Only the backend's `statement_timeout` (`DATABASE_STATEMENT_TIMEOUT_MS`, 30 seconds by default) ends such a statement. Behind PgBouncer - the chart's, or a managed pooled endpoint that drops startup parameters too - the per-connection `statement_timeout` request never reaches PostgreSQL, so set it on the role the app connects as:
 
 ```sql
 -- The role and database the app connects with: postgres and oneuptimedb for
@@ -942,7 +927,7 @@ server connection: it drops a cancel for it, and the statement runs once a
 connection comes free - however long after whoever sent it stopped waiting for
 it. So the chart's PgBouncer gives up on a queued statement first:
 `pgbouncer.queryWaitTimeoutSeconds` (PgBouncer's `query_wait_timeout`, 30
-seconds by default) answers it with `query_wait_timeout`, and it never runs.
+seconds by default, below the app's 35) answers it with `query_wait_timeout`, and it never runs.
 PgBouncer's own default is 120 seconds; `0` lets a statement wait for ever.
 With your own PgBouncer, or a managed pooled endpoint, set its
 `query_wait_timeout` the same way.
@@ -1067,8 +1052,9 @@ Notes on the migration Job:
   What the Job adds is one runner per release, with its DDL off the pooled
   runtime connections.
 - Through the pooler the server-side `statement_timeout` GUC is dropped (as in
-  session mode), and the app does not cut off a statement on its side
-  (#15434). Set `statement_timeout` on the app's database role (see
+  session mode); the app still cancels a statement on its side after
+  `DATABASE_QUERY_TIMEOUT_MS`, and setting `statement_timeout` on the app's
+  database role backs that up when a cancel cannot reach the database (see
   [Statement timeout behind the pooler](#statement-timeout-behind-the-pooler)).
 
 ### New pods and pending schema migrations

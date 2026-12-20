@@ -661,6 +661,14 @@ const ProbesSettings: SettingGroupDefinition = {
       type: SettingType.String,
     },
     {
+      name: "PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS",
+      type: SettingType.Duration,
+      description:
+        "How long a probe HTTP request may take before OneUptime logs a slow-request warning naming the probe and route.",
+      defaultValue: "10000",
+      min: 100,
+    },
+    {
       name: "PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS",
       type: SettingType.Integer,
       description:
