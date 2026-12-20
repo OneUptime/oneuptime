@@ -303,6 +303,8 @@ pub struct Started {
     /// The log levels raised from the Admin Dashboard, read now and every 10
     /// seconds from then on (Node's `RaisedLogLevelStore.start`).
     log_levels: OnceCell<Arc<DynamicLogLevelController>>,
+    /// Shared cache-generation Pub/Sub subscriber (`oneuptime:cache-generations:bump`, #14065).
+    cache_generations_pubsub: OnceCell<()>,
     /// Shared incoming-request Valkey/in-memory stores (`#14207`).
     incoming_request_stores: OnceCell<ingest::IncomingRequestStores>,
 }
@@ -364,6 +366,21 @@ impl Composition {
         self.database
             .set_approval_signing_key(signing_key.active_key());
         let session_lengths = crate::enterprise::session_lengths(module, &enterprise);
+        self.started
+            .cache_generations_pubsub
+            .get_or_init(|| async {
+                if let Err(error) = ou_cache::generations::connect_pubsub_subscriber(
+                    self.datastores.pubsub_backend(),
+                )
+                .await
+                {
+                    tracing::debug!(
+                        %error,
+                        "CacheGenerations: process-wide Pub/Sub subscribe failed, falling back to 1 s polling"
+                    );
+                }
+            })
+            .await;
         let auth = self
             .started
             .auth
@@ -3102,6 +3119,7 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         backend.with_workflow_runs(Arc::new(crate::workflow::McpWorkflowRunsOnTheQueue::new(
             context.datastores,
             context.database,
+            context.env,
             Arc::clone(&resolver),
         )));
     backend = backend.with_code_commits(Arc::new(code_commits));

@@ -306,6 +306,11 @@ pub async fn start_with_auth(
     )
     .with_clickhouse(composition.datastores.clickhouse.clone())
     .with_cache(Arc::clone(&cache))
+    .with_last_log_fence(ou_monitor::monitor_log::ProbeLastLogWriteFence::new(
+        Arc::clone(&cache),
+        composition.datastores.atomic_cache(),
+        ou_monitor::monitor_log::last_log_persist_interval(env),
+    ))
     .with_secret_values_hidden(key_secrets.clone());
     if let Some(emitter) = db_config.realtime_emitter.clone() {
         evaluator = evaluator.with_realtime_emitter(emitter);

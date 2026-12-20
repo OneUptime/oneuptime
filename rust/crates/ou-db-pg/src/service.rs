@@ -32,6 +32,7 @@ use crate::query::{
     ScopedQueryBranch, SelectPlan, SelectedRelation, SortDirection, SortItem, SqlParam,
     COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
 };
+use crate::query_timeout::{CancelOnTimeoutPool, TimedTransaction};
 use crate::rbac::{effective_column_permissions, ColumnWithholdingPlan, RbacEngine};
 use crate::read_replica::{ReadReplicaRouter, ReplicaReads};
 use crate::record_privacy::{
@@ -1733,10 +1734,11 @@ pub trait PgExecutor: Send + Sync {
 // ============================================================================
 
 /// Production `PgExecutor` backed by the primary's `sqlx::PgPool`, and the read replica's
-/// (`DATABASE_READ_REPLICA_HOST`) when there is one.
+/// (`DATABASE_READ_REPLICA_HOST`) when there is one, bounding statements with
+/// `DATABASE_QUERY_TIMEOUT_MS` via [`CancelOnTimeoutPool`] (`#15434`).
 #[derive(Clone)]
 pub struct SqlxPgExecutor {
-    primary: PgPool,
+    primary: CancelOnTimeoutPool,
     replica: Option<ReplicaReads>,
 }
 
@@ -1744,15 +1746,34 @@ impl std::fmt::Debug for SqlxPgExecutor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SqlxPgExecutor")
             .field("has_replica", &self.replica.is_some())
+            .field("query_timeout", &self.primary.effective_query_timeout())
             .finish()
     }
 }
 
 impl SqlxPgExecutor {
     /// Creates a `SqlxPgExecutor` over `primary` and an optional read `replica`
-    /// (`DATABASE_READ_REPLICA_HOST`).
+    /// (`DATABASE_READ_REPLICA_HOST`), using the process-wide `DATABASE_QUERY_TIMEOUT_MS`.
     pub fn new(primary: PgPool, replica: Option<ReplicaReads>) -> Self {
-        Self { primary, replica }
+        Self {
+            primary: CancelOnTimeoutPool::from_process_default(primary),
+            replica,
+        }
+    }
+
+    /// Overrides the client-side per-statement query timeout on this executor (and its
+    /// read replica, if configured). Passing `None` disables client-side timeouts.
+    pub fn with_query_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+        self.primary = self.primary.with_query_timeout(timeout);
+        self.replica = self
+            .replica
+            .map(|replica| replica.with_query_timeout(timeout));
+        self
+    }
+
+    /// Returns the primary [`CancelOnTimeoutPool`].
+    pub fn timed_pool(&self) -> &CancelOnTimeoutPool {
+        &self.primary
     }
 
     /// The rows of the read `sql`: from the replica when `use_read_replica` and it may serve
@@ -1766,17 +1787,31 @@ impl SqlxPgExecutor {
         use_read_replica: bool,
     ) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
         if let Some(replica) = self.replica.as_ref().filter(|_| use_read_replica) {
-            if let Some(mut connection) = replica.connection().await {
-                let read = bind_sqlx_params(sqlx::query(compiled_sql(sql)), params)
-                    .fetch_all(&mut *connection)
-                    .await;
-                if let Some(rows) = replica.settle(read)? {
-                    return Ok(rows);
-                }
+            let sql_owned = sql.to_string();
+            let params_owned = params.to_vec();
+            if let Some(rows) = replica
+                .run_read(move |conn| {
+                    Box::pin(async move {
+                        bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
+                            .fetch_all(conn)
+                            .await
+                    })
+                })
+                .await?
+            {
+                return Ok(rows);
             }
         }
-        bind_sqlx_params(sqlx::query(compiled_sql(sql)), params)
-            .fetch_all(&self.primary)
+        let sql_owned = sql.to_string();
+        let params_owned = params.to_vec();
+        self.primary
+            .execute_with(move |conn| {
+                Box::pin(async move {
+                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
+                        .fetch_all(conn)
+                        .await
+                })
+            })
             .await
     }
 }
@@ -1968,7 +2003,7 @@ fn compiled_sql(sql: &str) -> sqlx::AssertSqlSafe<&str> {
 
 /// A list a move holds on PostgreSQL: the transaction whose `FOR UPDATE` read locked its rows.
 struct SqlxLockedList {
-    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    tx: TimedTransaction,
     req: LockListExecRequest,
     places: Vec<ListPlace>,
 }
@@ -1983,12 +2018,18 @@ impl LockedList for SqlxLockedList {
         let SqlxLockedList { mut tx, req, .. } = *self;
         if !changed.is_empty() {
             let compiled = compile_list_write(&req, changed)?;
-            bind_sqlx_params(sqlx::query(compiled_sql(&compiled.sql)), &compiled.params)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| {
-                    PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
-                })?;
+            let sql_owned = compiled.sql;
+            let params_owned = compiled.params;
+            tx.run(move |conn| {
+                Box::pin(async move {
+                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
+                        .execute(conn)
+                        .await
+                        .map(|_| ())
+                })
+            })
+            .await
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
         }
         tx.commit().await.map_err(database_error)
     }
@@ -2063,11 +2104,16 @@ impl PgExecutor for SqlxPgExecutor {
 
     async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError> {
         let mut tx = self.primary.begin().await.map_err(database_error)?;
-        bind_sqlx_params(
-            sqlx::query(compiled_sql(&req.compiled.sql)),
-            &req.compiled.params,
-        )
-        .execute(&mut *tx)
+        let insert_sql = req.compiled.sql.clone();
+        let insert_params = req.compiled.params.clone();
+        tx.run(move |conn| {
+            Box::pin(async move {
+                bind_sqlx_params(sqlx::query(compiled_sql(&insert_sql)), &insert_params)
+                    .execute(conn)
+                    .await
+                    .map(|_| ())
+            })
+        })
         .await
         .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
         if let Some(src_id) = req.row.get("_id").and_then(|v| extract_uuid(v).ok()) {
@@ -2079,12 +2125,19 @@ impl PgExecutor for SqlxPgExecutor {
                     "INSERT INTO {q_jt} ({q_src}, {q_dst}) VALUES ($1, $2) ON CONFLICT DO NOTHING"
                 );
                 for &dst in &m2m.target_ids {
-                    sqlx::query(compiled_sql(&sql))
-                        .bind(src_id)
-                        .bind(dst)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(join_table_refusal(&m2m.join_table))?;
+                    let sql_owned = sql.clone();
+                    tx.run(move |conn| {
+                        Box::pin(async move {
+                            sqlx::query(compiled_sql(&sql_owned))
+                                .bind(src_id)
+                                .bind(dst)
+                                .execute(conn)
+                                .await
+                                .map(|_| ())
+                        })
+                    })
+                    .await
+                    .map_err(join_table_refusal(&m2m.join_table))?;
                 }
             }
         }
@@ -2095,13 +2148,21 @@ impl PgExecutor for SqlxPgExecutor {
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
         let changes = req.list_changes.iter().flatten();
         if req.m2m_replacements.is_empty() && changes.clone().next().is_none() {
-            let res = bind_sqlx_params(
-                sqlx::query(compiled_sql(&req.compiled.sql)),
-                &req.compiled.params,
-            )
-            .execute(&self.primary)
-            .await
-            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+            let sql_owned = req.compiled.sql.clone();
+            let params_owned = req.compiled.params.clone();
+            let res = self
+                .primary
+                .execute_with(move |conn| {
+                    Box::pin(async move {
+                        bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
+                            .execute(conn)
+                            .await
+                    })
+                })
+                .await
+                .map_err(|e| {
+                    PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
+                })?;
             return Ok(res.rows_affected());
         }
         // The rows and their lists are written together: the update names the rows it wrote
@@ -2110,8 +2171,15 @@ impl PgExecutor for SqlxPgExecutor {
         // save of the relation, and `updateRowWithListEntries`).
         let mut tx = self.primary.begin().await.map_err(database_error)?;
         let returning = format!("{} RETURNING t0.\"_id\"", req.compiled.sql);
-        let written = bind_sqlx_params(sqlx::query(compiled_sql(&returning)), &req.compiled.params)
-            .fetch_all(&mut *tx)
+        let params_owned = req.compiled.params.clone();
+        let written = tx
+            .run(move |conn| {
+                Box::pin(async move {
+                    bind_sqlx_params(sqlx::query(compiled_sql(&returning)), &params_owned)
+                        .fetch_all(conn)
+                        .await
+                })
+            })
             .await
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
         let mut ids = Vec::with_capacity(written.len());
@@ -2155,34 +2223,56 @@ impl PgExecutor for SqlxPgExecutor {
             let delete = format!(
                 "DELETE FROM {q_jt} WHERE {q_src} = ANY($1) AND ($2::uuid[] IS NULL OR {q_dst} = ANY($2))"
             );
-            sqlx::query(compiled_sql(&delete))
-                .bind(&ids)
-                .bind(taken_off)
-                .execute(&mut *tx)
-                .await
-                .map_err(join_table_refusal(join_table))?;
+            let ids_for_del = ids.clone();
+            let taken_off_owned: Option<Vec<Uuid>> = taken_off.map(|s| s.to_vec());
+            tx.run(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(compiled_sql(&delete))
+                        .bind(&ids_for_del)
+                        .bind(taken_off_owned.as_deref())
+                        .execute(conn)
+                        .await
+                        .map(|_| ())
+                })
+            })
+            .await
+            .map_err(join_table_refusal(join_table))?;
             let insert = format!(
                 "INSERT INTO {q_jt} ({q_src}, {q_dst}) SELECT s, d FROM UNNEST($1::uuid[]) AS s, UNNEST($2::uuid[]) AS d ON CONFLICT DO NOTHING"
             );
-            sqlx::query(compiled_sql(&insert))
-                .bind(&ids)
-                .bind(added)
-                .execute(&mut *tx)
-                .await
-                .map_err(join_table_refusal(join_table))?;
+            let ids_for_ins = ids.clone();
+            let added_owned = added.to_vec();
+            tx.run(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(compiled_sql(&insert))
+                        .bind(&ids_for_ins)
+                        .bind(&added_owned)
+                        .execute(conn)
+                        .await
+                        .map(|_| ())
+                })
+            })
+            .await
+            .map_err(join_table_refusal(join_table))?;
         }
         tx.commit().await.map_err(database_error)?;
         Ok(ids.len() as u64)
     }
 
     async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
-        let res = bind_sqlx_params(
-            sqlx::query(compiled_sql(&req.compiled.sql)),
-            &req.compiled.params,
-        )
-        .execute(&self.primary)
-        .await
-        .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        let sql_owned = req.compiled.sql.clone();
+        let params_owned = req.compiled.params.clone();
+        let res = self
+            .primary
+            .execute_with(move |conn| {
+                Box::pin(async move {
+                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
+                        .execute(conn)
+                        .await
+                })
+            })
+            .await
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
         Ok(res.rows_affected())
     }
 
@@ -2192,8 +2282,16 @@ impl PgExecutor for SqlxPgExecutor {
     ) -> Result<Box<dyn LockedList + 'a>, DbError> {
         let compiled = compile_list_lock(req)?;
         let mut tx = self.primary.begin().await.map_err(database_error)?;
-        let rows = bind_sqlx_params(sqlx::query(compiled_sql(&compiled.sql)), &compiled.params)
-            .fetch_all(&mut *tx)
+        let sql_owned = compiled.sql;
+        let params_owned = compiled.params;
+        let rows = tx
+            .run(move |conn| {
+                Box::pin(async move {
+                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
+                        .fetch_all(conn)
+                        .await
+                })
+            })
             .await
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
         let mut places = Vec::with_capacity(rows.len());
@@ -2223,8 +2321,17 @@ impl PgExecutor for SqlxPgExecutor {
             return Ok(Vec::new());
         }
         let compiled = compile_m2m_batch_read(join_table, src_col, dst_col, src_ids)?;
-        let rows = bind_sqlx_params(sqlx::query(compiled_sql(&compiled.sql)), &compiled.params)
-            .fetch_all(&self.primary)
+        let sql_owned = compiled.sql;
+        let params_owned = compiled.params;
+        let rows = self
+            .primary
+            .execute_with(move |conn| {
+                Box::pin(async move {
+                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
+                        .fetch_all(conn)
+                        .await
+                })
+            })
             .await
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(join_table)))?;
         let mut out = Vec::with_capacity(rows.len());
@@ -2256,12 +2363,20 @@ impl PgExecutor for SqlxPgExecutor {
         let t_sql = format!(
             "SELECT {q_fk}, \"teamId\" FROM {q_tt} WHERE {q_fk} = ANY($1::uuid[]) AND \"deletedAt\" IS NULL"
         );
-        for row in sqlx::query(compiled_sql(&u_sql))
-            .bind(record_ids)
-            .fetch_all(&self.primary)
+        let ids_u = record_ids.to_vec();
+        let u_rows = self
+            .primary
+            .execute_with(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(compiled_sql(&u_sql))
+                        .bind(&ids_u)
+                        .fetch_all(conn)
+                        .await
+                })
+            })
             .await
-            .map_err(database_error)?
-        {
+            .map_err(database_error)?;
+        for row in u_rows {
             if let (Ok(rec), Ok(uid)) = (
                 row.try_get::<Uuid, _>(fk_col),
                 row.try_get::<Uuid, _>("userId"),
@@ -2269,12 +2384,20 @@ impl PgExecutor for SqlxPgExecutor {
                 result.entry(rec).or_default().0.push(uid);
             }
         }
-        for row in sqlx::query(compiled_sql(&t_sql))
-            .bind(record_ids)
-            .fetch_all(&self.primary)
+        let ids_t = record_ids.to_vec();
+        let t_rows = self
+            .primary
+            .execute_with(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(compiled_sql(&t_sql))
+                        .bind(&ids_t)
+                        .fetch_all(conn)
+                        .await
+                })
+            })
             .await
-            .map_err(database_error)?
-        {
+            .map_err(database_error)?;
+        for row in t_rows {
             if let (Ok(rec), Ok(tid)) = (
                 row.try_get::<Uuid, _>(fk_col),
                 row.try_get::<Uuid, _>("teamId"),
@@ -2286,7 +2409,7 @@ impl PgExecutor for SqlxPgExecutor {
     }
 
     fn primary_pool(&self) -> Option<&PgPool> {
-        Some(&self.primary)
+        Some(self.primary.pool())
     }
 
     async fn snapshot_row_for_diff(
@@ -2316,9 +2439,16 @@ impl PgExecutor for SqlxPgExecutor {
             "SELECT row_to_json(_ou_r) AS _row FROM (SELECT {} FROM {q_table} t0 WHERE t0.\"_id\" = $1{deleted_clause} LIMIT 1) AS _ou_r",
             selected.join(", ")
         );
-        let row = sqlx::query(compiled_sql(&sql))
-            .bind(id)
-            .fetch_optional(&self.primary)
+        let row = self
+            .primary
+            .execute_with(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(compiled_sql(&sql))
+                        .bind(id)
+                        .fetch_optional(conn)
+                        .await
+                })
+            })
             .await
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(table.table_name)))?;
         let Some(row) = row else {

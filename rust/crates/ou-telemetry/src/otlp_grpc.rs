@@ -21,6 +21,10 @@ use crate::auth::{
     authorize_before_body, authorize_budget_after_body, encode_google_rpc_status, AuthRefusal,
     BudgetRefusalKind, BudgetScope, BudgetSignal, TelemetryIngestSurface,
 };
+use crate::decode_budget::{
+    self, estimate_actual_decode_bytes, estimate_initial_decode_bytes,
+    DEFAULT_DECODE_BUDGET_TIMEOUT,
+};
 use crate::decompress::{
     decompress_payload_with_limit, parse_single_encoding, ContentEncoding, MAX_ZSTD_WINDOW_BYTES,
 };
@@ -395,6 +399,28 @@ async fn answer_grpc_export(
         Err((code, msg)) => return grpc_error_response(code, &msg, None),
     };
 
+    // Reserve per-pod decode byte budget before decompression and adjust once
+    // the decompressed protobuf byte count is known (#14693).
+    let initial_estimate = estimate_initial_decode_bytes(
+        msg_slice.len(),
+        compressed,
+        true,
+        svc.max_decompressed_bytes,
+    );
+    let mut decode_lease = match decode_budget::global()
+        .acquire(initial_estimate, Some(DEFAULT_DECODE_BUDGET_TIMEOUT))
+        .await
+    {
+        Ok(lease) => lease,
+        Err(err) => {
+            return grpc_error_response(
+                GRPC_STATUS_RESOURCE_EXHAUSTED,
+                &err.to_string(),
+                Some(SERVICE_UNAVAILABLE_RETRY_AFTER_SECS),
+            );
+        }
+    };
+
     let payload = if compressed {
         let enc_hdr = headers
             .get("grpc-encoding")
@@ -429,6 +455,11 @@ async fn answer_grpc_export(
         let _ = ContentEncoding::Identity;
         msg_slice.to_vec()
     };
+    decode_lease.adjust(estimate_actual_decode_bytes(
+        payload.len(),
+        true,
+        svc.max_decompressed_bytes,
+    ));
     *message_bytes = payload.len() as u64;
 
     // Step 12: Ingestion budget gate (counted at uncompressed protobuf size,
@@ -448,7 +479,7 @@ async fn answer_grpc_export(
 
     // Decode protobuf -> drop -> fail-closed scrub -> pipelines -> correlation -> WAL
     let service_name_header = service_name_header(&headers);
-    match svc
+    let outcome = svc
         .ingest_decoded_signal(
             &authorized,
             signal,
@@ -456,8 +487,9 @@ async fn answer_grpc_export(
             &payload,
             service_name_header.as_deref(),
         )
-        .await
-    {
+        .await;
+    drop(decode_lease);
+    match outcome {
         Ok(_) => {
             stamp_key_used(&svc, &authorized.policy.ingestion_key_id);
             grpc_ok_response()

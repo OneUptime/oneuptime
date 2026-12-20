@@ -1985,12 +1985,15 @@ impl AppDatabase {
         let standing: Arc<dyn AuthResolver> = Arc::new(standing_resolver);
         let jobs: Arc<dyn WorkerQueueBackend> =
             Arc::new(PgQueueBackend::new(datastores.postgres.clone()));
-        let runs = Arc::new(PgRunQueue::new(
-            datastores.postgres.clone(),
-            runs_service,
-            standing,
-            jobs,
-        ));
+        let quota_cache = ou_workflow::WorkflowQuotaCache::new(
+            datastores.cache_backend(),
+            datastores.atomic_cache(),
+            ou_workflow::workflow_quota_cache_ttl(env),
+        );
+        let runs = Arc::new(
+            PgRunQueue::new(datastores.postgres.clone(), runs_service, standing, jobs)
+                .with_quota_cache(quota_cache),
+        );
         let workflow_emitter: Arc<dyn WorkflowTriggerEmitter> = Arc::new(
             PgWorkflowTriggerEmitter::new(datastores.postgres.clone(), runs),
         );
