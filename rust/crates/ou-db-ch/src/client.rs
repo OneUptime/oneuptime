@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::io::Write;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime};
@@ -352,6 +352,85 @@ fn placeholder_types(sql: &str) -> BTreeMap<&str, &str> {
 /// unescaped, `C:\temp` would read as `C:<tab>emp` and a line feed would be
 /// refused. An array is a literal whose strings are already quoted
 /// (`to_array_text`), and an identifier is read as it is.
+/// Maximum estimated request URL length before sending `query` and `param_*`
+/// bindings in a `multipart/form-data` POST body instead of URL query
+/// parameters. `http::Uri` (used by `reqwest`) rejects URIs exceeding
+/// `u16::MAX - 1` (65,534 bytes), while ClickHouse's `http_max_field_value_size`
+/// permits up to 128 KiB per parameter (and `Statement::push_hex_set_param`
+/// splits hex parameters at 100 KiB). Switching at 32 KiB keeps every URI safely
+/// under `http::Uri`'s ceiling while preserving raw-body wire format for small
+/// statements.
+const MAX_STATEMENT_URL_QUERY_BYTES: usize = 32 * 1024;
+
+static MULTIPART_BOUNDARY_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn encoded_query_component_len(value: &str) -> usize {
+    value
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'*' | b' ') {
+                1
+            } else {
+                3
+            }
+        })
+        .sum()
+}
+
+fn estimated_encoded_query_len(pairs: &[(String, String)]) -> usize {
+    pairs
+        .iter()
+        .map(|(k, v)| encoded_query_component_len(k) + 1 + encoded_query_component_len(v) + 1)
+        .sum()
+}
+
+fn build_multipart_statement_body(sql: &str, param_pairs: &[(String, String)]) -> (String, String) {
+    let seq = MULTIPART_BOUNDARY_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut attempt: u64 = 0;
+    let boundary = loop {
+        let candidate = if attempt == 0 {
+            format!("----ouChMultipart{seq:016x}")
+        } else {
+            format!("----ouChMultipart{seq:016x}_{attempt}")
+        };
+        let collides = sql.contains(&candidate)
+            || param_pairs
+                .iter()
+                .any(|(k, v)| k.contains(&candidate) || v.contains(&candidate));
+        if !collides {
+            break candidate;
+        }
+        attempt = attempt.saturating_add(1);
+    };
+
+    let estimated_body_len = sql.len()
+        + param_pairs
+            .iter()
+            .map(|(k, v)| k.len() + v.len() + boundary.len() + 64)
+            .sum::<usize>()
+        + boundary.len() * 2
+        + 96;
+    let mut body = String::with_capacity(estimated_body_len);
+    body.push_str("--");
+    body.push_str(&boundary);
+    body.push_str("\r\nContent-Disposition: form-data; name=\"query\"\r\n\r\n");
+    body.push_str(sql);
+    body.push_str("\r\n");
+    for (name, value) in param_pairs {
+        body.push_str("--");
+        body.push_str(&boundary);
+        body.push_str("\r\nContent-Disposition: form-data; name=\"");
+        body.push_str(name);
+        body.push_str("\"\r\n\r\n");
+        body.push_str(value);
+        body.push_str("\r\n");
+    }
+    body.push_str("--");
+    body.push_str(&boundary);
+    body.push_str("--\r\n");
+    (boundary, body)
+}
+
 fn wire_param_value(value: &str, ch_type: Option<&str>) -> String {
     if ch_type.is_some_and(|ty| ty == "Identifier" || ty.starts_with("Array(")) {
         return value.to_string();
@@ -1677,7 +1756,11 @@ impl ClickHouseClient {
     }
 
     /// The request that runs `statement`: its SQL with `settings` and
-    /// `format`, its values as `param_pN` bindings.
+    /// `format`, its values as `param_pN` bindings. When the URL query string
+    /// would exceed [`MAX_STATEMENT_URL_QUERY_BYTES`], sends `query` and
+    /// `param_*` bindings in a `multipart/form-data` POST body instead so
+    /// large bound sets (e.g., enumerated `/24` address lists or 100 KiB hex
+    /// parameter chunks) never hit `http::Uri`'s 65,534-byte ceiling.
     fn statement_request(
         &self,
         statement: &Statement,
@@ -1694,25 +1777,46 @@ impl ClickHouseClient {
             sql.push_str(fmt);
         }
 
-        let mut query_pairs: Vec<(String, String)> =
-            Vec::with_capacity(statement.params.len() + extra_http_params.len() + 4);
-        query_pairs.push(("database".to_string(), self.config.database.clone()));
+        let mut control_pairs: Vec<(String, String)> =
+            Vec::with_capacity(extra_http_params.len() + 4);
+        control_pairs.push(("database".to_string(), self.config.database.clone()));
         // A read carries the ceilings; its own SETTINGS win over them.
         if format.is_some() {
             for (setting, value) in self.read_ceiling_params() {
-                query_pairs.push((setting.to_string(), value));
+                control_pairs.push((setting.to_string(), value));
             }
         }
         for &(k, v) in extra_http_params {
-            query_pairs.push((k.to_string(), v.to_string()));
-        }
-        let types = placeholder_types(&sql);
-        for (k, v) in &statement.params {
-            let wire = wire_param_value(v, types.get(k.as_str()).copied());
-            query_pairs.push((format!("param_{k}"), wire));
+            control_pairs.push((k.to_string(), v.to_string()));
         }
 
-        self.statement_post("/", &sql).query(&query_pairs).body(sql)
+        let types = placeholder_types(&sql);
+        let mut param_pairs: Vec<(String, String)> = Vec::with_capacity(statement.params.len());
+        for (k, v) in &statement.params {
+            let wire = wire_param_value(v, types.get(k.as_str()).copied());
+            param_pairs.push((format!("param_{k}"), wire));
+        }
+
+        let estimated_url_len = self.config.url.len()
+            + 2
+            + estimated_encoded_query_len(&control_pairs)
+            + estimated_encoded_query_len(&param_pairs);
+        if !param_pairs.is_empty() && estimated_url_len > MAX_STATEMENT_URL_QUERY_BYTES {
+            let (boundary, body) = build_multipart_statement_body(&sql, &param_pairs);
+            return self
+                .statement_post("/", &sql)
+                .query(&control_pairs)
+                .header(
+                    reqwest::header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(body);
+        }
+
+        control_pairs.extend(param_pairs);
+        self.statement_post("/", &sql)
+            .query(&control_pairs)
+            .body(sql)
     }
 
     async fn execute_statement_with_format(
@@ -2706,5 +2810,24 @@ mod tests {
             split_ndjson_bytes(b"{\"a\":1}\n{\"b\":2}\n{\"c\":3}\n"),
             Some((b"{\"a\":1}\n".to_vec(), b"{\"b\":2}\n{\"c\":3}\n".to_vec()))
         );
+    }
+
+    #[test]
+    fn multipart_statement_body_avoids_boundary_collisions_and_preserves_values() {
+        let params = vec![
+            ("param_p0".to_string(), "alpha+beta%20\\n'quote".to_string()),
+            ("param_p1".to_string(), "61".repeat(20_000)),
+        ];
+        let sql = "SELECT {p0:String}, unhex({p1:String}) FORMAT JSONEachRow";
+        let (boundary, body) = build_multipart_statement_body(sql, &params);
+        assert!(!sql.contains(&boundary));
+        assert!(body.starts_with(&format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"query\"\r\n\r\n{sql}\r\n"
+        )));
+        assert!(body.contains(
+            "Content-Disposition: form-data; name=\"param_p0\"\r\n\r\nalpha+beta%20\\n'quote\r\n"
+        ));
+        assert!(body.ends_with(&format!("--{boundary}--\r\n")));
+        assert!(estimated_encoded_query_len(&params) > MAX_STATEMENT_URL_QUERY_BYTES);
     }
 }
