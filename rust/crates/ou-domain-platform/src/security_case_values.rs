@@ -251,6 +251,16 @@ impl CaseValues {
         self.priorities.iter().find(|row| row.id == id)
     }
 
+    /// The built-in priority flag of `id`, or `None` for a custom or unknown priority
+    /// (`SecurityCasePriorities.getLevel`).
+    pub(crate) fn priority_level(&self, id: Option<Uuid>) -> Option<&'static str> {
+        let row = self.priority(id)?;
+        PRIORITY_FLAGS
+            .iter()
+            .copied()
+            .find(|flag| row.flags.contains(flag))
+    }
+
     /// The built-in priority of a level: the first from the top that carries its flag
     /// (`getPriorityOfLevel`).
     pub(crate) fn priority_of_level(&self, flag: &'static str) -> Option<StateRow> {

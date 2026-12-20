@@ -111,6 +111,7 @@ pub mod security_signals;
 pub mod security_telemetry_scan;
 pub mod security_threat_intel_lookup;
 pub mod security_trusted_proxies;
+pub mod security_user_erasure;
 mod security_user_erasure_progress;
 pub mod security_value_match;
 pub mod security_watchlists;

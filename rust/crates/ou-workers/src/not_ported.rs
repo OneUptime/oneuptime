@@ -184,11 +184,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Handed due cases to the AI agent; nothing here does.",
     ),
     partial(
-        "SecurityEvents:EraseUsers",
-        14511,
-        "Blanks a user in the security events only; Node also rewrote the vault token and the user's alerts, incidents, fingerprints and threat-intel stamps.",
-    ),
-    partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
         14511,
         "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, trust the project's own load balancers, or store once what another way reads.",

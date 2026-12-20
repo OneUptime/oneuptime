@@ -279,6 +279,276 @@ pub fn detection_fingerprints_of_source(
     }
 }
 
+/// `DETECTION_FINDING_CLASS_NAME`.
+pub const DETECTION_FINDING_CLASS_NAME: &str = "Detection Finding";
+/// `DETECTION_GROUP_VALUE_ATTRIBUTE`.
+pub const DETECTION_GROUP_VALUE_ATTRIBUTE: &str = "oneuptime.detection.group_value";
+/// `DETECTION_SUMMARY_ATTRIBUTE`.
+pub const DETECTION_SUMMARY_ATTRIBUTE: &str = "oneuptime.detection.summary";
+
+/// `THREAT_FEED_NAME_ATTRIBUTE`.
+pub const THREAT_FEED_NAME_ATTRIBUTE: &str = "oneuptime.threat.feed_name";
+/// `THREAT_INDICATOR_ID_ATTRIBUTE`.
+pub const THREAT_INDICATOR_ID_ATTRIBUTE: &str = "oneuptime.threat.indicator_id";
+/// `THREAT_INDICATOR_VALUE_ATTRIBUTE`.
+pub const THREAT_INDICATOR_VALUE_ATTRIBUTE: &str = "oneuptime.threat.indicator_value";
+/// `THREAT_CONFIDENCE_ATTRIBUTE`.
+pub const THREAT_CONFIDENCE_ATTRIBUTE: &str = "oneuptime.threat.confidence";
+
+/// `ENRICHMENT_INDICATOR_ID_ATTRIBUTE`.
+pub const ENRICHMENT_INDICATOR_ID_ATTRIBUTE: &str = "threat.indicator_id";
+/// `ENRICHMENT_INDICATOR_VALUE_ATTRIBUTE`.
+pub const ENRICHMENT_INDICATOR_VALUE_ATTRIBUTE: &str = "threat.indicator_value";
+/// `ENRICHMENT_CONFIDENCE_ATTRIBUTE`.
+pub const ENRICHMENT_CONFIDENCE_ATTRIBUTE: &str = "threat.confidence";
+
+/// All normalized STIX indicator types (`ThreatIntelIndicatorType`).
+pub const THREAT_INTEL_INDICATOR_TYPES: [&str; 8] = [
+    "ipv4-addr",
+    "ipv6-addr",
+    "domain-name",
+    "url",
+    "email-addr",
+    "file-hash-sha256",
+    "file-hash-sha1",
+    "file-hash-md5",
+];
+
+/// Prefix of an erased indicator id (`ERASED_INDICATOR_ID_PREFIX`).
+pub const ERASED_INDICATOR_ID_PREFIX: &str = "[INDICATOR:";
+/// Suffix of an erased indicator id (`ERASED_INDICATOR_ID_SUFFIX`).
+pub const ERASED_INDICATOR_ID_SUFFIX: &str = "]";
+
+/// `ocsfSeverityForConfidence`: STIX confidence (0-100, 0 = unscored -> Medium) -> OCSF severity.
+pub fn ocsf_severity_for_confidence(confidence: f64) -> &'static str {
+    if !confidence.is_finite() || confidence <= 0.0 {
+        return SEVERITY_MEDIUM;
+    }
+    if confidence >= 90.0 {
+        return SEVERITY_CRITICAL;
+    }
+    if confidence >= 70.0 {
+        return SEVERITY_HIGH;
+    }
+    if confidence >= 40.0 {
+        return SEVERITY_MEDIUM;
+    }
+    SEVERITY_LOW
+}
+
+/// `ERASED_THREAT_INTEL_SEVERITY`: the severity an unscored/erased threat intel match reads (`Medium`).
+pub const ERASED_THREAT_INTEL_SEVERITY: &str = SEVERITY_MEDIUM;
+
+/// `toErasedIndicatorId`: `"[INDICATOR:<fingerprint>]"`.
+pub fn to_erased_indicator_id(fingerprint: &str) -> String {
+    format!("{ERASED_INDICATOR_ID_PREFIX}{fingerprint}{ERASED_INDICATOR_ID_SUFFIX}")
+}
+
+/// `isErasedIndicatorId`: `^\[INDICATOR:[0-9a-f]{16}\]$`.
+pub fn is_erased_indicator_id(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix(ERASED_INDICATOR_ID_PREFIX) else {
+        return false;
+    };
+    let Some(hex) = rest.strip_suffix(ERASED_INDICATOR_ID_SUFFIX) else {
+        return false;
+    };
+    hex.len() == 16
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// `DetectionFingerprint.erasedIndicatorIdOf`: `"[INDICATOR:<keyed threat-intel fingerprint>]"`.
+pub fn erased_indicator_id_of(encryption_secret: &str, project_id: &str, value: &str) -> String {
+    to_erased_indicator_id(&detection_fingerprint(
+        encryption_secret,
+        project_id,
+        DetectionFingerprintKind::ThreatIntel,
+        value,
+    ))
+}
+
+/// Both fingerprint kinds (`DETECTION_FINGERPRINT_KINDS`).
+pub const DETECTION_FINGERPRINT_KINDS: [DetectionFingerprintKind; 2] = [
+    DetectionFingerprintKind::DetectionRule,
+    DetectionFingerprintKind::ThreatIntel,
+];
+
+/// `getEntityRiskFingerprint`: `"entity-risk:<entity_risk_key(value)>"`.
+pub fn entity_risk_fingerprint(value: &str) -> String {
+    format!(
+        "entity-risk:{}",
+        crate::security_entity_risk::score::entity_risk_key(value)
+    )
+}
+
+/// `DetectionFingerprint.allOf`: current keyed fingerprint and (if different) the legacy unkeyed one.
+pub fn all_detection_fingerprints(
+    encryption_secret: &str,
+    project_id: &str,
+    kind: DetectionFingerprintKind,
+    value: &str,
+) -> Vec<String> {
+    let current = detection_fingerprint(encryption_secret, project_id, kind, value);
+    let legacy = legacy_detection_fingerprint(kind, value);
+    if legacy == current {
+        vec![current]
+    } else {
+        vec![current, legacy]
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DetectionFingerprintPlaces.ts
+// ---------------------------------------------------------------------------
+
+/// Separator between a fingerprinted text's places (`DETECTION_FINGERPRINT_TEXT_SEPARATOR`).
+pub const DETECTION_FINGERPRINT_TEXT_SEPARATOR: &str = ":";
+
+/// Where a text keeps the fingerprint, and whose fingerprint it is (`DetectionFingerprintPlaces`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectionFingerprintPlaces {
+    /// Which source owns the fingerprint.
+    pub source: DetectionFingerprintKind,
+    /// 1-based positions (as ClickHouse counts array elements).
+    pub positions: Vec<usize>,
+    /// What currently stands at those positions.
+    pub fingerprint: String,
+}
+
+fn is_hex_fingerprint(part: &str) -> bool {
+    part.len() == 16
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn is_ascii_digits(part: &str) -> bool {
+    !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn source_of_name(name: &str) -> Option<DetectionFingerprintKind> {
+    match name {
+        "detection-rule" => Some(DetectionFingerprintKind::DetectionRule),
+        "threat-intel" => Some(DetectionFingerprintKind::ThreatIntel),
+        _ => None,
+    }
+}
+
+fn finding_uid_head(source: DetectionFingerprintKind) -> &'static str {
+    match source {
+        DetectionFingerprintKind::DetectionRule => "detection",
+        DetectionFingerprintKind::ThreatIntel => "threat-intel",
+    }
+}
+
+/// `getSourceFingerprintPlaces`: `"detection-rule:<id>:<fp>"` or `"threat-intel:<id>:<fp>"`.
+pub fn get_source_fingerprint_places(text: Option<&str>) -> Option<DetectionFingerprintPlaces> {
+    let parts: Vec<&str> = text?.split(DETECTION_FINGERPRINT_TEXT_SEPARATOR).collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let source = source_of_name(parts[0])?;
+    if parts[1].is_empty() || !is_hex_fingerprint(parts[2]) {
+        return None;
+    }
+    Some(DetectionFingerprintPlaces {
+        source,
+        positions: vec![3],
+        fingerprint: parts[2].to_string(),
+    })
+}
+
+/// `getFindingUidPlaces`: a Detection Finding's `eventUid`.
+pub fn get_finding_uid_places(event_uid: Option<&str>) -> Option<DetectionFingerprintPlaces> {
+    let parts: Vec<&str> = event_uid?
+        .split(DETECTION_FINGERPRINT_TEXT_SEPARATOR)
+        .collect();
+    if parts.len() < 6 {
+        return None;
+    }
+    let source = source_of_name(parts[2])?;
+    if parts[0] != finding_uid_head(source)
+        || parts[1].is_empty()
+        || parts[1] != parts[3]
+        || !is_hex_fingerprint(parts[4])
+    {
+        return None;
+    }
+    if parts.len() == 6 && is_ascii_digits(parts[5]) {
+        return Some(DetectionFingerprintPlaces {
+            source,
+            positions: vec![5],
+            fingerprint: parts[4].to_string(),
+        });
+    }
+    if source == DetectionFingerprintKind::DetectionRule
+        && parts.len() == 9
+        && parts[5] == "run"
+        && is_ascii_digits(parts[6])
+        && (parts[7] == "each" || is_ascii_digits(parts[7]))
+        && parts[8] == parts[4]
+    {
+        return Some(DetectionFingerprintPlaces {
+            source,
+            positions: vec![5, 9],
+            fingerprint: parts[4].to_string(),
+        });
+    }
+    None
+}
+
+/// `getFiringKeyPlaces`: `"run:<ms>:<ms|each>:<fp>"`.
+pub fn get_firing_key_places(firing_key: Option<&str>) -> Option<DetectionFingerprintPlaces> {
+    let parts: Vec<&str> = firing_key?
+        .split(DETECTION_FINGERPRINT_TEXT_SEPARATOR)
+        .collect();
+    if parts.len() != 4
+        || parts[0] != "run"
+        || !is_ascii_digits(parts[1])
+        || !(parts[2] == "each" || is_ascii_digits(parts[2]))
+        || !is_hex_fingerprint(parts[3])
+    {
+        return None;
+    }
+    Some(DetectionFingerprintPlaces {
+        source: DetectionFingerprintKind::DetectionRule,
+        positions: vec![4],
+        fingerprint: parts[3].to_string(),
+    })
+}
+
+/// `putFingerprintAt`: replaces 1-based positions in `places` with `fingerprint`.
+pub fn put_fingerprint_at(
+    text: &str,
+    places: &DetectionFingerprintPlaces,
+    fingerprint: &str,
+) -> String {
+    text.split(DETECTION_FINGERPRINT_TEXT_SEPARATOR)
+        .enumerate()
+        .map(|(idx, part)| {
+            if places.positions.contains(&(idx + 1)) {
+                fingerprint
+            } else {
+                part
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(DETECTION_FINGERPRINT_TEXT_SEPARATOR)
+}
+
+/// `rewriteFingerprintIn`.
+pub fn rewrite_fingerprint_in(
+    text: &str,
+    places_of: fn(Option<&str>) -> Option<DetectionFingerprintPlaces>,
+    fingerprint: &str,
+) -> String {
+    match places_of(Some(text)) {
+        Some(places) => put_fingerprint_at(text, &places, fingerprint),
+        None => text.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

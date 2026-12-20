@@ -19,7 +19,8 @@ use ou_cache::LocalCacheBackend;
 use ou_crypto::encrypt;
 use ou_db_ch::{
     apply_clickhouse_baseline, format_clickhouse_datetime, format_clickhouse_datetime64,
-    ClickHouseBaseline, ClickHouseClient, ClickHouseConfig, ClusterTarget,
+    ClickHouseBaseline, ClickHouseClient, ClickHouseConfig, ClusterTarget, QuerySettings,
+    Statement,
 };
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -37,6 +38,9 @@ use ou_domain_platform::privacy_erasure::{
 };
 use ou_domain_platform::security_data_hooks::security_record_hooks::get_erasure_tokens;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
+use ou_domain_platform::security_user_erasure::{
+    process_open_requests_with_options, SecurityUserErasureOptions,
+};
 use ou_domain_platform::slo_evaluator::evaluate_single_slo;
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
@@ -894,7 +898,12 @@ async fn wave3e_gdpr_erasure_deletes_security_user_data_across_all_stores() -> T
     sec_ev.insert("spanId".to_string(), json!(""));
     sec_ev.insert("sessionId".to_string(), json!(""));
     sec_ev.insert("requestOutcome".to_string(), json!(""));
-    sec_ev.insert("attributes".to_string(), json!({}));
+    sec_ev.insert(
+        "attributes".to_string(),
+        json!({
+            "oneuptime.principal_user_hashed_as": victim_token,
+        }),
+    );
     sec_ev.insert(
         "retentionDate".to_string(),
         json!(format_clickhouse_datetime(now + Duration::days(90))),
@@ -943,9 +952,23 @@ async fn wave3e_gdpr_erasure_deletes_security_user_data_across_all_stores() -> T
     assert_eq!(failed_summary.requests_completed, 0);
     assert_eq!(failed_summary.requests_failed, 1);
 
-    // With ClickHouse -> scrubs PG + deletes Vault + scrubs SecurityEventItemV1Local + marks Completed!
-    let ok_summary = process_security_user_erasure_requests(&deps).await?;
-    assert_eq!(ok_summary.requests_completed, 1);
+    // With ClickHouse -> puts Hash token back, deletes Vault, unnames PG records, and completes!
+    let test_opts = SecurityUserErasureOptions {
+        suppression_settle_ms: 0,
+        detection_turn_settle_ms: 0,
+        retry_backoff_ms: 0,
+        sync_mutations: true,
+        ..SecurityUserErasureOptions::default()
+    };
+    let mut completed = 0u64;
+    for _ in 0..6 {
+        let tick = process_open_requests_with_options(&deps, &test_opts).await?;
+        completed += tick.requests_completed;
+        if completed > 0 {
+            break;
+        }
+    }
+    assert_eq!(completed, 1);
 
     let req_row = sqlx::query(
         r#"SELECT "status", "userToErase", "vaultEntriesDeleted", "eventsUnnamed"
@@ -960,6 +983,40 @@ async fn wave3e_gdpr_erasure_deletes_security_user_data_across_all_stores() -> T
         .is_none());
     assert_eq!(req_row.try_get::<i32, _>("vaultEntriesDeleted")?, 1);
     assert_eq!(req_row.try_get::<i32, _>("eventsUnnamed")?, 1);
+
+    // Verify ClickHouse restored the vault token and marked the event erased.
+    let ev_stmt = Statement::from_sql(&format!(
+        "SELECT principalUser, observables, attributes FROM {}.SecurityEventItemV1 WHERE projectId = '{}' AND eventUid = 'ev-gdpr-1'",
+        ch.database(),
+        project_id
+    ));
+    let ev_rows = ch
+        .query_statement_json_values(&ev_stmt, &QuerySettings::background())
+        .await?;
+    assert_eq!(ev_rows.len(), 1);
+    assert_eq!(
+        ev_rows[0].get("principalUser").and_then(Value::as_str),
+        Some(victim_token.as_str())
+    );
+    assert_eq!(
+        ev_rows[0]
+            .get("attributes")
+            .and_then(|a| a.get("oneuptime.principal_user_erased"))
+            .and_then(Value::as_str),
+        Some("erasure-request")
+    );
+
+    // Verify SecurityUserVaultV1 has zero remaining rows for this token.
+    let vault_stmt = Statement::from_sql(&format!(
+        "SELECT token FROM {}.SecurityUserVaultV1 WHERE projectId = '{}' AND token = '{}'",
+        ch.database(),
+        project_id,
+        victim_token
+    ));
+    let vault_rows = ch
+        .query_statement_json_values(&vault_stmt, &QuerySettings::background())
+        .await?;
+    assert!(vault_rows.is_empty());
 
     // Verify re-queue helpers work cleanly
     let _ = requeue_falsely_completed_user_erasure_requests(&pool).await?;
