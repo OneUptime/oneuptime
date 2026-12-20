@@ -3,17 +3,11 @@
 //! dual-secret rotation (RFC 6749 §4.4), Below-Plan 402 degradation, diff-only
 //! team membership sync, and cross-tenant isolation (`#13755`).
 
-use crate::caller::{
-    thrown, thrown_error, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA,
-};
-use crate::license::{EnterpriseFeature, LicenseProvider};
+use crate::caller::{thrown_error, Caller, Session};
 use aws_lc_rs::hmac;
-use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
-use axum::{Extension, Json, Router};
+use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
@@ -23,13 +17,10 @@ use ou_auth::AuthError;
 use ou_crypto::legacy_hash_bare;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{DatabaseRequestType, DbError, RbacEngine};
-use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fmt;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use uuid::Uuid;
@@ -900,89 +891,6 @@ pub fn scim_group_patch_below_plan(
     (verdict, actions)
 }
 
-/// Applies a group PATCH's operations to `group`, in order
-/// (`applyGroupPatchActions`). `remove_only`, below the plan: a replace
-/// writes its removals only, no one is added, and the group keeps its name.
-fn apply_group_patch_actions(
-    group: &mut ScimGroupRecord,
-    users: Option<&BTreeMap<String, ScimUserRecord>>,
-    actions: &[ScimGroupPatchAction],
-    remove_only: bool,
-) {
-    for action in actions {
-        match action {
-            ScimGroupPatchAction::RemoveMembers(ids) => {
-                let removed: BTreeSet<String> =
-                    ids.iter().map(|id| comparable_user_id(id)).collect();
-                group
-                    .members
-                    .retain(|member| !removed.contains(&comparable_user_id(member)));
-            }
-            ScimGroupPatchAction::AddMembers(ids) if !remove_only => {
-                add_group_members(group, users, ids);
-            }
-            ScimGroupPatchAction::ReplaceMembers(ids) => {
-                replace_group_members(group, users, ids, remove_only);
-            }
-            ScimGroupPatchAction::Rename(name) if !remove_only => {
-                group.display_name.clone_from(name);
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Adds to `group` the connection's users `ids` names
-/// (`addGroupMembersToTeam`): an id that is not a UUID, or not one of the
-/// connection's users, adds no one.
-fn add_group_members(
-    group: &mut ScimGroupRecord,
-    users: Option<&BTreeMap<String, ScimUserRecord>>,
-    ids: &[String],
-) {
-    group
-        .members
-        .extend(ids.iter().filter_map(|id| connection_user_id(users, id)));
-}
-
-/// The id of the connection's user `id` names, as it is kept, or `None`.
-fn connection_user_id(
-    users: Option<&BTreeMap<String, ScimUserRecord>>,
-    id: &str,
-) -> Option<String> {
-    let user_id = hyphenated_uuid(id)?.to_string();
-    users?.contains_key(&user_id).then_some(user_id)
-}
-
-/// Makes the members `ids` names `group`'s, writing only the difference
-/// (`replaceGroupMembersOfTeam`): the members it leaves out are removed, and
-/// the ones the group lacks are added, unless `remove_only`. A member it
-/// keeps is never taken out and put back.
-fn replace_group_members(
-    group: &mut ScimGroupRecord,
-    users: Option<&BTreeMap<String, ScimUserRecord>>,
-    ids: &[String],
-    remove_only: bool,
-) {
-    let listed: BTreeSet<String> = ids.iter().map(|id| comparable_user_id(id)).collect();
-    group
-        .members
-        .retain(|member| listed.contains(&comparable_user_id(member)));
-    if !remove_only {
-        add_group_members(group, users, ids);
-    }
-}
-
-// ============================================================================
-// Auto-Managed "Unassigned" Team
-// ============================================================================
-
-/// Computes whether a user belongs in the auto-managed `"Unassigned"` zero-permission team:
-/// `true` iff the user belongs to zero real (non-`"Unassigned"`) groups.
-pub fn should_be_in_unassigned_team(real_group_ids: &BTreeSet<String>) -> bool {
-    real_group_ids.is_empty()
-}
-
 // ============================================================================
 // OAuth 2.0 Client Credentials Dual-Secret Rotation & Signed Access Tokens
 // ============================================================================
@@ -1381,53 +1289,6 @@ pub struct ScimUserRecord {
     pub groups: BTreeSet<String>,
 }
 
-/// Stored SCIM group record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScimGroupRecord {
-    /// Group UUID.
-    pub id: String,
-    /// Team display name.
-    pub display_name: String,
-    /// Member user IDs.
-    pub members: BTreeSet<String>,
-}
-
-/// Shared SCIM 2.0 state supporting Project SCIM, StatusPage SCIM, OAuth tokens, and secret rotation.
-pub struct ScimApiState {
-    /// Enterprise license provider checked FIRST on every SCIM route (`LicensedFeatureGate.forScim`).
-    pub license: Arc<LicenseProvider>,
-    /// The key OneUptime signs its own tokens with (`TokenSigningKey`): SCIM
-    /// access tokens are signed and read with it, as in Node.
-    pub token_signing_key: TokenSigningKey,
-    /// OneUptime's public URL, `{HTTP_PROTOCOL}{HOST}` with no trailing
-    /// slash: what a SCIM user's location is built on (`getScimBaseUrl`).
-    pub public_url: String,
-    /// Project SCIM connections (`uuid -> config`).
-    pub project_connections: RwLock<HashMap<Uuid, ScimConnectionConfig>>,
-    /// StatusPage SCIM connections (`uuid -> config`).
-    pub status_page_connections: RwLock<HashMap<Uuid, ScimConnectionConfig>>,
-    /// Users per SCIM connection (`scim_id -> (user_id -> user)`).
-    pub users: RwLock<HashMap<Uuid, BTreeMap<String, ScimUserRecord>>>,
-    /// Groups per SCIM connection (`scim_id -> (group_id -> group)`).
-    pub groups: RwLock<HashMap<Uuid, BTreeMap<String, ScimGroupRecord>>>,
-}
-
-impl fmt::Debug for ScimApiState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ScimApiState")
-            .field(
-                "project_connections",
-                &self.project_connections.read().len(),
-            )
-            .field(
-                "status_page_connections",
-                &self.status_page_connections.read().len(),
-            )
-            .finish()
-    }
-}
-
 /// Formats an RFC 7644 SCIM error response with `application/scim+json`.
 pub fn scim_error_response(status: StatusCode, scim_type: Option<&str>, detail: &str) -> Response {
     (
@@ -1528,156 +1389,6 @@ pub(crate) fn scim_json_response(status: StatusCode, body: serde_json::Value) ->
         .into_response()
 }
 
-/// Builds the SCIM `/identity` router (Project SCIM, StatusPage SCIM, OAuth token endpoint).
-/// Every route enforces `LicensedFeatureGate` FIRST -> `SCIMAuth` -> `SCIMBelowPlan` inline (zero blanket `.layer`).
-pub fn build_scim_identity_router(state: Arc<ScimApiState>) -> Router {
-    Router::new()
-        .route("/scim/oauth/token", post(scim_oauth_token_handler))
-        // Project SCIM
-        .route(
-            "/scim/v2/{scim_id}/ServiceProviderConfig",
-            get(project_scim_spc),
-        )
-        .route("/scim/v2/{scim_id}/Schemas", get(project_scim_schemas))
-        .route(
-            "/scim/v2/{scim_id}/ResourceTypes",
-            get(project_scim_resource_types),
-        )
-        .route("/scim/v2/{scim_id}/Bulk", post(project_scim_bulk))
-        .route(
-            "/scim/v2/{scim_id}/Users",
-            get(project_scim_list_users).post(project_scim_create_user),
-        )
-        .route(
-            "/scim/v2/{scim_id}/Users/{user_id}",
-            get(project_scim_get_user)
-                .put(project_scim_put_user)
-                .patch(project_scim_patch_user)
-                .delete(project_scim_delete_user),
-        )
-        .route(
-            "/scim/v2/{scim_id}/Groups",
-            get(project_scim_list_groups).post(project_scim_create_group),
-        )
-        .route(
-            "/scim/v2/{scim_id}/Groups/{group_id}",
-            get(project_scim_get_group)
-                .put(project_scim_put_group)
-                .patch(project_scim_patch_group)
-                .delete(project_scim_delete_group),
-        )
-        // StatusPage SCIM
-        .route(
-            "/status-page-scim/v2/{scim_id}/ServiceProviderConfig",
-            get(status_page_scim_spc),
-        )
-        .route(
-            "/status-page-scim/v2/{scim_id}/Users",
-            get(status_page_scim_list_users).post(status_page_scim_create_user),
-        )
-        .route(
-            "/status-page-scim/v2/{scim_id}/Users/{user_id}",
-            delete(status_page_scim_delete_user),
-        )
-        .layer(DefaultBodyLimit::max(SCIM_MAX_BODY_BYTES))
-        .with_state(state)
-}
-
-/// Builds the SCIM secret-rotation `/api` router (project-scoped RBAC per route).
-pub fn build_scim_api_router(state: Arc<ScimApiState>, auth: EeAuth) -> Router {
-    let router = Router::new()
-        .route(
-            "/project-scim/{id}/oauth-client-secret",
-            post(rotate_project_scim_secret),
-        )
-        .route(
-            "/project-scim/{id}/oauth-client-secret/previous",
-            delete(revoke_previous_project_scim_secret),
-        )
-        .route(
-            "/status-page-scim/{id}/oauth-client-secret",
-            post(rotate_status_page_scim_secret),
-        )
-        .route(
-            "/status-page-scim/{id}/oauth-client-secret/previous",
-            delete(revoke_previous_status_page_scim_secret),
-        )
-        .with_state(state);
-    with_callers(router, auth)
-}
-
-/// `LicensedFeatureGate.forScim`: every SCIM route, the token route included,
-/// refuses while the Enterprise license is not active, before anything else of
-/// the request is read.
-async fn scim_license_gate(state: &ScimApiState, now: DateTime<Utc>) -> Result<(), Response> {
-    if state
-        .license
-        .is_feature_active(EnterpriseFeature::Scim, now)
-        .await
-    {
-        return Ok(());
-    }
-    // Node sends this body as `application/json`; it goes out as
-    // `application/scim+json` here, as every other SCIM answer does
-    // (RFC 7644 §8.1).
-    Err(scim_error_response(
-        StatusCode::FORBIDDEN,
-        None,
-        SCIM_UNAVAILABLE_MESSAGE,
-    ))
-}
-
-async fn gate_and_auth_scim(
-    state: &ScimApiState,
-    scim_id_raw: &str,
-    headers: &HeaderMap,
-    is_status_page: bool,
-) -> Result<ScimConnectionConfig, Response> {
-    // 1. LicensedFeatureGate.forScim FIRST (before UUID parse or auth!)
-    let now = Utc::now();
-    scim_license_gate(state, now).await?;
-
-    // 2. `SCIMAuthorization.ts`: `Bearer ` credentials, then the connection
-    //    at that id that takes them, as an access token or its bearer token.
-    let Some(bearer) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .filter(|bearer| !bearer.is_empty())
-    else {
-        return Err(scim_unauthorized(BEARER_REQUIRED));
-    };
-    let (connections, route_type) = if is_status_page {
-        (
-            &state.status_page_connections,
-            ScimConnectionType::StatusPage,
-        )
-    } else {
-        (&state.project_connections, ScimConnectionType::Project)
-    };
-    // Connection ids are UUIDs: anything else names no connection.
-    let connection = hyphenated_uuid(scim_id_raw)
-        .ok_or_else(|| scim_unauthorized(NO_CONNECTION_TAKES_THEM))
-        .map(|scim_id| connections.read().get(&scim_id).cloned())?;
-    // An access token names its connection, the connection's type and the
-    // secret it was issued with: the connection is found by id alone, only as
-    // a connection of that type, and held to that secret still being one of its
-    // own. Anything else, a token shaped like an access token that is not one
-    // included, is tried as the connection's own bearer token.
-    match read_scim_access_token(&state.token_signing_key, bearer, scim_id_raw, now) {
-        Some(claims) => match connection.filter(|_| claims.connection_type == route_type) {
-            Some(conn) if conn.is_live_secret_fingerprint(&claims.secret_fingerprint, now) => {
-                Ok(conn)
-            }
-            Some(_) => Err(scim_unauthorized(ACCESS_TOKEN_SECRET_ENDED)),
-            None => Err(scim_unauthorized(NO_CONNECTION_TAKES_THEM)),
-        },
-        None => connection
-            .filter(|conn| conn.verify_bearer_token(bearer))
-            .ok_or_else(|| scim_unauthorized(NO_CONNECTION_TAKES_THEM)),
-    }
-}
-
 /// Why a SCIM request without `Bearer ` credentials is refused.
 pub(crate) const BEARER_REQUIRED: &str = "Bearer token is required for SCIM authentication";
 
@@ -1699,23 +1410,6 @@ pub(crate) fn scim_unauthorized(detail: &str) -> Response {
     response
 }
 
-async fn scim_oauth_token_handler(
-    State(state): State<Arc<ScimApiState>>,
-    headers: HeaderMap,
-    body: String,
-) -> Response {
-    if let Err(refusal) = scim_license_gate(&state, Utc::now()).await {
-        return refusal;
-    }
-    let params: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
-        .into_owned()
-        .collect();
-    token_response(grant_scim_access_token(&state, &headers, &params))
-}
-
-/// Why a token request is refused (RFC 6749 §5.2), as Node's `TokenRequestError`,
-/// and with which status: `401` for a client that is not one, `400` for a
-/// request that is not one.
 #[derive(Debug)]
 pub(crate) struct TokenRefusal {
     status: StatusCode,
@@ -1749,70 +1443,7 @@ pub(crate) const SERVER_ERROR: TokenRefusal = TokenRefusal {
     description: "OneUptime could not issue an access token. Try again.",
 };
 
-/// Issues an access token to the client a token request authenticates, or says
-/// why not and whether the client used HTTP Basic (`SCIMOAuthToken.ts`). The
-/// client ID is the connection's id: a project's connection first, as the
-/// routes look, then a status page's.
-fn grant_scim_access_token(
-    state: &ScimApiState,
-    headers: &HeaderMap,
-    params: &HashMap<String, String>,
-) -> Result<String, (TokenRefusal, bool)> {
-    match params.get("grant_type").map(String::as_str) {
-        None | Some("") => {
-            return Err((
-                bad_token_request(
-                    "invalid_request",
-                    "grant_type is required: client_credentials.",
-                ),
-                false,
-            ))
-        }
-        Some("client_credentials") => {}
-        Some(_) => {
-            return Err((
-                bad_token_request(
-                    "unsupported_grant_type",
-                    "SCIM connections take the client_credentials grant only.",
-                ),
-                false,
-            ))
-        }
-    }
-    let (client_id, client_secret, via_basic) =
-        token_client_credentials(headers, params).map_err(|refusal| (refusal, false))?;
-    let now = Utc::now();
-    let client = hyphenated_uuid(&client_id).and_then(|id| {
-        let project = state.project_connections.read().get(&id).cloned();
-        project
-            .map(|conn| (ScimConnectionType::Project, conn))
-            .or_else(|| {
-                let status_page = state.status_page_connections.read().get(&id).cloned();
-                status_page.map(|conn| (ScimConnectionType::StatusPage, conn))
-            })
-    });
-    let Some((connection_type, conn, secret_hash)) = client.and_then(|(connection_type, conn)| {
-        let secret_hash = conn.match_oauth_client_secret(&client_secret, now)?;
-        Some((connection_type, conn, secret_hash))
-    }) else {
-        return Err((INVALID_CLIENT, via_basic));
-    };
-    sign_scim_access_token(
-        &state.token_signing_key,
-        &conn.id.to_string(),
-        connection_type,
-        &secret_hash,
-        now,
-    )
-    .or(Err((SERVER_ERROR, false)))
-}
-
-/// The client's credentials, and whether they came by HTTP Basic, read as
-/// Node's `getClientCredentials` reads them. An `Authorization` header whose
-/// scheme is `basic`, in any case, carries them, base64 read as Node reads it,
-/// each half form-decoded (RFC 6749 §2.3.1); the body may name the same
-/// `client_id` again but send no `client_secret`. Without one, the body carries
-/// both.
+/// Reads the OAuth `client_id` and `client_secret` from `Authorization: Basic` or the form body.
 pub(crate) fn token_client_credentials(
     headers: &HeaderMap,
     params: &HashMap<String, String>,
@@ -1939,154 +1570,6 @@ pub(crate) fn token_response(result: Result<String, (TokenRefusal, bool)>) -> Re
     response
 }
 
-async fn project_scim_spc(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath(scim_id): AxumPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = gate_and_auth_scim(&state, &scim_id, &headers, false).await {
-        return resp;
-    }
-    scim_json_response(
-        StatusCode::OK,
-        serde_json::json!({
-            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
-            "patch": { "supported": true },
-            "bulk": {
-                "supported": true,
-                "maxOperations": SCIM_BULK_MAX_OPERATIONS,
-                "maxPayloadSize": 1048576
-            },
-            "filter": { "supported": true, "maxResults": 200 }
-        }),
-    )
-}
-
-async fn status_page_scim_spc(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath(scim_id): AxumPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = gate_and_auth_scim(&state, &scim_id, &headers, true).await {
-        return resp;
-    }
-    scim_json_response(
-        StatusCode::OK,
-        serde_json::json!({
-            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
-            "patch": { "supported": true }
-        }),
-    )
-}
-
-async fn project_scim_schemas(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath(scim_id): AxumPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = gate_and_auth_scim(&state, &scim_id, &headers, false).await {
-        return resp;
-    }
-    scim_json_response(
-        StatusCode::OK,
-        serde_json::json!({
-            "schemas": [SCIM_LIST_SCHEMA],
-            "totalResults": 2,
-            "Resources": [{ "id": SCIM_USER_SCHEMA }, { "id": SCIM_GROUP_SCHEMA }]
-        }),
-    )
-}
-
-async fn project_scim_resource_types(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath(scim_id): AxumPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = gate_and_auth_scim(&state, &scim_id, &headers, false).await {
-        return resp;
-    }
-    scim_json_response(
-        StatusCode::OK,
-        serde_json::json!({
-            "schemas": [SCIM_LIST_SCHEMA],
-            "totalResults": 2,
-            "Resources": [{ "id": "User" }, { "id": "Group" }]
-        }),
-    )
-}
-
-#[derive(Debug, Deserialize)]
-struct ScimListQuery {
-    filter: Option<String>,
-}
-
-async fn project_scim_list_users(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath(scim_id): AxumPath<String>,
-    Query(q): Query<ScimListQuery>,
-    headers: HeaderMap,
-) -> Response {
-    list_users_inner(&state, &scim_id, q.filter.as_deref(), &headers, false).await
-}
-
-async fn status_page_scim_list_users(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath(scim_id): AxumPath<String>,
-    Query(q): Query<ScimListQuery>,
-    headers: HeaderMap,
-) -> Response {
-    list_users_inner(&state, &scim_id, q.filter.as_deref(), &headers, true).await
-}
-
-async fn list_users_inner(
-    state: &ScimApiState,
-    scim_id: &str,
-    filter: Option<&str>,
-    headers: &HeaderMap,
-    is_status_page: bool,
-) -> Response {
-    let conn = match gate_and_auth_scim(state, scim_id, headers, is_status_page).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    // An empty `filter=` is no filter, as in Node; one of nothing but spaces
-    // parses to no equality at all, which Node refuses as an empty filter.
-    let terms = match filter.filter(|f| !f.is_empty()).map(parse_scim_filter) {
-        Some(Ok(t)) if !t.is_empty() => t,
-        Some(_) => {
-            return scim_error_response(
-                StatusCode::BAD_REQUEST,
-                Some("invalidFilter"),
-                "Invalid SCIM filter expression",
-            );
-        }
-        None => Vec::new(),
-    };
-    if let Some(detail) = unanswered_user_filter(&terms, is_status_page) {
-        return scim_error_response(StatusCode::BAD_REQUEST, Some("invalidFilter"), detail);
-    }
-    let users_guard = state.users.read();
-    let list: Vec<serde_json::Value> = users_guard
-        .get(&conn.id)
-        .into_iter()
-        .flat_map(|m| m.values())
-        .filter(|u| terms.iter().all(|t| user_meets(u, t)))
-        .map(user_to_scim_json)
-        .collect();
-    scim_json_response(
-        StatusCode::OK,
-        serde_json::json!({
-            "schemas": [SCIM_LIST_SCHEMA],
-            "totalResults": list.len(),
-            "Resources": list
-        }),
-    )
-}
-
-/// Why a user list refuses `terms`, or `None` when it answers them. Node
-/// filters a project's users by `userName`, `externalId` and `id`
-/// (`USER_FILTER_ATTRIBUTES`) and a status page's by one `userName` equality
-/// (`getStatusPageUserNameFilter`). Any other filter is invalid, never "every
 /// user": an identity provider looking up a user it has not created yet must
 /// get none, or it goes on to update somebody else.
 pub(crate) fn unanswered_user_filter(
@@ -2128,333 +1611,11 @@ pub(crate) fn unanswered_group_filter(terms: &[ScimFilterTerm]) -> Option<&'stat
     (!answered).then_some("OneUptime filters groups by displayName, id and members.")
 }
 
-/// Whether `user` meets one answered equality (`matchesUserFilter`): the text
-/// compared is a string as written, or a number or boolean as JSON writes it.
-/// The users kept here have no external id, so an `externalId` equality, the
-/// one attribute left, matches none of them.
-fn user_meets(user: &ScimUserRecord, term: &ScimFilterTerm) -> bool {
-    let text = term
-        .value
-        .as_str()
-        .map_or_else(|| term.value.to_string(), ToString::to_string)
-        .to_lowercase();
-    match term.attribute.as_str() {
-        "username" => user.user_name.to_lowercase() == text,
-        "id" => user.id.to_lowercase() == text,
-        _ => false,
-    }
-}
-
-async fn project_scim_create_user(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath(scim_id): AxumPath<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    create_user_inner(&state, &scim_id, &headers, &body, false).await
-}
-
-async fn status_page_scim_create_user(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath(scim_id): AxumPath<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    create_user_inner(&state, &scim_id, &headers, &body, true).await
-}
-
-async fn create_user_inner(
-    state: &ScimApiState,
-    scim_id: &str,
-    headers: &HeaderMap,
-    raw_body: &[u8],
-    is_status_page: bool,
-) -> Response {
-    let conn = match gate_and_auth_scim(state, scim_id, headers, is_status_page).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    let body = match parse_scim_json_body(raw_body) {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    if evaluate_below_plan_scim(conn.below_plan, &Method::POST, "Users", Some(&body))
-        == BelowPlanDecision::Reject402
-    {
-        return scim_error_response(StatusCode::PAYMENT_REQUIRED, None, &conn.stopped_message());
-    }
-    match create_user(state, conn.id, &body) {
-        Ok(user) => scim_json_response(StatusCode::CREATED, user_to_scim_json(&user)),
-        Err(failure) => failure.into_response(),
-    }
-}
-
-/// Provisions the user `body` describes on the connection `connection`: what
-/// a Users POST does, on its own or in a Bulk request.
-fn create_user(
-    state: &ScimApiState,
-    connection: Uuid,
-    body: &serde_json::Value,
-) -> Result<ScimUserRecord, ScimFailure> {
-    let user_name = body
-        .get("userName")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ScimFailure::bad_request("userName is required"))?;
-    let user = ScimUserRecord {
-        id: Uuid::new_v4().to_string(),
-        user_name: user_name.to_string(),
-        display_name: body
-            .get("displayName")
-            .and_then(|v| v.as_str())
-            .unwrap_or(user_name)
-            .to_string(),
-        active: requested_user_active(body, true).unwrap_or(true),
-        groups: BTreeSet::new(),
-    };
-    state
-        .users
-        .write()
-        .entry(connection)
-        .or_default()
-        .insert(user.id.clone(), user.clone());
-    Ok(user)
-}
-
-/// Node's 404 for a user the project's connection does not hold.
 pub(crate) const PROJECT_USER_NOT_FOUND: &str = "User not found or not part of this project";
 
 /// Node's 404 for a group the project's connection does not hold.
 pub(crate) const PROJECT_GROUP_NOT_FOUND: &str = "Group not found or not part of this project";
 
-async fn project_scim_get_user(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath((scim_id, user_id)): AxumPath<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let conn = match gate_and_auth_scim(&state, &scim_id, &headers, false).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    let guard = state.users.read();
-    let Some(u) = guard.get(&conn.id).and_then(|m| m.get(&user_id)) else {
-        return scim_error_response(StatusCode::NOT_FOUND, None, PROJECT_USER_NOT_FOUND);
-    };
-    scim_json_response(StatusCode::OK, user_to_scim_json(u))
-}
-
-async fn project_scim_put_user(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath((scim_id, user_id)): AxumPath<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let conn = match gate_and_auth_scim(&state, &scim_id, &headers, false).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    let body = match parse_scim_json_body(&body) {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let effective =
-        match evaluate_below_plan_scim(conn.below_plan, &Method::PUT, "Users", Some(&body)) {
-            BelowPlanDecision::Allow => body,
-            BelowPlanDecision::AllowDeprovisionOnly(stripped) => stripped,
-            BelowPlanDecision::Reject402 => {
-                return scim_error_response(
-                    StatusCode::PAYMENT_REQUIRED,
-                    None,
-                    &conn.stopped_message(),
-                );
-            }
-        };
-    scim_answer(update_user(&state, conn.id, &user_id, &effective, true))
-}
-
-async fn project_scim_patch_user(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath((scim_id, user_id)): AxumPath<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let conn = match gate_and_auth_scim(&state, &scim_id, &headers, false).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    let body = match parse_scim_json_body(&body) {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let effective =
-        match evaluate_below_plan_scim(conn.below_plan, &Method::PATCH, "Users", Some(&body)) {
-            BelowPlanDecision::Allow => body,
-            BelowPlanDecision::AllowDeprovisionOnly(stripped) => stripped,
-            BelowPlanDecision::Reject402 => {
-                return scim_error_response(
-                    StatusCode::PAYMENT_REQUIRED,
-                    None,
-                    &conn.stopped_message(),
-                );
-            }
-        };
-    scim_answer(update_user(&state, conn.id, &user_id, &effective, false))
-}
-
-/// A resource, `200`, or the failure that kept it from being one.
-pub(crate) fn scim_answer(outcome: Result<serde_json::Value, ScimFailure>) -> Response {
-    match outcome {
-        Ok(resource) => scim_json_response(StatusCode::OK, resource),
-        Err(failure) => failure.into_response(),
-    }
-}
-
-/// Updates the connection's user `user_id` as a PUT (`is_put`) or a PATCH
-/// `body` asks, alone or in a Bulk request: whether they are active, and a
-/// PUT's display name.
-fn update_user(
-    state: &ScimApiState,
-    connection: Uuid,
-    user_id: &str,
-    body: &serde_json::Value,
-    is_put: bool,
-) -> Result<serde_json::Value, ScimFailure> {
-    let mut guard = state.users.write();
-    let user = guard
-        .get_mut(&connection)
-        .and_then(|m| m.get_mut(user_id))
-        .ok_or_else(|| ScimFailure::not_found(PROJECT_USER_NOT_FOUND))?;
-    if let Some(active) = requested_user_active(body, is_put) {
-        user.active = active;
-    }
-    let display_name = if is_put {
-        body.get("displayName")
-    } else {
-        None
-    };
-    if let Some(name) = display_name.and_then(|v| v.as_str()) {
-        user.display_name = name.to_string();
-    }
-    Ok(user_to_scim_json(user))
-}
-
-async fn project_scim_delete_user(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath((scim_id, user_id)): AxumPath<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let conn = match gate_and_auth_scim(&state, &scim_id, &headers, false).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    scim_deleted(delete_user(
-        &state,
-        conn.id,
-        &user_id,
-        PROJECT_USER_NOT_FOUND,
-    ))
-}
-
-async fn status_page_scim_delete_user(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath((scim_id, user_id)): AxumPath<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let conn = match gate_and_auth_scim(&state, &scim_id, &headers, true).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    scim_deleted(delete_user(&state, conn.id, &user_id, "User not found"))
-}
-
-/// `204`, or the failure that kept a deletion from happening.
-pub(crate) fn scim_deleted(outcome: Result<(), ScimFailure>) -> Response {
-    match outcome {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(failure) => failure.into_response(),
-    }
-}
-
-/// Deletes the connection's user `user_id`, or fails with `not_found`.
-fn delete_user(
-    state: &ScimApiState,
-    connection: Uuid,
-    user_id: &str,
-    not_found: &str,
-) -> Result<(), ScimFailure> {
-    state
-        .users
-        .write()
-        .get_mut(&connection)
-        .and_then(|m| m.remove(user_id))
-        .map(drop)
-        .ok_or_else(|| ScimFailure::not_found(not_found))
-}
-
-async fn project_scim_list_groups(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath(scim_id): AxumPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    let conn = match gate_and_auth_scim(&state, &scim_id, &headers, false).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    let list: Vec<serde_json::Value> = state
-        .groups
-        .read()
-        .get(&conn.id)
-        .into_iter()
-        .flat_map(|m| m.values())
-        .map(group_to_scim_json)
-        .collect();
-    scim_json_response(
-        StatusCode::OK,
-        serde_json::json!({
-            "schemas": [SCIM_LIST_SCHEMA],
-            "totalResults": list.len(),
-            "Resources": list
-        }),
-    )
-}
-
-async fn project_scim_create_group(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath(scim_id): AxumPath<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let conn = match gate_and_auth_scim(&state, &scim_id, &headers, false).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    let body = match parse_scim_json_body(&body) {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    if evaluate_below_plan_scim(conn.below_plan, &Method::POST, "Groups", Some(&body))
-        == BelowPlanDecision::Reject402
-    {
-        return scim_error_response(StatusCode::PAYMENT_REQUIRED, None, &conn.stopped_message());
-    }
-    match create_group(&state, conn.id, &body) {
-        Ok((group, created)) => {
-            let status = if created {
-                StatusCode::CREATED
-            } else {
-                StatusCode::OK
-            };
-            scim_json_response(status, group_to_scim_json(&group))
-        }
-        Err(failure) => failure.into_response(),
-    }
-}
-
-/// Why a group's members are refused when they are not a list. Node reads a
-/// truthy `members` that is not one as if it were: an object, a number or
-/// `true` fails with a `500`, and text is read a character at a time, so a
-/// PUT with `"members": "x"` takes every member out.
 const MEMBERS_NOT_A_LIST: &str =
     "members must be a list of members, as in [{\"value\": \"<user id>\"}]";
 
@@ -2479,189 +1640,6 @@ fn js_truthy(value: &serde_json::Value) -> bool {
         serde_json::Value::String(text) => !text.is_empty(),
         serde_json::Value::Array(_) | serde_json::Value::Object(_) => true,
     }
-}
-
-/// Makes or adopts the group `body` describes, with the connection's users it
-/// lists added to its members: what a Groups POST does, on its own or in a Bulk
-/// request. Returns `(group, created_new)` so callers answer `201` for a new
-/// group and `200` for an adopted existing group (`SCIMGroupMatch`).
-fn create_group(
-    state: &ScimApiState,
-    connection: Uuid,
-    body: &serde_json::Value,
-) -> Result<(ScimGroupRecord, bool), ScimFailure> {
-    let display_name = body
-        .get("displayName")
-        .and_then(|v| v.as_str())
-        .filter(|name| !name.is_empty())
-        .ok_or_else(|| ScimFailure::bad_request("displayName is required"))?;
-    let member_ids = listed_member_ids(body.get("members"))?;
-    let users_guard = state.users.read();
-    let users = users_guard.get(&connection);
-    let mut groups_guard = state.groups.write();
-    let conn_groups = groups_guard.entry(connection).or_default();
-    let existing_id = conn_groups
-        .values()
-        .find(|g| g.display_name == display_name)
-        .or_else(|| {
-            conn_groups
-                .values()
-                .find(|g| is_same_scim_name(&g.display_name, display_name))
-        })
-        .map(|g| g.id.clone());
-    if let Some(group) = existing_id.and_then(|id| conn_groups.get_mut(&id)) {
-        group.display_name = display_name.to_string();
-        add_group_members(group, users, &member_ids);
-        return Ok((group.clone(), false));
-    }
-    let mut group = ScimGroupRecord {
-        id: Uuid::new_v4().to_string(),
-        display_name: display_name.to_string(),
-        members: BTreeSet::new(),
-    };
-    add_group_members(&mut group, users, &member_ids);
-    conn_groups.insert(group.id.clone(), group.clone());
-    Ok((group, true))
-}
-
-async fn project_scim_get_group(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath((scim_id, group_id)): AxumPath<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let conn = match gate_and_auth_scim(&state, &scim_id, &headers, false).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    let guard = state.groups.read();
-    let Some(g) = guard.get(&conn.id).and_then(|m| m.get(&group_id)) else {
-        return scim_error_response(StatusCode::NOT_FOUND, None, PROJECT_GROUP_NOT_FOUND);
-    };
-    scim_json_response(StatusCode::OK, group_to_scim_json(g))
-}
-
-async fn project_scim_put_group(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath((scim_id, group_id)): AxumPath<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let conn = match gate_and_auth_scim(&state, &scim_id, &headers, false).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    let body = match parse_scim_json_body(&body) {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    if evaluate_below_plan_scim(conn.below_plan, &Method::PUT, "Groups", Some(&body))
-        == BelowPlanDecision::Reject402
-    {
-        return scim_error_response(StatusCode::PAYMENT_REQUIRED, None, &conn.stopped_message());
-    }
-    scim_answer(replace_group(&state, conn.id, &group_id, &body))
-}
-
-async fn project_scim_patch_group(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath((scim_id, group_id)): AxumPath<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let conn = match gate_and_auth_scim(&state, &scim_id, &headers, false).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    let body = match parse_scim_json_body(&body) {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    scim_answer(patch_group(
-        &state,
-        &conn,
-        &group_id,
-        body.get("Operations"),
-    ))
-}
-
-/// Applies a group PATCH's `operations` to the connection's group
-/// `group_id`, in order, alone or in a Bulk request. Below the plan it is
-/// first judged against the group ([`scim_group_patch_below_plan`]): refused
-/// whole, or let through without its additions and renames.
-fn patch_group(
-    state: &ScimApiState,
-    conn: &ScimConnectionConfig,
-    group_id: &str,
-    operations: Option<&serde_json::Value>,
-) -> Result<serde_json::Value, ScimFailure> {
-    let users = state.users.read();
-    let mut groups = state.groups.write();
-    let group = groups
-        .get_mut(&conn.id)
-        .and_then(|m| m.get_mut(group_id))
-        .ok_or_else(|| ScimFailure::not_found(PROJECT_GROUP_NOT_FOUND))?;
-    let mut actions = plan_scim_group_patch(operations);
-    if conn.below_plan {
-        let (verdict, allowed) =
-            scim_group_patch_below_plan(&actions, &group.display_name, &group.members);
-        if verdict == ScimUpdateBelowPlan::Refused {
-            return Err(ScimFailure::below_plan(&conn.stopped_message()));
-        }
-        actions = allowed;
-    }
-    apply_group_patch_actions(group, users.get(&conn.id), &actions, conn.below_plan);
-    Ok(group_to_scim_json(group))
-}
-
-/// Replaces the connection's group `group_id` with the one `body` describes,
-/// as a Bulk PUT does (Node's Groups PUT): its name, when it sends one, and
-/// exactly the members it lists. Below the plan the door lets no Bulk PUT
-/// through, so a replace here is a whole one.
-fn replace_group(
-    state: &ScimApiState,
-    connection: Uuid,
-    group_id: &str,
-    body: &serde_json::Value,
-) -> Result<serde_json::Value, ScimFailure> {
-    let users = state.users.read();
-    let mut groups = state.groups.write();
-    let group = groups
-        .get_mut(&connection)
-        .and_then(|m| m.get_mut(group_id))
-        .ok_or_else(|| ScimFailure::not_found(PROJECT_GROUP_NOT_FOUND))?;
-    let member_ids = listed_member_ids(body.get("members"))?;
-    if let Some(name) = body
-        .get("displayName")
-        .and_then(|v| v.as_str())
-        .filter(|name| !name.is_empty())
-    {
-        group.display_name = name.to_string();
-    }
-    replace_group_members(group, users.get(&connection), &member_ids, false);
-    Ok(group_to_scim_json(group))
-}
-
-async fn project_scim_delete_group(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath((scim_id, group_id)): AxumPath<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let conn = match gate_and_auth_scim(&state, &scim_id, &headers, false).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    scim_deleted(delete_group(&state, conn.id, &group_id))
-}
-
-/// Deletes the connection's group `group_id`.
-fn delete_group(state: &ScimApiState, connection: Uuid, group_id: &str) -> Result<(), ScimFailure> {
-    state
-        .groups
-        .write()
-        .get_mut(&connection)
-        .and_then(|m| m.remove(group_id))
-        .map(drop)
-        .ok_or_else(|| ScimFailure::not_found(PROJECT_GROUP_NOT_FOUND))
 }
 
 // ============================================================================
@@ -2711,77 +1689,6 @@ pub(crate) struct BulkDone {
     pub(crate) response: Option<serde_json::Value>,
 }
 
-async fn project_scim_bulk(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath(scim_id): AxumPath<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let conn = match gate_and_auth_scim(&state, &scim_id, &headers, false).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    let body = match parse_scim_json_body(&body) {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    if evaluate_below_plan_scim(conn.below_plan, &Method::POST, "Bulk", Some(&body))
-        == BelowPlanDecision::Reject402
-    {
-        return scim_error_response(StatusCode::PAYMENT_REQUIRED, None, &conn.stopped_message());
-    }
-    let operations = match read_bulk_request(&body) {
-        Ok(operations) => operations,
-        Err(detail) => {
-            return scim_error_response(StatusCode::BAD_REQUEST, Some("invalidValue"), &detail);
-        }
-    };
-    // RFC 7644 §3.7.3: stop once this many operations have failed; none, or
-    // anything but a number, never stops.
-    let fail_on_errors = body
-        .get("failOnErrors")
-        .and_then(serde_json::Value::as_f64)
-        .unwrap_or(0.0);
-    let mut results = Vec::with_capacity(operations.len());
-    let mut errors = 0_u32;
-    for operation in &operations {
-        let mut result = serde_json::Map::new();
-        result.insert("method".into(), operation.method.into());
-        if let Some(bulk_id) = operation.bulk_id {
-            result.insert("bulkId".into(), bulk_id.clone());
-        }
-        let stops = match run_bulk_operation(&state, &conn, &scim_id, operation) {
-            Ok(done) => {
-                result.insert("status".into(), done.status.into());
-                result.insert("location".into(), done.location.into());
-                if let Some(response) = done.response {
-                    result.insert("response".into(), response);
-                }
-                false
-            }
-            Err(failure) => {
-                errors += 1;
-                result.insert("status".into(), failure.status.as_u16().to_string().into());
-                result.insert("response".into(), failure.body());
-                fail_on_errors > 0.0 && f64::from(errors) >= fail_on_errors
-            }
-        };
-        results.push(serde_json::Value::Object(result));
-        if stops {
-            break;
-        }
-    }
-    scim_json_response(
-        StatusCode::OK,
-        serde_json::json!({
-            "schemas": [SCIM_BULK_RESPONSE_SCHEMA],
-            "Operations": results,
-        }),
-    )
-}
-
-/// A Bulk request's operations, or why it is refused (`validateBulkRequest`),
-/// in Node's words. Node fails with a `500` on an operation that is not an
 /// object, or whose method or path is something other than text: those are
 /// refused here as having no method or path, or an invalid one.
 pub(crate) fn read_bulk_request(
@@ -2885,81 +1792,6 @@ fn parse_bulk_operation_path(path: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// Runs one Bulk operation as the route it stands for runs it, and answers
-/// as Node does: a user's location from OneUptime's public URL, a group's as
-/// the path under the identity routes Node writes.
-fn run_bulk_operation(
-    state: &ScimApiState,
-    connection: &ScimConnectionConfig,
-    scim_id: &str,
-    operation: &BulkOperation<'_>,
-) -> Result<BulkDone, ScimFailure> {
-    let users = format!("{}/identity/scim/v2/{scim_id}/Users", state.public_url);
-    let groups = format!("/scim/v2/{scim_id}/Groups");
-    let data = operation.data;
-    let done = |status, location, response| BulkDone {
-        status,
-        location,
-        response,
-    };
-    match (operation.resource_type, operation.action) {
-        ("Users", BulkAction::Create) => {
-            let user = create_user(state, connection.id, data)?;
-            let location = format!("{users}/{}", user.id);
-            Ok(done("201", location, Some(user_to_scim_json(&user))))
-        }
-        ("Users", BulkAction::Replace(id)) => {
-            let user = update_user(state, connection.id, id, data, true)?;
-            Ok(done("200", format!("{users}/{id}"), Some(user)))
-        }
-        ("Users", BulkAction::Patch(id)) => {
-            let user = update_user(state, connection.id, id, data, false)?;
-            Ok(done("200", format!("{users}/{id}"), Some(user)))
-        }
-        ("Users", BulkAction::Delete(id)) => {
-            delete_user(state, connection.id, id, PROJECT_USER_NOT_FOUND)?;
-            Ok(done("204", format!("{users}/{id}"), None))
-        }
-        ("Groups", BulkAction::Create) => {
-            let (group, created) = create_group(state, connection.id, data)?;
-            let location = format!("{groups}/{}", group.id);
-            let status = if created { "201" } else { "200" };
-            Ok(done(status, location, Some(group_to_scim_json(&group))))
-        }
-        ("Groups", BulkAction::Replace(id)) => {
-            let group = replace_group(state, connection.id, id, data)?;
-            Ok(done("200", format!("{groups}/{id}"), Some(group)))
-        }
-        ("Groups", BulkAction::Patch(id)) => {
-            let group = patch_group(state, connection, id, data.get("Operations"))?;
-            Ok(done("200", format!("{groups}/{id}"), Some(group)))
-        }
-        ("Groups", BulkAction::Delete(id)) => {
-            delete_group(state, connection.id, id)?;
-            Ok(done("204", format!("{groups}/{id}"), None))
-        }
-        (resource_type, _) => Err(ScimFailure::bad_request(&format!(
-            "Unknown resource type: {resource_type}"
-        ))),
-    }
-}
-
-async fn rotate_project_scim_secret(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath(id): AxumPath<String>,
-    Extension(caller): Extension<Caller>,
-) -> Response {
-    rotate_secret_inner(&state, &id, &caller, false).await
-}
-
-async fn rotate_status_page_scim_secret(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath(id): AxumPath<String>,
-    Extension(caller): Extension<Caller>,
-) -> Response {
-    rotate_secret_inner(&state, &id, &caller, true).await
-}
-
 /// The caller's project, as `getAuthorizedConnection` asks for it before it reads
 /// anything of the connection: `getUserMiddleware`, then
 /// `CommonAPI.assertAuthenticatedProjectPrincipal` (a member of the project the
@@ -2972,28 +1804,6 @@ pub(crate) async fn callers_project(caller: &Caller) -> Result<(Session, String)
     Ok((session, project))
 }
 
-/// The connection the path names, as `getAuthorizedConnection` finds it once the
-/// caller's project is known: only that project's
-/// (`CommonAPI.assertResourceBelongsToProject`). A connection of another project, a
-/// missing one and a malformed id are refused alike (`422`), so these routes tell
-/// nobody which ids exist; being a master admin changes neither.
-fn callers_connection<'a>(
-    connections: &'a mut HashMap<Uuid, ScimConnectionConfig>,
-    id: &str,
-    project: &str,
-) -> Result<&'a mut ScimConnectionConfig, Response> {
-    hyphenated_uuid(id)
-        .and_then(|uuid| connections.get_mut(&uuid))
-        .filter(|conn| conn.scope_id.eq_ignore_ascii_case(project))
-        .ok_or_else(|| thrown(StatusCode::UNPROCESSABLE_ENTITY, NOT_YOUR_PROJECTS_DATA))
-}
-
-/// What writing `columns` to connection `id` takes of the caller: Node's route
-/// writes through the connection's service with the caller's props
-/// (`ProjectSCIMService.updateOneById`), which asks what any save of a connection
-/// asks (`ModelPermission`): the Enterprise Edition, the plan, and the table's and
-/// the columns' update permissions (a project owner for a project's connection,
-/// whoever may edit the status page's single sign-on for a status page's), which a
 /// master admin is spared. The connection is already known to be the caller's
 /// project's, and neither table scopes its rows by labels or owners, so a write the
 /// check allows is a write of that connection.
@@ -3047,109 +1857,6 @@ pub(crate) fn rotated_secret_columns(
             live_current_hash.map_or(serde_json::Value::Null, serde_json::Value::String),
         ),
     ])
-}
-
-async fn rotate_secret_inner(
-    state: &ScimApiState,
-    id: &str,
-    caller: &Caller,
-    is_status_page: bool,
-) -> Response {
-    let (session, project) = match callers_project(caller).await {
-        Ok(callers) => callers,
-        Err(refusal) => return refusal,
-    };
-    let new_secret = generate_scim_client_secret();
-    let mut map = if is_status_page {
-        state.status_page_connections.write()
-    } else {
-        state.project_connections.write()
-    };
-    let conn = match callers_connection(&mut map, id, &project) {
-        Ok(conn) => conn,
-        Err(resp) => return resp,
-    };
-    let now = Utc::now();
-    let columns = rotated_secret_columns(
-        &ScimConnectionConfig::hash_secret(&new_secret),
-        conn.live_current_secret(now).map(|(hash, _)| hash),
-    );
-    if let Err(refusal) = may_update(&session, is_status_page, conn.id, columns) {
-        return refusal;
-    }
-    conn.rotate_oauth_secret(&new_secret, now);
-    rotate_secret_response(conn, &new_secret, &state.public_url)
-}
-
-async fn revoke_previous_project_scim_secret(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath(id): AxumPath<String>,
-    Extension(caller): Extension<Caller>,
-) -> Response {
-    revoke_previous_inner(&state, &id, &caller, false).await
-}
-
-async fn revoke_previous_status_page_scim_secret(
-    State(state): State<Arc<ScimApiState>>,
-    AxumPath(id): AxumPath<String>,
-    Extension(caller): Extension<Caller>,
-) -> Response {
-    revoke_previous_inner(&state, &id, &caller, true).await
-}
-
-async fn revoke_previous_inner(
-    state: &ScimApiState,
-    id: &str,
-    caller: &Caller,
-    is_status_page: bool,
-) -> Response {
-    let (session, project) = match callers_project(caller).await {
-        Ok(callers) => callers,
-        Err(refusal) => return refusal,
-    };
-    let mut map = if is_status_page {
-        state.status_page_connections.write()
-    } else {
-        state.project_connections.write()
-    };
-    let conn = match callers_connection(&mut map, id, &project) {
-        Ok(conn) => conn,
-        Err(resp) => return resp,
-    };
-    let columns = serde_json::Map::from_iter([(
-        "oauthPreviousClientSecretHash".to_string(),
-        serde_json::Value::Null,
-    )]);
-    if let Err(refusal) = may_update(&session, is_status_page, conn.id, columns) {
-        return refusal;
-    }
-    conn.clear_previous_oauth_secret();
-    revoke_previous_secret_response(conn.id)
-}
-
-pub(crate) fn user_to_scim_json(u: &ScimUserRecord) -> serde_json::Value {
-    serde_json::json!({
-        "schemas": [SCIM_USER_SCHEMA],
-        "id": u.id,
-        "userName": u.user_name,
-        "displayName": u.display_name,
-        "active": u.active,
-        "unassignedTeam": should_be_in_unassigned_team(&u.groups),
-    })
-}
-
-pub(crate) fn group_to_scim_json(g: &ScimGroupRecord) -> serde_json::Value {
-    let members: Vec<serde_json::Value> = g
-        .members
-        .iter()
-        .map(|id| serde_json::json!({ "value": id }))
-        .collect();
-    serde_json::json!({
-        "schemas": [SCIM_GROUP_SCHEMA],
-        "id": g.id,
-        "displayName": g.display_name,
-        "members": members,
-    })
 }
 
 /// Extracts the account email from a SCIM User resource (`ProjectSCIMUserResource.getAccountEmail`,
@@ -3778,5 +2485,164 @@ mod wave3f_scim_unit_tests {
         );
         let parsed_bad = parse_oauth_token_params("{not-json");
         assert!(parsed_bad.contains_key("{not-json"));
+    }
+
+    #[test]
+    fn scim_internal_oauth_filter_and_bulk_edge_branches() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // requested_user_active edge branches (remember `.next_back()` scans in reverse).
+        assert_eq!(
+            requested_user_active(
+                &serde_json::json!({
+                    "Operations": [
+                        { "op": "replace", "path": "a".repeat(257), "value": false },
+                        { "op": "replace", "path": "active", "value": "maybe" },
+                        { "op": "replace", "path": "active", "value": 123 }
+                    ]
+                }),
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            requested_user_active(&serde_json::json!({ "active": "true" }), true),
+            Some(true)
+        );
+        assert_eq!(
+            requested_user_active(&serde_json::json!({ "active": "false" }), true),
+            Some(false)
+        );
+        assert_eq!(
+            requested_user_active(&serde_json::json!({ "active": true }), true),
+            Some(true)
+        );
+
+        // token_client_credentials: body-only, missing creds, Basic + body secret conflict,
+        // mismatched body client_id, malformed Basic, node_base64_decode, form_decode.
+        assert!(token_client_credentials(&HeaderMap::new(), &HashMap::new()).is_err());
+        let body_params = HashMap::from([
+            ("client_id".to_string(), "cid".to_string()),
+            ("client_secret".to_string(), "csec".to_string()),
+        ]);
+        assert!(matches!(
+            token_client_credentials(&HeaderMap::new(), &body_params),
+            Ok((ref cid, ref csec, false)) if cid == "cid" && csec == "csec"
+        ));
+        let mut bad_basic = HeaderMap::new();
+        bad_basic.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Basic bm9jb2xvbg=="),
+        );
+        assert!(token_client_credentials(&bad_basic, &HashMap::new()).is_err());
+        let mut basic_headers = HeaderMap::new();
+        basic_headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD.encode("my+id%201:sec%2Fret")
+            ))?,
+        );
+        let conflict_params = HashMap::from([("client_secret".to_string(), "x".to_string())]);
+        assert!(token_client_credentials(&basic_headers, &conflict_params).is_err());
+        let mismatch_params = HashMap::from([("client_id".to_string(), "other".to_string())]);
+        assert!(token_client_credentials(&basic_headers, &mismatch_params).is_err());
+        let basic_creds = token_client_credentials(&basic_headers, &HashMap::new());
+        assert!(matches!(
+            basic_creds,
+            Ok((ref cid, ref csec, true)) if cid == "my id 1" && csec == "sec/ret"
+        ));
+        assert!(!node_base64_decode("AZaz09+-/_!=").is_empty());
+        assert_eq!(form_decode("a+b%20c").as_deref(), Some("a b c"));
+        assert_eq!(form_decode("%ZZ"), None);
+        assert_eq!(form_decode("%FF"), None);
+
+        // unanswered_user_filter, listed_member_ids, js_truthy.
+        let term_user = ScimFilterTerm {
+            attribute: "username".to_string(),
+            sub_attribute: None,
+            value: serde_json::json!("a"),
+        };
+        let term_id = ScimFilterTerm {
+            attribute: "id".to_string(),
+            sub_attribute: None,
+            value: serde_json::json!("b"),
+        };
+        assert_eq!(unanswered_user_filter(&[], true), None);
+        assert_eq!(
+            unanswered_user_filter(std::slice::from_ref(&term_user), true),
+            None
+        );
+        assert!(unanswered_user_filter(&[term_user.clone(), term_id.clone()], true).is_some());
+        assert_eq!(unanswered_user_filter(&[term_user, term_id], false), None);
+        assert!(listed_member_ids(Some(&serde_json::json!([{ "value": "u1" }]))).is_ok());
+        assert!(listed_member_ids(Some(&serde_json::json!(true))).is_err());
+        assert!(listed_member_ids(Some(&serde_json::json!(42))).is_err());
+        assert!(listed_member_ids(Some(&serde_json::json!("x"))).is_err());
+        assert!(listed_member_ids(Some(&serde_json::json!({}))).is_err());
+        assert!(listed_member_ids(Some(&serde_json::Value::Null))
+            .map(|v| v.is_empty())
+            .unwrap_or(false));
+
+        // read_bulk_request & read_bulk_operation: all valid verbs + every error branch.
+        assert_eq!(
+            read_bulk_request(&serde_json::json!({
+                "schemas": [SCIM_BULK_REQUEST_SCHEMA],
+                "Operations": [
+                    { "method": "POST", "path": "/Users", "bulkId": "b1", "data": { "userName": "a" } },
+                    { "method": "PUT", "path": "/Users/1", "data": { "userName": "a" } },
+                    { "method": "PATCH", "path": "/Users/1", "data": { "Operations": [] } },
+                    { "method": "DELETE", "path": "/Users/1" }
+                ]
+            }))
+            .ok()
+            .map(|ops| ops.len()),
+            Some(4)
+        );
+        assert!(read_bulk_request(&serde_json::json!({})).is_err());
+        assert!(read_bulk_request(&serde_json::json!({
+            "schemas": SCIM_BULK_REQUEST_SCHEMA
+        }))
+        .is_err());
+        assert!(read_bulk_request(&serde_json::json!({
+            "schemas": [SCIM_BULK_REQUEST_SCHEMA],
+            "Operations": []
+        }))
+        .is_err());
+        assert!(read_bulk_request(&serde_json::json!({
+            "schemas": [SCIM_BULK_REQUEST_SCHEMA],
+            "Operations": vec![serde_json::json!({}); SCIM_BULK_MAX_OPERATIONS + 1]
+        }))
+        .is_err());
+        assert!(read_bulk_request(&serde_json::json!({
+            "schemas": [SCIM_BULK_REQUEST_SCHEMA],
+            "Operations": [{ "path": "/Users" }]
+        }))
+        .is_err());
+        assert!(read_bulk_request(&serde_json::json!({
+            "schemas": [SCIM_BULK_REQUEST_SCHEMA],
+            "Operations": [{ "method": 123, "path": "/Users" }]
+        }))
+        .is_err());
+        assert!(read_bulk_request(&serde_json::json!({
+            "schemas": [SCIM_BULK_REQUEST_SCHEMA],
+            "Operations": [{ "method": "GET", "path": "/Users" }]
+        }))
+        .is_err());
+        assert!(read_bulk_request(&serde_json::json!({
+            "schemas": [SCIM_BULK_REQUEST_SCHEMA],
+            "Operations": [{ "method": "POST" }]
+        }))
+        .is_err());
+        assert!(read_bulk_request(&serde_json::json!({
+            "schemas": [SCIM_BULK_REQUEST_SCHEMA],
+            "Operations": [{ "method": "POST", "path": "/Users" }]
+        }))
+        .is_err());
+        assert!(read_bulk_request(&serde_json::json!({
+            "schemas": [SCIM_BULK_REQUEST_SCHEMA],
+            "Operations": [{ "method": "DELETE", "path": "/Users" }]
+        }))
+        .is_err());
+        Ok(())
     }
 }

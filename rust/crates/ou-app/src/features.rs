@@ -2142,9 +2142,10 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     let crud = BaseApiConfig {
         // The API's counts, and the pages and records of the tables that only grow, from the
         // read replica where they may be (#14692).
-        executor: Arc::new(SqlxPgExecutor::new(
+        executor: Arc::new(SqlxPgExecutor::with_waiters(
             context.datastores.postgres.clone(),
             context.datastores.read_replica.clone(),
+            context.datastores.postgres_waiters.clone(),
         )),
         auth_resolver: Arc::clone(&resolver),
         service_config: context.database.config(),

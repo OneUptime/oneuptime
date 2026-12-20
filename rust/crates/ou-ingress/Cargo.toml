@@ -21,7 +21,6 @@ parking_lot.workspace = true
 reqwest.workspace = true
 rustix.workspace = true
 rustls.workspace = true
-rustls-pki-types.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true

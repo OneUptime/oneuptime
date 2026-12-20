@@ -21,9 +21,12 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::{HeaderMap, Method, StatusCode};
 use moka::future::Cache as MokaCache;
 use ou_base_api::SsoEvidence;
-use ou_cache::CacheBackend;
+use ou_cache::{record_moka_eviction, CacheBackend};
 use ou_db_pg::UserPermission;
 use ou_http_kit::{send_pinned_request, AllowlistEntry, RetryConfig, SsrfPolicy};
+use ou_runtime::app_metrics::cache::{
+    count_cache_eviction, count_cache_lookups, CacheOutcome, CacheTier, EvictionReason,
+};
 use ou_security::{
     count_client_request, seconds_until_window_end, sign_mcp_delegation_token,
     verify_mcp_delegation_token, window_index_for, CacheRateLimitStore, ClientCounterSpec,
@@ -1171,6 +1174,9 @@ impl CimdResolver {
         Self {
             cache: MokaCache::builder()
                 .max_capacity(CIMD_MAX_CACHE_ENTRIES)
+                .eviction_listener(|_k, _v, cause| {
+                    record_moka_eviction(CacheTier::MemoryLru, cause);
+                })
                 .build(),
             dns: Arc::new(SystemCimdDnsLookup),
             test_allowlist: Vec::new(),
@@ -1232,10 +1238,13 @@ impl CimdResolver {
     pub async fn resolve(&self, client_id: &str) -> Result<RegisteredOAuthClient, OAuthError> {
         if let Some(cached) = self.cache.get(client_id).await {
             if Instant::now() < cached.expires_at {
+                count_cache_lookups(CacheTier::MemoryLru, CacheOutcome::Hit, 1);
                 return cached.result;
             }
+            count_cache_eviction(CacheTier::MemoryLru, EvictionReason::Ttl, 1);
             self.cache.invalidate(client_id).await;
         }
+        count_cache_lookups(CacheTier::MemoryLru, CacheOutcome::Miss, 1);
 
         let is_valid_url = Self::is_metadata_document_url(client_id)
             || (self.allow_http_for_tests

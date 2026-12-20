@@ -336,11 +336,11 @@ Hver attributt har én av noen få verdier, for eksempel navnet på en kø eller
 
 En måling dukker opp når OneUptime registrerer den for første gang: en sondemåling bare i sondene, og en jobbmåling når en jobb kjører.
 
-This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; databases; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### HTTP-forespørsler
 
-Hver forespørsel en OneUptime-server svarer på, og hver forespørsel den sender til en annen server. `http.route` er mønsteret til ruten, for eksempel `/api/monitor/:id`, eller `unmatched` for en forespørsel ingen rute tok: aldri selve adressen. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
+Hver forespørsel en OneUptime-server svarer på, og hver forespørsel den sender til en annen server. `http.route` er mønsteret til ruten, for eksempel `/api/monitor/:id`, eller `unmatched` for en forespørsel ingen rute tok: aldri selve adressen.
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |
@@ -397,7 +397,7 @@ OneUptimes egne PostgreSQL, ClickHouse og Valkey. `db.system.name` navngir datab
 
 ### Valkey, hurtigbuffere og låser
 
-This release records the reconnections to Valkey and whether it is connected, the lookups of the cache every server shares, and the locks and permits, and not yet the in-memory caches' lookups and `oneuptime.cache.eviction.count`. `oneuptime.cache.rule_set.generation.count` stays empty: a Rust server keeps no project's rules between the incidents and alerts it creates, reading them each time, so no generation of them starts.
+`oneuptime.cache.rule_set.generation.count` stays empty: a Rust server keeps no project's rules between the incidents and alerts it creates, reading them each time, so no generation of them starts.
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |
@@ -431,8 +431,6 @@ Hver OneUptime-prosess registrerer disse. I Prometheus-formatet har `process.run
 | `process.runtime.nodejs.uptime` | Måler | `s` | — | Hvor lenge prosessen har kjørt |
 
 ### Helsesjekker, logger og feil
-
-This release records the answers to the status checks, the lines OneUptime logs and the log lines it sends over OTLP, and not yet the errors it met: `oneuptime.fault.count`.
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |

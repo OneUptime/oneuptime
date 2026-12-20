@@ -336,11 +336,11 @@ Chaque attribut prend l'une de quelques valeurs, comme le nom d'une file ou le m
 
 Une métrique apparaît dès que OneUptime l'enregistre pour la première fois : celle d'une sonde dans les sondes uniquement, et celle d'une tâche une fois qu'une tâche s'exécute.
 
-This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; databases; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### Requêtes HTTP
 
-Chaque requête à laquelle répond un serveur OneUptime, et chaque requête qu'il fait à un autre serveur. `http.route` est le modèle de la route, comme `/api/monitor/:id`, ou `unmatched` pour une requête qu'aucune route n'a prise : jamais l'adresse elle-même. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
+Chaque requête à laquelle répond un serveur OneUptime, et chaque requête qu'il fait à un autre serveur. `http.route` est le modèle de la route, comme `/api/monitor/:id`, ou `unmatched` pour une requête qu'aucune route n'a prise : jamais l'adresse elle-même.
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |
@@ -397,7 +397,7 @@ Les propres PostgreSQL, ClickHouse et Valkey de OneUptime. `db.system.name` nomm
 
 ### Valkey, caches et verrous
 
-This release records the reconnections to Valkey and whether it is connected, the lookups of the cache every server shares, and the locks and permits, and not yet the in-memory caches' lookups and `oneuptime.cache.eviction.count`. `oneuptime.cache.rule_set.generation.count` stays empty: a Rust server keeps no project's rules between the incidents and alerts it creates, reading them each time, so no generation of them starts.
+`oneuptime.cache.rule_set.generation.count` stays empty: a Rust server keeps no project's rules between the incidents and alerts it creates, reading them each time, so no generation of them starts.
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |
@@ -431,8 +431,6 @@ Chaque processus OneUptime enregistre celles-ci. Au format Prometheus, `process.
 | `process.runtime.nodejs.uptime` | Jauge | `s` | — | Depuis combien de temps le processus tourne |
 
 ### Contrôles de santé, journaux et défaillances
-
-This release records the answers to the status checks, the lines OneUptime logs and the log lines it sends over OTLP, and not yet the errors it met: `oneuptime.fault.count`.
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |

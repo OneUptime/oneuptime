@@ -336,11 +336,11 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 یک متریک وقتی ظاهر می‌شود که OneUptime نخستین بار آن را ثبت کند: متریک یک پراب فقط در پراب‌ها، و متریک یک کار وقتی کاری اجرا شود.
 
-This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; databases; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### درخواست‌های HTTP
 
-هر درخواستی که یک سرور OneUptime پاسخ می‌دهد، و هر درخواستی که به سرور دیگری می‌فرستد. `http.route` الگوی مسیر است، مانند `/api/monitor/:id`، یا `unmatched` برای درخواستی که هیچ مسیری آن را نگرفت: هرگز خود نشانی نیست. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
+هر درخواستی که یک سرور OneUptime پاسخ می‌دهد، و هر درخواستی که به سرور دیگری می‌فرستد. `http.route` الگوی مسیر است، مانند `/api/monitor/:id`، یا `unmatched` برای درخواستی که هیچ مسیری آن را نگرفت: هرگز خود نشانی نیست.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
@@ -397,7 +397,7 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 
 ### Valkey، کش‌ها و قفل‌ها
 
-این نسخه اتصال‌های دوباره به Valkey و وصل بودن یا نبودن به آن، جستجوهای کشی که همهٔ سرورها در آن شریک‌اند، و قفل‌ها و مجوزها را ثبت می‌کند، و هنوز جستجوهای کش‌های درون‌حافظه‌ای و `oneuptime.cache.eviction.count` را ثبت نمی‌کند. `oneuptime.cache.rule_set.generation.count` خالی می‌ماند: یک سرور Rust قواعد هیچ پروژه‌ای را میان حادثه‌ها و هشدارهایی که می‌سازد نگه نمی‌دارد و هر بار آن‌ها را می‌خواند، پس هیچ نسلی از آن‌ها آغاز نمی‌شود.
+`oneuptime.cache.rule_set.generation.count` خالی می‌ماند: یک سرور Rust قواعد هیچ پروژه‌ای را میان حادثه‌ها و هشدارهایی که می‌سازد نگه نمی‌دارد و هر بار آن‌ها را می‌خواند، پس هیچ نسلی از آن‌ها آغاز نمی‌شود.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
@@ -431,8 +431,6 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 | `process.runtime.nodejs.uptime` | گِیج | `s` | — | فرایند چه مدت اجرا شده است |
 
 ### بررسی‌های سلامت، لاگ‌ها و خطاها
-
-This release records the answers to the status checks, the lines OneUptime logs and the log lines it sends over OTLP, and not yet the errors it met: `oneuptime.fault.count`.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |

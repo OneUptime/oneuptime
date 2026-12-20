@@ -22,7 +22,8 @@ use crate::client::{collection_name, split_ndjson_bytes, ClickHouseError};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use ou_config::{ConfigWarning, EnvSource};
-use ou_http_kit::InternalServiceClient;
+use ou_http_kit::{InternalServiceClient, MeasuredRequestExt};
+use ou_runtime::app_metrics::http::ClientTarget;
 use ou_runtime::app_metrics::telemetry_ingest;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -232,7 +233,10 @@ impl TelemetryWriterClient {
         } else {
             body
         };
-        let answer = request.body(body).send().await?;
+        let answer = request
+            .body(body)
+            .send_measured_as(ClientTarget::Internal)
+            .await?;
         let status = answer.status();
         if status.is_success() {
             return Ok(());

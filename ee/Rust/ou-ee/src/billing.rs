@@ -1,28 +1,38 @@
 //! Stripe billing provider, raw-body constant-time HMAC-SHA256 webhook verification,
 //! metered usage reporting, retry ladders, billing HTTP routes, and worker job catalog (`#13753`).
 
+use crate::stripe_api::StripeApi;
 use async_trait::async_trait;
 use aws_lc_rs::hmac;
-use axum::body::Bytes;
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Extension, Json, Router};
+use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use ou_domain_core::saas_analytics::PaidInvoiceInfo;
-use ou_runtime::app_metrics::access::{count_billing_webhook, BillingWebhookOutcome};
-use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 
-use crate::caller::{thrown, unexplained, with_callers, Caller, EeAuth};
-
 pub use crate::pg_billing::*;
+pub use crate::stripe_api::{
+    PAYMENT_READ_MAX_RETRIES, PAYMENT_READ_MAX_RETRY_DELAY_MS, STRIPE_NETWORK_RETRY_DELAY_MS,
+};
+pub use crate::stripe_calls::{
+    StripeInvoiceEmailDetails, NO_PAYMENT_METHODS_MESSAGE, PAYMENT_METHOD_TYPES,
+};
+/// The billing provider's contract and its types are the Community
+/// Edition's (`ou-billing`, Node's `Common/Server/Types/Billing`), which core
+/// code calls; [`StripeBillingProvider`] is the Enterprise Edition's
+/// implementation of it.
+pub use ou_billing::{
+    BillingError, BillingProvider, BillingService, BillingSettings, BillingSubscription,
+    ChangePlanOutcome, ChangePlanRequest, CustomerBusinessDetails, ExtendTrialRequest, Invoice,
+    InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult, LiveUsageAuthorization,
+    MarketplaceBalanceRecharge, MarketplaceBalanceType, MeteredPaymentCheck, MeteredPlanPrice,
+    MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentIntentState, PaymentMethod,
+    PlanSubscription, ProductType, ResellerCouponRequest, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionPlan, SubscriptionPlans, SubscriptionStatus,
+    SubscriptionStatusEntry, SubscriptionStatusPage,
+};
 
 /// Pinned Stripe API version (`Stripe-Version` header).
 pub const PINNED_STRIPE_VERSION: &str = "2022-08-01";
@@ -60,20 +70,6 @@ pub const RETIRED_LICENSED_METERED_PRICE_IDS: &[&str] = &[
     "price_1TGwUpANuQdJ93r7b9qxa5Se", // Test Profiles Ingest (licensed)
 ];
 
-/// All 7 Enterprise Billing worker jobs (5 cron + 2 event-queued).
-pub const BILLING_WORKER_JOBS: &[(&str, &str)] = &[
-    ("MeteredPlan:ReportTelemetryMeteredPlan", "cron"),
-    ("PaymentProvider:CheckSubscriptionStatus", "cron"),
-    ("PaymentProvider:PopulatePlanNameInProject", "cron"),
-    ("PaymentProvider:UpdateTeamMembersIfNull", "cron"),
-    (
-        "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue",
-        "cron",
-    ),
-    ("SyncTeamMemberSeats", "event"),
-    ("ReportActiveMonitorUsage", "event"),
-];
-
 /// Who reads the project's Stripe customer balance: Project Owner, Manage Billing and the
 /// three billing roles (`PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS`, `ProjectBilling.ts`).
 pub const PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS: &[&str] = &[
@@ -83,28 +79,6 @@ pub const PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS: &[&str] = &[
     "BillingMember",
     "BillingViewer",
 ];
-
-use crate::stripe_api::StripeApi;
-pub use crate::stripe_api::{
-    PAYMENT_READ_MAX_RETRIES, PAYMENT_READ_MAX_RETRY_DELAY_MS, STRIPE_NETWORK_RETRY_DELAY_MS,
-};
-pub use crate::stripe_calls::{
-    StripeInvoiceEmailDetails, NO_PAYMENT_METHODS_MESSAGE, PAYMENT_METHOD_TYPES,
-};
-/// The billing provider's contract and its types are the Community
-/// Edition's (`ou-billing`, Node's `Common/Server/Types/Billing`), which core
-/// code calls; [`StripeBillingProvider`] is the Enterprise Edition's
-/// implementation of it.
-pub use ou_billing::{
-    BillingError, BillingProvider, BillingService, BillingSettings, BillingSubscription,
-    ChangePlanOutcome, ChangePlanRequest, CustomerBusinessDetails, ExtendTrialRequest, Invoice,
-    InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult, LiveUsageAuthorization,
-    MarketplaceBalanceRecharge, MarketplaceBalanceType, MeteredPaymentCheck, MeteredPlanPrice,
-    MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentIntentState, PaymentMethod,
-    PlanSubscription, ProductType, ResellerCouponRequest, SubscribeToMeteredPlan, SubscribeToPlan,
-    SubscriptionItemSpec, SubscriptionPlan, SubscriptionPlans, SubscriptionStatus,
-    SubscriptionStatusEntry, SubscriptionStatusPage,
-};
 
 // ============================================================================
 // Constant-Time Raw-Body Stripe Webhook Signature Verification
@@ -918,197 +892,218 @@ fn parse_subscription_json(val: serde_json::Value) -> BillingSubscription {
     }
 }
 
-// ============================================================================
-// Billing Axum Router (Per-Route Auth, Enabled Only When IsBillingEnabled)
-// ============================================================================
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+    use axum::Router;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
 
-/// Shared runtime state for Billing HTTP routes.
-pub struct BillingApiState {
-    /// Whether SaaS billing is enabled (`IsBillingEnabled`).
-    pub is_billing_enabled: bool,
-    /// Stripe webhook signing secret (`BILLING_WEBHOOK_SECRET`).
-    pub webhook_secret: String,
-    /// Billing provider implementation.
-    pub provider: Arc<dyn BillingProvider>,
-    /// Project pay-as-you-go eligibility map (`project_id -> is_allowed`).
-    pub payg_allowed: RwLock<HashMap<String, bool>>,
-    /// Project-to-customer mapping (`project_id -> stripe_customer_id`).
-    pub project_customers: RwLock<HashMap<String, String>>,
-    /// Recorded webhook events processed (for payment method cache refresh & subscription sync).
-    pub handled_events: RwLock<Vec<String>>,
-}
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-impl fmt::Debug for BillingApiState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BillingApiState")
-            .field("is_billing_enabled", &self.is_billing_enabled)
-            .finish()
-    }
-}
+    #[test]
+    fn verify_stripe_webhook_signature_rejects_all_invalid_shapes() -> TestResult {
+        let body = br#"{"id":"evt_1"}"#;
+        let secret = "whsec_test_123";
+        let now = 1_700_000_000;
+        let valid = sign_stripe_webhook_payload(body, secret, now)?;
+        assert_eq!(
+            verify_stripe_webhook_signature(body, &valid, secret, now)?,
+            now
+        );
 
-/// Builds the Billing Axum router mounted under `/api` (per-route auth only, never blanket
-/// layer): the webhook is Stripe's, the other routes take their caller from the session
-/// through the caller layer `auth` backs.
-pub fn build_billing_router(state: Arc<BillingApiState>, auth: EeAuth) -> Router {
-    let router = Router::new()
-        .route("/billing/webhook", post(billing_webhook_handler))
-        .route(
-            "/billing/pay-as-you-go-status",
-            get(pay_as_you_go_status_handler),
+        assert!(verify_stripe_webhook_signature(body, &valid, "   ", now).is_err());
+        assert!(
+            verify_stripe_webhook_signature(body, "bare,v0=deadbeef,v1=abcd", secret, now).is_err()
+        );
+        assert!(
+            verify_stripe_webhook_signature(body, "t=1700000000,v0=deadbeef", secret, now).is_err()
+        );
+        let old = sign_stripe_webhook_payload(body, secret, now - 400)?;
+        assert!(verify_stripe_webhook_signature(body, &old, secret, now).is_err());
+        assert!(verify_stripe_webhook_signature(
+            body,
+            &format!("t={now},v1=0000000000000000"),
+            secret,
+            now
         )
-        .route("/billing/customer-balance", get(customer_balance_handler))
-        .with_state(state);
-    with_callers(router, auth)
-}
+        .is_err());
+        Ok(())
+    }
 
-async fn billing_webhook_handler(
-    State(state): State<Arc<BillingApiState>>,
-    headers: HeaderMap,
-    raw_body: Bytes,
-) -> Response {
-    // `BillingAPI`'s `/billing/webhook`, in its order and words.
-    if !state.is_billing_enabled {
-        let answer = serde_json::json!({ "message": "Billing is not enabled" });
-        return (StatusCode::OK, Json(answer)).into_response();
-    }
-    if state.webhook_secret.is_empty() {
-        return thrown(
-            StatusCode::BAD_REQUEST,
-            "Billing webhook secret is not configured",
+    #[test]
+    fn stripe_error_and_subscription_parsing_helpers() {
+        assert_eq!(
+            stripe_error_message("<html>502 Bad Gateway</html>"),
+            "Invalid JSON received from the Stripe API"
         );
-    }
-    let signature = headers
-        .get("stripe-signature")
-        .and_then(|v| v.to_str().ok())
-        .filter(|signature| !signature.is_empty());
-    let Some(signature) = signature else {
-        return thrown(StatusCode::BAD_REQUEST, "Missing Stripe signature header");
-    };
-    if raw_body.is_empty() {
-        return thrown(
-            StatusCode::BAD_REQUEST,
-            "Missing raw body for webhook verification",
-        );
-    }
-    // stripe-node's `constructEvent` refuses a signature with a
-    // `StripeSignatureVerificationError`, and a body that is not an event with a
-    // `SyntaxError`: neither is one of OneUptime's exceptions, so Node answers
-    // its unexplained 500.
-    let now = Utc::now().timestamp();
-    let verified =
-        verify_stripe_webhook_signature(&raw_body, signature, &state.webhook_secret, now);
-    let event = verified
-        .ok()
-        .and_then(|_| serde_json::from_slice::<StripeWebhookEvent>(&raw_body).ok());
-    let Some(event) = event else {
-        tracing::error!("A Stripe webhook was refused: not signed by Stripe, or not an event.");
-        return unexplained(&headers);
-    };
-    let outcome = match event.event_type.as_str() {
-        "payment_method.attached"
-        | "payment_method.detached"
-        | "customer.subscription.updated"
-        | "customer.subscription.deleted"
-        | "invoice.payment_succeeded"
-        | "invoice.payment_failed" => {
-            state
-                .handled_events
-                .write()
-                .push(format!("{}:{}", event.event_type, event.id));
-            BillingWebhookOutcome::Processed
-        }
-        _ => BillingWebhookOutcome::Ignored,
-    };
-    count_billing_webhook(&event.event_type, outcome);
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({ "received": true })),
-    )
-        .into_response()
-}
+        assert!(matches!(
+            stripe_json(StatusCode::OK, "not-json"),
+            Err(BillingError::StripeApi { status: 200, .. })
+        ));
+        assert!(!is_subscription_already_gone(404, "plain text error"));
+        assert!(is_subscription_already_gone(
+            404,
+            r#"{"error":{"code":"resource_missing","message":"gone"}}"#
+        ));
+        assert!(is_subscription_already_gone(
+            400,
+            r#"{"error":{"message":"No such subscription: sub_1"}}"#
+        ));
+        assert!(is_subscription_already_gone(
+            400,
+            r#"{"error":{"message":"Subscription has already been canceled"}}"#
+        ));
+        assert!(matches!(
+            stripe_requires_action(
+                r#"{"error":{"code":"authentication_required","payment_intent":{"client_secret":"pi_secret"}}}"#
+            ),
+            Some(BillingError::RequiresAction {
+                payment_intent_client_secret: Some(ref secret),
+            }) if secret == "pi_secret"
+        ));
 
-/// `GET /billing/pay-as-you-go-status` (`BillingAPI`): whether the project may run
-/// pay-as-you-go work, for a signed-in member of it or a master admin.
-async fn pay_as_you_go_status_handler(
-    State(state): State<Arc<BillingApiState>>,
-    Extension(caller): Extension<Caller>,
-) -> Response {
-    let session = match caller.signed_in().await {
-        Ok(session) => session,
-        Err(refusal) => return refusal,
-    };
-    let Some(pid) = session.project_id() else {
-        return thrown(StatusCode::BAD_REQUEST, "Project ID is required");
-    };
-    // Members read the feature gate, never card or invoice details (Node:
-    // `CallerPermission.isProjectMember`), and so do master admins.
-    if !session.is_project_member() && !session.is_master_admin() {
-        return thrown(
-            StatusCode::BAD_REQUEST,
-            "You do not have access to this project",
-        );
+        let parsed = parse_subscription_json(serde_json::json!({
+            "id": "sub_1",
+            "customer": "cus_1",
+            "status": "active",
+            "items": {
+                "data": [
+                    { "id": "si_1", "price": { "id": "price_1" }, "quantity": 3 }
+                ]
+            }
+        }));
+        assert_eq!(parsed.items.len(), 1);
+        assert_eq!(parsed.items[0].item_id, "si_1");
+        assert_eq!(parsed.items[0].price_id, "price_1");
+        assert_eq!(parsed.items[0].quantity, Some(3));
     }
-    // `PayAsYouGoBillingService.canUsePayAsYouGo`: with billing off, every project may.
-    let is_allowed =
-        !state.is_billing_enabled || state.payg_allowed.read().get(pid).copied().unwrap_or(false);
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({ "isAllowed": is_allowed })),
-    )
-        .into_response()
-}
 
-/// `GET /billing/customer-balance` (`BillingAPI`): the project's Stripe balance, for
-/// whoever reads its billing, or a master admin.
-async fn customer_balance_handler(
-    State(state): State<Arc<BillingApiState>>,
-    Extension(caller): Extension<Caller>,
-    headers: HeaderMap,
-) -> Response {
-    let session = match caller.signed_in().await {
-        Ok(session) => session,
-        Err(refusal) => return refusal,
-    };
-    if !state.is_billing_enabled {
-        return thrown(
-            StatusCode::BAD_REQUEST,
-            "Billing is not enabled for this server",
-        );
-    }
-    if !session.holds_any_of(PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS)
-        && !session.is_master_admin()
-    {
-        return thrown(
-            StatusCode::BAD_REQUEST,
-            "You need Project Owner, Manage Billing or a billing role to view the billing balance.",
-        );
-    }
-    // Node looks the project up by the one the request names (`getTenantId`), and
-    // `findOneById` refuses a lookup with no id.
-    let Some(pid) = session.project_id() else {
-        return thrown(StatusCode::BAD_REQUEST, "findOneById.id is required");
-    };
-    let customer_id = state.project_customers.read().get(pid).cloned();
-    let Some(cid) = customer_id else {
-        return thrown(
-            StatusCode::BAD_REQUEST,
-            "Payment Provider customer not found",
-        );
-    };
-    match state.provider.get_customer_balance(&cid).await {
-        // Stripe counts cents; the route answers dollars, as Node's getCustomerBalance does.
-        Ok(balance_in_cents) => (
-            StatusCode::OK,
-            Json(serde_json::json!({ "balance": balance_in_cents as f64 / 100.0 })),
-        )
-            .into_response(),
-        // Node's provider refuses a deleted customer with a `BadDataException`;
-        // anything else Stripe answers reaches its error handler as a raw
-        // `StripeError`, answered as a failure it cannot explain.
-        Err(BillingError::InvalidInput(message)) => thrown(StatusCode::BAD_REQUEST, &message),
-        Err(err) => {
-            tracing::error!(error = %err, "Reading a project's Stripe balance failed.");
-            unexplained(&headers)
-        }
+    #[tokio::test]
+    async fn stripe_provider_retries_429_and_5xx_and_maps_sca_and_transport_errors() -> TestResult {
+        let get_calls = Arc::new(AtomicUsize::new(0));
+        let post_calls = Arc::new(AtomicUsize::new(0));
+        let get_calls_route = Arc::clone(&get_calls);
+        let post_calls_route = Arc::clone(&post_calls);
+
+        let app = Router::new()
+            .route(
+                "/retry-429",
+                get(move || {
+                    let count = get_calls_route.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        if count == 0 {
+                            (
+                                StatusCode::TOO_MANY_REQUESTS,
+                                [("retry-after", "1")],
+                                "slow down",
+                            )
+                                .into_response()
+                        } else {
+                            (StatusCode::OK, r#"{"ok":true}"#).into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/retry-500",
+                post(move || {
+                    let count = post_calls_route.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        if count == 0 {
+                            (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                r#"{"error":{"message":"transient"}}"#,
+                            )
+                                .into_response()
+                        } else {
+                            (StatusCode::OK, r#"{"id":"in_1"}"#).into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/error-400",
+                get(|| async {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        r#"{"error":{"message":"bad request"}}"#,
+                    )
+                }),
+            )
+            .route(
+                "/sca",
+                post(|| async {
+                    (
+                        StatusCode::PAYMENT_REQUIRED,
+                        r#"{"error":{"code":"invoice_payment_intent_requires_action","payment_intent":{"client_secret":"pi_sec"}}}"#,
+                    )
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await;
+        });
+
+        let provider = StripeBillingProvider::new("sk_test", Some(format!("http://{addr}")))?
+            .with_retry_scale_ms(1);
+
+        let res = provider.get_with_429_retry("/retry-429").await?;
+        assert_eq!(res["ok"], serde_json::json!(true));
+        assert_eq!(get_calls.load(Ordering::SeqCst), 2);
+        let get_err = provider
+            .get_with_429_retry("/error-400")
+            .await
+            .err()
+            .ok_or("expected 400 error")?;
+        assert!(matches!(
+            get_err,
+            BillingError::StripeApi { status: 400, .. }
+        ));
+
+        let post_res = provider.post_form_with_retries("/retry-500", &[]).await?;
+        assert_eq!(post_res["id"], serde_json::json!("in_1"));
+        assert_eq!(post_calls.load(Ordering::SeqCst), 2);
+
+        let sca_err = provider
+            .post_form_with_retries("/sca", &[])
+            .await
+            .err()
+            .ok_or("expected SCA error")?;
+        assert!(matches!(
+            sca_err,
+            BillingError::RequiresAction {
+                payment_intent_client_secret: Some(ref s),
+            } if s == "pi_sec"
+        ));
+
+        let _ = shutdown_tx.send(());
+        let _ = server.await;
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let closed_addr = closed_listener.local_addr()?;
+        drop(closed_listener);
+        let dead_provider =
+            StripeBillingProvider::new("sk_test", Some(format!("http://{closed_addr}")))?
+                .with_retry_scale_ms(1);
+        let transport_err = dead_provider
+            .post_form_with_retries("/unreachable", &[])
+            .await
+            .err()
+            .ok_or("expected transport error")?;
+        assert!(matches!(
+            transport_err,
+            BillingError::StripeApi { status: 0, .. }
+        ));
+        Ok(())
     }
 }

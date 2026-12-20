@@ -626,4 +626,221 @@ mod tests {
         assert_eq!(&bytes[..], b"master admin admin-1");
         Ok(())
     }
+
+    fn caller_with_headers(resolver: Arc<InMemoryAuthResolver>, headers: HeaderMap) -> Caller {
+        Caller {
+            auth: EeAuth::new(resolver),
+            input: AuthRequestInput {
+                headers,
+                ..AuthRequestInput::default()
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn public_route_user_id_ignores_bad_session_but_refuses_bad_api_key() -> TestResult {
+        let resolver = Arc::new(InMemoryAuthResolver::new("pub-secret"));
+
+        // Valid bearer token returns the signed-in user id.
+        let valid_token = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: "pub-user-1".to_string(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let mut ok_headers = HeaderMap::new();
+        ok_headers.insert(
+            "authorization",
+            axum::http::HeaderValue::from_str(&format!("Bearer {valid_token}"))?,
+        );
+        assert_eq!(
+            caller_with_headers(resolver.clone(), ok_headers)
+                .public_route_user_id()
+                .await
+                .ok(),
+            Some(Some("pub-user-1".to_string()))
+        );
+
+        // Invalid bearer token without API key or MCP header falls back to None.
+        let mut bad_session_headers = HeaderMap::new();
+        bad_session_headers.insert(
+            "authorization",
+            axum::http::HeaderValue::from_static("Bearer not-a-valid-jwt"),
+        );
+        let caller = caller_with_headers(resolver.clone(), bad_session_headers);
+        assert_eq!(caller.public_route_user_id().await.ok(), Some(None));
+
+        // Invalid API key is refused instead of treated as anonymous.
+        let mut bad_api_key_headers = HeaderMap::new();
+        bad_api_key_headers.insert(
+            API_KEY_HEADER,
+            axum::http::HeaderValue::from_static("00000000-0000-0000-0000-000000000099"),
+        );
+        let caller = caller_with_headers(resolver, bad_api_key_headers);
+        let err = caller
+            .public_route_user_id()
+            .await
+            .err()
+            .ok_or("expected bad api key refusal")?;
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn master_admin_and_master_api_key_edge_branches() -> TestResult {
+        let resolver = Arc::new(InMemoryAuthResolver::new("master-secret"));
+        let non_admin_token = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: "regular-user".to_string(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let admin_token = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: "real-admin".to_string(),
+            session_id: None,
+            is_master_admin: true,
+            exp: None,
+        })?;
+        let blocked_token = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: "blocked-admin".to_string(),
+            session_id: None,
+            is_master_admin: true,
+            exp: None,
+        })?;
+        resolver.block_user("blocked-admin");
+
+        // Missing token -> 401 ACCESS_TOKEN_REQUIRED.
+        let err = caller_with_headers(resolver.clone(), HeaderMap::new())
+            .master_admin()
+            .await
+            .err()
+            .ok_or("expected missing token refusal")?;
+        assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
+
+        // Non-master admin -> 422 ONLY_MASTER_ADMINS.
+        let mut regular_headers = HeaderMap::new();
+        regular_headers.insert(
+            "authorization",
+            axum::http::HeaderValue::from_str(&format!("Bearer {non_admin_token}"))?,
+        );
+        let err = caller_with_headers(resolver.clone(), regular_headers)
+            .master_admin()
+            .await
+            .err()
+            .ok_or("expected non-admin refusal")?;
+        assert_eq!(err.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // Valid master admin without apikey header succeeds through master_admin_or_master_api_key.
+        let mut admin_headers = HeaderMap::new();
+        admin_headers.insert(
+            "authorization",
+            axum::http::HeaderValue::from_str(&format!("Bearer {admin_token}"))?,
+        );
+        assert!(caller_with_headers(resolver.clone(), admin_headers)
+            .master_admin_or_master_api_key()
+            .await
+            .is_ok());
+
+        // Unreadable token -> 401 INVALID_ACCESS_TOKEN.
+        let mut bad_headers = HeaderMap::new();
+        bad_headers.insert(
+            "authorization",
+            axum::http::HeaderValue::from_static("Bearer corrupt.jwt.here"),
+        );
+        let err = caller_with_headers(resolver.clone(), bad_headers)
+            .master_admin()
+            .await
+            .err()
+            .ok_or("expected unreadable session error")?;
+        assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
+
+        // Blocked master admin -> 401 USER_BLOCKED.
+        let mut blocked_headers = HeaderMap::new();
+        blocked_headers.insert(
+            "authorization",
+            axum::http::HeaderValue::from_str(&format!("Bearer {blocked_token}"))?,
+        );
+        let err = caller_with_headers(resolver.clone(), blocked_headers)
+            .master_admin()
+            .await
+            .err()
+            .ok_or("expected blocked refusal")?;
+        assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
+
+        // Malformed master API key falls through to master_admin (which fails with 401).
+        let mut bad_key_headers = HeaderMap::new();
+        bad_key_headers.insert(
+            API_KEY_HEADER,
+            axum::http::HeaderValue::from_static("not-a-uuid"),
+        );
+        let err = caller_with_headers(resolver.clone(), bad_key_headers)
+            .master_admin_or_master_api_key()
+            .await
+            .err()
+            .ok_or("expected malformed key fallback refusal")?;
+        assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
+
+        // Valid master API key succeeds immediately.
+        let master_key = Uuid::new_v4();
+        resolver.set_master_api_key(master_key, Some("master-1".to_string()));
+        let mut ok_key_headers = HeaderMap::new();
+        ok_key_headers.insert(
+            API_KEY_HEADER,
+            axum::http::HeaderValue::from_str(&master_key.to_string())?,
+        );
+        assert!(caller_with_headers(resolver, ok_key_headers)
+            .master_admin_or_master_api_key()
+            .await
+            .is_ok());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn session_assert_in_project_and_unexplained_request_id() -> TestResult {
+        // Signed-in user with no project_id -> 400 PROJECT_ID_REQUIRED.
+        let no_project = Session::new(InteractionProps::for_user("u1", None::<String>));
+        let err = no_project
+            .assert_authenticated_project_principal()
+            .err()
+            .ok_or("expected missing project refusal")?;
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body_of(err).await?,
+            serde_json::json!({ "error": PROJECT_ID_REQUIRED })
+        );
+
+        // Signed-in user naming a project without tenant access -> 422 NOT_YOUR_PROJECTS_DATA.
+        let outsider = Session::new(InteractionProps::for_user("u1", Some("p-other")));
+        let err = outsider
+            .assert_authenticated_project_principal()
+            .err()
+            .ok_or("expected outsider refusal")?;
+        assert_eq!(err.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            body_of(err).await?,
+            serde_json::json!({ "error": NOT_YOUR_PROJECTS_DATA })
+        );
+
+        // Valid member succeeds and returns the project id.
+        let member = session(Vec::new(), false, &[]);
+        assert_eq!(
+            member.assert_authenticated_project_principal().ok(),
+            Some("p")
+        );
+
+        // unexplained carries a valid X-Request-Id reference when present.
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-request-id",
+            axum::http::HeaderValue::from_static("12345678-aaaa-bbbb-cccc-ddddeeeeffff"),
+        );
+        let resp = unexplained(&headers);
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let json = body_of(resp).await?;
+        assert_eq!(json["reference"], serde_json::json!("12345678"));
+        assert!(json["error"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("12345678")));
+        Ok(())
+    }
 }

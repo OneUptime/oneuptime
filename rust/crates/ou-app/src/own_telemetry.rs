@@ -496,7 +496,7 @@ impl OwnTelemetry {
         }
         let answer = request
             .json(&self.request(delta, SystemTime::now()))
-            .send()
+            .send_measured()
             .await
             .map_err(|err| format!("OneUptime's own metrics could not be sent: {err}"))?;
         if !answer.status().is_success() {
