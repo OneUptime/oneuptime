@@ -230,7 +230,7 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let client = reqwest::Client::new();
+        let client = crate::trusting_process_roots(reqwest::Client::builder()).build()?;
         let created_before = CLIENT_REQUEST_COUNT.sum_of(&[
             ("http.request.method", "GET"),
             ("http.response.status_code", "201"),
