@@ -69,6 +69,12 @@ Il vostro CSS e il vostro HTML personalizzati si applicano in entrambi i temi; [
 
 La tabella **Link intestazione** contiene i link nell'intestazione della pagina di stato, come il vostro sito, la vostra documentazione o un portale di supporto. Ogni link ha un **Titolo** e un **Collegamento** (un URL, segnaposto `https://link.com`), e li riordinate trascinandoli. Senza link, la tabella dice a cosa servono, con **Aggiungi: Link intestazione** sotto.
 
+To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published.
+
+The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab.
+
+You can add up to three custom tabs and external links in total. Drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
+
 ### Testo introduttivo
 
 Il **Testo introduttivo** è la prima cosa che i visitatori leggono nella panoramica della pagina di stato, sopra gli annunci, lo stato generale e le vostre risorse. **Modifica testo introduttivo** apre un campo Markdown. Prima si chiamava **Descrizione della pagina panoramica**. Usatelo per una frase di contesto: cosa copre questa pagina e a chi rivolgersi per il supporto. Un'immagine che ci mettete viene mostrata a ogni visitatore della pagina.

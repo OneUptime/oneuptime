@@ -51,8 +51,11 @@ describe("OpenStack checks run in the Rust probe, not the retired Node probe", (
     expect(RUST_AGENTLESS).toContain(
       "pub async fn poll_openstack_checks_once(",
     );
-    expect(RUST_AGENTLESS).toContain("run_openstack_api_check(");
-    expect(RUST_AGENTLESS).toContain("run_openstack_lifecycle_check(");
+    const openstack = read("rust/crates/ou-probe/src/openstack/mod.rs");
+    expect(RUST_AGENTLESS).toContain("execute_openstack_api_check(");
+    expect(RUST_AGENTLESS).toContain("execute_openstack_lifecycle_check(");
+    expect(openstack).toContain("run_openstack_api_check(");
+    expect(openstack).toContain("run_openstack_lifecycle_check(");
   });
 
   test("the OpenStack E2E workflow builds the Rust probe and does not invoke deleted packages/Probe harnesses", () => {

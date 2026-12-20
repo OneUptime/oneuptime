@@ -21,6 +21,9 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 
+export const STATUS_PAGE_NAVIGATION_PATH: RegExp =
+  /^\/(?:incidents(?:[?]category=[a-zA-Z0-9_-]+)?|announcements|scheduled-events)$/;
+
 @EnableDocumentation()
 @CanAccessIfCanReadOn("statusPage")
 @TenantColumn("projectId")
@@ -270,13 +273,84 @@ export default class StatusPageHeaderLink extends BaseModel {
     ],
   })
   @TableColumn({
-    required: true,
     type: TableColumnType.ShortURL,
     title: "Link",
     description: "URL to a website or any other resource on the internet",
     example: "https://docs.example.com",
   })
   public link?: URL = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.CreateStatusPageHeaderLink,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadStatusPageHeaderLink,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.EditStatusPageHeaderLink,
+    ],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Navigation Path",
+    description:
+      "A status page destination, such as /incidents?category=security.",
+  })
+  public navigationPath?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.CreateStatusPageHeaderLink,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadStatusPageHeaderLink,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.EditStatusPageHeaderLink,
+    ],
+  })
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    defaultValue: false,
+    title: "Hidden",
+    description: "Hide this link from visitors.",
+  })
+  public isHidden?: boolean = undefined;
 
   @ColumnAccessControl({
     create: [

@@ -952,9 +952,16 @@ test.describe("an incident's Postmortem page", () => {
       .toContain("[runbook](https://wiki.acme.test/postgres-disk)");
 
     // Remove Link: the words stay, as words.
-    await editor(page).getByRole("heading", { name: "Root cause" }).click();
-    await clickLinkInView(editor(page).locator("a", { hasText: "runbook" }));
-    await card.getByRole("button", { name: "Remove Link" }).click();
+    const removeLink: Locator = card.getByRole("button", {
+      name: "Remove Link",
+    });
+    // Reopen the card if the editor moved the caret while restoring focus.
+    await expect(async () => {
+      await editor(page).getByRole("heading", { name: "Root cause" }).click();
+      await expect(card).toBeHidden({ timeout: 2000 });
+      await clickLinkInView(editor(page).locator("a", { hasText: "runbook" }));
+      await removeLink.click({ timeout: 2000 });
+    }).toPass({ timeout: 15000 });
 
     await expect(editor(page).locator("a", { hasText: "runbook" })).toHaveCount(
       0,

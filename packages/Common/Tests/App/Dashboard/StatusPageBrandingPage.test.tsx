@@ -1,4 +1,5 @@
 import "@testing-library/jest-dom";
+import URL from "../../../Types/API/URL";
 import {
   afterEach,
   beforeEach,
@@ -808,13 +809,39 @@ describe("the cards people set", () => {
         item: StatusPageHeaderLink,
       ) => Promise<StatusPageHeaderLink>;
 
-      const created: StatusPageHeaderLink = await onBeforeCreate(
-        new StatusPageHeaderLink(),
-      );
+      const item: StatusPageHeaderLink = new StatusPageHeaderLink();
+      item.link = URL.fromString("https://example.com");
+      const created: StatusPageHeaderLink = await onBeforeCreate(item);
 
       expect(created.statusPageId?.toString()).toBe(STATUS_PAGE_ID);
       expect(created.projectId?.toString()).toBe(PROJECT_ID);
     }
+  });
+
+  test("validates a header tab destination on edit and clears the unused external link", async () => {
+    await renderPage();
+    const prepare: (
+      item: StatusPageHeaderLink,
+    ) => Promise<StatusPageHeaderLink> = propsOf("Status Page > Header Links")[
+      "onBeforeUpdate"
+    ] as (item: StatusPageHeaderLink) => Promise<StatusPageHeaderLink>;
+    const item: StatusPageHeaderLink = new StatusPageHeaderLink();
+    expect(() => {
+      return prepare(item);
+    }).toThrow("Enter one destination");
+    item.navigationPath = "//example.com";
+    expect(() => {
+      return prepare(item);
+    }).toThrow("Use a status page path");
+    item.navigationPath = " /incidents?category=security ";
+    item.link = URL.fromString("https://example.com");
+    expect(() => {
+      return prepare(item);
+    }).toThrow("Enter one destination");
+    delete item.link;
+    const prepared: StatusPageHeaderLink = await prepare(item);
+    expect(prepared.navigationPath).toBe("/incidents?category=security");
+    expect(prepared.link).toBeNull();
   });
 
   /*

@@ -70257,5 +70257,9 @@
   "Blocked Email Domains": "Blocked Email Domains",
   "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.",
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing.": "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing.",
-  "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "This workflow gets {{applied}} of this role's {{count}} permission: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing."
+  "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "This workflow gets {{applied}} of this role's {{count}} permission: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing.",
+  "Enter one destination: a link or a navigation path.": "Enter one destination: a link or a navigation path.",
+  "Navigation Path": "Navigation Path",
+  "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.",
+  "Use a status page path such as /incidents?category=security.": "Use a status page path such as /incidents?category=security."
 }

@@ -1672,7 +1672,11 @@ mod tests {
         migrated: bool,
     ) -> Result<Option<(TestPgDatabase, TestClickHouseDatabase)>, Box<dyn std::error::Error>> {
         let pg = if migrated {
-            ou_db_pg::testing::fresh_database().await?
+            let Some((database, pool)) = ou_db_pg::testing::fresh_baseline_pool().await? else {
+                return Ok(None);
+            };
+            pool.close().await;
+            Some(database)
         } else {
             TestPgDatabase::create_empty().await?
         };
@@ -2342,7 +2346,7 @@ mod tests {
         };
         assert!(!has_blocked_email_domains().await?);
 
-        // Non-migrating pod refuses to mark ready while those 2 migrations are absent.
+        // Non-migrating pod refuses to mark ready while the bridge and Rust migrations are absent.
         let shutdown = ou_runtime::ShutdownController::new();
         let wait_before = wait_for_schema_readiness_with(
             &pool,
@@ -2398,6 +2402,20 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         assert!(has_activity_table);
+
+        let navigation_columns: Vec<(String, String)> = sqlx::query_as(
+            "SELECT column_name::text, is_nullable::text FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'StatusPageHeaderLink' AND column_name IN ('link', 'navigationPath', 'isHidden') ORDER BY column_name",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            navigation_columns,
+            vec![
+                ("isHidden".to_string(), "NO".to_string()),
+                ("link".to_string(), "YES".to_string()),
+                ("navigationPath".to_string(), "YES".to_string()),
+            ]
+        );
 
         // Non-migrating pod now sees the schema as current immediately.
         let wait_after = wait_for_schema_readiness_with(

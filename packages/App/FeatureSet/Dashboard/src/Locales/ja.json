@@ -70257,5 +70257,9 @@
   "Blocked Email Domains": "ブロックされたメールドメイン",
   "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "各アカウントの使用量とコストを、日、モデル、プロジェクト、キー、ユーザーごとに表示します。キーとクリックだけで、コードは不要です。使用量は [使用量] の [プロバイダー アカウント] に届きます。",
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing.": "このワークフローにはこのロールの {{count}} 件の権限のうち {{applied}} 件が適用されます。スコープが「{{scope}}」の権限はワークフローがリソースを所有しないため適用されません。",
-  "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "このワークフローにはこのロールの {{count}} 件の権限のうち {{applied}} 件が適用されます。スコープが「{{scope}}」の権限はワークフローがリソースを所有しないため適用されません。"
+  "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "このワークフローにはこのロールの {{count}} 件の権限のうち {{applied}} 件が適用されます。スコープが「{{scope}}」の権限はワークフローがリソースを所有しないため適用されません。",
+  "Enter one destination: a link or a navigation path.": "リンクまたはナビゲーションパスのいずれか1つの遷移先を入力してください。",
+  "Navigation Path": "ナビゲーションパス",
+  "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "タブを追加するには、/incidents、/announcements、または /scheduled-events を入力してください。リンク欄は空にします。",
+  "Use a status page path such as /incidents?category=security.": "/incidents?category=security のようなステータスページのパスを使用してください。"
 }

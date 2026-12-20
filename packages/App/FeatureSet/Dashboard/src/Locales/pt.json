@@ -70257,5 +70257,9 @@
   "Blocked Email Domains": "Domínios de e-mail bloqueados",
   "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "O que cada conta usou e quanto custou, por dia, modelo, projeto, chave e pessoa. Uma chave e um clique, sem código. O uso chega em Uso, em Contas de provedor.",
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing.": "Este fluxo de trabalho recebe {{applied}} das {{count}} permissões desta função: as com escopo “{{scope}}” não se aplicam a um fluxo de trabalho porque ele não é proprietário de nada.",
-  "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "Este fluxo de trabalho recebe {{applied}} da {{count}} permissão desta função: as com escopo “{{scope}}” não se aplicam a um fluxo de trabalho porque ele não é proprietário de nada."
+  "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "Este fluxo de trabalho recebe {{applied}} da {{count}} permissão desta função: as com escopo “{{scope}}” não se aplicam a um fluxo de trabalho porque ele não é proprietário de nada.",
+  "Enter one destination: a link or a navigation path.": "Digite um destino: um link ou um caminho de navegação.",
+  "Navigation Path": "Caminho de navegação",
+  "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "Digite /incidents, /announcements ou /scheduled-events para adicionar uma aba. Deixe o campo Link vazio.",
+  "Use a status page path such as /incidents?category=security.": "Use um caminho da página de status, como /incidents?category=security."
 }

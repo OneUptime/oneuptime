@@ -1638,6 +1638,9 @@ mod tests {
         let settings = BundleSettings::from_env(&EnvSource::from_pairs([
             ("DATABASE_HOST", "postgres"),
             ("DATABASE_PASSWORD", "hunter2"),
+            ("DATABASE_QUERY_TIMEOUT_MS", "5000"),
+            ("VALKEY_QUEUE_HOST", "retired"),
+            ("EXIT_ON_UNHANDLED_REJECTION", "true"),
             ("LOG_LEVEL", ""),
             ("ONEUPTIME_SECRET", "cluster-key"),
         ]));

@@ -70257,5 +70257,9 @@
   "Blocked Email Domains": "차단된 이메일 도메인",
   "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "각 계정의 사용 내역과 비용을 일, 모델, 프로젝트, 키, 사람별로 보여 줍니다. 키와 클릭 한 번이면 되고 코드는 필요 없습니다. 사용량은 사용량의 공급자 계정에 도착합니다.",
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing.": "이 워크플로는 이 역할의 권한 {{count}}개 중 {{applied}}개를 받습니다. 범위가 ‘{{scope}}’인 권한은 워크플로가 리소스를 소유하지 않으므로 적용되지 않습니다.",
-  "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "이 워크플로는 이 역할의 권한 {{count}}개 중 {{applied}}개를 받습니다. 범위가 ‘{{scope}}’인 권한은 워크플로가 리소스를 소유하지 않으므로 적용되지 않습니다."
+  "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "이 워크플로는 이 역할의 권한 {{count}}개 중 {{applied}}개를 받습니다. 범위가 ‘{{scope}}’인 권한은 워크플로가 리소스를 소유하지 않으므로 적용되지 않습니다.",
+  "Enter one destination: a link or a navigation path.": "링크 또는 탐색 경로 중 하나의 대상을 입력하세요.",
+  "Navigation Path": "탐색 경로",
+  "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "탭을 추가하려면 /incidents, /announcements 또는 /scheduled-events를 입력하세요. 링크를 비워 두세요.",
+  "Use a status page path such as /incidents?category=security.": "/incidents?category=security와 같은 상태 페이지 경로를 사용하세요."
 }

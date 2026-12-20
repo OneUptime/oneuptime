@@ -337,12 +337,16 @@ pub(super) fn keep_owned_status_page_image<'a>(
 }
 
 pub(super) fn serialize_master_page_link(link: &StatusPageMasterPageLink) -> Value {
-    json!({
+    let mut value = json!({
         "_id": link.id,
         "title": link.title,
-        "link": { "_type": "URL", "value": link.link },
+        "link": link.link.as_ref().map(|target| json!({ "_type": "URL", "value": target })),
         "order": link.order,
-    })
+    });
+    if let Some(path) = &link.navigation_path {
+        value["navigationPath"] = json!(path);
+    }
+    value
 }
 
 pub(super) fn opt_str_value(value: &Option<String>) -> Value {
@@ -566,6 +570,7 @@ pub(super) fn build_master_page_payload(
     let header_links: Vec<Value> = page
         .header_links
         .iter()
+        .filter(|link| !link.is_hidden)
         .map(serialize_master_page_link)
         .collect();
 

@@ -69,6 +69,12 @@
 
 **標頭連結** 表包含狀態頁頁首中的連結，例如您的網站、文件或支援入口網站。每個連結都有 **標題** 與 **連結**（一個 URL，預留位置 `https://link.com`），您可以拖曳它們來調整順序。沒有連結時，表格會說明這些連結的用途，下方是 **新增標頭連結**。
 
+To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published.
+
+The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab.
+
+You can add up to three custom tabs and external links in total. Drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
+
 ### 簡介文字
 
 **簡介文字** 是訪客在狀態頁概覽上最先讀到的內容，位於公告、整體狀態與您的資源之上。**編輯簡介文字** 會開啟一個 markdown 欄位。它以前叫做 **概覽頁面描述**。用它寫一句背景說明：這個頁面涵蓋什麼，以及到哪裡取得支援。您放進去的圖片會顯示給頁面的每位訪客。

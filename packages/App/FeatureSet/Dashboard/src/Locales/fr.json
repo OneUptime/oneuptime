@@ -70257,5 +70257,9 @@
   "Blocked Email Domains": "Domaines de messagerie bloqués",
   "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "Ce que chaque compte a consommé et coûté, par jour, modèle, projet, clé et personne. Une clé et un clic, sans code. L'utilisation arrive dans Utilisation, sous Comptes fournisseurs.",
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing.": "Ce flux de travail reçoit {{applied}} des {{count}} autorisations de ce rôle : celles ayant la portée « {{scope}} » ne s'appliquent pas à un flux de travail, car un flux de travail ne possède rien.",
-  "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "Ce flux de travail reçoit {{applied}} de la {{count}} autorisation de ce rôle : celles ayant la portée « {{scope}} » ne s'appliquent pas à un flux de travail, car un flux de travail ne possède rien."
+  "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "Ce flux de travail reçoit {{applied}} de la {{count}} autorisation de ce rôle : celles ayant la portée « {{scope}} » ne s'appliquent pas à un flux de travail, car un flux de travail ne possède rien.",
+  "Enter one destination: a link or a navigation path.": "Saisissez une destination : un lien ou un chemin de navigation.",
+  "Navigation Path": "Chemin de navigation",
+  "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "Saisissez /incidents, /announcements ou /scheduled-events pour ajouter un onglet. Laissez le champ Lien vide.",
+  "Use a status page path such as /incidents?category=security.": "Utilisez un chemin de page d’état tel que /incidents?category=security."
 }

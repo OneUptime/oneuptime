@@ -69,6 +69,12 @@ Ihr eigenes CSS und HTML gilt in beiden Designs; [Eigenes HTML, CSS und JavaScri
 
 Die Tabelle **Header-Links** enthält die Links im Header der Statusseite, etwa zu Ihrer Website, Ihrer Dokumentation oder einem Support-Portal. Jeder Link hat einen **Titel** und einen **Link** (eine URL, Platzhalter `https://link.com`), und Sie ordnen sie durch Ziehen. Ohne Links sagt die Tabelle, wofür sie da sind, mit **Header-Link hinzufügen** darunter.
 
+To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published.
+
+The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab.
+
+You can add up to three custom tabs and external links in total. Drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
+
 ### Einleitungstext
 
 Der **Einleitungstext** ist das Erste, was Besucher auf der Übersicht der Statusseite lesen, über den Ankündigungen, dem Gesamtstatus und Ihren Ressourcen. **Einleitungstext bearbeiten** öffnet ein Markdown-Feld. Früher hieß er **Beschreibung der Übersichtsseite**. Nutzen Sie ihn für einen Satz Kontext: was diese Seite abdeckt und wohin man sich für Support wendet. Ein Bild, das Sie hineinsetzen, wird jedem Besucher der Seite gezeigt.
