@@ -887,7 +887,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/data-security-actions/run",
-            refusing(MethodFilter::POST, &DATA_SECURITY_ACTION_RUN),
+            post(crate::data_security::actions::route::post_run_data_security_action),
         )
         .route(
             "/data-security-custom-data-type/draft-with-ai",
@@ -4318,7 +4318,7 @@ static EXPOSURE_ASSESSMENT_ACTIONS: [(&str, Unserved); 1] = [("read-logs", DS_AS
 
 /// `DataSecurityActionAPI`'s run: a person of the project or its API key,
 /// with no sign-in middleware ahead of it.
-static DATA_SECURITY_ACTION_RUN: Unserved = Unserved::thrown(
+pub(crate) static DATA_SECURITY_ACTION_RUN: Unserved = Unserved::thrown(
     &[Check::DataSecurityActionProducts, Check::Principal],
     DATA_SECURITY_NOT_SERVED,
 );

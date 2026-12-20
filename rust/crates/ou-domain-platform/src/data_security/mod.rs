@@ -23,6 +23,7 @@
 //! [`executor`] runs the jobs; [`schedules`] and [`jobs`] decide and queue them.
 
 pub mod access;
+pub mod actions;
 pub mod ai;
 pub mod checks;
 pub mod cloud_region_country;
