@@ -105,19 +105,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Data Security is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/data-security-issue-group/:id/fix",
-            "POST /api/data-security-issue-group/:id/fix-plan",
-            "POST /api/data-security-issue/:id/analysis",
-            "POST /api/data-security-issue/:id/code-fix",
-            "POST /api/data-security-issue/:id/explain",
-            "POST /api/data-security-issue/:id/fix-plan",
-            "POST /api/data-security-issue/:id/fix-with-ai",
-        ],
-        issue: 14516,
-    },
-    NotPortedRoute {
         answer: "Declining OneUptime AI case actions is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/actions/:actionId/decline",

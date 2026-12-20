@@ -10,21 +10,27 @@
 //! it, and its owners. Each read selects the columns the input may send and nothing more.
 //!
 //! A read that fails leaves its facts out rather than failing the analysis: the analysis says what
-//! OneUptime could see. The code that declares a cloud store is not looked for here: Node looked
-//! for it in the project's repositories (`DeclaredCodeOwner`), which this server does not do yet,
-//! so the analysis names no such code.
+//! OneUptime could see. The code that declares a cloud store is looked for in the project's
+//! connected repositories ([`read_declared_code`]) within [`DECLARED_CODE_TIMEOUT_IN_MS`].
 
 use super::input::{
-    AccessRecord, CopyRecord, Dossier, FindingRecord, IssueRecord, OtherStore, OwnersRecord,
-    ProposalRecord, ResponseRecord, StoreRecord, MAX_ANALYSIS_CASES, MAX_ANALYSIS_COPIES,
-    MAX_ANALYSIS_OWNER_NAMES, MAX_ANALYSIS_PROPOSALS, MAX_ISSUE_FINDINGS_FOR_AI,
+    AccessRecord, CopyRecord, DeclaredCodeRecord, Dossier, FindingRecord, IssueRecord, OtherStore,
+    OwnersRecord, ProposalRecord, ResponseRecord, StoreRecord, MAX_ANALYSIS_CASES,
+    MAX_ANALYSIS_CODE_PATHS, MAX_ANALYSIS_COPIES, MAX_ANALYSIS_OWNER_NAMES, MAX_ANALYSIS_PROPOSALS,
+    MAX_ISSUE_FINDINGS_FOR_AI,
 };
 use crate::data_security::checks::{
     is_telemetry_finding_check, telemetry_check_of_data_type, CheckedFinding,
     FINDING_FRESHNESS_IN_DAYS,
 };
+use crate::data_security::grouping::{managed_as_code, Tags};
 use crate::data_security::resolution::RESPONSE_ACTIONS;
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::code_task::CodeTaskApiState;
+use ou_code_host::declared_code::{
+    best as get_best, read_declared_code as parse_declared_code, repository_full_name,
+    DeclaredCodeKind, DeclaredResource,
+};
 use ou_db_pg::PgService;
 use ou_model_hooks::feed::{member_name, pending_invitee_name, FEED_INVITEE_UNNAMED};
 use serde_json::{Map, Value};
@@ -34,6 +40,9 @@ use uuid::Uuid;
 
 /// The flows that are copies of a store's data (`COPY_FLOW_KIND`).
 const COPY_FLOW_KIND: &str = "Copy";
+/// The longest OneUptime waits for the code that declares a store to be found
+/// (`DECLARED_CODE_TIMEOUT_IN_MS`).
+pub const DECLARED_CODE_TIMEOUT_IN_MS: u64 = 20 * 1000;
 /// The most access entries of a store read for one analysis (`MAX_DOSSIER_ACCESS_ENTRIES`).
 const MAX_DOSSIER_ACCESS_ENTRIES: i64 = 200;
 /// The most issues of the store read for the security cases they opened.
@@ -661,12 +670,102 @@ async fn read_owners(
     })
 }
 
+/// Display name of a declared code kind (`DECLARED_CODE_KIND_NAMES`).
+pub fn declared_code_kind_name(kind: DeclaredCodeKind) -> &'static str {
+    match kind {
+        DeclaredCodeKind::Terraform => "Terraform",
+        DeclaredCodeKind::CloudFormation => "CloudFormation",
+        DeclaredCodeKind::Bicep => "Bicep",
+        DeclaredCodeKind::Pulumi => "Pulumi",
+        DeclaredCodeKind::Crossplane => "Crossplane",
+        DeclaredCodeKind::GitOps => "GitOps",
+    }
+}
+
+/// `readDeclaredCode`: the repository and files that declare a cloud store, looked for in the
+/// project's connected Code repositories within [`DECLARED_CODE_TIMEOUT_IN_MS`]. Returns `None`
+/// for telemetry checks, stores without IaC tags, when Code is unavailable, on timeout, or on
+/// error.
+pub async fn read_declared_code(
+    code_tasks: Option<&CodeTaskApiState>,
+    project_id: Uuid,
+    issue: &IssueRecord,
+    store: &StoreRecord,
+) -> Option<DeclaredCodeRecord> {
+    if is_telemetry_finding_check(&issue.check_id) {
+        return None;
+    }
+    let code_tasks = code_tasks?;
+    let mut tags_map = Tags::new();
+    let mut json_tags = Map::new();
+    for (k, v) in &store.cloud_tags {
+        if let Some(s) = v.as_str() {
+            let trimmed = ou_database_agent::js::js_trim(s);
+            if !trimmed.is_empty() {
+                tags_map.insert(k.clone(), trimmed.to_string());
+                json_tags.insert(k.clone(), Value::String(trimmed.to_string()));
+            }
+        }
+    }
+    let declared = parse_declared_code(managed_as_code(&tags_map).as_deref())?;
+    let resource = DeclaredResource {
+        name: store.name.as_deref().unwrap_or_default(),
+        tags: &json_tags,
+        additional_names: &[],
+    };
+    let candidates = match tokio::time::timeout(
+        std::time::Duration::from_millis(DECLARED_CODE_TIMEOUT_IN_MS),
+        code_tasks.declared_code_candidates(project_id, &declared, resource),
+    )
+    .await
+    {
+        Ok(Ok(candidates)) => candidates,
+        Ok(Err(error)) => {
+            tracing::error!(
+                "DataSecurity AI: could not read the code that declares the store for an issue's analysis: {error}"
+            );
+            return None;
+        }
+        Err(_) => return None,
+    };
+    let best = get_best(&candidates)?;
+    Some(DeclaredCodeRecord {
+        repository_id: best.repository.id.clone(),
+        repository_name: repository_full_name(
+            &best.repository.name,
+            &best.repository.organization_name,
+            &best.repository.repository_name,
+        ),
+        paths: best
+            .matched_paths
+            .iter()
+            .take(MAX_ANALYSIS_CODE_PATHS)
+            .cloned()
+            .collect(),
+        code_kind: declared_code_kind_name(declared.kind).to_string(),
+        reason: best.reason.as_str().to_string(),
+    })
+}
+
 /// `DataSecurityIssueDossier.read`: everything the analysis of an issue is written from, read as
 /// OneUptime with the project scoped. An issue of another project, or with no store, is not
 /// found.
 pub async fn read_dossier(
     service: &PgService,
     pool: &PgPool,
+    project_id: Uuid,
+    issue_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Dossier, String> {
+    read_dossier_with_code_tasks(service, pool, None, project_id, issue_id, now).await
+}
+
+/// Like [`read_dossier`], also reading the repository and files that declare the store through
+/// `code_tasks` when available.
+pub async fn read_dossier_with_code_tasks(
+    service: &PgService,
+    pool: &PgPool,
+    code_tasks: Option<&CodeTaskApiState>,
     project_id: Uuid,
     issue_id: Uuid,
     now: DateTime<Utc>,
@@ -716,6 +815,7 @@ pub async fn read_dossier(
         Vec::new(),
     )
     .await;
+    let declared_code = read_declared_code(code_tasks, project_id, &issue, &store).await;
     let owners = or_nothing(
         "the store's owners",
         read_owners(service, pool, project_id, store_id),
@@ -731,7 +831,7 @@ pub async fn read_dossier(
         security_case_ids,
         responses,
         proposals,
-        declared_code: None,
+        declared_code,
         owners,
         now,
     })

@@ -17,11 +17,11 @@ use super::proposals::{
     ProposalIssue,
 };
 use crate::data_security::checks::{SECRETS_IN_TELEMETRY, SENSITIVE_DATA_IN_TELEMETRY};
-use crate::data_security::telemetry::leak_locator::{
+use crate::data_security::telemetry::service_leak_locator::{
     find_fix_on_its_way, plan_service_telemetry_fixes, start_telemetry_leak_fix,
     TelemetryLeakFixPlan,
 };
-use crate::data_security::telemetry::leak_template::{
+use crate::data_security::telemetry::service_leak_template::{
     TelemetryLeakFixStrategy, TelemetryLeakHandling, TelemetryLeakPlace, MAX_CALL_SITE_PLACES,
     SERVICE_TELEMETRY_STORE_KINDS,
 };
@@ -691,12 +691,15 @@ pub async fn propose_telemetry_fixes_for_project(
                         risk_score: i64::from(risk_score.unwrap_or(0)),
                     }),
                     data_store_id,
+                    group_id: None,
                     kind: ProposalKind::FixTelemetryLeaksInCode,
                     change: &change,
                     work: &work,
                     verdict,
                     risk_score: Some(plan.risk_score),
                     now,
+                    code_tasks,
+                    clouds: None,
                 },
             )
             .await

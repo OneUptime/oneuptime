@@ -63,6 +63,7 @@ use ou_i18n::ServerTranslator;
 use ou_markdown::email::render_email_markdown;
 use ou_markdown::escape::safe_html_escape;
 use ou_markdown::fit::convert_markdown_tables_for_slack;
+use ou_markdown::remove_openstack_reach_from_description;
 use ou_model_hooks::subscriber_templates::{fill_placeholders, is_custom_field_variable};
 use ou_notifications::custom_channel::allows_private_network_webhooks;
 use ou_notifications::email_log::EmailAbout;
@@ -1220,11 +1221,13 @@ async fn load_event_payload(
             let incident_custom_fields =
                 IncidentCustomFields::load(pool, project_id, raw_custom_fields.as_ref()).await?;
             let title: String = r.try_get("title").unwrap_or_default();
-            let description: String = r
-                .try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
+            // What a cloud's failure reaches is for the team alone: see `OPENSTACK_REACH_HEADING`.
+            let description: String = remove_openstack_reach_from_description(
+                r.try_get::<Option<String>, _>("description")
+                    .ok()
+                    .flatten()
+                    .as_deref(),
+            );
             let state_name: Option<String> = r.try_get("stateName").ok().flatten();
             let state_color: Option<String> = r.try_get("stateColor").ok().flatten();
             let sev_name: Option<String> = r.try_get("sevName").ok().flatten();
@@ -1398,11 +1401,12 @@ async fn load_event_payload(
                 return Ok(None);
             }
             let title: String = r.try_get("title").unwrap_or_default();
-            let description: String = r
-                .try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
+            let description: String = remove_openstack_reach_from_description(
+                r.try_get::<Option<String>, _>("description")
+                    .ok()
+                    .flatten()
+                    .as_deref(),
+            );
             let state_name: Option<String> = r.try_get("stateName").ok().flatten();
             let state_color: Option<String> = r.try_get("stateColor").ok().flatten();
             let sev_name: Option<String> = r.try_get("sevName").ok().flatten();

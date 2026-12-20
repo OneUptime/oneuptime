@@ -19,6 +19,7 @@ mod compliance;
 mod data_security;
 mod data_security_actions;
 mod exposure;
+mod issue_group_ai;
 mod issue_groups;
 mod lineage;
 mod pages;

@@ -75,7 +75,7 @@ pub mod telemetry_ai;
 mod writes;
 
 pub(crate) use present::{is_valid_branch_name, utf16_len, utf16_prefix};
-pub(crate) use source_links::{match_frames, normalize_path, Frame};
+pub(crate) use source_links::{match_frames, Frame};
 pub(crate) use writes::{
     assert_can_start, read_message, start_task, StartedTask, TurnLinks, MAX_MESSAGE_LENGTH,
     MAX_TITLE_LENGTH,
@@ -114,7 +114,8 @@ use crate::production_review::ask::ProductionReviewAsk;
 use crate::store::{LlmProviderStore, ProjectAiStore};
 use crate::usage::AiUsage;
 pub use host::{CodeFile, RepositoryReaders, Tree};
-pub use source_links::match_frame_to_repository_path;
+pub use readiness::ResolvableRepository;
+pub use source_links::{match_frame_to_repository_path, normalize_path};
 use telemetry::TelemetryReads;
 
 pub use access::{
@@ -653,6 +654,148 @@ impl CodeTaskApiState {
         self.access(props, project_id).can_ask(repository_id).await
     }
 
+    /// Checks whether the server currently has Code switched on (`refuseWhileOff(ProductKey.Code)`).
+    pub async fn assert_code_product_is_on(&self) -> Result<(), DbError> {
+        self.server_products
+            .assert_product_is_on(ou_db_pg::server_products::ProductKey::Code)
+            .await
+    }
+
+    /// Every repository of `project_id` AI can work in (`CodeRepositoryService.getResolvableRepositories`).
+    pub async fn resolvable_repositories(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Vec<ResolvableRepository>, DbError> {
+        readiness::resolvable_repositories(&self.db, &self.pool, project_id).await
+    }
+
+    /// Reads the file paths on `repository_id`'s main branch as OneUptime (`getRepositoryTreePaths`),
+    /// returning `Ok(None)` when the repository is not found or not readable, or `Err` on host error.
+    pub async fn read_repository_tree_as_root(
+        &self,
+        project_id: Uuid,
+        repository_id: Uuid,
+    ) -> Result<Option<Vec<String>>, String> {
+        let root = InteractionProps::root();
+        let Some(repository) = self
+            .access(&root, project_id)
+            .find_readable_repository(repository_id)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(None);
+        };
+        let branch = repository
+            .main_branch_name
+            .clone()
+            .filter(|b| !b.is_empty())
+            .unwrap_or_else(|| "main".to_string());
+        let mut reader = self
+            .readers
+            .reader(project_id, &repository)
+            .await
+            .map_err(|error| error.0)?;
+        let tree = reader.tree(&branch).await.map_err(|error| error.0)?;
+        Ok(Some(tree.as_ref().clone()))
+    }
+
+    /// Reads and parses the CODEOWNERS file of `repository_id` on its main branch as OneUptime
+    /// (`DataStoreOwnerEvidenceReader.readCodeOwnersFile`): GitLab searches
+    /// `CODEOWNERS`, `docs/CODEOWNERS`, `.gitlab/CODEOWNERS`; GitHub/others search
+    /// `.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS`.
+    pub async fn read_code_owners_of_repository(
+        &self,
+        project_id: Uuid,
+        repository_id: Uuid,
+    ) -> Option<(String, ou_code_host::code_owners::CodeOwnersFile)> {
+        let root = InteractionProps::root();
+        let repository = self
+            .access(&root, project_id)
+            .find_readable_repository(repository_id)
+            .await
+            .ok()
+            .flatten()?;
+        let branch = repository
+            .main_branch_name
+            .clone()
+            .filter(|b| !b.is_empty())
+            .unwrap_or_else(|| "main".to_string());
+        let mut reader = match self.readers.reader(project_id, &repository).await {
+            Ok(reader) => reader,
+            Err(error) => {
+                tracing::debug!(
+                    %repository_id,
+                    %error,
+                    "DataSecurity owners: the code owners of repository could not be read"
+                );
+                return None;
+            }
+        };
+        let paths: &[&str] =
+            if repository.provider() == ou_code_host::kind::CodeRepositoryType::GitLab {
+                &["CODEOWNERS", "docs/CODEOWNERS", ".gitlab/CODEOWNERS"]
+            } else {
+                &[".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"]
+            };
+        for path in paths {
+            match reader.file_text(&branch, path).await {
+                Ok(Some(text)) => {
+                    return Some((
+                        (*path).to_string(),
+                        ou_code_host::code_owners::parse_code_owners(&text),
+                    ));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::debug!(
+                        %repository_id,
+                        path,
+                        %error,
+                        "DataSecurity owners: could not read CODEOWNERS candidate path"
+                    );
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns the folder of `service_id` inside `repository_id` from `ProductionReviewScope`,
+    /// or `None` when not known (`TelemetryLeakFix.getServiceFolder`).
+    pub async fn service_folder_in_repository(
+        &self,
+        project_id: Uuid,
+        repository_id: Uuid,
+        service_id: Uuid,
+    ) -> Option<String> {
+        let scope = crate::production_review::scope::ProductionReviewScope::new(Arc::new(
+            self.telemetry_scope(),
+        ));
+        let repo_services = scope.get(project_id, repository_id).await.ok()?;
+        repo_services
+            .services
+            .into_iter()
+            .find(|svc| svc.id == service_id)
+            .and_then(|svc| svc.path_in_repository)
+            .filter(|p| !p.trim().is_empty())
+    }
+
+    /// Those of `ids` that `props` may read (`CodeTaskAccess.listReadableRepositoriesByIds`).
+    pub async fn list_readable_repositories_by_ids(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        ids: &[Uuid],
+    ) -> Result<Vec<CodeTaskRepository>, DbError> {
+        let repos = self
+            .access(props, project_id)
+            .readable_repositories_by_ids(ids)
+            .await?;
+        Ok(repos
+            .into_iter()
+            .map(CodeTaskRepository::from_inner)
+            .collect())
+    }
+
     /// Starts a Code task for a Data Security issue, recording `triggeredByDataSecurityIssueId`
     /// (`DataSecurityCodeTask.requestFix` -> `CodeTaskRuns.start`).
     pub async fn start_data_security_issue_fix(
@@ -670,6 +813,30 @@ impl CodeTaskApiState {
             repository_id,
             issue_id,
             message,
+            None,
+        )
+        .await
+    }
+
+    /// Starts a Code task for a Data Security issue as OneUptime (root), optionally linked to a
+    /// security case (`CodeTaskRuns.startForDataSecurityIssue`).
+    pub async fn start_data_security_issue_fix_with_case(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        repository_id: Uuid,
+        issue_id: Uuid,
+        message: &str,
+        triggered_by_security_case_id: Option<Uuid>,
+    ) -> Result<(Uuid, String), DbError> {
+        writes::start_for_data_security_issue(
+            self,
+            props,
+            project_id,
+            repository_id,
+            issue_id,
+            message,
+            triggered_by_security_case_id,
         )
         .await
     }
@@ -683,8 +850,15 @@ impl CodeTaskApiState {
         repository_id: Uuid,
         task_context: Map<String, Value>,
     ) -> Result<(Uuid, String), DbError> {
-        writes::enqueue_telemetry_leak_fix(self, props, project_id, repository_id, task_context)
-            .await
+        self.enqueue_telemetry_leak_fix_with_options(
+            props,
+            project_id,
+            repository_id,
+            task_context,
+            None,
+            None,
+        )
+        .await
     }
 
     /// Same as [`Self::enqueue_telemetry_leak_fix`], passing an optional rule-selected LLM provider.
@@ -696,25 +870,41 @@ impl CodeTaskApiState {
         task_context: Map<String, Value>,
         llm_provider_id: Option<Uuid>,
     ) -> Result<(Uuid, String), DbError> {
-        writes::enqueue_telemetry_leak_fix_with_provider(
+        writes::enqueue_data_security_subject_fix(
             self,
             props,
             project_id,
             repository_id,
+            ou_code_host::task_type::CodeFixTaskType::FixSensitiveDataInTelemetry,
             task_context,
             llm_provider_id,
+            None,
         )
         .await
     }
 
-    /// Resolvable repositories of `project_id` (`CodeRepositoryService.getResolvableRepositories`).
-    pub async fn resolvable_repositories(
+    /// Starts a `FixSensitiveDataInTelemetry` Code task with optional LLM provider & security case
+    /// (`DataSecurityCodeTask.requestTelemetryLeakFix`).
+    pub async fn enqueue_telemetry_leak_fix_with_options(
         &self,
+        props: &InteractionProps,
         project_id: Uuid,
-    ) -> Result<Vec<readiness::ResolvableRepository>, DbError> {
-        self.telemetry_scope()
-            .resolvable_repositories(project_id)
-            .await
+        repository_id: Uuid,
+        task_context: Map<String, Value>,
+        llm_provider_id: Option<Uuid>,
+        triggered_by_security_case_id: Option<Uuid>,
+    ) -> Result<(Uuid, String), DbError> {
+        writes::enqueue_data_security_subject_fix(
+            self,
+            props,
+            project_id,
+            repository_id,
+            ou_code_host::task_type::CodeFixTaskType::FixSensitiveDataInTelemetry,
+            task_context,
+            llm_provider_id,
+            triggered_by_security_case_id,
+        )
+        .await
     }
 
     /// Main-branch file paths of each given repository (`getRepositoryTreePaths`).
@@ -735,27 +925,30 @@ impl CodeTaskApiState {
         }
     }
 
-    /// The folder Production Review keeps for `service_id` in `repository_id`, if known.
-    pub async fn service_folder_in_repository(
+    /// Starts a `FixInfrastructureCode` Code task for a group of issues
+    /// (`DataSecurityCodeTask.requestGroupFix` -> `SubjectCodeFixRun.enqueueSubjectCodeFixRun`).
+    pub async fn enqueue_infrastructure_fix(
         &self,
+        props: &InteractionProps,
         project_id: Uuid,
         repository_id: Uuid,
-        service_id: Uuid,
-    ) -> Option<String> {
-        let scope = crate::production_review::scope::ProductionReviewScope::new(Arc::new(
-            self.telemetry_scope(),
-        ));
-        let services = scope.get(project_id, repository_id).await.ok()?;
-        services
-            .services
-            .into_iter()
-            .find(|service| service.id == service_id)
-            .and_then(|service| service.path_in_repository)
-            .filter(|path| !path.is_empty())
+        task_context: Map<String, Value>,
+        triggered_by_security_case_id: Option<Uuid>,
+    ) -> Result<(Uuid, String), DbError> {
+        writes::enqueue_data_security_subject_fix(
+            self,
+            props,
+            project_id,
+            repository_id,
+            ou_code_host::task_type::CodeFixTaskType::FixInfrastructureCode,
+            task_context,
+            None,
+            triggered_by_security_case_id,
+        )
+        .await
     }
 
-    /// Reads the state of a Data Security issue's Code task for `props`
-    /// (`DataSecurityIssueCodeFix.readFixState`).
+    /// Reads the state of a Data Security issue or group's Code task for `props`.
     pub async fn read_data_security_fix_state(
         &self,
         props: &InteractionProps,
@@ -763,6 +956,28 @@ impl CodeTaskApiState {
         task_id: Uuid,
     ) -> Option<Value> {
         group_fix::group_fix_state(&self.db, &self.pool, project_id, task_id, props).await
+    }
+
+    /// Reads a Data Security issue's Code task and pull request state for `props`
+    /// (`DataSecurityIssueCodeFix.readTask`).
+    pub async fn read_data_security_code_fix_task(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        task_id: Uuid,
+        issue_count: Option<usize>,
+        service_name: Option<&str>,
+    ) -> Option<Value> {
+        group_fix::read_issue_code_fix_task(
+            &self.db,
+            &self.pool,
+            project_id,
+            task_id,
+            props,
+            issue_count,
+            service_name,
+        )
+        .await
     }
 }
 

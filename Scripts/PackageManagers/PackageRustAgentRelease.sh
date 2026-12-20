@@ -6,7 +6,9 @@
 #
 #   --out-dir:
 #     oneuptime-infrastructure-agent_{linux,darwin}_{amd64,arm64}.tar.gz
+#     oneuptime-infrastructure-agent_freebsd_amd64.tar.gz
 #     oneuptime-infrastructure-agent_windows_{amd64,arm64}.zip
+#     oneuptime-infrastructure-agent_{amd64,arm64}.apk
 #     oneuptime-infrastructure-agent_{amd64,arm64}.deb
 #     oneuptime-infrastructure-agent_{amd64,arm64}.rpm
 #     oneuptime-infrastructure-agent_<platform>.<ext>.cdx.json  (when SBOMs enabled)
@@ -167,10 +169,20 @@ resolve_binary() {
 }
 
 declare -A BIN_PATH
-for target in linux:amd64 linux:arm64 darwin:amd64 darwin:arm64 windows:amd64 windows:arm64; do
+for target in linux:amd64 linux:arm64 darwin:amd64 darwin:arm64 freebsd:amd64 windows:amd64 windows:arm64; do
 	os_name="${target%%:*}"
 	arch="${target#*:}"
 	BIN_PATH["$target"]="$(resolve_binary "$os_name" "$arch")"
+done
+
+OPTIONAL_UNIX_TARGETS=()
+for target in openbsd:amd64; do
+	os_name="${target%%:*}"
+	arch="${target#*:}"
+	if opt_bin="$(resolve_binary "$os_name" "$arch" 2>/dev/null)"; then
+		BIN_PATH["$target"]="$opt_bin"
+		OPTIONAL_UNIX_TARGETS+=("$target")
+	fi
 done
 
 TIMES="$(python3 -c '
@@ -269,7 +281,7 @@ PYTHON
 }
 
 ARCHIVE_FILES=()
-for target in linux:amd64 linux:arm64 darwin:amd64 darwin:arm64; do
+for target in linux:amd64 linux:arm64 darwin:amd64 darwin:arm64 freebsd:amd64 "${OPTIONAL_UNIX_TARGETS[@]}"; do
 	os_name="${target%%:*}"
 	arch="${target#*:}"
 	archive_name="${PACKAGE}_${os_name}_${arch}.tar.gz"
@@ -323,7 +335,7 @@ Maintainer: $MAINTAINER
 Homepage: $HOMEPAGE
 Section: admin
 Priority: optional
-Depends: bash, coreutils, systemd
+Depends: bash, coreutils
 Installed-Size: $installed_kb
 Description: OneUptime Infrastructure Agent
  OneUptime Infrastructure Agent is a lightweight agent that collects system metrics and sends them to the OneUptime platform.
@@ -387,7 +399,7 @@ Summary:        OneUptime Infrastructure Agent
 License:        Apache-2.0
 URL:            $HOMEPAGE
 Vendor:         $VENDOR
-Requires:       bash, coreutils, systemd
+Requires:       bash, coreutils
 AutoReqProv:    no
 
 %description
@@ -421,6 +433,115 @@ if [ "$SKIP_RPM" != "true" ]; then
 		PACKAGE_FILES+=("$rpm_name")
 	done
 fi
+
+# ─── 3b. Deterministic Alpine packages (.apk) ─────────────────────────────
+
+apk_arch_for() {
+	case "$1" in
+	amd64) echo "x86_64" ;;
+	arm64) echo "aarch64" ;;
+	*) fail "unsupported apk arch: $1" ;;
+	esac
+}
+
+build_apk() {
+	local arch="$1" binary="$2" dest="$3"
+	local apk_arch
+	apk_arch="$(apk_arch_for "$arch")"
+	python3 - "$binary" "$dest" "$EPOCH" "$PACKAGE" "$RUST_BIN" "$VERSION" "$apk_arch" "$HOMEPAGE" "$MAINTAINER" <<'PYTHON'
+import gzip
+import hashlib
+import io
+import os
+import sys
+import tarfile
+
+binary_path, dest_path, epoch_str, pkg_name, rust_bin, version, apk_arch, homepage, maintainer = sys.argv[1:10]
+epoch = int(epoch_str)
+
+with open(binary_path, "rb") as fh:
+    binary_bytes = fh.read()
+
+def make_tar_gz(entries):
+    raw = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", compresslevel=9, fileobj=raw, mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+            for entry in entries:
+                kind = entry[0]
+                if kind == "file":
+                    _, arcname, payload, mode = entry
+                    info = tarfile.TarInfo(name=arcname)
+                    info.size = len(payload)
+                    info.mode = mode
+                    info.mtime = epoch
+                    info.uid = 0
+                    info.gid = 0
+                    info.uname = "root"
+                    info.gname = "root"
+                    tar.addfile(info, io.BytesIO(payload))
+                elif kind == "symlink":
+                    _, arcname, target = entry
+                    info = tarfile.TarInfo(name=arcname)
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = target
+                    info.mode = 0o777
+                    info.mtime = epoch
+                    info.uid = 0
+                    info.gid = 0
+                    info.uname = "root"
+                    info.gname = "root"
+                    tar.addfile(info)
+                elif kind == "dir":
+                    _, arcname, mode = entry
+                    info = tarfile.TarInfo(name=arcname)
+                    info.type = tarfile.DIRTYPE
+                    info.mode = mode
+                    info.mtime = epoch
+                    info.uid = 0
+                    info.gid = 0
+                    info.uname = "root"
+                    info.gname = "root"
+                    tar.addfile(info)
+    return raw.getvalue()
+
+data_stream = make_tar_gz([
+    ("dir", "usr", 0o755),
+    ("dir", "usr/bin", 0o755),
+    ("file", f"usr/bin/{pkg_name}", binary_bytes, 0o755),
+    ("symlink", f"usr/bin/{rust_bin}", pkg_name),
+])
+datahash = hashlib.sha256(data_stream).hexdigest()
+
+pkginfo = "\n".join([
+    f"pkgname = {pkg_name}",
+    f"pkgver = {version}-r0",
+    "pkgdesc = OneUptime Infrastructure Agent is a lightweight agent that collects system metrics and sends them to the OneUptime platform.",
+    f"url = {homepage}",
+    f"builddate = {epoch}",
+    f"size = {len(binary_bytes)}",
+    f"arch = {apk_arch}",
+    f"origin = {pkg_name}",
+    f"maintainer = {maintainer}",
+    "license = Apache-2.0",
+    f"datahash = {datahash}",
+    "",
+]).encode("utf-8")
+
+control_stream = make_tar_gz([
+    ("file", ".PKGINFO", pkginfo, 0o644),
+])
+
+with open(dest_path, "wb") as out:
+    out.write(control_stream)
+    out.write(data_stream)
+PYTHON
+}
+
+for arch in amd64 arm64; do
+	apk_name="${PACKAGE}_${arch}.apk"
+	build_apk "$arch" "${BIN_PATH["linux:$arch"]}" "$OUT_DIR/$apk_name"
+	PACKAGE_FILES+=("$apk_name")
+done
 
 # ─── 4. Deterministic CycloneDX 1.6 SBOMs ─────────────────────────────────
 

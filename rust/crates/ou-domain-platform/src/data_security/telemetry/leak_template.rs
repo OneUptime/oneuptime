@@ -1,539 +1,37 @@
-//! Telemetry leak fix shapes, template builder/aligner/masker, and record-to-place reader
-//! (Node's `Types/DataSecurity/TelemetryLeakFix.ts`, `Utils/DataSecurity/TelemetryLeakTemplate.ts`,
-//! and `Server/Utils/DataSecurity/Telemetry/TelemetryLeakPlaces.ts` at `9d77202ce4e`).
+//! A telemetry record's text as a template: what the code wrote, never what it wrote it with
+//! (Node's `Utils/DataSecurity/TelemetryLeakTemplate.ts` and `normalizeLogBodyToErrorPattern`
+//! from `Utils/Telemetry/LogErrorPattern.ts` at `9d77202ce4e`).
 //!
-//! Pure functions: no database, no network. Every text extracted from telemetry records is masked
-//! by detectors, log error patterns, structured-line masking, multi-record alignment, and
-//! `ou_data_classifier::code_words` unproven-word masking so raw values never leave OneUptime.
+//! Pure: run inside OneUptime by the locator that reads the records. What it returns is all of a
+//! record's text that ever leaves OneUptime.
 
-use super::scanner::TelemetrySampleSource;
-use crate::data_security::ai::facts::sha256_hex;
-use crate::data_security::ai::proposals::stable_json_text;
-use crate::data_security::kinds::kind as store_kind;
-use crate::data_security::rum_session_places::{
-    is_rum_session_tag_location, RUM_SESSION_TAGS_PREFIX, RUM_SET_TAGS_CALL,
-};
-use ou_ai::code_task::source_links::normalize_path;
-use ou_ai::insight_scan::log_pattern::LOG_ERROR_PATTERN_RULES;
-use ou_data_classifier::code_words::other_languages::holds_japanese;
-use ou_data_classifier::code_words::{is_code_word, japanese_word_parts, WordPart, WordPlace};
+use super::code_words::{holds_japanese, is_code_word, japanese_word_parts, WordPart, WordPlace};
+use ou_ai::insight_scan::log_pattern::{LOG_ERROR_PATTERN_MAX_LENGTH, LOG_ERROR_PATTERN_RULES};
 use ou_data_classifier::detector::DataTypeDetector;
-use ou_data_classifier::js::JsString;
-use ou_data_classifier::text_scanner::{find_sensitive_values, Scanner, ScannerOptions};
-use ou_database_agent::js::utf16_prefix;
-use ou_telemetry::stack_trace_parser::parse_stack_trace_all_languages;
+use ou_data_classifier::text_scanner::{
+    find_sensitive_values_with, Scanner, ScannerOptions, TextMatch, TextScanOptions,
+};
+use ou_database_agent::js::{js_trim, utf16_prefix};
 use regex_automata::meta::Regex;
-use regex_automata::util::captures::Captures;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
+use std::sync::OnceLock;
 
-/// Call-site vs redaction-step threshold (`MAX_CALL_SITE_PLACES`).
-pub const MAX_CALL_SITE_PLACES: usize = 3;
-/// Limits (`TelemetryLeakFix.ts`).
-pub const MAX_TELEMETRY_LEAKS_PER_FIX: usize = 50;
-pub const MAX_PLACES_PER_TELEMETRY_LEAK: usize = 5;
-pub const MAX_TELEMETRY_LEAK_START_FILES: usize = 10;
-pub const MAX_TELEMETRY_LEAK_ISSUES: usize = 20;
-pub const MAX_TELEMETRY_LEAK_REDACTION_KEYS: usize = 50;
-pub const MAX_TELEMETRY_LEAK_PATH_LENGTH: usize = 300;
-pub const MAX_TELEMETRY_LEAK_NAME_LENGTH: usize = 200;
-pub const MAX_TELEMETRY_LEAK_TEMPLATE_LENGTH: usize = 240;
-pub const MAX_TELEMETRY_LEAK_FRAMES: usize = 3;
+/// Most of a text a template is made from (`MAX_TEMPLATE_SOURCE_LENGTH`).
 pub const MAX_TEMPLATE_SOURCE_LENGTH: usize = 4_096;
-pub const VALUE_PLACEHOLDER: &str = "<value>";
-pub const RUM_IDENTIFY_CALL: &str = "identify";
-
+/// Longest template kept (`MAX_TELEMETRY_LEAK_TEMPLATE_LENGTH`).
+pub const MAX_TELEMETRY_LEAK_TEMPLATE_LENGTH: usize = 240;
+/// Longest type name in a placeholder (`MAX_PLACEHOLDER_NAME_LENGTH`).
 const MAX_PLACEHOLDER_NAME_LENGTH: usize = 60;
-const METRIC_NAME_LOCATION: &str = "name";
-const RUM_USER_DETAILS_PREFIX: &str = "sessions.identifiedUser";
+
+/// Placeholder for a value no detector named, or one that differed across records
+/// (`VALUE_PLACEHOLDER`).
+pub const VALUE_PLACEHOLDER: &str = "<value>";
+
 const SLOT_START: char = '\u{E000}';
 const SLOT_END: char = '\u{E001}';
 
-/// Service telemetry store kinds eligible for code fixes (`SERVICE_TELEMETRY_STORE_KINDS`).
-pub const SERVICE_TELEMETRY_STORE_KINDS: [&str; 5] = [
-    store_kind::TELEMETRY_LOGS,
-    store_kind::TELEMETRY_TRACES,
-    store_kind::TELEMETRY_EXCEPTIONS,
-    store_kind::TELEMETRY_AI_CONVERSATIONS,
-    store_kind::TELEMETRY_METRICS,
-];
-
-/// `TelemetryLeakSignal`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum TelemetryLeakSignal {
-    Logs,
-    Spans,
-    Exceptions,
-    AiCalls,
-    Metrics,
-    RumLogs,
-    RumSpans,
-    RumSessions,
-}
-
-impl TelemetryLeakSignal {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Logs => "Logs",
-            Self::Spans => "Spans",
-            Self::Exceptions => "Exceptions",
-            Self::AiCalls => "AiCalls",
-            Self::Metrics => "Metrics",
-            Self::RumLogs => "RumLogs",
-            Self::RumSpans => "RumSpans",
-            Self::RumSessions => "RumSessions",
-        }
-    }
-
-    pub const fn preview_word(self) -> &'static str {
-        match self {
-            Self::Logs | Self::RumLogs => "logs",
-            Self::Spans | Self::RumSpans => "spans",
-            Self::Exceptions => "exceptions",
-            Self::AiCalls => "AI calls",
-            Self::Metrics => "metrics",
-            Self::RumSessions => "sessions",
-        }
-    }
-}
-
-/// `TelemetryLeakFixOwnerKind`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum TelemetryLeakFixOwnerKind {
-    Service,
-    RumApplication,
-}
-
-impl TelemetryLeakFixOwnerKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Service => "Service",
-            Self::RumApplication => "RumApplication",
-        }
-    }
-}
-
-/// `TelemetryLeakHandling`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum TelemetryLeakHandling {
-    CallSite,
-    RedactionStep,
-}
-
-impl TelemetryLeakHandling {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::CallSite => "CallSite",
-            Self::RedactionStep => "RedactionStep",
-        }
-    }
-}
-
-/// `TelemetryLeakFixStrategy`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum TelemetryLeakFixStrategy {
-    CallSites,
-    RedactionStep,
-    CallSitesAndRedactionStep,
-}
-
-impl TelemetryLeakFixStrategy {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::CallSites => "CallSites",
-            Self::RedactionStep => "RedactionStep",
-            Self::CallSitesAndRedactionStep => "CallSitesAndRedactionStep",
-        }
-    }
-}
-
-/// `getTelemetryLeakSignal`.
-pub fn get_telemetry_leak_signal(kind: Option<&str>) -> Option<TelemetryLeakSignal> {
-    match kind? {
-        store_kind::TELEMETRY_LOGS => Some(TelemetryLeakSignal::Logs),
-        store_kind::TELEMETRY_TRACES => Some(TelemetryLeakSignal::Spans),
-        store_kind::TELEMETRY_EXCEPTIONS => Some(TelemetryLeakSignal::Exceptions),
-        store_kind::TELEMETRY_AI_CONVERSATIONS => Some(TelemetryLeakSignal::AiCalls),
-        store_kind::TELEMETRY_METRICS => Some(TelemetryLeakSignal::Metrics),
-        _ => None,
-    }
-}
-
-/// `getRumTelemetryLeakSignal`.
-pub fn get_rum_telemetry_leak_signal(
-    kind: Option<&str>,
-    location: Option<&str>,
-) -> Option<TelemetryLeakSignal> {
-    if kind != Some(store_kind::TELEMETRY_SESSION_REPLAYS) {
-        return None;
-    }
-    let at = location.unwrap_or_default().trim();
-    for (prefix, signal) in [
-        ("logs.attributes.", TelemetryLeakSignal::RumLogs),
-        ("spans.attributes.", TelemetryLeakSignal::RumSpans),
-        ("sessions.", TelemetryLeakSignal::RumSessions),
-    ] {
-        if at.starts_with(prefix) && at.len() > prefix.len() {
-            return Some(signal);
-        }
-    }
-    None
-}
-
-/// `getTelemetryLeakSignalOf`.
-pub fn get_telemetry_leak_signal_of(
-    kind: Option<&str>,
-    location: Option<&str>,
-) -> Option<TelemetryLeakSignal> {
-    get_telemetry_leak_signal(kind).or_else(|| get_rum_telemetry_leak_signal(kind, location))
-}
-
-/// `getRumSessionKey`.
-pub fn get_rum_session_key(location: &str) -> Option<String> {
-    for prefix in [
-        "sessions.identifiedUserTraits.",
-        RUM_SESSION_TAGS_PREFIX,
-        "sessions.attributes.",
-    ] {
-        if let Some(rest) = location.strip_prefix(prefix) {
-            if !rest.is_empty() {
-                return Some(utf16_prefix(rest, MAX_TELEMETRY_LEAK_PATH_LENGTH).to_string());
-            }
-        }
-    }
-    None
-}
-
-/// `TelemetryLeakFrame`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TelemetryLeakFrame {
-    pub file_path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub function_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub line_number: Option<u32>,
-}
-
-/// `TelemetryLeakPlace`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TelemetryLeakPlace {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub frames: Option<Vec<TelemetryLeakFrame>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub file_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub function_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub line_number: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub span_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub exception_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub metric_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub template: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub page: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub recorder_call: Option<String>,
-    pub record_count: usize,
-}
-
-/// `TelemetryLeakFixLeak`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TelemetryLeakFixLeak {
-    pub issue_id: String,
-    pub data_store_id: String,
-    pub check_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub finding_id: Option<String>,
-    pub signal: TelemetryLeakSignal,
-    pub data_type_id: String,
-    pub data_type_name: String,
-    pub is_secret: bool,
-    pub location: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub key: Option<String>,
-    pub is_masked_by_scrub_rule: bool,
-    pub handling: TelemetryLeakHandling,
-    pub places: Vec<TelemetryLeakPlace>,
-}
-
-/// `TelemetryLeakFixIssue`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TelemetryLeakFixIssue {
-    pub issue_id: String,
-    pub title: String,
-    pub check_id: String,
-    pub signal: TelemetryLeakSignal,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub issue_url: Option<String>,
-}
-
-/// `TelemetryLeakFixDecision`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TelemetryLeakFixDecision {
-    pub strategy: TelemetryLeakFixStrategy,
-    pub place_count: usize,
-    pub leaks: Vec<TelemetryLeakFixLeak>,
-    pub redaction_keys: Vec<String>,
-    pub redaction_data_types: Vec<String>,
-}
-
-/// `getTelemetryLeakPlaceKey`.
-pub fn get_telemetry_leak_place_key(place: &TelemetryLeakPlace) -> Option<String> {
-    if let Some(file_path) = place.file_path.as_deref().filter(|s| !s.is_empty()) {
-        let at = match place.line_number {
-            Some(line) => line.to_string(),
-            None => place.function_name.clone().unwrap_or_default(),
-        };
-        return Some(format!("file:{file_path}:{at}"));
-    }
-    if let Some(template) = place.template.as_deref().filter(|s| !s.is_empty()) {
-        return Some(format!("template:{template}"));
-    }
-    if let Some(span_name) = place.span_name.as_deref().filter(|s| !s.is_empty()) {
-        return Some(format!(
-            "span:{}:{span_name}",
-            place.scope_name.as_deref().unwrap_or_default()
-        ));
-    }
-    if let Some(metric_name) = place.metric_name.as_deref().filter(|s| !s.is_empty()) {
-        return Some(format!("metric:{metric_name}"));
-    }
-    if let Some(exception_type) = place.exception_type.as_deref().filter(|s| !s.is_empty()) {
-        return Some(format!("exception:{exception_type}"));
-    }
-    if let Some(recorder_call) = place.recorder_call.as_deref().filter(|s| !s.is_empty()) {
-        return Some(format!(
-            "recorder:{recorder_call}:{}",
-            place.page.as_deref().unwrap_or_default()
-        ));
-    }
-    if let Some(page) = place.page.as_deref().filter(|s| !s.is_empty()) {
-        return Some(format!("page:{page}"));
-    }
-    None
-}
-
-/// `getTelemetryLeakPlaceKeys`.
-pub fn get_telemetry_leak_place_keys(
-    places: &[TelemetryLeakPlace],
-    signal: TelemetryLeakSignal,
-    location: &str,
-) -> Vec<String> {
-    let mut keys: Vec<String> = Vec::new();
-    for place in places {
-        if let Some(key) = get_telemetry_leak_place_key(place) {
-            if !keys.contains(&key) {
-                keys.push(key);
-            }
-        }
-    }
-    if keys.is_empty() {
-        vec![format!("unplaced:{}:{location}", signal.as_str())]
-    } else {
-        keys
-    }
-}
-
-/// `decideTelemetryLeakFix`.
-pub fn decide_telemetry_leak_fix(leaks: Vec<TelemetryLeakFixLeak>) -> TelemetryLeakFixDecision {
-    let mut places: HashSet<String> = HashSet::new();
-    for leak in leaks.iter().filter(|l| !l.is_masked_by_scrub_rule) {
-        for key in get_telemetry_leak_place_keys(&leak.places, leak.signal, &leak.location) {
-            places.insert(key);
-        }
-    }
-    let call_sites = places.len() <= MAX_CALL_SITE_PLACES;
-    let decided: Vec<TelemetryLeakFixLeak> = leaks
-        .into_iter()
-        .map(|mut leak| {
-            leak.handling = if !leak.is_masked_by_scrub_rule && call_sites {
-                TelemetryLeakHandling::CallSite
-            } else {
-                TelemetryLeakHandling::RedactionStep
-            };
-            leak
-        })
-        .collect();
-
-    let mut redaction_keys: Vec<String> = Vec::new();
-    let mut redaction_data_types: Vec<String> = Vec::new();
-    let mut redacted_count = 0usize;
-    let mut has_call_sites = false;
-    for leak in &decided {
-        match leak.handling {
-            TelemetryLeakHandling::CallSite => has_call_sites = true,
-            TelemetryLeakHandling::RedactionStep => {
-                redacted_count += 1;
-                if let Some(key) = leak.key.as_deref().filter(|k| !k.is_empty()) {
-                    if !redaction_keys.iter().any(|k| k == key) {
-                        redaction_keys.push(key.to_string());
-                    }
-                } else if !redaction_data_types.contains(&leak.data_type_name) {
-                    redaction_data_types.push(leak.data_type_name.clone());
-                }
-            }
-        }
-    }
-    redaction_keys.truncate(MAX_TELEMETRY_LEAK_REDACTION_KEYS);
-    let strategy = if redacted_count == 0 {
-        TelemetryLeakFixStrategy::CallSites
-    } else if has_call_sites {
-        TelemetryLeakFixStrategy::CallSitesAndRedactionStep
-    } else {
-        TelemetryLeakFixStrategy::RedactionStep
-    };
-
-    TelemetryLeakFixDecision {
-        strategy,
-        place_count: places.len(),
-        leaks: decided,
-        redaction_keys,
-        redaction_data_types,
-    }
-}
-
-/// `getTelemetryLeakStartFiles`.
-pub fn get_telemetry_leak_start_files(leaks: &[TelemetryLeakFixLeak]) -> Vec<String> {
-    let mut counts: HashMap<&str, (usize, usize)> = HashMap::new();
-    let mut order = 0usize;
-    for leak in leaks {
-        for place in &leak.places {
-            let Some(file_path) = place.file_path.as_deref().filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            let weight = place.record_count.max(1);
-            match counts.get_mut(file_path) {
-                Some((count, _)) => *count += weight,
-                None => {
-                    counts.insert(file_path, (weight, order));
-                    order += 1;
-                }
-            }
-        }
-    }
-    let mut ranked: Vec<(&str, usize, usize)> = counts
-        .into_iter()
-        .map(|(path, (count, first))| (path, count, first))
-        .collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
-    ranked
-        .into_iter()
-        .take(MAX_TELEMETRY_LEAK_START_FILES)
-        .map(|(path, _, _)| path.to_string())
-        .collect()
-}
-
-/// `getTelemetryLeakFixLane`.
-pub fn get_telemetry_leak_fix_lane(service_id: &str, repository_id: Option<&str>) -> String {
-    format!(
-        "tleak-{}-{}",
-        service_id.to_lowercase(),
-        repository_id.unwrap_or("none").to_lowercase()
-    )
-}
-
-/// `getTelemetryLeakFixPlanKey`.
-pub fn get_telemetry_leak_fix_plan_key(
-    service_id: &str,
-    repository_id: Option<&str>,
-    leaks: &[TelemetryLeakFixLeak],
-) -> String {
-    let mut lines: Vec<String> = leaks
-        .iter()
-        .map(|leak| {
-            format!(
-                "{}|{}|{}|{}|{}",
-                leak.issue_id.to_lowercase(),
-                leak.signal.as_str(),
-                leak.location,
-                leak.data_type_id,
-                leak.handling.as_str()
-            )
-        })
-        .collect();
-    lines.sort();
-    let hash = sha256_hex(&lines.join("\n"));
-    format!(
-        "{}:{}",
-        get_telemetry_leak_fix_lane(service_id, repository_id),
-        &hash[..16]
-    )
-}
-
-/// `getTelemetryLeakFixFingerprint`.
-pub fn get_telemetry_leak_fix_fingerprint(
-    service_id: &str,
-    repository_id: Option<&str>,
-    strategy: TelemetryLeakFixStrategy,
-    leaks: &[TelemetryLeakFixLeak],
-    start_files: &[String],
-) -> String {
-    let payload = json!({
-        "serviceId": service_id.to_lowercase(),
-        "repositoryId": repository_id.unwrap_or_default().to_lowercase(),
-        "strategy": strategy.as_str(),
-        "leaks": leaks.iter().map(|leak| json!({
-            "issueId": leak.issue_id.to_lowercase(),
-            "signal": leak.signal.as_str(),
-            "location": leak.location,
-            "dataTypeId": leak.data_type_id,
-            "handling": leak.handling.as_str(),
-            "places": leak.places,
-        })).collect::<Vec<_>>(),
-        "startFiles": start_files,
-    });
-    sha256_hex(&stable_json_text(&payload))[..16].to_string()
-}
-
-// ---------------------------------------------------------------------------
-// TelemetryLeakTemplate.ts
-// ---------------------------------------------------------------------------
-
-static ERROR_PATTERN_REGEXES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-    LOG_ERROR_PATTERN_RULES
-        .iter()
-        .filter_map(|rule| {
-            Regex::new(rule.pattern)
-                .ok()
-                .map(|re| (re, rule.replacement))
-        })
-        .collect()
-});
-
-static ADDRESS_LIKE_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r#"[^\s@"'<>(){}\[\],;=]+@[^\s@"'<>(){}\[\],;=]+\.[^\s@"'<>(){}\[\],;=]+"#).ok()
-});
-static MASKED_LIKE_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r#"[^\s"'<>(){}\[\],;=]*\*{2,}[^\s"'<>(){}\[\],;=]*"#).ok());
-static SLOT_PATTERN_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new("\u{E000}([a-z]+)\u{E001}").ok());
-static BROKEN_SLOT_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new("[\u{E000}\u{E001}][a-z]*").ok());
-static KV_FIELD_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r#"(^|\s)([A-Za-z_@][\w.@-]*)=("(?:[^"\\]|\\.)*"|\S+)"#).ok());
-static TEMPLATE_WORD_SPLIT_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(?:<[^<>]*>|[^\s<]|<)+").ok());
-static TEMPLATE_PIECE_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"<[^<>]{1,64}>|[\p{L}\p{N}]+(?:['’._-][\p{L}\p{N}]+)*").ok());
-static CODE_WORD_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\p{L}{2,}").ok());
-static PLACEHOLDER_STRIP_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"<[^<>]*>").ok());
-static JSON_UNQUOTE_PLACEHOLDER_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r#""(<[^"<>]+>)""#).ok());
-
-const MESSAGE_FIELDS: [&str; 17] = [
+const MESSAGE_FIELDS_LIST: &[&str] = &[
     "msg",
     "message",
     "event",
@@ -553,148 +51,254 @@ const MESSAGE_FIELDS: [&str; 17] = [
     "component",
 ];
 
-fn slot_name(mut index: usize) -> String {
-    let mut name = String::new();
-    loop {
-        let ch = char::from(b'a' + (index % 26) as u8);
-        name.insert(0, ch);
-        if index < 26 {
-            break;
-        }
-        index = index / 26 - 1;
-    }
-    name
+fn message_fields() -> &'static HashSet<&'static str> {
+    static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    SET.get_or_init(|| MESSAGE_FIELDS_LIST.iter().copied().collect())
 }
 
-/// `toTypePlaceholder`.
-pub fn to_type_placeholder(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if matches!(c, '<' | '>' | '\r' | '\n' | '\t') {
-                ' '
-            } else {
-                c
+struct CompiledPatterns {
+    error_rules: Vec<(Regex, &'static str)>,
+    slot: Regex,
+    broken_slot: Regex,
+    address_like: Regex,
+    masked_like: Regex,
+    quoted_placeholder: Regex,
+    kv_field: Regex,
+    code_word: Regex,
+    angle_tag: Regex,
+    template_word: Regex,
+    template_piece: Regex,
+    placeholder_word: Regex,
+    slot_word: Regex,
+    leading_punct: Regex,
+    trailing_punct: Regex,
+    name_separators: Regex,
+}
+
+fn patterns() -> Option<&'static CompiledPatterns> {
+    static PATTERNS: OnceLock<Option<CompiledPatterns>> = OnceLock::new();
+    PATTERNS
+        .get_or_init(|| {
+            let mut error_rules = Vec::with_capacity(LOG_ERROR_PATTERN_RULES.len());
+            for rule in &LOG_ERROR_PATTERN_RULES {
+                error_rules.push((Regex::new(rule.pattern).ok()?, rule.replacement));
             }
+            Some(CompiledPatterns {
+                error_rules,
+                slot: Regex::new("\u{E000}([a-z]+)\u{E001}").ok()?,
+                broken_slot: Regex::new("[\u{E000}\u{E001}][a-z]*").ok()?,
+                address_like: Regex::new(
+                    r#"[^\s@"'<>(){}\[\],;=]+@[^\s@"'<>(){}\[\],;=]+\.[^\s@"'<>(){}\[\],;=]+"#,
+                )
+                .ok()?,
+                masked_like: Regex::new(r#"[^\s"'<>(){}\[\],;=]*\*{2,}[^\s"'<>(){}\[\],;=]*"#)
+                    .ok()?,
+                quoted_placeholder: Regex::new(r#""(<[^"<>]+>)""#).ok()?,
+                kv_field: Regex::new(r#"(^|\s)([A-Za-z_@][\w.@-]*)=("(?:[^"\\]|\\.)*"|\S+)"#)
+                    .ok()?,
+                code_word: Regex::new(r"\p{L}{2,}").ok()?,
+                angle_tag: Regex::new(r"<[^<>]*>").ok()?,
+                template_word: Regex::new(r"(?:<[^<>]*>|[^\s<]|<)+").ok()?,
+                template_piece: Regex::new(r"<[^<>]{1,64}>|[\p{L}\p{N}]+(?:['’._-][\p{L}\p{N}]+)*")
+                    .ok()?,
+                placeholder_word: Regex::new(r"^<[^<>]+>$").ok()?,
+                slot_word: Regex::new("^\u{E000}[a-z]+\u{E001}$").ok()?,
+                leading_punct: Regex::new(r#"^[("'\[{]*"#).ok()?,
+                trailing_punct: Regex::new(r#"[)"'\]\},.:;!?]*$"#).ok()?,
+                name_separators: Regex::new(r"[._\-/:]+").ok()?,
+            })
         })
-        .collect();
-    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed = utf16_prefix(&collapsed, MAX_PLACEHOLDER_NAME_LENGTH);
-    if trimmed.is_empty() {
-        VALUE_PLACEHOLDER.to_string()
-    } else {
-        format!("<{trimmed}>")
-    }
+        .as_ref()
 }
 
-fn is_placeholder(text: &str) -> bool {
-    let t = text.trim();
-    if t.starts_with('<')
-        && t.ends_with('>')
-        && t.len() >= 3
-        && !t[1..t.len() - 1].contains(['<', '>'])
-    {
-        return true;
-    }
-    if let Some(inner) = text
-        .strip_prefix(SLOT_START)
-        .and_then(|s| s.strip_suffix(SLOT_END))
-    {
-        return !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_lowercase());
-    }
-    false
-}
-
-fn re_replace_all(re: &Regex, hay: &str, replacement: &str) -> String {
-    let mut out = String::with_capacity(hay.len());
+fn replace_all_literal(re: &Regex, text: &str, replacement: &str) -> String {
+    let mut out = String::with_capacity(text.len());
     let mut last = 0usize;
-    for m in re.find_iter(hay) {
-        out.push_str(&hay[last..m.start()]);
+    for m in re.find_iter(text) {
+        out.push_str(&text[last..m.start()]);
         out.push_str(replacement);
         last = m.end();
     }
-    out.push_str(&hay[last..]);
+    out.push_str(&text[last..]);
     out
 }
 
-fn re_replace_captures<F>(re: &Regex, hay: &str, mut f: F) -> String
-where
-    F: FnMut(&Captures, &str) -> String,
-{
-    let mut out = String::with_capacity(hay.len());
-    let mut last = 0usize;
-    for caps in re.captures_iter(hay) {
-        let Some(m) = caps.get_match() else {
-            continue;
-        };
-        out.push_str(&hay[last..m.start()]);
-        out.push_str(&f(&caps, hay));
-        last = m.end();
+/// Collapses one raw log body to its error pattern (`normalizeLogBodyToErrorPattern`).
+pub fn normalize_log_body_to_error_pattern(body: &str) -> String {
+    if body.is_empty() {
+        return String::new();
     }
-    out.push_str(&hay[last..]);
-    out
-}
-
-fn cap_group<'a>(caps: &Captures, hay: &'a str, index: usize) -> Option<&'a str> {
-    caps.get_group(index).map(|span| &hay[span.start..span.end])
-}
-
-fn normalize_error_pattern(text: &str) -> String {
-    let mut out = text.to_string();
-    for (re, replacement) in ERROR_PATTERN_REGEXES.iter() {
-        out = re_replace_all(re, &out, replacement);
+    let Some(pats) = patterns() else {
+        return String::new();
+    };
+    let mut normalized = body.to_string();
+    for (re, replacement) in &pats.error_rules {
+        normalized = replace_all_literal(re, &normalized, replacement);
     }
-    out.trim().chars().take(300).collect()
+    let trimmed = js_trim(&normalized).to_string();
+    if trimmed.encode_utf16().count() > LOG_ERROR_PATTERN_MAX_LENGTH {
+        js_trim(utf16_prefix(&trimmed, LOG_ERROR_PATTERN_MAX_LENGTH)).to_string()
+    } else {
+        trimmed
+    }
 }
 
-fn slot_values<F>(text: &str, scanner: &Scanner, name_of: &F) -> (String, HashMap<String, String>)
+fn slot_name(index: usize) -> String {
+    let mut chars: Vec<char> = Vec::new();
+    let mut rest = index as isize;
+    loop {
+        let letter = (b'a' + (rest.rem_euclid(26) as u8)) as char;
+        chars.push(letter);
+        rest = (rest / 26) - 1;
+        if rest < 0 {
+            break;
+        }
+    }
+    chars.into_iter().rev().collect()
+}
+
+/// A data type's name as it stands in a template: `<Email address>` (`toTypePlaceholder`).
+pub fn to_type_placeholder(name: &str) -> String {
+    let replaced: String = name
+        .chars()
+        .map(|ch| {
+            if matches!(ch, '<' | '>' | '\r' | '\n' | '\t') {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let collapsed = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clean = utf16_prefix(&collapsed, MAX_PLACEHOLDER_NAME_LENGTH);
+    if clean.is_empty() {
+        VALUE_PLACEHOLDER.to_string()
+    } else {
+        format!("<{clean}>")
+    }
+}
+
+fn find_values(text: &str, custom_detectors: &[DataTypeDetector]) -> Vec<TextMatch> {
+    let scanner = if custom_detectors.is_empty() {
+        Scanner::built_in().clone()
+    } else {
+        Scanner::new(ScannerOptions {
+            custom_detectors: custom_detectors.to_vec(),
+            ..ScannerOptions::default()
+        })
+    };
+    let mut matches = find_sensitive_values_with(text, &scanner, &TextScanOptions::default());
+    matches.sort_by(|left, right| {
+        left.start
+            .cmp(&right.start)
+            .then_with(|| right.end.cmp(&left.end))
+    });
+    let mut kept = Vec::new();
+    let mut end = 0usize;
+    for m in matches {
+        if m.start >= end && m.end > m.start {
+            end = m.end;
+            kept.push(m);
+        }
+    }
+    kept
+}
+
+fn slice_u16(units: &[u16], start: usize, end: usize) -> String {
+    let s = start.min(units.len());
+    let e = end.min(units.len()).max(s);
+    String::from_utf16_lossy(&units[s..e])
+}
+
+fn slot_values<F>(
+    text: &str,
+    custom_detectors: &[DataTypeDetector],
+    name_of: &F,
+) -> (String, HashMap<String, String>)
 where
     F: Fn(&str) -> String,
 {
-    let js = JsString::from(text);
-    let mut matches = find_sensitive_values(text, scanner);
-    matches.sort_by_key(|m| (m.start, std::cmp::Reverse(m.end)));
+    let matches = find_values(text, custom_detectors);
+    if matches.is_empty() {
+        return (text.to_string(), HashMap::new());
+    }
+    let units: Vec<u16> = text.encode_utf16().collect();
     let mut placeholders: HashMap<String, String> = HashMap::new();
-    let mut slotted = String::new();
-    let mut pos = 0usize;
+    let mut slotted = String::with_capacity(text.len());
+    let mut position = 0usize;
     for m in matches {
-        if m.start < pos || m.end <= m.start {
-            continue;
-        }
         let name = slot_name(placeholders.len());
         placeholders.insert(name.clone(), to_type_placeholder(&name_of(&m.data_type_id)));
-        if let Some(prefix) = js.units().get(pos..m.start) {
-            slotted.push_str(&String::from_utf16_lossy(prefix));
-        }
+        slotted.push_str(&slice_u16(&units, position, m.start));
         slotted.push(SLOT_START);
         slotted.push_str(&name);
         slotted.push(SLOT_END);
-        pos = m.end;
+        position = m.end;
     }
-    if let Some(tail) = js.units().get(pos..) {
-        slotted.push_str(&String::from_utf16_lossy(tail));
-    }
+    slotted.push_str(&slice_u16(&units, position, units.len()));
     (slotted, placeholders)
+}
+
+fn replace_slots(text: &str, placeholders: &HashMap<String, String>) -> String {
+    let Some(pats) = patterns() else {
+        return text.to_string();
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0usize;
+    let mut caps = pats.slot.create_captures();
+    let mut pos = 0usize;
+    while pos < text.len() {
+        let input = regex_automata::Input::new(text).span(pos..text.len());
+        pats.slot.captures(input, &mut caps);
+        let Some(whole) = caps.get_match() else {
+            break;
+        };
+        out.push_str(&text[last..whole.start()]);
+        let name = caps
+            .get_group(1)
+            .map(|span| &text[span.start..span.end])
+            .unwrap_or_default();
+        let replacement = placeholders
+            .get(name)
+            .map(String::as_str)
+            .unwrap_or(VALUE_PLACEHOLDER);
+        out.push_str(replacement);
+        last = whole.end();
+        pos = whole.end();
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+fn is_placeholder(text: &str) -> bool {
+    let Some(pats) = patterns() else {
+        return false;
+    };
+    pats.placeholder_word.is_match(js_trim(text)) || pats.slot_word.is_match(text)
 }
 
 fn mask_json_value(value: Value, key: Option<&str>) -> Value {
     match value {
-        Value::Array(items) => {
-            Value::Array(items.into_iter().map(|v| mask_json_value(v, key)).collect())
-        }
-        Value::Object(map) => Value::Object(
-            map.into_iter()
-                .map(|(k, v)| {
-                    let masked = mask_json_value(v, Some(&k));
-                    (k, masked)
-                })
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| mask_json_value(item, key))
                 .collect(),
         ),
-        Value::String(s) => {
-            if key.is_some_and(|k| MESSAGE_FIELDS.contains(&k.to_lowercase().as_str()))
-                || is_placeholder(&s)
-            {
-                Value::String(s)
+        Value::Object(map) => {
+            let mut masked = Map::with_capacity(map.len());
+            for (child_key, child) in map {
+                let child_masked = mask_json_value(child, Some(&child_key));
+                masked.insert(child_key, child_masked);
+            }
+            Value::Object(masked)
+        }
+        Value::String(text) => {
+            if key.is_some_and(|k| message_fields().contains(k.to_lowercase().as_str())) {
+                return Value::String(text);
+            }
+            if is_placeholder(&text) {
+                Value::String(text)
             } else {
                 Value::String(VALUE_PLACEHOLDER.to_string())
             }
@@ -705,184 +309,215 @@ fn mask_json_value(value: Value, key: Option<&str>) -> Value {
 }
 
 fn mask_structured_line(slotted: &str) -> Option<String> {
-    let trimmed = slotted.trim();
+    let pats = patterns()?;
+    let trimmed = js_trim(slotted);
     if trimmed.starts_with('{') && trimmed.ends_with('}') {
-        if let Ok(parsed @ Value::Object(_)) = serde_json::from_str::<Value>(trimmed) {
-            let masked = mask_json_value(parsed, None);
-            if let Ok(serialized) = serde_json::to_string(&masked) {
-                let unquoted = match JSON_UNQUOTE_PLACEHOLDER_RE.as_ref() {
-                    Some(re) => re_replace_captures(re, &serialized, |caps, hay| {
-                        cap_group(caps, hay, 1).unwrap_or_default().to_string()
-                    }),
-                    None => serialized,
-                };
-                return Some(unquoted);
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+            let masked_val = mask_json_value(Value::Object(map), None);
+            if let Ok(serialized) = serde_json::to_string(&masked_val) {
+                let mut out = String::with_capacity(serialized.len());
+                let mut last = 0usize;
+                let mut caps = pats.quoted_placeholder.create_captures();
+                let mut pos = 0usize;
+                while pos < serialized.len() {
+                    let input = regex_automata::Input::new(&serialized).span(pos..serialized.len());
+                    pats.quoted_placeholder.captures(input, &mut caps);
+                    let Some(whole) = caps.get_match() else {
+                        break;
+                    };
+                    out.push_str(&serialized[last..whole.start()]);
+                    if let Some(inner) = caps.get_group(1) {
+                        out.push_str(&serialized[inner.start..inner.end]);
+                    }
+                    last = whole.end();
+                    pos = whole.end();
+                }
+                out.push_str(&serialized[last..]);
+                return Some(out);
             }
         }
     }
-    let re = KV_FIELD_RE.as_ref()?;
+
     let mut count = 0usize;
-    let replaced = re_replace_captures(re, slotted, |caps, hay| {
-        count += 1;
-        let lead = cap_group(caps, hay, 1).unwrap_or("");
-        let key = cap_group(caps, hay, 2).unwrap_or("");
-        let val = cap_group(caps, hay, 3).unwrap_or("");
-        if MESSAGE_FIELDS.contains(&key.to_lowercase().as_str()) {
-            return format!("{lead}{key}={val}");
-        }
-        let bare = val
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .unwrap_or(val);
-        let out = if is_placeholder(bare) {
-            bare
-        } else {
-            VALUE_PLACEHOLDER
+    let mut out = String::with_capacity(slotted.len());
+    let mut last = 0usize;
+    let mut caps = pats.kv_field.create_captures();
+    let mut pos = 0usize;
+    while pos < slotted.len() {
+        let input = regex_automata::Input::new(slotted).span(pos..slotted.len());
+        pats.kv_field.captures(input, &mut caps);
+        let Some(whole) = caps.get_match() else {
+            break;
         };
-        format!("{lead}{key}={out}")
-    });
-    (count >= 2).then_some(replaced)
+        count += 1;
+        out.push_str(&slotted[last..whole.start()]);
+        let lead = caps
+            .get_group(1)
+            .map(|s| &slotted[s.start..s.end])
+            .unwrap_or_default();
+        let key = caps
+            .get_group(2)
+            .map(|s| &slotted[s.start..s.end])
+            .unwrap_or_default();
+        let val = caps
+            .get_group(3)
+            .map(|s| &slotted[s.start..s.end])
+            .unwrap_or_default();
+        if message_fields().contains(key.to_lowercase().as_str()) {
+            out.push_str(lead);
+            out.push_str(key);
+            out.push('=');
+            out.push_str(val);
+        } else {
+            let bare = val
+                .strip_prefix('"')
+                .unwrap_or(val)
+                .strip_suffix('"')
+                .unwrap_or(val);
+            out.push_str(lead);
+            out.push_str(key);
+            out.push('=');
+            if is_placeholder(bare) {
+                out.push_str(bare);
+            } else {
+                out.push_str(VALUE_PLACEHOLDER);
+            }
+        }
+        last = whole.end();
+        pos = whole.end();
+    }
+    out.push_str(&slotted[last..]);
+    (count >= 2).then_some(out)
 }
 
-fn has_code_word_letters(template: &str) -> bool {
-    let stripped = match PLACEHOLDER_STRIP_RE.as_ref() {
-        Some(re) => re_replace_all(re, template, " "),
-        None => template.to_string(),
+fn has_code_word(template: &str) -> bool {
+    let Some(pats) = patterns() else {
+        return false;
     };
-    CODE_WORD_RE
-        .as_ref()
-        .is_some_and(|re| re.is_match(&stripped))
+    let stripped = replace_all_literal(&pats.angle_tag, template, " ");
+    pats.code_word.is_match(&stripped)
 }
 
-/// `buildTelemetryLeakTemplate`.
-pub fn build_telemetry_leak_template<F>(text: &str, scanner: &Scanner, name_of: &F) -> String
+/// Converts a telemetry text (log body, exception message, span name, metric name, page) into a
+/// value-free template (`buildTelemetryLeakTemplate`), or `""` when nothing of it is the code's
+/// own words.
+pub fn build_telemetry_leak_template<F>(
+    text: &str,
+    custom_detectors: &[DataTypeDetector],
+    name_of: &F,
+) -> String
 where
     F: Fn(&str) -> String,
 {
-    if text.trim().is_empty() {
+    if js_trim(text).is_empty() {
         return String::new();
     }
+    let Some(pats) = patterns() else {
+        return String::new();
+    };
     let source = utf16_prefix(text, MAX_TEMPLATE_SOURCE_LENGTH);
-    let (slotted, placeholders) = slot_values(source, scanner, name_of);
-    let structured = mask_structured_line(&slotted);
-    let base = normalize_error_pattern(structured.as_deref().unwrap_or(&slotted));
-    let mut template = match SLOT_PATTERN_RE.as_ref() {
-        Some(re) => re_replace_captures(re, &base, |caps, hay| {
-            cap_group(caps, hay, 1)
-                .and_then(|name| placeholders.get(name))
-                .map(String::as_str)
-                .unwrap_or(VALUE_PLACEHOLDER)
-                .to_string()
-        }),
-        None => base,
-    };
-    if let Some(re) = BROKEN_SLOT_RE.as_ref() {
-        template = re_replace_all(re, &template, VALUE_PLACEHOLDER);
-    }
+    let (slotted_text, placeholders) = slot_values(source, custom_detectors, name_of);
+    let structured = mask_structured_line(&slotted_text);
+    let normalized =
+        normalize_log_body_to_error_pattern(structured.as_deref().unwrap_or(&slotted_text));
+    let mut template = replace_slots(&normalized, &placeholders);
+    template = replace_all_literal(&pats.broken_slot, &template, VALUE_PLACEHOLDER);
 
-    // Second pass over the template to catch anything that still reads as a sensitive value.
-    let (again, again_placeholders) = slot_values(&template, scanner, name_of);
-    template = match SLOT_PATTERN_RE.as_ref() {
-        Some(re) => re_replace_captures(re, &again, |caps, hay| {
-            cap_group(caps, hay, 1)
-                .and_then(|name| again_placeholders.get(name))
-                .map(String::as_str)
-                .unwrap_or(VALUE_PLACEHOLDER)
-                .to_string()
-        }),
-        None => again,
-    };
-    if let Some(re) = ADDRESS_LIKE_RE.as_ref() {
-        template = re_replace_all(re, &template, VALUE_PLACEHOLDER);
-    }
-    if let Some(re) = MASKED_LIKE_RE.as_ref() {
-        template = re_replace_all(re, &template, VALUE_PLACEHOLDER);
-    }
+    let (again_text, again_placeholders) = slot_values(&template, custom_detectors, name_of);
+    template = replace_slots(&again_text, &again_placeholders);
+    template = replace_all_literal(&pats.address_like, &template, VALUE_PLACEHOLDER);
+    template = replace_all_literal(&pats.masked_like, &template, VALUE_PLACEHOLDER);
 
     let cleaned: String = template
         .chars()
-        .map(|c| {
-            if (c as u32) <= 0x1F || (c as u32) == 0x7F {
+        .map(|ch| {
+            if (ch as u32) <= 0x1f || ch == '\u{7f}' {
                 ' '
             } else {
-                c
+                ch
             }
         })
         .collect();
-    let mut out = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    if out.encode_utf16().count() > MAX_TELEMETRY_LEAK_TEMPLATE_LENGTH {
-        let prefix = utf16_prefix(&out, MAX_TELEMETRY_LEAK_TEMPLATE_LENGTH - 1).trim_end();
-        out = format!("{prefix}…");
+    let mut template = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if template.encode_utf16().count() > MAX_TELEMETRY_LEAK_TEMPLATE_LENGTH {
+        let cut = utf16_prefix(&template, MAX_TELEMETRY_LEAK_TEMPLATE_LENGTH - 1).trim_end();
+        template = format!("{cut}…");
     }
 
-    if has_code_word_letters(&out) {
-        out
+    if has_code_word(&template) {
+        template
     } else {
         String::new()
     }
 }
 
-/// `splitTemplateWords`.
-pub fn split_template_words(template: &str) -> Vec<String> {
-    TEMPLATE_WORD_SPLIT_RE
-        .as_ref()
-        .map(|re| {
-            re.find_iter(template)
-                .map(|m| template[m.start()..m.end()].to_string())
-                .collect()
-        })
-        .unwrap_or_default()
+/// Splits a template into words, keeping `<...>` placeholders whole (`splitTemplateWords`).
+pub fn split_template_words(template: &str) -> Vec<&str> {
+    let Some(pats) = patterns() else {
+        return Vec::new();
+    };
+    pats.template_word
+        .find_iter(template)
+        .map(|m| &template[m.start()..m.end()])
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WordMask {
+    Kept = 0,
+    Word = 1,
+    Stretch = 2,
 }
 
 fn mask_word(word: &str) -> String {
     if is_placeholder(word) {
         return word.to_string();
     }
-    let lead: String = word
-        .chars()
-        .take_while(|c| matches!(c, '(' | '"' | '\'' | '[' | '{'))
-        .collect();
-    let tail: String = word
-        .chars()
-        .rev()
-        .take_while(|c| {
-            matches!(
-                c,
-                ')' | '"' | '\'' | ']' | '}' | ',' | '.' | ':' | ';' | '!' | '?'
-            )
-        })
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
+    let Some(pats) = patterns() else {
+        return VALUE_PLACEHOLDER.to_string();
+    };
+    let lead = pats
+        .leading_punct
+        .find(word)
+        .map(|m| &word[m.start()..m.end()])
+        .unwrap_or_default();
+    let tail = pats
+        .trailing_punct
+        .find(word)
+        .map(|m| &word[m.start()..m.end()])
+        .unwrap_or_default();
     format!("{lead}{VALUE_PLACEHOLDER}{tail}")
 }
 
-/// `alignTelemetryLeakTemplates`.
+/// Aligns templates of one file and line so any word or stretch that differs across records is
+/// masked as `<value>` (`alignTelemetryLeakTemplates`).
 pub fn align_telemetry_leak_templates(templates: &[String]) -> HashMap<String, String> {
     let mut distinct: Vec<&str> = Vec::new();
-    for t in templates {
-        if !t.is_empty() && !distinct.contains(&t.as_str()) {
-            distinct.push(t.as_str());
+    for template in templates {
+        if !template.is_empty() && !distinct.contains(&template.as_str()) {
+            distinct.push(template.as_str());
         }
     }
-    let words: Vec<Vec<String>> = distinct.iter().map(|t| split_template_words(t)).collect();
-    // 0 = Kept, 1 = Word, 2 = Stretch
-    let mut masks: Vec<Vec<u8>> = words.iter().map(|w| vec![0u8; w.len()]).collect();
+    let words: Vec<Vec<&str>> = distinct.iter().map(|t| split_template_words(t)).collect();
+    let mut masks: Vec<Vec<WordMask>> = words
+        .iter()
+        .map(|parts| vec![WordMask::Kept; parts.len()])
+        .collect();
 
     for left in 0..words.len() {
         for right in (left + 1)..words.len() {
             let a = &words[left];
             let b = &words[right];
             if a.len() == b.len() {
-                for idx in 0..a.len() {
-                    if a[idx] != b[idx] {
-                        masks[left][idx] = masks[left][idx].max(1);
-                        masks[right][idx] = masks[right][idx].max(1);
+                for index in 0..a.len() {
+                    if a[index] != b[index] {
+                        masks[left][index] = masks[left][index].max(WordMask::Word);
+                        masks[right][index] = masks[right][index].max(WordMask::Word);
                     }
                 }
                 continue;
             }
+
             let mut prefix = 0usize;
             while prefix < a.len() && prefix < b.len() && a[prefix] == b[prefix] {
                 prefix += 1;
@@ -894,37 +529,45 @@ pub fn align_telemetry_leak_templates(templates: &[String]) -> HashMap<String, S
             {
                 suffix += 1;
             }
-            for item in &mut masks[left][prefix..(a.len() - suffix)] {
-                *item = 2;
+            for mask in masks[left].iter_mut().take(a.len() - suffix).skip(prefix) {
+                *mask = WordMask::Stretch;
             }
-            for item in &mut masks[right][prefix..(b.len() - suffix)] {
-                *item = 2;
+            for mask in masks[right].iter_mut().take(b.len() - suffix).skip(prefix) {
+                *mask = WordMask::Stretch;
             }
         }
     }
 
-    let mut aligned: HashMap<String, String> = HashMap::new();
-    for (idx, template) in distinct.into_iter().enumerate() {
-        if masks[idx].iter().all(|&m| m == 0) {
+    let mut aligned = HashMap::with_capacity(distinct.len());
+    for (index, &template) in distinct.iter().enumerate() {
+        let parts = &words[index];
+        let mask = &masks[index];
+        if mask.iter().all(|&m| m == WordMask::Kept) {
             aligned.insert(template.to_string(), template.to_string());
             continue;
         }
         let mut kept: Vec<String> = Vec::new();
-        for (at, word) in words[idx].iter().enumerate() {
-            match masks[idx][at] {
-                2 => {
-                    if at == 0 || masks[idx][at - 1] != 2 {
-                        kept.push(VALUE_PLACEHOLDER.to_string());
-                    }
+        for (at, &word) in parts.iter().enumerate() {
+            if mask[at] == WordMask::Stretch {
+                if at == 0 || mask[at - 1] != WordMask::Stretch {
+                    kept.push(VALUE_PLACEHOLDER.to_string());
                 }
-                1 => kept.push(mask_word(word)),
-                _ => kept.push(word.clone()),
+                continue;
+            }
+            if mask[at] == WordMask::Word {
+                kept.push(mask_word(word));
+            } else {
+                kept.push(word.to_string());
             }
         }
         aligned.insert(template.to_string(), kept.join(" "));
     }
     aligned
 }
+
+const OPENING_PUNCTUATION: &str = "\"'`«“‘([{";
+const SENTENCE_BOUNDARIES: &str = ".!?:;=|)]}>";
+const DASHES: &str = "-–—";
 
 fn starts_sentence(gap: &str, is_first: bool) -> bool {
     if is_first {
@@ -934,8 +577,7 @@ fn starts_sentence(gap: &str, is_first: bool) -> bool {
     let mut at = chars.len();
     while at > 0 {
         let ch = chars[at - 1];
-        if ch.is_whitespace() || matches!(ch, '"' | '\'' | '`' | '«' | '“' | '‘' | '(' | '[' | '{')
-        {
+        if ch.is_whitespace() || OPENING_PUNCTUATION.contains(ch) {
             at -= 1;
         } else {
             break;
@@ -945,61 +587,69 @@ fn starts_sentence(gap: &str, is_first: bool) -> bool {
         return false;
     }
     let last = chars[at - 1];
-    if matches!(
-        last,
-        '.' | '!' | '?' | ':' | ';' | '=' | '|' | ')' | ']' | '}' | '>'
-    ) {
+    if SENTENCE_BOUNDARIES.contains(last) {
         return true;
     }
-    matches!(last, '-' | '–' | '—') && at >= 2 && chars[at - 2].is_whitespace()
+    DASHES.contains(last) && at >= 2 && chars[at - 2].is_whitespace()
 }
 
 fn is_field_name(template: &str, start: usize, end: usize) -> bool {
-    if template.as_bytes().get(end) == Some(&b'=') {
+    let bytes = template.as_bytes();
+    if bytes.get(end) == Some(&b'=') {
         return true;
     }
-    if start == 0
-        || template.as_bytes().get(start - 1) != Some(&b'"')
-        || template.as_bytes().get(end) != Some(&b'"')
-    {
+    if start == 0 || bytes.get(start - 1) != Some(&b'"') || bytes.get(end) != Some(&b'"') {
         return false;
     }
-    let rest = template.get(end + 1..).unwrap_or_default();
-    rest.trim_start_matches(' ').starts_with(':')
+    let mut after = end + 1;
+    while bytes.get(after) == Some(&b' ') {
+        after += 1;
+    }
+    bytes.get(after) == Some(&b':')
 }
 
-fn mask_japanese_parts(parts: &[WordPart], joins_value_before: bool) -> (String, bool, bool) {
+struct MaskedPiece {
+    text: String,
+    starts_with_value: bool,
+    ends_with_value: bool,
+}
+
+fn mask_parts(parts: &[WordPart], joins_value_before: bool) -> MaskedPiece {
     let mut text = String::new();
     let mut ends_with_value = joins_value_before;
     for part in parts {
         if part.is_kept {
             text.push_str(&part.text);
             ends_with_value = false;
-        } else {
-            if !ends_with_value {
-                text.push_str(VALUE_PLACEHOLDER);
-            }
-            ends_with_value = true;
+            continue;
         }
+        if !ends_with_value {
+            text.push_str(VALUE_PLACEHOLDER);
+        }
+        ends_with_value = true;
     }
-    let starts_with_value = parts.first().is_some_and(|p| !p.is_kept);
-    (text, starts_with_value, ends_with_value)
+    MaskedPiece {
+        text,
+        starts_with_value: parts.first().is_some_and(|p| !p.is_kept),
+        ends_with_value,
+    }
 }
 
-/// `maskUnprovenWords`.
+/// Masks every word in `template` that is not in the code vocabulary (`maskUnprovenWords`).
+/// Returns `""` when nothing of the code's words remains.
 pub fn mask_unproven_words(template: &str) -> String {
     if template.is_empty() {
         return String::new();
     }
-    let Some(re) = TEMPLATE_PIECE_RE.as_ref() else {
+    let Some(pats) = patterns() else {
         return String::new();
     };
-    let mut masked = String::new();
+    let mut masked = String::with_capacity(template.len());
     let mut copied_up_to = 0usize;
     let mut is_first = true;
     let mut ends_with_value = false;
 
-    for m in re.find_iter(template) {
+    for m in pats.template_piece.find_iter(template) {
         let start = m.start();
         let end = m.end();
         let piece = &template[start..end];
@@ -1013,7 +663,7 @@ pub fn mask_unproven_words(template: &str) -> String {
 
         if !keep && holds_japanese(piece) {
             let parts = japanese_word_parts(piece);
-            keep = !parts.is_empty() && parts.iter().all(|p| p.is_kept);
+            keep = !parts.is_empty() && parts.iter().all(|part| part.is_kept);
             japanese_parts = Some(parts);
         } else if !keep {
             keep = is_code_word(piece, place);
@@ -1030,383 +680,82 @@ pub fn mask_unproven_words(template: &str) -> String {
         }
 
         let joins_value_before = ends_with_value && gap.trim().is_empty();
-        if let Some(parts) = japanese_parts.filter(|parts| parts.iter().any(|p| p.is_kept)) {
-            let (text, starts_with_value, ends) = mask_japanese_parts(&parts, joins_value_before);
-            if !(starts_with_value && joins_value_before) {
-                masked.push_str(gap);
+
+        if let Some(parts) = japanese_parts.as_deref() {
+            if parts.iter().any(|part| part.is_kept) {
+                let read = mask_parts(parts, joins_value_before);
+                if !(read.starts_with_value && joins_value_before) {
+                    masked.push_str(gap);
+                }
+                masked.push_str(&read.text);
+                ends_with_value = read.ends_with_value;
+                continue;
             }
-            masked.push_str(&text);
-            ends_with_value = ends;
-            continue;
         }
 
         if joins_value_before {
             continue;
         }
+
         masked.push_str(gap);
         masked.push_str(VALUE_PLACEHOLDER);
         ends_with_value = true;
     }
 
     masked.push_str(&template[copied_up_to..]);
-    if has_code_word_letters(&masked) {
+    if has_code_word(&masked) {
         masked
     } else {
         String::new()
     }
 }
 
-/// `maskUnprovenNameParts`: masks unproven segments of a metric name between `.`, `_`, `-`, `/`, `:`.
+/// Masks every part of a metric name that is not in the code vocabulary (`maskUnprovenNameParts`).
+/// Returns `""` when nothing of the code's words remains.
 pub fn mask_unproven_name_parts(name: &str) -> String {
     if name.is_empty() {
         return String::new();
     }
-    let mut kept: Vec<String> = Vec::new();
-    let mut chars = name.char_indices().peekable();
-    while let Some(&(start, ch)) = chars.peek() {
-        let is_sep = matches!(ch, '.' | '_' | '-' | '/' | ':');
-        let mut end = start + ch.len_utf8();
-        chars.next();
-        while let Some(&(next_idx, next_ch)) = chars.peek() {
-            if matches!(next_ch, '.' | '_' | '-' | '/' | ':') == is_sep {
-                end = next_idx + next_ch.len_utf8();
-                chars.next();
-            } else {
-                break;
-            }
-        }
-        let piece = &name[start..end];
-        if is_sep
-            || is_code_word(
-                piece,
-                WordPlace {
-                    at_sentence_start: true,
-                },
-            )
-        {
-            kept.push(piece.to_string());
-        } else if kept.len() >= 2 && kept[kept.len() - 2] == VALUE_PLACEHOLDER {
-            kept.pop();
-        } else {
-            kept.push(VALUE_PLACEHOLDER.to_string());
-        }
+    let Some(pats) = patterns() else {
+        return String::new();
+    };
+    let mut pieces: Vec<(&str, bool)> = Vec::new();
+    let mut last = 0usize;
+    for m in pats.name_separators.find_iter(name) {
+        pieces.push((&name[last..m.start()], false));
+        pieces.push((&name[m.start()..m.end()], true));
+        last = m.end();
     }
-    let masked = kept.join("");
-    if has_code_word_letters(&masked) {
+    pieces.push((&name[last..], false));
+
+    let mut kept: Vec<&str> = Vec::new();
+    for (piece, is_sep) in pieces {
+        if is_sep || piece.is_empty() {
+            kept.push(piece);
+            continue;
+        }
+        if is_code_word(
+            piece,
+            WordPlace {
+                at_sentence_start: true,
+            },
+        ) {
+            kept.push(piece);
+            continue;
+        }
+        if kept.len() >= 2 && kept[kept.len() - 2] == VALUE_PLACEHOLDER {
+            kept.pop();
+            continue;
+        }
+        kept.push(VALUE_PLACEHOLDER);
+    }
+
+    let masked: String = kept.concat();
+    if has_code_word(&masked) {
         masked
     } else {
         String::new()
     }
-}
-
-// ---------------------------------------------------------------------------
-// TelemetryLeakPlaces.ts
-// ---------------------------------------------------------------------------
-
-fn read_cell(row: &Map<String, Value>, key: &str) -> String {
-    match row.get(key) {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Number(n)) => n.to_string(),
-        Some(Value::Bool(b)) => b.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn first_text(row: &Map<String, Value>, aliases: &[&str]) -> String {
-    for alias in aliases {
-        let text = read_cell(row, alias).trim().to_string();
-        if !text.is_empty() {
-            return text;
-        }
-    }
-    String::new()
-}
-
-fn read_line_number(value: &str) -> Option<u32> {
-    let line: u64 = value.trim().parse().ok()?;
-    (line > 0 && line < 10_000_000).then_some(line as u32)
-}
-
-fn read_clean_name(value: &str) -> String {
-    let cleaned: String = value
-        .chars()
-        .map(|c| {
-            if (c as u32) <= 0x1F || (c as u32) == 0x7F {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect();
-    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    utf16_prefix(&collapsed, MAX_TELEMETRY_LEAK_NAME_LENGTH).to_string()
-}
-
-/// `toLeakFilePath`.
-pub fn to_leak_file_path(value: &str) -> String {
-    if value.is_empty() {
-        return String::new();
-    }
-    let stripped = if value.len() >= 7 && value[..7].eq_ignore_ascii_case("file://") {
-        &value[7..]
-    } else {
-        value
-    };
-    normalize_path(stripped)
-        .map(|p| utf16_prefix(&p, MAX_TELEMETRY_LEAK_PATH_LENGTH).to_string())
-        .unwrap_or_default()
-}
-
-fn read_code_location(row: &Map<String, Value>) -> TelemetryLeakPlace {
-    let file_path = to_leak_file_path(&first_text(row, &["readFile1", "readFile2"]));
-    let raw_fn = read_clean_name(&first_text(row, &["readFunction1", "readFunction2"]));
-    let namespace = read_clean_name(&read_cell(row, "readNamespace"));
-    let function_name = if raw_fn.is_empty() {
-        String::new()
-    } else if !namespace.is_empty() && !raw_fn.starts_with(&namespace) {
-        read_clean_name(&format!("{namespace}.{raw_fn}"))
-    } else {
-        raw_fn
-    };
-    let line_number = read_line_number(&first_text(row, &["readLine1", "readLine2"]));
-    let scope_name = read_clean_name(&read_cell(row, "readScope"));
-    TelemetryLeakPlace {
-        frames: None,
-        file_path: (!file_path.is_empty()).then_some(file_path.clone()),
-        function_name: (!function_name.is_empty()).then_some(function_name),
-        line_number: (!file_path.is_empty()).then_some(line_number).flatten(),
-        span_name: None,
-        scope_name: (!scope_name.is_empty()).then_some(scope_name),
-        exception_type: None,
-        metric_name: None,
-        template: None,
-        page: None,
-        recorder_call: None,
-        record_count: 1,
-    }
-}
-
-/// `readOwnFrames`: extracts up to `MAX_TELEMETRY_LEAK_FRAMES` in-app frames from `readFrames` or
-/// `readStackTrace`.
-pub fn read_own_frames(row: &Map<String, Value>) -> Vec<TelemetryLeakFrame> {
-    let mut own: Vec<TelemetryLeakFrame> = Vec::new();
-    let parsed_frames = read_cell(row, "readFrames");
-    if !parsed_frames.is_empty() && parsed_frames != "[]" {
-        if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&parsed_frames) {
-            for item in items {
-                let Some(obj) = item.as_object() else {
-                    continue;
-                };
-                if obj.get("inApp").and_then(Value::as_bool) == Some(false) {
-                    continue;
-                }
-                let file_path = to_leak_file_path(
-                    obj.get("fileName")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                );
-                if file_path.is_empty() {
-                    continue;
-                }
-                let fn_name = read_clean_name(
-                    obj.get("functionName")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                );
-                let line_number = obj
-                    .get("lineNumber")
-                    .and_then(Value::as_u64)
-                    .filter(|&n| n > 0 && n < 10_000_000)
-                    .map(|n| n as u32);
-                own.push(TelemetryLeakFrame {
-                    file_path,
-                    function_name: (!fn_name.is_empty() && fn_name != "<anonymous>")
-                        .then_some(fn_name),
-                    line_number,
-                });
-                if own.len() >= MAX_TELEMETRY_LEAK_FRAMES {
-                    return own;
-                }
-            }
-        }
-    }
-
-    if own.is_empty() {
-        let stack_trace = read_cell(row, "readStackTrace");
-        if !stack_trace.is_empty() {
-            for frame in parse_stack_trace_all_languages(&stack_trace) {
-                if !frame.in_app {
-                    continue;
-                }
-                let file_path = to_leak_file_path(&frame.file_name);
-                if file_path.is_empty() {
-                    continue;
-                }
-                let fn_name = read_clean_name(&frame.function_name);
-                own.push(TelemetryLeakFrame {
-                    file_path,
-                    function_name: (!fn_name.is_empty() && fn_name != "<anonymous>")
-                        .then_some(fn_name),
-                    line_number: frame.line_number.filter(|&n| n > 0 && n < 10_000_000),
-                });
-                if own.len() >= MAX_TELEMETRY_LEAK_FRAMES {
-                    break;
-                }
-            }
-        }
-    }
-    own
-}
-
-/// `readLeakPlaceOfRow` + `readLeakPlaces`.
-pub fn read_leak_places<F>(
-    source: TelemetrySampleSource,
-    rows: &[Map<String, Value>],
-    location: &str,
-    custom_detectors: &[DataTypeDetector],
-    name_of: &F,
-) -> Vec<TelemetryLeakPlace>
-where
-    F: Fn(&str) -> String,
-{
-    let scanner = Scanner::new(ScannerOptions {
-        custom_detectors: custom_detectors.to_vec(),
-        ..ScannerOptions::default()
-    });
-    let template_of = |text: &str| build_telemetry_leak_template(text, &scanner, name_of);
-
-    let mut read: Vec<TelemetryLeakPlace> = Vec::new();
-    for row in rows {
-        let mut place = read_code_location(row);
-        match source {
-            TelemetrySampleSource::Logs => {
-                let tmpl = template_of(&read_cell(row, "readBody"));
-                place.template = (!tmpl.is_empty()).then_some(tmpl);
-            }
-            TelemetrySampleSource::Traces | TelemetrySampleSource::AiConversations => {
-                let span = template_of(&read_cell(row, "readName"));
-                place.span_name = (!span.is_empty()).then_some(span);
-            }
-            TelemetrySampleSource::Exceptions => {
-                let frames = read_own_frames(row);
-                if let Some(top) = frames.first() {
-                    place.file_path = Some(top.file_path.clone());
-                    if let Some(f) = top.function_name.as_ref() {
-                        place.function_name = Some(f.clone());
-                    }
-                    if let Some(line) = top.line_number {
-                        place.line_number = Some(line);
-                    }
-                }
-                if !frames.is_empty() {
-                    place.frames = Some(frames);
-                }
-                let exc_type = template_of(&read_clean_name(&read_cell(row, "readExceptionType")));
-                place.exception_type = (!exc_type.is_empty()).then_some(exc_type);
-                if location == "message" || location == "stackTrace" {
-                    let tmpl = template_of(&read_cell(row, "readMessage"));
-                    place.template = (!tmpl.is_empty()).then_some(tmpl);
-                }
-            }
-            TelemetrySampleSource::Metrics => {
-                let metric_name = read_cell(row, "readMetricName");
-                let is_key = location != METRIC_NAME_LOCATION
-                    && !metric_name.is_empty()
-                    && find_sensitive_values(&metric_name, &scanner).is_empty();
-                if is_key {
-                    let clean = read_clean_name(&metric_name);
-                    place.metric_name = (!clean.is_empty()).then_some(clean);
-                } else {
-                    let tmpl = template_of(&metric_name);
-                    place.template = (!tmpl.is_empty()).then_some(tmpl);
-                }
-            }
-            TelemetrySampleSource::RumLogs | TelemetrySampleSource::RumSpans => {
-                if source == TelemetrySampleSource::RumLogs {
-                    let tmpl = template_of(&read_cell(row, "readBody"));
-                    place.template = (!tmpl.is_empty()).then_some(tmpl);
-                } else {
-                    let span = template_of(&read_cell(row, "readName"));
-                    place.span_name = (!span.is_empty()).then_some(span);
-                }
-            }
-            TelemetrySampleSource::RumSessions => {
-                place.recorder_call = if location.starts_with(RUM_USER_DETAILS_PREFIX) {
-                    Some(RUM_IDENTIFY_CALL.to_string())
-                } else if is_rum_session_tag_location(Some(location)) {
-                    Some(RUM_SET_TAGS_CALL.to_string())
-                } else {
-                    None
-                };
-            }
-        }
-        if get_telemetry_leak_place_key(&place).is_some() {
-            read.push(place);
-        }
-    }
-
-    // Align templates of the same file:line.
-    let mut by_line: HashMap<String, Vec<String>> = HashMap::new();
-    for place in &read {
-        if let (Some(tmpl), Some(file), Some(line)) = (
-            place.template.as_deref(),
-            place.file_path.as_deref(),
-            place.line_number,
-        ) {
-            by_line
-                .entry(format!("{file}:{line}"))
-                .or_default()
-                .push(tmpl.to_string());
-        }
-    }
-    let aligned: HashMap<String, HashMap<String, String>> = by_line
-        .into_iter()
-        .map(|(line, list)| (line, align_telemetry_leak_templates(&list)))
-        .collect();
-
-    let mut merged: HashMap<String, TelemetryLeakPlace> = HashMap::new();
-    for mut place in read {
-        let line_key = match (place.file_path.as_deref(), place.line_number) {
-            (Some(file), Some(line)) => format!("{file}:{line}"),
-            _ => String::new(),
-        };
-        place.template = place.template.as_deref().and_then(|t| {
-            let candidate = aligned
-                .get(&line_key)
-                .and_then(|m| m.get(t))
-                .map(String::as_str)
-                .unwrap_or(t);
-            let proven = mask_unproven_words(candidate);
-            (!proven.is_empty()).then_some(proven)
-        });
-        place.span_name = place.span_name.as_deref().and_then(|s| {
-            let proven = mask_unproven_words(s);
-            (!proven.is_empty()).then_some(proven)
-        });
-        place.page = place.page.as_deref().and_then(|p| {
-            let proven = mask_unproven_words(p);
-            (!proven.is_empty()).then_some(proven)
-        });
-        place.metric_name = place.metric_name.as_deref().and_then(|m| {
-            let proven = mask_unproven_name_parts(m);
-            (!proven.is_empty()).then_some(proven)
-        });
-
-        let Some(key) = get_telemetry_leak_place_key(&place) else {
-            continue;
-        };
-        match merged.get_mut(&key) {
-            Some(existing) => existing.record_count += place.record_count,
-            None => {
-                merged.insert(key, place);
-            }
-        }
-    }
-
-    let mut out: Vec<TelemetryLeakPlace> = merged.into_values().collect();
-    out.sort_by_key(|a| std::cmp::Reverse(a.record_count));
-    out.truncate(MAX_PLACES_PER_TELEMETRY_LEAK);
-    out
 }
 
 #[cfg(test)]
@@ -1414,73 +763,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn template_builder_masks_sensitive_values_and_unproven_names() {
-        let scanner = Scanner::new(ScannerOptions::default());
-        let tmpl = build_telemetry_leak_template(
-            "Payment declined for Ada Lovelace with email ada@example.com",
-            &scanner,
-            &|id| {
-                if id == "email" {
-                    "Email address".to_string()
-                } else {
-                    id.to_string()
-                }
-            },
+    fn builds_templates_and_masks_values_json_and_kv() {
+        let name_of = |id: &str| match id {
+            "email-address" => "Email address".to_string(),
+            other => other.to_string(),
+        };
+        assert_eq!(
+            build_telemetry_leak_template("User alice@example.com signed up", &[], &name_of),
+            "User <Email address> signed up"
         );
-        assert!(!tmpl.contains("ada@example.com"));
-        let proven = mask_unproven_words(&tmpl);
-        assert!(!proven.contains("Ada"));
-        assert!(!proven.contains("Lovelace"));
-        assert!(proven.contains("Payment declined"));
+        assert_eq!(
+            build_telemetry_leak_template(
+                r#"{"msg":"signup failed","email":"alice@example.com","count":42}"#,
+                &[],
+                &name_of
+            ),
+            r#"{"count":<value>,"email":"<Email address>","msg":"signup failed"}"#
+        );
+        assert_eq!(
+            build_telemetry_leak_template(
+                "msg=signup email=alice@example.com customer=acme",
+                &[],
+                &name_of
+            ),
+            "msg=signup email=<Email address> customer=<value>"
+        );
     }
 
     #[test]
-    fn decide_telemetry_leak_fix_switches_strategy_past_three_places() {
-        let make_leak = |i: usize, masked: bool| TelemetryLeakFixLeak {
-            issue_id: "i1".to_string(),
-            data_store_id: "s1".to_string(),
-            check_id: "pii-in-telemetry".to_string(),
-            finding_id: Some(format!("f{i}")),
-            signal: TelemetryLeakSignal::Logs,
-            data_type_id: "email".to_string(),
-            data_type_name: "Email address".to_string(),
-            is_secret: false,
-            location: format!("attributes.user.email_{i}"),
-            key: Some(format!("user.email_{i}")),
-            is_masked_by_scrub_rule: masked,
-            handling: TelemetryLeakHandling::CallSite,
-            places: vec![TelemetryLeakPlace {
-                frames: None,
-                file_path: Some(format!("src/file_{i}.ts")),
-                function_name: None,
-                line_number: Some(10),
-                span_name: None,
-                scope_name: None,
-                exception_type: None,
-                metric_name: None,
-                template: None,
-                page: None,
-                recorder_call: None,
-                record_count: 1,
-            }],
-        };
-
-        let small = decide_telemetry_leak_fix(vec![make_leak(1, false), make_leak(2, false)]);
-        assert_eq!(small.strategy, TelemetryLeakFixStrategy::CallSites);
-
-        let mixed = decide_telemetry_leak_fix(vec![make_leak(1, false), make_leak(2, true)]);
+    fn aligns_templates_and_masks_unproven_words_and_metric_parts() {
+        let templates = vec![
+            "Payment declined for Ada".to_string(),
+            "Payment declined for Grace".to_string(),
+        ];
+        let aligned = align_telemetry_leak_templates(&templates);
         assert_eq!(
-            mixed.strategy,
-            TelemetryLeakFixStrategy::CallSitesAndRedactionStep
+            aligned.get("Payment declined for Ada").map(String::as_str),
+            Some("Payment declined for <value>")
         );
-        assert_eq!(mixed.redaction_keys, vec!["user.email_2"]);
-
-        let many = decide_telemetry_leak_fix(vec![
-            make_leak(1, false),
-            make_leak(2, false),
-            make_leak(3, false),
-            make_leak(4, false),
-        ]);
-        assert_eq!(many.strategy, TelemetryLeakFixStrategy::RedactionStep);
+        assert_eq!(
+            mask_unproven_words("Payment declined for Ada Lovelace"),
+            "Payment declined for <value>"
+        );
+        assert_eq!(
+            mask_unproven_words("Ticket reassigned to jdoe"),
+            "Ticket reassigned to <value>"
+        );
+        assert_eq!(
+            mask_unproven_words("田中さんの注文が失敗しました"),
+            "<value>の注文が失敗しました"
+        );
+        assert_eq!(
+            mask_unproven_name_parts("logins.ada_lovelace.count"),
+            "logins.<value>.count"
+        );
+        assert_eq!(
+            mask_unproven_name_parts("acme_payments_total"),
+            "<value>_payments_total"
+        );
     }
 }

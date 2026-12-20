@@ -892,12 +892,15 @@ pub async fn propose_scan_tuning_for_project(
                 project_id,
                 issue: None,
                 data_store_id: None,
+                group_id: None,
                 kind: ProposalKind::TurnOffDataType,
                 change: &change,
                 work: &work,
                 verdict,
                 risk_score: Some(candidate.findings.min(100) as i64),
                 now,
+                code_tasks: None,
+                clouds: None,
             },
         )
         .await
@@ -1007,12 +1010,15 @@ pub async fn propose_scan_tuning_for_project(
                 project_id,
                 issue: None,
                 data_store_id: Some(*store_uuid),
+                group_id: None,
                 kind: ProposalKind::AddScanExclusion,
                 change: &change,
                 work: &work,
                 verdict,
                 risk_score: Some(candidate.findings.min(100) as i64),
                 now,
+                code_tasks: None,
+                clouds: None,
             },
         )
         .await

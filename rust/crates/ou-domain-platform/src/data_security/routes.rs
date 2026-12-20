@@ -414,6 +414,7 @@ route!(
         AiInput {
             service: &call.service,
             pool: &call.pool,
+            code_tasks: call.code_tasks.as_deref(),
         }
         .read(
             call.project_id,

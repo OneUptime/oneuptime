@@ -14,6 +14,8 @@ use axum::body::Bytes;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
+use ou_ai::code_task::CodeTaskApiState;
+use ou_ai::ProjectLlm;
 use ou_base_api::router::route_error_answer;
 use ou_database_agent::js::is_js_uuid;
 use ou_db_ch::ClickHouseClient;
@@ -57,6 +59,10 @@ pub(crate) struct Call {
     pub(crate) dashboard: DashboardUrl,
     /// The clouds this server reaches (for reading S3 server access logs, etc.).
     pub(crate) clouds: Option<Arc<Clouds>>,
+    /// Code tasks API state (for Code PR tasks, repo ranking, declared code lookup).
+    pub(crate) code_tasks: Option<Arc<CodeTaskApiState>>,
+    /// Project LLM client (for Explain with AI and other AI routes).
+    pub(crate) project_llm: Option<Arc<dyn ProjectLlm>>,
 }
 
 impl Call {
@@ -113,6 +119,8 @@ impl Call {
                 state.config.host.trim(),
             ),
             clouds: state.clouds.clone(),
+            code_tasks: state.code_tasks.clone(),
+            project_llm: state.project_llm.clone(),
         })
     }
 

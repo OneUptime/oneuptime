@@ -59,7 +59,11 @@ pub fn is_taken(action: PlaybookAction) -> bool {
             | PlaybookAction::PageOnCall
             | PlaybookAction::DeclareIncident
             | PlaybookAction::PostStatusPageAnnouncement
+            | PlaybookAction::RunRunbook
+            | PlaybookAction::PreserveEvidence
+            | PlaybookAction::FixWithAi
             | PlaybookAction::EmailPeople
+            | PlaybookAction::NotifyDataStoreOwners
             | PlaybookAction::PostToSlack
             | PlaybookAction::PostToMicrosoftTeams
             | PlaybookAction::BlockAddress
@@ -213,6 +217,8 @@ pub struct CaseRow {
     pub first_detected_at: Option<DateTime<Utc>>,
     /// When its last detection was.
     pub last_detected_at: Option<DateTime<Utc>>,
+    /// When the case was created.
+    pub created_at: Option<DateTime<Utc>>,
 }
 
 /// The texts of a stored list.
@@ -240,7 +246,8 @@ pub async fn read_case(
         r#"SELECT "caseNumberWithPrefix", "title", "description", "source", "groupingKey",
                   "securityCaseStatusId", "securityCasePriorityId", "entities",
                   "detectionCount"::bigint AS "detections", "assignedToUserId", "assignedToTeamId",
-                  "incidentId", "mitreTactics", "mitreTechniques", "firstDetectedAt", "lastDetectedAt"
+                  "incidentId", "mitreTactics", "mitreTechniques", "firstDetectedAt", "lastDetectedAt",
+                  "createdAt"
            FROM "SecurityCase" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
     .bind(case_id)
@@ -287,6 +294,7 @@ pub async fn read_case(
             mitre_techniques: texts_of(json("mitreTechniques")),
             first_detected_at: date("firstDetectedAt"),
             last_detected_at: date("lastDetectedAt"),
+            created_at: date("createdAt"),
         }
     }))
 }
@@ -305,7 +313,11 @@ pub async fn execute(context: &StepContext<'_>) -> Outcome {
         PlaybookAction::PageOnCall => context.page_on_call().await,
         PlaybookAction::DeclareIncident => context.declare_incident().await,
         PlaybookAction::PostStatusPageAnnouncement => context.post_status_page_announcement().await,
+        PlaybookAction::RunRunbook => context.run_runbook().await,
+        PlaybookAction::PreserveEvidence => context.preserve_evidence().await,
+        PlaybookAction::FixWithAi => context.fix_with_ai().await,
         PlaybookAction::EmailPeople => context.email_people().await,
+        PlaybookAction::NotifyDataStoreOwners => context.notify_data_store_owners().await,
         PlaybookAction::PostToSlack => context.post_to_channel(WorkspaceType::Slack).await,
         PlaybookAction::PostToMicrosoftTeams => {
             context.post_to_channel(WorkspaceType::MicrosoftTeams).await

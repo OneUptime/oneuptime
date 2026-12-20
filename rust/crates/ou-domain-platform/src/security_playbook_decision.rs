@@ -5,33 +5,34 @@
 //! The decision is one compare-and-set from Waiting for Approval on the run's status and its step
 //! results, so two decisions at once decide once - the second is told the first's - and an undo
 //! written while the run waited is never written over. It is recorded on the step (who, when,
-//! the targets kept), on the case's timeline with where it was made, and an approval queues the
-//! run. Every copy of the step's approval message then says who decided
-//! ([`WorkspaceMessaging::refresh_playbook_approvals`]).
+//! the targets kept), in the project's audit log, and on the case's timeline with where it was
+//! made; an approval queues the run; every copy of the step's approval message is refreshed
+//! ([`WorkspaceMessaging::refresh_playbook_approvals`]); and OneUptime AI is nudged to take its
+//! next look at the case (`SecurityCaseResponseNudge.lookNow`).
 //!
 //! A press from chat ([`PlatformPlaybookApprovalPresses`]) is decided only when everything about
 //! it holds, as Node held it: the member may change playbook runs and read the case, the step
 //! still waits on what the message showed (its id and the digest of what it proposed), and
 //! approving takes somebody other than whoever started the run. Everything else is answered
 //! with what to do instead.
-//!
-//! Not here: the audit log's entry of the change and OneUptime AI's second look at a case whose
-//! step it asked about (`SecurityCaseResponseNudge.lookNow`).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
-use ou_db_pg::{DatabaseRequestType, PgService};
+use ou_db_pg::{find_table, DatabaseRequestType, InteractionProps, PgService};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::member_name;
 use ou_notifications::chat_members::{read_as_member, ChatRecordKind, ChatRefusal};
 use ou_notifications::playbook_approval::{
-    action_of, read_run_approval, target_field, ApprovalAnswer, ApprovalPress, ApproveSomeForm,
-    FormTarget, PlaybookApprovalPresses, PressOutcome, RunApproval, Standing, StoredRun, REJECT,
-    SUBMIT_APPROVE_SOME, VIEW_APPROVE_SOME,
+    action_of, action_title, read_run_approval, target_field, word_action_markdown,
+    word_proposed_target_label, ApprovalAnswer, ApprovalPress, ApproveSomeForm, FormTarget,
+    PlaybookApprovalEvidenceReader, PlaybookApprovalPresses, PressOutcome, RunApproval, Standing,
+    StoredRun, REJECT, SUBMIT_APPROVE_SOME, VIEW_APPROVE_SOME,
 };
 use ou_notifications::workspace_message_time;
 use ou_workers::queues::QueueName;
@@ -40,8 +41,12 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::caller::principal_of;
+use crate::security_case_ai_hold::ACTIVE_AI_RESPONSE_STATES;
 use crate::security_data::SELF_APPROVAL_REFUSED_MESSAGE;
+use crate::security_data_hooks::network_address_block;
 use crate::security_data_hooks::security_case::RUN_PLAYBOOK_JOB_NAME;
+use crate::security_protected_addresses::ProtectedAddresses;
+use crate::security_threat_intel_lookup::find_active_indicators_by_values;
 use crate::PlatformError;
 
 /// `RUN_NOT_FOUND_MESSAGE`.
@@ -86,6 +91,142 @@ pub struct StepDecision<'a> {
     pub expected: Option<(&'a str, &'a str)>,
     /// Where it was decided, when not in OneUptime: "Slack", "Microsoft Teams".
     pub from: Option<&'a str>,
+    /// Optional hooked `PgService` and caller `InteractionProps` to record the Update in the
+    /// project's audit log (`SecurityPlaybookRunDecision.recordInAuditLog`).
+    pub audit: Option<(&'a PgService, &'a InteractionProps)>,
+}
+
+/// Nudges OneUptime AI to look at `case_id` again within a minute if it is actively working the
+/// case (`SecurityCaseResponseNudge.lookNow`). Hookless, never fails the caller.
+pub async fn nudge_ai_look_now(pool: &PgPool, project_id: Uuid, case_id: Uuid) {
+    if let Err(error) = sqlx::query(
+        r#"UPDATE "SecurityCase"
+           SET "aiNextLookAt" = NOW()
+           WHERE "_id" = $1
+             AND "projectId" = $2
+             AND "aiResponseState" = ANY($3)
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(case_id)
+    .bind(project_id)
+    .bind(&ACTIVE_AI_RESPONSE_STATES[..])
+    .execute(pool)
+    .await
+    {
+        tracing::error!(
+            case_id = %case_id,
+            error = %error,
+            "SecurityCaseResponseNudge: could not ask OneUptime AI to look at case again"
+        );
+    }
+}
+
+/// Security-domain evidence reader for Slack/Teams playbook approval messages
+/// (`SecurityPlaybookApprovalReader.readThreatIntelValues` & `readNotOwnAddresses`).
+#[derive(Clone)]
+pub struct PlatformPlaybookApprovalEvidenceReader {
+    clickhouse: Option<ClickHouseClient>,
+    protected_addresses: Arc<ProtectedAddresses>,
+}
+
+impl std::fmt::Debug for PlatformPlaybookApprovalEvidenceReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlatformPlaybookApprovalEvidenceReader")
+            .field("has_clickhouse", &self.clickhouse.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PlatformPlaybookApprovalEvidenceReader {
+    /// Builds an evidence reader backed by ClickHouse (for threat intel) and `protected_addresses`
+    /// (for checking whether proposed block addresses belong to the project).
+    pub fn new(
+        clickhouse: Option<ClickHouseClient>,
+        protected_addresses: Arc<ProtectedAddresses>,
+    ) -> Self {
+        Self {
+            clickhouse,
+            protected_addresses,
+        }
+    }
+}
+
+#[async_trait]
+impl PlaybookApprovalEvidenceReader for PlatformPlaybookApprovalEvidenceReader {
+    async fn threat_intel_values(
+        &self,
+        project_id: Uuid,
+        entity_values: &[String],
+        limit: usize,
+    ) -> Vec<String> {
+        let Some(ref ch) = self.clickhouse else {
+            return Vec::new();
+        };
+        if entity_values.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let lookup_values: Vec<String> = entity_values
+            .iter()
+            .map(|v| v.trim().to_lowercase())
+            .filter(|v| !v.is_empty())
+            .collect();
+        if lookup_values.is_empty() {
+            return Vec::new();
+        }
+        let indicators = match find_active_indicators_by_values(
+            ch,
+            &project_id.to_string(),
+            &lookup_values,
+            Utc::now(),
+        )
+        .await
+        {
+            Ok(indicators) => indicators,
+            Err(error) => {
+                tracing::error!(
+                    project_id = %project_id,
+                    error = %error,
+                    "SecurityPlaybookApprovalReader: could not ask threat intel about a case"
+                );
+                return Vec::new();
+            }
+        };
+        let known: HashSet<String> = indicators
+            .iter()
+            .map(|ind| ind.matched_value().trim().to_lowercase())
+            .collect();
+        entity_values
+            .iter()
+            .filter(|val| known.contains(&val.trim().to_lowercase()))
+            .take(limit)
+            .map(|val| val.trim().to_owned())
+            .collect()
+    }
+
+    async fn not_own_addresses(
+        &self,
+        project_id: Uuid,
+        proposed_values: &[String],
+        limit: usize,
+    ) -> Vec<String> {
+        let mut not_own = Vec::new();
+        for value in proposed_values {
+            if not_own.len() >= limit {
+                break;
+            }
+            let Some(block) = network_address_block::parse(value) else {
+                continue;
+            };
+            let check = self
+                .protected_addresses
+                .find_protection(project_id, &block)
+                .await;
+            if check.protection.is_none() && check.unread_sources.is_empty() {
+                not_own.push(value.clone());
+            }
+        }
+        not_own
+    }
 }
 
 /// What a decision came to.
@@ -423,13 +564,21 @@ pub async fn decide_step(
         ));
     }
 
+    if let Some((service, props)) = decision.audit {
+        if let Some(table) = find_table("SecurityPlaybookRun") {
+            service
+                .record_update_in_audit_log(table, decision.run_id, decision.project_id, props)
+                .await;
+        }
+    }
+
     let case_id: Option<Uuid> = row.try_get("securityCaseId").map_err(internal)?;
     let playbook_name: Option<String> = row.try_get("playbookName").map_err(internal)?;
     if let Some(case_id) = case_id {
         let line = approval_decided_markdown(
             playbook_name.as_deref().unwrap_or_default(),
             index + 1,
-            action,
+            action_title(action),
             decision.approved,
             if targets.is_some() {
                 kept.as_slice()
@@ -502,6 +651,12 @@ pub async fn decide_step(
         });
     }
 
+    // A step OneUptime AI asked about, decided: nudge it to take its next look now
+    // (`SecurityCaseResponseNudge.lookNow`).
+    if let Some(case_id) = case_id {
+        nudge_ai_look_now(pool, decision.project_id, case_id).await;
+    }
+
     Ok(StepDecided {
         status: new_status,
         kept,
@@ -516,8 +671,8 @@ async fn read_approval(
     step_index: u32,
 ) -> Result<Option<RunApproval>, sqlx::Error> {
     let Some(row) = sqlx::query(
-        r#"SELECT "securityCaseId", "status", "steps", "stepResults", "triggeredByUserId",
-                  "playbookName"
+        r#"SELECT "securityCaseId", "securityPlaybookId", "securityAutomaticResponsePolicyId",
+                  "trigger", "status", "steps", "stepResults", "triggeredByUserId", "playbookName"
            FROM "SecurityPlaybookRun"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -529,6 +684,7 @@ async fn read_approval(
         return Ok(None);
     };
     let status: Option<String> = row.try_get("status")?;
+    let trigger: Option<String> = row.try_get("trigger")?;
     let steps: Option<Value> = row.try_get("steps")?;
     let results: Option<Value> = row.try_get("stepResults")?;
     let playbook_name: Option<String> = row.try_get("playbookName")?;
@@ -538,6 +694,9 @@ async fn read_approval(
             project_id,
             run_id,
             security_case_id: row.try_get("securityCaseId")?,
+            security_playbook_id: row.try_get("securityPlaybookId")?,
+            automatic_response_policy_id: row.try_get("securityAutomaticResponsePolicyId")?,
+            trigger: trigger.as_deref().unwrap_or_default(),
             status: status.as_deref().unwrap_or_default(),
             steps: steps.as_ref().unwrap_or(&null),
             step_results: results.as_ref().unwrap_or(&null),
@@ -714,21 +873,38 @@ impl PlaybookApprovalPresses for PlatformPlaybookApprovalPresses {
         }
         let proposed: Vec<String> = read.proposed().into_iter().map(str::to_owned).collect();
         if press.action_id == VIEW_APPROVE_SOME {
+            let connection_name: Option<String> = match read.connection_id {
+                Some(conn_id) => sqlx::query_scalar::<_, Option<String>>(
+                    r#"SELECT "name" FROM "SecurityEventConnection"
+                       WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+                )
+                .bind(conn_id)
+                .bind(round.project_id)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten()
+                .flatten()
+                .filter(|n| !n.trim().is_empty()),
+                None => None,
+            };
+            let form_targets: Vec<FormTarget> = read
+                .targets
+                .iter()
+                .filter(|t| t.get("state").and_then(Value::as_str) == Some("Proposed"))
+                .filter_map(|t| {
+                    let value = t.get("value").and_then(Value::as_str)?;
+                    let reason = t.get("reason").and_then(Value::as_str);
+                    Some(FormTarget {
+                        label: word_proposed_target_label(value, reason),
+                        value: value.to_owned(),
+                    })
+                })
+                .collect();
             return PressOutcome::ShowForm(ApproveSomeForm {
                 round: read.round.clone(),
-                action: FeedMarkdown::builder()
-                    .lit("**")
-                    .text(&read.action)
-                    .lit("**")
-                    .build()
-                    .to_string(),
-                targets: proposed
-                    .iter()
-                    .map(|value| FormTarget {
-                        label: value.clone(),
-                        value: value.clone(),
-                    })
-                    .collect(),
+                action: word_action_markdown(&read.action, connection_name.as_deref()),
+                targets: form_targets,
             });
         }
         // The boxes left ticked, of the targets the step proposes now - the ones the form
@@ -757,6 +933,7 @@ impl PlaybookApprovalPresses for PlatformPlaybookApprovalPresses {
                 targets: kept.as_deref(),
                 expected: Some((round.step_id.as_str(), round.targets_digest.as_str())),
                 from: Some(press.pressed_in.display_name()),
+                audit: Some((self.service.as_ref(), &member.props)),
             },
         )
         .await;

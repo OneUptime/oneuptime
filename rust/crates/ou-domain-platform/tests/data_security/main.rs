@@ -9,6 +9,7 @@ mod evaluation;
 mod group_naming;
 mod grouping;
 mod owners;
+mod partial_jobs_live;
 mod production_review;
 mod registry;
 mod rules;

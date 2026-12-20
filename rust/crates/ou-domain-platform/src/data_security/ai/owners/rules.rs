@@ -537,6 +537,7 @@ async fn propose_rules(
                 project_id,
                 issue: None,
                 data_store_id: None,
+                group_id: None,
                 kind: ProposalKind::CreateOwnerRule,
                 change: &change,
                 work: &work,
@@ -544,6 +545,8 @@ async fn propose_rules(
                 // A rule for more stores waits ahead of one for fewer.
                 risk_score: Some(i64::try_from(matching.len().min(100)).unwrap_or(100)),
                 now,
+                code_tasks: None,
+                clouds: None,
             },
         )
         .await?;

@@ -21,10 +21,10 @@ use ou_ai::governance::{
     AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_REQUEST_FEATURE,
     AI_DATA_SECURITY_FIELD_SUGGESTION_FEATURE, AI_DATA_SECURITY_FINDING_VERDICTS_FEATURE,
     AI_DATA_SECURITY_IMPACT_ASSESSMENT_FEATURE, AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE,
-    AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE, AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE,
-    AI_DATA_SECURITY_RECORD_DRAFT_FEATURE, AI_DATA_SECURITY_RECORD_DRAFT_REQUEST_FEATURE,
-    AI_DATA_SECURITY_RULE_DRAFT_FEATURE, AI_DATA_SECURITY_SCRUB_RULES_FEATURE,
-    AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
+    AI_DATA_SECURITY_ISSUE_EXPLANATION_FEATURE, AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE,
+    AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE, AI_DATA_SECURITY_RECORD_DRAFT_FEATURE,
+    AI_DATA_SECURITY_RECORD_DRAFT_REQUEST_FEATURE, AI_DATA_SECURITY_RULE_DRAFT_FEATURE,
+    AI_DATA_SECURITY_SCRUB_RULES_FEATURE, AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
 };
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_db_pg::DbError;
@@ -39,11 +39,13 @@ pub enum Feature {
     JudgeFindings,
     /// OneUptime AI's analysis of an issue that opened (`AnalyzeIssue`).
     AnalyzeIssue,
+    /// A person asked to explain/analyze an issue (`ExplainIssue`).
+    ExplainIssue,
     /// Who owns a store that has no owners (`ProposeStoreOwners`).
     ProposeStoreOwners,
     /// A group of issues one mistake made, named (`NameIssueGroup`).
     NameIssueGroup,
-    /// Writing scrub rules for a telemetry issue (`WriteScrubRules`).
+    /// Scrub rules written for telemetry findings Scrub It cannot cover (`WriteScrubRules`).
     WriteScrubRules,
     /// OneUptime AI's read of a pull request's Sensitive data section (`ReviewPullRequests`).
     ReviewPullRequests,
@@ -75,6 +77,7 @@ impl Feature {
             Self::SuggestFieldTypes => AI_DATA_SECURITY_FIELD_SUGGESTION_FEATURE,
             Self::JudgeFindings => AI_DATA_SECURITY_FINDING_VERDICTS_FEATURE,
             Self::AnalyzeIssue => AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE,
+            Self::ExplainIssue => AI_DATA_SECURITY_ISSUE_EXPLANATION_FEATURE,
             Self::ProposeStoreOwners => AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
             Self::NameIssueGroup => AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE,
             Self::WriteScrubRules => AI_DATA_SECURITY_SCRUB_RULES_FEATURE,
@@ -100,6 +103,7 @@ impl Feature {
             Self::SuggestFieldTypes | Self::ProposeStoreOwners | Self::NameIssueGroup => true,
             Self::JudgeFindings
             | Self::AnalyzeIssue
+            | Self::ExplainIssue
             | Self::WriteScrubRules
             | Self::ReviewPullRequests
             | Self::DraftRecord

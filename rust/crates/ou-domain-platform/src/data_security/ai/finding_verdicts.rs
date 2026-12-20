@@ -1782,12 +1782,15 @@ pub async fn judge_findings_for_store(
                     project_id,
                     issue: None,
                     data_store_id: Some(data_store_id),
+                    group_id: None,
                     kind: ProposalKind::ConfirmFindings,
                     change: &change,
                     work: &judge,
                     verdict,
                     risk_score: Some(0),
                     now,
+                    code_tasks: None,
+                    clouds: None,
                 },
             )
             .await

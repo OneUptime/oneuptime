@@ -12,13 +12,15 @@
 //! - every line resting on such a fact is left out too, and said instead by what they may not
 //!   read - so a person who cannot read a store's access does not see it in the owners' email.
 
-use super::analysis::StoredAnalysis;
-use super::facts::{analysis_view, AnalysisView, Fact, FactBody, FactSource};
+use super::analysis::{is_project_ai_enabled, read_stored, StoredAnalysis};
+use super::facts::{analysis_view_at, AnalysisView, Fact, FactBody, FactSource, PARTS};
 use super::input::is_valid_uuid;
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
+use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -410,6 +412,36 @@ pub async fn read_issue(
     )
 }
 
+/// `DataSecurityIssueAnalysisReader.read`: the analysis of an issue as the reader may read it, or
+/// `None` when the issue keeps none or the project's AI is off. An issue the reader may not read
+/// returns `DbError::NotFound("Issue not found.")`.
+pub async fn read(
+    service: &PgService,
+    pool: &PgPool,
+    project_id: Uuid,
+    issue_id: Uuid,
+    props: &InteractionProps,
+) -> Result<Option<AnalysisView>, DbError> {
+    let data_store_id = read_issue(service, project_id, issue_id, props)
+        .await
+        .ok_or_else(|| DbError::NotFound("Issue not found.".to_string()))?;
+    if !is_project_ai_enabled(pool, project_id)
+        .await
+        .map_err(|error| DbError::Database(error.to_string()))?
+    {
+        return Ok(None);
+    }
+    let stored = read_stored(pool, project_id, issue_id)
+        .await
+        .map_err(|error| DbError::Database(error.to_string()))?;
+    match stored {
+        Some(stored) => Ok(Some(
+            view_for(service, project_id, data_store_id, &stored, props).await,
+        )),
+        None => Ok(None),
+    }
+}
+
 /// `viewFor`: a kept analysis as the reader may read it.
 pub async fn view_for(
     service: &PgService,
@@ -426,7 +458,40 @@ pub async fn view_for(
         props,
     )
     .await;
-    analysis_view(&stored.record, &readable)
+    analysis_view_at(&stored.record, &readable, stored.analyzed_at)
+}
+
+/// `DataSecurityIssueAnalysisReader.toMarkdown`: the analysis as Markdown for `/explain`.
+pub fn to_markdown(view: &AnalysisView) -> String {
+    let mut parts: Vec<MarkdownText> = vec![FeedMarkdown::template(
+        &["**OneUptime AI's verdict: ", ".**"],
+        &[MarkdownArg::Text(view.verdict.title())],
+    )];
+    for part in PARTS {
+        let title = part.title();
+        if let Some(line) = view.lines.get(&part) {
+            parts.push(FeedMarkdown::template(
+                &["**", ":** ", ""],
+                &[MarkdownArg::Text(title), MarkdownArg::Text(&line.text)],
+            ));
+        } else if let Some(hidden) = view.hidden_lines.get(&part).filter(|h| !h.is_empty()) {
+            let source_args: Vec<MarkdownArg<'_>> = hidden
+                .iter()
+                .map(|source| MarkdownArg::Text(source.hidden_title()))
+                .collect();
+            let sources = FeedMarkdown::join(&source_args, ", ");
+            parts.push(FeedMarkdown::template(
+                &[
+                    "**",
+                    ":** hidden, because it rests on what you may not read: ",
+                    ".",
+                ],
+                &[MarkdownArg::Text(title), MarkdownArg::Markdown(&sources)],
+            ));
+        }
+    }
+    let part_args: Vec<MarkdownArg<'_>> = parts.iter().map(MarkdownArg::Markdown).collect();
+    FeedMarkdown::join(&part_args, "\n\n").as_str().to_string()
 }
 
 /// `WorkspaceActionAuthorization.getProjectMemberProps`: what a person may do in the project

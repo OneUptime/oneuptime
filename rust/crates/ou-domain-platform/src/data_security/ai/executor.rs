@@ -22,7 +22,9 @@ use super::data_types::discover_data_types_for_project;
 use super::engine::evaluate_issue;
 use super::field_suggestion::suggest_fields_for_store;
 use super::finding_verdicts::judge_findings_for_store;
+use super::group_fix_proof::prove_for_project;
 use super::group_naming::name_groups;
+use super::group_proposals::propose_for_groups;
 use super::jobs::{
     automatic_ai_projects, queue_data_type_discovery, queue_record_drafting,
     queue_store_owner_proposals, DECIDE_DATA_TYPES_SCHEDULE, DISCOVER_DATA_TYPES_JOB,
@@ -51,6 +53,7 @@ use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutio
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -103,7 +106,7 @@ impl DataSecurityAiExecutor {
         self
     }
 
-    /// Reaches Code's repositories and tasks through `code_tasks`.
+    /// Reads repositories, CODEOWNERS, declared code, and enqueues Code tasks through `code_tasks`.
     pub fn with_code_tasks(mut self, code_tasks: Arc<CodeTaskApiState>) -> Self {
         self.code_tasks = Some(code_tasks);
         self
@@ -127,8 +130,7 @@ pub fn register_executors(
     register_executors_with_code_tasks(registry, deps, llm, None);
 }
 
-/// Registers [`DataSecurityAiExecutor`] for each of [`JOBS`], with Code task support for
-/// telemetry leak code-fix proposals.
+/// Registers [`DataSecurityAiExecutor`] for each of [`JOBS`] with optional [`CodeTaskApiState`].
 pub fn register_executors_with_code_tasks(
     registry: &mut DomainExecutorRegistry,
     deps: &ExecutorDeps,
@@ -203,6 +205,7 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                 let evaluation = evaluate_issue(
                     &self.deps,
                     self.llm.as_ref(),
+                    self.code_tasks.as_deref(),
                     project_id,
                     issue_id,
                     Utc::now(),
@@ -268,12 +271,15 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                     service: &self.deps.service,
                     pool: &self.deps.pool,
                     clickhouse: self.deps.clickhouse.as_ref(),
+                    code_tasks: self.code_tasks.as_deref(),
                 };
                 let now = Utc::now();
                 let outcome = grouper
                     .group_project(project_id, now)
                     .await
                     .map_err(HandlerError::Failed)?;
+                // 7. Prove any applied group fixes whose issues were closed by them.
+                let proven = prove_for_project(&self.deps.pool, project_id, now).await;
                 // OneUptime AI names each open group whose name is not of its facts as they are
                 // now, while the project's AI works on its Data Security issues.
                 let named = name_groups(
@@ -284,10 +290,23 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                     now,
                 )
                 .await;
+                // Propose fixes for open groups, changed groups first.
+                let changed: HashSet<Uuid> = outcome.changed_group_ids.iter().copied().collect();
+                let mut prioritized = outcome.open_group_ids.clone();
+                prioritized.sort_by_key(|id| !changed.contains(id));
+                let proposed = propose_for_groups(
+                    &self.deps,
+                    self.code_tasks.as_deref(),
+                    self.clouds.as_deref(),
+                    project_id,
+                    &prioritized,
+                    now,
+                )
+                .await;
                 Ok(done(
                     count(outcome.open_groups),
                     format!(
-                        "Project {project_id}: {} open groups, {} made, {} changed, {} deleted, {} issues moved, {named} named",
+                        "Project {project_id}: {} open groups, {} made, {} changed, {} deleted, {} issues moved, {proven} proven, {named} named, {proposed} proposed",
                         outcome.open_groups,
                         outcome.created,
                         outcome.updated,
@@ -324,6 +343,7 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                 let outcome = propose_store_owners(
                     &self.deps,
                     self.llm.as_ref(),
+                    self.code_tasks.as_deref(),
                     project_id,
                     id_in(&ctx.payload, "cloudConnectionId"),
                     Utc::now(),

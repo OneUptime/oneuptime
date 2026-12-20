@@ -8,8 +8,9 @@
 
 use serde_json::{Map, Value};
 
-use super::js::{is_ascii_digits, js_len, js_trim};
+use super::js::{is_ascii_digits, js_len, js_lower, js_trim};
 use super::log_line::cut_text;
+use crate::normalized_event::NormalizedEvent;
 
 /// What a scrub rule leaves in place of what it hides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -64,6 +65,35 @@ impl ScrubbedAddressPlace {
     }
 }
 
+/// The rules of a place's record (`ScrubbedAddressSignal`): log rules for a log line, trace
+/// rules for a span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScrubbedAddressSignal {
+    /// Log scrub rules.
+    Log,
+    /// Trace scrub rules.
+    Trace,
+}
+
+impl ScrubbedAddressSignal {
+    /// Node's value (`"log"` or `"trace"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Log => "log",
+            Self::Trace => "trace",
+        }
+    }
+}
+
+/// `getSignalOfScrubbedAddressPlace`.
+pub fn get_signal_of_scrubbed_address_place(place: ScrubbedAddressPlace) -> ScrubbedAddressSignal {
+    if place == ScrubbedAddressPlace::SpanAttributes {
+        ScrubbedAddressSignal::Trace
+    } else {
+        ScrubbedAddressSignal::Log
+    }
+}
+
 /// What a rule left where an address was, in the one spelling the scan resolves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScrubbedAddress {
@@ -81,6 +111,10 @@ pub enum ScrubbedAddressRole {
     /// `targetIp`.
     Target,
 }
+
+/// Both address roles, in Node's order (`SCRUBBED_ADDRESS_ROLES`).
+pub const SCRUBBED_ADDRESS_ROLES: [ScrubbedAddressRole; 2] =
+    [ScrubbedAddressRole::Principal, ScrubbedAddressRole::Target];
 
 /// The attributes one address's marker is made of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,8 +189,20 @@ pub fn is_scrub_hash_token(text: &str) -> bool {
         || (text.len() == SCRUB_HASH_TOKEN_PREFIX.len() + 9 && is_hash_token_at(text, 0, 8))
 }
 
+/// Whether `text` is a Hash rule's token of today's form (`[HASHED:` and 16 lowercase hex
+/// characters, `SCRUB_HASH_TOKEN_PATTERN`).
+pub fn is_current_scrub_hash_token(text: &str) -> bool {
+    text.len() == SCRUB_HASH_TOKEN_PREFIX.len() + 17 && is_hash_token_at(text, 0, 16)
+}
+
+/// `isAddressVaultToken`: whether what a rule left is a token the address vault can name the
+/// address behind (`Hashed` and today's 16-hex token form).
+pub fn is_address_vault_token(kind: ScrubbedAddressKind, value: &str) -> bool {
+    kind == ScrubbedAddressKind::Hashed && is_current_scrub_hash_token(value)
+}
+
 /// A Hash rule's token of today's form (16 hex characters), anywhere in a text.
-pub(crate) fn find_hash_token(text: &str) -> Option<&str> {
+pub fn find_hash_token(text: &str) -> Option<&str> {
     let mut from = 0;
 
     while let Some(found) = text.get(from..)?.find(SCRUB_HASH_TOKEN_PREFIX) {
@@ -170,6 +216,31 @@ pub(crate) fn find_hash_token(text: &str) -> Option<&str> {
     }
 
     None
+}
+
+/// Every Hash rule token of today's form (`[HASHED:<16hex>]`) in `text`, in order.
+pub fn find_all_hash_tokens(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut from = 0;
+    let token_len = SCRUB_HASH_TOKEN_PREFIX.len() + 17;
+
+    while let Some(found) = text
+        .get(from..)
+        .and_then(|rest| rest.find(SCRUB_HASH_TOKEN_PREFIX))
+    {
+        let start = from + found;
+
+        if is_hash_token_at(text, start, 16) {
+            if let Some(tok) = text.get(start..start + token_len) {
+                tokens.push(tok.to_owned());
+            }
+            from = start + token_len;
+        } else {
+            from = start + 1;
+        }
+    }
+
+    tokens
 }
 
 /// Whether a text holds a Hash rule's token anywhere, in either form.
@@ -298,6 +369,126 @@ pub fn mark_address_scrubbed(
     );
 }
 
+/// `nameAddressScrubRule`: stamps the project's rule that hid an address, by its id and its name.
+pub fn name_address_scrub_rule(
+    attributes: &mut Map<String, Value>,
+    role: ScrubbedAddressRole,
+    rule_id: &str,
+    rule_name: &str,
+) {
+    let keys = scrubbed_address_attributes(role);
+    let id = js_trim(rule_id);
+    if id.is_empty() {
+        return;
+    }
+    attributes.insert(keys.rule_id.to_owned(), Value::String(id.to_owned()));
+    let name = js_trim(rule_name);
+    if !name.is_empty() {
+        let stored = if js_len(name) > 255 {
+            cut_text(name, 255)
+        } else {
+            name.to_owned()
+        };
+        attributes.insert(keys.rule.to_owned(), Value::String(stored));
+    } else {
+        attributes.remove(keys.rule);
+    }
+}
+
+/// `clearAddressScrubbed`: clears the role's scrubbed-address marker attributes once the address
+/// is known.
+pub fn clear_address_scrubbed(attributes: &mut Map<String, Value>, role: ScrubbedAddressRole) {
+    let keys = scrubbed_address_attributes(role);
+    attributes.remove(keys.hidden);
+    attributes.remove(keys.scrubbed);
+    attributes.remove(keys.scrubbed_in);
+    attributes.remove(keys.rule_id);
+    attributes.remove(keys.rule);
+}
+
+/// A project's scrub rule, as the scans read one (`AddressScrubRule`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressScrubRule {
+    /// The rule's id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Its pattern type (e.g. `"ip_address"`).
+    pub pattern_type: String,
+    /// Its action (`"redact"`, `"mask"`, `"hash"`).
+    pub scrub_action: String,
+    /// The part of the record it scrubs (`"body"`, `"attributes"`, `"both"`, `"all"`).
+    pub fields_to_scrub: String,
+    /// The service it applies to (lowercase), or `None`/empty for every service.
+    pub service_id: Option<String>,
+}
+
+/// `getScrubbedKindOfAction`: the kind of value a rule's action leaves.
+pub fn get_scrubbed_kind_of_action(action: &str) -> ScrubbedAddressKind {
+    match js_trim(action) {
+        "mask" => ScrubbedAddressKind::Masked,
+        "hash" => ScrubbedAddressKind::Hashed,
+        _ => ScrubbedAddressKind::Redacted,
+    }
+}
+
+/// `doesScrubRuleReach`: whether ingest runs a rule over `place`.
+pub fn does_scrub_rule_reach(fields_to_scrub: &str, place: ScrubbedAddressPlace) -> bool {
+    let saved = js_trim(fields_to_scrub);
+    if place == ScrubbedAddressPlace::SpanAttributes {
+        let fields = if saved.is_empty() { "all" } else { saved };
+        return fields == "all" || fields == "attributes";
+    }
+    let fields = if saved.is_empty() { "both" } else { saved };
+    if fields == "both" {
+        return true;
+    }
+    if place == ScrubbedAddressPlace::LogBody {
+        fields == "body"
+    } else {
+        fields == "attributes"
+    }
+}
+
+/// `isIpAddressScrubRule`: whether `pattern_type` is `LogScrubPatternType.IPAddress` (`"ipAddress"`).
+pub fn is_ip_address_scrub_rule(pattern_type: &str) -> bool {
+    js_trim(pattern_type) == "ipAddress"
+}
+
+/// `doesScrubRuleApplyTo`: whether a rule scoped to `rule_service_id` applies to a record stored
+/// under `primary_entity_id`.
+pub fn does_scrub_rule_apply_to(
+    rule_service_id: Option<&str>,
+    primary_entity_id: Option<&str>,
+) -> bool {
+    let rule_service = rule_service_id
+        .map(|s| js_lower(js_trim(s)))
+        .unwrap_or_default();
+    if rule_service.is_empty() {
+        return true;
+    }
+    let record_service = primary_entity_id
+        .map(|s| js_lower(js_trim(s)))
+        .unwrap_or_default();
+    rule_service == record_service
+}
+
+/// `findScrubRuleThatHid`: the first enabled IP Address rule that applies to `service_id`,
+/// reaches `place`, and leaves `kind`.
+pub fn find_scrub_rule_that_hid<'a>(
+    rules: &'a [AddressScrubRule],
+    kind: ScrubbedAddressKind,
+    place: ScrubbedAddressPlace,
+    service_id: Option<&str>,
+) -> Option<&'a AddressScrubRule> {
+    rules.iter().find(|rule| {
+        is_ip_address_scrub_rule(&rule.pattern_type)
+            && does_scrub_rule_apply_to(rule.service_id.as_deref(), service_id)
+            && does_scrub_rule_reach(&rule.fields_to_scrub, place)
+            && get_scrubbed_kind_of_action(&rule.scrub_action) == kind
+    })
+}
+
 /// An address field as an event names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventAddressReading {
@@ -337,6 +528,8 @@ pub struct HiddenAddress {
     pub value: String,
     /// Where in the record, when the event says.
     pub place: Option<ScrubbedAddressPlace>,
+    /// The rules of that place's record (`log` or `trace`), when `place` is known.
+    pub signal: Option<ScrubbedAddressSignal>,
     /// The project's rule that explains it, when the scan found one.
     pub rule_id: String,
     /// That rule's name.
@@ -373,12 +566,14 @@ pub fn read_hidden_address(
             kind: ScrubbedAddressKind::Redacted,
             value: SCRUB_REDACTED_VALUE.to_owned(),
         });
+    let place = ScrubbedAddressPlace::from_str(own_text(attributes, keys.scrubbed_in));
     let rule_id = own_text(attributes, keys.rule_id).to_owned();
 
     Some(HiddenAddress {
         kind: scrubbed.kind,
         value: scrubbed.value,
-        place: ScrubbedAddressPlace::from_str(own_text(attributes, keys.scrubbed_in)),
+        place,
+        signal: place.map(get_signal_of_scrubbed_address_place),
         rule_name: if rule_id.is_empty() {
             String::new()
         } else {
@@ -476,6 +671,46 @@ pub enum ScrubbedUserRole {
     /// The one acted on.
     Target,
 }
+
+/// Both user roles, in Node's order (`SCRUBBED_USER_ROLES`).
+pub const SCRUBBED_USER_ROLES: [ScrubbedUserRole; 2] =
+    [ScrubbedUserRole::Principal, ScrubbedUserRole::Target];
+
+/// `HASHED_USER_ATTRIBUTES`: where what the Hash rule left is kept beside a vault-named user.
+pub fn hashed_user_attribute(role: ScrubbedUserRole) -> &'static str {
+    match role {
+        ScrubbedUserRole::Principal => "oneuptime.principal_user_hashed_as",
+        ScrubbedUserRole::Target => "oneuptime.target_user_hashed_as",
+    }
+}
+
+/// `HASHED_USER_SOURCE_ATTRIBUTES`: `(in_key, field_key)` kept beside a vault-named user.
+pub fn hashed_user_source_attributes(role: ScrubbedUserRole) -> (&'static str, &'static str) {
+    match role {
+        ScrubbedUserRole::Principal => (
+            "oneuptime.principal_user_hashed_in",
+            "oneuptime.principal_user_hashed_field",
+        ),
+        ScrubbedUserRole::Target => (
+            "oneuptime.target_user_hashed_in",
+            "oneuptime.target_user_hashed_field",
+        ),
+    }
+}
+
+/// `ERASED_USER_ATTRIBUTES`: says an erasure request put the token back.
+pub fn erased_user_attribute(role: ScrubbedUserRole) -> &'static str {
+    match role {
+        ScrubbedUserRole::Principal => "oneuptime.principal_user_erased",
+        ScrubbedUserRole::Target => "oneuptime.target_user_erased",
+    }
+}
+
+/// The value of [`erased_user_attribute`] (`USER_ERASED_ON_REQUEST`).
+pub const USER_ERASED_ON_REQUEST: &str = "erasure-request";
+
+/// Request user attribute (`SECURITY_REQUEST_ATTRIBUTES.userId`).
+pub const REQUEST_USER_ATTRIBUTE: &str = "enduser.id";
 
 /// The marker's attributes of a role: hidden, scrubbed, in, field.
 pub fn scrubbed_user_attributes(role: ScrubbedUserRole) -> [&'static str; 4] {
@@ -577,6 +812,95 @@ pub fn mark_event_user_scrubbed(
         attributes.insert(field_key.to_owned(), Value::String(field.to_owned()));
     } else {
         attributes.remove(field_key);
+    }
+}
+
+/// `clearEventUserScrubbed`: clears the role's scrubbed-user marker attributes.
+pub fn clear_event_user_scrubbed(attributes: &mut Map<String, Value>, role: ScrubbedUserRole) {
+    for key in scrubbed_user_attributes(role) {
+        attributes.remove(key);
+    }
+}
+
+/// `readHashedEventUser`: what a Hash rule left of an event's user of `role`, when the vault
+/// named them; empty otherwise.
+pub fn read_hashed_event_user(attributes: &Map<String, Value>, role: ScrubbedUserRole) -> String {
+    attribute_text(attributes, hashed_user_attribute(role)).to_owned()
+}
+
+/// `isEventUserErased`: whether an erasure request put the token back for `role`.
+pub fn is_event_user_erased(attributes: &Map<String, Value>, role: ScrubbedUserRole) -> bool {
+    attribute_text(attributes, erased_user_attribute(role)) == USER_ERASED_ON_REQUEST
+}
+
+/// `nameHashedEventUser`: names `event`'s user of `role` as `named` behind `hashed`, swaps the
+/// observable, updates `enduser.id` when principal matches `hashed`, clears the scrubbed marker,
+/// and preserves `hashed_as` + source signal/field.
+pub fn name_hashed_event_user(
+    event: &mut NormalizedEvent,
+    role: ScrubbedUserRole,
+    hashed: &str,
+    named: &str,
+) {
+    let named = js_trim(named);
+    if named.is_empty() {
+        return;
+    }
+
+    match role {
+        ScrubbedUserRole::Principal => event.principal_user = named.to_owned(),
+        ScrubbedUserRole::Target => event.target_user = named.to_owned(),
+    }
+
+    let hashed_lower = js_lower(hashed);
+    let named_lower = js_lower(named);
+    let mut observables: Vec<String> = event
+        .observables
+        .iter()
+        .filter(|obs| js_lower(obs) != hashed_lower)
+        .cloned()
+        .collect();
+    if !observables.iter().any(|obs| js_lower(obs) == named_lower) {
+        observables.push(named.to_owned());
+    }
+    event.observables = observables;
+
+    if role == ScrubbedUserRole::Principal
+        && event
+            .attributes
+            .get(REQUEST_USER_ATTRIBUTE)
+            .and_then(Value::as_str)
+            == Some(hashed)
+    {
+        event.attributes.insert(
+            REQUEST_USER_ATTRIBUTE.to_owned(),
+            Value::String(named.to_owned()),
+        );
+    }
+
+    let [_, _, marker_in, marker_field] = scrubbed_user_attributes(role);
+    let (source_in, source_field) = hashed_user_source_attributes(role);
+    let signal = attribute_text(&event.attributes, marker_in).to_owned();
+    let field = attribute_text(&event.attributes, marker_field).to_owned();
+
+    clear_event_user_scrubbed(&mut event.attributes, role);
+    event.attributes.insert(
+        hashed_user_attribute(role).to_owned(),
+        Value::String(hashed.to_owned()),
+    );
+    if signal == "log" || signal == "trace" {
+        event
+            .attributes
+            .insert(source_in.to_owned(), Value::String(signal));
+    } else {
+        event.attributes.remove(source_in);
+    }
+    if !field.is_empty() {
+        event
+            .attributes
+            .insert(source_field.to_owned(), Value::String(field));
+    } else {
+        event.attributes.remove(source_field);
     }
 }
 
@@ -761,5 +1085,34 @@ mod tests {
             find_hash_token("x [HASHED:3f9a1c0e7b2d4a68] y"),
             Some("[HASHED:3f9a1c0e7b2d4a68]")
         );
+    }
+
+    #[test]
+    fn finds_enabled_ip_address_scrub_rule_matching_place_action_and_service() {
+        let rules = vec![
+            AddressScrubRule {
+                id: "rule-other-service".to_owned(),
+                name: "Other Service".to_owned(),
+                pattern_type: "ipAddress".to_owned(),
+                scrub_action: "redact".to_owned(),
+                fields_to_scrub: "attributes".to_owned(),
+                service_id: Some("svc-b".to_owned()),
+            },
+            AddressScrubRule {
+                id: "rule-match".to_owned(),
+                name: "Scrub Trace IPs".to_owned(),
+                pattern_type: "ipAddress".to_owned(),
+                scrub_action: "redact".to_owned(),
+                fields_to_scrub: "all".to_owned(),
+                service_id: None,
+            },
+        ];
+        let found = find_scrub_rule_that_hid(
+            &rules,
+            ScrubbedAddressKind::Redacted,
+            ScrubbedAddressPlace::SpanAttributes,
+            Some("svc-a"),
+        );
+        assert_eq!(found.map(|r| r.id.as_str()), Some("rule-match"));
     }
 }

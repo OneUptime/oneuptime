@@ -1363,7 +1363,194 @@ pub fn parse_macos_top_cpu(content: &str, cores: usize) -> Option<CpuMetrics> {
     None
 }
 
-/// Parses POSIX `df -kP` output into [`BasicDiskMetrics`] (used on macOS).
+/// Parses FreeBSD or OpenBSD `sysctl -n kern.cp_time` output into [`CpuMetrics`].
+///
+/// FreeBSD emits 5 space-separated tick counters (`user nice sys intr idle`).
+/// OpenBSD emits 5 or 6 comma-separated tick counters (`user,nice,sys,spin,intr,idle`
+/// or `user,nice,sys,intr,idle`).
+pub fn parse_bsd_cp_time(content: &str, cores: usize) -> Option<CpuMetrics> {
+    let vals: Vec<u64> = content
+        .trim()
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<u64>().ok())
+        .collect();
+    let (user, nice, sys, intr, idle) = match vals.as_slice() {
+        [u, n, s, i, id] => (*u, *n, *s, *i, *id),
+        [u, n, s, spin, i, id] => (*u, *n, s.saturating_add(*spin), *i, *id),
+        _ => return None,
+    };
+    let total = user
+        .saturating_add(nice)
+        .saturating_add(sys)
+        .saturating_add(intr)
+        .saturating_add(idle);
+    if total == 0 {
+        return None;
+    }
+    let total_f = total as f64;
+    let pct = |v: u64| (v as f64 / total_f) * 100.0;
+    let idle_pct = pct(idle);
+    let used_pct = (100.0 - idle_pct).clamp(0.0, 100.0);
+    Some(CpuMetrics {
+        percent_used: used_pct,
+        cores: cores.max(1),
+        time_user_percent: pct(user),
+        time_nice_percent: pct(nice),
+        time_system_percent: pct(sys),
+        time_irq_percent: pct(intr),
+        time_idle_percent: idle_pct,
+        ..CpuMetrics::default()
+    })
+}
+
+/// Parses FreeBSD or OpenBSD `sysctl -n vm.loadavg` output (e.g. `"{ 0.42 0.31 0.25 }"`
+/// or `"0.42 0.31 0.25"`).
+pub fn parse_bsd_loadavg(content: &str) -> Option<LoadMetrics> {
+    parse_macos_loadavg(content)
+}
+
+/// Builds [`MemoryMetrics`] from FreeBSD `hw.physmem` and `vm.stats.vm.*` page counters.
+pub fn parse_freebsd_vm_memory(
+    total_bytes: u64,
+    page_size: u64,
+    free_pages: u64,
+    inactive_pages: u64,
+    cache_pages: u64,
+    laundry_pages: u64,
+) -> Option<MemoryMetrics> {
+    if total_bytes == 0 || page_size == 0 {
+        return None;
+    }
+    let free = free_pages.saturating_mul(page_size);
+    let reclaimable = inactive_pages
+        .saturating_add(cache_pages)
+        .saturating_add(laundry_pages)
+        .saturating_mul(page_size);
+    let available = free.saturating_add(reclaimable).min(total_bytes);
+    let used = total_bytes.saturating_sub(available);
+    let percent_used = (used as f64 / total_bytes as f64) * 100.0;
+    let percent_free = (100.0 - percent_used).clamp(0.0, 100.0);
+    Some(MemoryMetrics {
+        total: total_bytes,
+        free,
+        used,
+        percent_used,
+        percent_free,
+        available,
+        cached: cache_pages.saturating_mul(page_size),
+        ..MemoryMetrics::default()
+    })
+}
+
+/// Parses a human-sized token from OpenBSD `top` (e.g. `256M`, `4096K`, `2G`, `512B`).
+fn parse_bsd_human_bytes(token: &str) -> Option<u64> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (num_str, mult) = match trimmed.as_bytes().last().copied() {
+        Some(b'B' | b'b') => (&trimmed[..trimmed.len() - 1], 1u64),
+        Some(b'K' | b'k') => (&trimmed[..trimmed.len() - 1], 1024u64),
+        Some(b'M' | b'm') => (&trimmed[..trimmed.len() - 1], 1024u64 * 1024),
+        Some(b'G' | b'g') => (&trimmed[..trimmed.len() - 1], 1024u64 * 1024 * 1024),
+        Some(b'T' | b't') => (&trimmed[..trimmed.len() - 1], 1024u64 * 1024 * 1024 * 1024),
+        _ => (trimmed, 1u64),
+    };
+    let val = num_str.parse::<f64>().ok()?;
+    if !val.is_finite() || val < 0.0 {
+        return None;
+    }
+    Some((val * mult as f64) as u64)
+}
+
+/// Parses OpenBSD `top -b -d1` `Memory:` line (e.g.
+/// `"Memory: Real: 256M/1024M act/tot Free: 3000M Cache: 512M Swap: 10M/4096M"`)
+/// into [`MemoryMetrics`].
+pub fn parse_openbsd_top_memory(total_bytes: u64, content: &str) -> Option<MemoryMetrics> {
+    if total_bytes == 0 {
+        return None;
+    }
+    let line = content
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("Memory:"))?;
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let mut free = 0u64;
+    let mut cached = 0u64;
+    let mut swap_used = 0u64;
+    let mut swap_total = 0u64;
+    let mut saw_free = false;
+    for pair in tokens.windows(2) {
+        match pair[0] {
+            "Free:" => {
+                if let Some(b) = parse_bsd_human_bytes(pair[1]) {
+                    free = b;
+                    saw_free = true;
+                }
+            }
+            "Cache:" => {
+                if let Some(b) = parse_bsd_human_bytes(pair[1]) {
+                    cached = b;
+                }
+            }
+            "Swap:" => {
+                if let Some((used_s, tot_s)) = pair[1].split_once('/') {
+                    swap_used = parse_bsd_human_bytes(used_s).unwrap_or(0);
+                    swap_total = parse_bsd_human_bytes(tot_s).unwrap_or(0);
+                }
+            }
+            _ => {}
+        }
+    }
+    if !saw_free {
+        return None;
+    }
+    let available = free.saturating_add(cached).min(total_bytes);
+    let used = total_bytes.saturating_sub(available);
+    let percent_used = (used as f64 / total_bytes as f64) * 100.0;
+    let percent_free = (100.0 - percent_used).clamp(0.0, 100.0);
+    let swap_free = swap_total.saturating_sub(swap_used);
+    let swap_percent_used = if swap_total > 0 {
+        (swap_used as f64 / swap_total as f64) * 100.0
+    } else {
+        0.0
+    };
+    Some(MemoryMetrics {
+        total: total_bytes,
+        free,
+        used,
+        percent_used,
+        percent_free,
+        available,
+        cached,
+        swap_total,
+        swap_used,
+        swap_free,
+        swap_percent_used,
+        ..MemoryMetrics::default()
+    })
+}
+
+/// Parses FreeBSD (`"{ sec = 1700000000, usec = 12345 } ..."`) or OpenBSD (`"1700000000"`)
+/// `sysctl -n kern.boottime` into `(boot_time_secs, uptime_seconds)`.
+pub fn parse_bsd_boottime(content: &str, now_secs: u64) -> Option<(u64, u64)> {
+    let trimmed = content.trim();
+    let boot = if let Some(idx) = trimmed.find("sec =") {
+        let rest = trimmed[idx + "sec =".len()..].trim_start();
+        rest.split(|c: char| !c.is_ascii_digit())
+            .next()
+            .and_then(|s| s.parse::<u64>().ok())?
+    } else {
+        trimmed
+            .split(|c: char| !c.is_ascii_digit())
+            .find(|s| !s.is_empty())
+            .and_then(|s| s.parse::<u64>().ok())?
+    };
+    Some((boot, now_secs.saturating_sub(boot)))
+}
+
+/// Parses POSIX `df -kP` output into [`BasicDiskMetrics`] (used on macOS and BSDs).
 pub fn parse_df_posix_disks(content: &str) -> Vec<BasicDiskMetrics> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -2705,9 +2892,15 @@ impl Collector for HostCollector {
 
 /// Collects a platform-appropriate [`ServerMonitorReport`]:
 /// - Linux: uses `reader` (`/proc` & `/etc`, honoring `HOST_PROC`).
+/// - FreeBSD / OpenBSD: uses native `sysctl`, `df -kP`, `ps`, `uname`, and `hostname`.
 /// - macOS: uses native `sysctl`, `vm_stat`, `top`, `df -kP`, `ps`, `sw_vers`, and `hostname`.
 /// - Windows: uses PowerShell CIM (`Win32_*`) queries and `COMPUTERNAME`.
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "freebsd",
+    target_os = "openbsd"
+)))]
 pub fn collect_platform_report(
     reader: &LinuxMetricsReader,
     secret_key: &str,
@@ -2715,6 +2908,18 @@ pub fn collect_platform_report(
     watched: Option<&WatchedProcesses>,
 ) -> ServerMonitorReport {
     reader.collect_report(secret_key, agent_version, watched)
+}
+
+/// Collects a platform-appropriate [`ServerMonitorReport`] on FreeBSD and OpenBSD
+/// using native `sysctl`, `df -kP`, `ps`, `uname`, and `hostname` (without `/proc`).
+#[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
+pub fn collect_platform_report(
+    _reader: &LinuxMetricsReader,
+    secret_key: &str,
+    agent_version: &str,
+    watched: Option<&WatchedProcesses>,
+) -> ServerMonitorReport {
+    collect_bsd_report(secret_key, agent_version, watched)
 }
 
 /// Collects a platform-appropriate [`ServerMonitorReport`]: on macOS, from
@@ -2743,7 +2948,7 @@ pub fn collect_platform_report(
     collect_windows_report(secret_key, agent_version, watched)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))]
 fn run_text_cmd(program: &str, args: &[&str]) -> Option<String> {
     Command::new(program)
         .args(args)
@@ -2751,6 +2956,114 @@ fn run_text_cmd(program: &str, args: &[&str]) -> Option<String> {
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| String::from_utf8(o.stdout).ok())
+}
+
+#[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
+fn collect_bsd_report(
+    secret_key: &str,
+    agent_version: &str,
+    watched: Option<&WatchedProcesses>,
+) -> ServerMonitorReport {
+    let hostname = run_text_cmd("hostname", &[])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
+    let cores = run_text_cmd("sysctl", &["-n", "hw.ncpu"])
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(1)
+        .max(1);
+    let total_mem = run_text_cmd("sysctl", &["-n", "hw.physmem"])
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let cpu_metrics =
+        run_text_cmd("sysctl", &["-n", "kern.cp_time"]).and_then(|s| parse_bsd_cp_time(&s, cores));
+    let memory_metrics = if cfg!(target_os = "freebsd") {
+        let sysctl_u64 = |key: &str| {
+            run_text_cmd("sysctl", &["-n", key])
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        let page_size = sysctl_u64("vm.stats.vm.v_page_size")
+            .max(sysctl_u64("hw.pagesize"))
+            .max(4096);
+        parse_freebsd_vm_memory(
+            total_mem,
+            page_size,
+            sysctl_u64("vm.stats.vm.v_free_count"),
+            sysctl_u64("vm.stats.vm.v_inactive_count"),
+            sysctl_u64("vm.stats.vm.v_cache_count"),
+            sysctl_u64("vm.stats.vm.v_laundry_count"),
+        )
+    } else {
+        run_text_cmd("top", &["-b", "-d1"]).and_then(|s| parse_openbsd_top_memory(total_mem, &s))
+    };
+    let load_metrics =
+        run_text_cmd("sysctl", &["-n", "vm.loadavg"]).and_then(|s| parse_bsd_loadavg(&s));
+    let disk_metrics = run_text_cmd("df", &["-kP"]).map(|s| parse_df_posix_disks(&s));
+    let all_procs = run_text_cmd("ps", &["-axo", "pid=,pcpu=,rss=,state=,user=,comm=,args="])
+        .map(|s| parse_ps_processes(&s, total_mem))
+        .unwrap_or_default();
+    let proc_count = all_procs.len() as u64;
+    let processes = if all_procs.is_empty() {
+        None
+    } else {
+        let mut sorted = all_procs;
+        sorted.sort_by(|a, b| {
+            b.cpu_percent
+                .total_cmp(&a.cpu_percent)
+                .then_with(|| b.memory_bytes.cmp(&a.memory_bytes))
+                .then_with(|| a.pid.cmp(&b.pid))
+        });
+        Some(select_top_and_watched_processes(
+            sorted,
+            watched,
+            MAX_REPORTED_PROCESSES,
+        ))
+    };
+    let now_secs = Utc::now().timestamp().max(0) as u64;
+    let (boot_time, uptime_seconds) = run_text_cmd("sysctl", &["-n", "kern.boottime"])
+        .and_then(|s| parse_bsd_boottime(&s, now_secs))
+        .unwrap_or((0, 0));
+    let kernel_version = run_text_cmd("uname", &["-r"])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let os_name = std::env::consts::OS.to_string();
+    let host_metrics = Some(HostMetrics {
+        platform: os_name.clone(),
+        platform_family: "bsd".to_string(),
+        platform_version: kernel_version.clone(),
+        kernel_version,
+        kernel_arch: std::env::consts::ARCH.to_string(),
+        os: os_name,
+        uptime_seconds,
+        boot_time,
+        host_id: String::new(),
+        virtualization_system: String::new(),
+        virtualization_role: String::new(),
+        num_processes: proc_count,
+    });
+    let watched_out = if processes.is_some() {
+        watched.cloned()
+    } else {
+        None
+    };
+    ServerMonitorReport {
+        secret_key: secret_key.to_string(),
+        basic_infrastructure_metrics: BasicInfrastructureMetrics {
+            cpu_metrics,
+            memory_metrics,
+            disk_metrics,
+            network_metrics: None,
+            load_metrics,
+            host_metrics,
+        },
+        request_received_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        only_check_request_received_at: false,
+        processes,
+        watched_processes: watched_out,
+        hostname,
+        agent_version: agent_version.to_string(),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -4086,6 +4399,78 @@ sshfs#host:/ /mnt/ssh fuse.sshfs rw 0 0
         assert_eq!(list[0].pid, 99);
         assert_eq!(list[0].name, "prometheus-node-exporter");
         assert!(list[0].command.contains("prometheus-node-exporter"));
+        Ok(())
+    }
+
+    #[test]
+    fn bsd_metric_parsers_handle_freebsd_and_openbsd_formats() -> TestResult {
+        // FreeBSD kern.cp_time (5 space-separated counters: user nice sys intr idle)
+        let fbsd_cpu = parse_bsd_cp_time("200 50 100 50 600\n", 4).ok_or("freebsd cpu")?;
+        assert_eq!(fbsd_cpu.cores, 4);
+        assert!((fbsd_cpu.percent_used - 40.0).abs() < 1e-6);
+        assert!((fbsd_cpu.time_user_percent - 20.0).abs() < 1e-6);
+        assert!((fbsd_cpu.time_nice_percent - 5.0).abs() < 1e-6);
+        assert!((fbsd_cpu.time_system_percent - 10.0).abs() < 1e-6);
+        assert!((fbsd_cpu.time_irq_percent - 5.0).abs() < 1e-6);
+        assert!((fbsd_cpu.time_idle_percent - 60.0).abs() < 1e-6);
+
+        // OpenBSD kern.cp_time (6 comma-separated counters: user,nice,sys,spin,intr,idle)
+        let obsd_cpu = parse_bsd_cp_time("100,0,50,50,50,750\n", 2).ok_or("openbsd cpu")?;
+        assert_eq!(obsd_cpu.cores, 2);
+        assert!((obsd_cpu.percent_used - 25.0).abs() < 1e-6);
+        assert!((obsd_cpu.time_system_percent - 10.0).abs() < 1e-6);
+        assert!(parse_bsd_cp_time("0 0 0 0 0", 2).is_none());
+        assert!(parse_bsd_cp_time("bad", 2).is_none());
+
+        // FreeBSD & OpenBSD loadavg
+        let fbsd_load = parse_bsd_loadavg("{ 0.42 0.31 0.25 }\n").ok_or("fbsd load")?;
+        assert!((fbsd_load.load1 - 0.42).abs() < 1e-6);
+        let obsd_load = parse_bsd_loadavg("1.10 0.90 0.70").ok_or("obsd load")?;
+        assert!((obsd_load.load5 - 0.90).abs() < 1e-6);
+
+        // FreeBSD vm.stats memory (4 GiB total, 4 KiB pages)
+        let fbsd_mem = parse_freebsd_vm_memory(
+            4 * 1024 * 1024 * 1024,
+            4096,
+            262_144,
+            131_072,
+            65_536,
+            65_536,
+        )
+        .ok_or("freebsd mem")?;
+        assert_eq!(fbsd_mem.total, 4 * 1024 * 1024 * 1024);
+        assert_eq!(fbsd_mem.free, 1024 * 1024 * 1024);
+        assert_eq!(fbsd_mem.available, 2 * 1024 * 1024 * 1024);
+        assert_eq!(fbsd_mem.used, 2 * 1024 * 1024 * 1024);
+        assert!((fbsd_mem.percent_used - 50.0).abs() < 1e-6);
+        assert!(parse_freebsd_vm_memory(0, 4096, 1, 0, 0, 0).is_none());
+
+        // OpenBSD top -b -d1 memory
+        let top_out = "load averages:  0.12,  0.10,  0.08\n\
+            Memory: Real: 512M/1024M act/tot Free: 1536M Cache: 512M Swap: 128M/2048M\n";
+        let obsd_mem =
+            parse_openbsd_top_memory(4 * 1024 * 1024 * 1024, top_out).ok_or("openbsd mem")?;
+        assert_eq!(obsd_mem.free, 1536 * 1024 * 1024);
+        assert_eq!(obsd_mem.cached, 512 * 1024 * 1024);
+        assert_eq!(obsd_mem.available, 2048 * 1024 * 1024);
+        assert!((obsd_mem.percent_used - 50.0).abs() < 1e-6);
+        assert_eq!(obsd_mem.swap_total, 2048 * 1024 * 1024);
+        assert_eq!(obsd_mem.swap_used, 128 * 1024 * 1024);
+        assert!(parse_openbsd_top_memory(4096, "no memory line").is_none());
+
+        // FreeBSD & OpenBSD kern.boottime
+        assert_eq!(
+            parse_bsd_boottime(
+                "{ sec = 1700000000, usec = 123456 } Tue Nov 14 22:13:20 2023\n",
+                1700003600
+            ),
+            Some((1700000000, 3600))
+        );
+        assert_eq!(
+            parse_bsd_boottime("1700000000\n", 1700000100),
+            Some((1700000000, 100))
+        );
+        assert_eq!(parse_bsd_boottime("", 1700000000), None);
         Ok(())
     }
 }
