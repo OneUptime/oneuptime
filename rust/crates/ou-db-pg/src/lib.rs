@@ -38,6 +38,7 @@ mod project_reference_tables;
 pub mod project_references;
 pub mod props;
 pub mod query;
+pub mod query_timeout;
 pub mod rbac;
 pub mod read_audience;
 pub mod read_audience_reader;
@@ -102,6 +103,11 @@ pub use schema_migrations::{
     SchemaMigrationReport, SendFuture, SqlMigration, StatementLockPolicy,
 };
 pub use sql_script::split_statements;
+pub use query_timeout::{
+    default_query_timeout, is_query_read_timeout, longest_statement_wait_ms,
+    set_default_query_timeout, CancelOnTimeoutPool, CheckedConnection, PgConnFuture,
+    TimedTransaction, CANCEL_ANSWER_WAIT, CANCEL_ANSWER_WAIT_MS, QUERY_READ_TIMEOUT_MESSAGE,
+};
 
 pub use metadata::{
     find_column, find_link_table_relation, find_relation, find_table, has_markdown_columns,

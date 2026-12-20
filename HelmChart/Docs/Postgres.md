@@ -900,14 +900,24 @@ partway runs again from the start.
 
 #### Statement timeout behind the pooler
 
-OneUptime does not cut off a long statement on its side (#15434): a
-statement runs until it ends, or until the backend's `statement_timeout` ends
-it - even one whose request went away, or whose connection to the database is
-gone (a network partition, a pooler restarting). The app asks for that timeout
-on each connection: `DATABASE_STATEMENT_TIMEOUT_MS`, 30 seconds by default, as
-the Node release's. Behind PgBouncer - the chart's, or a managed pooled endpoint that
-drops startup parameters too - the request never reaches the database, so set
-the timeout on the role the app connects as:
+OneUptime bounds PostgreSQL statements on both sides:
+
+- Each connection asks PostgreSQL for `statement_timeout`
+  (`DATABASE_STATEMENT_TIMEOUT_MS`, 30 seconds by default).
+- On the app's own side, `DATABASE_QUERY_TIMEOUT_MS` (by default
+  `DATABASE_STATEMENT_TIMEOUT_MS + 5000`, so 35 seconds; `0` disables it)
+  bounds statements even when the server-side `statement_timeout` does not
+  apply or a connection goes silent (#15434). When a statement outruns
+  `DATABASE_QUERY_TIMEOUT_MS`, OneUptime sends `pg_cancel_backend` from a
+  second connection, waits up to 5 seconds for PostgreSQL's answer (or returns
+  `Query read timeout`), and closes the timed-out connection instead of
+  returning it to the pool so any open transaction rolls back cleanly.
+
+Behind PgBouncer - the chart's, or a managed pooled endpoint that drops
+startup parameters too - the per-connection `statement_timeout` startup
+request never reaches PostgreSQL. Set `statement_timeout` on the role the app
+connects as so PostgreSQL still cancels lock contention and slow queries
+server-side first:
 
 ```sql
 -- The role and database the app connects with: postgres and oneuptimedb for

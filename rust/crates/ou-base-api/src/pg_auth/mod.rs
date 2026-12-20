@@ -33,8 +33,8 @@ use ou_cache::generations::{
 };
 use ou_cache::{CacheBackend, CacheError, PubSubBackend};
 use ou_db_pg::{
-    BillingPlanGateRegistry, DatabaseRequestType, DbError, PlanType, UserGlobalAccessPermission,
-    UserTenantAccessPermission,
+    BillingPlanGateRegistry, CancelOnTimeoutPool, DatabaseRequestType, DbError, PlanType,
+    UserGlobalAccessPermission, UserTenantAccessPermission,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -104,6 +104,7 @@ impl AuthClock for SystemClock {
 /// [`AuthResolver`] over Node's PostgreSQL tables (see the module).
 pub struct PgAuthResolver {
     pool: PgPool,
+    timed_pool: CancelOnTimeoutPool,
     settings: PgAuthSettings,
     /// `TokenSigningKey.get()`.
     signing_key: String,
@@ -183,8 +184,10 @@ impl PgAuthResolver {
             .previous_encryption_secret
             .clone()
             .filter(|previous| !previous.is_empty() && *previous != encryption_secret);
+        let timed_pool = CancelOnTimeoutPool::from_process_default(pool.clone());
         Self {
             pool,
+            timed_pool,
             settings,
             signing_key,
             encryption_secret,
