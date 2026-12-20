@@ -154,7 +154,7 @@ impl AiHoldOutcome {
     }
 
     /// Parses a stored outcome string.
-    pub fn from_str(value: &str) -> Option<Self> {
+    pub fn parse(value: &str) -> Option<Self> {
         Some(match value {
             "Holding" => Self::Holding,
             "Resolved" => Self::Resolved,
@@ -401,8 +401,7 @@ pub fn review_ai_hold(state: &AiHoldState) -> Option<AiHoldOutcome> {
     if state.response_state.as_deref() == Some("HandedToPeople") {
         return Some(AiHoldOutcome::HandedOff);
     }
-    if state.is_waiting_for_approval
-        || state.response_state.as_deref() == Some("WaitingForPeople")
+    if state.is_waiting_for_approval || state.response_state.as_deref() == Some("WaitingForPeople")
     {
         return Some(AiHoldOutcome::NeedsApproval);
     }
@@ -456,12 +455,10 @@ pub fn decide_ai_hold_page(
     is_started_by_person: bool,
     run_created_at: Option<DateTime<Utc>>,
 ) -> AiHoldPageDecision {
-    if is_started_by_person
-        || !trigger.is_some_and(|t| PAGE_HOLD_TRIGGERS.contains(&t))
-    {
+    if is_started_by_person || !trigger.is_some_and(|t| PAGE_HOLD_TRIGGERS.contains(&t)) {
         return AiHoldPageDecision::Page;
     }
-    let Some(outcome) = outcome.and_then(AiHoldOutcome::from_str) else {
+    let Some(outcome) = outcome.and_then(AiHoldOutcome::parse) else {
         return AiHoldPageDecision::Page;
     };
     if outcome == AiHoldOutcome::Holding {
@@ -843,7 +840,9 @@ async fn cannot_triage_reason(
         );
     }
     if !settings.enable_auto_triage {
-        return Some("Triaging new cases automatically is turned off for this project.".to_string());
+        return Some(
+            "Triaging new cases automatically is turned off for this project.".to_string(),
+        );
     }
     match check_provider_or_limit(pool, project_id, settings, now).await {
         Ok(reason) => reason.map(str::to_string),
@@ -968,11 +967,10 @@ pub async fn on_case_opened(
     };
 
     if decision.can_hold {
-        if let Err(error) = start_hold(pool, service, project_id, case_id, settings.minutes, now).await
+        if let Err(error) =
+            start_hold(pool, service, project_id, case_id, settings.minutes, now).await
         {
-            tracing::error!(
-                "SecurityCaseAiHold: could not start hold for case {case_id}: {error}"
-            );
+            tracing::error!("SecurityCaseAiHold: could not start hold for case {case_id}: {error}");
         }
         return decision;
     }
@@ -993,7 +991,10 @@ pub async fn on_case_opened(
             .unwrap_or("");
         let sentence = skip.sentence(why, value);
         let markdown = FeedMarkdown::template(
-            &["**OneUptime AI did not hold this case's alerts.** ", " People were alerted as usual."],
+            &[
+                "**OneUptime AI did not hold this case's alerts.** ",
+                " People were alerted as usual.",
+            ],
             &[MarkdownArg::Text(&sentence)],
         )
         .into_string();
@@ -1269,7 +1270,11 @@ pub async fn end_every_hold(
 
     let mut ended = 0_u64;
     for case_id in rows {
-        if end_hold(pool, service, project_id, case_id, outcome, None, false, now).await {
+        if end_hold(
+            pool, service, project_id, case_id, outcome, None, false, now,
+        )
+        .await
+        {
             ended += 1;
         }
     }
@@ -1699,7 +1704,8 @@ mod tests {
             entity_type: "Domain".to_string(),
             value: "evil.example".to_string(),
         };
-        assert!(find_shared_hold_entity(&[domain.clone()], &[vec![domain]]).is_none());
+        let others = [vec![domain.clone()]];
+        assert!(find_shared_hold_entity(std::slice::from_ref(&domain), &others).is_none());
         let matched = find_shared_hold_entity(
             &[ip],
             &[vec![SecurityEntity {

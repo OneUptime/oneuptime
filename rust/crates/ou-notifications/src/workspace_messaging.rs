@@ -410,9 +410,8 @@ impl LiveWorkspaceMessaging {
             if view.value.is_empty() {
                 continue;
             }
-            let formatted = word_target_markdown(&view, &|at| {
-                workspace_message_time::time(at).to_string()
-            });
+            let formatted =
+                word_target_markdown(&view, &|at| workspace_message_time::time(at).to_string());
             target_lines.push(format!("• {formatted}"));
         }
 
@@ -487,10 +486,15 @@ impl LiveWorkspaceMessaging {
                             .get(key)
                             .and_then(|v| {
                                 v.as_u64()
-                                    .or_else(|| v.as_i64().map(|n| u64::try_from(n.max(0)).unwrap_or(0)))
+                                    .or_else(|| {
+                                        v.as_i64().map(|n| u64::try_from(n.max(0)).unwrap_or(0))
+                                    })
                                     .or_else(|| {
                                         v.as_f64().map(|f| {
-                                            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                                            #[allow(
+                                                clippy::cast_possible_truncation,
+                                                clippy::cast_sign_loss
+                                            )]
                                             {
                                                 if f.is_finite() && f > 0.0 {
                                                     f.trunc() as u64
@@ -564,11 +568,8 @@ impl LiveWorkspaceMessaging {
 
         if approval.action == "Block Address" {
             if let Some(ref reader) = self.approval_evidence {
-                let proposed_vals: Vec<String> = approval
-                    .proposed()
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect();
+                let proposed_vals: Vec<String> =
+                    approval.proposed().into_iter().map(str::to_owned).collect();
                 if !proposed_vals.is_empty() {
                     let not_own = reader
                         .not_own_addresses(project_id, &proposed_vals, EVIDENCE_VALUES_LIMIT)

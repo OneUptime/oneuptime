@@ -754,7 +754,10 @@ impl SecurityCaseHooks {
         let actor_uuid = parse_uuid(actor_str);
         let project_uuid = parse_uuid(Some(project_id));
         let case_uuid = parse_uuid(Some(case_id));
-        let values = self.read_values(project_id, values_by_project).await.cloned();
+        let values = self
+            .read_values(project_id, values_by_project)
+            .await
+            .cloned();
 
         let mut stamps = CaseStamps::default();
         let old_status_id = id_of(row, "securityCaseStatusId");
@@ -782,9 +785,7 @@ impl SecurityCaseHooks {
                     .as_ref()
                     .map(|v| v.status_change(old_uuid, new_uuid))
                     .unwrap_or_default();
-                let is_closed_now = values
-                    .as_ref()
-                    .is_some_and(|v| v.is_closed(new_uuid));
+                let is_closed_now = values.as_ref().is_some_and(|v| v.is_closed(new_uuid));
                 let mut verdict_for_line: Option<String> = None;
 
                 if change.closes {
@@ -1014,13 +1015,12 @@ impl SecurityCaseHooks {
                     .as_deref()
                     .or(old_priority_id.as_deref()),
             );
-            let priority_targets = v.priority(effective_priority_id).map_or_else(
-                PriorityTargets::default,
-                |p| PriorityTargets {
-                    acknowledge_within_in_minutes: p.acknowledge_within_in_minutes,
-                    contain_within_in_minutes: p.contain_within_in_minutes,
-                },
-            );
+            let priority_targets =
+                v.priority(effective_priority_id)
+                    .map_or_else(PriorityTargets::default, |p| PriorityTargets {
+                        acknowledge_within_in_minutes: p.acknowledge_within_in_minutes,
+                        contain_within_in_minutes: p.contain_within_in_minutes,
+                    });
             let held = moments_of(row);
             stamps.targets = target_changes_after_update(
                 &held,
@@ -1108,14 +1108,16 @@ impl ModelHooks for SecurityCaseHooks {
         let requested_priority =
             relation_id::read_consistent(&create_by.data, &PRIORITY_KEYS, "Priority")?;
 
-        let (status_id, priority_id, status_change, priority_targets) =
-            if let (Some(pool), Some(project_uuid)) =
-                (self.deps.postgres.as_ref(), parse_uuid(Some(&project_id)))
-            {
-                let values = CaseValues::read(pool, project_uuid)
-                    .await
-                    .map_err(DbError::Database)?;
-                let status_id = match requested_status {
+        let (status_id, priority_id, status_change, priority_targets) = if let (
+            Some(pool),
+            Some(project_uuid),
+        ) =
+            (self.deps.postgres.as_ref(), parse_uuid(Some(&project_id)))
+        {
+            let values = CaseValues::read(pool, project_uuid)
+                .await
+                .map_err(DbError::Database)?;
+            let status_id = match requested_status {
                     Some(id) => id,
                     None => values
                         .new_status()
@@ -1126,7 +1128,7 @@ impl ModelHooks for SecurityCaseHooks {
                             )
                         })?,
                 };
-                let priority_id = match requested_priority {
+            let priority_id = match requested_priority {
                     Some(id) => id,
                     None => values
                         .priority_for_severity("Medium")
@@ -1138,18 +1140,19 @@ impl ModelHooks for SecurityCaseHooks {
                             )
                         })?,
                 };
-                let change = values.created_status_change(parse_uuid(Some(&status_id)));
-                let p_targets = values
-                    .priority(parse_uuid(Some(&priority_id)))
-                    .map_or_else(PriorityTargets::default, |p| PriorityTargets {
-                        acknowledge_within_in_minutes: p.acknowledge_within_in_minutes,
-                        contain_within_in_minutes: p.contain_within_in_minutes,
-                    });
-                (status_id, priority_id, change, p_targets)
-            } else {
-                let statuses = load_project_statuses(ctx, &project_id).await?;
-                let priorities = load_project_priorities(ctx, &project_id).await?;
-                let status_id = match requested_status {
+            let change = values.created_status_change(parse_uuid(Some(&status_id)));
+            let p_targets = values.priority(parse_uuid(Some(&priority_id))).map_or_else(
+                PriorityTargets::default,
+                |p| PriorityTargets {
+                    acknowledge_within_in_minutes: p.acknowledge_within_in_minutes,
+                    contain_within_in_minutes: p.contain_within_in_minutes,
+                },
+            );
+            (status_id, priority_id, change, p_targets)
+        } else {
+            let statuses = load_project_statuses(ctx, &project_id).await?;
+            let priorities = load_project_priorities(ctx, &project_id).await?;
+            let status_id = match requested_status {
                     Some(id) => id,
                     None => pick_default_status(&statuses)
                         .map(|s| s.id.clone())
@@ -1159,7 +1162,7 @@ impl ModelHooks for SecurityCaseHooks {
                             )
                         })?,
                 };
-                let priority_id = match requested_priority {
+            let priority_id = match requested_priority {
                     Some(id) => id,
                     None => pick_default_priority(&priorities)
                         .map(|p| p.id.clone())
@@ -1169,22 +1172,21 @@ impl ModelHooks for SecurityCaseHooks {
                             )
                         })?,
                 };
-                let s_info = statuses.iter().find(|s| s.id == status_id);
-                let change = StatusChange {
-                    acknowledges: s_info
-                        .is_some_and(|s| s.is_acknowledged || s.is_contained || s.is_closed),
-                    contains: s_info.is_some_and(|s| s.is_contained && !s.is_closed),
-                    closes: s_info.is_some_and(|s| s.is_closed),
-                    reopens: false,
-                };
-                let p_info = priorities.iter().find(|p| p.id == priority_id);
-                let p_targets = PriorityTargets {
-                    acknowledge_within_in_minutes: p_info
-                        .and_then(|p| p.acknowledge_within_minutes),
-                    contain_within_in_minutes: p_info.and_then(|p| p.contain_within_minutes),
-                };
-                (status_id, priority_id, change, p_targets)
+            let s_info = statuses.iter().find(|s| s.id == status_id);
+            let change = StatusChange {
+                acknowledges: s_info
+                    .is_some_and(|s| s.is_acknowledged || s.is_contained || s.is_closed),
+                contains: s_info.is_some_and(|s| s.is_contained && !s.is_closed),
+                closes: s_info.is_some_and(|s| s.is_closed),
+                reopens: false,
             };
+            let p_info = priorities.iter().find(|p| p.id == priority_id);
+            let p_targets = PriorityTargets {
+                acknowledge_within_in_minutes: p_info.and_then(|p| p.acknowledge_within_minutes),
+                contain_within_in_minutes: p_info.and_then(|p| p.contain_within_minutes),
+            };
+            (status_id, priority_id, change, p_targets)
+        };
 
         create_by
             .data
@@ -1229,12 +1231,7 @@ impl ModelHooks for SecurityCaseHooks {
             {
                 create_stamps.insert("verdict".to_string(), json!("Undetermined"));
             }
-            if let Some(uid) = create_by
-                .props
-                .user_id
-                .as_deref()
-                .filter(|u| !u.is_empty())
-            {
+            if let Some(uid) = create_by.props.user_id.as_deref().filter(|u| !u.is_empty()) {
                 if !create_by.data.contains_key("closedByUserId") {
                     create_stamps.insert("closedByUserId".to_string(), json!(uid));
                 }
@@ -1292,8 +1289,10 @@ impl ModelHooks for SecurityCaseHooks {
         _ctx: HookContext<'_>,
         on_create: &mut OnCreate,
     ) -> Result<(), DbError> {
-        if let Some(Value::Object(stamps)) =
-            on_create.create_by.misc_data_props.remove(CREATE_STAMPS_KEY)
+        if let Some(Value::Object(stamps)) = on_create
+            .create_by
+            .misc_data_props
+            .remove(CREATE_STAMPS_KEY)
         {
             on_create.create_by.data.extend(stamps);
         }

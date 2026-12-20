@@ -17,22 +17,32 @@ use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
 use aws_lc_rs::signature::{KeyPair, RsaKeyPair, RSA_PKCS1_SHA256};
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
-use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_domain_platform::security_playbook_decision::PlatformPlaybookApprovalPresses;
+use ou_db_pg::workspace_messaging::{PlaybookApproval, WorkspaceMessaging};
+use ou_db_pg::{
+    find_table, AuditEmitter, AuditEvent, InteractionProps, PgService, PgServiceConfig,
+    SqlxPgExecutor,
+};
+use ou_domain_platform::security_playbook_decision::{
+    decide_step, PlatformPlaybookApprovalEvidenceReader, PlatformPlaybookApprovalPresses,
+    StepDecision,
+};
+use ou_domain_platform::security_protected_addresses::ProtectedAddresses;
+use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_jobs::PgJobQueue;
 use ou_notifications::playbook_approval::{
-    encode_value, targets_digest, ApprovalRound, APPROVE, REJECT, SUBMIT_APPROVE_SOME,
-    VIEW_APPROVE_SOME,
+    encode_value, targets_digest, ApprovalRound, ApprovalSigningKey, APPROVE, REJECT,
+    SUBMIT_APPROVE_SOME, VIEW_APPROVE_SOME,
 };
 use ou_notifications::router::{notification_router, NotificationRouterState};
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{BotFrameworkTokenVerifier, MicrosoftTeamsCloud};
+use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
@@ -669,7 +679,10 @@ async fn a_member_decides_from_microsoft_teams_and_nobody_else_does() -> TestRes
         .filter(|block| block["type"] == "Input.Toggle")
         .collect();
     assert_eq!(toggles.len(), 2, "{form}");
-    assert_eq!(toggles[0]["title"], "alice@acme.com");
+    assert_eq!(
+        toggles[0]["title"],
+        "alice@acme.com: the case is grouped on it"
+    );
     assert_eq!(form["actions"][0]["data"]["actionId"], SUBMIT_APPROVE_SOME);
     let form_value = form["actions"][0]["data"]["actionValue"].clone();
 
@@ -713,5 +726,317 @@ async fn a_member_decides_from_microsoft_teams_and_nobody_else_does() -> TestRes
     );
     assert_eq!(world.run().await?.0, "Cancelled");
     assert_eq!(world.queued_runs().await?, 0);
+    Ok(())
+}
+
+#[derive(Default)]
+struct RecordingAuditEmitter {
+    events: Arc<Mutex<Vec<AuditEvent>>>,
+}
+
+#[async_trait::async_trait]
+impl AuditEmitter for RecordingAuditEmitter {
+    async fn emit_audit(&self, event: AuditEvent) {
+        self.events.lock().push(event);
+    }
+}
+
+/// #15277: approving/rejecting records an Update audit log entry on `SecurityPlaybookRun`, nudges
+/// OneUptime AI (`aiNextLookAt`) only when `aiResponseState` is active (`Working`/`WaitingForPeople`),
+/// and `LiveWorkspaceMessaging::playbook_approval_message` includes catalogue title, source,
+/// evidence lines (requests + not protected + not own address), and undo instructions.
+#[tokio::test]
+async fn approval_records_audit_nudges_ai_and_renders_evidence_and_undo() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = world(pool.clone()).await?;
+
+    // Set up a Block Address step waiting for approval with a matching detection outcome.
+    sqlx::query(
+        r#"UPDATE "SecurityPlaybookRun"
+           SET "steps" = $2, "stepResults" = $3, "currentStepIndex" = 0,
+               "securityPlaybookId" = NULL, "trigger" = 'OneUptime AI'
+           WHERE "_id" = $1"#,
+    )
+    .bind(world.run)
+    .bind(json!([{
+        "id": "block-1",
+        "action": "Block Address",
+        "requiresApproval": true,
+        "config": { "duration": "24h" }
+    }]))
+    .bind(json!([{
+        "stepId": "block-1",
+        "action": "Block Address",
+        "status": "Waiting for Approval",
+        "targets": [{
+            "type": "IP Address",
+            "value": "198.51.100.42",
+            "reason": "Grouped On",
+            "state": "Proposed"
+        }]
+    }]))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "SecurityDetection"
+           ("_id", "version", "projectId", "securityCaseId", "source", "title", "severity",
+            "fingerprint", "firstSeenAt", "lastSeenAt", "matchedEvents", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'Detection Rule', 'SQLi burst', 'High', 'fp-sqli-burst', NOW(), NOW(), $4, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(world.project)
+    .bind(world.case)
+    .bind(json!({
+        "outcomes": {
+            "Rejected": 1,
+            "ReachedApp": 2,
+            "Errored": 1,
+            "ReachedDatabase": 0
+        }
+    }))
+    .execute(&pool)
+    .await?;
+
+    // Give the Slack WorkspaceProjectAuthToken a botUserId and a case number, as in production.
+    sqlx::query(
+        r#"UPDATE "WorkspaceProjectAuthToken"
+           SET "miscData" = '{"botUserId": "U_BOT"}'::jsonb
+           WHERE "projectId" = $1 AND "workspaceType" = 'Slack'"#,
+    )
+    .bind(world.project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "SecurityCase" SET "caseNumber" = 42, "caseNumberWithPrefix" = 'SC-42' WHERE "_id" = $1"#,
+    )
+    .bind(world.case)
+    .execute(&pool)
+    .await?;
+
+    // Add a Slack rule + mock Slack API so we verify the real chat.postMessage payload!
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceNotificationRule"
+           ("_id", "version", "projectId", "name", "eventType", "workspaceType", "notificationRule", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Security approvals', 'Security Case', 'Slack', $3, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(world.project)
+    .bind(json!({ "shouldPostToExistingChannel": true, "existingChannelNames": "secops" }))
+    .execute(&pool)
+    .await?;
+
+    let posted_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let posted_sink = Arc::clone(&posted_bodies);
+    let slack_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let slack_base = format!("http://{}/api", slack_listener.local_addr()?);
+    let slack_router = Router::new()
+        .route(
+            "/api/conversations.list",
+            get(|| async {
+                Json(json!({
+                    "ok": true,
+                    "channels": [{ "id": "C_SECOPS", "name": "secops" }]
+                }))
+            })
+            .post(|| async {
+                Json(json!({
+                    "ok": true,
+                    "channels": [{ "id": "C_SECOPS", "name": "secops" }]
+                }))
+            }),
+        )
+        .route(
+            "/api/chat.postMessage",
+            post(move |Json(body): Json<Value>| {
+                let sink = Arc::clone(&posted_sink);
+                async move {
+                    sink.lock().push(body.clone());
+                    Json(json!({
+                        "ok": true,
+                        "channel": body["channel"],
+                        "ts": "1700000000.000100"
+                    }))
+                }
+            }),
+        )
+        .fallback(|| async { Json(json!({ "ok": true })) });
+    tokio::spawn(async move {
+        let _ = axum::serve(slack_listener, slack_router).await;
+    });
+
+    // Build LiveWorkspaceMessaging with PlatformPlaybookApprovalEvidenceReader and check rendered card!
+    let protected = Arc::new(ProtectedAddresses::new(
+        pool.clone(),
+        String::new(),
+        SsrfPolicy::default(),
+    ));
+    let reader = Arc::new(PlatformPlaybookApprovalEvidenceReader::new(None, protected));
+    let emitter = RecordingAuditEmitter::default();
+    let recorded_events = Arc::clone(&emitter.events);
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: "playbook-approvals-test-secret".to_owned(),
+            audit_emitter: Some(Arc::new(emitter)),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let messaging = LiveWorkspaceMessaging::new(
+        pool.clone(),
+        Arc::clone(&service),
+        "https://app.test".to_string(),
+    )
+    .with_slack_client(SlackClient::new(slack_base, false))
+    .with_ssrf_policy(SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+        ..SsrfPolicy::default()
+    })
+    .with_approval_signing_key(ApprovalSigningKey::known(TOKEN_SIGNING_KEY))
+    .with_playbook_approval_evidence(reader);
+
+    let posted_count = messaging
+        .post_playbook_approval(&PlaybookApproval {
+            project_id: world.project.to_string(),
+            run_id: world.run.to_string(),
+            step_index: 0,
+        })
+        .await;
+    assert_eq!(posted_count, 1, "expected Slack approval post");
+    let posts = posted_bodies.lock().clone();
+    assert_eq!(posts.len(), 1);
+    let markdown = posts[0].to_string();
+    assert!(
+        markdown.contains("Block the address"),
+        "expected catalogue action title in card: {markdown}"
+    );
+    assert!(
+        markdown.contains("Asked by OneUptime AI, which is working the case."),
+        "expected OneUptime AI source sentence in card: {markdown}"
+    );
+    assert!(
+        markdown.contains(
+            "4 requests behind the case: Turned away: 1, Reached the app: 2, and Errored: 1"
+        ),
+        "expected request outcomes evidence line in card: {markdown}"
+    );
+    assert!(
+        markdown.contains("Nothing it acts on is on your protected list."),
+        "expected not-protected evidence line in card: {markdown}"
+    );
+    assert!(
+        markdown.contains("Not one of your addresses: `198.51.100.42`"),
+        "expected not-own-address evidence line in card: {markdown}"
+    );
+    assert!(
+        markdown
+            .contains("Can be undone: each one, with *Lift the block on the address* on the case."),
+        "expected undo instructions in card: {markdown}"
+    );
+
+    // Put the case in WaitingForPeople so approving nudges aiNextLookAt!
+    sqlx::query(
+        r#"UPDATE "SecurityCase" SET "aiResponseState" = 'WaitingForPeople', "aiNextLookAt" = NULL WHERE "_id" = $1"#,
+    )
+    .bind(world.case)
+    .execute(&pool)
+    .await?;
+
+    let props = InteractionProps::for_user(world.ada.to_string(), Some(&world.project.to_string()));
+    decide_step(
+        &pool,
+        None,
+        &StepDecision {
+            project_id: world.project,
+            run_id: world.run,
+            user_id: world.ada,
+            approved: true,
+            comment: "Looks malicious",
+            targets: None,
+            expected: None,
+            from: None,
+            audit: Some((service.as_ref(), &props)),
+        },
+    )
+    .await?;
+
+    // 1. Audit log event recorded for SecurityPlaybookRun update!
+    let events = recorded_events.lock().clone();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.table_name == "SecurityPlaybookRun" && e.record_id == world.run.to_string()),
+        "expected Update audit event for SecurityPlaybookRun, got: {events:?}"
+    );
+
+    // 2. SecurityCase.aiNextLookAt was nudged to NOW()!
+    let nudged: Option<DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "aiNextLookAt" FROM "SecurityCase" WHERE "_id" = $1"#)
+            .bind(world.case)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        nudged.is_some(),
+        "expected SecurityCase.aiNextLookAt to be set when aiResponseState is WaitingForPeople"
+    );
+
+    // 3. When aiResponseState is Finished, aiNextLookAt is NOT set!
+    let finished_case = Uuid::new_v4();
+    let finished_run = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityCase"
+           ("_id", "version", "projectId", "title", "source", "caseNumber", "caseNumberWithPrefix",
+            "securityCaseStatusId", "securityCasePriorityId", "aiResponseState", "aiNextLookAt",
+            "createdAt", "updatedAt")
+           SELECT $1, 1, $2, 'Already done', 'Manual', 99, 'SEC-99',
+                  "securityCaseStatusId", "securityCasePriorityId", 'Finished', NULL, NOW(), NOW()
+           FROM "SecurityCase" WHERE "_id" = $3"#,
+    )
+    .bind(finished_case)
+    .bind(world.project)
+    .bind(world.case)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityPlaybookRun"
+           ("_id", "version", "projectId", "securityCaseId", "playbookName", "trigger", "status",
+            "steps", "stepResults", "currentStepIndex", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'Test', 'Manual', 'Waiting for Approval', $4, $5, 0, NOW(), NOW())"#,
+    )
+    .bind(finished_run)
+    .bind(world.project)
+    .bind(finished_case)
+    .bind(json!([{ "id": "b1", "action": "Block Address", "requiresApproval": true, "config": {} }]))
+    .bind(json!([{ "stepId": "b1", "action": "Block Address", "status": "Waiting for Approval", "targets": [] }]))
+    .execute(&pool)
+    .await?;
+
+    decide_step(
+        &pool,
+        None,
+        &StepDecision {
+            project_id: world.project,
+            run_id: finished_run,
+            user_id: world.ada,
+            approved: false,
+            comment: "",
+            targets: None,
+            expected: None,
+            from: None,
+            audit: Some((service.as_ref(), &props)),
+        },
+    )
+    .await?;
+    let still_null: Option<DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "aiNextLookAt" FROM "SecurityCase" WHERE "_id" = $1"#)
+            .bind(finished_case)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        still_null.is_none(),
+        "aiNextLookAt must stay NULL when aiResponseState is Finished"
+    );
+
     Ok(())
 }

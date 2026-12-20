@@ -275,6 +275,41 @@ pub async fn enqueue(postgres: Option<&PgPool>, job: &EnqueueJob, what: &str) ->
     }
 }
 
+/// Enqueues a single-attempt `Runbook:Execute` job on the `Runbook` queue for `execution_id`
+/// (`RunbookStarter.enqueueExecution`).
+///
+/// # Errors
+///
+/// When the `ou_jobs` row cannot be written.
+pub async fn enqueue_runbook_execution_job(
+    pool: &PgPool,
+    execution_id: uuid::Uuid,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    let exec_str = execution_id.to_string();
+    let mut job = EnqueueJob::new(
+        QueueName::Runbook.as_str(),
+        json!({
+            "jobName": "Runbook:Execute",
+            "isScheduledRun": false,
+            "dueAt": now,
+            "runbookExecutionId": exec_str,
+            "enqueuedAt": now,
+            "data": {
+                "runbookExecutionId": exec_str,
+                "enqueuedAt": now,
+            },
+        }),
+    );
+    job.idempotency_key = Some(format!("runbook-execution:{execution_id}"));
+    job.max_attempts = 1;
+    PgJobQueue::new(pool.clone())
+        .enqueue(&job)
+        .await
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
