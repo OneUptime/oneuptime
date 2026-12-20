@@ -637,6 +637,26 @@ pub fn get_refused_telemetry_between(
     matched
 }
 
+/// The stretches of several sources together, most pressing first: ongoing stretches before
+/// ended ones, then newest `from` first (`sortRefusedTelemetryForReading`).
+pub fn sort_refused_telemetry_for_reading(refusals: &[RefusedTelemetry]) -> Vec<RefusedTelemetry> {
+    let mut sorted = refusals.to_vec();
+    sorted.sort_by(|a, b| {
+        let a_ongoing = a.to.is_none();
+        let b_ongoing = b.to.is_none();
+        match (a_ongoing, b_ongoing) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => {
+                let a_from = to_time_ms(Some(&a.from)).unwrap_or(0);
+                let b_from = to_time_ms(Some(&b.from)).unwrap_or(0);
+                b_from.cmp(&a_from)
+            }
+        }
+    });
+    sorted
+}
+
 /// Reads one stretch leniently from JSON (`readRefusedTelemetryEntry`).
 pub fn read_refused_telemetry_entry(value: &Value) -> Option<RefusedTelemetry> {
     let obj = value.as_object()?;
