@@ -1022,8 +1022,9 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     sqlx::query(
         r#"INSERT INTO "OpenStackCloud"
              ("_id", "version", "projectId", "name", "slug", "collectionProbeId", "collectionMethod",
-              "authUrl", "credentialKind", "applicationCredentialId", "credentialSecret")
-           VALUES ($1, 1, $2, 'os-prod', $3, $4, 'Probe', 'https://keystone.internal:5000/v3', 'ApplicationCredential', 'app-1', $5)"#,
+              "authUrl", "credentialKind", "applicationCredentialId", "credentialSecret",
+              "collectionIntervalInMinutes")
+           VALUES ($1, 1, $2, 'os-prod', $3, $4, 'Probe', 'https://keystone.internal:5000/v3', 'ApplicationCredential', 'app-1', $5, 3)"#,
     )
     .bind(os_id)
     .bind(project_id)
@@ -1043,9 +1044,19 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         os_work["collections"][0]["openStackCloudId"],
         os_id.to_string()
     );
+    assert_eq!(os_work["collections"][0]["cloudName"], "os-prod");
+    assert_eq!(os_work["collections"][0]["collectionIntervalInMinutes"], 3);
     assert_eq!(
         os_work["collections"][0]["credentialSecret"],
         "os-cred-secret"
+    );
+    assert_eq!(
+        os_work["collections"][0]["credential"],
+        json!({
+            "kind": "applicationCredential",
+            "id": "app-1",
+            "secret": "os-cred-secret",
+        })
     );
 
     let chk_id = Uuid::new_v4();
@@ -1053,8 +1064,8 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         r#"INSERT INTO "OpenStackCloudCheck"
              ("_id", "version", "projectId", "probeId", "openStackCloudId",
               "isApiCheckEnabled", "isLifecycleCheckEnabled", "authUrl", "credentialKind",
-              "credentialSecret", "osProfilerKey")
-           VALUES ($1, 1, $2, $3, $4, true, true, 'https://keystone.internal:5000/v3', 'ApplicationCredential', $5, $6)"#,
+              "applicationCredentialId", "credentialSecret", "lifecycleProjectName", "osProfilerKey")
+           VALUES ($1, 1, $2, $3, $4, true, true, 'https://keystone.internal:5000/v3', 'ApplicationCredential', 'chk-app-1', $5, 'canary-check', $6)"#,
     )
     .bind(chk_id)
     .bind(project_id)
@@ -1064,6 +1075,22 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     .bind(ou_crypto::encrypt("profiler-hmac-key", &test_secret()))
     .execute(&pool)
     .await?;
+    // First, verify runningApiCheckIds and runningLifecycleCheckIds exclude by check `_id`.
+    let (st_excl, chk_excl) = post_json(
+        &router,
+        "/probe/openstack/checks/work",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "runningApiCheckIds": [chk_id.to_string()],
+            "runningLifecycleCheckIds": [chk_id.to_string()],
+        }),
+    )
+    .await?;
+    assert_eq!(st_excl, StatusCode::OK);
+    assert_eq!(chk_excl["apiChecks"], json!([]));
+    assert_eq!(chk_excl["lifecycleChecks"], json!([]));
+
     let (st, chk_work) = post_json(
         &router,
         "/probe/openstack/checks/work",
@@ -1071,7 +1098,35 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        chk_work["apiChecks"][0]["openStackCloudCheckId"],
+        chk_id.to_string()
+    );
+    assert_eq!(chk_work["apiChecks"][0]["cloudName"], "os-prod");
     assert_eq!(chk_work["apiChecks"][0]["credentialSecret"], "chk-secret");
+    assert_eq!(
+        chk_work["apiChecks"][0]["credential"],
+        json!({
+            "kind": "applicationCredential",
+            "id": "chk-app-1",
+            "secret": "chk-secret",
+        })
+    );
+    assert_eq!(
+        chk_work["lifecycleChecks"][0]["openStackCloudCheckId"],
+        chk_id.to_string()
+    );
+    assert_eq!(chk_work["lifecycleChecks"][0]["cloudName"], "os-prod");
+    assert_eq!(
+        chk_work["lifecycleChecks"][0]["expectedProjectName"],
+        "canary-check"
+    );
+    assert_eq!(
+        chk_work["lifecycleChecks"][0]["checkKey"]
+            .as_str()
+            .map(str::len),
+        Some(12)
+    );
     assert_eq!(
         chk_work["lifecycleChecks"][0]["osProfilerKey"],
         "profiler-hmac-key"
