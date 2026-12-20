@@ -173,13 +173,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-insight/deploy-regression-revert",
-        ],
-        issue: 14466,
-    },
-    NotPortedRoute {
         answer: "Reading how security is set up is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/setup/status",

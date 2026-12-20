@@ -77,7 +77,8 @@ mod writes;
 pub(crate) use present::{is_valid_branch_name, utf16_len, utf16_prefix};
 pub(crate) use source_links::{match_frames, normalize_path, Frame};
 pub(crate) use writes::{
-    read_message, start_task, StartedTask, TurnLinks, MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH,
+    assert_can_start, read_message, start_task, StartedTask, TurnLinks, MAX_MESSAGE_LENGTH,
+    MAX_TITLE_LENGTH,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -299,7 +300,7 @@ impl CodeTaskApiState {
     }
 
     /// "OneUptime", or the name the installation goes by (`ProductBrandingText.getProductName`).
-    async fn product_name(&self) -> String {
+    pub(crate) async fn product_name(&self) -> String {
         match self.product_name.as_ref() {
             Some(source) => source.product_name().await,
             None => None,
@@ -360,6 +361,33 @@ impl CodeTaskApiState {
     /// The records Code reads and writes, through the model service.
     pub(crate) fn db(&self) -> &PgService {
         &self.db
+    }
+
+    /// Cloned handle to the model service for helpers that take ownership.
+    pub(crate) fn db_arc(&self) -> Arc<PgService> {
+        Arc::clone(&self.db)
+    }
+
+    /// Atomic cache backend (Valkey or in-process) for dedupe fences and counters.
+    pub(crate) fn counters(&self) -> Option<&Arc<dyn AtomicCacheBackend>> {
+        self.counters.as_ref()
+    }
+
+    /// Whether the project has an available LLM provider (and AI credits if metered).
+    pub(crate) async fn has_usable_llm_provider(&self, project_id: Uuid) -> bool {
+        let project = self
+            .projects
+            .project_ai_row(project_id)
+            .await
+            .ok()
+            .flatten();
+        let Some(project) = project else {
+            return false;
+        };
+        self.gate()
+            .llm_provider_blocker(project_id, &project, self.billing.is_billing_enabled())
+            .await
+            .is_none()
     }
 
     /// The statements Node writes by hand run on it.
@@ -442,7 +470,7 @@ impl CodeTaskApiState {
         }
     }
 
-    fn runs(&self, project_id: Uuid) -> reads::Runs<'_> {
+    pub(crate) fn runs(&self, project_id: Uuid) -> reads::Runs<'_> {
         reads::Runs {
             pool: &self.pool,
             project_id,

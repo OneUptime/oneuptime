@@ -109,11 +109,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Checks merged exception fixes (an exception, a failing operation, missing stack traces), slow operations' fixes, fixes of incidents' and alerts' root causes (their monitors' recurrence, noted on the incident's or alert's feed), profile fixes (the function's own-code share), telemetry improvements (whether what they add arrives), log fixes (their lines' rate, share or trace context), metric fixes (an attribute's values, a pattern's names, a histogram's buckets, missing metrics or a drift), right-sizing pull requests (their cost, against their workload's OOMKills, CPU throttling and p99), frontend UX fixes (frustration per session on a route, a Web Vital's p75, or a funnel step's conversion) and outside pull requests registered for their deploy's health, and after a verdict comments on the pull request (only a link on a public repository), lowers the lane's autonomy in its repository when it regressed, and queues a second-round fix where the project opted in; Node also checked the fixes of LLM quality, telemetry leaks and stores' configuration, and the pull requests linked to Data Security issues.",
     ),
     partial(
-        "AIInsight:ScanForInsights",
-        14466,
-        "Files new and rising exceptions, exceptions without a stack trace, trace latency regressions, error log spikes, regressions right after a deploy or behind a feature flag, AI calls' bad answers, tool loops and cost regressions, spikes of user frustration, Core Web Vitals regressions and product funnel drops in RUM apps, metric and data drift, slow code in profiles, slow, failing and untraced operations in traces, error, missing and noisy logs, and high-cardinality metrics, histograms whose buckets do not fit and services missing metrics or request metrics - every detector Node ran - and opens on its own the pull requests the telemetry products' AI rules and AI Insights' fix switch let it open; Node also answered a regression right after a deploy with a revert pull request, a rollback proposal or a comment on the offending pull request, and ranked and correlated what it filed.",
-    ),
-    partial(
         "AutoRemediation:VerifyRemediations",
         14507,
         "Starts no follow-up round on a cluster or a resource after a fix of commands that did not help.",

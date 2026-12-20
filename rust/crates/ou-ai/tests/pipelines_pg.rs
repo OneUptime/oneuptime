@@ -2271,7 +2271,8 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     assert_eq!(status, "ActionRequired");
     assert_eq!(verdict, None);
 
-    // Opening a revert pull request is refused, and the insight is left as it was.
+    // Opening a revert pull request on a non-DeployRegression insight is refused in Node's words,
+    // and the insight is left as it was.
     let (st, resp) = send_json(
         &app,
         Method::POST,
@@ -2282,7 +2283,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
     assert_eq!(
         resp["message"],
-        json!(ou_ai::insights_api::DEPLOY_REGRESSION_REVERT_NOT_AVAILABLE_MESSAGE)
+        json!("A Git revert pull request can only be started from a deploy regression insight.")
     );
     let (status, _, evidence) = insight_row(insight_id.clone()).await?;
     assert_eq!(status, "ActionRequired");

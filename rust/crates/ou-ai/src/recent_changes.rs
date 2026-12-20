@@ -138,6 +138,7 @@ pub struct ChangeFields {
     pub app_platform_app: Option<String>,
     pub app_platform_revision: Option<String>,
     pub previous_revision: Option<String>,
+    pub repository_url: Option<String>,
 }
 
 /// JavaScript's `String.prototype.trim`.
@@ -189,6 +190,7 @@ impl ChangeFields {
             app_platform_app: read(APP_PLATFORM_APP_KEYS),
             app_platform_revision: read(APP_PLATFORM_REVISION_KEYS),
             previous_revision: read(PREVIOUS_REVISION_KEYS),
+            repository_url: read(REPOSITORY_URL_KEYS),
         }
     }
 
@@ -237,6 +239,7 @@ impl ChangeFields {
             &other.app_platform_revision,
         );
         fill(&mut self.previous_revision, &other.previous_revision);
+        fill(&mut self.repository_url, &other.repository_url);
     }
 }
 
