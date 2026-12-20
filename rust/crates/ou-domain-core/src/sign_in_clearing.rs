@@ -74,7 +74,7 @@ const CLEAR_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Why a clear that waited too long for a person was refused
 /// (`CLEAR_SIGN_IN_SETTINGS_BUSY_MESSAGE`).
-pub const CLEAR_SIGN_IN_SETTINGS_BUSY_MESSAGE: &str =
+pub(crate) const CLEAR_SIGN_IN_SETTINGS_BUSY_MESSAGE: &str =
     "These sign-in settings are already being cleared. Try again in a moment.";
 
 /// What an audit entry holds in place of a secret that was there (`AUDIT_LOG_REDACTED_VALUE`).

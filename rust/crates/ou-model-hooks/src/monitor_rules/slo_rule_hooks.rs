@@ -196,7 +196,7 @@ const REMOVED: Sentence = Sentence::new(
 
 /// The hooks of `ServiceLevelObjectiveMonitorRule`.
 #[derive(Debug, Clone, Default)]
-pub struct SloMonitorRuleHooks {
+pub(super) struct SloMonitorRuleHooks {
     slos: SloMonitors,
 }
 
@@ -205,7 +205,7 @@ struct Before(Vec<PgRow>);
 
 impl SloMonitorRuleHooks {
     /// The hooks, syncing the SLOs' monitors with `slos`.
-    pub fn new(slos: SloMonitors) -> Self {
+    pub(super) fn new(slos: SloMonitors) -> Self {
         Self { slos }
     }
 

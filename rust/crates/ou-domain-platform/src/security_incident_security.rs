@@ -36,15 +36,15 @@ use uuid::Uuid;
 
 /// The most of an incident's linked records whose names are looked for
 /// (`MAX_INCIDENT_RESOURCES`).
-pub const MAX_INCIDENT_RESOURCES: usize = 10;
+pub(crate) const MAX_INCIDENT_RESOURCES: usize = 10;
 
 /// The most cases another product's page lists of each kind (`RESOURCE_SECURITY_MAX_CASES`).
-pub const RESOURCE_SECURITY_MAX_CASES: u32 = 3;
+pub(crate) const RESOURCE_SECURITY_MAX_CASES: u32 = 3;
 
 /// The most open cases naming an incident's records that are read to be counted and listed: a
 /// bound on the one read here that matches a case's entities, beyond which the count says no
 /// more.
-pub const MAX_NAMING_CASES_READ: i64 = 10_000;
+pub(crate) const MAX_NAMING_CASES_READ: i64 = 10_000;
 
 /// A name longer than an email address, as SMTP allows it, names no record (`MAX_EMAIL_LENGTH`).
 const MAX_EMAIL_LENGTH: usize = 254;

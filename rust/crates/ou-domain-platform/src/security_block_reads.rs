@@ -32,11 +32,11 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// The most values one read of the plan's blocks asks for (`SECURITY_BLOCK_FOR_VALUES_MAX`).
-pub const FOR_VALUES_MAX: usize = 50;
+pub(crate) const FOR_VALUES_MAX: usize = 50;
 
 /// How long a destination's read back counts as confirming what it holds
 /// (`SECURITY_BLOCK_CONFIRMATION_MAX_AGE_IN_MS`).
-pub const CONFIRMATION_MAX_AGE_MINUTES: i64 = 10;
+pub(crate) const CONFIRMATION_MAX_AGE_MINUTES: i64 = 10;
 
 /// Who may ask, in Node's order and words; a server without the database to read it from says it
 /// does not serve them.

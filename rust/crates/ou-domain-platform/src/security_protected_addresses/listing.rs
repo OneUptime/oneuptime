@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 /// The most of a source's addresses the Protected Entities page lists
 /// (`PROTECTED_ADDRESSES_LISTED_PER_SOURCE`).
-pub const PROTECTED_ADDRESSES_LISTED_PER_SOURCE: usize = 50;
+pub(crate) const PROTECTED_ADDRESSES_LISTED_PER_SOURCE: usize = 50;
 
 /// The most Google Cloud forwarding rules read to name one that Google's front ends reach
 /// (`GOOGLE_LOAD_BALANCERS_NAMED`).

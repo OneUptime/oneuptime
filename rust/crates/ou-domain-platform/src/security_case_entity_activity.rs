@@ -28,13 +28,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The longest window a lookup reads, in hours (`ENTITY_ACTIVITY_MAX_HOURS`): 30 days.
-pub const ENTITY_ACTIVITY_MAX_HOURS: i64 = 30 * 24;
+pub(crate) const ENTITY_ACTIVITY_MAX_HOURS: i64 = 30 * 24;
 
 /// The window a lookup reads when it names none, in hours: a week.
-pub const ENTITY_ACTIVITY_DEFAULT_HOURS: i64 = 24 * 7;
+pub(crate) const ENTITY_ACTIVITY_DEFAULT_HOURS: i64 = 24 * 7;
 
 /// The most values one lookup reads (`OBSERVABLE_ACTIVITY_MAX_VALUES`).
-pub const OBSERVABLE_ACTIVITY_MAX_VALUES: usize = 50;
+pub(crate) const OBSERVABLE_ACTIVITY_MAX_VALUES: usize = 50;
 
 /// How long the read may take, a person waiting (`maxExecutionTimeInSeconds`).
 const ACTIVITY_READ_SECONDS: u32 = 30;

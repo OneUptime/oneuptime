@@ -65,44 +65,45 @@ const FILTERS_WITH_COUNT: &[&str] = &["first", "last"];
 
 /// `NAME_PATTERN_PROBLEMS` and `NAMING_LOOKUP_PROBLEMS`: the sentences, with `{{values}}`.
 mod problems {
-    pub const EMPTY: &str = "Enter the name pattern devices are named by.";
-    pub const TOO_LONG: &str = "The name pattern can be at most {{max}} characters long.";
-    pub const CONTROL_CHARACTER: &str =
+    pub(super) const EMPTY: &str = "Enter the name pattern devices are named by.";
+    pub(super) const TOO_LONG: &str = "The name pattern can be at most {{max}} characters long.";
+    pub(super) const CONTROL_CHARACTER: &str =
         "The name pattern can't contain line breaks or other control characters.";
-    pub const UNCLOSED_BRACE: &str = "Close the \"{\" of \"{{piece}}\" with \"}\". To put a brace in the name itself, write it twice.";
-    pub const STRAY_CLOSING_BRACE: &str =
+    pub(super) const UNCLOSED_BRACE: &str = "Close the \"{\" of \"{{piece}}\" with \"}\". To put a brace in the name itself, write it twice.";
+    pub(super) const STRAY_CLOSING_BRACE: &str =
         "A \"}\" closes nothing. To put a brace in the name itself, write it twice.";
-    pub const EMPTY_PLACEHOLDER: &str =
+    pub(super) const EMPTY_PLACEHOLDER: &str =
         "Write a placeholder between the braces of \"{}\", such as {site.code}.";
-    pub const UNKNOWN_PLACEHOLDER: &str =
+    pub(super) const UNKNOWN_PLACEHOLDER: &str =
         "\"{{placeholder}}\" is not a placeholder. Use one of {{placeholders}}.";
-    pub const UNKNOWN_FILTER: &str =
+    pub(super) const UNKNOWN_FILTER: &str =
         "\"{{filter}}\" is not a filter. Use upper, lower, first:3, last:3, digits or nospaces.";
-    pub const FILTER_NEEDS_COUNT: &str =
+    pub(super) const FILTER_NEEDS_COUNT: &str =
         "\"{{filter}}\" needs how many characters to keep, such as {{example}}.";
-    pub const FILTER_TAKES_NO_COUNT: &str =
+    pub(super) const FILTER_TAKES_NO_COUNT: &str =
         "\"{{filter}}\" takes no number. Write it as \"{{filterName}}\".";
-    pub const FILTER_COUNT_OUT_OF_RANGE: &str =
+    pub(super) const FILTER_COUNT_OUT_OF_RANGE: &str =
         "\"{{filter}}\" keeps from 1 to {{max}} characters.";
-    pub const TWO_COUNTERS: &str =
+    pub(super) const TWO_COUNTERS: &str =
         "A name pattern can have one number, {n}, {nn}, {nnn} or {nnnn}, not more.";
-    pub const COUNTER_TAKES_NO_FILTERS: &str =
+    pub(super) const COUNTER_TAKES_NO_FILTERS: &str =
         "A number takes no filters: write \"{{counter}}\" without \"|\".";
 
-    pub const NOT_A_LIST: &str =
+    pub(super) const NOT_A_LIST: &str =
         "The lookup table must be a list of rows, each with a key and a value.";
-    pub const TOO_MANY: &str = "A lookup table can have at most {{max}} rows.";
-    pub const NO_KEY_KIND: &str = "Choose what the lookup table is keyed by: the last part of the IP address, the IP address, the MAC address or the discovered name.";
-    pub const UNUSED_TABLE: &str =
+    pub(super) const TOO_MANY: &str = "A lookup table can have at most {{max}} rows.";
+    pub(super) const NO_KEY_KIND: &str = "Choose what the lookup table is keyed by: the last part of the IP address, the IP address, the MAC address or the discovered name.";
+    pub(super) const UNUSED_TABLE: &str =
         "Put {lookup} in the name pattern where the table's value goes, or clear the table.";
-    pub const EMPTY_TABLE: &str = "The name pattern uses {lookup}: add a row to the lookup table, or take {lookup} out of the pattern.";
-    pub const KEY_TOO_LONG: &str = "Row {{row}}: the key can be at most {{max}} characters long.";
-    pub const EMPTY_VALUE: &str = "Row {{row}}: enter the value for {{key}}.";
-    pub const VALUE_TOO_LONG: &str =
+    pub(super) const EMPTY_TABLE: &str = "The name pattern uses {lookup}: add a row to the lookup table, or take {lookup} out of the pattern.";
+    pub(super) const KEY_TOO_LONG: &str =
+        "Row {{row}}: the key can be at most {{max}} characters long.";
+    pub(super) const EMPTY_VALUE: &str = "Row {{row}}: enter the value for {{key}}.";
+    pub(super) const VALUE_TOO_LONG: &str =
         "Row {{row}}: the value can be at most {{max}} characters long.";
-    pub const ROW_CONTROL_CHARACTER: &str =
+    pub(super) const ROW_CONTROL_CHARACTER: &str =
         "Row {{row}}: a key or value can't contain line breaks or other control characters.";
-    pub const DUPLICATE_KEY: &str =
+    pub(super) const DUPLICATE_KEY: &str =
         "Rows {{first}} and {{row}} both have the key \"{{key}}\". Keep one of them.";
 }
 

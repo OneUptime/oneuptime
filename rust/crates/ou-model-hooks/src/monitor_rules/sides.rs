@@ -17,13 +17,13 @@ use uuid::Uuid;
 /// A monitor: SLO rules match its labels, type, name and description, and status page rules all
 /// but its type.
 #[derive(Debug, Clone)]
-pub struct MonitorHooks {
+pub(super) struct MonitorHooks {
     slos: SloMonitors,
 }
 
 impl MonitorHooks {
     /// The hooks, syncing SLOs with `slos`.
-    pub fn new(slos: SloMonitors) -> Self {
+    pub(super) fn new(slos: SloMonitors) -> Self {
         Self { slos }
     }
 }
@@ -72,7 +72,7 @@ impl ModelHooks for MonitorHooks {
 
 /// A monitor group: status page rules match its name and labels.
 #[derive(Debug, Clone, Copy)]
-pub struct MonitorGroupHooks;
+pub(super) struct MonitorGroupHooks;
 
 #[async_trait]
 impl ModelHooks for MonitorGroupHooks {
@@ -176,13 +176,13 @@ impl LabelledRules {
 /// A label: deleting it takes it off the rules that name it, with no write of theirs, so they
 /// are synced once it is gone.
 #[derive(Debug, Clone)]
-pub struct LabelHooks {
+pub(super) struct LabelHooks {
     slos: SloMonitors,
 }
 
 impl LabelHooks {
     /// The hooks, syncing SLOs with `slos`.
-    pub fn new(slos: SloMonitors) -> Self {
+    pub(super) fn new(slos: SloMonitors) -> Self {
         Self { slos }
     }
 }
@@ -249,7 +249,7 @@ impl ModelHooks for LabelHooks {
 /// one is enabled, and the older "Auto-Add Monitors With Labels" list still written by older
 /// servers, forms and API clients becomes a rule.
 #[derive(Debug, Clone)]
-pub struct SloHooks {
+pub(super) struct SloHooks {
     slos: SloMonitors,
 }
 
@@ -258,7 +258,7 @@ struct BeforeLabels(Vec<PgRow>);
 
 impl SloHooks {
     /// The hooks, syncing SLOs with `slos`.
-    pub fn new(slos: SloMonitors) -> Self {
+    pub(super) fn new(slos: SloMonitors) -> Self {
         Self { slos }
     }
 

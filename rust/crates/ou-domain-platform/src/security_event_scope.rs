@@ -17,7 +17,7 @@ use std::sync::Arc;
 /// # Errors
 ///
 /// When what its roles name cannot be read: nobody reads more for that.
-pub async fn event_filter(
+pub(crate) async fn event_filter(
     pool: &PgPool,
     props: &InteractionProps,
     table: &str,
@@ -36,7 +36,7 @@ pub async fn event_filter(
 }
 
 /// Narrows a read to them (`TelemetryReadScopeUtil.appendServiceFilter`).
-pub fn push_event_filter(stmt: &mut Statement, filter: &TelemetryServiceFilter) {
+pub(crate) fn push_event_filter(stmt: &mut Statement, filter: &TelemetryServiceFilter) {
     for (comparison, ids) in [
         (" AND primaryEntityId IN ", &filter.service_ids),
         (" AND primaryEntityId NOT IN ", &filter.excluded_service_ids),

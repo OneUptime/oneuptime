@@ -60,16 +60,16 @@ pub const NETWORK_CONTROLLER_PRODUCT_TYPES: [&str; 10] = [
 
 /// Meraki's lengths for what it says (`TEXT_LIMITS`, `MAX_CONTROLLER_VALUE_LENGTH`).
 mod limits {
-    pub const NETWORK_NAME: usize = 128;
-    pub const DEVICE_NAME: usize = 128;
-    pub const SERIAL: usize = 32;
-    pub const CLIENT_MAC: usize = 17;
-    pub const NETWORK_ID: usize = 64;
-    pub const MODEL: usize = 32;
-    pub const IP_ADDRESS: usize = 45;
-    pub const FIRMWARE: usize = 100;
-    pub const PRODUCT_TYPE: usize = 32;
-    pub const ADDRESS: usize = 255;
+    pub(super) const NETWORK_NAME: usize = 128;
+    pub(super) const DEVICE_NAME: usize = 128;
+    pub(super) const SERIAL: usize = 32;
+    pub(super) const CLIENT_MAC: usize = 17;
+    pub(super) const NETWORK_ID: usize = 64;
+    pub(super) const MODEL: usize = 32;
+    pub(super) const IP_ADDRESS: usize = 45;
+    pub(super) const FIRMWARE: usize = 100;
+    pub(super) const PRODUCT_TYPE: usize = 32;
+    pub(super) const ADDRESS: usize = 255;
 }
 
 /// The first `max` UTF-16 units of `text` (`substring(0, max)`), never half a character.
