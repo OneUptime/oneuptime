@@ -24,6 +24,7 @@ pub mod list_order;
 pub mod metadata;
 pub mod migration_lock;
 pub mod migration_progress;
+pub mod milestones;
 pub mod monitor_metric_retention;
 pub mod named_records;
 pub mod on_call_run_feed;
@@ -75,6 +76,10 @@ pub use hooks::{
 };
 pub use labelled_references::LabelJoin;
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};
+pub use milestones::{
+    deterministic_uuid_v8, is_notification_delivered_status, ActivationMilestone,
+    MilestoneAnalyticsEvent, MilestoneAnalyticsSink, ProjectMilestones, ProjectMilestonesRelay,
+};
 pub use owned_scope::{
     has_owners, leaves_reads_alone, narrows_records, owned_only_team_ids, owned_records_condition,
     owned_through, tables_owned_through, team_ids_of_owned_rows, OwnedThrough, RecordOwners,

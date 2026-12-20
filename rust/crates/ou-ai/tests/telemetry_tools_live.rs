@@ -18,8 +18,10 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// The tables the tools read.
-const TABLES: [&str; 7] = [
+const TABLES: [&str; 9] = [
     "SpanItemV3",
+    "ExceptionItemV3",
+    "RumSessionV1",
     "LogItemV3",
     "MetricItemV3",
     "ProfileItemV3",
@@ -63,8 +65,19 @@ fn row(project: Uuid, entity: Uuid, fields: Value) -> Value {
     row
 }
 
-fn span(project: Uuid, service: Uuid, trace: &str, name: &str, at: DateTime<Utc>) -> Value {
+fn span_with_attrs(
+    project: Uuid,
+    service: Uuid,
+    trace: &str,
+    name: &str,
+    at: DateTime<Utc>,
+    status_code: i32,
+    extra_attrs: Map<String, Value>,
+) -> Value {
     let end = at + Duration::milliseconds(40);
+    let mut attrs = Map::new();
+    attrs.insert("resource.host.name".to_string(), json!("app-1"));
+    attrs.extend(extra_attrs);
     row(
         project,
         service,
@@ -78,15 +91,15 @@ fn span(project: Uuid, service: Uuid, trace: &str, name: &str, at: DateTime<Utc>
             "traceId": trace,
             "spanId": format!("{:016x}", nanos(at)),
             "parentSpanId": Value::Null,
-            "statusCode": 2,
+            "statusCode": status_code,
             "statusMessage": "",
             "name": name,
             "kind": "SPAN_KIND_SERVER",
-            "hasException": false,
+            "hasException": status_code == 2,
             "isRootSpan": true,
             "events": "[]",
             "links": "[]",
-            "attributes": { "resource.host.name": "app-1" },
+            "attributes": attrs,
             "entityKeys": [],
         }),
     )
@@ -186,17 +199,33 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
 
     let now = Utc::now();
     let at = now - Duration::minutes(10);
+    let mut checkout_flag_attrs = Map::new();
+    checkout_flag_attrs.insert("feature_flag.key".to_string(), json!("checkout_v2"));
+    checkout_flag_attrs.insert("feature_flag.variant".to_string(), json!("treatment"));
+    let mut chat_flag_attrs = Map::new();
+    chat_flag_attrs.insert("feature_flag.key".to_string(), json!("chat_only_flag"));
+    chat_flag_attrs.insert("feature_flag.variant".to_string(), json!("beta"));
     clickhouse
         .insert_json_each_row_bytes(
             "SpanItemV3",
             ndjson(&[
-                span(project, checkout, CHECKOUT_TRACE, "GET /checkout", at),
-                span(
+                span_with_attrs(
+                    project,
+                    checkout,
+                    CHECKOUT_TRACE,
+                    "GET /checkout",
+                    at,
+                    2,
+                    checkout_flag_attrs,
+                ),
+                span_with_attrs(
                     project,
                     assistant,
                     CHAT_TRACE,
                     "chat: what is the refund policy",
                     at,
+                    2,
+                    chat_flag_attrs,
                 ),
             ])
             .as_bytes(),
@@ -416,11 +445,26 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
     .await?;
     assert_eq!(chat["count"], json!(0), "{chat}");
     assert_eq!(chat["spans"], json!([]));
-    let read = answer(&tools, project, "query_feature_flag_impact", json!({})).await?;
-    assert_eq!(
-        names(&read, "featureFlagImpact"),
-        vec!["GET /checkout"],
-        "query_feature_flag_impact: {read}"
+    let flag_impact = tools
+        .execute_observability_tool(
+            &project.to_string(),
+            "query_feature_flag_impact",
+            &Map::new(),
+        )
+        .await
+        .map_err(|error| format!("query_feature_flag_impact: {error}"))?;
+    assert!(flag_impact.success, "{flag_impact:?}");
+    assert!(
+        flag_impact.text.contains("checkout_v2")
+            && flag_impact.text.contains("treatment")
+            && flag_impact.text.contains("checkout"),
+        "query_feature_flag_impact must read real feature flags (#15566): {}",
+        flag_impact.text
+    );
+    assert!(
+        !flag_impact.text.contains("chat_only_flag"),
+        "query_feature_flag_impact must leave out company AI chat services: {}",
+        flag_impact.text
     );
     let resource_traces = tools
         .execute_observability_tool(
@@ -482,6 +526,20 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
     .await?;
     assert_eq!(chat["count"], json!(1), "{chat}");
     assert_eq!(chat["spans"][0]["serviceId"], json!(assistant.to_string()));
+    let reader_flags = readers
+        .execute_observability_tool(
+            &project.to_string(),
+            "query_feature_flag_impact",
+            &Map::new(),
+        )
+        .await
+        .map_err(|error| format!("query_feature_flag_impact (readers): {error}"))?;
+    assert!(reader_flags.success, "{reader_flags:?}");
+    assert!(
+        reader_flags.text.contains("checkout_v2") && reader_flags.text.contains("chat_only_flag"),
+        "company AI chat readers see both flags: {}",
+        reader_flags.text
+    );
 
     // A connection that lets everyone read its chats leaves them in for everyone.
     sqlx::query(

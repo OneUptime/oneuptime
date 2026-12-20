@@ -69,6 +69,7 @@ use chrono::{DateTime, Utc};
 use fred::prelude::Client as ValkeyClient;
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::milestones::ActivationMilestone;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::{RealtimeEvent, RealtimeEventEmitter};
 use ou_domain_core::monitors_probes::{
@@ -3183,6 +3184,12 @@ impl PgMonitorEvaluator {
                 monitor_id = %monitor_id,
                 error = %err,
                 "failed to write MonitorLogV4 row"
+            );
+        } else {
+            self.records.reach_milestone_in_background(
+                monitor.project_id.to_string(),
+                ActivationMilestone::FirstCheckResultReceived,
+                Some(now),
             );
         }
     }

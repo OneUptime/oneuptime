@@ -1049,46 +1049,43 @@ async fn a_failed_step_carries_on_when_it_says_so_and_later_steps_wait_on_its_re
 }
 
 /// A step that fails and does not carry on ends the run as failed, saying which step and why,
-/// and nothing after it runs. A step this server does not take fails so - before anybody is asked
-/// to approve it - and never says it did what it did not.
+/// and nothing after it runs.
 #[tokio::test]
-async fn a_step_that_fails_ends_the_run_and_one_this_server_does_not_take_says_so() -> TestResult {
+async fn a_step_that_fails_ends_the_run_and_nothing_after_it_runs() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let w = world(&pool).await?;
+    let missing_priority = Uuid::new_v4();
     let playbook = w
         .playbook(
-            "Suspend",
+            "Escalate",
             json!([
-                step("note", "Add Case Note", json!({ "note": "Suspending" })),
+                step("note", "Add Case Note", json!({ "note": "Escalating" })),
                 step(
-                    "suspend",
-                    "Suspend Okta User",
-                    json!({ "connectionId": Uuid::new_v4().to_string() }),
+                    "priority",
+                    "Set Case Priority",
+                    json!({ "priorityId": missing_priority.to_string() }),
                 ),
-                step("after", "Add Case Note", json!({ "note": "Suspended" })),
+                step("after", "Add Case Note", json!({ "note": "Escalated" })),
             ]),
         )
         .await?;
     let run = w.start(playbook).await?;
     assert_eq!(w.run_queued().await?, 1);
 
-    let not_taken = "This OneUptime server does not take the step \"Suspend the user in Okta\" yet (https://github.com/OneUptime/oneuptime/issues/14511). Nothing was done.";
     let (status, index, results, error) = w.run_row(run).await?;
     assert_eq!(status, "Failed");
     assert_eq!(index, 2);
+    let step_err = results[1]["error"].as_str().unwrap_or_default().to_string();
+    assert!(!step_err.is_empty(), "step 2 should record its error");
     assert_eq!(
         error.as_deref(),
-        Some(format!("Step 2 (Suspend the user in Okta) failed: {not_taken}").as_str())
+        Some(format!("Step 2 (Set the priority) failed: {step_err}").as_str())
     );
     assert_eq!(
         w.step_statuses(run).await?,
         ["Succeeded", "Failed", "Pending"]
     );
-    assert_eq!(results[1]["error"], json!(not_taken));
-    assert_eq!(w.notes().await?, ["Suspending"]);
-    // Nobody was asked to approve a suspension this server would not make.
-    assert!(w.lines("ApprovalRequested").await?.is_empty());
-    assert!(w.queued(SECURITY_CASE_NOTIFICATION_JOB).await?.is_empty());
+    assert_eq!(w.notes().await?, ["Escalating"]);
     let failed: (String, Option<String>, String) = sqlx::query_as(
         r#"SELECT "feedInfoInMarkdown", "moreInformationInMarkdown", "displayColor" FROM "SecurityCaseFeed"
            WHERE "securityCaseId" = $1 AND "securityCaseFeedEventType" = 'PlaybookRun'
@@ -1099,11 +1096,12 @@ async fn a_step_that_fails_ends_the_run_and_one_this_server_does_not_take_says_s
     .await?;
     assert_eq!(
         failed.0,
-        "❌ Playbook **Suspend** stopped: step 2 (Suspend the user in Okta) failed."
+        "❌ Playbook **Escalate** stopped: step 2 (Set the priority) failed."
     );
     assert!(failed
         .1
-        .is_some_and(|details| details.contains("does not take the step")));
+        .as_deref()
+        .is_some_and(|details| details.contains(&step_err)));
     assert_eq!(failed.2, "#ef4444");
     Ok(())
 }
@@ -1263,6 +1261,7 @@ async fn fakes(calls: &Arc<Calls>) -> TestResult<String> {
                     .into_response()
             }
             "/hooks/gone" => (StatusCode::NOT_FOUND, "no such hook").into_response(),
+            "/hooks/case" => (StatusCode::OK, "k".repeat(2_500)).into_response(),
             _ => Json(json!({ "status": "Scheduled" })).into_response(),
         }
     }
@@ -1588,11 +1587,13 @@ async fn the_steps_that_hand_the_case_on_send_it_and_start_the_workflow() -> Tes
         .of(&format!("/workflow/trigger/key-{}", off.simple()))
         .is_empty());
 
-    // The project's webhook log: each by its address's scheme and host, the rest left out.
+    // The project's webhook log: each by its address's scheme and host, the rest left out,
+    // and the first 2,000 characters of the endpoint's answer kept with Node's mark.
     let logged = format!("{base}/•••");
-    let logs: Vec<(String, String, String, Option<i32>)> = sqlx::query_as(
-        r#"SELECT "webhookUrl", "status", "statusMessage", "responseStatusCode" FROM "WebhookLog"
-           WHERE "projectId" = $1 ORDER BY "createdAt""#,
+    type PlaybookWebhookLogRow = (String, String, String, Option<i32>, Option<String>);
+    let logs: Vec<PlaybookWebhookLogRow> = sqlx::query_as(
+        r#"SELECT "webhookUrl", "status", "statusMessage", "responseStatusCode", "responseBody"
+           FROM "WebhookLog" WHERE "projectId" = $1 ORDER BY "createdAt""#,
     )
     .bind(w.project)
     .fetch_all(&pool)
@@ -1604,13 +1605,15 @@ async fn the_steps_that_hand_the_case_on_send_it_and_start_the_workflow() -> Tes
                 logged.clone(),
                 "Success".to_string(),
                 "Webhook delivered successfully (HTTP 200).".to_string(),
-                Some(200)
+                Some(200),
+                Some(format!("{}…[truncated]", "k".repeat(2_000))),
             ),
             (
                 logged.clone(),
                 "Error".to_string(),
                 "Webhook endpoint returned status 404.".to_string(),
-                Some(404)
+                Some(404),
+                Some("no such hook".to_string()),
             ),
         ]
     );

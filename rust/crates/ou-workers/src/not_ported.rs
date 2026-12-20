@@ -123,11 +123,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Handed due cases to the AI agent; nothing here does.",
     ),
-    partial(
-        "SecurityPlaybooks:RunPlaybook",
-        14511,
-        "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, page on-call (including OneUptime AI's hold of a page) and declare an incident (linked to the hosts, clusters, cloud resources, devices and services the case names), post a status page announcement, run a runbook, preserve evidence, fix with AI, email people, notify data store owners, post to Slack or Microsoft Teams, block or lift an address on the blocklist, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, and fails only external containment and undo steps saying it does not take them yet: Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores.",
-    ),
 ];
 
 /// `job`'s entry in [`NOT_PORTED_JOBS`], if it has one.

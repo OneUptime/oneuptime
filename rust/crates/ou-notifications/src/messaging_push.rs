@@ -2051,12 +2051,18 @@ pub struct SignedWebhookDelivery {
     pub attempts: u32,
     /// Last error detail when not delivered.
     pub error: Option<String>,
+    /// Last HTTP answer's body, read up to [`WEBHOOK_MAX_RESPONSE_BYTES`] (1 MiB), when the
+    /// endpoint answered with HTTP (Node `WebhookService` / `SafeWebhookRequest`).
+    #[serde(default)]
+    pub response_body: Option<String>,
 }
 
 /// User-Agent of every outgoing webhook (Node `WebhookService.ts`).
 pub const WEBHOOK_USER_AGENT: &str = "OneUptime-Webhook/1.0";
 /// Longest webhook body sent, in characters (UTF-16 code units, as Node's `.length`).
 pub const MAX_WEBHOOK_BODY_LENGTH: usize = 200_000;
+/// Most of a webhook answer's body read, in bytes (`WEBHOOK_MAX_RESPONSE_BYTES`, 1 MiB).
+pub const WEBHOOK_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 /// How long one webhook attempt waits for its answer (`WEBHOOK_REQUEST_TIMEOUT_MS`).
 const WEBHOOK_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest wait a receiver's `Retry-After` may ask for (`WEBHOOK_MAX_RETRY_AFTER_MS`).
@@ -2362,6 +2368,22 @@ fn certificate_refusal_of(error: &(dyn std::error::Error + 'static)) -> Option<C
     None
 }
 
+/// Reads at most `limit` bytes of `resp`'s body, decoded lossily as UTF-8, stopping once `limit`
+/// bytes are kept so a streaming or oversized endpoint cannot exhaust worker memory.
+async fn read_bounded_body(mut resp: Response, limit: usize) -> String {
+    let mut bytes = Vec::new();
+    while bytes.len() < limit {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                let take = (limit - bytes.len()).min(chunk.len());
+                bytes.extend_from_slice(&chunk[..take]);
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// [`send_signed_webhook`], the receiver's certificate checked as `check` says, and why it was
 /// refused when it was: a refused certificate is never tried again.
 #[allow(clippy::too_many_arguments)]
@@ -2440,6 +2462,7 @@ pub async fn send_signed_webhook_checked(
         status_code: None,
         attempts: 0,
         error: None,
+        response_body: None,
     };
     let mut certificate_refusal = None;
     loop {
@@ -2452,9 +2475,13 @@ pub async fn send_signed_webhook_checked(
             .await
         {
             Ok(resp) => {
-                let code = resp.status().as_u16();
+                let status = resp.status();
+                let code = status.as_u16();
+                let retry_after = read_retry_after(resp.headers());
+                let response_body = read_bounded_body(resp, WEBHOOK_MAX_RESPONSE_BYTES).await;
                 delivery.status_code = Some(code);
-                if resp.status().is_success() {
+                delivery.response_body = Some(response_body);
+                if status.is_success() {
                     delivery.delivered = true;
                     delivery.error = None;
                     return Ok(CheckedWebhookDelivery {
@@ -2466,10 +2493,11 @@ pub async fn send_signed_webhook_checked(
                 if !is_retryable_webhook_status(code) {
                     break;
                 }
-                read_retry_after(resp.headers())
+                retry_after
             }
             Err(err) => {
                 delivery.status_code = None;
+                delivery.response_body = None;
                 delivery.error = Some(err.to_string());
                 certificate_refusal = certificate_refusal_of(&err);
                 if !err.is_connect() || certificate_refusal.is_some() {

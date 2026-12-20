@@ -88,6 +88,9 @@ pub use live_integration::{
     MATTERMOST_MAX_MESSAGE_CHARS,
 };
 pub use model_store::PgBaseModelStore;
+pub use openstack_fix::{
+    OpenStackFixProposalOutcome, OpenStackFixProposalRequest, OpenStackFixProposer,
+};
 pub use production_verify::{
     CohortMetrics, MonitorObservation, ProductionHealthQuery, ProductionHealthReader,
     ProductionHealthSnapshot, SloObservation,

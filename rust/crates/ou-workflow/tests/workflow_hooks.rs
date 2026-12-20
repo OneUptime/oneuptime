@@ -1857,3 +1857,182 @@ async fn a_raised_workflows_trigger_keys_are_new_and_read_by_its_holders_alone()
     assert_eq!(refusal, "Choose what one workflow runs as at a time.");
     Ok(())
 }
+
+/// Creating or raising a workflow requires `assertMayGive`, forbids global variables on raised
+/// workflows, clears giver columns when lowered back to `Default`, and gives the clear
+/// `"Only resources they own"` refusal when a workflow running as an Owned-only custom role
+/// tries to attach that role to a team (`#14380`).
+#[tokio::test]
+async fn run_as_give_authority_global_variables_and_owned_scope_refusal() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let root = InteractionProps::root();
+    let wf_table = table("Workflow")?;
+
+    // 1. A Project Admin cannot create a workflow running as Project Owner.
+    let create_owner_as_admin = harness
+        .service
+        .create(
+            wf_table,
+            row(json!({
+                "projectId": PROJECT,
+                "name": "Owner WF",
+                "slug": format!("owner-wf-{}", Uuid::new_v4().simple()),
+                "runAs": "ProjectOwner",
+            })),
+            &admin(),
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        not_authorized(create_owner_as_admin)?,
+        run_as::OWNER_REFUSED_MESSAGE
+    );
+
+    // 2. A Project Admin also cannot raise an existing Default workflow to Project Owner.
+    let plain = seed_workflow(
+        &harness.pool,
+        json!({ "graph": { "nodes": [], "edges": [] } }),
+    )
+    .await?;
+    assert_eq!(
+        not_authorized(
+            change_workflow(
+                &harness,
+                by_id(&plain),
+                json!({ "runAs": "ProjectOwner" }),
+                &admin()
+            )
+            .await
+        )?,
+        run_as::OWNER_REFUSED_MESSAGE
+    );
+
+    // 3. A Project Owner can create a ProjectOwner workflow (without global variables) and is
+    //    recorded as its giver; referencing `{{global.variables.api_key}}` is refused.
+    let graph_with_global = json!({
+        "nodes": [{ "id": "n1", "data": { "arguments": { "token": "{{global.variables.api_key}}" } } }],
+        "edges": []
+    });
+    let global_refusal = refused(
+        harness
+            .service
+            .create(
+                wf_table,
+                row(json!({
+                    "projectId": PROJECT,
+                    "name": "Global WF",
+                    "slug": format!("global-wf-{}", Uuid::new_v4().simple()),
+                    "runAs": "ProjectOwner",
+                    "graph": graph_with_global,
+                })),
+                &owner(),
+                Vec::new(),
+            )
+            .await,
+    )?;
+    assert!(
+        global_refusal.contains("{{global.variables.api_key}}"),
+        "{global_refusal}"
+    );
+
+    let created = harness
+        .service
+        .create(
+            wf_table,
+            row(json!({
+                "projectId": PROJECT,
+                "name": "Owned By Owner",
+                "slug": format!("owned-by-owner-{}", Uuid::new_v4().simple()),
+                "runAs": "ProjectOwner",
+            })),
+            &owner(),
+            Vec::new(),
+        )
+        .await?;
+    let created_id = created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("created workflow id")?
+        .to_string();
+    let given = giver_of(&harness.pool, &created_id).await?;
+    assert_eq!((given.0.as_deref(), given.1), (Some(OWNER), None));
+    assert!(given.2.is_some());
+
+    // 4. Lowering back to Default clears the giver columns.
+    assert_eq!(
+        change_workflow(
+            &harness,
+            by_id(&created_id),
+            json!({ "runAs": "Default" }),
+            &owner(),
+        )
+        .await?,
+        1
+    );
+    let cleared = giver_of(&harness.pool, &created_id).await?;
+    assert_eq!((cleared.0, cleared.1, cleared.2), (None, None, None));
+
+    // 5. Role A whose permissions are all scoped to `Owned` ("Only resources they own"):
+    //    `read_role` drops Owned rows (workflows own nothing), and when a workflow running as
+    //    Role A tries to attach Role A to a team, `assert_can_give_role_to_team` explains why.
+    let role_id = seed(
+        &harness.pool,
+        "CustomRole",
+        json!({ "projectId": PROJECT, "name": "Role A", "slug": format!("role-a-{}", Uuid::new_v4().simple()) }),
+        json!({}),
+    )
+    .await?;
+    seed(
+        &harness.pool,
+        "CustomRolePermission",
+        json!({
+            "projectId": PROJECT,
+            "customRoleId": role_id,
+            "permission": "IncidentMember",
+            "scope": "Owned",
+        }),
+        json!({}),
+    )
+    .await?;
+    let loaded_role = run_as::read_role(&harness.service, &role_id, PROJECT)
+        .await?
+        .ok_or("Role A exists")?;
+    assert!(
+        loaded_role.rows.is_empty(),
+        "Owned-scoped permissions must not be granted to a workflow: {:?}",
+        loaded_role.rows
+    );
+
+    let mut wf_props = InteractionProps {
+        user_type: UserType::Workflow,
+        tenant_id: Some(PROJECT.to_string()),
+        ..InteractionProps::default()
+    };
+    wf_props.user_tenant_access_permission.insert(
+        PROJECT.to_lowercase(),
+        UserTenantAccessPermission {
+            permissions: loaded_role.rows,
+            ..UserTenantAccessPermission::default()
+        },
+    );
+    let role_err = not_authorized(
+        ou_db_pg::grant_ceiling::assert_can_give_role_to_team(
+            &harness.service,
+            &role_id,
+            PROJECT,
+            &wf_props,
+        )
+        .await,
+    )?;
+    assert!(
+        role_err.contains("Only resources they own")
+            && role_err.contains("Role A")
+            && role_err.contains("Project Owner"),
+        "expected clear Owned-scope explanation for workflow (#14380), got: {role_err}"
+    );
+    let _ = root;
+    Ok(())
+}

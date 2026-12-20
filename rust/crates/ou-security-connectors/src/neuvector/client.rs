@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 /// How OneUptime signs in.
 #[derive(Clone)]
-pub(super) enum SignIn {
+pub(crate) enum SignIn {
     /// `name:secret`.
     ApiKey(String),
     User {
@@ -29,7 +29,7 @@ pub(super) enum SignIn {
 
 /// Where the controller is and how OneUptime signs in.
 #[derive(Clone)]
-pub(super) struct Controller {
+pub(crate) struct Controller {
     pub url: String,
     pub sign_in: SignIn,
     /// The organization's own CA, that the controller's certificate is then checked against.
