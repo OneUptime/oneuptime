@@ -1,0 +1,1371 @@
+//! Public sign-up, confirmation, management, and unsubscribe HTTP routes.
+
+use super::validation::*;
+use super::*;
+use crate::caller::RequestHeaders;
+use crate::data_observability::js::js_trim;
+use crate::state::{
+    PlatformDomainState, StatusPageRecord, StatusPageSubscriberFull, StatusPageSubscriberPolicy,
+    StatusPageSubscriberRecord, SubscriberNotificationKind, SubscriberNotificationMessage,
+    TeamUnsubscribeNotice,
+};
+use crate::status_pages_forms::{
+    is_uuid, resolve_readable_status_page, signed_in_status_page_reader,
+};
+use crate::PlatformError;
+use async_trait::async_trait;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use axum::Json;
+use chrono::{DateTime, Duration, Utc};
+use ou_markdown::safe_html_escape;
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use std::sync::Arc;
+use uuid::Uuid;
+
+// ============================================================================
+// HTTP Handlers
+// ============================================================================
+
+/// A sign-up on a page that takes only its private users (`assertSignUpIsSignedInReader`): by
+/// email, and with the address the reader is signed in to the page with, which comes from
+/// their private user and not from anything the request says. Nobody else learns who the
+/// page's private users are.
+pub(super) async fn assert_sign_up_is_the_readers(
+    state: &PlatformDomainState,
+    headers: &HeaderMap,
+    status_page_id: &str,
+    contact: &SubscriberContact,
+) -> Result<(), PlatformError> {
+    let refused = |message: &str| Err(PlatformError::BadData(message.to_string()));
+    let SubscriberContact::Email(address) = contact else {
+        return refused(EMAIL_ONLY_PRIVATE_USERS_MESSAGE);
+    };
+    match signed_in_status_page_reader(state, headers, status_page_id).await? {
+        Some(reader) if reader.trim().is_empty() => refused(NOT_SIGNED_IN_READER_MESSAGE),
+        Some(reader) if reader.trim().to_lowercase() == address.trim().to_lowercase() => Ok(()),
+        Some(_) => refused(NOT_OWN_EMAIL_MESSAGE),
+        None => refused(NOT_SIGNED_IN_READER_MESSAGE),
+    }
+}
+
+/// `POST /status-page/subscribe/{statusPageId}`: full `StatusPageSubscriberService`
+/// `onBeforeCreate` + `onCreateSuccess` parity.
+pub(crate) async fn subscribe(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(status_page_id): Path<String>,
+    Json(raw_body): Json<Value>,
+) -> Result<Json<Value>, PlatformError> {
+    let body = unwrap_data_envelope(&raw_body);
+    let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
+    let policy = state
+        .store
+        .get_status_page_subscriber_policy(&page.id)
+        .await?
+        .unwrap_or_else(|| StatusPageSubscriberPolicy {
+            status_page_id: page.id.clone(),
+            project_id: page.project_id.clone(),
+            page_title: page
+                .page_title
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| page.name.clone()),
+            status_page_url: String::new(),
+            is_archived: page.is_archived,
+            is_project_blocked: page.is_project_blocked,
+            is_public_status_page: page.is_public,
+            ..StatusPageSubscriberPolicy::default()
+        });
+
+    if policy.is_project_blocked {
+        return Err(PlatformError::BadData(
+            BLOCKED_PROJECT_NO_SUBSCRIBERS_MESSAGE.to_string(),
+        ));
+    }
+    if policy.is_archived {
+        return Err(PlatformError::BadData(
+            ARCHIVED_PAGE_NO_SUBSCRIBERS_MESSAGE.to_string(),
+        ));
+    }
+    if !policy.show_subscriber_page_on_status_page {
+        return Err(PlatformError::BadData(
+            "Subscribes not enabled for this status page.".to_string(),
+        ));
+    }
+
+    // The language the visitor reads the page in, which the status page sends as the request's
+    // Accept-Language: kept when it is not the page's default, so the subscriber is written to
+    // in it; none otherwise, and the subscriber follows the page
+    // (`SubscriberLanguage.getLanguageToStore`).
+    let language =
+        language_of_request(&headers, body, policy.default_language.as_deref())?.flatten();
+
+    // Extract contacts across all 5 channels; visitor sign-up takes exactly one contact.
+    let email = read_opt_str(body, "subscriberEmail");
+    let phone = read_opt_str(body, "subscriberPhone");
+    let slack = read_opt_str(body, "slackIncomingWebhookUrl");
+    let slack_ws = read_opt_str(body, "slackWorkspaceName");
+    let teams = read_opt_str(body, "microsoftTeamsIncomingWebhookUrl");
+    let teams_ws = read_opt_str(body, "microsoftTeamsWorkspaceName");
+    let webhook = read_opt_str(body, "subscriberWebhook");
+
+    let mut contacts: Vec<SubscriberContact> = Vec::new();
+    if let Some(e) = email {
+        contacts.push(SubscriberContact::Email(e));
+    }
+    if let Some(p) = phone {
+        contacts.push(SubscriberContact::Phone(p));
+    }
+    if let Some(s) = slack {
+        contacts.push(SubscriberContact::Slack {
+            url: s,
+            workspace: slack_ws,
+        });
+    }
+    if let Some(t) = teams {
+        contacts.push(SubscriberContact::Teams {
+            url: t,
+            workspace: teams_ws,
+        });
+    }
+    if let Some(w) = webhook {
+        contacts.push(SubscriberContact::Webhook(w));
+    }
+
+    if contacts.is_empty() {
+        return Err(PlatformError::BadData(
+            "Please provide an email address, phone number, Slack webhook, Microsoft Teams webhook, or webhook URL."
+                .to_string(),
+        ));
+    }
+    if contacts.len() > 1 {
+        return Err(PlatformError::BadData(
+            ONE_CONTACT_PER_SIGN_UP_MESSAGE.to_string(),
+        ));
+    }
+    let contact = contacts
+        .into_iter()
+        .next()
+        .ok_or_else(|| PlatformError::BadData("Subscriber contact is required.".to_string()))?;
+    if policy.limit_subscribers_to_private_users {
+        assert_sign_up_is_the_readers(&state, &headers, &page.id, &contact).await?;
+    }
+
+    // Channel enablement & contact format / SSRF checks.
+    match &contact {
+        SubscriberContact::Email(addr) => {
+            if !policy.enable_email_subscribers {
+                return Err(PlatformError::BadData(
+                    "Email subscribers are not enabled for this status page.".to_string(),
+                ));
+            }
+            if !is_valid_email(addr) {
+                return Err(PlatformError::BadData("Invalid email address.".to_string()));
+            }
+        }
+        SubscriberContact::Phone(num) => {
+            if !policy.enable_sms_subscribers {
+                return Err(PlatformError::BadData(
+                    "SMS subscribers are not enabled for this status page.".to_string(),
+                ));
+            }
+            if !is_valid_phone(num) {
+                return Err(PlatformError::BadData("Invalid phone number.".to_string()));
+            }
+        }
+        SubscriberContact::Slack { url, .. } => {
+            if !policy.enable_slack_subscribers {
+                return Err(PlatformError::BadData(
+                    "Slack subscribers are not enabled for this status page.".to_string(),
+                ));
+            }
+            if !is_valid_slack_webhook(url) {
+                return Err(PlatformError::BadData(
+                    "Invalid Slack Incoming Webhook URL.".to_string(),
+                ));
+            }
+        }
+        SubscriberContact::Teams { url, .. } => {
+            if !policy.enable_microsoft_teams_subscribers {
+                return Err(PlatformError::BadData(
+                    "Microsoft Teams subscribers are not enabled for this status page.".to_string(),
+                ));
+            }
+            if !is_valid_teams_webhook(url) {
+                return Err(PlatformError::BadData(
+                    "Invalid Microsoft Teams Incoming Webhook URL.".to_string(),
+                ));
+            }
+        }
+        SubscriberContact::Webhook(_) => {
+            if !policy.enable_webhook_subscribers {
+                return Err(PlatformError::BadData(
+                    "Webhook subscribers are not enabled for this status page.".to_string(),
+                ));
+            }
+        }
+    }
+
+    create_from_sign_up(&state, &headers, page, policy, contact, language, body).await
+}
+
+/// The subscription a visitor's sign-up makes (`createFromStatusPageSignUp`), and what it is
+/// sent.
+pub(super) async fn create_from_sign_up(
+    state: &Arc<PlatformDomainState>,
+    headers: &RequestHeaders,
+    page: StatusPageRecord,
+    policy: StatusPageSubscriberPolicy,
+    contact: SubscriberContact,
+    language: Option<String>,
+    body: &Value,
+) -> Result<Json<Value>, PlatformError> {
+    if let SubscriberContact::Webhook(url) = &contact {
+        validate_public_subscriber_webhook(url).await?;
+    }
+    if let SubscriberContact::Email(ref addr) = contact {
+        if !policy.allowed_subscriber_email_domains.is_empty()
+            && !is_email_at_allowed_domain(addr, &policy.allowed_subscriber_email_domains)
+        {
+            return Err(PlatformError::BadData(format!(
+                "Only email addresses from allowed domains ({}) can subscribe to this status page.",
+                policy.allowed_subscriber_email_domains.join(", ")
+            )));
+        }
+    }
+
+    // Resource ownership check (`StatusPageSubscriberResources.assertOnPage`).
+    let resource_ids = read_resource_ids(body, "statusPageResources");
+    if !resource_ids.is_empty()
+        && !state
+            .store
+            .validate_status_page_resource_ids(&page.id, &resource_ids)
+            .await?
+    {
+        return Err(PlatformError::BadData(
+            "One or more selected resources do not belong to this status page.".to_string(),
+        ));
+    }
+
+    // Billing checks when enabled: unpaid subscription & Free plan subscriber limit.
+    if state.config.is_billing_enabled {
+        if policy.is_subscription_unpaid {
+            return Err(PlatformError::BadData(
+                UNPAID_SUBSCRIPTION_MESSAGE.to_string(),
+            ));
+        }
+        if policy.is_free_plan
+            && policy.project_subscriber_count >= ALLOWED_SUBSCRIBERS_IN_FREE_PLAN
+        {
+            return Err(PlatformError::BadData(
+                FREE_PLAN_SUBSCRIBER_LIMIT_MESSAGE.to_string(),
+            ));
+        }
+    }
+
+    // Duplicate contact detection (`holdsItsContact`) + collect expired/unsubscribed replacements.
+    let now = state.config.now();
+    let existing = state.store.list_subscribers_full(&page.id).await?;
+    let mut replaced_ids: Vec<String> = Vec::new();
+    for row in &existing {
+        if contact.matches_existing(row) {
+            if holds_its_contact(row, now) {
+                return Err(PlatformError::BadData(
+                    ALREADY_SUBSCRIBED_MESSAGE.to_string(),
+                ));
+            }
+            replaced_ids.push(row.record.id.clone());
+        }
+    }
+
+    // Confirmation rule: Email and visitor SMS sign-ups require confirmation;
+    // Slack / Teams / generic webhook sign-ups are immediately confirmed.
+    let requires_confirmation = matches!(
+        contact,
+        SubscriberContact::Email(_) | SubscriberContact::Phone(_)
+    );
+    let is_confirmed = !requires_confirmation;
+    let send_welcome = body
+        .get("sendYouHaveSubscribedMessage")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let is_subscribed_to_all_resources = body
+        .get("isSubscribedToAllResources")
+        .and_then(Value::as_bool)
+        .unwrap_or(resource_ids.is_empty());
+    let event_types = read_resource_ids(body, "statusPageEventTypes");
+    let is_subscribed_to_all_event_types = body
+        .get("isSubscribedToAllEventTypes")
+        .and_then(Value::as_bool)
+        .unwrap_or(event_types.is_empty());
+
+    // Enforce per-IP & per-contact rate limits after validation/duplicate checks so
+    // rejected inputs never burn a contact's allowance (`PublicMessageRateLimit`).
+    let rate_limit_contact = match &contact {
+        SubscriberContact::Email(addr) => SubscriberRateLimitContact::for_email(addr)?,
+        SubscriberContact::Phone(num) => SubscriberRateLimitContact::for_phone(num),
+        SubscriberContact::Slack { url, .. } => {
+            SubscriberRateLimitContact::for_webhook(SubscriberRateLimitChannel::Slack, url)
+        }
+        SubscriberContact::Teams { url, .. } => {
+            SubscriberRateLimitContact::for_webhook(SubscriberRateLimitChannel::MicrosoftTeams, url)
+        }
+        SubscriberContact::Webhook(url) => {
+            SubscriberRateLimitContact::for_webhook(SubscriberRateLimitChannel::Webhook, url)
+        }
+    };
+    let rate_limit_permit = enforce_subscriber_rate_limit(
+        state,
+        SubscriberMessageKind::SignUp,
+        headers.client_ip(),
+        &rate_limit_contact,
+    )
+    .await?;
+
+    let subscriber_id = Uuid::new_v4().to_string();
+    let unsubscribe_token = ou_crypto::generate_password_salt();
+    let confirmation_token = ou_crypto::generate_password_salt();
+
+    let (sub_email, sub_phone, slack_url, slack_ws, teams_url, teams_ws, webhook_url) =
+        match &contact {
+            SubscriberContact::Email(e) => (Some(e.clone()), None, None, None, None, None, None),
+            SubscriberContact::Phone(p) => (None, Some(p.clone()), None, None, None, None, None),
+            SubscriberContact::Slack { url, workspace } => (
+                None,
+                None,
+                Some(url.clone()),
+                workspace.clone(),
+                None,
+                None,
+                None,
+            ),
+            SubscriberContact::Teams { url, workspace } => (
+                None,
+                None,
+                None,
+                None,
+                Some(url.clone()),
+                workspace.clone(),
+                None,
+            ),
+            SubscriberContact::Webhook(w) => (None, None, None, None, None, None, Some(w.clone())),
+        };
+
+    let full = StatusPageSubscriberFull {
+        record: StatusPageSubscriberRecord {
+            id: subscriber_id.clone(),
+            status_page_id: page.id.clone(),
+            project_id: page.project_id.clone(),
+            subscriber_email: sub_email,
+            unsubscribe_token,
+            is_confirmed,
+            is_unsubscribed: false,
+            subscribed_resource_ids: resource_ids,
+        },
+        subscriber_phone: sub_phone,
+        slack_incoming_webhook_url: slack_url,
+        slack_workspace_name: slack_ws,
+        microsoft_teams_incoming_webhook_url: teams_url,
+        microsoft_teams_workspace_name: teams_ws,
+        subscriber_webhook: webhook_url,
+        subscription_confirmation_token: Some(confirmation_token),
+        is_added_by_team: false,
+        send_you_have_subscribed_message: send_welcome,
+        language,
+        created_at: Some(now),
+        unsubscribed_at: None,
+        created_by_user_id: None,
+        is_subscribed_to_all_resources,
+        is_subscribed_to_all_event_types,
+        status_page_event_types: event_types,
+    };
+
+    if let Err(err) = state.store.upsert_subscriber_full(full.clone()).await {
+        rate_limit_permit.give_back(&*state.rate_limit_store).await;
+        return Err(err);
+    }
+
+    // `onCreateSuccess`: replace stale rows, dispatch confirmation or welcome message,
+    // and emit audit, workflow (`on-create`), and realtime (`create`) hooks.
+    for old_id in replaced_ids {
+        let _ = state.store.soft_delete_subscriber(&old_id).await;
+    }
+
+    send_new_subscriber_messages(state, &full, &policy, true).await;
+
+    let mut fields = Map::new();
+    fields.insert("isSubscriptionConfirmed".to_string(), json!(is_confirmed));
+    fields.insert("isUnsubscribed".to_string(), json!(false));
+    fields.insert("channel".to_string(), json!(contact.channel()));
+    emit_subscriber_hooks(
+        state,
+        SubscriberHookEvent {
+            operation: "Create",
+            workflow_trigger: "on-create",
+            realtime_event_type: "create",
+            subscriber_id: &subscriber_id,
+            project_id: &page.project_id,
+            status_page_id: &page.id,
+            fields,
+        },
+    )
+    .await;
+
+    Ok(Json(json!({
+        "subscribed": true,
+        "subscriberId": subscriber_id,
+        "statusPageId": page.id,
+        "isSubscriptionConfirmed": is_confirmed,
+    })))
+}
+
+/// What a new subscriber is sent (`StatusPageSubscriberService.onCreateSuccess`): the link
+/// that confirms it while it is not confirmed - an email address, a phone number - else its
+/// welcome when it was created to be sent one (`sendYouHaveSubscribedMessage`); in its language,
+/// else its page's, with the page's own templates where Node used them. A visitor's sign-up
+/// (`is_sign_up`) is never held to the rule for the team's own webhooks
+/// (`isAddedByTeam: !signUp && createdItem.isAddedByTeam`).
+pub(super) async fn send_new_subscriber_messages(
+    state: &PlatformDomainState,
+    sub: &StatusPageSubscriberFull,
+    policy: &StatusPageSubscriberPolicy,
+    is_sign_up: bool,
+) {
+    let Some((channel, destination)) = destination_of_subscriber(sub) else {
+        return;
+    };
+    let kind = if !sub.record.is_confirmed && matches!(channel, "email" | "sms") {
+        SubscriberNotificationKind::Confirmation
+    } else if sub.send_you_have_subscribed_message {
+        SubscriberNotificationKind::Subscribed
+    } else {
+        return;
+    };
+    let id = &sub.record.id;
+    let token = &sub.record.unsubscribe_token;
+    let base_url = resolve_status_page_base_url(state, policy, &sub.record.status_page_id);
+    let action_url = if kind == SubscriberNotificationKind::Confirmation {
+        // A link without its code confirms nothing: none is sent.
+        let Some(code) = sub
+            .subscription_confirmation_token
+            .as_deref()
+            .filter(|code| !code.trim().is_empty())
+        else {
+            return;
+        };
+        build_confirm_url(&base_url, id, code)
+    } else {
+        build_manage_url(&base_url, id, token)
+    };
+    let template = page_message_template(state, policy, kind, channel).await;
+    state
+        .subscriber_notifier
+        .send_subscriber_message(SubscriberNotificationMessage {
+            kind,
+            project_id: sub.record.project_id.clone(),
+            status_page_id: sub.record.status_page_id.clone(),
+            subscriber_id: id.clone(),
+            page_title: policy.page_title.clone(),
+            channel: channel.to_string(),
+            destination,
+            action_url,
+            unsubscribe_url: build_unsubscribe_url(&base_url, id, token),
+            // Written in the subscriber's language, else the page's (`getLanguage`).
+            language: Some(
+                subscriber_language(sub.language.as_deref(), policy.default_language.as_deref())
+                    .to_string(),
+            ),
+            logo_url: resolve_status_page_logo_url(state, policy),
+            status_page_url: base_url,
+            is_public_status_page: policy.is_public_status_page,
+            smtp_config_id: policy.smtp_config_id.clone(),
+            call_sms_config_id: policy.call_sms_config_id.clone(),
+            footer_text: policy.custom_footer_text.clone(),
+            template,
+            is_added_by_team: !is_sign_up && sub.is_added_by_team,
+        })
+        .await;
+}
+
+/// What a status page subscriber created through the model API - by the team on the Dashboard,
+/// through the API or by a workflow - is sent, as Node's `onCreateSuccess` sent every new
+/// subscriber (#15673): what [`send_new_subscriber_messages`] sends a sign-up. A page that is
+/// archived, or of a blocked project, sends nothing (`getStatusPagesToSendNotification`).
+pub struct NewSubscriberMessages {
+    state: Arc<PlatformDomainState>,
+}
+
+impl std::fmt::Debug for NewSubscriberMessages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewSubscriberMessages")
+            .finish_non_exhaustive()
+    }
+}
+
+impl NewSubscriberMessages {
+    /// What sends a new subscriber its messages through `state`'s store and notifier.
+    pub fn new(state: Arc<PlatformDomainState>) -> Self {
+        Self { state }
+    }
+}
+
+#[async_trait]
+impl ou_model_hooks::StatusPageSubscriberMessages for NewSubscriberMessages {
+    async fn subscriber_created(&self, subscriber_id: &str) {
+        let sub = match self.state.store.get_subscriber_full(subscriber_id).await {
+            Ok(Some(sub)) => sub,
+            Ok(None) => return,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    subscriber_id = %subscriber_id,
+                    "A new status page subscriber could not be read to send its messages"
+                );
+                return;
+            }
+        };
+        let policy = match self
+            .state
+            .store
+            .get_status_page_subscriber_policy(&sub.record.status_page_id)
+            .await
+        {
+            Ok(Some(policy)) => policy,
+            Ok(None) => return,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    subscriber_id = %subscriber_id,
+                    "A new status page subscriber's page could not be read to send its messages"
+                );
+                return;
+            }
+        };
+        if policy.is_archived || policy.is_project_blocked {
+            return;
+        }
+        send_new_subscriber_messages(&self.state, &sub, &policy, false).await;
+    }
+}
+
+/// `POST /status-page/manage-subscription/{statusPageId}`: finds matching active
+/// subscribers (capped at 20) and emails/sends their manage-subscription link
+/// while returning a constant generic response to prevent contact enumeration.
+pub(crate) async fn manage_subscription(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(status_page_id): Path<String>,
+    Json(raw_body): Json<Value>,
+) -> Result<Json<Value>, PlatformError> {
+    let body = unwrap_data_envelope(&raw_body);
+    let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
+    let email = read_opt_str(body, "subscriberEmail");
+    let phone = read_opt_str(body, "subscriberPhone");
+    let slack_ws = read_opt_str(body, "slackWorkspaceName");
+    let teams_ws = read_opt_str(body, "microsoftTeamsWorkspaceName");
+    let webhook = read_opt_str(body, "subscriberWebhook");
+
+    if email.is_none()
+        && phone.is_none()
+        && slack_ws.is_none()
+        && teams_ws.is_none()
+        && webhook.is_none()
+    {
+        return Err(PlatformError::BadData(
+            "subscriberEmail is required.".to_string(),
+        ));
+    }
+    if let Some(ref addr) = email {
+        if !is_valid_email(addr) {
+            return Err(PlatformError::BadData(
+                "subscriberEmail is required.".to_string(),
+            ));
+        }
+    }
+
+    let policy = state
+        .store
+        .get_status_page_subscriber_policy(&page.id)
+        .await?
+        .unwrap_or_else(|| StatusPageSubscriberPolicy {
+            status_page_id: page.id.clone(),
+            project_id: page.project_id.clone(),
+            page_title: page
+                .page_title
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| page.name.clone()),
+            status_page_url: String::new(),
+            is_public_status_page: page.is_public,
+            ..StatusPageSubscriberPolicy::default()
+        });
+
+    if !policy.show_subscriber_page_on_status_page {
+        return Err(PlatformError::BadData(
+            "Subscribes not enabled for this status page.".to_string(),
+        ));
+    }
+
+    // Rate-limit BEFORE looking up subscriptions so rate limits never reveal
+    // whether an address/contact is subscribed (`PublicMessageRateLimit`).
+    let rate_limit_contact = if let Some(addr) = email.as_deref() {
+        SubscriberRateLimitContact::for_email(addr)?
+    } else if let Some(num) = phone.as_deref() {
+        SubscriberRateLimitContact::for_phone(num)
+    } else if let Some(ws) = slack_ws.as_deref() {
+        SubscriberRateLimitContact::for_workspace(SubscriberRateLimitChannel::Slack, &page.id, ws)
+    } else if let Some(ws) = teams_ws.as_deref() {
+        SubscriberRateLimitContact::for_workspace(
+            SubscriberRateLimitChannel::MicrosoftTeams,
+            &page.id,
+            ws,
+        )
+    } else {
+        SubscriberRateLimitContact::for_webhook(
+            SubscriberRateLimitChannel::Webhook,
+            webhook.as_deref().unwrap_or_default(),
+        )
+    };
+    let _ = enforce_subscriber_rate_limit(
+        &state,
+        SubscriberMessageKind::ManageLink,
+        headers.client_ip(),
+        &rate_limit_contact,
+    )
+    .await?;
+
+    let subscribers = state.store.list_subscribers_full(&page.id).await?;
+    let matched: Vec<StatusPageSubscriberFull> = subscribers
+        .into_iter()
+        .filter(|sub| !sub.record.is_unsubscribed)
+        .filter(|sub| {
+            if let Some(ref e) = email {
+                sub.record
+                    .subscriber_email
+                    .as_deref()
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case(e))
+            } else if let Some(ref p) = phone {
+                is_same_phone(sub.subscriber_phone.as_deref(), p)
+            } else if let Some(ref s) = slack_ws {
+                sub.slack_workspace_name
+                    .as_deref()
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case(s))
+            } else if let Some(ref t) = teams_ws {
+                sub.microsoft_teams_workspace_name
+                    .as_deref()
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case(t))
+            } else if let Some(ref w) = webhook {
+                sub.subscriber_webhook
+                    .as_deref()
+                    .is_some_and(|v| v.trim() == w)
+            } else {
+                false
+            }
+        })
+        .take(MAX_SUBSCRIBERS_PER_MANAGE_REQUEST)
+        .collect();
+
+    let base_url = resolve_status_page_base_url(&state, &policy, &page.id);
+    let logo_url = resolve_status_page_logo_url(&state, &policy);
+    // The messages answer the visitor's request: in the language they read the page in (its
+    // Accept-Language), else in each subscriber's own, else the page's.
+    let request_language = reader_language_of(&headers);
+    for sub in matched {
+        if let Some((channel, dest)) = destination_of_subscriber(&sub) {
+            let manage_url =
+                build_manage_url(&base_url, &sub.record.id, &sub.record.unsubscribe_token);
+            let unsub_url =
+                build_unsubscribe_url(&base_url, &sub.record.id, &sub.record.unsubscribe_token);
+            state
+                .subscriber_notifier
+                .send_subscriber_message(SubscriberNotificationMessage {
+                    kind: SubscriberNotificationKind::ManageSubscriptionLink,
+                    project_id: sub.record.project_id.clone(),
+                    status_page_id: sub.record.status_page_id.clone(),
+                    subscriber_id: sub.record.id.clone(),
+                    page_title: policy.page_title.clone(),
+                    channel: channel.to_string(),
+                    destination: dest,
+                    action_url: manage_url,
+                    unsubscribe_url: unsub_url,
+                    language: Some(
+                        request_language
+                            .unwrap_or_else(|| {
+                                subscriber_language(
+                                    sub.language.as_deref(),
+                                    policy.default_language.as_deref(),
+                                )
+                            })
+                            .to_string(),
+                    ),
+                    status_page_url: base_url.clone(),
+                    logo_url: logo_url.clone(),
+                    is_public_status_page: policy.is_public_status_page,
+                    smtp_config_id: policy.smtp_config_id.clone(),
+                    call_sms_config_id: policy.call_sms_config_id.clone(),
+                    footer_text: policy.custom_footer_text.clone(),
+                    template: page_message_template(
+                        &state,
+                        &policy,
+                        SubscriberNotificationKind::ManageSubscriptionLink,
+                        channel,
+                    )
+                    .await,
+                    is_added_by_team: sub.is_added_by_team,
+                })
+                .await;
+        }
+    }
+
+    let label = email
+        .or(phone)
+        .or(slack_ws)
+        .or(teams_ws)
+        .or(webhook)
+        .unwrap_or_default();
+    Ok(Json(json!({
+        "status": "ok",
+        "message": format!("If {label} is subscribed, a management link has been emailed.")
+    })))
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(crate) struct ConfirmSubscriptionQuery {
+    #[serde(rename = "verification-token")]
+    pub verification_token: Option<String>,
+}
+
+/// `GET /status-page/confirm-subscription/{statusPageSubscriberId}`: verifies
+/// confirmation token (constant-time) and 24h expiry, marks confirmed, sends
+/// welcome message once, and emits hooks.
+pub(crate) async fn confirm_subscription(
+    State(state): State<Arc<PlatformDomainState>>,
+    Path(subscriber_id): Path<String>,
+    Query(query): Query<ConfirmSubscriptionQuery>,
+) -> Result<Json<Value>, PlatformError> {
+    let mut sub = state
+        .store
+        .get_subscriber_full(&subscriber_id)
+        .await?
+        .ok_or_else(|| PlatformError::NotFound(CONFIRMATION_NOT_FOUND_MESSAGE.to_string()))?;
+
+    // Only with the code its email carries: a subscription that keeps none is confirmed by
+    // nobody who knows its ID.
+    let presented = query.verification_token.as_deref().unwrap_or_default();
+    if !unsubscribe_token_matches(sub.subscription_confirmation_token.as_deref(), presented) {
+        return Err(PlatformError::NotFound(
+            CONFIRMATION_NOT_FOUND_MESSAGE.to_string(),
+        ));
+    }
+    if !sub.record.is_confirmed {
+        if let Some(created_at) = sub.created_at {
+            if created_at + Duration::hours(CONFIRMATION_LINK_TTL_HOURS) <= state.config.now() {
+                return Err(PlatformError::BadData(
+                    CONFIRMATION_LINK_EXPIRED_MESSAGE.to_string(),
+                ));
+            }
+        }
+    }
+
+    let was_confirmed = sub.record.is_confirmed;
+    if !was_confirmed {
+        sub.record.is_confirmed = true;
+        state.store.upsert_subscriber_full(sub.clone()).await?;
+
+        if sub.send_you_have_subscribed_message {
+            let policy = state
+                .store
+                .get_status_page_subscriber_policy(&sub.record.status_page_id)
+                .await?
+                .unwrap_or_default();
+            if let Some((channel, dest)) = destination_of_subscriber(&sub) {
+                let base_url =
+                    resolve_status_page_base_url(&state, &policy, &sub.record.status_page_id);
+                let logo_url = resolve_status_page_logo_url(&state, &policy);
+                let manage_url =
+                    build_manage_url(&base_url, &sub.record.id, &sub.record.unsubscribe_token);
+                let unsub_url =
+                    build_unsubscribe_url(&base_url, &sub.record.id, &sub.record.unsubscribe_token);
+                state
+                    .subscriber_notifier
+                    .send_subscriber_message(SubscriberNotificationMessage {
+                        kind: SubscriberNotificationKind::Subscribed,
+                        project_id: sub.record.project_id.clone(),
+                        status_page_id: sub.record.status_page_id.clone(),
+                        subscriber_id: sub.record.id.clone(),
+                        page_title: policy.page_title.clone(),
+                        channel: channel.to_string(),
+                        destination: dest,
+                        action_url: manage_url,
+                        unsubscribe_url: unsub_url,
+                        language: Some(
+                            subscriber_language(
+                                sub.language.as_deref(),
+                                policy.default_language.as_deref(),
+                            )
+                            .to_string(),
+                        ),
+                        status_page_url: base_url,
+                        logo_url,
+                        is_public_status_page: policy.is_public_status_page,
+                        smtp_config_id: policy.smtp_config_id.clone(),
+                        call_sms_config_id: policy.call_sms_config_id.clone(),
+                        footer_text: policy.custom_footer_text.clone(),
+                        template: page_message_template(
+                            &state,
+                            &policy,
+                            SubscriberNotificationKind::Subscribed,
+                            channel,
+                        )
+                        .await,
+                        is_added_by_team: sub.is_added_by_team,
+                    })
+                    .await;
+            }
+        }
+
+        let mut fields = Map::new();
+        fields.insert("isSubscriptionConfirmed".to_string(), json!(true));
+        emit_subscriber_hooks(
+            &state,
+            SubscriberHookEvent {
+                operation: "Update",
+                workflow_trigger: "on-update",
+                realtime_event_type: "update",
+                subscriber_id: &sub.record.id,
+                project_id: &sub.record.project_id,
+                status_page_id: &sub.record.status_page_id,
+                fields,
+            },
+        )
+        .await;
+    }
+
+    Ok(Json(json!({
+        "confirmed": true,
+        "subscriberId": sub.record.id,
+    })))
+}
+
+/// Looks up a subscriber by `(status_page_id, subscriber_id)` and checks `token`
+/// in constant time (lowercased `/^[0-9a-f]{64}$/`), always taking the same
+/// comparison path even for malformed or missing records (`findSubscriberByLink`).
+pub(super) async fn find_subscriber_by_link(
+    state: &PlatformDomainState,
+    status_page_id: &str,
+    subscriber_id: &str,
+    token: &str,
+) -> Result<Option<StatusPageSubscriberFull>, PlatformError> {
+    let sub = state.store.get_subscriber_full(subscriber_id).await?;
+    let on_page = sub
+        .as_ref()
+        .filter(|s| s.record.status_page_id.eq_ignore_ascii_case(status_page_id));
+    let stored = on_page.map(|s| s.record.unsubscribe_token.as_str());
+    let matches = unsubscribe_token_matches(stored, token);
+    if matches {
+        Ok(on_page.cloned())
+    } else {
+        Ok(None)
+    }
+}
+
+/// Verifies subscriber link token (`verify_subscriber_token`) enforcing lowercase
+/// `/^[0-9a-f]{64}$/` constant-time matching.
+pub(crate) async fn verify_subscriber_token(
+    state: &PlatformDomainState,
+    status_page_id: &str,
+    subscriber_id: &str,
+    token: &str,
+) -> Result<StatusPageSubscriberRecord, PlatformError> {
+    let sub = find_subscriber_by_link(state, status_page_id, subscriber_id, token)
+        .await?
+        .ok_or_else(|| {
+            PlatformError::BadData("Invalid or expired subscription token.".to_string())
+        })?;
+    Ok(sub.record)
+}
+
+/// `GET /status-page/unsubscribe/{statusPageId}/{subscriberId}/{token}`:
+/// READ-ONLY (`getUnsubscribeLinkDetails`). Mail scanners and link previewers
+/// fetch links; GET NEVER mutates subscriber state!
+pub(crate) async fn get_unsubscribe_link_details(
+    State(state): State<Arc<PlatformDomainState>>,
+    Path((status_page_id, subscriber_id, token)): Path<(String, String, String)>,
+) -> Result<Response, PlatformError> {
+    // Run constant-time lookup even for non-UUID inputs when store supports it.
+    let sub = if is_uuid(&status_page_id) && is_uuid(&subscriber_id) {
+        find_subscriber_by_link(&state, &status_page_id, &subscriber_id, &token).await?
+    } else {
+        let _ = unsubscribe_token_matches(None, &token);
+        None
+    };
+
+    let Some(sub) = sub else {
+        return Ok(no_store_json(
+            StatusCode::OK,
+            &json!({ "state": "Invalid" }),
+        ));
+    };
+
+    let state_label = if sub.record.is_unsubscribed {
+        "Unsubscribed"
+    } else {
+        "Subscribed"
+    };
+    let mut payload = Map::new();
+    payload.insert("state".to_string(), json!(state_label));
+    if let Some((channel, contact)) = describe_subscriber_contact(&sub, true) {
+        payload.insert("channel".to_string(), json!(channel));
+        payload.insert("contact".to_string(), json!(contact));
+    }
+    payload.insert(
+        "wasAddedByTeam".to_string(),
+        json!(sub.is_added_by_team || sub.created_by_user_id.is_some()),
+    );
+    Ok(no_store_json(StatusCode::OK, &Value::Object(payload)))
+}
+
+/// Executes atomic single-statement idempotent unsubscribe and fires audit,
+/// workflow (`on-update`), realtime (`update`), and team notice ONLY when the
+/// row actually transitioned from subscribed to unsubscribed.
+pub(super) async fn perform_atomic_unsubscribe(
+    state: &PlatformDomainState,
+    sub: &StatusPageSubscriberFull,
+    source: &str,
+) -> Result<bool, PlatformError> {
+    let now = state.config.now();
+    let Some(outcome) = state
+        .store
+        .atomic_unsubscribe_subscriber(&sub.record.status_page_id, &sub.record.id, now)
+        .await?
+    else {
+        return Ok(false);
+    };
+
+    let mut fields = Map::new();
+    fields.insert("isUnsubscribed".to_string(), json!(true));
+    fields.insert("unsubscribedAt".to_string(), json!(now.to_rfc3339()));
+    emit_subscriber_hooks(
+        state,
+        SubscriberHookEvent {
+            operation: "Update",
+            workflow_trigger: "on-update",
+            realtime_event_type: "update",
+            subscriber_id: &outcome.subscriber_id,
+            project_id: &outcome.project_id,
+            status_page_id: &outcome.status_page_id,
+            fields,
+        },
+    )
+    .await;
+
+    // Tell the team, when it added this subscriber (`notifyTeamOfUnsubscribe`).
+    if sub.is_added_by_team || sub.created_by_user_id.is_some() {
+        notify_team_of_unsubscribe(state, sub, source, now).await;
+    }
+
+    Ok(true)
+}
+
+/// How long the team is told only once about one subscriber unsubscribing
+/// (`StatusPageSubscriberUnsubscribeNotice.noticeWindowInHours`).
+pub(super) const UNSUBSCRIBE_NOTICE_WINDOW: std::time::Duration =
+    std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Where the time of each subscriber's last notice is kept, under Node's `GlobalCache` key
+/// `{namespace}-{subscriber id}` (`StatusPageSubscriberUnsubscribeNotice.noticeCacheNamespace`).
+pub(super) const UNSUBSCRIBE_NOTICE_CACHE_NAMESPACE: &str =
+    "status-page-subscriber-unsubscribe-notice";
+
+/// Tells the page's owners and the subscriber's creator, who are members of the project, that a
+/// subscriber the team added unsubscribed itself, as Node's `notifyTeamOfUnsubscribe` did: once
+/// in 24 hours for one subscriber, saying who it was, how and when it unsubscribed, who added it
+/// and when, with a link to the page's subscribers on its channel.
+pub(super) async fn notify_team_of_unsubscribe(
+    state: &PlatformDomainState,
+    sub: &StatusPageSubscriberFull,
+    source: &str,
+    unsubscribed_at: DateTime<Utc>,
+) {
+    let Some((channel, contact)) = describe_subscriber_contact(sub, false) else {
+        return;
+    };
+    let page_id = &sub.record.status_page_id;
+    let Ok(Some(status_page_name)) = state.store.find_status_page_name(page_id).await else {
+        return;
+    };
+    // Only a teammate's create has a creator; an API key's or a workflow's does not.
+    let added_by_name = match sub.created_by_user_id.as_deref() {
+        Some(user_id) => state
+            .store
+            .find_user_name_or_email(user_id)
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
+    let recipients = match state
+        .store
+        .find_status_page_notice_recipients(page_id, sub.created_by_user_id.as_deref())
+        .await
+    {
+        Ok(recipients) => recipients,
+        Err(err) => {
+            tracing::error!(
+                error = %err,
+                status_page_id = %page_id,
+                "The team could not be told about a subscriber unsubscribing"
+            );
+            return;
+        }
+    };
+    if recipients.is_empty() {
+        return;
+    }
+    if !is_first_unsubscribe_notice_in_window(state, &sub.record.id).await {
+        tracing::debug!(
+            project_id = %sub.record.project_id,
+            status_page_id = %page_id,
+            "The team was told about subscriber {} unsubscribing within the last 24 hours; not telling it again.",
+            sub.record.id
+        );
+        return;
+    }
+    let subscriber_list_url = subscriber_list_url(state, &sub.record.project_id, page_id, channel);
+    state
+        .subscriber_notifier
+        .send_team_unsubscribe_notice(TeamUnsubscribeNotice {
+            project_id: sub.record.project_id.clone(),
+            status_page_id: page_id.clone(),
+            subscriber_id: sub.record.id.clone(),
+            status_page_name,
+            channel: channel.to_string(),
+            contact,
+            source: source.to_string(),
+            recipients,
+            unsubscribed_at,
+            added_by_name,
+            added_at: sub.created_at,
+            subscriber_list_url,
+        })
+        .await;
+}
+
+/// Whether this is the first notice about `subscriber_id` unsubscribing in 24 hours: marks it
+/// told in the cache every replica shares (`GlobalCache.setStringIfNotExists`). A cache that
+/// cannot be read tells the team, as Node did.
+pub(super) async fn is_first_unsubscribe_notice_in_window(
+    state: &PlatformDomainState,
+    subscriber_id: &str,
+) -> bool {
+    let key = format!(
+        "{UNSUBSCRIBE_NOTICE_CACHE_NAMESPACE}-{}",
+        subscriber_id.to_lowercase()
+    );
+    let told_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    match state
+        .workspace_lock_cache
+        .set_if_absent(&key, told_at, UNSUBSCRIBE_NOTICE_WINDOW)
+        .await
+    {
+        Ok(is_first) => is_first,
+        Err(err) => {
+            tracing::warn!(
+                "Could not check when the team was last told about subscriber {subscriber_id} unsubscribing; telling it: {err}"
+            );
+            true
+        }
+    }
+}
+
+/// The status page's subscribers on `channel`, in the Dashboard
+/// (`getStatusPageLinkInDashboard`, `getSubscriberListRoute`, `getSubscriberListQuery`): the
+/// email tab, the one a bare address opens, has no `channel`.
+pub(super) fn subscriber_list_url(
+    state: &PlatformDomainState,
+    project_id: &str,
+    status_page_id: &str,
+    channel: &str,
+) -> String {
+    let dashboard = ou_model_hooks::DashboardUrl::new(
+        state.config.http_protocol.eq_ignore_ascii_case("https"),
+        &state.config.host,
+    );
+    let list = dashboard.add_route(&format!(
+        "/{project_id}/status-pages/{status_page_id}/subscribers"
+    ));
+    match subscriber_list_tab(channel) {
+        Some(tab) => format!("{list}?channel={tab}"),
+        None => list,
+    }
+}
+
+/// What a channel's subscriber is called in the team's notice (`CHANNEL_NAMES`), by the channel
+/// [`describe_subscriber_contact`] names.
+pub(super) fn notice_channel_name(channel: &str) -> &'static str {
+    match channel {
+        "SMS" => "SMS subscriber",
+        "Slack" => "Slack subscriber",
+        "MicrosoftTeams" => "Microsoft Teams subscriber",
+        "Webhook" => "webhook subscriber",
+        _ => "email subscriber",
+    }
+}
+
+/// The Dashboard's subscriber list tab a channel's subscribers are on, as its `channel` query
+/// names it (`getStatusPageSubscriberChannelQuery`): none for email, the tab a bare address opens.
+pub(super) fn subscriber_list_tab(channel: &str) -> Option<&'static str> {
+    match channel {
+        "SMS" => Some("sms"),
+        "Slack" => Some("slack"),
+        "MicrosoftTeams" => Some("microsoft-teams"),
+        "Webhook" => Some("webhook"),
+        _ => None,
+    }
+}
+
+/// A time in the team's notice: in UTC, on a 24-hour clock (`formatDate`).
+pub(super) fn notice_date(at: DateTime<Utc>) -> String {
+    ou_workers::node_dates::server_date(at)
+}
+
+/// The team's email about a subscriber it added unsubscribing, as Node's
+/// `StatusPageSubscriberUnsubscribeNotice.build` wrote it: its subject, and the HTML message of
+/// the `SimpleMessage` email, every value in it escaped.
+pub(super) fn team_unsubscribe_notice_email(notice: &TeamUnsubscribeNotice) -> (String, String) {
+    let escape = safe_html_escape;
+    let channel_name = notice_channel_name(&notice.channel);
+    let contact = js_trim(&notice.contact);
+    let who = if contact.is_empty() {
+        format!("A {channel_name}")
+    } else {
+        format!("The {channel_name} <strong>{}</strong>", escape(contact))
+    };
+    let how = if notice.source == "unsubscribe-link" {
+        "using the unsubscribe link in a notification"
+    } else {
+        "on the status page's Update Subscription page"
+    };
+    let added_by = notice
+        .added_by_name
+        .as_deref()
+        .map(js_trim)
+        .filter(|name| !name.is_empty())
+        .map(escape)
+        .unwrap_or_else(|| "Someone on your team".to_string());
+    let added_on = notice
+        .added_at
+        .map(|at| format!(" on {}", escape(&notice_date(at))))
+        .unwrap_or_default();
+    let page = escape(&notice.status_page_name);
+    let list = escape(&notice.subscriber_list_url);
+    let at = escape(&notice_date(notice.unsubscribed_at));
+    let message = format!(
+        "<p>{who} unsubscribed from the status page <strong>{page}</strong> {how}, at {at}. It will not receive this page's notifications any more.</p>\
+         <p>{added_by} added this subscriber{added_on}. Anyone who reads a shared address, such as a mailing list, can unsubscribe it for everyone who reads it. If that is what happened, add it back or add the people who still need these notifications.</p>\
+         <p>You are receiving this because you own this status page or added this subscriber. <a href=\"{list}\">View the status page's subscribers</a>.</p>"
+    );
+    let subject = format!(
+        "A subscriber your team added unsubscribed from {}",
+        notice.status_page_name
+    );
+    (subject, message)
+}
+
+/// `POST /status-page/unsubscribe/{statusPageId}/{subscriberId}/{token}`:
+/// atomic single-statement idempotent unsubscribe (`unsubscribeWithLink`).
+pub(crate) async fn unsubscribe_with_link(
+    State(state): State<Arc<PlatformDomainState>>,
+    Path((status_page_id, subscriber_id, token)): Path<(String, String, String)>,
+) -> Result<Response, PlatformError> {
+    let sub = find_subscriber_by_link(&state, &status_page_id, &subscriber_id, &token).await?;
+    let Some(sub) = sub else {
+        return Ok(no_store_json(
+            StatusCode::OK,
+            &json!({ "state": "Invalid", "unsubscribed": false }),
+        ));
+    };
+
+    if !sub.record.is_unsubscribed {
+        perform_atomic_unsubscribe(&state, &sub, "unsubscribe-link").await?;
+    }
+
+    Ok(no_store_json(
+        StatusCode::OK,
+        &json!({
+            "state": "Unsubscribed",
+            "unsubscribed": true,
+            "subscriberId": sub.record.id,
+        }),
+    ))
+}
+
+/// `POST /status-page/get-subscription/{statusPageId}/{subscriberId}/{token}`.
+pub(crate) async fn get_subscription(
+    State(state): State<Arc<PlatformDomainState>>,
+    Path((status_page_id, subscriber_id, token)): Path<(String, String, String)>,
+) -> Result<Response, PlatformError> {
+    let sub = find_subscriber_by_link(&state, &status_page_id, &subscriber_id, &token)
+        .await?
+        .ok_or_else(|| {
+            PlatformError::BadData("Invalid or expired subscription token.".to_string())
+        })?;
+    let status_page_resources: Vec<Value> = sub
+        .record
+        .subscribed_resource_ids
+        .iter()
+        .map(|id| json!({ "_id": id }))
+        .collect();
+    Ok(no_store_json(
+        StatusCode::OK,
+        &json!({
+            "_id": sub.record.id,
+            "subscriberId": sub.record.id,
+            "statusPageId": sub.record.status_page_id,
+            "subscriberEmail": sub.record.subscriber_email,
+            "subscriberPhone": sub.subscriber_phone,
+            "slackWorkspaceName": sub.slack_workspace_name,
+            "microsoftTeamsWorkspaceName": sub.microsoft_teams_workspace_name,
+            "isConfirmed": sub.record.is_confirmed,
+            "isSubscriptionConfirmed": sub.record.is_confirmed,
+            "isUnsubscribed": sub.record.is_unsubscribed,
+            "subscribedResourceIds": sub.record.subscribed_resource_ids,
+            "statusPageResources": status_page_resources,
+            "isSubscribedToAllResources": sub.is_subscribed_to_all_resources,
+            "isSubscribedToAllEventTypes": sub.is_subscribed_to_all_event_types,
+            "statusPageEventTypes": sub.status_page_event_types,
+            "language": sub.language,
+        }),
+    ))
+}
+
+/// `PUT /status-page/update-subscription/{statusPageId}/{subscriberId}/{token}`.
+pub(crate) async fn update_subscription(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
+    Path((status_page_id, subscriber_id, token)): Path<(String, String, String)>,
+    Json(raw_body): Json<Value>,
+) -> Result<Json<Value>, PlatformError> {
+    let body = unwrap_data_envelope(&raw_body);
+    let mut sub = find_subscriber_by_link(&state, &status_page_id, &subscriber_id, &token)
+        .await?
+        .ok_or_else(|| {
+            PlatformError::BadData("Invalid or expired subscription token.".to_string())
+        })?;
+
+    let mut updated_fields = Map::new();
+    let mut recognized_field = false;
+    let new_res_ids = if body.get("subscribedResourceIds").is_some() {
+        recognized_field = true;
+        Some(read_resource_ids(body, "subscribedResourceIds"))
+    } else if body.get("statusPageResources").is_some() {
+        recognized_field = true;
+        Some(read_resource_ids(body, "statusPageResources"))
+    } else {
+        None
+    };
+
+    if let Some(ids) = new_res_ids {
+        if !ids.is_empty()
+            && !state
+                .store
+                .validate_status_page_resource_ids(&sub.record.status_page_id, &ids)
+                .await?
+        {
+            return Err(PlatformError::BadData(
+                "One or more selected resources do not belong to this status page.".to_string(),
+            ));
+        }
+        sub.record.subscribed_resource_ids = ids.clone();
+        updated_fields.insert("subscribedResourceIds".to_string(), json!(ids));
+    }
+    if let Some(all_res) = body
+        .get("isSubscribedToAllResources")
+        .and_then(Value::as_bool)
+    {
+        recognized_field = true;
+        sub.is_subscribed_to_all_resources = all_res;
+        updated_fields.insert("isSubscribedToAllResources".to_string(), json!(all_res));
+    }
+    if let Some(all_ev) = body
+        .get("isSubscribedToAllEventTypes")
+        .and_then(Value::as_bool)
+    {
+        recognized_field = true;
+        sub.is_subscribed_to_all_event_types = all_ev;
+        updated_fields.insert("isSubscribedToAllEventTypes".to_string(), json!(all_ev));
+    }
+    if body.get("statusPageEventTypes").is_some() {
+        recognized_field = true;
+        let evs = read_resource_ids(body, "statusPageEventTypes");
+        sub.status_page_event_types = evs.clone();
+        updated_fields.insert("statusPageEventTypes".to_string(), json!(evs));
+    }
+    // The language the visitor reads the page in now, when the request names one OneUptime
+    // writes in: what they read their notifications in from now on (`getLanguageToStore`).
+    if body.get("language").is_some() {
+        recognized_field = true;
+    }
+    let page_default = if reader_language_of(&headers).is_some() {
+        state
+            .store
+            .get_status_page_subscriber_policy(&sub.record.status_page_id)
+            .await?
+            .and_then(|policy| policy.default_language)
+    } else {
+        None
+    };
+    if let Some(lang) = language_of_request(&headers, body, page_default.as_deref())? {
+        sub.language = lang.clone();
+        updated_fields.insert("language".to_string(), json!(lang));
+    }
+
+    let wants_unsub = body.get("isUnsubscribed").and_then(Value::as_bool);
+    if wants_unsub.is_some() {
+        recognized_field = true;
+    }
+
+    if !recognized_field {
+        return Err(PlatformError::BadData(
+            "No valid subscription fields were provided to update.".to_string(),
+        ));
+    }
+
+    if wants_unsub == Some(true) && !sub.record.is_unsubscribed {
+        perform_atomic_unsubscribe(&state, &sub, "manage-subscription").await?;
+        sub.record.is_unsubscribed = true;
+    } else if let Some(unsub) = wants_unsub {
+        sub.record.is_unsubscribed = unsub;
+        if !unsub {
+            sub.unsubscribed_at = None;
+        }
+        updated_fields.insert("isUnsubscribed".to_string(), json!(unsub));
+    }
+
+    state.store.upsert_subscriber_full(sub.clone()).await?;
+    if !updated_fields.is_empty() {
+        emit_subscriber_hooks(
+            &state,
+            SubscriberHookEvent {
+                operation: "Update",
+                workflow_trigger: "on-update",
+                realtime_event_type: "update",
+                subscriber_id: &sub.record.id,
+                project_id: &sub.record.project_id,
+                status_page_id: &sub.record.status_page_id,
+                fields: updated_fields,
+            },
+        )
+        .await;
+    }
+
+    Ok(Json(json!({
+        "updated": true,
+        "subscriberId": sub.record.id,
+        "subscribedResourceIds": sub.record.subscribed_resource_ids,
+        "isUnsubscribed": sub.record.is_unsubscribed,
+    })))
+}

@@ -1,0 +1,1268 @@
+//! Live SQL, ClickHouse, MongoDB, and Snowflake query runners on `LiveDataSourceExecutor`.
+
+use super::sql_safety_and_net::*;
+use super::*;
+use crate::state::{DataSourceQueryRequest, DataSourceQueryResult, DataSourceRecord};
+use axum::http::{HeaderName, HeaderValue, Method};
+use bytes::Bytes;
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use futures::TryStreamExt as _;
+use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
+use serde_json::{Map, Value};
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use sqlx::{Column as _, ConnectOptions as _, Connection as _, Executor as _, Row, TypeInfo as _};
+use std::net::SocketAddr;
+use std::time::Duration;
+use tiberius::{
+    AuthMethod, Client, ColumnData, Config as TdsConfig, EncryptionLevel, FromSql as _,
+    Row as TdsRow,
+};
+use tokio::net::TcpStream;
+use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt as _};
+
+// ============================================================================
+// External Connectors: Prometheus, Loki, Elasticsearch, REST API, ClickHouse, Postgres
+// ============================================================================
+
+impl LiveDataSourceExecutor {
+    pub(super) async fn send_pinned(
+        &self,
+        source: &DataSourceRecord,
+        method: Method,
+        url: &str,
+        extra_headers: &[(&str, &str)],
+        body: Option<Bytes>,
+        timeout: Duration,
+    ) -> Result<(u16, Bytes), String> {
+        self.send_pinned_with_auth(source, method, url, extra_headers, body, timeout, true)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn send_pinned_with_auth(
+        &self,
+        source: &DataSourceRecord,
+        method: Method,
+        url: &str,
+        extra_headers: &[(&str, &str)],
+        body: Option<Bytes>,
+        timeout: Duration,
+        include_default_auth: bool,
+    ) -> Result<(u16, Bytes), String> {
+        let (_parsed_url, resolved_ips) = resolve_and_validate_url(url, &self.ssrf_policy).await?;
+        let mut headers = if include_default_auth {
+            build_auth_headers(source)?
+        } else {
+            build_custom_headers_only(source)?
+        };
+        for (name, value) in extra_headers {
+            let hname = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|err| format!("Invalid header name {name:?}: {err}"))?;
+            let hval = HeaderValue::from_str(value)
+                .map_err(|err| format!("Invalid header value for {name:?}: {err}"))?;
+            headers.insert(hname, hval);
+        }
+        let retry = RetryConfig {
+            max_attempts: 1,
+            ..RetryConfig::default()
+        };
+        let resp = tokio::time::timeout(
+            timeout,
+            send_pinned_request_direct(
+                &self.ssrf_policy,
+                &retry,
+                method,
+                url,
+                resolved_ips,
+                headers,
+                body,
+            ),
+        )
+        .await
+        .map_err(|_| "Request to data source timed out.".to_string())?
+        .map_err(|err| format!("Data source request failed: {err}"))?;
+        Ok((resp.status.as_u16(), resp.body))
+    }
+
+    // -- Prometheus ---------------------------------------------------------
+
+    pub(super) async fn test_prometheus(&self, source: &DataSourceRecord) -> Result<(), String> {
+        let base = required_http_url(source, "Prometheus")?;
+        let url = build_url_with_query(&base, "/api/v1/query", &[("query", "1".to_string())]);
+        let (status, body) = self
+            .send_pinned(source, Method::GET, &url, &[], None, self.connect_timeout)
+            .await?;
+        ensure_http_ok(status, &body, "Prometheus")?;
+        let json: Value = serde_json::from_slice(&body)
+            .map_err(|_| "Prometheus returned non-JSON response.".to_string())?;
+        let _ = assert_prometheus_success(&json)?;
+        Ok(())
+    }
+
+    pub(super) async fn query_prometheus(
+        &self,
+        source: &DataSourceRecord,
+        req: &DataSourceQueryRequest<'_>,
+    ) -> Result<DataSourceQueryResult, String> {
+        let base = required_http_url(source, "Prometheus")?;
+        let step_secs = req
+            .step_in_seconds
+            .unwrap_or_else(|| default_step_in_seconds(req.start_date, req.end_date));
+        let query =
+            apply_grafana_interval_macros(req.query, req.start_date, req.end_date, step_secs);
+        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
+        let url = if is_table {
+            build_url_with_query(
+                &base,
+                "/api/v1/query",
+                &[
+                    ("query", query),
+                    ("time", format_unix_seconds(req.end_date)),
+                ],
+            )
+        } else {
+            build_url_with_query(
+                &base,
+                "/api/v1/query_range",
+                &[
+                    ("query", query),
+                    ("start", format_unix_seconds(req.start_date)),
+                    ("end", format_unix_seconds(req.end_date)),
+                    ("step", format!("{step_secs}s")),
+                ],
+            )
+        };
+        let (status, body) = self
+            .send_pinned(source, Method::GET, &url, &[], None, self.query_timeout)
+            .await?;
+        ensure_http_ok(status, &body, "Prometheus")?;
+        let parsed: Value = serde_json::from_slice(&body)
+            .map_err(|_| "Prometheus returned non-JSON response.".to_string())?;
+        let data = assert_prometheus_success(&parsed)?;
+        let shaped = if is_table {
+            parse_prometheus_instant_table(data, req.series_labels, self.max_table_rows)?
+        } else {
+            parse_prometheus_range_series(
+                data,
+                req.series_labels,
+                self.max_series,
+                self.max_time_series_rows,
+            )?
+        };
+        Ok(DataSourceQueryResult {
+            result_kind: if is_table {
+                "Table".to_string()
+            } else {
+                "TimeSeries".to_string()
+            },
+            result: shaped,
+            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
+            narrowed_series_labels: req.series_labels.cloned(),
+        })
+    }
+
+    // -- Grafana Loki -------------------------------------------------------
+
+    pub(super) async fn test_loki(&self, source: &DataSourceRecord) -> Result<(), String> {
+        let base = required_http_url(source, "Loki")?;
+        let url = build_url_with_query(&base, "/loki/api/v1/labels", &[]);
+        let (status, body) = self
+            .send_pinned(source, Method::GET, &url, &[], None, self.connect_timeout)
+            .await?;
+        ensure_http_ok(status, &body, "Loki")?;
+        Ok(())
+    }
+
+    pub(super) async fn query_loki(
+        &self,
+        source: &DataSourceRecord,
+        req: &DataSourceQueryRequest<'_>,
+    ) -> Result<DataSourceQueryResult, String> {
+        let base = required_http_url(source, "Loki")?;
+        let step_secs = req
+            .step_in_seconds
+            .unwrap_or_else(|| default_step_in_seconds(req.start_date, req.end_date));
+        let start_ns = to_unix_nanoseconds(req.start_date);
+        let end_ns = to_unix_nanoseconds(req.end_date);
+        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
+        let mut params = vec![
+            ("query", req.query.to_string()),
+            ("start", start_ns),
+            ("end", end_ns),
+        ];
+        if is_table {
+            params.push(("limit", self.max_table_rows.to_string()));
+        } else {
+            params.push(("step", format!("{step_secs}s")));
+        }
+        let url = build_url_with_query(&base, "/loki/api/v1/query_range", &params);
+        let (status, body) = self
+            .send_pinned(source, Method::GET, &url, &[], None, self.query_timeout)
+            .await?;
+        ensure_http_ok(status, &body, "Loki")?;
+        let parsed: Value = serde_json::from_slice(&body)
+            .map_err(|_| "Loki returned non-JSON response.".to_string())?;
+        let data = assert_prometheus_success(&parsed)?;
+        let result_type = data
+            .get("resultType")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+
+        let shaped = if is_table {
+            if result_type == "streams" {
+                parse_loki_streams_table(data, self.max_table_rows)?
+            } else {
+                parse_prometheus_instant_table(data, req.series_labels, self.max_table_rows)?
+            }
+        } else {
+            if result_type == "streams" {
+                return Err(
+                    "Loki returned raw log streams. Use a LogQL metric query (such as count_over_time or rate) for charts, or switch the widget to Table."
+                        .to_string(),
+                );
+            }
+            parse_prometheus_range_series(
+                data,
+                req.series_labels,
+                self.max_series,
+                self.max_time_series_rows,
+            )?
+        };
+        Ok(DataSourceQueryResult {
+            result_kind: if is_table {
+                "Table".to_string()
+            } else {
+                "TimeSeries".to_string()
+            },
+            result: shaped,
+            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
+            narrowed_series_labels: req.series_labels.cloned(),
+        })
+    }
+
+    // -- Elasticsearch ------------------------------------------------------
+
+    pub(super) async fn test_elasticsearch(&self, source: &DataSourceRecord) -> Result<(), String> {
+        let base = required_http_url(source, "Elasticsearch")?;
+        let url = format!("{}/", base.trim_end_matches('/'));
+        let (status, body) = self
+            .send_pinned(source, Method::GET, &url, &[], None, self.connect_timeout)
+            .await?;
+        ensure_http_ok(status, &body, "Elasticsearch")?;
+        Ok(())
+    }
+
+    pub(super) async fn query_elasticsearch(
+        &self,
+        source: &DataSourceRecord,
+        req: &DataSourceQueryRequest<'_>,
+    ) -> Result<DataSourceQueryResult, String> {
+        let base = required_http_url(source, "Elasticsearch")?;
+        let expanded = apply_elasticsearch_time_macros(req.query, req.start_date, req.end_date);
+        let dsl: Value = serde_json::from_str(&expanded)
+            .map_err(|err| format!("Elasticsearch query must be valid JSON Query DSL: {err}"))?;
+        if !dsl.is_object() {
+            return Err("Elasticsearch query must be a JSON object.".to_string());
+        }
+
+        let index = source
+            .additional_options
+            .as_ref()
+            .and_then(|opts| opts.get("elasticsearchIndex"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let search_path = match index {
+            Some(idx) => format!("/{}/_search", idx.trim_matches('/')),
+            None => "/_search".to_string(),
+        };
+        let url = format!("{}{}", base.trim_end_matches('/'), search_path);
+        let payload = Bytes::from(dsl.to_string());
+        let (status, body) = self
+            .send_pinned(
+                source,
+                Method::POST,
+                &url,
+                &[("content-type", "application/json")],
+                Some(payload),
+                self.query_timeout,
+            )
+            .await?;
+        ensure_http_ok(status, &body, "Elasticsearch")?;
+        let parsed: Value = serde_json::from_slice(&body)
+            .map_err(|_| "Elasticsearch returned non-JSON response.".to_string())?;
+        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
+        let shaped = if is_table {
+            parse_elasticsearch_table(&parsed, self.max_table_rows)
+        } else {
+            parse_elasticsearch_time_series(&parsed, self.max_series, self.max_time_series_rows)?
+        };
+        Ok(DataSourceQueryResult {
+            result_kind: if is_table {
+                "Table".to_string()
+            } else {
+                "TimeSeries".to_string()
+            },
+            result: shaped,
+            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
+            narrowed_series_labels: req.series_labels.cloned(),
+        })
+    }
+
+    // -- REST API -----------------------------------------------------------
+
+    pub(super) async fn test_rest_api(&self, source: &DataSourceRecord) -> Result<(), String> {
+        let base = required_http_url(source, "REST API")?;
+        let (status, body) = self
+            .send_pinned(source, Method::GET, &base, &[], None, self.connect_timeout)
+            .await?;
+        ensure_http_ok(status, &body, "REST API")?;
+        Ok(())
+    }
+
+    pub(super) async fn query_rest_api(
+        &self,
+        source: &DataSourceRecord,
+        req: &DataSourceQueryRequest<'_>,
+    ) -> Result<DataSourceQueryResult, String> {
+        let base = required_http_url(source, "REST API")?;
+        let desc: Value = serde_json::from_str(req.query)
+            .map_err(|err| format!("REST API query must be a JSON request descriptor: {err}"))?;
+        let obj = desc
+            .as_object()
+            .ok_or_else(|| "REST API query must be a JSON object.".to_string())?;
+
+        let raw_path = obj
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if raw_path.to_ascii_lowercase().starts_with("http://")
+            || raw_path.to_ascii_lowercase().starts_with("https://")
+        {
+            return Err(
+                "REST API query path must be relative to the configured data source URL."
+                    .to_string(),
+            );
+        }
+        let expanded_path = apply_elasticsearch_time_macros(raw_path, req.start_date, req.end_date);
+        let url = if expanded_path.is_empty() {
+            base.clone()
+        } else if expanded_path.starts_with('/') {
+            format!("{}{}", base.trim_end_matches('/'), expanded_path)
+        } else {
+            format!("{}/{}", base.trim_end_matches('/'), expanded_path)
+        };
+
+        let method = match obj
+            .get("method")
+            .and_then(Value::as_str)
+            .map(|m| m.trim().to_ascii_uppercase())
+            .as_deref()
+        {
+            None | Some("") | Some("GET") => Method::GET,
+            Some("POST") => Method::POST,
+            Some(other) => {
+                return Err(format!(
+                    "REST API connector supports only GET and POST methods (got {other})."
+                ))
+            }
+        };
+
+        let mut extra_headers: Vec<(&str, &str)> = Vec::new();
+        let req_body = if method == Method::POST {
+            obj.get("body").map(|b| {
+                let raw = match b {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                extra_headers.push(("content-type", "application/json"));
+                Bytes::from(apply_elasticsearch_time_macros(
+                    &raw,
+                    req.start_date,
+                    req.end_date,
+                ))
+            })
+        } else {
+            None
+        };
+
+        let (status, body) = self
+            .send_pinned(
+                source,
+                method,
+                &url,
+                &extra_headers,
+                req_body,
+                self.query_timeout,
+            )
+            .await?;
+        ensure_http_ok(status, &body, "REST API")?;
+        let parsed: Value = serde_json::from_slice(&body)
+            .map_err(|_| "REST API endpoint returned non-JSON response.".to_string())?;
+
+        let rows_path = obj
+            .get("rowsPath")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let rows_val = match rows_path {
+            Some(path) => traverse_json_path(&parsed, path)?,
+            None => &parsed,
+        };
+        let rows = rows_val.as_array().ok_or_else(|| {
+            "REST API response rowsPath did not resolve to a JSON array.".to_string()
+        })?;
+
+        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
+        let shaped = if is_table {
+            shape_json_rows_to_table(rows, self.max_table_rows)
+        } else {
+            let ts_field = obj
+                .get("timestampField")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let val_field = obj
+                .get("valueField")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let series_field = obj
+                .get("seriesField")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let label_fields: Vec<String> = obj
+                .get("labelFields")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            shape_json_rows_to_time_series(
+                rows,
+                ts_field,
+                val_field,
+                series_field,
+                &label_fields,
+                self.max_time_series_rows,
+            )?
+        };
+
+        Ok(DataSourceQueryResult {
+            result_kind: if is_table {
+                "Table".to_string()
+            } else {
+                "TimeSeries".to_string()
+            },
+            result: shaped,
+            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
+            narrowed_series_labels: req.series_labels.cloned(),
+        })
+    }
+
+    // -- External ClickHouse ------------------------------------------------
+
+    pub(super) fn clickhouse_http_url(&self, source: &DataSourceRecord) -> Result<String, String> {
+        let trimmed = source.endpoint.trim();
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            return Ok(trimmed.trim_end_matches('/').to_string());
+        }
+        let (host, port) = database_host_port(source, 8123)?;
+        let ssl = option_bool(source.additional_options.as_ref(), "sslEnabled").unwrap_or(false);
+        let scheme = if ssl { "https" } else { "http" };
+        Ok(format!("{scheme}://{host}:{port}"))
+    }
+
+    pub(super) fn clickhouse_auth_headers(
+        &self,
+        source: &DataSourceRecord,
+    ) -> Vec<(&'static str, String)> {
+        let mut out = Vec::new();
+        if let Some(ref user) = source.username {
+            if !user.is_empty() {
+                out.push(("X-ClickHouse-User", user.clone()));
+            }
+        }
+        if let Some(ref pass) = source.password {
+            if !pass.is_empty() {
+                out.push(("X-ClickHouse-Key", pass.clone()));
+            }
+        }
+        out
+    }
+
+    pub(super) async fn test_clickhouse(&self, source: &DataSourceRecord) -> Result<(), String> {
+        let base = self.clickhouse_http_url(source)?;
+        let mut params = vec![("readonly", "1".to_string())];
+        if let Some(ref db) = source.database_name {
+            if !db.trim().is_empty() {
+                params.push(("database", db.trim().to_string()));
+            }
+        }
+        let url = build_url_with_query(&base, "/", &params);
+        let ch_headers = self.clickhouse_auth_headers(source);
+        let header_refs: Vec<(&str, &str)> =
+            ch_headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let (status, body) = self
+            .send_pinned_with_auth(
+                source,
+                Method::POST,
+                &url,
+                &header_refs,
+                Some(Bytes::from_static(b"SELECT 1")),
+                self.connect_timeout,
+                false,
+            )
+            .await?;
+        ensure_http_ok(status, &body, "ClickHouse")?;
+        Ok(())
+    }
+
+    pub(super) async fn query_clickhouse(
+        &self,
+        source: &DataSourceRecord,
+        req: &DataSourceQueryRequest<'_>,
+    ) -> Result<DataSourceQueryResult, String> {
+        validate_read_only_sql(req.query)?;
+        let sql = apply_sql_time_macros(req.query, req.start_date, req.end_date);
+        let sql_clean = sql.trim().trim_end_matches(';');
+        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
+        let max_rows = if is_table {
+            self.max_table_rows
+        } else {
+            self.max_time_series_rows
+        };
+
+        let base = self.clickhouse_http_url(source)?;
+        let mut params = vec![
+            ("readonly", "1".to_string()),
+            (
+                "max_execution_time",
+                self.query_timeout.as_secs().to_string(),
+            ),
+            ("max_result_rows", (max_rows + 1).to_string()),
+            ("result_overflow_mode", "break".to_string()),
+        ];
+        if let Some(ref db) = source.database_name {
+            if !db.trim().is_empty() {
+                params.push(("database", db.trim().to_string()));
+            }
+        }
+        let url = build_url_with_query(&base, "/", &params);
+        let ch_headers = self.clickhouse_auth_headers(source);
+        let header_refs: Vec<(&str, &str)> =
+            ch_headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let query_body = format!("{sql_clean} FORMAT JSONEachRow");
+        let (status, body) = self
+            .send_pinned_with_auth(
+                source,
+                Method::POST,
+                &url,
+                &header_refs,
+                Some(Bytes::from(query_body)),
+                self.query_timeout,
+                false,
+            )
+            .await?;
+        ensure_http_ok(status, &body, "ClickHouse")?;
+        let text = String::from_utf8_lossy(&body);
+        let mut rows = Vec::new();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let row: Value = serde_json::from_str(line)
+                .map_err(|err| format!("ClickHouse returned invalid JSONEachRow line: {err}"))?;
+            rows.push(row);
+        }
+        let shaped = if is_table {
+            shape_json_rows_to_table(&rows, self.max_table_rows)
+        } else {
+            shape_json_rows_to_time_series(&rows, None, None, None, &[], self.max_time_series_rows)?
+        };
+        Ok(DataSourceQueryResult {
+            result_kind: if is_table {
+                "Table".to_string()
+            } else {
+                "TimeSeries".to_string()
+            },
+            result: shaped,
+            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
+            narrowed_series_labels: req.series_labels.cloned(),
+        })
+    }
+
+    // -- External PostgreSQL ------------------------------------------------
+
+    pub(super) async fn build_postgres_pool(
+        &self,
+        source: &DataSourceRecord,
+        timeout: Duration,
+    ) -> Result<sqlx::PgPool, String> {
+        let (host, port) = database_host_port(source, 5432)?;
+        let ips = resolve_and_validate_host(&host, port, &self.ssrf_policy).await?;
+        if ips.is_empty() {
+            return Err("Could not resolve host for PostgreSQL.".to_string());
+        }
+        let ssl_mode = postgres_ssl_mode(source.additional_options.as_ref());
+
+        // Dialed only at an address the egress guard approved (`hostaddr`), never by the host
+        // name again: a name that resolves public for the check and internal a moment later
+        // (DNS rebinding) is never reached. The name is still the one a checked certificate
+        // must name, as Node's `pg`, connecting by name, checked it.
+        let mut opts = PgConnectOptions::new()
+            .host(&host)
+            .port(port)
+            .ssl_mode(ssl_mode)
+            .options([
+                ("default_transaction_read_only", "on"),
+                ("statement_timeout", "30000"),
+            ]);
+        // A checked certificate may be signed by one of the public CAs or, as Node trusted
+        // them, by a certificate of the file NODE_EXTRA_CA_CERTS names.
+        if matches!(ssl_mode, PgSslMode::VerifyFull) {
+            if let Some(pem) = ou_http_kit::process_extra_certificates_pem() {
+                opts = opts.ssl_root_cert_from_pem(pem);
+            }
+        }
+        if let Some(ref db) = source.database_name {
+            if !db.trim().is_empty() {
+                opts = opts.database(db.trim());
+            }
+        }
+        if let Some(ref user) = source.username {
+            if !user.is_empty() {
+                opts = opts.username(user);
+            }
+        }
+        if let Some(ref pass) = source.password {
+            if !pass.is_empty() {
+                opts = opts.password(pass);
+            }
+        }
+        first_answering(&ips, |ip| {
+            PgPoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(timeout)
+                .connect_with(opts.clone().hostaddr(ip))
+        })
+        .await
+        .map_err(|err| {
+            format!(
+                "Could not connect to PostgreSQL data source: {}",
+                truncate_chars(&err.to_string(), ERROR_TEXT_MAX_CHARS)
+            )
+        })
+    }
+
+    pub(super) async fn test_postgres(&self, source: &DataSourceRecord) -> Result<(), String> {
+        let pool = self
+            .build_postgres_pool(source, self.connect_timeout)
+            .await?;
+        let res =
+            tokio::time::timeout(self.connect_timeout, sqlx::query("SELECT 1").execute(&pool))
+                .await;
+        pool.close().await;
+        match res {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(err)) => Err(format!(
+                "PostgreSQL health check failed: {}",
+                truncate_chars(&err.to_string(), ERROR_TEXT_MAX_CHARS)
+            )),
+            Err(_) => Err("PostgreSQL health check timed out.".to_string()),
+        }
+    }
+
+    pub(super) async fn query_postgres(
+        &self,
+        source: &DataSourceRecord,
+        req: &DataSourceQueryRequest<'_>,
+    ) -> Result<DataSourceQueryResult, String> {
+        validate_read_only_sql(req.query)?;
+        let sql = apply_sql_time_macros(req.query, req.start_date, req.end_date);
+        let sql_clean = sql.trim().trim_end_matches(';');
+        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
+        let max_rows = if is_table {
+            self.max_table_rows
+        } else {
+            self.max_time_series_rows
+        };
+
+        let pool = self
+            .build_postgres_pool(source, self.connect_timeout)
+            .await?;
+        let wrapped = format!(
+            "SELECT row_to_json(ou_q) AS row_json FROM ({sql_clean}) AS ou_q LIMIT {}",
+            max_rows + 1
+        );
+        let res = tokio::time::timeout(
+            self.query_timeout,
+            sqlx::query(sqlx::AssertSqlSafe(wrapped.as_str())).fetch_all(&pool),
+        )
+        .await;
+        pool.close().await;
+
+        let pg_rows = match res {
+            Ok(Ok(rows)) => rows,
+            Ok(Err(err)) => {
+                return Err(format!(
+                    "PostgreSQL query failed: {}",
+                    truncate_chars(&err.to_string(), ERROR_TEXT_MAX_CHARS)
+                ))
+            }
+            Err(_) => return Err("PostgreSQL query timed out.".to_string()),
+        };
+
+        let mut rows = Vec::with_capacity(pg_rows.len());
+        for row in pg_rows {
+            let json_row: Value = row
+                .try_get("row_json")
+                .map_err(|err| format!("Failed to decode PostgreSQL row: {err}"))?;
+            rows.push(json_row);
+        }
+
+        let shaped = if is_table {
+            shape_json_rows_to_table(&rows, self.max_table_rows)
+        } else {
+            shape_json_rows_to_time_series(&rows, None, None, None, &[], self.max_time_series_rows)?
+        };
+        Ok(DataSourceQueryResult {
+            result_kind: if is_table {
+                "Table".to_string()
+            } else {
+                "TimeSeries".to_string()
+            },
+            result: shaped,
+            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
+            narrowed_series_labels: req.series_labels.cloned(),
+        })
+    }
+
+    // -- MySQL (`sqlx::mysql`, read-only transaction + row limit) -----------
+
+    pub(super) async fn connect_mysql(
+        &self,
+        source: &DataSourceRecord,
+    ) -> Result<MySqlConnection, String> {
+        let host = source
+            .database_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                "MySQL data source is missing a database host. Set the host in the data source settings."
+                    .to_string()
+            })?;
+        let port = source.database_port.unwrap_or(3306);
+        let ips = resolve_and_validate_host(host, port, &self.ssrf_policy).await?;
+        let validated_ip = ips
+            .first()
+            .copied()
+            .ok_or_else(|| "Could not resolve host for MySQL.".to_string())?;
+
+        let ssl_enabled = source
+            .additional_options
+            .as_ref()
+            .and_then(|m| m.get("sslEnabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let reject_unauthorized = source
+            .additional_options
+            .as_ref()
+            .and_then(|m| m.get("sslRejectUnauthorized"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        // Always dial the approved address (DNS rebinding). With an IP as the
+        // host, the certificate's chain is still verified (VerifyCa); its host
+        // name cannot be, since sqlx offers no separate TLS server name.
+        let ssl_mode = match (ssl_enabled, reject_unauthorized) {
+            (false, _) => MySqlSslMode::Disabled,
+            (true, true) => MySqlSslMode::VerifyCa,
+            (true, false) => MySqlSslMode::Required,
+        };
+        let connect_host = validated_ip.to_string();
+
+        let mut opts = MySqlConnectOptions::new()
+            .host(&connect_host)
+            .port(port)
+            .ssl_mode(ssl_mode)
+            .pipes_as_concat(false)
+            .no_engine_substitution(false)
+            .timezone(None)
+            .set_names(false)
+            .statement_cache_capacity(0);
+        if let Some(ref db) = source.database_name {
+            if !db.trim().is_empty() {
+                opts = opts.database(db.trim());
+            }
+        }
+        if let Some(ref user) = source.username {
+            if !user.is_empty() {
+                opts = opts.username(user);
+            }
+        }
+        if let Some(ref pass) = source.password {
+            opts = opts.password(pass);
+        }
+
+        tokio::time::timeout(self.connect_timeout, opts.connect())
+            .await
+            .map_err(|_| "Connection to MySQL timed out.".to_string())?
+            .map_err(|err| {
+                format!(
+                    "Could not connect to MySQL: {}",
+                    sanitize_sql_error(&err.to_string(), source)
+                )
+            })
+    }
+
+    pub(super) async fn test_mysql(&self, source: &DataSourceRecord) -> Result<(), String> {
+        let mut conn = self.connect_mysql(source).await?;
+        let res =
+            tokio::time::timeout(self.query_timeout, conn.execute(sqlx::raw_sql("SELECT 1"))).await;
+        let _ = tokio::time::timeout(SQL_TEARDOWN_TIMEOUT, conn.close()).await;
+        match res {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(err)) => Err(format!(
+                "MySQL connection test failed: {}",
+                sanitize_sql_error(&err.to_string(), source)
+            )),
+            Err(_) => Err("MySQL connection test timed out.".to_string()),
+        }
+    }
+
+    pub(super) async fn query_mysql(
+        &self,
+        source: &DataSourceRecord,
+        req: &DataSourceQueryRequest<'_>,
+    ) -> Result<DataSourceQueryResult, String> {
+        let with_macros = apply_sql_time_macros(req.query, req.start_date, req.end_date);
+        validate_read_only_sql(&with_macros)?;
+        let final_sql = with_macros.trim().trim_end_matches(';');
+        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
+        let max_rows = if is_table {
+            self.max_table_rows
+        } else {
+            self.max_time_series_rows
+        };
+        let fetch_limit = max_rows + 1;
+
+        let mut conn = self.connect_mysql(source).await?;
+        let timeout_ms = self.query_timeout.as_millis();
+
+        let query_res: Result<(Vec<Value>, bool), String> = async {
+            // Best-effort server-side timeout (unknown on MariaDB / older MySQL).
+            let max_exec_sql = format!("SET SESSION MAX_EXECUTION_TIME = {timeout_ms}");
+            let _ = tokio::time::timeout(
+                self.connect_timeout,
+                conn.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(max_exec_sql.as_str()))),
+            )
+            .await;
+
+            // Server-side row cap at max_rows + 1 so truncation stays detectable.
+            let select_limit_sql = format!("SET SESSION SQL_SELECT_LIMIT = {fetch_limit}");
+            tokio::time::timeout(
+                self.connect_timeout,
+                conn.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(
+                    select_limit_sql.as_str(),
+                ))),
+            )
+            .await
+            .map_err(|_| "MySQL query setup timed out.".to_string())?
+            .map_err(|err| {
+                format!(
+                    "MySQL query setup failed: {}",
+                    sanitize_sql_error(&err.to_string(), source)
+                )
+            })?;
+
+            // Server-enforced read-only transaction.
+            tokio::time::timeout(
+                self.connect_timeout,
+                conn.execute(sqlx::raw_sql("START TRANSACTION READ ONLY")),
+            )
+            .await
+            .map_err(|_| "MySQL transaction setup timed out.".to_string())?
+            .map_err(|err| {
+                format!(
+                    "MySQL read-only transaction failed: {}",
+                    sanitize_sql_error(&err.to_string(), source)
+                )
+            })?;
+
+            let read_fut = async {
+                let mut stream = conn.fetch(sqlx::raw_sql(sqlx::AssertSqlSafe(final_sql)));
+                let mut rows = Vec::new();
+                while let Some(row) = stream.try_next().await? {
+                    rows.push(mysql_row_to_json(&row));
+                    if rows.len() >= fetch_limit {
+                        return Ok::<_, sqlx::Error>((rows, true));
+                    }
+                }
+                Ok((rows, false))
+            };
+            match tokio::time::timeout(self.query_timeout, read_fut).await {
+                Ok(Ok(pair)) => Ok(pair),
+                Ok(Err(err)) => Err(format!(
+                    "MySQL query failed: {}",
+                    sanitize_sql_error(&err.to_string(), source)
+                )),
+                Err(_) => Err("MySQL query timed out.".to_string()),
+            }
+        }
+        .await;
+
+        // Best-effort rollback and close unless stream was truncated early.
+        let truncated_early = matches!(&query_res, Ok((_, true)));
+        if !truncated_early {
+            let _ = tokio::time::timeout(
+                SQL_TEARDOWN_TIMEOUT,
+                conn.execute(sqlx::raw_sql("ROLLBACK")),
+            )
+            .await;
+            let _ = tokio::time::timeout(SQL_TEARDOWN_TIMEOUT, conn.close()).await;
+        }
+
+        let (rows, _) = query_res?;
+        let shaped = if is_table {
+            shape_json_rows_to_table(&rows, self.max_table_rows)
+        } else {
+            shape_json_rows_to_time_series(&rows, None, None, None, &[], self.max_time_series_rows)?
+        };
+        Ok(DataSourceQueryResult {
+            result_kind: if is_table {
+                "Table".to_string()
+            } else {
+                "TimeSeries".to_string()
+            },
+            result: shaped,
+            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
+            narrowed_series_labels: req.series_labels.cloned(),
+        })
+    }
+
+    // -- Microsoft SQL Server (`tiberius` TDS 7.3, rolled-back txn) ---------
+
+    pub(super) async fn connect_sql_server(
+        &self,
+        source: &DataSourceRecord,
+    ) -> Result<Client<Compat<TcpStream>>, String> {
+        let host = source
+            .database_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                "Microsoft SQL Server data source is missing a database host. Set the host in the data source settings."
+                    .to_string()
+            })?;
+        let port = source.database_port.unwrap_or(1433);
+        let ips = resolve_and_validate_host(host, port, &self.ssrf_policy).await?;
+        let validated_ip = ips
+            .first()
+            .copied()
+            .ok_or_else(|| "Could not resolve host for Microsoft SQL Server.".to_string())?;
+
+        let ssl_enabled = source
+            .additional_options
+            .as_ref()
+            .and_then(|m| m.get("sslEnabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let reject_unauthorized = source
+            .additional_options
+            .as_ref()
+            .and_then(|m| m.get("sslRejectUnauthorized"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+
+        let mut tds = TdsConfig::new();
+        tds.host(host);
+        tds.port(port);
+        if let Some(ref db) = source.database_name {
+            if !db.trim().is_empty() {
+                tds.database(db.trim());
+            }
+        }
+        tds.application_name("OneUptime-DataSource");
+        tds.authentication(AuthMethod::sql_server(
+            source.username.as_deref().unwrap_or(""),
+            source.password.as_deref().unwrap_or(""),
+        ));
+        if ssl_enabled {
+            tds.encryption(EncryptionLevel::Required);
+            if !reject_unauthorized {
+                tds.trust_cert();
+            }
+        } else {
+            tds.encryption(EncryptionLevel::NotSupported);
+            tds.trust_cert();
+        }
+
+        let addr = SocketAddr::new(validated_ip, port);
+        let open_fut = async {
+            let tcp = TcpStream::connect(addr)
+                .await
+                .map_err(|err| format!("Could not reach Microsoft SQL Server: {err}"))?;
+            let _ = tcp.set_nodelay(true);
+            Client::connect(tds, tcp.compat_write())
+                .await
+                .map_err(|err| format!("Could not connect to Microsoft SQL Server: {err}"))
+        };
+
+        tokio::time::timeout(self.connect_timeout, open_fut)
+            .await
+            .map_err(|_| "Connection to Microsoft SQL Server timed out.".to_string())?
+            .map_err(|msg| sanitize_sql_error(&msg, source))
+    }
+
+    pub(super) async fn execute_sql_server_readonly(
+        &self,
+        source: &DataSourceRecord,
+        sql: &str,
+        row_fetch_limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        let mut client = self.connect_sql_server(source).await?;
+        let mut txn_begun = false;
+
+        let res: Result<Vec<Value>, String> = async {
+            tokio::time::timeout(self.connect_timeout, async {
+                let _ = client
+                    .simple_query("BEGIN TRANSACTION")
+                    .await?
+                    .into_results()
+                    .await?;
+                Ok::<(), tiberius::error::Error>(())
+            })
+            .await
+            .map_err(|_| "Microsoft SQL Server transaction setup timed out.".to_string())?
+            .map_err(|err| {
+                format!(
+                    "Microsoft SQL Server transaction failed: {}",
+                    sanitize_sql_error(&err.to_string(), source)
+                )
+            })?;
+            txn_begun = true;
+
+            let rowcount_sql = format!("SET ROWCOUNT {row_fetch_limit}");
+            tokio::time::timeout(self.connect_timeout, async {
+                let _ = client
+                    .simple_query(rowcount_sql)
+                    .await?
+                    .into_results()
+                    .await?;
+                Ok::<(), tiberius::error::Error>(())
+            })
+            .await
+            .map_err(|_| "Microsoft SQL Server row limit setup timed out.".to_string())?
+            .map_err(|err| {
+                format!(
+                    "Microsoft SQL Server query setup failed: {}",
+                    sanitize_sql_error(&err.to_string(), source)
+                )
+            })?;
+
+            let rows = tokio::time::timeout(self.query_timeout, async {
+                client.simple_query(sql).await?.into_first_result().await
+            })
+            .await
+            .map_err(|_| "Microsoft SQL Server query timed out.".to_string())?
+            .map_err(|err| {
+                format!(
+                    "Microsoft SQL Server query failed: {}",
+                    sanitize_sql_error(&err.to_string(), source)
+                )
+            })?;
+
+            Ok(rows.iter().map(mssql_row_to_json).collect())
+        }
+        .await;
+
+        if txn_begun {
+            let _ = tokio::time::timeout(SQL_TEARDOWN_TIMEOUT, async {
+                if let Ok(stream) = client
+                    .simple_query("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION")
+                    .await
+                {
+                    let _ = stream.into_results().await;
+                }
+            })
+            .await;
+        }
+        let _ = tokio::time::timeout(SQL_TEARDOWN_TIMEOUT, client.close()).await;
+
+        res
+    }
+
+    pub(super) async fn test_sql_server(&self, source: &DataSourceRecord) -> Result<(), String> {
+        let _ = self
+            .execute_sql_server_readonly(source, "SELECT 1", 1)
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn query_sql_server(
+        &self,
+        source: &DataSourceRecord,
+        req: &DataSourceQueryRequest<'_>,
+    ) -> Result<DataSourceQueryResult, String> {
+        let final_sql = apply_sql_time_macros(req.query, req.start_date, req.end_date);
+        validate_read_only_sql(&final_sql)?;
+        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
+        let max_rows = if is_table {
+            self.max_table_rows
+        } else {
+            self.max_time_series_rows
+        };
+
+        let rows = self
+            .execute_sql_server_readonly(source, final_sql.trim(), max_rows + 1)
+            .await?;
+
+        let shaped = if is_table {
+            shape_json_rows_to_table(&rows, self.max_table_rows)
+        } else {
+            shape_json_rows_to_time_series(&rows, None, None, None, &[], self.max_time_series_rows)?
+        };
+        Ok(DataSourceQueryResult {
+            result_kind: if is_table {
+                "Table".to_string()
+            } else {
+                "TimeSeries".to_string()
+            },
+            result: shaped,
+            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
+            narrowed_series_labels: req.series_labels.cloned(),
+        })
+    }
+}
+
+/// Redacts sensitive connection credentials from SQL driver errors before
+/// returning them to callers (`SqlResultShaper.sanitizeError`).
+pub fn sanitize_sql_error(raw: &str, source: &DataSourceRecord) -> String {
+    let mut cleaned = raw.to_string();
+    for secret in [
+        source.password.as_deref(),
+        source.api_token.as_deref(),
+        source.database_host.as_deref(),
+        source.username.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !secret.is_empty() {
+            cleaned = cleaned.replace(secret, "[REDACTED]");
+        }
+    }
+    truncate_chars(&cleaned, ERROR_TEXT_MAX_CHARS)
+}
+
+pub(super) fn mysql_row_to_json(row: &MySqlRow) -> Value {
+    let mut obj = Map::new();
+    for (idx, col) in row.columns().iter().enumerate() {
+        let bytes = row
+            .try_get_unchecked::<Option<Vec<u8>>, _>(idx)
+            .ok()
+            .flatten();
+        let val = mysql_cell_to_json(col.type_info().name(), bytes.as_deref());
+        obj.insert(col.name().to_string(), val);
+    }
+    Value::Object(obj)
+}
+
+pub(super) fn mysql_cell_to_json(type_name: &str, bytes: Option<&[u8]>) -> Value {
+    let Some(raw) = bytes else {
+        return Value::Null;
+    };
+    let text = String::from_utf8_lossy(raw);
+    match type_name.split(' ').next().unwrap_or_default() {
+        "BOOLEAN" | "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "YEAR" | "FLOAT"
+        | "DOUBLE" => text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+            .map_or(Value::Null, Value::Number),
+        "DATE" => NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d")
+            .ok()
+            .and_then(|d| d.and_hms_opt(0, 0, 0))
+            .map_or_else(
+                || Value::String(text.into_owned()),
+                |dt| Value::String(dt.and_utc().to_rfc3339()),
+            ),
+        "DATETIME" | "TIMESTAMP" => {
+            NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%d %H:%M:%S%.f").map_or_else(
+                |_| Value::String(text.into_owned()),
+                |dt| Value::String(dt.and_utc().to_rfc3339()),
+            )
+        }
+        "JSON" => serde_json::from_slice::<Value>(raw).unwrap_or(Value::Null),
+        "BIT" | "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB"
+        | "GEOMETRY" => Value::String("[binary]".to_string()),
+        _ => Value::String(text.into_owned()),
+    }
+}
+
+pub(super) fn mssql_row_to_json(row: &TdsRow) -> Value {
+    let mut obj = Map::new();
+    for (col, data) in row.cells() {
+        obj.insert(col.name().to_string(), mssql_cell_to_json(data));
+    }
+    Value::Object(obj)
+}
+
+/// Converts a single `tiberius::ColumnData` cell into JSON for SQL result shaping.
+pub fn mssql_cell_to_json(data: &ColumnData<'static>) -> Value {
+    let iso_dt = |dt: Option<NaiveDateTime>| {
+        dt.map_or(Value::Null, |d| Value::String(d.and_utc().to_rfc3339()))
+    };
+    let finite_f64 = |n: f64| serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number);
+    match data {
+        ColumnData::U8(v) => v.map_or(Value::Null, Value::from),
+        ColumnData::I16(v) => v.map_or(Value::Null, Value::from),
+        ColumnData::I32(v) => v.map_or(Value::Null, Value::from),
+        ColumnData::I64(v) => v.map_or(Value::Null, Value::from),
+        ColumnData::F32(v) => v.map_or(Value::Null, |n| finite_f64(f64::from(n))),
+        ColumnData::F64(v) => v.map_or(Value::Null, finite_f64),
+        ColumnData::Bit(v) => v.map_or(Value::Null, Value::Bool),
+        ColumnData::String(v) => v
+            .as_ref()
+            .map_or(Value::Null, |s| Value::String(s.to_string())),
+        ColumnData::Guid(v) => {
+            v.map_or(Value::Null, |g| Value::String(g.to_string().to_uppercase()))
+        }
+        ColumnData::Binary(v) => v
+            .as_ref()
+            .map_or(Value::Null, |_| Value::String("[binary]".to_string())),
+        ColumnData::Numeric(v) => v.map_or(Value::Null, |n| finite_f64(n.into())),
+        ColumnData::Xml(v) => v
+            .as_ref()
+            .map_or(Value::Null, |xml| Value::String(xml.to_string())),
+        ColumnData::DateTime(_) | ColumnData::SmallDateTime(_) | ColumnData::DateTime2(_) => {
+            iso_dt(NaiveDateTime::from_sql(data).ok().flatten())
+        }
+        ColumnData::Date(_) => iso_dt(
+            NaiveDate::from_sql(data)
+                .ok()
+                .flatten()
+                .and_then(|d| d.and_hms_opt(0, 0, 0)),
+        ),
+        ColumnData::Time(_) => iso_dt(
+            NaiveTime::from_sql(data)
+                .ok()
+                .flatten()
+                .map(|t| NaiveDateTime::new(NaiveDate::default(), t)),
+        ),
+        ColumnData::DateTimeOffset(_) => DateTime::<FixedOffset>::from_sql(data)
+            .ok()
+            .flatten()
+            .map_or(Value::Null, |dt| {
+                Value::String(dt.with_timezone(&Utc).to_rfc3339())
+            }),
+    }
+}

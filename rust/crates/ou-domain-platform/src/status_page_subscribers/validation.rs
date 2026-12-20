@@ -1,0 +1,780 @@
+//! Subscriber contact validation, token checks, rate-limiting, and hooks.
+
+use super::*;
+use crate::data_observability::js::js_trim;
+use crate::state::{PlatformDomainState, StatusPageSubscriberFull, StatusPageSubscriberPolicy};
+use crate::PlatformError;
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, Duration, Utc};
+use ou_crypto::timing_safe_equal;
+use ou_db_pg::{AuditEvent, RealtimeEvent, WorkflowTriggerEvent};
+use ou_http_kit::ssrf::{
+    classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, SsrfPolicy,
+};
+use ou_security::subscriber_messages::{phone_line, webhook_address};
+use ou_security::{
+    count_client_request, sanitize_key_segment, seconds_until_window_end, window_index_for,
+    ClientCounterSpec, FixedCounterSpec, RATE_LIMIT_TTL_MULTIPLIER,
+};
+use regex_automata::meta::Regex;
+use serde_json::{json, Map, Value};
+use std::net::IpAddr;
+use std::sync::LazyLock;
+use url::Url;
+
+// ============================================================================
+// Pure Validation & Token Helpers
+// ============================================================================
+
+/// Returns `true` iff `value` matches `/^[0-9a-f]{64}$/`.
+pub fn is_valid_hex_64(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Constant-time token matcher matching Node's `StatusPageSubscriberUnsubscribeToken.matches`:
+/// lowercases `presented`, accepts ONLY `/^[0-9a-f]{64}$/`, and always performs a
+/// constant-time comparison against either the stored token or a 64-zero placeholder.
+pub fn unsubscribe_token_matches(stored: Option<&str>, presented: &str) -> bool {
+    let presented_norm = presented.trim().to_ascii_lowercase();
+    let presented_valid = is_valid_hex_64(&presented_norm);
+    let stored_norm = stored.map(|s| s.trim().to_ascii_lowercase());
+    let stored_valid = stored_norm.as_deref().is_some_and(is_valid_hex_64);
+
+    let lhs = if presented_valid {
+        presented_norm.as_str()
+    } else {
+        PLACEHOLDER_HEX_64
+    };
+    let rhs = if stored_valid {
+        stored_norm.as_deref().unwrap_or(PLACEHOLDER_HEX_64)
+    } else {
+        PLACEHOLDER_HEX_64
+    };
+    let equal = timing_safe_equal(lhs, rhs);
+    presented_valid && stored_valid && equal
+}
+
+/// Normalizes a subscriber language (`"de-AT"` -> `Some("de")`, `"zh-Hant"` ->
+/// `Some("zh-TW")`, `"zh"` -> `Some("zh-CN")`, `"nb"` -> `Some("no")`,
+/// empty/null -> `None`), rejecting languages outside Node's exact 18
+/// `READER_LANGUAGE_CODES` (`en`, `de`, `fr`, `es`, `it`, `pt`, `nl`, `da`,
+/// `no`, `sv`, `ru`, `ja`, `ko`, `zh-CN`, `zh-TW`, `hi`, `fa`, `ar`).
+pub fn normalize_subscriber_language(
+    value: Option<&Value>,
+) -> Result<Option<String>, PlatformError> {
+    let Some(val) = value else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(raw) = val.as_str() else {
+        return Err(PlatformError::BadData(
+            UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE.to_string(),
+        ));
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let normalized = trimmed.replace('_', "-").to_ascii_lowercase();
+    if normalized == "zh-tw"
+        || normalized == "zh-hk"
+        || normalized == "zh-mo"
+        || normalized.starts_with("zh-hant")
+    {
+        return Ok(Some("zh-TW".to_string()));
+    }
+    if normalized == "zh" || normalized.starts_with("zh-") {
+        return Ok(Some("zh-CN".to_string()));
+    }
+    let primary = normalized.split('-').next().unwrap_or_default();
+    let canonical = match primary {
+        "nb" | "nn" | "no" => "no",
+        other => other,
+    };
+    if SUPPORTED_LANGUAGES.contains(&canonical) {
+        Ok(Some(canonical.to_string()))
+    } else {
+        Err(PlatformError::BadData(
+            UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE.to_string(),
+        ))
+    }
+}
+
+pub(super) fn is_valid_email(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > 254 || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+}
+
+pub(super) fn is_valid_phone(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.len() < 7 || trimmed.len() > 30 {
+        return false;
+    }
+    let digits: usize = trimmed.chars().filter(|c| c.is_ascii_digit()).count();
+    digits >= 7
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | ' ' | '(' | ')'))
+}
+
+pub(super) fn is_valid_slack_webhook(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let Ok(url) = Url::parse(trimmed) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("hooks.slack.com"))
+        && url.path().starts_with("/services/")
+        && url.path().len() > "/services/".len()
+}
+
+pub(super) fn is_valid_teams_webhook(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let Ok(url) = Url::parse(trimmed) else {
+        return false;
+    };
+    if url.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    host.ends_with(".webhook.office.com")
+        || host.ends_with(".logic.azure.com")
+        || host.ends_with(".environment.api.powerplatform.com")
+        || host.ends_with(".office365.com")
+}
+
+pub(super) async fn validate_public_subscriber_webhook(raw: &str) -> Result<(), PlatformError> {
+    let trimmed = raw.trim();
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| PlatformError::BadData("Invalid subscriber webhook URL.".to_string()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(PlatformError::BadData(
+            "Invalid subscriber webhook URL.".to_string(),
+        ));
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err(PlatformError::BadData(
+            "Invalid subscriber webhook URL.".to_string(),
+        ));
+    };
+    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+    if is_forbidden_hostname(host_unbracketed) || is_private_hostname(host_unbracketed) {
+        return Err(PlatformError::BadData(
+            "Webhook URL is not allowed.".to_string(),
+        ));
+    }
+    // Visitor-chosen webhooks MUST target public addresses only (SSRF guard, #6589).
+    if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
+        if classify_ip(ip) != AddressTier::Public {
+            return Err(PlatformError::BadData(
+                "Webhook URL is not allowed.".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let resolved: Vec<IpAddr> = tokio::net::lookup_host((host_unbracketed, port))
+        .await
+        .map_err(|_| PlatformError::BadData("Webhook URL could not be resolved.".to_string()))?
+        .map(|addr| addr.ip())
+        .collect();
+    if resolved.is_empty() {
+        return Err(PlatformError::BadData(
+            "Webhook URL could not be resolved.".to_string(),
+        ));
+    }
+    SsrfPolicy::default()
+        .validate_url_and_ips(trimmed, &resolved)
+        .map_err(|_| PlatformError::BadData("Webhook URL is not allowed.".to_string()))?;
+    Ok(())
+}
+
+/// Whether an existing subscription still holds its contact against a new subscribe
+/// (`StatusPageSubscriberService.holdsItsContact`): active & confirmed, OR active &
+/// unconfirmed while its 24h confirmation link is still valid.
+pub fn holds_its_contact(sub: &StatusPageSubscriberFull, now: DateTime<Utc>) -> bool {
+    if sub.record.is_unsubscribed {
+        return false;
+    }
+    if sub.record.is_confirmed {
+        return true;
+    }
+    match sub.created_at {
+        Some(created_at) => created_at + Duration::hours(CONFIRMATION_LINK_TTL_HOURS) > now,
+        None => true,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum SubscriberContact {
+    Email(String),
+    Phone(String),
+    Slack {
+        url: String,
+        workspace: Option<String>,
+    },
+    Teams {
+        url: String,
+        workspace: Option<String>,
+    },
+    Webhook(String),
+}
+
+impl SubscriberContact {
+    pub(super) fn channel(&self) -> &'static str {
+        match self {
+            Self::Email(_) => "email",
+            Self::Phone(_) => "sms",
+            Self::Slack { .. } => "slack",
+            Self::Teams { .. } => "microsoft-teams",
+            Self::Webhook(_) => "webhook",
+        }
+    }
+
+    /// Whether `existing` is subscribed with this contact, however either is written.
+    pub(super) fn matches_existing(&self, existing: &StatusPageSubscriberFull) -> bool {
+        let is_same_url = |stored: Option<&str>, url: &str| {
+            stored.is_some_and(|stored| webhook_address(stored) == webhook_address(url))
+        };
+        match self {
+            Self::Email(e) => existing
+                .record
+                .subscriber_email
+                .as_deref()
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case(e)),
+            Self::Phone(p) => is_same_phone(existing.subscriber_phone.as_deref(), p),
+            Self::Slack { url, .. } => {
+                is_same_url(existing.slack_incoming_webhook_url.as_deref(), url)
+            }
+            Self::Teams { url, .. } => is_same_url(
+                existing.microsoft_teams_incoming_webhook_url.as_deref(),
+                url,
+            ),
+            Self::Webhook(w) => is_same_url(existing.subscriber_webhook.as_deref(), w),
+        }
+    }
+}
+
+/// Whether `stored` is the phone `number` is, however either is written
+/// (`SubscriberContactKey.isSamePhone`).
+pub(super) fn is_same_phone(stored: Option<&str>, number: &str) -> bool {
+    let line = phone_line(number);
+    !line.is_empty() && stored.is_some_and(|stored| phone_line(stored) == line)
+}
+
+/// Which subscription an unsubscribe link cancels, as its page and the team's notice say it
+/// (Node's `StatusPageSubscriberUnsubscribe.describeContact`): its channel, as Node's
+/// `StatusPageSubscriberUnsubscribeChannel` names it and the status page's unsubscribe page reads
+/// it (`Email`, `SMS`, `Slack`, `MicrosoftTeams`, `Webhook`), and its contact on it - the email
+/// address; the phone number, masked when `mask_phone`; the Slack or Microsoft Teams
+/// workspace's name, empty without one; a webhook's host, never its URL, whose path can hold the
+/// webhook's secret.
+pub(super) fn describe_subscriber_contact(
+    sub: &StatusPageSubscriberFull,
+    mask_phone: bool,
+) -> Option<(&'static str, String)> {
+    let text = |value: Option<&str>| js_trim(value.unwrap_or_default()).to_string();
+    let email = text(sub.record.subscriber_email.as_deref());
+    if !email.is_empty() {
+        return Some(("Email", email));
+    }
+    let phone = text(sub.subscriber_phone.as_deref());
+    if !phone.is_empty() {
+        let contact = if mask_phone {
+            masked_phone(&phone)
+        } else {
+            phone
+        };
+        return Some(("SMS", contact));
+    }
+    let slack_workspace = text(sub.slack_workspace_name.as_deref());
+    if !text(sub.slack_incoming_webhook_url.as_deref()).is_empty() || !slack_workspace.is_empty() {
+        return Some(("Slack", slack_workspace));
+    }
+    let teams_workspace = text(sub.microsoft_teams_workspace_name.as_deref());
+    if !text(sub.microsoft_teams_incoming_webhook_url.as_deref()).is_empty()
+        || !teams_workspace.is_empty()
+    {
+        return Some(("MicrosoftTeams", teams_workspace));
+    }
+    let webhook = text(sub.subscriber_webhook.as_deref());
+    if !webhook.is_empty() {
+        return Some(("Webhook", url_host(&webhook)));
+    }
+    None
+}
+
+/// `phone` with every digit but the last four replaced by `•`, its `+` and spacing kept, so it
+/// is recognisable only to its owner (Node's `StatusPageSubscriberUnsubscribe.maskPhone`).
+pub(super) fn masked_phone(phone: &str) -> String {
+    let digits = phone.chars().filter(char::is_ascii_digit).count();
+    let mut seen = 0;
+    phone
+        .chars()
+        .map(|c| {
+            if !c.is_ascii_digit() {
+                return c;
+            }
+            seen += 1;
+            if seen + 4 > digits {
+                c
+            } else {
+                '\u{2022}'
+            }
+        })
+        .collect()
+}
+
+/// A URL's host, lowercased, as Node's `StatusPageSubscriberUnsubscribe.hostOf` reads it: no
+/// scheme, credentials, port or path; empty for what is not a URL.
+pub(super) static URL_HOST: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^@/?#]*@)?([^/?#:]+)").ok());
+
+pub(super) fn url_host(url: &str) -> String {
+    let Some(regex) = URL_HOST.as_ref() else {
+        return String::new();
+    };
+    let mut captures = regex.create_captures();
+    regex.captures(url, &mut captures);
+    captures
+        .get_group(1)
+        .and_then(|span| url.get(span.range()))
+        .map(str::to_lowercase)
+        .unwrap_or_default()
+}
+
+pub(super) fn destination_of_subscriber(
+    sub: &StatusPageSubscriberFull,
+) -> Option<(&'static str, String)> {
+    if let Some(e) = sub
+        .record
+        .subscriber_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(("email", e.to_string()));
+    }
+    if let Some(p) = sub
+        .subscriber_phone
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(("sms", p.to_string()));
+    }
+    if let Some(s) = sub
+        .slack_incoming_webhook_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(("slack", s.to_string()));
+    }
+    if let Some(t) = sub
+        .microsoft_teams_incoming_webhook_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(("microsoft-teams", t.to_string()));
+    }
+    if let Some(w) = sub
+        .subscriber_webhook
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(("webhook", w.to_string()));
+    }
+    None
+}
+
+pub(super) fn build_unsubscribe_url(base_url: &str, subscriber_id: &str, token: &str) -> String {
+    format!(
+        "{}/unsubscribe/{}-{}",
+        base_url.trim_end_matches('/'),
+        subscriber_id,
+        token
+    )
+}
+
+pub(super) fn build_manage_url(base_url: &str, subscriber_id: &str, token: &str) -> String {
+    format!(
+        "{}/update-subscription/{}-{}",
+        base_url.trim_end_matches('/'),
+        subscriber_id,
+        token
+    )
+}
+
+pub(super) fn build_confirm_url(base_url: &str, subscriber_id: &str, code: &str) -> String {
+    format!(
+        "{}/confirm-subscription/{}?verification-token={}",
+        base_url.trim_end_matches('/'),
+        subscriber_id,
+        code
+    )
+}
+
+pub(super) fn no_store_json(status: StatusCode, payload: &Value) -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(header::EXPIRES, HeaderValue::from_static("0"));
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    (status, headers, payload.to_string()).into_response()
+}
+
+pub(super) struct SubscriberHookEvent<'a> {
+    pub(super) operation: &'a str,
+    pub(super) workflow_trigger: &'a str,
+    pub(super) realtime_event_type: &'a str,
+    pub(super) subscriber_id: &'a str,
+    pub(super) project_id: &'a str,
+    pub(super) status_page_id: &'a str,
+    pub(super) fields: Map<String, Value>,
+}
+
+/// Emits audit, workflow trigger, and realtime events for a subscriber write.
+pub(super) async fn emit_subscriber_hooks(
+    state: &PlatformDomainState,
+    event: SubscriberHookEvent<'_>,
+) {
+    if let Some(ref audit) = state.audit_emitter {
+        audit
+            .emit_audit(AuditEvent {
+                table_name: "StatusPageSubscriber".to_string(),
+                operation: event.operation.to_string(),
+                record_id: event.subscriber_id.to_string(),
+                tenant_id: Some(event.project_id.to_string()),
+                user_id: None,
+                actor_type: "System".to_string(),
+                actor_id: None,
+                api_key_name: None,
+                mcp_client_name: None,
+                workflow_name: None,
+            })
+            .await;
+    }
+    if let Some(ref wf) = state.workflow_emitter {
+        let mut data = event.fields;
+        data.insert("_id".to_string(), json!(event.subscriber_id));
+        data.insert("statusPageId".to_string(), json!(event.status_page_id));
+        wf.emit_workflow(WorkflowTriggerEvent {
+            table_name: "StatusPageSubscriber".to_string(),
+            trigger: event.workflow_trigger.to_string(),
+            record_id: event.subscriber_id.to_string(),
+            tenant_id: Some(event.project_id.to_string()),
+            data,
+            is_part_of_create: false,
+            heard_only_where_watched: false,
+            updated_custom_fields: None,
+        })
+        .await;
+    }
+    if let Some(ref rt) = state.realtime_emitter {
+        rt.emit_realtime(RealtimeEvent {
+            table_name: "StatusPageSubscriber".to_string(),
+            event_type: event.realtime_event_type.to_string(),
+            record_id: event.subscriber_id.to_string(),
+            tenant_id: Some(event.project_id.to_string()),
+        })
+        .await;
+    }
+}
+
+/// Unwraps OneUptime's `{ "data": { ... } }` request envelope used by
+/// `StatusPageAPI` clients, falling back to the top-level object for flat callers.
+pub(crate) fn unwrap_data_envelope(body: &Value) -> &Value {
+    body.get("data").filter(|v| v.is_object()).unwrap_or(body)
+}
+
+/// Reads an optional non-empty string field, unwrapping OneUptime typed JSON
+/// objects such as `{ "_type": "Email", "value": "user@example.com" }`.
+pub(super) fn read_opt_str(body: &Value, key: &str) -> Option<String> {
+    let raw = body.get(key)?;
+    let s = raw.as_str().or_else(|| {
+        raw.as_object()
+            .and_then(|obj| obj.get("value"))
+            .and_then(Value::as_str)
+    })?;
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Resolves an absolute status page base URL (`https://{customDomain}` or
+/// `{http_protocol}://{host}/status-page/{statusPageId}`).
+pub(super) fn resolve_status_page_base_url(
+    state: &PlatformDomainState,
+    policy: &StatusPageSubscriberPolicy,
+    status_page_id: &str,
+) -> String {
+    let raw = policy.status_page_url.trim().trim_end_matches('/');
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        return raw.to_string();
+    }
+    let scheme = state
+        .config
+        .http_protocol
+        .trim()
+        .trim_end_matches("://")
+        .trim_end_matches(':');
+    let scheme = if scheme.is_empty() { "https" } else { scheme };
+    let host = state.config.host.trim().trim_end_matches('/');
+    let host = if host.is_empty() {
+        "oneuptime.com"
+    } else {
+        host
+    };
+    if raw.starts_with('/') {
+        format!("{scheme}://{host}{raw}")
+    } else {
+        format!("{scheme}://{host}/status-page/{status_page_id}")
+    }
+}
+
+/// Resolves an absolute logo URL for status page subscriber emails.
+pub(super) fn resolve_status_page_logo_url(
+    state: &PlatformDomainState,
+    policy: &StatusPageSubscriberPolicy,
+) -> Option<String> {
+    let raw = policy.logo_url.as_deref()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        return Some(raw.to_string());
+    }
+    let scheme = state
+        .config
+        .http_protocol
+        .trim()
+        .trim_end_matches("://")
+        .trim_end_matches(':');
+    let scheme = if scheme.is_empty() { "https" } else { scheme };
+    let host = state.config.host.trim().trim_end_matches('/');
+    let host = if host.is_empty() {
+        "oneuptime.com"
+    } else {
+        host
+    };
+    if raw.starts_with('/') {
+        Some(format!("{scheme}://{host}{raw}"))
+    } else {
+        Some(format!("{scheme}://{host}/{raw}"))
+    }
+}
+
+/// Enforces Node's `PublicMessageRateLimit` per-IP (including IPv6 `/64` and the
+/// shared per-IP text-message budget) and per-contact limits on subscriber endpoints
+/// using `ou_security::count_client_request` under Node's `pubmsg:rl:` keys.
+///
+/// Refusals and store unavailability are counted automatically in
+/// `oneuptime.rate_limit.rejected.count` and `.unavailable.count` by
+/// `count_client_request`. Text-message requests fail closed with HTTP 503 when
+/// the rate-limit store is unreachable; other channels fail open.
+pub(super) async fn enforce_subscriber_rate_limit(
+    state: &PlatformDomainState,
+    kind: SubscriberMessageKind,
+    client_ip: Option<&str>,
+    contact: &SubscriberRateLimitContact,
+) -> Result<SubscriberRateLimitPermit, PlatformError> {
+    let limits = state.config.subscriber_message_limits;
+    let (per_client, per_contact) = limits.of(kind);
+    let kind_str = kind.as_str();
+    let client = client_ip
+        .map(|ip| sanitize_key_segment(ip, false))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
+    let now_ms = state.rate_limit_store.now_ms();
+    let client_window_index = window_index_for(now_ms, limits.client_window_secs);
+    let client_ttl = limits
+        .client_window_secs
+        .saturating_mul(RATE_LIMIT_TTL_MULTIPLIER);
+    let sends_text_message = contact.channel == SubscriberRateLimitChannel::TextMessage;
+
+    // Text-message per-IP counter first, matching Node (`PublicMessageRateLimit.consume`):
+    // when both counters are over, the tighter, more specific one is what the caller is told.
+    let mut client_counters = Vec::with_capacity(2);
+    if sends_text_message {
+        client_counters.push(ClientCounterSpec {
+            scope: SubscriberRateLimitScope::ClientTextMessages,
+            limit: limits.text_messages_per_ip,
+            ipv6_network_limit: None,
+            key_prefix: "pubmsg:rl:text:c:".to_string(),
+            window_index: client_window_index,
+        });
+    }
+    client_counters.push(ClientCounterSpec {
+        scope: SubscriberRateLimitScope::Client,
+        limit: per_client,
+        ipv6_network_limit: None,
+        key_prefix: format!("pubmsg:rl:{kind_str}:c:"),
+        window_index: client_window_index,
+    });
+
+    match count_client_request(
+        &*state.rate_limit_store,
+        &client,
+        client_ttl,
+        &[],
+        &client_counters,
+    )
+    .await
+    {
+        Ok(Some(refusal)) => {
+            if refusal.is_first_refusal_in_window {
+                let limit = describe_subscriber_limit(&refusal, None);
+                tracing::warn!(
+                    "PublicMessageRateLimit: refused {kind_str} from {client} ({limit})"
+                );
+            }
+            let message = match refusal.scope {
+                SubscriberRateLimitScope::ClientTextMessages => kind.client_text_message_refusal(),
+                SubscriberRateLimitScope::Client | SubscriberRateLimitScope::Contact => {
+                    kind.client_refusal()
+                }
+            };
+            return Err(PlatformError::TooManyRequests {
+                message: message.to_string(),
+                retry_after_secs: seconds_until_window_end(now_ms, limits.client_window_secs),
+            });
+        }
+        Ok(None) => {}
+        Err(error) => {
+            if sends_text_message {
+                tracing::error!(
+                    %error,
+                    "PublicMessageRateLimit: rate limit counter unavailable, refusing {kind_str} by text message"
+                );
+                return Err(PlatformError::ServiceUnavailable {
+                    message: kind.text_message_unavailable_refusal().to_string(),
+                    retry_after_secs: None,
+                });
+            }
+            tracing::warn!(
+                %error,
+                "PublicMessageRateLimit: rate limit counter unavailable, sending {kind_str} uncounted"
+            );
+            return Ok(SubscriberRateLimitPermit::none());
+        }
+    }
+
+    let contact_window_index = window_index_for(now_ms, limits.contact_window_secs);
+    let contact_ttl = limits
+        .contact_window_secs
+        .saturating_mul(RATE_LIMIT_TTL_MULTIPLIER);
+    let contact_key = format!(
+        "pubmsg:rl:{kind_str}:k:{}:{contact_window_index}",
+        contact.key_hash()
+    );
+    let contact_spec = FixedCounterSpec {
+        scope: SubscriberRateLimitScope::Contact,
+        key: contact_key.clone(),
+        limit: per_contact,
+    };
+
+    match count_client_request(
+        &*state.rate_limit_store,
+        &client,
+        contact_ttl,
+        std::slice::from_ref(&contact_spec),
+        &[],
+    )
+    .await
+    {
+        Ok(Some(refusal)) => {
+            if refusal.is_first_refusal_in_window {
+                let limit = describe_subscriber_limit(&refusal, Some(contact.channel));
+                tracing::warn!(
+                    "PublicMessageRateLimit: refused {kind_str} from {client} ({limit})"
+                );
+            }
+            Err(PlatformError::TooManyRequests {
+                message: kind.contact_refusal(contact.channel),
+                retry_after_secs: seconds_until_window_end(now_ms, limits.contact_window_secs),
+            })
+        }
+        Ok(None) => Ok(SubscriberRateLimitPermit {
+            contact_key: Some((contact_key, contact_ttl)),
+        }),
+        Err(error) => {
+            if sends_text_message {
+                tracing::error!(
+                    %error,
+                    "PublicMessageRateLimit: rate limit counter unavailable, refusing {kind_str} by text message"
+                );
+                return Err(PlatformError::ServiceUnavailable {
+                    message: kind.text_message_unavailable_refusal().to_string(),
+                    retry_after_secs: None,
+                });
+            }
+            tracing::warn!(
+                %error,
+                "PublicMessageRateLimit: rate limit counter unavailable, sending {kind_str} uncounted"
+            );
+            Ok(SubscriberRateLimitPermit::none())
+        }
+    }
+}
+
+pub(super) fn read_resource_ids(body: &Value, key: &str) -> Vec<String> {
+    body.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    item.as_str().map(ToString::to_string).or_else(|| {
+                        item.get("_id")
+                            .or_else(|| item.get("value"))
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                    })
+                })
+                .filter(|s| !s.trim().is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(super) fn is_email_at_allowed_domain(email: &str, allowed_domains: &[String]) -> bool {
+    let Some((_, domain)) = email.trim().rsplit_once('@') else {
+        return false;
+    };
+    let lower_domain = domain.to_ascii_lowercase();
+    allowed_domains
+        .iter()
+        .any(|allowed| lower_domain == allowed.to_ascii_lowercase())
+}
