@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use url::Url;
 use uuid::Uuid;
 
@@ -455,7 +455,7 @@ impl RunnerOtlpExporter {
         let active = metrics.active_jobs.load(Ordering::Relaxed);
         let completed = metrics.completed_jobs.load(Ordering::Relaxed);
         let failed = metrics.failed_jobs.load(Ordering::Relaxed);
-        let raw_metrics = vec![
+        let mut raw_metrics = vec![
             json!({
                 "name": "oneuptime.runner.up",
                 "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": "1" }] }
@@ -485,6 +485,7 @@ impl RunnerOtlpExporter {
                 }
             }),
         ];
+        raw_metrics.extend(ou_runtime::app_metrics::otlp_metrics(SystemTime::now()));
         let metric_list = if self.delta_metrics {
             let mut delta = self.delta.lock().await;
             delta.deltas(raw_metrics, &now_nanos)

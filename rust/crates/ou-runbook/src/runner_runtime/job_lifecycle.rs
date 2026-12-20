@@ -12,6 +12,7 @@ use crate::git_host_guard::GitHostGuard;
 use crate::governance::{RunnerJobResult, SecretRedactor};
 use crate::server_api::RunnerCapabilitySet;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
+use ou_runtime::app_metrics::automation::{record_runner_job, start_runner_job, RunnerJobKind};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -209,6 +210,9 @@ pub(super) async fn run_claimed_job_detailed(
     job: ClaimedRunnerJob,
     job_heartbeat_interval: Duration,
 ) -> (bool, Option<String>, Result<bool, RunnerRuntimeError>) {
+    let subtype = step_type_name(job.step_type);
+    let started = Instant::now();
+    let _active_guard = start_runner_job(RunnerJobKind::Runbook);
     let lease = Arc::new(Mutex::new(JobLease::starting_now()));
     let renewals = tokio::spawn(renew_lease_in_background(
         client.clone(),
@@ -227,6 +231,17 @@ pub(super) async fn run_claimed_job_detailed(
         )
         .await;
     renewals.abort();
+    let outcome = match &delivered {
+        Ok(_) if step_succeeded => "success",
+        Ok(_) => "failed",
+        Err(_) => "error",
+    };
+    record_runner_job(
+        RunnerJobKind::Runbook,
+        &subtype,
+        outcome,
+        started.elapsed().as_secs_f64() * 1000.0,
+    );
     (step_succeeded, step_error, delivered)
 }
 
@@ -418,6 +433,10 @@ pub(super) async fn handle_prometheus_metrics(
             "# TYPE oneuptime_runner_code_fix_queue_size gauge\noneuptime_runner_code_fix_queue_size {queue_size}\n"
         ));
     }
+    let app_metrics = ou_runtime::app_metrics::prometheus_text();
+    if !app_metrics.is_empty() {
+        body.push_str(&app_metrics);
+    }
     (StatusCode::OK, body)
 }
 
@@ -596,6 +615,10 @@ pub async fn poll_code_fix_work_once(
         return Err(RunnerRuntimeError::Ingest(err.to_string()));
     }
 
+    let metric_subtype = raw_task_type.unwrap_or("FixException");
+    let started = Instant::now();
+    let _active_guard = start_runner_job(RunnerJobKind::CodeFix);
+
     // Keep the task lease / agent liveness fresh throughout clone, agent run, and push.
     let _lease_heartbeat = CodeFixHeartbeatGuard::spawn(
         client.clone(),
@@ -664,6 +687,18 @@ pub async fn poll_code_fix_work_once(
     };
     // Every line reaches the task's page before the status that ends it.
     logger.finish().await;
+
+    let metric_outcome = match status {
+        "Completed" => "success",
+        "NoFixFound" => "no_fix_found",
+        _ => "error",
+    };
+    record_runner_job(
+        RunnerJobKind::CodeFix,
+        metric_subtype,
+        metric_outcome,
+        started.elapsed().as_secs_f64() * 1000.0,
+    );
 
     let status_message = (!message.is_empty()).then_some(message.as_str());
     let reported = report_code_fix_final_status(

@@ -2615,9 +2615,64 @@ pub mod automation {
         &MCP_TOOL_CALL_DURATION,
     ];
 
-    /// Those this release does not record: the jobs a runner ran, which a runner records itself.
-    pub static NOT_RECORDED: [&Metric; 3] =
-        [&RUNNER_JOB_COUNT, &RUNNER_JOB_DURATION, &RUNNER_JOB_ACTIVE];
+    /// Every workflow, runbook, runner and AI metric is recorded.
+    pub static NOT_RECORDED: [&Metric; 0] = [];
+
+    /// Kind of job executed by the OneUptime Runner (`job.kind` on `oneuptime.runner.job.*`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RunnerJobKind {
+        /// A runbook or AI command step (`runbook`).
+        Runbook,
+        /// An AI code-fix task (`code_fix`).
+        CodeFix,
+    }
+
+    impl RunnerJobKind {
+        /// The job kind as Node's Runner records it (`job.kind`).
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Runbook => "runbook",
+                Self::CodeFix => "code_fix",
+            }
+        }
+    }
+
+    /// RAII guard incrementing `oneuptime.runner.job.active` by `+1` on start and `-1` on drop
+    /// so active runner job counts stay balanced even on early return or error.
+    #[derive(Debug)]
+    pub struct RunnerJobActiveGuard {
+        kind: RunnerJobKind,
+    }
+
+    impl Drop for RunnerJobActiveGuard {
+        fn drop(&mut self) {
+            RUNNER_JOB_ACTIVE.add(-1.0, &[("job.kind", self.kind.as_str())]);
+        }
+    }
+
+    /// Marks one runner job of `kind` as active in `oneuptime.runner.job.active` until the
+    /// returned guard is dropped (Node's `AppMetrics.getRunnerJobsActive()`).
+    pub fn start_runner_job(kind: RunnerJobKind) -> RunnerJobActiveGuard {
+        RUNNER_JOB_ACTIVE.add(1.0, &[("job.kind", kind.as_str())]);
+        RunnerJobActiveGuard { kind }
+    }
+
+    /// Records one finished runner job in `oneuptime.runner.job.count` and
+    /// `oneuptime.runner.job.duration` (`RunbookExecutor.ts` / `PollCodeFixWork.ts`).
+    pub fn record_runner_job(kind: RunnerJobKind, subtype: &str, outcome: &str, duration_ms: f64) {
+        let subtype = bounded_name(subtype);
+        let outcome = bounded_name(outcome);
+        record(
+            &RUNNER_JOB_COUNT,
+            &RUNNER_JOB_DURATION,
+            duration_ms,
+            &[
+                ("job.kind", kind.as_str()),
+                ("job.subtype", &subtype),
+                ("outcome", &outcome),
+            ],
+        );
+    }
 
     /// The name a value is counted under, as Node cut it: at most 64 characters, `unknown` for
     /// none.
@@ -4691,7 +4746,73 @@ mod tests {
                     .any(|not_recorded| not_recorded.name == metric.name);
                 assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
             }
+            if automation::NOT_RECORDED.is_empty() {
+                for leaves_out in ["This release", "not yet"] {
+                    assert!(!note.contains(leaves_out), "{language}: {note}");
+                }
+            }
         }
+    }
+
+    #[test]
+    fn runner_job_helpers_track_active_count_and_duration_and_every_table_is_recorded() {
+        assert!(http::NOT_RECORDED.is_empty());
+        assert!(worker::NOT_RECORDED.is_empty());
+        assert!(database::NOT_RECORDED.is_empty());
+        assert!(health::NOT_RECORDED.is_empty());
+        assert!(telemetry_ingest::NOT_RECORDED.is_empty());
+        assert!(automation::NOT_RECORDED.is_empty());
+        assert!(access::NOT_RECORDED.is_empty());
+        assert!(cache::NOT_RECORDED.is_empty());
+        assert!(realtime::NOT_RECORDED.is_empty());
+        assert!(notification::NOT_RECORDED.is_empty());
+        assert!(probe::NOT_RECORDED.is_empty());
+
+        let active_before = automation::RUNNER_JOB_ACTIVE.sum_of(&[("job.kind", "runbook")]);
+        {
+            let _guard = automation::start_runner_job(automation::RunnerJobKind::Runbook);
+            assert_eq!(
+                automation::RUNNER_JOB_ACTIVE.sum_of(&[("job.kind", "runbook")]),
+                active_before + 1.0
+            );
+        }
+        assert_eq!(
+            automation::RUNNER_JOB_ACTIVE.sum_of(&[("job.kind", "runbook")]),
+            active_before
+        );
+
+        let count_before = automation::RUNNER_JOB_COUNT.sum_of(&[
+            ("job.kind", "code_fix"),
+            ("job.subtype", "FixException"),
+            ("outcome", "no_fix_found"),
+        ]);
+        let dur_before = automation::RUNNER_JOB_DURATION.count_of(&[
+            ("job.kind", "code_fix"),
+            ("job.subtype", "FixException"),
+            ("outcome", "no_fix_found"),
+        ]);
+        automation::record_runner_job(
+            automation::RunnerJobKind::CodeFix,
+            "FixException",
+            "no_fix_found",
+            125.5,
+        );
+        assert_eq!(
+            automation::RUNNER_JOB_COUNT.sum_of(&[
+                ("job.kind", "code_fix"),
+                ("job.subtype", "FixException"),
+                ("outcome", "no_fix_found"),
+            ]),
+            count_before + 1.0
+        );
+        assert_eq!(
+            automation::RUNNER_JOB_DURATION.count_of(&[
+                ("job.kind", "code_fix"),
+                ("job.subtype", "FixException"),
+                ("outcome", "no_fix_found"),
+            ]),
+            dur_before + 1
+        );
     }
 
     #[test]
