@@ -23,6 +23,7 @@ pub mod catalog;
 pub mod closed_loop_events;
 pub mod closed_loop_tools;
 mod consent;
+pub mod data_security_tools;
 pub mod data_table_tools;
 pub mod docs_tools;
 pub mod event_broadcaster;
@@ -80,6 +81,11 @@ pub use closed_loop_events::{
     MIN_MCP_WEBHOOK_SECRET_LENGTH,
 };
 pub use consent::{InMemoryProjectDirectory, ProjectDirectory};
+pub use data_security_tools::{
+    data_security_api_key_refusal, is_data_security_tool, is_deleting_call,
+    is_mutating_data_security_tool, DATA_SECURITY_ACTION_RUN_PATH, DATA_SECURITY_READ_TOOL_NAMES,
+    DATA_SECURITY_TOOL_NAMES, DATA_SECURITY_WRITE_TOOL_NAMES,
+};
 pub use data_table_tools::{
     is_data_table_tool, GET_DATA_TABLE_FRESHNESS_TOOL_NAME, GET_DATA_TABLE_LINEAGE_TOOL_NAME,
 };

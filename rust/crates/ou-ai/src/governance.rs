@@ -90,6 +90,8 @@ pub const AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE: &str =
 /// request.
 pub const AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_REQUEST_FEATURE: &str =
     "AI Data Security Exposure Assessment Request";
+/// Interactive (non-autonomous) Data Security rule drafted from a sentence (`RuleFromSentence`).
+pub const AI_DATA_SECURITY_RULE_DRAFT_FEATURE: &str = "AI Data Security Rule Draft";
 /// Interactive (non-autonomous) incident call summary feature label.
 pub const AI_INCIDENT_CALL_SUMMARY_FEATURE: &str = "Incident Call Summary";
 /// Interactive (non-autonomous) detection rule draft feature label.

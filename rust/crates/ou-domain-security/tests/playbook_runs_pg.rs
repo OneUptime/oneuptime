@@ -1057,36 +1057,36 @@ async fn a_step_that_fails_ends_the_run_and_one_this_server_does_not_take_says_s
     let w = world(&pool).await?;
     let playbook = w
         .playbook(
-            "Block",
+            "Suspend",
             json!([
-                step("note", "Add Case Note", json!({ "note": "Blocking" })),
+                step("note", "Add Case Note", json!({ "note": "Suspending" })),
                 step(
-                    "block",
-                    "Block Address",
-                    json!({ "blockAction": "Block", "duration": "OneDay" })
+                    "suspend",
+                    "Suspend Okta User",
+                    json!({ "connectionId": Uuid::new_v4().to_string() }),
                 ),
-                step("after", "Add Case Note", json!({ "note": "Blocked" })),
+                step("after", "Add Case Note", json!({ "note": "Suspended" })),
             ]),
         )
         .await?;
     let run = w.start(playbook).await?;
     assert_eq!(w.run_queued().await?, 1);
 
-    let not_taken = "This OneUptime server does not take the step \"Block the address\" yet (https://github.com/OneUptime/oneuptime/issues/14511). Nothing was done.";
+    let not_taken = "This OneUptime server does not take the step \"Suspend the user in Okta\" yet (https://github.com/OneUptime/oneuptime/issues/14511). Nothing was done.";
     let (status, index, results, error) = w.run_row(run).await?;
     assert_eq!(status, "Failed");
     assert_eq!(index, 2);
     assert_eq!(
         error.as_deref(),
-        Some(format!("Step 2 (Block the address) failed: {not_taken}").as_str())
+        Some(format!("Step 2 (Suspend the user in Okta) failed: {not_taken}").as_str())
     );
     assert_eq!(
         w.step_statuses(run).await?,
         ["Succeeded", "Failed", "Pending"]
     );
     assert_eq!(results[1]["error"], json!(not_taken));
-    assert_eq!(w.notes().await?, ["Blocking"]);
-    // Nobody was asked to approve a block this server would not make.
+    assert_eq!(w.notes().await?, ["Suspending"]);
+    // Nobody was asked to approve a suspension this server would not make.
     assert!(w.lines("ApprovalRequested").await?.is_empty());
     assert!(w.queued(SECURITY_CASE_NOTIFICATION_JOB).await?.is_empty());
     let failed: (String, Option<String>, String) = sqlx::query_as(
@@ -1099,7 +1099,7 @@ async fn a_step_that_fails_ends_the_run_and_one_this_server_does_not_take_says_s
     .await?;
     assert_eq!(
         failed.0,
-        "❌ Playbook **Block** stopped: step 2 (Block the address) failed."
+        "❌ Playbook **Suspend** stopped: step 2 (Suspend the user in Okta) failed."
     );
     assert!(failed
         .1

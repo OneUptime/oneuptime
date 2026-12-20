@@ -31,6 +31,10 @@ use ou_domain_platform::security_data_hooks::common::{
 use ou_domain_platform::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
 };
+use ou_domain_platform::security_playbook_one_step::{
+    OneStepBlockRunRequest, OneStepBlockRunStarter,
+};
+use ou_domain_platform::PlatformError;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -167,6 +171,51 @@ pub async fn start_one_step_run(
         }
     }
     create_marked(service, data, ONE_STEP_RUN_MARK).await
+}
+
+/// Live implementation of [`OneStepBlockRunStarter`] backed by [`start_one_step_run`] and the
+/// server's hooked [`PgService`], wired onto `PlatformDomainState` by `ou-app`.
+#[derive(Debug, Clone)]
+pub struct EngineOneStepRunStarter {
+    service: Arc<PgService>,
+}
+
+impl EngineOneStepRunStarter {
+    /// Constructs a starter using the server's hooked database service.
+    pub fn new(service: Arc<PgService>) -> Self {
+        Self { service }
+    }
+}
+
+#[async_trait]
+impl OneStepBlockRunStarter for EngineOneStepRunStarter {
+    async fn start(&self, request: OneStepBlockRunRequest) -> Result<Uuid, PlatformError> {
+        let created = start_one_step_run(
+            &self.service,
+            &OneStepRunRequest {
+                project_id: request.project_id,
+                security_case_id: request.security_case_id,
+                user_id: Some(request.user_id),
+                automatic_response_policy_id: None,
+                policy_name: None,
+                step: request.step,
+                targets: request.targets,
+            },
+        )
+        .await
+        .map_err(|error| PlatformError::Refused {
+            code: error.exception_code(),
+            message: error.to_string(),
+        })?;
+        created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::try_parse(id).ok())
+            .ok_or_else(|| {
+                PlatformError::Internal("The block's run was started without an id.".to_string())
+            })
+    }
 }
 
 /// Starts one step of OneUptime AI's on a case it works, as OneUptime (`startAiStepRun`): through

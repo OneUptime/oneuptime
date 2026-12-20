@@ -147,7 +147,7 @@ pub fn truthy_text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
 /// The moment `value` holds as Node's `new Date(value)` reads what a request or a row holds:
 /// text with its offset, or in UTC without one; a number of milliseconds; a `Date` or
 /// `DateTime` on the wire. `None` for anything else, Node's invalid date.
-pub(crate) fn date_of(value: &Value) -> Option<DateTime<Utc>> {
+pub fn date_of(value: &Value) -> Option<DateTime<Utc>> {
     let text = match value {
         Value::String(text) => text.as_str(),
         Value::Number(ms) => return DateTime::from_timestamp_millis(ms.as_i64()?),
@@ -191,7 +191,7 @@ pub(crate) fn date_of(value: &Value) -> Option<DateTime<Utc>> {
 }
 
 /// A moment as Node writes a `Date` to JSON: UTC, to the millisecond.
-pub(crate) fn date_text(at: DateTime<Utc>) -> String {
+pub fn date_text(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 

@@ -21,8 +21,11 @@ use ou_ingest::probe_heartbeat::{
     FLEET_PROCESSES_KEY, PROBE_PENDING_WORK_REFRESH_INTERVAL_MS, RAISED_LOG_LEVEL_PROBE_KEY,
 };
 use ou_ingest::probe_ingest::{self, ProbeIngestState};
+use ou_ingest::probe_work::PgProbeWorkStore;
 use ou_monitor::monitor_keys::KeySecrets;
-use ou_monitor::probe_extras::{pending_work_feature, ProbeSchedulingMetrics};
+use ou_monitor::probe_extras::{
+    pending_work_feature, ProbePendingWorkHints, ProbeSchedulingMetrics, MARK_PENDING_MARGIN_MS,
+};
 use ou_monitor::probe_store::PgProbeStore;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -241,6 +244,7 @@ async fn alive_persists_diagnostics_problems_interfaces_fleet_logs_and_control_p
                 &global_probe_id.to_string(),
                 pending_work_feature::MONITORS,
                 true,
+                Some(now),
                 None,
             )
             .await;
@@ -781,6 +785,182 @@ async fn handoff_14055_wires_monitor_secrets_step_gate_auth_cache_and_scheduling
         .await?
         .try_get("c")?;
     assert_eq!(count, 1);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn issue_15823_empty_poll_never_clears_work_marked_pending_during_poll() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some(valkey_backend) = connect_valkey().await? else {
+        return Ok(());
+    };
+    let valkey_client = valkey_backend.client().clone();
+    let cache: Arc<dyn CacheBackend> = Arc::new(valkey_backend);
+
+    let project_id = insert_project(&pool).await?;
+    let probe_key = format!("key-race-{}", Uuid::new_v4());
+    let probe_id = insert_probe(&pool, Some(project_id), &probe_key, false).await?;
+
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: test_secret(),
+            ..PgServiceConfig::default()
+        },
+    );
+    let secrets = KeySecrets::new(test_secret(), None);
+    let store = PgProbeStore::new(pool.clone(), Arc::new(service), test_secret(), None)
+        .with_cache(Arc::clone(&cache));
+    let work_store = PgProbeWorkStore::new(pool.clone(), secrets.clone());
+    let hints = ProbePendingWorkHints::new(Some(Arc::clone(&cache)));
+
+    let heartbeat_stores = ProbeHeartbeatStores::production(
+        pool.clone(),
+        secrets,
+        Arc::clone(&cache),
+        Some(valkey_client.clone()),
+        Some(hints.clone()),
+    );
+    let (base_state, _, _) = ProbeIngestState::in_memory();
+    let state = base_state
+        .with_probe_store(store)
+        .with_work_store(work_store)
+        .with_heartbeat_stores(heartbeat_stores);
+    let router = probe_ingest::router(state);
+
+    let probe_id_str = probe_id.to_string();
+    let key_to_clean = ProbePendingWorkHints::key_for(&probe_id_str);
+    let auth_key_to_clean = format!("probe-auth-key-hash:{probe_id}");
+
+    // 1. Direct Valkey Lua race: mark_pending occurs after poll_started_at while an empty
+    //    poll is in flight; recording that empty poll (even with a future nextDueAt) MUST
+    //    preserve pendingWork.packetCaptures = true and omit pendingWorkDueInMs.
+    let now = Utc::now();
+    let earlier_poll_start = now - ChronoDuration::seconds(2);
+    hints
+        .mark_pending_at(&probe_id_str, pending_work_feature::PACKET_CAPTURES, now)
+        .await;
+    hints
+        .record_poll_outcome(
+            &probe_id_str,
+            pending_work_feature::PACKET_CAPTURES,
+            false,
+            Some(earlier_poll_start),
+            Some(now + ChronoDuration::seconds(120)),
+        )
+        .await;
+
+    let (status, pending_body) = post_json(
+        &router,
+        "/probe/pending-work",
+        json!({ "probeId": probe_id_str, "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{pending_body}");
+    assert_eq!(
+        pending_body["pendingWork"]["packetCaptures"],
+        json!(true),
+        "empty poll started before mark must keep packetCaptures pending: {pending_body}"
+    );
+    assert!(
+        pending_body.get("pendingWorkDueInMs").is_none(),
+        "pending feature must not carry a due-in timer: {pending_body}"
+    );
+
+    // 2. HTTP route test: POST /probe/packet-capture/list starts while the mark's 5s margin
+    //    is still active (simulating a capture saved concurrently with the poll) and finds
+    //    nothing in Postgres — the hint MUST remain true on both /probe/pending-work and /alive.
+    let (status, list_body) = post_json(
+        &router,
+        "/probe/packet-capture/list",
+        json!({ "probeId": probe_id_str, "probeKey": probe_key, "limit": 2 }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{list_body}");
+    assert_eq!(list_body["packetCaptures"], json!([]));
+
+    let (status, after_race) = post_json(
+        &router,
+        "/probe/pending-work",
+        json!({ "probeId": probe_id_str, "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{after_race}");
+    assert_eq!(
+        after_race["pendingWork"]["packetCaptures"],
+        json!(true),
+        "POST /probe/packet-capture/list must not clear work marked pending within margin: {after_race}"
+    );
+
+    let (status, alive_body) = post_json(
+        &router,
+        "/alive",
+        json!({ "probeId": probe_id_str, "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{alive_body}");
+    assert_eq!(
+        alive_body["pendingWork"]["packetCaptures"],
+        json!(true),
+        "/alive must also report packetCaptures pending: {alive_body}"
+    );
+
+    // 3. Once a poll starts AFTER marked_at + MARK_PENDING_MARGIN_MS and finds nothing,
+    //    the feature clears cleanly to false.
+    let _: i64 = valkey_client.del(vec![key_to_clean.clone()]).await?;
+    let old_mark = Utc::now() - ChronoDuration::milliseconds(MARK_PENDING_MARGIN_MS + 2_000);
+    hints
+        .mark_pending_at(
+            &probe_id_str,
+            pending_work_feature::PACKET_CAPTURES,
+            old_mark,
+        )
+        .await;
+    hints
+        .mark_pending_at(&probe_id_str, pending_work_feature::MONITOR_TESTS, old_mark)
+        .await;
+
+    let (status, _) = post_json(
+        &router,
+        "/probe/packet-capture/list",
+        json!({ "probeId": probe_id_str, "probeKey": probe_key, "limit": 2 }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = post_json(
+        &router,
+        "/monitor-test/list",
+        json!({ "probeId": probe_id_str, "probeKey": probe_key, "limit": 10 }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, cleared_body) = post_json(
+        &router,
+        "/probe/pending-work",
+        json!({ "probeId": probe_id_str, "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{cleared_body}");
+    assert_eq!(
+        cleared_body["pendingWork"]["packetCaptures"],
+        json!(false),
+        "empty poll started after mark + margin must clear packetCaptures: {cleared_body}"
+    );
+    assert_eq!(
+        cleared_body["pendingWork"]["monitorTests"],
+        json!(false),
+        "empty monitor-test poll started after mark + margin must clear monitorTests: {cleared_body}"
+    );
+
+    // Clean up Valkey keys touched by this test.
+    let _: i64 = valkey_client
+        .del(vec![key_to_clean, auth_key_to_clean])
+        .await?;
 
     Ok(())
 }

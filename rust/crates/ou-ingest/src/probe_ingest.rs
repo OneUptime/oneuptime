@@ -14,7 +14,7 @@ pub use crate::probe_scheduling::{
 };
 use crate::probe_syslog_budgets::HeldBatch;
 use crate::probe_work::{
-    parse_uuid_list, PgProbeWorkStore, DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
+    is_canonical_uuid, parse_uuid_list, PgProbeWorkStore, DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
     GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE, MAX_EXCLUDED_SCAN_IDS,
     MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM, MAX_RUNNING_PACKET_CAPTURE_IDS,
     PACKET_CAPTURE_PROBE_CONCURRENCY,
@@ -40,6 +40,10 @@ use ou_cache::CacheBackend;
 use ou_db_ch::{ClickHouseClient, IngestBuffer};
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::EnqueueJob;
+use ou_model_hooks::packet_capture::{
+    self, CompletionRecordResult, PacketCaptureDbError, NOT_RUNNING_CAPTURE_MESSAGE,
+    PACKET_CAPTURE_MAX_UPLOAD_BASE64_LENGTH,
+};
 use ou_monitor::ingest_jobs::{
     ingest_job, jobs as ingest_jobs, PROBE_REPORTS_ONLY_ITS_OWN_RESULTS_MESSAGE,
 };
@@ -1653,11 +1657,18 @@ async fn record_pending_work_hint(
     probe_id: &str,
     feature: &str,
     has_work: bool,
+    poll_started_at: DateTime<Utc>,
     next_due_at: Option<DateTime<Utc>>,
 ) {
     if let Some(hints) = &state.heartbeat_stores.pending_work_hints {
         hints
-            .record_poll_outcome(probe_id, feature, has_work, next_due_at)
+            .record_poll_outcome(
+                probe_id,
+                feature,
+                has_work,
+                Some(poll_started_at),
+                next_due_at,
+            )
             .await;
     }
 }
@@ -2076,6 +2087,7 @@ async fn monitor_list(
             &probe.id,
             pending_work_feature::MONITORS,
             false,
+            poll_started_at,
             next_at,
         )
         .await;
@@ -2220,6 +2232,7 @@ async fn network_device_list(
             &probe.id,
             pending_work_feature::NETWORK_DEVICES,
             false,
+            poll_started_at,
             next_due,
         )
         .await;
@@ -2229,6 +2242,7 @@ async fn network_device_list(
             &probe.id,
             pending_work_feature::NETWORK_DEVICES,
             true,
+            poll_started_at,
             None,
         )
         .await;
@@ -2368,8 +2382,9 @@ async fn network_device_diagnostic_list(
         .and_then(Value::as_i64)
         .filter(|&n| n >= 1)
         .unwrap_or(MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM);
+    let poll_started_at = Utc::now();
     let jobs = work
-        .claim_network_device_diagnostics(&probe.id, limit, Utc::now())
+        .claim_network_device_diagnostics(&probe.id, limit, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
     record_pending_work_hint(
@@ -2377,6 +2392,7 @@ async fn network_device_diagnostic_list(
         &probe.id,
         pending_work_feature::NETWORK_DEVICE_DIAGNOSTICS,
         !jobs.is_empty(),
+        poll_started_at,
         None,
     )
     .await;
@@ -2450,6 +2466,7 @@ async fn discovery_scan_list(
     let Some(work) = &state.work_store else {
         return Ok((StatusCode::OK, Json(empty_answer)).into_response());
     };
+    let poll_started_at = Utc::now();
     let scans = work
         .claim_discovery_scans(&probe.id, &excluded)
         .await
@@ -2460,6 +2477,7 @@ async fn discovery_scan_list(
             &probe.id,
             pending_work_feature::DISCOVERY_SCANS,
             !scans.is_empty(),
+            poll_started_at,
             None,
         )
         .await;
@@ -2502,16 +2520,23 @@ async fn packet_capture_capability(
     body: Bytes,
 ) -> Result<Response, Response> {
     let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
-    if let (Some(work), Some(cap)) = (
-        &state.work_store,
-        data.get("packetCaptureCapability")
-            .filter(|v| v.is_object()),
-    ) {
+    let Some(sanitized) = packet_capture::sanitize_capability(data.get("packetCaptureCapability"))
+    else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            packet_capture::unreadable_probe_report(
+                "what it can capture",
+                "packetCaptureCapability is not an object with isEnabled true or false",
+            ),
+        ));
+    };
+
+    if let Some(work) = &state.work_store {
         let kept = work
-            .record_packet_capture_capability(&probe.id, probe.is_global_probe, cap)
+            .record_packet_capture_capability(&probe.id, probe.is_global_probe, &sanitized)
             .await
             .map_err(|err| work_store_failure(&err))?;
-        if !kept && probe.is_global_probe {
+        if !kept {
             return Ok((
                 StatusCode::OK,
                 Json(json!({
@@ -2521,20 +2546,22 @@ async fn packet_capture_capability(
             )
                 .into_response());
         }
-        let enabled = cap
-            .get("isEnabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
         return Ok((
             StatusCode::OK,
-            Json(json!({ "isPacketCaptureAvailable": enabled })),
+            Json(json!({ "isPacketCaptureAvailable": sanitized.can_capture() })),
         )
             .into_response());
     }
+
     Ok(enqueue_or_503(
         &state,
         "probe-packet-capture-capability",
-        json!({ "probeId": probe.id, "payload": data }),
+        json!({
+            "probeId": probe.id,
+            "payload": {
+                "packetCaptureCapability": sanitized.to_json_value(),
+            },
+        }),
     )
     .await)
 }
@@ -2623,7 +2650,8 @@ async fn packet_capture_list(
     )
     .await?;
 
-    let jobs = work
+    let poll_started_at = Utc::now();
+    let claimed = work
         .claim_packet_captures(&probe.id, probe.is_global_probe, limit)
         .await
         .map_err(|err| work_store_failure(&err))?;
@@ -2631,10 +2659,51 @@ async fn packet_capture_list(
         &state,
         &probe.id,
         pending_work_feature::PACKET_CAPTURES,
-        !jobs.is_empty() || !stop_ids.is_empty(),
+        !claimed.is_empty() || !stop_ids.is_empty(),
+        poll_started_at,
         None,
     )
     .await;
+
+    let mut jobs: Vec<Value> = Vec::with_capacity(claimed.len());
+    for job in claimed {
+        let interface_name = job
+            .get("interfaceName")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let bpf_filter = job
+            .get("bpfFilter")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if let Some(reason) = packet_capture::find_unrunnable_reason(interface_name, bpf_filter) {
+            let job_id = job
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            tracing::warn!(
+                capture_id = %job_id,
+                probe_id = %probe.id,
+                reason = %reason,
+                "Packet capture claimed by probe was not handed out"
+            );
+            if let Ok(capture_uuid) = Uuid::parse_str(&job_id) {
+                if let Err(err) = work
+                    .record_packet_capture_failure(&probe.id, capture_uuid, &reason)
+                    .await
+                {
+                    tracing::error!(
+                        capture_id = %job_id,
+                        error = %err,
+                        "Could not fail packet capture; the stale-capture sweep will."
+                    );
+                }
+            }
+            continue;
+        }
+        jobs.push(job);
+    }
+
     Ok((
         StatusCode::OK,
         Json(json!({
@@ -2651,15 +2720,152 @@ async fn packet_capture_ingest(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    enqueue_authenticated_probe(
-        &state,
-        &headers,
-        peer,
-        &body,
-        "probe-packet-capture",
-        "payload",
-    )
-    .await
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+
+    let Some(capture_id_str) = data
+        .get("packetCaptureId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| is_canonical_uuid(id))
+    else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            packet_capture::unreadable_probe_report(
+                "a packet capture's result",
+                "packetCaptureId is not an ID",
+            ),
+        ));
+    };
+    let Ok(capture_uuid) = Uuid::parse_str(capture_id_str) else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            packet_capture::unreadable_probe_report(
+                "a packet capture's result",
+                "packetCaptureId is not an ID",
+            ),
+        ));
+    };
+
+    let status_message = match data.get("statusMessage") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.as_str()),
+        Some(_) => {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                packet_capture::unreadable_probe_report(
+                    "a packet capture's result",
+                    "statusMessage is not text",
+                ),
+            ));
+        }
+    };
+
+    match data.get("status").and_then(Value::as_str) {
+        Some("Failed") => {
+            if let Some(work) = &state.work_store {
+                let recorded = work
+                    .record_packet_capture_failure(
+                        &probe.id,
+                        capture_uuid,
+                        status_message.unwrap_or(""),
+                    )
+                    .await
+                    .map_err(|err| work_store_failure(&err))?;
+                if !recorded {
+                    return Err(json_error(
+                        StatusCode::BAD_REQUEST,
+                        NOT_RUNNING_CAPTURE_MESSAGE,
+                    ));
+                }
+                return Ok((StatusCode::OK, Json(json!({ "result": "ok" }))).into_response());
+            }
+            Ok(enqueue_or_503(
+                &state,
+                "probe-packet-capture",
+                json!({ "probeId": probe.id, "payload": data }),
+            )
+            .await)
+        }
+        Some("Completed") => {
+            let pcap: Option<Vec<u8>> = match data.get("pcapBase64") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(text))
+                    if text.len() <= PACKET_CAPTURE_MAX_UPLOAD_BASE64_LENGTH =>
+                {
+                    if text.is_empty() {
+                        None
+                    } else {
+                        let Some(decoded) = packet_capture::decode_pcap_base64(text) else {
+                            return Err(json_error(
+                                StatusCode::BAD_REQUEST,
+                                packet_capture::unreadable_probe_report(
+                                    "a packet capture's result",
+                                    "pcapBase64 is not base64",
+                                ),
+                            ));
+                        };
+                        Some(decoded)
+                    }
+                }
+                Some(_) => {
+                    return Err(json_error(
+                        StatusCode::BAD_REQUEST,
+                        packet_capture::unreadable_probe_report(
+                            "a packet capture's result",
+                            "pcapBase64 is not the capture file as base64 within the capture's size limit",
+                        ),
+                    ));
+                }
+            };
+
+            let end_reason = packet_capture::parse_end_reason(data.get("endReason"));
+
+            if let Some(work) = &state.work_store {
+                match work
+                    .record_packet_capture_completion(
+                        &probe.id,
+                        capture_uuid,
+                        pcap.as_deref(),
+                        end_reason,
+                        status_message,
+                    )
+                    .await
+                {
+                    Ok(CompletionRecordResult::Recorded) => {
+                        return Ok(
+                            (StatusCode::OK, Json(json!({ "result": "ok" }))).into_response()
+                        );
+                    }
+                    Ok(CompletionRecordResult::NotRunning) => {
+                        return Err(json_error(
+                            StatusCode::BAD_REQUEST,
+                            NOT_RUNNING_CAPTURE_MESSAGE,
+                        ));
+                    }
+                    Err(PacketCaptureDbError::BadData(message)) => {
+                        return Err(json_error(StatusCode::BAD_REQUEST, message));
+                    }
+                    Err(PacketCaptureDbError::Database(err)) => {
+                        return Err(work_store_failure(&err));
+                    }
+                }
+            }
+
+            Ok(enqueue_or_503(
+                &state,
+                "probe-packet-capture",
+                json!({ "probeId": probe.id, "payload": data }),
+            )
+            .await)
+        }
+        _ => Err(json_error(
+            StatusCode::BAD_REQUEST,
+            packet_capture::unreadable_probe_report(
+                "a packet capture's result",
+                "status is neither \"Completed\" nor \"Failed\"",
+            ),
+        )),
+    }
 }
 
 async fn snmp_trap_receiver(
@@ -3096,15 +3302,17 @@ async fn host_work(
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
     let running = parse_uuid_list(data.get("runningHostIds"), 200);
+    let poll_started_at = Utc::now();
     let (collections, tests) = work
-        .claim_host_work(&probe.id, &running, Utc::now())
+        .claim_host_work(&probe.id, &running, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
     record_pending_work_hint(
         &state,
         &probe.id,
-        "hostCollection",
+        pending_work_feature::HOST_COLLECTION,
         !collections.is_empty() || !tests.is_empty(),
+        poll_started_at,
         None,
     )
     .await;
@@ -3136,15 +3344,17 @@ async fn vmware_work(
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
     let running = parse_uuid_list(data.get("runningVMwareVCenterIds"), 100);
+    let poll_started_at = Utc::now();
     let (collections, tests) = work
-        .claim_vmware_work(&probe.id, &running, Utc::now())
+        .claim_vmware_work(&probe.id, &running, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
     record_pending_work_hint(
         &state,
         &probe.id,
-        "vmware",
+        pending_work_feature::VMWARE,
         !collections.is_empty() || !tests.is_empty(),
+        poll_started_at,
         None,
     )
     .await;
@@ -3176,15 +3386,17 @@ async fn xcp_ng_work(
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
     let running = parse_uuid_list(data.get("runningXcpNgConnectionIds"), 100);
+    let poll_started_at = Utc::now();
     let (collections, tests) = work
-        .claim_xcp_ng_work(&probe.id, &running, Utc::now())
+        .claim_xcp_ng_work(&probe.id, &running, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
     record_pending_work_hint(
         &state,
         &probe.id,
-        "xcpNg",
+        pending_work_feature::XCP_NG,
         !collections.is_empty() || !tests.is_empty(),
+        poll_started_at,
         None,
     )
     .await;
@@ -3216,15 +3428,17 @@ async fn storage_array_work(
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
     let running = parse_uuid_list(data.get("runningStorageArrayConnectionIds"), 100);
+    let poll_started_at = Utc::now();
     let (collections, tests) = work
-        .claim_storage_array_work(&probe.id, &running, Utc::now())
+        .claim_storage_array_work(&probe.id, &running, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
     record_pending_work_hint(
         &state,
         &probe.id,
-        "storageArray",
+        pending_work_feature::STORAGE_ARRAY,
         !collections.is_empty() || !tests.is_empty(),
+        poll_started_at,
         None,
     )
     .await;
@@ -3256,15 +3470,17 @@ async fn openstack_work(
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
     let running = parse_uuid_list(data.get("runningOpenStackCloudIds"), 100);
+    let poll_started_at = Utc::now();
     let (collections, tests) = work
-        .claim_openstack_work(&probe.id, &running, Utc::now())
+        .claim_openstack_work(&probe.id, &running, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
     record_pending_work_hint(
         &state,
         &probe.id,
-        "openStackWork",
+        pending_work_feature::OPENSTACK_WORK,
         !collections.is_empty() || !tests.is_empty(),
+        poll_started_at,
         None,
     )
     .await;
@@ -3412,15 +3628,17 @@ async fn openstack_checks_work(
     };
     let running_api = parse_uuid_list(data.get("runningApiCheckIds"), 100);
     let running_lc = parse_uuid_list(data.get("runningLifecycleCheckIds"), 100);
+    let poll_started_at = Utc::now();
     let (api_checks, lifecycle_checks) = work
-        .claim_openstack_checks_work(&probe.id, &running_api, &running_lc, Utc::now())
+        .claim_openstack_checks_work(&probe.id, &running_api, &running_lc, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
     record_pending_work_hint(
         &state,
         &probe.id,
-        "openStackChecks",
+        pending_work_feature::OPENSTACK_CHECKS,
         !api_checks.is_empty() || !lifecycle_checks.is_empty(),
+        poll_started_at,
         None,
     )
     .await;
@@ -3471,11 +3689,20 @@ async fn data_security_work(
     let Some(work) = &state.work_store else {
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
+    let poll_started_at = Utc::now();
     let stores = work
-        .claim_data_security_work(&probe.id, Utc::now())
+        .claim_data_security_work(&probe.id, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
-    record_pending_work_hint(&state, &probe.id, "dataSecurity", !stores.is_empty(), None).await;
+    record_pending_work_hint(
+        &state,
+        &probe.id,
+        pending_work_feature::DATA_SECURITY,
+        !stores.is_empty(),
+        poll_started_at,
+        None,
+    )
+    .await;
     Ok((StatusCode::OK, Json(json!({ "stores": stores }))).into_response())
 }
 
@@ -3516,15 +3743,17 @@ async fn data_observability_work(
     let Some(work) = &state.work_store else {
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
+    let poll_started_at = Utc::now();
     let stores = work
-        .claim_data_observability_work(&probe.id, Utc::now())
+        .claim_data_observability_work(&probe.id, poll_started_at)
         .await
         .map_err(|err| work_store_failure(&err))?;
     record_pending_work_hint(
         &state,
         &probe.id,
-        "dataObservability",
+        pending_work_feature::DATA_OBSERVABILITY,
         !stores.is_empty(),
+        poll_started_at,
         None,
     )
     .await;

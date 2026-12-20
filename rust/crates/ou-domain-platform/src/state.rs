@@ -4630,6 +4630,10 @@ pub struct PlatformDomainState {
     /// What runs and tests the project's connections to security products; `None` where no server
     /// composed it, whose routes then refuse.
     pub security_connections: Option<Arc<SecurityConnections>>,
+    /// Starts a person's one-step `Block Address` playbook run from a case
+    /// (`ou_domain_security::playbook::run_hooks::start_one_step_run`).
+    pub one_step_block_run_starter:
+        Option<Arc<dyn crate::security_playbook_one_step::OneStepBlockRunStarter>>,
     /// The way out to the BI tools Read Now reads; `None` for the server's own, over the egress
     /// guard (`crate::data_observability::bi::server_bi_transport`).
     pub bi_transport: Option<Arc<dyn ou_security_connectors::ConnectorTransport>>,
@@ -4646,6 +4650,9 @@ pub struct PlatformDomainState {
     /// a sentence, a security case's exposure write-up); `None` on a server without OneUptime AI,
     /// where they refuse as not served.
     pub project_llm: Option<Arc<dyn ou_ai::ProjectLlm>>,
+    /// Code's task runner & repository access (`CodeTaskApiState`), used by Data Security's
+    /// Fix with AI action; `None` where no server composed it.
+    pub code_tasks: Option<Arc<ou_ai::code_task::CodeTaskApiState>>,
     /// What keeps the on-call user groups (Slack user groups, Microsoft Teams
     /// tags) in step, for the schedule page's card: the server's, with its
     /// Microsoft Teams app and its locks in Valkey; where none is set, one
@@ -4743,11 +4750,13 @@ impl PlatformDomainState {
             rule_runs: None,
             external_calendar_reader: None,
             security_connections: None,
+            one_step_block_run_starter: None,
             bi_transport: None,
             workspace_messaging: None,
             receiving_coverage,
             import_query_converter: None,
             project_llm: None,
+            code_tasks: None,
             workspace_user_groups: None,
             workspace_bot_posts: None,
             trial_gate: Arc::new(NothingHeldBack),
@@ -4941,6 +4950,15 @@ impl PlatformDomainState {
         self
     }
 
+    /// Starts one-step block runs from a case through `starter`.
+    pub fn with_one_step_block_run_starter(
+        mut self,
+        starter: Arc<dyn crate::security_playbook_one_step::OneStepBlockRunStarter>,
+    ) -> Self {
+        self.one_step_block_run_starter = Some(starter);
+        self
+    }
+
     /// Reads the BI tools through `transport`: a test's fake tools.
     #[must_use]
     pub fn with_bi_transport(
@@ -5030,6 +5048,12 @@ impl PlatformDomainState {
     /// Attaches the project's OneUptime AI, for the routes that ask it as the person waits.
     pub fn with_project_llm(mut self, llm: Arc<dyn ou_ai::ProjectLlm>) -> Self {
         self.project_llm = Some(llm);
+        self
+    }
+
+    /// Attaches Code's task runner & repository access for Fix with AI.
+    pub fn with_code_tasks(mut self, code_tasks: Arc<ou_ai::code_task::CodeTaskApiState>) -> Self {
+        self.code_tasks = Some(code_tasks);
         self
     }
 

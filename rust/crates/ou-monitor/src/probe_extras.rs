@@ -22,6 +22,8 @@ use crate::probe_store::StoredProbe;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_crypto::timing_safe_equal;
+use ou_domain_core::probe_pending_work as shared_pending_work;
+pub use ou_domain_core::probe_pending_work::{ProbePendingWork, MARK_PENDING_MARGIN_MS};
 use ou_runtime::app_metrics::probe as metrics;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -300,15 +302,14 @@ pub mod pending_work_feature {
     pub const NETWORK_DEVICE_DIAGNOSTICS: &str = "networkDeviceDiagnostics";
     pub const DISCOVERY_SCANS: &str = "discoveryScans";
     pub const PACKET_CAPTURES: &str = "packetCaptures";
-}
-
-/// Snapshot of a probe's pending-work hints (`ProbePendingWork`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProbePendingWork {
-    pub flags: BTreeMap<String, bool>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub due_at_ms: BTreeMap<String, i64>,
+    pub const VMWARE: &str = "vmware";
+    pub const XCP_NG: &str = "xcpNg";
+    pub const STORAGE_ARRAY: &str = "storageArray";
+    pub const HOST_COLLECTION: &str = "hostCollection";
+    pub const OPENSTACK_WORK: &str = "openStackWork";
+    pub const OPENSTACK_CHECKS: &str = "openStackChecks";
+    pub const DATA_SECURITY: &str = "dataSecurity";
+    pub const DATA_OBSERVABILITY: &str = "dataObservability";
 }
 
 type LocalPendingWorkCache = HashMap<String, (Instant, Option<ProbePendingWork>)>;
@@ -351,57 +352,111 @@ impl ProbePendingWorkHints {
         )
     }
 
-    /// Records the outcome of a poll or work creation for `(probe_id, feature)`.
-    /// Never fails; best-effort fail-open.
+    /// Records the outcome of a poll for `(probe_id, feature)` started at `poll_started_at`
+    /// (defaulting to now when `None`). Never fails; best-effort fail-open.
+    ///
+    /// Matches Node's `ProbePendingWorkHints.recordPollOutcome` +
+    /// `ProbePendingWorkState.getPollOutcomeFields`: when `has_work` is `false`, any work
+    /// marked pending after `poll_started_at` (or found by a later poll) is preserved.
     pub async fn record_poll_outcome(
         &self,
         probe_id: &str,
         feature: &str,
         has_work: bool,
+        poll_started_at: Option<DateTime<Utc>>,
         next_due_at: Option<DateTime<Utc>>,
     ) {
         let norm_id = probe_id.trim().to_ascii_lowercase();
-        let mut current = self.get_hints(&norm_id).await.unwrap_or_default();
-        current.flags.insert(feature.to_string(), has_work);
-        if let Some(due) = next_due_at {
-            current
-                .due_at_ms
-                .insert(feature.to_string(), due.timestamp_millis());
-        } else {
-            current.due_at_ms.remove(feature);
+        if norm_id.is_empty() {
+            return;
         }
-
-        let now = Instant::now();
-        self.set_local(&norm_id, Some(current.clone()), now);
+        let started_at = poll_started_at.unwrap_or_else(Utc::now);
 
         if let Some(shared) = &self.shared {
-            if let Ok(serialized) = serde_json::to_string(&current) {
-                let key = Self::key_for(&norm_id);
-                let _ = tokio::time::timeout(
-                    PENDING_WORK_OP_TIMEOUT,
-                    shared.set(
-                        &key,
-                        serialized,
-                        Duration::from_secs(PROBE_PENDING_WORK_TTL_SECS),
-                    ),
-                )
+            shared_pending_work::record_poll_outcome(
+                shared.as_ref(),
+                &norm_id,
+                feature,
+                has_work,
+                started_at,
+                next_due_at,
+            )
+            .await;
+            // Invalidate L1 so same-pod `/alive` sees the updated shared state at once
+            // (matching Node's `ProbePendingWorkHints.localCache.delete(probeIdStr)`).
+            self.local.lock().remove(&norm_id);
+        } else {
+            let now = Instant::now();
+            let mut guard = self.local.lock();
+            let mut current = guard
+                .get(&norm_id)
+                .filter(|(exp, _)| *exp > now)
+                .and_then(|(_, cached)| cached.clone())
+                .unwrap_or_default();
+            current.apply_poll_outcome(
+                feature,
+                has_work,
+                started_at.timestamp_millis(),
+                next_due_at.map(|due| due.timestamp_millis()),
+            );
+            guard.insert(norm_id, (now + PENDING_WORK_LOCAL_TTL, Some(current)));
+        }
+    }
+
+    /// Marks `feature` pending for `probe_id` as of now (`ProbePendingWorkHints.markPending`).
+    pub async fn mark_pending(&self, probe_id: &str, feature: &str) {
+        self.mark_pending_at(probe_id, feature, Utc::now()).await;
+    }
+
+    /// Marks `feature` pending for `probe_id` as of `marked_at`
+    /// (`ProbePendingWorkState.getMarkPendingFields`).
+    pub async fn mark_pending_at(&self, probe_id: &str, feature: &str, marked_at: DateTime<Utc>) {
+        let norm_id = probe_id.trim().to_ascii_lowercase();
+        if norm_id.is_empty() {
+            return;
+        }
+
+        if let Some(shared) = &self.shared {
+            shared_pending_work::mark_pending_at(shared.as_ref(), &norm_id, feature, marked_at)
                 .await;
-            }
+            self.local.lock().remove(&norm_id);
+        } else {
+            let now = Instant::now();
+            let mut guard = self.local.lock();
+            let mut current = guard
+                .get(&norm_id)
+                .filter(|(exp, _)| *exp > now)
+                .and_then(|(_, cached)| cached.clone())
+                .unwrap_or_default();
+            current.apply_mark_pending(feature, marked_at.timestamp_millis());
+            guard.insert(norm_id, (now + PENDING_WORK_LOCAL_TTL, Some(current)));
         }
     }
 
     /// Reads pending-work hints for `probe_id` (5s L1 cache + 250ms fail-open shared read).
     pub async fn get_hints(&self, probe_id: &str) -> Option<ProbePendingWork> {
+        self.read_hints(probe_id, false).await
+    }
+
+    /// Reads fresh pending-work hints for `probe_id`, bypassing the L1 cache when backed
+    /// by a shared cache (`ProbePendingWorkHints.getPendingWorkForProbe(..., { fresh: true })`).
+    pub async fn get_hints_fresh(&self, probe_id: &str) -> Option<ProbePendingWork> {
+        self.read_hints(probe_id, true).await
+    }
+
+    async fn read_hints(&self, probe_id: &str, fresh: bool) -> Option<ProbePendingWork> {
         let norm_id = probe_id.trim().to_ascii_lowercase();
         let now = Instant::now();
 
         {
             let mut guard = self.local.lock();
             if let Some((exp, cached)) = guard.get(&norm_id) {
-                if *exp > now {
-                    return cached.clone();
+                if *exp > now && (!fresh || self.shared.is_none()) {
+                    return cached.as_ref().map(ProbePendingWork::resolved);
                 }
-                guard.remove(&norm_id);
+                if self.shared.is_some() || *exp <= now {
+                    guard.remove(&norm_id);
+                }
             }
         }
 
@@ -411,9 +466,13 @@ impl ProbePendingWorkHints {
             .await
             .ok()?
             .ok()??;
-        let parsed: ProbePendingWork = serde_json::from_str(&raw).ok()?;
-        self.set_local(&norm_id, Some(parsed.clone()), now);
-        Some(parsed)
+        let parsed = ProbePendingWork::from_json_str(&raw)?;
+        if parsed.is_empty() {
+            return None;
+        }
+        let resolved = parsed.resolved();
+        self.set_local(&norm_id, Some(resolved.clone()), now);
+        Some(resolved)
     }
 
     fn set_local(&self, norm_id: &str, value: Option<ProbePendingWork>, now: Instant) {
@@ -1022,9 +1081,15 @@ mod tests {
     async fn pending_work_hints_and_alive_response_roundtrip() {
         let shared: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1024));
         let hints = ProbePendingWorkHints::new(Some(Arc::clone(&shared)));
-        let due = Utc::now();
+        let now = Utc::now();
         hints
-            .record_poll_outcome("probe-a", pending_work_feature::MONITORS, true, Some(due))
+            .record_poll_outcome(
+                "probe-a",
+                pending_work_feature::MONITORS,
+                true,
+                Some(now),
+                None,
+            )
             .await;
 
         let alive = ProbeAliveResponse::build(
@@ -1041,6 +1106,79 @@ mod tests {
 
         let empty = ProbeAliveResponse::build(Some(&hints), "unknown-probe", None, None).await;
         assert_eq!(empty.to_json_value(), json!({}));
+    }
+
+    #[tokio::test]
+    async fn empty_poll_outcome_does_not_clear_work_marked_pending_while_poll_ran() {
+        let shared: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1024));
+        let hints = ProbePendingWorkHints::new(Some(Arc::clone(&shared)));
+        let poll_started_at = Utc::now() - chrono::Duration::seconds(1);
+        let marked_at = poll_started_at + chrono::Duration::milliseconds(200);
+
+        // Prime L1 cache with an older empty state to verify record_poll_outcome reads fresh
+        // from shared cache instead of clobbering concurrent marks with a stale L1 snapshot.
+        hints
+            .record_poll_outcome(
+                "probe-race",
+                pending_work_feature::PACKET_CAPTURES,
+                false,
+                Some(poll_started_at - chrono::Duration::seconds(10)),
+                None,
+            )
+            .await;
+        let _ = hints.get_hints("probe-race").await;
+
+        // Dashboard creates a packet capture while the probe's poll is running.
+        shared_pending_work::mark_pending_at(
+            shared.as_ref(),
+            "probe-race",
+            pending_work_feature::PACKET_CAPTURES,
+            marked_at,
+        )
+        .await;
+
+        // The in-flight poll finishes empty and records its poll start time.
+        let future_due = marked_at + chrono::Duration::seconds(120);
+        hints
+            .record_poll_outcome(
+                "probe-race",
+                pending_work_feature::PACKET_CAPTURES,
+                false,
+                Some(poll_started_at),
+                Some(future_due),
+            )
+            .await;
+
+        // Pending work MUST remain true, with no due time hiding it.
+        let snapshot = hints.get_hints("probe-race").await.unwrap_or_default();
+        assert_eq!(
+            snapshot.flags.get(pending_work_feature::PACKET_CAPTURES),
+            Some(&true)
+        );
+        assert!(!snapshot
+            .due_at_ms
+            .contains_key(pending_work_feature::PACKET_CAPTURES));
+
+        // A later empty poll started after marked_at + MARK_PENDING_MARGIN_MS clears it.
+        let after_margin = marked_at + chrono::Duration::milliseconds(MARK_PENDING_MARGIN_MS + 1);
+        hints
+            .record_poll_outcome(
+                "probe-race",
+                pending_work_feature::PACKET_CAPTURES,
+                false,
+                Some(after_margin),
+                Some(future_due),
+            )
+            .await;
+        let cleared = hints.get_hints("probe-race").await.unwrap_or_default();
+        assert_eq!(
+            cleared.flags.get(pending_work_feature::PACKET_CAPTURES),
+            Some(&false)
+        );
+        assert_eq!(
+            cleared.due_at_ms.get(pending_work_feature::PACKET_CAPTURES),
+            Some(&future_due.timestamp_millis())
+        );
     }
 
     #[tokio::test]

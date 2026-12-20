@@ -1156,6 +1156,42 @@ pub fn read_forwarded_by(attributes: &Map<String, Value>) -> Vec<String> {
         .collect()
 }
 
+/// Why an event's address must never be blocked automatically (`UnvouchedForwarding`, #11389):
+/// a proxy it came through is trusted only because it is private, so it may be a TCP proxy that
+/// passed on the X-Forwarded-For the client wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnvouchedForwarding {
+    /// The first proxy, from the server out, that the project does not vouch for
+    /// (`is_vouched_proxy`); `""` when the event cannot say which proxies it came through.
+    pub hop: String,
+}
+
+/// `readUnvouchedForwarding`: whether an event's address came through a proxy the project does
+/// not vouch for, read with its trusted proxies as they are now: `None` for an address no
+/// trusted proxy forwarded, and for one every proxy it came through is vouched for.
+pub fn read_unvouched_forwarding(
+    attributes: &Map<String, Value>,
+    proxies: Option<&TrustedProxies>,
+) -> Option<UnvouchedForwarding> {
+    if read_client_address_trust(attributes) != Some(ClientAddressTrust::TrustedProxy) {
+        return None;
+    }
+
+    let forwarded_by = read_forwarded_by(attributes);
+
+    for hop in forwarded_by.iter().rev() {
+        if !is_vouched_proxy(hop, proxies) {
+            return Some(UnvouchedForwarding { hop: hop.clone() });
+        }
+    }
+
+    if forwarded_by.is_empty() || forwarded_by.len() >= MAX_FORWARDED_BY {
+        return Some(UnvouchedForwarding { hop: String::new() });
+    }
+
+    None
+}
+
 fn own_text<'a>(attributes: &'a Map<String, Value>, key: &str) -> &'a str {
     attributes
         .get(key)
@@ -1335,6 +1371,56 @@ mod tests {
         assert_eq!(
             get_security_address_scope("::1"),
             Some(SecurityAddressScope::Local)
+        );
+    }
+
+    #[test]
+    fn unvouched_forwarding_names_first_unvouched_hop_from_server_out() {
+        let mut attrs = Map::new();
+        assert_eq!(read_unvouched_forwarding(&attrs, None), None);
+
+        attrs.insert(
+            CLIENT_ADDRESS_TRUST_ATTRIBUTE.to_owned(),
+            Value::String("peer".to_owned()),
+        );
+        assert_eq!(read_unvouched_forwarding(&attrs, None), None);
+
+        attrs.insert(
+            CLIENT_ADDRESS_TRUST_ATTRIBUTE.to_owned(),
+            Value::String("trusted-proxy".to_owned()),
+        );
+        // No forwarded_by named -> empty hop.
+        assert_eq!(
+            read_unvouched_forwarding(&attrs, None),
+            Some(UnvouchedForwarding { hop: String::new() })
+        );
+
+        // Two private hops; nearest one (10.0.1.57) is listed, farther one (10.0.1.20) is not.
+        attrs.insert(
+            FORWARDED_BY_ATTRIBUTE.to_owned(),
+            Value::String("10.0.1.20, 10.0.1.57".to_owned()),
+        );
+        let listed = to_trusted_proxies("10.0.1.57");
+        assert_eq!(
+            read_unvouched_forwarding(&attrs, Some(&listed)),
+            Some(UnvouchedForwarding {
+                hop: "10.0.1.20".to_owned()
+            })
+        );
+
+        // Both hops listed -> vouched.
+        let both = to_trusted_proxies("10.0.1.0/24");
+        assert_eq!(read_unvouched_forwarding(&attrs, Some(&both)), None);
+
+        // MAX_FORWARDED_BY hops all listed -> cannot prove none were dropped, returns empty hop.
+        let many = (0..MAX_FORWARDED_BY)
+            .map(|i| format!("10.0.1.{}", i + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        attrs.insert(FORWARDED_BY_ATTRIBUTE.to_owned(), Value::String(many));
+        assert_eq!(
+            read_unvouched_forwarding(&attrs, Some(&both)),
+            Some(UnvouchedForwarding { hop: String::new() })
         );
     }
 }

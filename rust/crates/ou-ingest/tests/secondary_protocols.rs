@@ -618,7 +618,9 @@ async fn cloud_streams_firehose_pubsub_azure_and_vercel() -> TestResult {
     let app = secondary::router(state.clone());
 
     // 1. AWS Firehose Metrics + CloudWatch Logs gzipped record + dedup + 413 wire cap + auth error
-    let metric_rec = BASE64_STD.encode(r#"{"metric_name":"CPUUtilization","value":{"sum":81.2}}"#);
+    let metric_rec = BASE64_STD.encode(
+        r#"{"account_id":"123456789012","region":"us-east-1","namespace":"AWS/EC2","metric_name":"CPUUtilization","dimensions":{"InstanceId":"i-1"},"timestamp":1700000000000,"value":{"sum":81.2,"count":1,"min":81.2,"max":81.2},"unit":"Percent"}"#,
+    );
     let fh_metrics_body = json!({
         "requestId": "req-fh-1",
         "timestamp": 1700000000000i64,
@@ -2091,7 +2093,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
                 .body(Body::from(
                     json!({
                         "requestId": "fh-metric-name",
-                        "records": [{"data": BASE64_STD.encode(r#"{"name":"custom_m","value":12.5}"#)}]
+                        "records": [{"data": BASE64_STD.encode(r#"{"account_id":"123456789012","region":"us-east-1","namespace":"Custom/App","metric_name":"custom_m","dimensions":{},"timestamp":1700000000000,"value":{"sum":12.5,"count":1}}"#)}]
                     })
                     .to_string(),
                 ))?,
@@ -2126,7 +2128,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
                 .uri("/aws-firehose/v1/metrics")
                 .header("x-amz-firehose-access-key", "fh-key-ok")
                 .body(Body::from(
-                    json!({"requestId": "fh-bp-m", "records": [{"data": BASE64_STD.encode(r#"{"name":"m","value":1}"#)}]})
+                    json!({"requestId": "fh-bp-m", "records": [{"data": BASE64_STD.encode(r#"{"account_id":"123456789012","region":"us-east-1","namespace":"Custom/App","metric_name":"m","dimensions":{},"timestamp":1700000000000,"value":{"sum":1,"count":1}}"#)}]})
                         .to_string(),
                 ))?,
         )
@@ -3526,7 +3528,9 @@ async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned(
     // On a Firehose metrics stream a line that is not JSON is skipped.
     store.upsert_cloud_stream(CloudStreamConnection::aws("fh-c", "proj-c", "fh-key-c"));
     let metrics_before = buffer.rows_for_table("MetricItemV3").len();
-    let record = BASE64_STD.encode("not json\n{\"name\":\"m\",\"value\":1}");
+    let record = BASE64_STD.encode(
+        "not json\n{\"account_id\":\"123456789012\",\"region\":\"us-east-1\",\"namespace\":\"Custom/App\",\"metric_name\":\"m\",\"dimensions\":{},\"timestamp\":1700000000000,\"value\":{\"sum\":1,\"count\":1}}",
+    );
     let (status, _, _) = send(
         &app,
         post("/aws-firehose/v1/metrics")

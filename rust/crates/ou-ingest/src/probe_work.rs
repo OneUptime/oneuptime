@@ -19,6 +19,9 @@
 //!   - Data Observability (`POST /probe/data-observability/work`)
 
 use chrono::{DateTime, Utc};
+use ou_model_hooks::packet_capture::{
+    self, CompletionRecordResult, PacketCaptureDbError, SanitizedCapability,
+};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::network_device_hydration::{build_snmp_monitor_config, SnmpCredentialCarrier};
 use ou_monitor::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
@@ -109,7 +112,7 @@ pub fn parse_uuid_list(value: Option<&Value>, max_len: usize) -> Vec<Uuid> {
 
 /// Whether `id` is a UUID as OneUptime writes one: 8-4-4-4-12 hex digits
 /// (`ObjectID.isValidUUID`).
-fn is_canonical_uuid(id: &str) -> bool {
+pub(crate) fn is_canonical_uuid(id: &str) -> bool {
     id.len() == 36 && Uuid::try_parse(id).is_ok()
 }
 
@@ -694,13 +697,14 @@ impl PgProbeWorkStore {
     // 4. Packet Captures (`POST /probe/packet-capture/{capability,list}`)
     // ------------------------------------------------------------------------
 
-    /// Persists a project probe's packet capture capability (`PacketCaptureService.recordProbeCapability`).
-    /// Returns `Ok(false)` for global probes (which never run packet captures).
+    /// Persists a project probe's sanitized packet capture capability
+    /// (`PacketCaptureService.recordProbeCapability`).
+    /// Returns `Ok(false)` for global probes or probes without a project (which never capture).
     pub async fn record_packet_capture_capability(
         &self,
         probe_id: &str,
         is_global_probe: bool,
-        capability: &Value,
+        capability: &SanitizedCapability,
     ) -> Result<bool, sqlx::Error> {
         if is_global_probe {
             return Ok(false);
@@ -708,19 +712,44 @@ impl PgProbeWorkStore {
         let Some(probe_uuid) = parse_uuid(probe_id) else {
             return Ok(false);
         };
-        let done = sqlx::query(
-            r#"UPDATE "Probe"
-               SET "packetCaptureCapability" = $2,
-                   "updatedAt" = CURRENT_TIMESTAMP
-               WHERE "_id" = $1
-                 AND "isGlobalProbe" = false
-                 AND "deletedAt" IS NULL"#,
+        packet_capture::record_probe_capability_pg(&self.pool, probe_uuid, capability).await
+    }
+
+    /// Marks a Running capture Failed for `probe_id` (`PacketCaptureService.recordFailure`).
+    pub async fn record_packet_capture_failure(
+        &self,
+        probe_id: &str,
+        capture_id: Uuid,
+        status_message: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok(false);
+        };
+        packet_capture::record_failure_pg(&self.pool, probe_uuid, capture_id, status_message).await
+    }
+
+    /// Marks a Running capture Completed for `probe_id`, checking the pcap file, size limit,
+    /// and trailing packet boundary (`PacketCaptureService.recordCompletion`).
+    pub async fn record_packet_capture_completion(
+        &self,
+        probe_id: &str,
+        capture_id: Uuid,
+        pcap: Option<&[u8]>,
+        end_reason: Option<&str>,
+        status_message: Option<&str>,
+    ) -> Result<CompletionRecordResult, PacketCaptureDbError> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok(CompletionRecordResult::NotRunning);
+        };
+        packet_capture::record_completion_pg(
+            &self.pool,
+            probe_uuid,
+            capture_id,
+            pcap,
+            end_reason,
+            status_message,
         )
-        .bind(probe_uuid)
-        .bind(capability)
-        .execute(&self.pool)
-        .await?;
-        Ok(done.rows_affected() > 0)
+        .await
     }
 
     /// Hears from the captures a probe says it is running, and says which of them to stop

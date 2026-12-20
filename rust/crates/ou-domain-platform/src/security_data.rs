@@ -22,7 +22,6 @@ use crate::security_protected_addresses::ProtectedAddressGroup;
 use crate::state::{
     BlocklistFeedEntry, CallerPrincipal, DataSourceQueryRequest, DataSourceRecord,
     PlatformDomainState, PlaybookRunStatus, PlaybookStepTarget, SecurityBlocklistFeedRecord,
-    SecurityPlaybookRunRecord,
 };
 use crate::telemetry_reads::service_filter_of;
 use crate::unserved::{
@@ -733,11 +732,11 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-playbook-run/block-address",
-            post(playbook_run_block_address),
+            post(crate::security_playbook_one_step::post_block_address),
         )
         .route(
             "/security-playbook-run/block-campaign",
-            post(playbook_run_block_campaign),
+            post(crate::security_playbook_one_step::post_block_campaign),
         )
         // -- SecurityWatchlistAPI --
         .merge(crate::security_watchlists::routes::routes())
@@ -887,7 +886,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/data-security-actions/run",
-            refusing(MethodFilter::POST, &DATA_SECURITY_ACTION_RUN),
+            post(crate::data_security::actions::route::post_run_data_security_action),
         )
         .route(
             "/data-security-custom-data-type/draft-with-ai",
@@ -2754,116 +2753,6 @@ async fn playbook_run_undo(
     )))
 }
 
-async fn playbook_run_block_address(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    start_one_step_block(&state, &headers, &body, false).await
-}
-
-async fn playbook_run_block_campaign(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    start_one_step_block(&state, &headers, &body, true).await
-}
-
-async fn start_one_step_block(
-    state: &PlatformDomainState,
-    headers: &RequestHeaders,
-    body: &Value,
-    is_campaign: bool,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, user_id, project_id) = assert_authenticated_project_member(headers)?;
-    state
-        .assert_product_is_on(ProductKey::SecurityEvents)
-        .await?;
-    assert_can_write(&principal)?;
-    // Node's `SecurityPlaybookRunAPI`: a one-step run is a playbook run that writes a block.
-    const ONE_STEP_BLOCK_REFUSED: &str =
-        "Blocking an address from a case takes a role that can run playbooks and block addresses.";
-    assert_table_permission(
-        &principal,
-        "SecurityPlaybookRun",
-        DatabaseRequestType::Create,
-        ONE_STEP_BLOCK_REFUSED,
-    )?;
-    assert_table_permission(
-        &principal,
-        "SecurityBlock",
-        DatabaseRequestType::Create,
-        ONE_STEP_BLOCK_REFUSED,
-    )?;
-
-    let addresses: Vec<String> = if is_campaign {
-        body.get("addresses")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToString::to_string)
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        body.get("address")
-            .and_then(Value::as_str)
-            .map(|a| vec![a.to_string()])
-            .unwrap_or_default()
-    };
-
-    if addresses.is_empty() {
-        return Err(PlatformError::BadData(
-            "At least one IP address is required to block.".to_string(),
-        ));
-    }
-
-    let run_id = Uuid::new_v4().to_string();
-    let targets = addresses
-        .into_iter()
-        .map(|addr| crate::state::PlaybookStepTarget {
-            value: addr,
-            kind: "ip".to_string(),
-            state: "Pending".to_string(),
-        })
-        .collect();
-    let run = SecurityPlaybookRunRecord {
-        id: run_id.clone(),
-        project_id,
-        security_case_id: body
-            .get("securityCaseId")
-            .and_then(Value::as_str)
-            .map(ToString::to_string),
-        playbook_name: if is_campaign {
-            "Block campaign".to_string()
-        } else {
-            "Block address".to_string()
-        },
-        status: PlaybookRunStatus::WaitingForApproval,
-        triggered_by_user_id: user_id,
-        current_step_index: 0,
-        step_results: vec![crate::state::PlaybookStepResult {
-            step_id: "block-step-1".to_string(),
-            step_index: 0,
-            title: "Block IP addresses".to_string(),
-            targets,
-            decision: None,
-            decided_by_user_id: None,
-            decision_comment: None,
-            kept_targets: Vec::new(),
-        }],
-        version: 1,
-    };
-    state.store.upsert_playbook_run(run).await?;
-
-    Ok(Json(json!({
-        "runId": run_id,
-        "needsApproval": true,
-    })))
-}
-
 // ============================================================================
 // SecurityBlocklistFeedAPI (Unauthenticated Firewall Feed + Rotation Grace)
 // ============================================================================
@@ -4318,7 +4207,7 @@ static EXPOSURE_ASSESSMENT_ACTIONS: [(&str, Unserved); 1] = [("read-logs", DS_AS
 
 /// `DataSecurityActionAPI`'s run: a person of the project or its API key,
 /// with no sign-in middleware ahead of it.
-static DATA_SECURITY_ACTION_RUN: Unserved = Unserved::thrown(
+pub(crate) static DATA_SECURITY_ACTION_RUN: Unserved = Unserved::thrown(
     &[Check::DataSecurityActionProducts, Check::Principal],
     DATA_SECURITY_NOT_SERVED,
 );

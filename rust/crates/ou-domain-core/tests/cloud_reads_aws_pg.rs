@@ -23,17 +23,25 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use ou_cache::LocalCacheBackend;
+use fred::interfaces::KeysInterface;
+use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 use ou_db_pg::{testing::fresh_pool, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::infra_jobs::connection_reads::{read_single_cloud_connection, CloudReading};
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_telemetry::cloud_stream_readings::{
+    note_delivery as note_stream_readings_delivery, streamed_readings_period_key,
+    streamed_readings_sources_key, to_streamed_reading_minute, StreamedReadingSource,
+    ValkeyStreamReadingsStore,
+};
+use ou_telemetry::discovery::cloud_monitored::MonitoredResource;
 use ou_testkit::or_skip;
 use ou_workers::{ExecutorDeps, TelemetryImporter};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -936,5 +944,279 @@ async fn an_instance_keeps_its_readings_and_failing_status_checks_are_critical()
     .await?;
     w.read(failing + Duration::minutes(10)).await?;
     assert_eq!(health_of(&w).await?.2, None);
+    Ok(())
+}
+
+async fn world_with_valkey(
+    pool: PgPool,
+    now: DateTime<Utc>,
+    valkey: Arc<ValkeyCacheBackend>,
+) -> Result<World, AnyError> {
+    let mut w = world(pool, now).await?;
+    w.reading.deps = w.reading.deps.with_valkey(valkey);
+    Ok(w)
+}
+
+#[tokio::test]
+async fn a_streaming_aws_account_leaves_streamed_key_metrics_to_its_stream_and_judges_health_from_valkey(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let valkey_url = match std::env::var("OU_TEST_VALKEY_URL") {
+        Ok(url) if !url.trim().is_empty() => url,
+        _ => {
+            if std::env::var("OU_TEST_REQUIRE_SERVICES").is_ok() {
+                return Err(
+                    "OU_TEST_VALKEY_URL must be set when OU_TEST_REQUIRE_SERVICES=1".into(),
+                );
+            }
+            return Ok(());
+        }
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+    let now = time("2026-12-18T10:12:00Z");
+    let w = world_with_valkey(pool, now, Arc::clone(&valkey)).await?;
+
+    // Mark connection as actively streaming AWS/EC2 with template 2 + everyMetric: true,
+    // and add an extra AWS/EC2 metric (which must ALSO be skipped because everyMetric is true).
+    sqlx::query(
+        r#"UPDATE "CloudConnection"
+           SET "streamKeyCreatedAt" = $2,
+               "streamSummary" = $3,
+               "addedMetrics" = $4,
+               "pullState" = jsonb_set("pullState", '{inventoryListedAt}', to_jsonb($5::text))
+           WHERE "_id" = $1"#,
+    )
+    .bind(w.connection_id)
+    .bind(now - Duration::hours(1))
+    .bind(json!({
+        "lastDeliveryAt": iso(now - Duration::minutes(1)),
+        "metricSources": [{
+            "accountId": ACCOUNT,
+            "region": REGION,
+            "namespaces": ["AWS/EC2"],
+            "lastAt": iso(now - Duration::minutes(1)),
+            "templateVersion": 2,
+            "everyMetric": true
+        }],
+        "logSources": []
+    }))
+    .bind(json!([{
+        "key": "ec2-disk-write",
+        "provider": "aws",
+        "scope": "type",
+        "resourceType": "AWS::EC2::Instance",
+        "namespace": "AWS/EC2",
+        "name": "DiskWriteBytes",
+        "statistic": "Average",
+        "unit": "Bytes",
+        "addedAt": iso(now - Duration::minutes(30))
+    }]))
+    .bind(iso(now))
+    .execute(&w.pool)
+    .await?;
+
+    // Seed real Valkey CloudStreamReadings for the settled 10:00..10:05 period + fresh source.
+    let period_ms = time("2026-12-18T10:00:00Z").timestamp_millis();
+    let ec2 = MonitoredResource::of(
+        "amazonaws.com/AWS/EC2/CPUUtilization",
+        &BTreeMap::from([
+            ("Namespace".to_string(), "AWS/EC2".to_string()),
+            ("Dimensions.InstanceId".to_string(), INSTANCE.to_string()),
+            ("resource.cloud.account.id".to_string(), ACCOUNT.to_string()),
+            ("resource.cloud.region".to_string(), REGION.to_string()),
+        ]),
+    )
+    .ok_or("expected EC2 MonitoredResource")?;
+    let dims = BTreeMap::from([("InstanceId".to_string(), INSTANCE.to_string())]);
+    let mut minutes = Vec::new();
+    for offset in 0..5i64 {
+        if let Some(m) = to_streamed_reading_minute(
+            &ec2,
+            "amazonaws.com/AWS/EC2/CPUUtilization",
+            &dims,
+            period_ms + offset * 60_000,
+            2.0,
+            85.0,
+            Some(40.0),
+            Some(45.0),
+        ) {
+            minutes.push(m);
+        }
+        if let Some(m) = to_streamed_reading_minute(
+            &ec2,
+            "amazonaws.com/AWS/EC2/StatusCheckFailed",
+            &dims,
+            period_ms + offset * 60_000,
+            1.0,
+            if offset == 4 { 1.0 } else { 0.0 },
+            Some(0.0),
+            Some(if offset == 4 { 1.0 } else { 0.0 }),
+        ) {
+            minutes.push(m);
+        }
+    }
+    let valkey_store = ValkeyStreamReadingsStore::new(valkey.client().clone());
+    let conn_str = w.connection_id.to_string();
+    note_stream_readings_delivery(
+        &valkey_store,
+        &conn_str,
+        &minutes,
+        &[StreamedReadingSource {
+            account_id: ACCOUNT.to_string(),
+            region: REGION.to_string(),
+            newest_ms: Some(now.timestamp_millis() - 2 * 60_000),
+        }],
+    )
+    .await;
+
+    let pulled = w.read(now).await?;
+
+    // Clean up our Valkey keys before assertions.
+    let _: i64 = valkey
+        .client()
+        .del(vec![
+            streamed_readings_period_key(&conn_str, period_ms),
+            streamed_readings_sources_key(&conn_str),
+        ])
+        .await?;
+
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    // Zero GetMetricData calls (every EC2 key metric + added metric is left to the stream)!
+    assert!(
+        w.fake
+            .calls_of("GraniteServiceVersion20100801.GetMetricData")
+            .is_empty(),
+        "expected no GetMetricData calls while stream + Valkey readings are fresh"
+    );
+    // Zero duplicate payloads written to TelemetryImporter!
+    assert!(w.ingest.imported.lock().is_empty());
+    assert_eq!(pulled.summary["pointsWritten"], 0);
+    // No streamed-health fallback warning (readings were fresh in Valkey).
+    let warnings: Vec<&str> = pulled.summary["warnings"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    assert!(
+        !warnings
+            .iter()
+            .any(|w| w.contains("The streams sent no resource health")),
+        "{warnings:?}"
+    );
+    // Cursor 300 still advanced so a stream that later goes quiet does not backfill hours.
+    assert!(pulled.state["cursors"]["300"].is_string());
+    // Resource health & readings were judged directly from Valkey's settled 5-minute period!
+    let (readings, at, severity) = health_of(&w).await?;
+    assert_eq!(
+        readings["aws/ec2/cpuutilization"]["value"], 42.5,
+        "{readings}"
+    );
+    assert_eq!(
+        readings["aws/ec2/statuscheckfailed"]["value"], 1.0,
+        "{readings}"
+    );
+    assert_eq!(at, Some(now));
+    assert_eq!(severity.as_deref(), Some("critical"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_streaming_aws_account_with_stale_streamed_readings_reads_health_from_cloudwatch_without_writing_duplicates(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let valkey_url = match std::env::var("OU_TEST_VALKEY_URL") {
+        Ok(url) if !url.trim().is_empty() => url,
+        _ => {
+            if std::env::var("OU_TEST_REQUIRE_SERVICES").is_ok() {
+                return Err(
+                    "OU_TEST_VALKEY_URL must be set when OU_TEST_REQUIRE_SERVICES=1".into(),
+                );
+            }
+            return Ok(());
+        }
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+    let now = time("2026-12-18T10:12:00Z");
+    let w = world_with_valkey(pool, now, Arc::clone(&valkey)).await?;
+    *w.fake.status_check.lock() = Some(1.0);
+
+    // Active AWS/EC2 stream of template 2 (no Valkey readings seeded -> stale/absent).
+    sqlx::query(
+        r#"UPDATE "CloudConnection"
+           SET "streamKeyCreatedAt" = $2,
+               "streamSummary" = $3,
+               "pullState" = jsonb_set("pullState", '{inventoryListedAt}', to_jsonb($4::text))
+           WHERE "_id" = $1"#,
+    )
+    .bind(w.connection_id)
+    .bind(now - Duration::hours(1))
+    .bind(json!({
+        "lastDeliveryAt": iso(now - Duration::minutes(1)),
+        "metricSources": [{
+            "accountId": ACCOUNT,
+            "region": REGION,
+            "namespaces": ["AWS/EC2"],
+            "lastAt": iso(now - Duration::minutes(1)),
+            "templateVersion": 2,
+            "everyMetric": false
+        }],
+        "logSources": []
+    }))
+    .bind(iso(now))
+    .execute(&w.pool)
+    .await?;
+
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+
+    // GetMetricData was called ONLY for EC2 health/headline readings (CPUUtilization,
+    // StatusCheckFailed, etc.), NOT non-health metrics like NetworkOut/EBSReadBytes.
+    let metric_calls = w
+        .fake
+        .calls_of("GraniteServiceVersion20100801.GetMetricData");
+    assert!(!metric_calls.is_empty());
+    let queried_names: Vec<String> = metric_calls
+        .iter()
+        .flat_map(|body| {
+            body["MetricDataQueries"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+        })
+        .filter_map(|q| {
+            q["MetricStat"]["Metric"]["MetricName"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .collect();
+    assert!(
+        queried_names.iter().any(|n| n == "StatusCheckFailed"),
+        "{queried_names:?}"
+    );
+    assert!(
+        !queried_names.iter().any(|n| n == "EBSReadBytes"),
+        "non-health streamed metric should not be queried: {queried_names:?}"
+    );
+
+    // Zero duplicate points written to TelemetryImporter (without_streamed_metrics strips them!).
+    assert!(w.ingest.imported.lock().is_empty());
+    assert_eq!(pulled.summary["pointsWritten"], 0);
+    // Exact warning explaining why health was read from CloudWatch.
+    let warnings: Vec<&str> = pulled.summary["warnings"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    assert!(
+        warnings.contains(
+            &"The streams sent no resource health from eu-west-1 lately, so it was read from CloudWatch."
+        ),
+        "{warnings:?}"
+    );
+    // Health was still updated from the CloudWatch fallback read!
+    let (readings, _, severity) = health_of(&w).await?;
+    assert_eq!(
+        readings["aws/ec2/statuscheckfailed"]["value"], 1.0,
+        "{readings}"
+    );
+    assert_eq!(severity.as_deref(), Some("critical"));
     Ok(())
 }

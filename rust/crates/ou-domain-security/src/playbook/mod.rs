@@ -4,6 +4,7 @@
 
 pub mod action;
 pub mod actions;
+pub mod address_blocks;
 pub mod approvals;
 pub mod automate;
 pub mod condition;
@@ -17,3 +18,4 @@ pub mod respond;
 pub mod result;
 pub mod run_hooks;
 pub mod step;
+pub mod targets;

@@ -10,6 +10,7 @@
 
 use crate::live_data_source::resolve_and_validate_url;
 use crate::security_automatic_response::{doubt, recorder, trial};
+use crate::security_data_hooks::security_block_rules::is_for_destination;
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use bytes::Bytes;
@@ -120,7 +121,7 @@ pub async fn reconcile_project_blocklist(
     .map_err(|err| format!("Failed to load stale SecurityBlock rows: {err}"))?;
 
     let active_blocks = sqlx::query(
-        r#"SELECT "_id", "indicatorType", "value", "action", "expiresAt"
+        r#"SELECT "_id", "indicatorType", "value", "action", "reach", "challengeFallsBackToBlock", "expiresAt"
            FROM "SecurityBlock"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL
              AND "state" = 'Active'
@@ -234,6 +235,15 @@ pub async fn reconcile_project_blocklist(
         let block_id: Uuid = block.try_get("_id").map_err(|e| e.to_string())?;
         let indicator_type: String = block.try_get("indicatorType").unwrap_or_default();
         let value: String = block.try_get("value").unwrap_or_default();
+        let action: String = block
+            .try_get::<Option<String>, _>("action")
+            .unwrap_or(None)
+            .unwrap_or_else(|| "Block".to_string());
+        let reach: Option<String> = block.try_get("reach").unwrap_or(None);
+        let challenge_falls_back: bool = block
+            .try_get::<Option<bool>, _>("challengeFallsBackToBlock")
+            .unwrap_or(None)
+            .unwrap_or(false);
 
         // 2a. Firewall blocklist feeds (for IP / IpRange / Cidr blocks)
         if matches!(indicator_type.as_str(), "IpAddress" | "IpRange" | "Cidr") {
@@ -242,11 +252,29 @@ pub async fn reconcile_project_blocklist(
                 let feed_name: String = feed
                     .try_get("name")
                     .unwrap_or_else(|_| "Firewall Feed".to_string());
+                let dest_key = format!("feed:{feed_id}");
+                if action == "Challenge" && !challenge_falls_back {
+                    let unsupported = format!("{feed_name} cannot challenge");
+                    upsert_enforcement(
+                        &deps.pool,
+                        project_id,
+                        block_id,
+                        &dest_key,
+                        "FirewallFeed",
+                        &feed_name,
+                        None,
+                        "Failed",
+                        None,
+                        Some(&unsupported),
+                    )
+                    .await?;
+                    summary.failed += 1;
+                    continue;
+                }
                 let served: Option<Value> = feed.try_get("servedValues").unwrap_or(None);
                 let is_confirmed = served
                     .and_then(|v| v.as_array().cloned())
                     .is_some_and(|arr| arr.iter().any(|x| x.as_str() == Some(value.as_str())));
-                let dest_key = format!("feed:{feed_id}");
                 let state = if is_confirmed { "Applied" } else { "Pending" };
 
                 upsert_enforcement(
@@ -277,6 +305,12 @@ pub async fn reconcile_project_blocklist(
                 .try_get("name")
                 .unwrap_or_else(|_| "Security Connection".to_string());
             let provider: String = conn.try_get("provider").unwrap_or_default();
+            let provider_lower = provider.to_ascii_lowercase();
+            let is_endpoint =
+                provider_lower.contains("defender") || provider_lower.contains("crowdstrike");
+            if !is_for_destination(is_endpoint, Some(&indicator_type), reach.as_deref()) {
+                continue;
+            }
             let bs: Option<Value> = conn.try_get("blockingSettings").unwrap_or(None);
             let enabled = bs
                 .as_ref()
@@ -303,7 +337,15 @@ pub async fn reconcile_project_blocklist(
                 continue;
             }
 
-            match apply_block_to_connection(deps, conn, &indicator_type, &value, ssrf_policy).await
+            match apply_block_to_connection(
+                deps,
+                conn,
+                &indicator_type,
+                &value,
+                &action,
+                ssrf_policy,
+            )
+            .await
             {
                 Ok(provider_ref) => {
                     upsert_enforcement(
@@ -432,6 +474,7 @@ async fn apply_block_to_connection(
     conn_row: &sqlx::postgres::PgRow,
     indicator_type: &str,
     value: &str,
+    action: &str,
     ssrf_policy: &SsrfPolicy,
 ) -> Result<Option<String>, String> {
     let provider: String = conn_row.try_get("provider").unwrap_or_default();
@@ -471,8 +514,13 @@ async fn apply_block_to_connection(
         } else {
             "ip"
         };
+        let mode = if action == "Challenge" {
+            "managed_challenge"
+        } else {
+            "block"
+        };
         let body = json!({
-            "mode": "block",
+            "mode": mode,
             "configuration": { "target": target, "value": value },
             "notes": "OneUptime security block"
         });

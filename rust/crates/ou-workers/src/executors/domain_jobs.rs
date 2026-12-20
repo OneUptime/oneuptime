@@ -347,9 +347,9 @@ pub async fn run_data_observability_job(
             .map_err(failed)?;
             Ok(res.rows_affected())
         }
-        // Read by `ou-domain-platform` (`data_observability::bi::sync`), which reads each tool
-        // itself: here, where nothing reads them, no tool is marked read.
-        "DataObservability:SyncBiDashboards" => Ok(0),
+        // Read by `ou-domain-platform` (`data_observability::bi::sync` and `bi_refresh_check`):
+        // here, where nothing reads BI tools or writes ClickHouse metrics, leave connections untouched.
+        "DataObservability:SyncBiDashboards" | "DataObservability:CheckBiRefreshes" => Ok(0),
         "DataObservability:DiscoverTableUsageForProjects" => {
             let projects: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT DISTINCT "projectId"

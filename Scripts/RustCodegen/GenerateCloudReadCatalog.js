@@ -35,7 +35,7 @@
  *
  *   node Scripts/RustCodegen/GenerateCloudReadCatalog.js
  *
- * writes rust/crates/ou-domain-core/src/cloud_reads/aws_catalog.json,
+ * writes rust/crates/ou-telemetry/src/aws_catalog.json,
  * rust/crates/ou-domain-core/src/cloud_reads/azure_catalog.json,
  * rust/crates/ou-domain-core/src/cloud_reads/gcp_catalog.json and
  * rust/crates/ou-domain-core/src/cloud_streams/azure_streamed_metrics.json.
@@ -52,7 +52,7 @@ const REPO_ROOT = path.resolve(__dirname, "../..");
 const COMMON = path.join(REPO_ROOT, "packages/Common");
 const CATALOG_OUT = path.join(
   REPO_ROOT,
-  "rust/crates/ou-domain-core/src/cloud_reads/aws_catalog.json",
+  "rust/crates/ou-telemetry/src/aws_catalog.json",
 );
 
 Module._extensions[".ts"] = (module, filename) => {

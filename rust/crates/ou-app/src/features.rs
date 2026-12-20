@@ -2145,6 +2145,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         Arc::clone(&resolver),
         Arc::clone(&app_cache),
         Some(project_llm_for_platform),
+        Some(Arc::clone(&code_tasks)),
     );
     builder.mount(feature_set, PLATFORM_ROUTER, not_served_yet(platform));
     builder.wired(PLATFORM_ROUTER, platform_wiring);
