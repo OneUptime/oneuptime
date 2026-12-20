@@ -51,11 +51,13 @@ const DATA_OBSERVABILITY_ROUTES_RS: string =
 const DATA_OBSERVABILITY_BI_ROUTES_RS: string =
   "rust/crates/ou-domain-platform/src/data_observability/bi/routes.rs";
 const WORKERS_CATALOG_RS: string = "rust/crates/ou-workers/src/catalog_data.rs";
-const SECONDARY_INGEST_RS: string = "rust/crates/ou-ingest/src/secondary.rs";
+const SECONDARY_INGEST_RS: string =
+  "rust/crates/ou-ingest/src/secondary/mod.rs";
 const PROBE_INGEST_RS: string = "rust/crates/ou-ingest/src/probe_ingest.rs";
 const PROBE_AGENTLESS_RS: string = "rust/crates/ou-probe/src/agentless.rs";
 const PROBE_DAEMON_RS: string = "rust/crates/ou-probe/src/daemon.rs";
-const CLI_COMMANDS_RS: string = "rust/crates/ou-cli/src/commands.rs";
+const CLI_COMMANDS_RS: string =
+  "rust/crates/ou-cli/src/commands/integrations.rs";
 
 describe("Data Observability registry wiring", () => {
   const migrations: string = readRepoSquashed(MIGRATIONS_TSV);
