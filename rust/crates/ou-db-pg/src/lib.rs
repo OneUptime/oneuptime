@@ -22,6 +22,7 @@ mod kept_columns;
 pub mod labelled_references;
 pub mod list_order;
 pub mod metadata;
+pub mod metrics;
 pub mod migration_lock;
 pub mod migration_progress;
 pub mod milestones;
@@ -123,6 +124,7 @@ pub use metadata::{
     SCHEMA_COLUMN_BILLING_GATES, SCHEMA_TABLE_BILLING_GATES, SCOPE_EXEMPT_PERMISSIONS,
     SYSTEM_SERVER_OWNED_COLUMNS,
 };
+pub use metrics::PgPoolWaiters;
 pub use props::{
     holds_project_wide, DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,
     TakenBy, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,

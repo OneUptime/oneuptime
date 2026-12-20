@@ -489,7 +489,8 @@ async fn send_pinned(
     let attempts = retry.max_attempts.max(1);
     let mut attempt = 0u32;
     loop {
-        let resp = if route == Route::Direct && dialled.len() > 1 {
+        let attempt_started = Instant::now();
+        let outcome = if route == Route::Direct && dialled.len() > 1 {
             send_across_addresses(
                 &dialled,
                 retry.request_timeout,
@@ -499,7 +500,7 @@ async fn send_pinned(
                 &headers,
                 body.as_ref(),
             )
-            .await?
+            .await
         } else {
             let pinned_ips = (!transport_is_literal && !dialled.is_empty())
                 .then(|| dialled.iter().map(SocketAddr::ip).collect::<Vec<_>>());
@@ -515,7 +516,22 @@ async fn send_pinned(
                 .map_err(|error| PinnedRequestError::Unanswered {
                     reason: unanswered(&error, &dialled),
                     detail: error.to_string(),
-                })?
+                })
+        };
+        let resp = match outcome {
+            Ok(resp) => {
+                crate::metrics::record_request(
+                    method.as_str(),
+                    url,
+                    resp.status().as_u16(),
+                    attempt_started.elapsed(),
+                );
+                resp
+            }
+            Err(error) => {
+                crate::metrics::record_request(method.as_str(), url, 0, attempt_started.elapsed());
+                return Err(error);
+            }
         };
         let status = resp.status();
         let resp_headers = resp.headers().clone();

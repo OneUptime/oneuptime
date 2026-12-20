@@ -19,12 +19,15 @@ use fred::clients::SubscriberClient;
 use fred::prelude::*;
 use fred::types::config::{Server, TlsConnector};
 use moka::future::Cache;
+use moka::notification::RemovalCause;
 use moka::ops::compute::{CompResult, Op};
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
 use ou_http_kit::TrustRoots;
 use ou_runtime::app_metrics::cache::{
-    count_shared_cache_lookups, count_valkey_reconnect, observe_valkey_connection, CacheOutcome,
+    count_cache_eviction, count_cache_lookups, count_shared_cache_lookups, count_valkey_reconnect,
+    observe_valkey_connection, CacheOutcome, CacheTier, EvictionReason,
 };
+use ou_runtime::app_metrics::database::{self as db_metrics, DbPoolRole, DbSystem};
 use paced_attempts::{millis, read_answer, AttemptsInARow, START_PACED_ATTEMPT_LUA};
 use parking_lot::Mutex;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -651,14 +654,69 @@ impl std::fmt::Debug for LocalCacheBackend {
     }
 }
 
+/// Records a `moka` cache eviction in `oneuptime.cache.eviction.count` when `cause` is a
+/// real eviction (`Size` -> `capacity`, `Expired` -> `ttl`), ignoring explicit invalidations
+/// and replacements (matching Node's `InMemoryTTLCache` and `InMemoryLruCache`).
+pub fn record_moka_eviction(tier: CacheTier, cause: RemovalCause) {
+    match cause {
+        RemovalCause::Size => count_cache_eviction(tier, EvictionReason::Capacity, 1),
+        RemovalCause::Expired => count_cache_eviction(tier, EvictionReason::Ttl, 1),
+        RemovalCause::Explicit | RemovalCause::Replaced => {}
+    }
+}
+
+/// Extracts a Redis error prefix like `WRONGTYPE`, `ERR`, or `LOADING` (matching Node's
+/// `DatabaseClientSpan.redisErrorPrefix`), falling back to the `fred` error kind name.
+fn describe_redis_error(err: &fred::error::Error) -> String {
+    let details = err.details();
+    let prefix_len = details
+        .bytes()
+        .take(33)
+        .take_while(|b| b.is_ascii_uppercase())
+        .count();
+    if (2..=32).contains(&prefix_len)
+        && (prefix_len == details.len() || details.as_bytes().get(prefix_len) == Some(&b' '))
+    {
+        return details[..prefix_len].to_string();
+    }
+    format!("{:?}", err.kind())
+}
+
+fn record_redis_op<T>(operation: &str, duration: Duration, result: &Result<T, fred::error::Error>) {
+    db_metrics::record_operation(
+        DbSystem::Redis,
+        operation,
+        DbPoolRole::Default,
+        result.is_ok(),
+        duration,
+    );
+    if let Err(err) = result {
+        let err_type = describe_redis_error(err);
+        db_metrics::record_error(DbSystem::Redis, operation, DbPoolRole::Default, &err_type);
+        if matches!(err.kind(), ErrorKind::Timeout) {
+            db_metrics::record_timeout(DbSystem::Redis, "command_timeout");
+        }
+    }
+}
+
 impl LocalCacheBackend {
     /// Creates a new in-process backend with `max_capacity` entries.
     pub fn new(max_capacity: u64) -> Self {
         Self {
-            cache: Cache::builder().max_capacity(max_capacity).build(),
+            cache: Cache::builder()
+                .max_capacity(max_capacity)
+                .eviction_listener(|_key, _value, cause| {
+                    record_moka_eviction(CacheTier::MemoryTtl, cause);
+                })
+                .build(),
             locks: Arc::new(Mutex::new(HashMap::new())),
             channels: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Runs pending `moka` maintenance tasks (such as capacity eviction callbacks) immediately.
+    pub async fn run_pending_tasks(&self) {
+        self.cache.run_pending_tasks().await;
     }
 }
 
@@ -666,12 +724,16 @@ impl LocalCacheBackend {
 impl CacheBackend for LocalCacheBackend {
     async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
         let Some(entry) = self.cache.get(key).await else {
+            count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
             return Ok(None);
         };
         if Instant::now() >= entry.expires_at {
             self.cache.invalidate(key).await;
+            count_cache_eviction(CacheTier::MemoryTtl, EvictionReason::Ttl, 1);
+            count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
             return Ok(None);
         }
+        count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Hit, 1);
         Ok(Some(entry.value))
     }
 
@@ -1406,7 +1468,11 @@ impl ValkeyCacheBackend {
         if keys.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(self.client.mget(keys.to_vec()).await?)
+        let started = Instant::now();
+        let res: Result<Vec<Option<String>>, fred::error::Error> =
+            self.client.mget(keys.to_vec()).await;
+        record_redis_op("MGET", started.elapsed(), &res);
+        Ok(res?)
     }
 
     /// The `server` section of the server's `INFO`, as it answers it: which
@@ -1872,7 +1938,9 @@ fn tls_setting_error(details: &'static str) -> fred::error::Error {
 impl CacheBackend for ValkeyCacheBackend {
     /// Each lookup counted as a hit, a miss or an error (`GlobalCache.getString`).
     async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
+        let started = Instant::now();
         let found: Result<Option<String>, fred::error::Error> = self.client.get(key).await;
+        record_redis_op("GET", started.elapsed(), &found);
         let outcome = match &found {
             Ok(Some(_)) => CacheOutcome::Hit,
             Ok(None) => CacheOutcome::Miss,
@@ -1884,15 +1952,21 @@ impl CacheBackend for ValkeyCacheBackend {
 
     async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), CacheError> {
         let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
-        let _: () = self
+        let started = Instant::now();
+        let res: Result<(), fred::error::Error> = self
             .client
             .set(key, value, Some(Expiration::PX(px)), None, false)
-            .await?;
+            .await;
+        record_redis_op("SET", started.elapsed(), &res);
+        res?;
         Ok(())
     }
 
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
-        let _: i64 = self.client.del(key).await?;
+        let started = Instant::now();
+        let res: Result<i64, fred::error::Error> = self.client.del(key).await;
+        record_redis_op("DEL", started.elapsed(), &res);
+        let _ = res?;
         Ok(())
     }
 
@@ -1910,7 +1984,8 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
         ttl: Duration,
     ) -> Result<bool, CacheError> {
         let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
-        let stored: Option<String> = self
+        let started = Instant::now();
+        let stored: Result<Option<String>, fred::error::Error> = self
             .client
             .set(
                 key,
@@ -1919,21 +1994,28 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
                 Some(SetOptions::NX),
                 false,
             )
-            .await?;
-        Ok(stored.is_some())
+            .await;
+        record_redis_op("SET", started.elapsed(), &stored);
+        Ok(stored?.is_some())
     }
 
     async fn take(&self, key: &str) -> Result<Option<String>, CacheError> {
         let no_args: Vec<&str> = Vec::new();
-        Ok(self.client.eval(TAKE_LUA, vec![key], no_args).await?)
+        let started = Instant::now();
+        let res: Result<Option<String>, fred::error::Error> =
+            self.client.eval(TAKE_LUA, vec![key], no_args).await;
+        record_redis_op("EVAL", started.elapsed(), &res);
+        Ok(res?)
     }
 
     async fn delete_if_value(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
-        let deleted: i64 = self
+        let started = Instant::now();
+        let deleted: Result<i64, fred::error::Error> = self
             .client
             .eval(RELEASE_LOCK_LUA, vec![key], vec![expected])
-            .await?;
-        Ok(deleted == 1)
+            .await;
+        record_redis_op("EVAL", started.elapsed(), &deleted);
+        Ok(deleted? == 1)
     }
 
     async fn increment_by_with_expiry(
@@ -1946,11 +2028,13 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
             CacheError::Backend("ERR value is not an integer or out of range".to_string())
         })?;
         let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
-        let count: i64 = self
+        let started = Instant::now();
+        let count: Result<i64, fred::error::Error> = self
             .client
             .eval(INCREMENT_WITH_EXPIRY_LUA, vec![key], vec![delta_i64, px])
-            .await?;
-        Ok(u64::try_from(count).unwrap_or(0))
+            .await;
+        record_redis_op("EVAL", started.elapsed(), &count);
+        Ok(u64::try_from(count?).unwrap_or(0))
     }
 
     async fn increment_if_below(
@@ -1962,11 +2046,13 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         // `EXPIRE` takes whole seconds, as Node's `expiresInSeconds` gives them.
         let seconds = i64::try_from(ttl.as_secs().max(1)).unwrap_or(i64::MAX);
-        let count: i64 = self
+        let started = Instant::now();
+        let count: Result<i64, fred::error::Error> = self
             .client
             .eval(INCREMENT_IF_BELOW_LUA, vec![key], vec![limit, seconds])
-            .await?;
-        Ok(u64::try_from(count).ok())
+            .await;
+        record_redis_op("EVAL", started.elapsed(), &count);
+        Ok(u64::try_from(count?).ok())
     }
 
     async fn increment_if_exists(&self, key: &str) -> Result<Option<u64>, CacheError> {
@@ -2010,11 +2096,13 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
             millis(pace.longest_wait),
             i64::try_from(seconds).unwrap_or(i64::MAX),
         ];
-        let answer: Vec<i64> = self
+        let started = Instant::now();
+        let answer: Result<Vec<i64>, fred::error::Error> = self
             .client
             .eval(START_PACED_ATTEMPT_LUA, vec![key], args)
-            .await?;
-        read_answer(&answer)
+            .await;
+        record_redis_op("EVAL", started.elapsed(), &answer);
+        read_answer(&answer?)
             .ok_or_else(|| CacheError::Backend("the attempts in a row cannot be read".to_string()))
     }
 
@@ -2031,11 +2119,13 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
             i64::try_from(bound.recorded_per_window).unwrap_or(i64::MAX),
             i64::try_from(seconds).unwrap_or(i64::MAX),
         ];
-        let answer: Vec<i64> = self
+        let started = Instant::now();
+        let answer: Result<Vec<i64>, fred::error::Error> = self
             .client
             .eval(COUNT_FAILED_SIGN_IN_LUA, vec![key], args)
-            .await?;
-        failed_sign_ins::read_answer(&answer)
+            .await;
+        record_redis_op("EVAL", started.elapsed(), &answer);
+        failed_sign_ins::read_answer(&answer?)
             .ok_or_else(|| CacheError::Backend("the failed sign-ins cannot be read".to_string()))
     }
 }
@@ -2045,7 +2135,8 @@ impl DistributedLock for ValkeyCacheBackend {
     async fn acquire(&self, key: &str, ttl: Duration) -> Result<Option<LockLease>, CacheError> {
         let token = Uuid::new_v4().to_string();
         let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
-        let acquired: Option<String> = self
+        let started = Instant::now();
+        let acquired: Result<Option<String>, fred::error::Error> = self
             .client
             .set(
                 key,
@@ -2054,38 +2145,43 @@ impl DistributedLock for ValkeyCacheBackend {
                 Some(SetOptions::NX),
                 false,
             )
-            .await?;
-        Ok(acquired.map(|_| LockLease {
+            .await;
+        record_redis_op("SET", started.elapsed(), &acquired);
+        Ok(acquired?.map(|_| LockLease {
             key: key.to_string(),
             token,
         }))
     }
 
     async fn release(&self, lease: &LockLease) -> Result<bool, CacheError> {
-        let deleted: i64 = self
+        let started = Instant::now();
+        let deleted: Result<i64, fred::error::Error> = self
             .client
             .eval(
                 RELEASE_LOCK_LUA,
                 vec![lease.key.as_str()],
                 vec![lease.token.as_str()],
             )
-            .await?;
-        Ok(deleted == 1)
+            .await;
+        record_redis_op("EVAL", started.elapsed(), &deleted);
+        Ok(deleted? == 1)
     }
 
     async fn extend(&self, lease: &LockLease, ttl: Duration) -> Result<bool, CacheError> {
         let px = i64::try_from(ttl.as_millis().max(1))
             .unwrap_or(i64::MAX)
             .to_string();
-        let extended: i64 = self
+        let started = Instant::now();
+        let extended: Result<i64, fred::error::Error> = self
             .client
             .eval(
                 EXTEND_LOCK_LUA,
                 vec![lease.key.as_str()],
                 vec![lease.token.as_str(), px.as_str()],
             )
-            .await?;
-        Ok(extended == 1)
+            .await;
+        record_redis_op("EVAL", started.elapsed(), &extended);
+        Ok(extended? == 1)
     }
 
     fn supports_extend(&self) -> bool {

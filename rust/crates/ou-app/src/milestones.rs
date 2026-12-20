@@ -17,7 +17,7 @@ use ou_config::EnvSource;
 use ou_db_pg::milestones::{
     deterministic_uuid_v8, MilestoneAnalyticsEvent, MilestoneAnalyticsSink,
 };
-use ou_http_kit::trusting_process_roots;
+use ou_http_kit::{trusting_process_roots, MeasuredRequestExt};
 use reqwest::Client;
 use serde_json::{json, Map, Value};
 
@@ -126,7 +126,7 @@ impl MilestoneAnalyticsSink for PostHogMilestoneAnalytics {
             .client
             .post(&self.capture_url)
             .json(&payload)
-            .send()
+            .send_measured()
             .await
         {
             Ok(resp) if resp.status().is_success() => {}

@@ -30,6 +30,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ou_http_kit::egress::{check_address, ip_literal};
+#[cfg(feature = "testing")]
+use ou_http_kit::MeasuredRequestExt;
 use ou_http_kit::{
     CertificateCheck, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy, TlsOptions,
     Unanswered,
@@ -630,7 +632,7 @@ impl CodeHostTransport for UnguardedTransportForTests {
         if let Some(body) = body {
             sent = sent.body(body);
         }
-        let answer = sent.send().await.map_err(|error| {
+        let answer = sent.send_measured().await.map_err(|error| {
             CodeHostHttpError::new(
                 CodeHostHttpErrorKind::Unavailable,
                 if error.is_timeout() {
