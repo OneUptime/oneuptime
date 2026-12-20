@@ -983,6 +983,7 @@ const TELEMETRY_INGEST_ADDRESSES = [
  */
 const NON_PUBLIC_RUST_TELEMETRY_ROUTES = new Set([
   "POST /telemetry-writer/insert",
+  "POST /telemetry-writer/handoff",
   "GET /metrics/telemetry-writer-shed-rate",
   "GET /mqtt",
 ]);
