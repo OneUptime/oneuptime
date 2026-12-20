@@ -1229,6 +1229,9 @@ services:
       # Audit log jobs this container stores at once — see
       # config.example.env. Empty falls back to the code default (50).
       AUDIT_LOG_WRITE_CONCURRENCY: ${AUDIT_LOG_WRITE_CONCURRENCY:-}
+      # Percent of AI investigations that keep a recording for a replay — see
+      # config.example.env. Empty falls back to the code default (0: none).
+      AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT: ${AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT:-}
       # Telemetry ingestion settings (merged from telemetry service)
       TELEMETRY_CONCURRENCY: ${TELEMETRY_CONCURRENCY}
       # Network device polling throughput — see config.example.env for docs.

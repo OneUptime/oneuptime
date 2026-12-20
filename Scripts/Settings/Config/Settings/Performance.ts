@@ -435,6 +435,26 @@ const PerformanceSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT",
+      type: SettingType.Integer,
+      defaultValue: "0",
+      min: 0,
+      max: 100,
+      helm: null,
+      template: {
+        value: "0",
+        isNewBlock: true,
+        comment: [
+          "Percent of completed incident and alert investigations that keep a",
+          "recording of what they saw (the context they started from, and every tool",
+          "result), so contributors can replay them after a prompt or model change:",
+          "npm run ai-eval -- --replay, see Docs/ai/evals.md. A whole number from 0 to",
+          "100. 0 keeps none: a recording is up to a megabyte of telemetry text that no",
+          "page or API reads. Kept compressed, for 30 days.",
+        ],
+      },
+    },
+    {
       name: "DISABLE_QUEUE_WORKERS",
       type: SettingType.Boolean,
       defaultValue: "false",

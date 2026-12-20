@@ -1131,6 +1131,7 @@ const SETTINGS = {
   },
   RECORD_CREATED_FOLLOW_UP_CONCURRENCY: { extraEnv: true },
   AUDIT_LOG_WRITE_CONCURRENCY: { extraEnv: true },
+  AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT: { extraEnv: true },
   DISABLE_QUEUE_WORKERS: {
     reason:
       "the chart sets it itself, on the app, while worker.enabled runs the queues in pods of their own",

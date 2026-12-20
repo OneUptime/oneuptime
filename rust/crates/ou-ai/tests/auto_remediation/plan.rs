@@ -254,6 +254,7 @@ impl World {
             external_mcp,
             model_service: None,
             remediation: Some(self.services.clone()),
+            recording_sample_percent: 0,
         };
         let worked =
             execute_queued_ai_run(&services, Some(run_id), None, Some(self.project_id)).await;

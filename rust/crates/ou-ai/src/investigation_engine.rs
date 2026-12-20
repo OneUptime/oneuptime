@@ -30,6 +30,7 @@ use crate::ask_ai::tools::all_tools;
 use crate::external_mcp::toolkit::McpRunToolkit;
 use crate::governance::{AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_INVESTIGATION_TLDR_FEATURE};
 use crate::insights_api::flatten_summary;
+use crate::investigation_recording::{InvestigationRecorder, RecordedToolOutcome};
 use crate::investigation_report::{derive_citation_target, humanize_tool_name, ReportCitation};
 use crate::llm::{
     LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMToolDefinition, LlmError,
@@ -239,6 +240,10 @@ impl LlmCompletionBackend for EngineLlm {
         }
         answer
     }
+
+    fn last_provider_name(&self) -> Option<String> {
+        self.inner.last_provider_name()
+    }
 }
 
 /// A tool of the run's own, grafted onto its loop beside the read tools (Node's
@@ -277,6 +282,8 @@ pub(crate) struct EngineTools {
     /// The run's own tools.
     run_tools: Vec<Arc<dyn RunTool>>,
     citations: Mutex<Vec<ReportCitation>>,
+    /// Collects every tool call outcome when this run is sampled for replay (`#14717`).
+    recorder: Option<Arc<Mutex<InvestigationRecorder>>>,
 }
 
 impl EngineTools {
@@ -291,7 +298,18 @@ impl EngineTools {
             mcp,
             run_tools: Vec::new(),
             citations: Mutex::new(Vec::new()),
+            recorder: None,
         }
+    }
+
+    /// The same, recording every tool call outcome into `recorder` when `Some`.
+    #[must_use]
+    pub(crate) fn with_recorder(
+        mut self,
+        recorder: Option<Arc<Mutex<InvestigationRecorder>>>,
+    ) -> Self {
+        self.recorder = recorder;
+        self
     }
 
     /// The same, with the run's own `tools`.
@@ -366,6 +384,41 @@ impl EngineTools {
                         ..ActivityEvent::default()
                     })
                     .await;
+                if let Some(recorder) = &self.recorder {
+                    let credentials_only = RedactionOptions {
+                        keep_security_observables: true,
+                    };
+                    let text_for_llm = match &failed {
+                        Ok(outcome) => {
+                            ToolResultSerializer::redact_and_omit_embedded_data(
+                                &outcome.text,
+                                credentials_only,
+                            )
+                            .text
+                        }
+                        Err(error) => {
+                            let safe = ToolResultSerializer::redact_and_omit_embedded_data(
+                                error,
+                                credentials_only,
+                            )
+                            .text;
+                            format!(
+                                "Error executing {tool_name}: {safe}. Adjust the arguments and try again, or answer with the data you already have."
+                            )
+                        }
+                    };
+                    recorder.lock().add(RecordedToolOutcome {
+                        tool_name: tool_name.to_string(),
+                        tool_arguments: tool_arguments.clone(),
+                        success: false,
+                        text_for_llm,
+                        row_count: None,
+                        citation_label: None,
+                        citation_target: None,
+                        is_truncated: None,
+                        duration_ms: Some(duration_in_ms),
+                    });
+                }
                 return failed;
             }
         };
@@ -387,14 +440,15 @@ impl EngineTools {
             });
             id
         };
-        let (text, _) = fit_to_frame(&redacted.text, &citation_id, row_count);
+        let (text, is_truncated) = fit_to_frame(&redacted.text, &citation_id, row_count);
+        let citation_target = derive_citation_target(tool_name, arguments);
         let mut summary = json!({
             "rowCount": row_count,
             "durationInMs": duration_in_ms,
             "citationLabel": label,
         });
-        if let Some(target) = derive_citation_target(tool_name, arguments) {
-            summary["citationTarget"] = target;
+        if let Some(target) = &citation_target {
+            summary["citationTarget"] = target.clone();
         }
         self.activity
             .emit(ActivityEvent {
@@ -405,6 +459,19 @@ impl EngineTools {
                 citation_id: Some(&citation_id),
             })
             .await;
+        if let Some(recorder) = &self.recorder {
+            recorder.lock().add(RecordedToolOutcome {
+                tool_name: tool_name.to_string(),
+                tool_arguments: tool_arguments.clone(),
+                success: true,
+                text_for_llm: text.clone(),
+                row_count: Some(row_count),
+                citation_label: Some(label),
+                citation_target,
+                is_truncated: Some(is_truncated),
+                duration_ms: Some(duration_in_ms),
+            });
+        }
         Ok(ToolExecutionOutcome {
             success: true,
             text: frame(&citation_id, row_count, &text),
