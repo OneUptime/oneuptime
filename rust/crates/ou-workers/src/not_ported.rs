@@ -99,16 +99,6 @@ pub const fn partial(job: &'static str, issue: u32, missing: &'static str) -> No
 /// The jobs this server does less of than Node did, sorted by name.
 pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
-        "AIAgent:SyncPullRequestStates",
-        14464,
-        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, repairs failing CI, keeps the repository's lessons from a merged or closed one, and starts the production watch of a merged fix of an exception, a slow operation, an incident's or an alert's root cause, a slow function in a profile, a telemetry improvement, a log problem, a metric problem, a right-sizing, or a frontend UX problem; Node also started the watch of the fixes whose production checks are not ported here.",
-    ),
-    partial(
-        "AIAgent:VerifyFixesInProduction",
-        14464,
-        "Checks merged exception fixes (an exception, a failing operation, missing stack traces), slow operations' fixes, fixes of incidents' and alerts' root causes (their monitors' recurrence, noted on the incident's or alert's feed), profile fixes (the function's own-code share), telemetry improvements (whether what they add arrives), log fixes (their lines' rate, share or trace context), metric fixes (an attribute's values, a pattern's names, a histogram's buckets, missing metrics or a drift), right-sizing pull requests (their cost, against their workload's OOMKills, CPU throttling and p99), frontend UX fixes (frustration per session on a route, a Web Vital's p75, or a funnel step's conversion) and outside pull requests registered for their deploy's health, and after a verdict comments on the pull request (only a link on a public repository), lowers the lane's autonomy in its repository when it regressed, and queues a second-round fix where the project opted in; Node also checked the fixes of LLM quality, telemetry leaks and stores' configuration, and the pull requests linked to Data Security issues.",
-    ),
-    partial(
         "AutoRemediation:VerifyRemediations",
         14507,
         "Starts no follow-up round on a cluster or a resource after a fix of commands that did not help.",
@@ -222,11 +212,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityCases:CheckResponseStepsNow",
         14511,
         "Checked one case's response steps right away; nothing here checks a step.",
-    ),
-    partial(
-        "SecurityCases:FollowLinkedPullRequests",
-        14511,
-        "Follows the pull requests linked to a security case to their merge or close and to the deploy that shipped them, but not a Data Security issue's linked fixes.",
     ),
     partial(
         "SecurityCases:ReviewAiHolds",

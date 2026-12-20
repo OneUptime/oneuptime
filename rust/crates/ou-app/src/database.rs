@@ -63,6 +63,11 @@ use ou_domain_incidents::policy_runs::schedule_roster::{
 use ou_domain_incidents::policy_runs::undelivered_level::{
     UndeliveredLevels, UndeliveredLevelsRelay,
 };
+use ou_domain_platform::data_security::fix_not_applied_notice::ChannelDispatcherFixEmailSender;
+use ou_domain_platform::data_security::fix_verification::LiveDataSecurityFixVerifier;
+use ou_domain_platform::data_security::linked_fixes::{
+    DataSecurityLinkedFixStarterRelay, DataSecurityLinkedFixes,
+};
 use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploysRelay;
 use ou_model_hooks::{
     DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay, StatusPageSubscriberMessagesRelay,
@@ -78,6 +83,7 @@ use ou_telemetry::validation::{
     MetricPipelineRuleValidationCandidate, ScrubRuleValidationCandidate,
 };
 use ou_telemetry::{CacheClock, IngestionKeyError, PgBillingProjectAdmission, SystemClock};
+use ou_workers::user_notifications::ChannelDispatcher;
 use ou_workers::{PgQueueBackend, WorkerQueueBackend};
 use ou_workflow::hooks::{ClusterKeySource, WorkflowHookDeps, WorkflowServiceNotice};
 use ou_workflow::{PgRunQueue, PgWorkflowTriggerEmitter};
@@ -1279,6 +1285,8 @@ struct HookRelays {
     linked_pull_requests: LinkedPullRequestsRelay,
     /// What finds the deploy that shipped a pull request linked to a security case.
     linked_fix_deploys: ShippedLinkDeploysRelay,
+    /// What starts following a pull request linked to a Data Security issue once it is kept.
+    data_security_linked_fixes: DataSecurityLinkedFixStarterRelay,
     /// What answers a key pressed on another telephony provider's call (the notification
     /// stores ask it; the incidents domain fills it).
     keypad_answers: ou_notifications::on_call_answers::OnCallKeypadAnswersRelay,
@@ -1376,7 +1384,10 @@ fn register_model_hooks_inner(
         .with_linked_pull_requests(Arc::new(relays.linked_pull_requests.clone()))
         // One linked merged already is followed to its deploy at once, through the finder the
         // server fills once its database service is built.
-        .with_linked_fix_deploys(Arc::new(relays.linked_fix_deploys.clone()));
+        .with_linked_fix_deploys(Arc::new(relays.linked_fix_deploys.clone()))
+        // A pull request linked to a Data Security issue starts following immediately: leak
+        // baseline taken at once, already-merged fix checked at once.
+        .with_data_security_linked_fixes(Arc::new(relays.data_security_linked_fixes.clone()));
     // A block is held to everything the project protects, OneUptime Cloud's probes among it.
     if let Some(pool) = deps.postgres.clone() {
         security_data_deps = security_data_deps.with_protected_addresses(Arc::new(
@@ -1430,6 +1441,59 @@ pub(crate) fn linked_fix_deploys(
         Some(app) => verifier.with_github_app(Arc::new(app)),
         None => verifier,
     }
+}
+
+/// Live Data Security fix verifier (`TelemetryLeak` and `StoreConfiguration` checks, linked fixes,
+/// hourly leak re-watch, and `DataSecurityFixNotAppliedNotice` emails).
+pub(crate) fn data_security_fix_verifier(
+    env: &EnvSource,
+    service: &Arc<PgService>,
+    datastores: &Datastores,
+    realtime: &Arc<dyn RealtimeEventEmitter>,
+    public_base_url: &str,
+) -> Arc<LiveDataSecurityFixVerifier> {
+    let cache = datastores.cache_backend();
+    let mail = Arc::new(crate::mail::mail_service_from_parts(
+        env,
+        Arc::clone(service),
+        Some(Arc::clone(&cache)),
+        public_base_url,
+    ));
+    let dispatcher = ChannelDispatcher::new(
+        datastores.postgres.clone(),
+        Some(mail),
+        env,
+        crate::billing_enabled(env),
+        public_base_url,
+    )
+    .with_cache(cache);
+    Arc::new(
+        LiveDataSecurityFixVerifier::new(datastores.postgres.clone(), DashboardUrl::from_env(env))
+            .with_email_sender(Arc::new(ChannelDispatcherFixEmailSender::new(dispatcher)))
+            .with_realtime(Arc::clone(realtime)),
+    )
+}
+
+/// Follower and starter for pull requests linked to Data Security issues
+/// (`DataSecurityLinkedFixes`): takes telemetry-leak baselines on link, checks already-merged
+/// links immediately, and follows open links on their code hosts every 15 minutes.
+pub(crate) fn data_security_linked_fixes(
+    env: &EnvSource,
+    service: &Arc<PgService>,
+    datastores: &Datastores,
+    realtime: &Arc<dyn RealtimeEventEmitter>,
+    public_base_url: &str,
+) -> DataSecurityLinkedFixes {
+    let ds_verifier =
+        data_security_fix_verifier(env, service, datastores, realtime, public_base_url);
+    let verifier = linked_fix_deploys(env, service, datastores).with_data_security(ds_verifier);
+    DataSecurityLinkedFixes::new(
+        datastores.postgres.clone(),
+        Arc::clone(service),
+        Arc::new(verifier),
+    )
+    .with_reader(Arc::new(linked_pull_request_reader(env, service)))
+    .with_realtime(Arc::clone(realtime))
 }
 
 /// What reads a pull request linked to a security case (`LinkedPullRequestReader`): GitHub's as
@@ -1751,7 +1815,7 @@ impl AppDatabase {
         let live_workspace_messaging = LiveWorkspaceMessaging::new(
             datastores.postgres.clone(),
             Arc::clone(&service),
-            public_base_url,
+            public_base_url.clone(),
         )
         .with_approval_signing_key(approval_signing_key.clone());
         workspace_messaging.fill(Arc::new(live_workspace_messaging));
@@ -1761,6 +1825,15 @@ impl AppDatabase {
         relays
             .linked_fix_deploys
             .fill(Arc::new(linked_fix_deploys(env, &service, datastores)));
+        relays
+            .data_security_linked_fixes
+            .fill(Arc::new(data_security_linked_fixes(
+                env,
+                &service,
+                datastores,
+                &emitters.realtime,
+                &public_base_url,
+            )));
         Ok(Self {
             config,
             service,
