@@ -33,6 +33,10 @@ use ou_runbook::{
     WorkerStepExecutor, CLAIM_NEXT_RUNNER_JOB_SQL, MAX_IDLE_POLL_INTERVAL_MS,
     MAX_INGEST_DECOMPRESSED_BODY_BYTES, MAX_POLL_BACKOFF_MS, MAX_RETRY_AFTER_MS,
 };
+use ou_runtime::own_telemetry::{
+    NOTHING_EXPORTED_WITHOUT_A_HEADER, NOT_SERVED_WITH_TELEMETRY_OFF,
+    PROFILING_MISSING_ENDPOINT_WARNING,
+};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::io::Write as _;
@@ -962,10 +966,11 @@ async fn runner_otlp_self_telemetry_exports_metrics_and_job_spans() -> TestResul
         let m = cap.metrics.lock();
         assert_eq!(m.len(), 1);
         assert_eq!(m[0].0, "otlp-token-123");
-        assert_eq!(
-            m[0].1["resourceMetrics"][0]["resource"]["attributes"][0]["value"]["stringValue"],
-            "custom-runner-svc"
-        );
+        let service_name_attr = m[0].1["resourceMetrics"][0]["resource"]["attributes"]
+            .as_array()
+            .and_then(|attrs| attrs.iter().find(|a| a["key"] == "service.name"))
+            .and_then(|a| a["value"]["stringValue"].as_str());
+        assert_eq!(service_name_attr, Some("custom-runner-svc"));
     }
 
     let runtime = RunnerRuntime::from_config(cfg)?;
@@ -1539,5 +1544,340 @@ async fn pg_rotated_webhook_secret_and_agent_keys_return_500_on_db_error() -> Te
     );
     assert!(body.get("agentKey").is_none());
 
+    Ok(())
+}
+
+#[test]
+fn runner_telemetry_settings_follow_nodes_headers_sampling_prometheus_and_profiling() -> TestResult
+{
+    // 1. Semicolon-separated OneUptime headers (including '=' in base64/token values) +
+    //    per-signal standard OTEL headers merged underneath.
+    let env = EnvSource::from_pairs([
+        (
+            "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
+            "https://oneuptime.example.com/otlp/",
+        ),
+        (
+            "OPENTELEMETRY_EXPORTER_OTLP_HEADERS",
+            "x-oneuptime-token=abc==;x-team=core",
+        ),
+        ("OTEL_EXPORTER_OTLP_HEADERS", "x-team=fallback,x-std=1"),
+        ("OTEL_EXPORTER_OTLP_LOGS_HEADERS", "x-log-only=yes"),
+        ("OTEL_METRIC_EXPORT_INTERVAL", "15000"),
+        ("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "Delta"),
+        ("OPENTELEMETRY_TRACES_SAMPLE_RATIO", "0.25"),
+        ("OPENTELEMETRY_PROMETHEUS_PORT", "9464"),
+        ("ENABLE_PROFILING", "true"),
+        ("HOSTNAME", "runner-node-1"),
+        ("NODE_ENV", "production"),
+    ]);
+    let cfg = RunnerConfig::from_env(&env)?;
+    assert!(cfg.otlp_telemetry_enabled());
+    assert!(cfg.otlp_export_traces && cfg.otlp_export_metrics && cfg.otlp_export_logs);
+    assert_eq!(
+        cfg.otlp_traces_headers
+            .get("x-oneuptime-token")
+            .map(String::as_str),
+        Some("abc==")
+    );
+    assert_eq!(
+        cfg.otlp_traces_headers.get("x-team").map(String::as_str),
+        Some("core")
+    );
+    assert_eq!(
+        cfg.otlp_traces_headers.get("x-std").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        cfg.otlp_logs_headers.get("x-log-only").map(String::as_str),
+        Some("yes")
+    );
+    assert_eq!(cfg.otlp_metric_export_interval_ms, 15_000);
+    assert!(cfg.otlp_metrics_delta);
+    assert!((cfg.otlp_traces_sample_ratio - 0.25).abs() < f64::EPSILON);
+    assert_eq!(cfg.prometheus_port, Some(9464));
+    assert!(cfg.profiling.enabled);
+    assert_eq!(
+        cfg.profiling.server_address.as_deref(),
+        Some("https://oneuptime.example.com/pyroscope")
+    );
+    assert_eq!(cfg.profiling.auth_token.as_deref(), Some("abc=="));
+    assert!(
+        cfg.warnings.is_empty(),
+        "unexpected warnings: {:?}",
+        cfg.warnings
+    );
+
+    // 2. Endpoint with no headers sends nothing and emits Node's exact warning.
+    let no_header_env = EnvSource::from_pairs([(
+        "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
+        "http://collector:4318",
+    )]);
+    let no_header_cfg = RunnerConfig::from_env(&no_header_env)?;
+    assert!(!no_header_cfg.otlp_telemetry_enabled());
+    assert!(no_header_cfg
+        .warnings
+        .iter()
+        .any(|w| w == NOTHING_EXPORTED_WITHOUT_A_HEADER));
+
+    // 3. `none` opts into headerless export; unreadable headers warn by position without secrets.
+    let headerless_env = EnvSource::from_pairs([
+        (
+            "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
+            "http://collector:4318",
+        ),
+        ("OPENTELEMETRY_EXPORTER_OTLP_HEADERS", "none"),
+    ]);
+    let headerless_cfg = RunnerConfig::from_env(&headerless_env)?;
+    assert!(headerless_cfg.otlp_telemetry_enabled());
+    assert!(headerless_cfg.otlp_without_headers);
+    assert!(headerless_cfg.warnings.is_empty());
+
+    let bad_header_env = EnvSource::from_pairs([
+        (
+            "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
+            "http://collector:4318",
+        ),
+        (
+            "OPENTELEMETRY_EXPORTER_OTLP_HEADERS",
+            "x-ok=1;super-secret-without-equals",
+        ),
+    ]);
+    let bad_header_cfg = RunnerConfig::from_env(&bad_header_env)?;
+    assert!(bad_header_cfg.otlp_telemetry_enabled());
+    assert_eq!(bad_header_cfg.warnings.len(), 1);
+    assert!(
+        !bad_header_cfg.warnings[0].contains("super-secret-without-equals"),
+        "warning must never leak secret header values: {}",
+        bad_header_cfg.warnings[0]
+    );
+
+    // 4. DISABLE_TELEMETRY=true disables OTLP + warns on OPENTELEMETRY_PROMETHEUS_PORT;
+    //    ENABLE_PROFILING without endpoint warns cleanly.
+    let disabled_env = EnvSource::from_pairs([
+        ("DISABLE_TELEMETRY", "true"),
+        ("OPENTELEMETRY_PROMETHEUS_PORT", "9464"),
+        ("ENABLE_PROFILING", "true"),
+    ]);
+    let disabled_cfg = RunnerConfig::from_env(&disabled_env)?;
+    assert!(!disabled_cfg.otlp_telemetry_enabled());
+    assert_eq!(disabled_cfg.prometheus_port, None);
+    assert!(disabled_cfg
+        .warnings
+        .iter()
+        .any(|w| w == NOT_SERVED_WITH_TELEMETRY_OFF));
+    assert!(disabled_cfg
+        .warnings
+        .iter()
+        .any(|w| w == PROFILING_MISSING_ENDPOINT_WARNING));
+    Ok(())
+}
+
+#[tokio::test]
+async fn runner_exports_traces_metrics_logs_and_serves_prometheus_port() -> TestResult {
+    #[derive(Clone, Default)]
+    struct OtlpSignalsCapture {
+        metrics: Arc<Mutex<Vec<(String, Value)>>>,
+        traces: Arc<Mutex<Vec<(String, Value)>>>,
+        logs: Arc<Mutex<Vec<(String, Value)>>>,
+    }
+
+    let cap = OtlpSignalsCapture::default();
+    let otlp_app = Router::new()
+        .route(
+            "/v1/metrics",
+            post(
+                |State(c): State<OtlpSignalsCapture>,
+                 headers: HeaderMap,
+                 Json(body): Json<Value>| async move {
+                    let tok = headers
+                        .get("x-oneuptime-token")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_string();
+                    c.metrics.lock().push((tok, body));
+                    StatusCode::OK
+                },
+            ),
+        )
+        .route(
+            "/v1/traces",
+            post(
+                |State(c): State<OtlpSignalsCapture>,
+                 headers: HeaderMap,
+                 Json(body): Json<Value>| async move {
+                    let tok = headers
+                        .get("x-oneuptime-token")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_string();
+                    c.traces.lock().push((tok, body));
+                    StatusCode::OK
+                },
+            ),
+        )
+        .route(
+            "/v1/logs",
+            post(
+                |State(c): State<OtlpSignalsCapture>,
+                 headers: HeaderMap,
+                 Json(body): Json<Value>| async move {
+                    let tok = headers
+                        .get("x-oneuptime-token")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_string();
+                    c.logs.lock().push((tok, body));
+                    StatusCode::OK
+                },
+            ),
+        )
+        .with_state(cap.clone());
+    let otlp_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let otlp_url = format!("http://{}", otlp_listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(otlp_listener, otlp_app).await;
+    });
+
+    // Mock OneUptime ingest server serving one Bash job.
+    let job_handed = Arc::new(AtomicUsize::new(0));
+    let ou_app = Router::new().fallback({
+        let job_handed = Arc::clone(&job_handed);
+        move |req: AxumRequest| {
+            let job_handed = Arc::clone(&job_handed);
+            async move {
+                let path = req.uri().path().to_string();
+                if path == "/runner-ingest/heartbeat" {
+                    return (
+                        StatusCode::OK,
+                        Json(json!({
+                            "capabilities": {
+                                "canRunRunbooks": true,
+                                "canRunCodeFixTasks": false,
+                                "canRunAiCommands": false
+                            }
+                        })),
+                    );
+                }
+                if path == "/runner-ingest/claim-next-job"
+                    && job_handed.fetch_add(1, Ordering::SeqCst) == 0
+                {
+                    return (
+                        StatusCode::OK,
+                        Json(json!({
+                            "job": {
+                                "jobId": Uuid::new_v4(),
+                                "stepId": "otlp-all-signals",
+                                "stepType": "Bash",
+                                "script": "echo all-signals-ok",
+                                "timeoutInMs": 15_000
+                            }
+                        })),
+                    );
+                }
+                (
+                    StatusCode::OK,
+                    Json(json!({ "status": "ok", "accepted": true, "job": null })),
+                )
+            }
+        }
+    });
+    let ou_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let ou_url = format!("http://{}", ou_listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(ou_listener, ou_app).await;
+    });
+
+    let prom_port = free_port()?;
+    let temp = TempDir::new()?;
+    let mut env = EnvSource::new();
+    env.set("ONEUPTIME_URL", ou_url);
+    env.set("ONEUPTIME_RUNNER_ID", Uuid::new_v4().to_string());
+    env.set("ONEUPTIME_RUNNER_KEY", "otlp-all-signals-key");
+    env.set("OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT", otlp_url.clone());
+    env.set(
+        "OPENTELEMETRY_EXPORTER_OTLP_HEADERS",
+        "x-oneuptime-token=tok-semicolon==;x-extra=ok",
+    );
+    env.set("OPENTELEMETRY_PROMETHEUS_PORT", prom_port.to_string());
+    env.set("OTEL_EXPORTER_PROMETHEUS_HOST", "127.0.0.1");
+    env.set("PORT", free_port()?.to_string());
+    env.set("TMPDIR", temp.path().display().to_string());
+
+    let cfg = RunnerConfig::from_env(&env)?;
+    let runtime = RunnerRuntime::from_config(cfg)?;
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let handle = tokio::spawn(runtime.run_until(stop_rx));
+
+    // Wait for job trace & log export AND verify Prometheus scrape endpoint answers.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while (cap.traces.lock().is_empty() || cap.logs.lock().is_empty()) && Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let prom_body = reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{prom_port}/metrics"))
+        .send()
+        .await?
+        .text()
+        .await?;
+    assert!(
+        prom_body.contains("oneuptime_runner_jobs_completed_total"),
+        "expected Prometheus metrics on OPENTELEMETRY_PROMETHEUS_PORT: {prom_body}"
+    );
+
+    // Shutdown triggers final OTLP metrics flush!
+    let _ = stop_tx.send(true);
+    tokio::time::timeout(Duration::from_secs(10), handle).await???;
+
+    assert!(
+        !cap.traces.lock().is_empty(),
+        "expected OTLP /v1/traces span"
+    );
+    assert!(!cap.logs.lock().is_empty(), "expected OTLP /v1/logs record");
+    assert!(
+        !cap.metrics.lock().is_empty(),
+        "expected OTLP /v1/metrics flush on shutdown"
+    );
+    assert_eq!(cap.traces.lock()[0].0, "tok-semicolon==");
+    assert_eq!(cap.logs.lock()[0].0, "tok-semicolon==");
+    assert_eq!(cap.metrics.lock()[0].0, "tok-semicolon==");
+
+    // Verify OPENTELEMETRY_TRACES_SAMPLE_RATIO=0 suppresses trace export while logs still send.
+    let mut zero_sample_env = EnvSource::new();
+    zero_sample_env.set("OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT", otlp_url);
+    zero_sample_env.set("OPENTELEMETRY_EXPORTER_OTLP_HEADERS", "none");
+    zero_sample_env.set("OPENTELEMETRY_TRACES_SAMPLE_RATIO", "0");
+    let zero_cfg = RunnerConfig::from_env(&zero_sample_env)?;
+    let (roots, _) = zero_cfg.trust_roots();
+    let exporter =
+        RunnerOtlpExporter::from_config(&zero_cfg, &roots).ok_or("expected headerless exporter")?;
+    let before_traces = cap.traces.lock().len();
+    let before_logs = cap.logs.lock().len();
+    exporter
+        .export_job_span(
+            "runbook",
+            "Bash",
+            "unsampled-id",
+            "success",
+            None,
+            Utc::now(),
+            Utc::now(),
+        )
+        .await?;
+    exporter
+        .export_log_event(9, "INFO", "sampled-log-ok", &[])
+        .await?;
+    assert_eq!(
+        cap.traces.lock().len(),
+        before_traces,
+        "ratio 0 must suppress spans"
+    );
+    assert_eq!(
+        cap.logs.lock().len(),
+        before_logs + 1,
+        "ratio 0 must still export logs"
+    );
     Ok(())
 }

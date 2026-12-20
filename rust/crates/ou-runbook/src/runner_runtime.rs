@@ -43,6 +43,16 @@ use ou_http_kit::{
     TrustRoots,
 };
 use ou_runtime::log_level::{apply_raised_log_level, LogLevelSwitch, RaiseApplied, RaisedLogLevel};
+use ou_runtime::own_telemetry::{
+    describe_serve_failure, describe_signals_exported_without_a_header,
+    describe_unreadable_otlp_headers, exports_otlp_signal, otlp_logs_request, otlp_spans_request,
+    read_bounded_ms, read_k8s_service_account_namespace, read_otlp_headers, read_prometheus_port,
+    read_standard_otlp_headers, resolve_otlp_signal_headers, service_resource_attributes,
+    DeltaTemporality, OtlpLogRecord, OtlpResourceAttribute, OtlpSignal, OwnTelemetryCollector,
+    ProfilingConfig, NOT_SERVED_WITH_TELEMETRY_OFF, OTLP_ENDPOINT_SETTING, OTLP_HEADERS_SETTING,
+    OTLP_SIGNALS, OWN_TELEMETRY_INTERNAL_TARGET, PROFILING_MISSING_ENDPOINT_WARNING,
+    PROMETHEUS_PORT_SETTING,
+};
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use parking_lot::{Mutex, RwLock};
 use rand::Rng as _;
@@ -98,8 +108,14 @@ pub const MAX_IDLE_POLL_INTERVAL_MS: u64 = 15_000;
 pub const MAX_RETRY_AFTER_MS: u64 = 300_000;
 /// Number of consecutive empty polls before idle poll backoff starts.
 const IDLE_BACKOFF_THRESHOLD: u32 = 3;
-/// Default OTLP self-telemetry metrics export cadence (60s).
-const DEFAULT_OTLP_METRICS_INTERVAL_SECS: u64 = 60;
+/// Default OTLP self-telemetry metrics export cadence (60s, `OTEL_METRIC_EXPORT_INTERVAL`).
+const DEFAULT_OTLP_METRICS_INTERVAL_MS: u64 = 60_000;
+/// Default OTLP self-telemetry export timeout (30s, `OTEL_METRIC_EXPORT_TIMEOUT`).
+const DEFAULT_OTLP_METRICS_TIMEOUT_MS: u64 = 30_000;
+/// Flush interval for buffered tracing logs & spans (`OwnTelemetryCollector`).
+const OTLP_LOG_SPAN_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
+/// Maximum log or span records batched in one OTLP HTTP request.
+const OTLP_MAX_BATCH_SIZE: usize = 256;
 /// Default code-fix poll interval in ms (Node's `SLEEP_WHEN_NO_TASKS_MS = 60_000`).
 pub const DEFAULT_CODE_FIX_POLL_INTERVAL_MS: u64 = 60_000;
 /// Retry attempts for final code-fix status reports (Node's `FINAL_STATUS_REPORT_RETRIES`).
@@ -294,17 +310,67 @@ pub struct RunnerConfig {
     #[serde(default)]
     pub kubernetes_agent_chart_version: Option<String>,
     /// Optional OTLP HTTP endpoint (`OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` or
-    /// `OTEL_EXPORTER_OTLP_ENDPOINT`) for Runner self-telemetry traces & metrics.
+    /// `OTEL_EXPORTER_OTLP_ENDPOINT`) for Runner self-telemetry traces, metrics & logs.
     #[serde(default)]
     pub otlp_endpoint: Option<String>,
-    /// Optional OTLP HTTP headers (`OPENTELEMETRY_EXPORTER_OTLP_HEADERS` or
-    /// `OTEL_EXPORTER_OTLP_HEADERS`). May contain bearer tokens — never serialized or logged.
+    /// Optional OTLP HTTP headers from `OPENTELEMETRY_EXPORTER_OTLP_HEADERS`
+    /// (supports `;` and standard `,` + percent-encoding, or `none`). May contain
+    /// bearer tokens — never serialized or logged.
     #[serde(skip_serializing, default)]
     pub otlp_headers: Vec<(String, String)>,
+    /// Resolved per-signal OTLP headers for `/v1/traces` (OneUptime headers over
+    /// `OTEL_EXPORTER_OTLP_TRACES_HEADERS` over `OTEL_EXPORTER_OTLP_HEADERS`).
+    #[serde(skip_serializing, default)]
+    pub otlp_traces_headers: BTreeMap<String, String>,
+    /// Resolved per-signal OTLP headers for `/v1/metrics`.
+    #[serde(skip_serializing, default)]
+    pub otlp_metrics_headers: BTreeMap<String, String>,
+    /// Resolved per-signal OTLP headers for `/v1/logs`.
+    #[serde(skip_serializing, default)]
+    pub otlp_logs_headers: BTreeMap<String, String>,
+    /// True when `OPENTELEMETRY_EXPORTER_OTLP_HEADERS=none` allows headerless export.
+    #[serde(default)]
+    pub otlp_without_headers: bool,
+    /// Whether OTLP trace export (`/v1/traces`) is active.
+    #[serde(default)]
+    pub otlp_export_traces: bool,
+    /// Whether OTLP metric export (`/v1/metrics`) is active.
+    #[serde(default)]
+    pub otlp_export_metrics: bool,
+    /// Whether OTLP log export (`/v1/logs`) is active.
+    #[serde(default)]
+    pub otlp_export_logs: bool,
+    /// Periodic OTLP metrics export interval (`OTEL_METRIC_EXPORT_INTERVAL`, ms).
+    #[serde(default = "default_otlp_metric_export_interval_ms")]
+    pub otlp_metric_export_interval_ms: u64,
+    /// Per-request OTLP export timeout (`OTEL_METRIC_EXPORT_TIMEOUT`, ms).
+    #[serde(default = "default_otlp_metric_export_timeout_ms")]
+    pub otlp_metric_export_timeout_ms: u64,
+    /// Whether OTLP metrics use delta temporality
+    /// (`OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta`).
+    #[serde(default)]
+    pub otlp_metrics_delta: bool,
+    /// Trace sampling ratio (`OPENTELEMETRY_TRACES_SAMPLE_RATIO`, `0.0..=1.0`, default `1.0`).
+    #[serde(default = "default_otlp_traces_sample_ratio")]
+    pub otlp_traces_sample_ratio: f64,
+    /// Optional dedicated Prometheus scrape port (`OPENTELEMETRY_PROMETHEUS_PORT`).
+    #[serde(default)]
+    pub prometheus_port: Option<u16>,
+    /// Host address bound by the dedicated Prometheus scrape server
+    /// (`OTEL_EXPORTER_PROMETHEUS_HOST`, default `"0.0.0.0"`).
+    #[serde(default = "default_prometheus_host")]
+    pub prometheus_host: String,
+    /// Base OTLP resource attributes (`service.name`, `service.version`,
+    /// `deployment.environment`, Kubernetes pod/namespace/deployment or `host.name`).
+    #[serde(skip, default)]
+    pub telemetry_resource: Vec<OtlpResourceAttribute>,
+    /// Continuous profiling configuration (`ENABLE_PROFILING`, matching `Profiling.ts`).
+    #[serde(skip, default)]
+    pub profiling: ProfilingConfig,
     /// Whether Runner self-telemetry export is disabled (`DISABLE_TELEMETRY=true`).
     #[serde(default)]
     pub disable_telemetry: bool,
-    /// Service name attached to Runner OTLP traces and metrics (`OTEL_SERVICE_NAME` /
+    /// Service name attached to Runner OTLP traces, metrics and logs (`OTEL_SERVICE_NAME` /
     /// `SERVICE_NAME`, defaulting to `"oneuptime-runner"`).
     #[serde(default = "default_otlp_service_name")]
     pub otlp_service_name: String,
@@ -328,6 +394,37 @@ fn default_runner_version() -> String {
 
 fn default_otlp_service_name() -> String {
     "oneuptime-runner".to_string()
+}
+
+fn default_otlp_metric_export_interval_ms() -> u64 {
+    DEFAULT_OTLP_METRICS_INTERVAL_MS
+}
+
+fn default_otlp_metric_export_timeout_ms() -> u64 {
+    DEFAULT_OTLP_METRICS_TIMEOUT_MS
+}
+
+fn default_otlp_traces_sample_ratio() -> f64 {
+    1.0
+}
+
+fn default_prometheus_host() -> String {
+    "0.0.0.0".to_string()
+}
+
+fn parse_trace_sample_ratio(env: &EnvSource, key: &str, warnings: &mut Vec<String>) -> f64 {
+    let Some(raw) = env.get_non_empty(key) else {
+        return 1.0;
+    };
+    match raw.trim().parse::<f64>() {
+        Ok(ratio) if ratio.is_finite() && (0.0..=1.0).contains(&ratio) => ratio,
+        _ => {
+            warnings.push(format!(
+                "Invalid {key}=\"{raw}\" (expected a number between 0 and 1). Falling back to 1.0."
+            ));
+            1.0
+        }
+    }
 }
 
 /// How this Runner establishes its identity with OneUptime on startup.
@@ -394,6 +491,11 @@ impl fmt::Debug for RunnerConfig {
                 &self.kubernetes_agent_chart_version,
             )
             .field("otlp_endpoint", &self.otlp_endpoint)
+            .field("otlp_export_traces", &self.otlp_export_traces)
+            .field("otlp_export_metrics", &self.otlp_export_metrics)
+            .field("otlp_export_logs", &self.otlp_export_logs)
+            .field("prometheus_port", &self.prometheus_port)
+            .field("profiling", &self.profiling)
             .field("disable_telemetry", &self.disable_telemetry)
             .field("otlp_service_name", &self.otlp_service_name)
             .finish_non_exhaustive()
@@ -465,20 +567,132 @@ impl RunnerConfig {
         }
 
         let disable_telemetry = parse_opt_bool_env(env, "DISABLE_TELEMETRY").unwrap_or(false);
+        let enable_profiling = parse_opt_bool_env(env, "ENABLE_PROFILING").unwrap_or(false);
         let otlp_endpoint = env
-            .get_non_empty("OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT")
+            .get_non_empty(OTLP_ENDPOINT_SETTING)
             .or_else(|| env.get_non_empty("OTEL_EXPORTER_OTLP_ENDPOINT"))
             .map(|ep| ep.trim().trim_end_matches('/').to_string())
             .filter(|ep| !ep.is_empty());
-        let otlp_headers = env
-            .get_non_empty("OPENTELEMETRY_EXPORTER_OTLP_HEADERS")
-            .or_else(|| env.get_non_empty("OTEL_EXPORTER_OTLP_HEADERS"))
-            .map(|raw| parse_otlp_headers(&raw))
-            .unwrap_or_default();
+        let headers_read = read_otlp_headers(env.get(OTLP_HEADERS_SETTING));
+        let standard_common = env.get("OTEL_EXPORTER_OTLP_HEADERS");
+        let otlp_traces_headers = resolve_otlp_signal_headers(
+            &headers_read,
+            standard_common,
+            env.get(OtlpSignal::Traces.standard_headers_setting()),
+        );
+        let otlp_metrics_headers = resolve_otlp_signal_headers(
+            &headers_read,
+            standard_common,
+            env.get(OtlpSignal::Metrics.standard_headers_setting()),
+        );
+        let otlp_logs_headers = resolve_otlp_signal_headers(
+            &headers_read,
+            standard_common,
+            env.get(OtlpSignal::Logs.standard_headers_setting()),
+        );
+        let otlp_without_headers = headers_read.without_headers;
+        if !disable_telemetry {
+            if let Some(problem) = describe_unreadable_otlp_headers(&headers_read) {
+                warnings.push(problem);
+            }
+            if otlp_endpoint.is_some() {
+                let unexported: Vec<OtlpSignal> = OTLP_SIGNALS
+                    .into_iter()
+                    .filter(|signal| {
+                        let resolved = match signal {
+                            OtlpSignal::Traces => &otlp_traces_headers,
+                            OtlpSignal::Metrics => &otlp_metrics_headers,
+                            OtlpSignal::Logs => &otlp_logs_headers,
+                        };
+                        !exports_otlp_signal(&headers_read, resolved)
+                    })
+                    .collect();
+                if let Some(problem) = describe_signals_exported_without_a_header(&unexported) {
+                    warnings.push(problem);
+                }
+            }
+        }
+        let otlp_export_traces = !disable_telemetry
+            && otlp_endpoint.is_some()
+            && exports_otlp_signal(&headers_read, &otlp_traces_headers);
+        let otlp_export_metrics = !disable_telemetry
+            && otlp_endpoint.is_some()
+            && exports_otlp_signal(&headers_read, &otlp_metrics_headers);
+        let otlp_export_logs = !disable_telemetry
+            && otlp_endpoint.is_some()
+            && exports_otlp_signal(&headers_read, &otlp_logs_headers);
+        let otlp_headers: Vec<(String, String)> = headers_read
+            .headers
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let otlp_metric_export_interval = read_bounded_ms(
+            env.get("OTEL_METRIC_EXPORT_INTERVAL"),
+            DEFAULT_OTLP_METRICS_INTERVAL_MS,
+            1_000,
+            600_000,
+        );
+        let otlp_metric_export_timeout = read_bounded_ms(
+            env.get("OTEL_METRIC_EXPORT_TIMEOUT"),
+            DEFAULT_OTLP_METRICS_TIMEOUT_MS,
+            1_000,
+            300_000,
+        )
+        .min(otlp_metric_export_interval);
+        let otlp_metric_export_interval_ms = u64::try_from(otlp_metric_export_interval.as_millis())
+            .unwrap_or(DEFAULT_OTLP_METRICS_INTERVAL_MS);
+        let otlp_metric_export_timeout_ms = u64::try_from(otlp_metric_export_timeout.as_millis())
+            .unwrap_or(DEFAULT_OTLP_METRICS_TIMEOUT_MS);
+        let otlp_metrics_delta = env
+            .get_non_empty("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE")
+            .is_some_and(|pref| pref.trim().eq_ignore_ascii_case("delta"));
+        let otlp_traces_sample_ratio =
+            parse_trace_sample_ratio(env, "OPENTELEMETRY_TRACES_SAMPLE_RATIO", &mut warnings);
+        let prometheus_port = match read_prometheus_port(env.get(PROMETHEUS_PORT_SETTING)) {
+            Ok(Some(_port)) if disable_telemetry => {
+                warnings.push(NOT_SERVED_WITH_TELEMETRY_OFF.to_string());
+                None
+            }
+            Ok(port) => port,
+            Err(problem) => {
+                warnings.push(problem);
+                None
+            }
+        };
+        let prometheus_host = env
+            .get_non_empty("OTEL_EXPORTER_PROMETHEUS_HOST")
+            .unwrap_or_else(default_prometheus_host);
         let otlp_service_name = env
             .get_non_empty("OTEL_SERVICE_NAME")
             .or_else(|| env.get_non_empty("SERVICE_NAME"))
             .unwrap_or_else(default_otlp_service_name);
+        let runner_version = env
+            .get("APP_VERSION")
+            .filter(|version| !version.is_empty())
+            .map_or_else(default_runner_version, str::to_string);
+        let hostname = env
+            .get_non_empty("HOSTNAME")
+            .unwrap_or_else(|| "localhost".to_string());
+        let deployment_env = env
+            .get_non_empty("NODE_ENV")
+            .or_else(|| env.get_non_empty("ENVIRONMENT"));
+        let telemetry_resource = service_resource_attributes(
+            &otlp_service_name,
+            &runner_version,
+            deployment_env.as_deref(),
+            &hostname,
+            &|key| env.get(key).map(ToString::to_string),
+            &read_k8s_service_account_namespace,
+        );
+        let profiling = ProfilingConfig::build(
+            enable_profiling,
+            otlp_endpoint.as_deref(),
+            &headers_read.headers,
+            &read_standard_otlp_headers(standard_common),
+        );
+        if profiling.enabled && profiling.server_address.is_none() {
+            warnings.push(PROFILING_MISSING_ENDPOINT_WARNING.to_string());
+        }
 
         // Node's `parseRunnerSandboxConfigFromEnv`: parse all `ONEUPTIME_RUNNER_SANDBOX_*`
         // variables; an unrecognized mode falls back to host mode and warns.
@@ -571,10 +785,7 @@ impl RunnerConfig {
             is_global_runner,
             is_kubernetes_agent_mode,
             cluster_identifier,
-            runner_version: env
-                .get("APP_VERSION")
-                .filter(|version| !version.is_empty())
-                .map_or_else(default_runner_version, str::to_string),
+            runner_version,
             shared_runner_switch: js_trim(env.get("ONEUPTIME_RUNNER_SHARED").unwrap_or_default())
                 .to_lowercase()
                 == "true",
@@ -588,6 +799,21 @@ impl RunnerConfig {
             kubernetes_agent_chart_version,
             otlp_endpoint,
             otlp_headers,
+            otlp_traces_headers,
+            otlp_metrics_headers,
+            otlp_logs_headers,
+            otlp_without_headers,
+            otlp_export_traces,
+            otlp_export_metrics,
+            otlp_export_logs,
+            otlp_metric_export_interval_ms,
+            otlp_metric_export_timeout_ms,
+            otlp_metrics_delta,
+            otlp_traces_sample_ratio,
+            prometheus_port,
+            prometheus_host,
+            telemetry_resource,
+            profiling,
             disable_telemetry,
             otlp_service_name,
             github_api_url: default_github_api_url(),
@@ -595,13 +821,14 @@ impl RunnerConfig {
         })
     }
 
-    /// Whether OTLP self-telemetry export is active for this Runner.
+    /// Whether OTLP self-telemetry export is active for at least one signal on this Runner.
     pub fn otlp_telemetry_enabled(&self) -> bool {
         !self.disable_telemetry
             && self
                 .otlp_endpoint
                 .as_deref()
                 .is_some_and(|ep| !ep.is_empty())
+            && (self.otlp_export_traces || self.otlp_export_metrics || self.otlp_export_logs)
     }
 
     /// The certificates the Runner's own HTTPS clients trust: Node's
@@ -1177,23 +1404,6 @@ fn retry_after_from(body: &Value, header: Option<&str>) -> Option<Duration> {
         })
 }
 
-/// Parses comma-separated `key=value` OTLP headers (`OPENTELEMETRY_EXPORTER_OTLP_HEADERS`
-/// / `OTEL_EXPORTER_OTLP_HEADERS`).
-fn parse_otlp_headers(raw: &str) -> Vec<(String, String)> {
-    raw.split(',')
-        .filter_map(|pair| {
-            let (k, v) = pair.split_once('=')?;
-            let key = k.trim();
-            let val = v.trim();
-            if key.is_empty() {
-                None
-            } else {
-                Some((key.to_string(), val.to_string()))
-            }
-        })
-        .collect()
-}
-
 /// Computes the next `PollRunbookWork` sleep delay, mirroring Node's
 /// `PollRunbookWork.computeNextPollDelayMs`:
 /// - On failures: honors server `Retry-After` (capped at `MAX_RETRY_AFTER_MS`) + up to
@@ -1268,14 +1478,26 @@ fn encode_lower_hex(bytes: &[u8]) -> String {
 
 /// Optional OTLP HTTP/JSON self-telemetry exporter for the Runner
 /// (`OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT`),
-/// sending periodic Runner metrics to `/v1/metrics` and `runner.job` spans to
-/// `/v1/traces` without adding external OpenTelemetry SDK dependencies.
+/// sending periodic Runner metrics to `/v1/metrics`, `runner.job` & tracing spans
+/// to `/v1/traces`, and Runner logs to `/v1/logs` under Node's exact header,
+/// sampling, temporality, and resource settings (`#14100`).
 #[derive(Clone)]
 pub struct RunnerOtlpExporter {
     endpoint: String,
     service_name: String,
     runner_version: String,
-    headers: Vec<(String, String)>,
+    traces_headers: BTreeMap<String, String>,
+    metrics_headers: BTreeMap<String, String>,
+    logs_headers: BTreeMap<String, String>,
+    export_traces: bool,
+    export_metrics: bool,
+    export_logs: bool,
+    metric_export_interval: Duration,
+    export_timeout: Duration,
+    delta_metrics: bool,
+    trace_sample_ratio: f64,
+    resource: Vec<OtlpResourceAttribute>,
+    delta: Arc<tokio::sync::Mutex<DeltaTemporality>>,
     http: reqwest::Client,
 }
 
@@ -1286,62 +1508,113 @@ impl fmt::Debug for RunnerOtlpExporter {
             .field("endpoint", &self.endpoint)
             .field("service_name", &self.service_name)
             .field("runner_version", &self.runner_version)
-            .field("header_count", &self.headers.len())
+            .field("export_traces", &self.export_traces)
+            .field("export_metrics", &self.export_metrics)
+            .field("export_logs", &self.export_logs)
+            .field("delta_metrics", &self.delta_metrics)
+            .field("trace_sample_ratio", &self.trace_sample_ratio)
             .finish_non_exhaustive()
     }
 }
 
 impl RunnerOtlpExporter {
-    /// Builds an OTLP exporter when telemetry is enabled in `config`, or `None`
-    /// when `DISABLE_TELEMETRY=true` or no OTLP endpoint is configured.
+    /// Builds an OTLP exporter when at least one telemetry signal is enabled in
+    /// `config`, or `None` when `DISABLE_TELEMETRY=true`, no OTLP endpoint is
+    /// configured, or no signal has a header (nor `OPENTELEMETRY_EXPORTER_OTLP_HEADERS=none`).
     pub fn from_config(config: &RunnerConfig, roots: &TrustRoots) -> Option<Self> {
         if !config.otlp_telemetry_enabled() {
             return None;
         }
         let endpoint = config.otlp_endpoint.clone()?;
+        let export_timeout = Duration::from_millis(config.otlp_metric_export_timeout_ms);
         let tls = node_tls_config_with(CertificateCheck::Required, roots).ok();
         let http = tls
             .into_iter()
             .fold(reqwest::Client::builder(), |builder, tls| {
                 builder.use_preconfigured_tls(tls)
             })
-            .timeout(Duration::from_secs(10))
+            .timeout(export_timeout)
             .build()
             .ok()?;
+        let resource = if config.telemetry_resource.is_empty() {
+            vec![
+                OtlpResourceAttribute::string("service.name", &config.otlp_service_name),
+                OtlpResourceAttribute::string("service.version", &config.runner_version),
+            ]
+        } else {
+            config.telemetry_resource.clone()
+        };
         Some(Self {
             endpoint,
             service_name: config.otlp_service_name.clone(),
             runner_version: config.runner_version.clone(),
-            headers: config.otlp_headers.clone(),
+            traces_headers: config.otlp_traces_headers.clone(),
+            metrics_headers: config.otlp_metrics_headers.clone(),
+            logs_headers: config.otlp_logs_headers.clone(),
+            export_traces: config.otlp_export_traces,
+            export_metrics: config.otlp_export_metrics,
+            export_logs: config.otlp_export_logs,
+            metric_export_interval: Duration::from_millis(config.otlp_metric_export_interval_ms),
+            export_timeout,
+            delta_metrics: config.otlp_metrics_delta,
+            trace_sample_ratio: config.otlp_traces_sample_ratio,
+            resource,
+            delta: Arc::new(tokio::sync::Mutex::new(DeltaTemporality::default())),
             http,
         })
     }
 
-    /// Resolved OTLP metrics ingest URL (`{endpoint}/v1/metrics`).
-    pub fn metrics_url(&self) -> String {
-        if self.endpoint.ends_with("/v1/metrics") {
+    /// Periodic metrics export interval (`OTEL_METRIC_EXPORT_INTERVAL`).
+    pub fn metric_export_interval(&self) -> Duration {
+        self.metric_export_interval
+    }
+
+    /// Whether `/v1/traces` export is enabled.
+    pub fn exports_traces(&self) -> bool {
+        self.export_traces
+    }
+
+    /// Whether `/v1/metrics` export is enabled.
+    pub fn exports_metrics(&self) -> bool {
+        self.export_metrics
+    }
+
+    /// Whether `/v1/logs` export is enabled.
+    pub fn exports_logs(&self) -> bool {
+        self.export_logs
+    }
+
+    fn signal_url(&self, signal: OtlpSignal) -> String {
+        let suffix = signal.path_suffix();
+        if self.endpoint.ends_with(suffix) {
             self.endpoint.clone()
         } else {
-            format!("{}/v1/metrics", self.endpoint.trim_end_matches('/'))
+            format!("{}{suffix}", self.endpoint.trim_end_matches('/'))
         }
+    }
+
+    /// Resolved OTLP metrics ingest URL (`{endpoint}/v1/metrics`).
+    pub fn metrics_url(&self) -> String {
+        self.signal_url(OtlpSignal::Metrics)
     }
 
     /// Resolved OTLP traces ingest URL (`{endpoint}/v1/traces`).
     pub fn traces_url(&self) -> String {
-        if self.endpoint.ends_with("/v1/traces") {
-            self.endpoint.clone()
-        } else {
-            format!("{}/v1/traces", self.endpoint.trim_end_matches('/'))
-        }
+        self.signal_url(OtlpSignal::Traces)
     }
 
-    fn build_headers(&self) -> ReqwestHeaderMap {
+    /// Resolved OTLP logs ingest URL (`{endpoint}/v1/logs`).
+    pub fn logs_url(&self) -> String {
+        self.signal_url(OtlpSignal::Logs)
+    }
+
+    fn build_headers_for(&self, map: &BTreeMap<String, String>) -> ReqwestHeaderMap {
         let mut headers = ReqwestHeaderMap::new();
         headers.insert(
             REQWEST_CONTENT_TYPE,
             ReqwestHeaderValue::from_static("application/json"),
         );
-        for (k, v) in &self.headers {
+        for (k, v) in map {
             if let (Ok(name), Ok(val)) = (
                 ReqwestHeaderName::from_bytes(k.as_bytes()),
                 ReqwestHeaderValue::from_str(v),
@@ -1352,63 +1625,86 @@ impl RunnerOtlpExporter {
         headers
     }
 
+    fn resource_attributes_json(&self) -> Vec<Value> {
+        self.resource
+            .iter()
+            .map(OtlpResourceAttribute::to_otlp_json)
+            .collect()
+    }
+
+    fn should_sample_trace(&self) -> bool {
+        if self.trace_sample_ratio <= 0.0 {
+            false
+        } else if self.trace_sample_ratio >= 1.0 {
+            true
+        } else {
+            rand::thread_rng().gen::<f64>() < self.trace_sample_ratio
+        }
+    }
+
     /// Exports a single OTLP HTTP/JSON metrics snapshot for Runner self-telemetry.
     pub async fn export_metrics_once(
         &self,
         metrics: &RunnerMetricsState,
         uptime_seconds: f64,
     ) -> Result<(), String> {
+        if !self.export_metrics {
+            return Ok(());
+        }
         let now_nanos = Utc::now().timestamp_nanos_opt().unwrap_or(0).to_string();
         let active = metrics.active_jobs.load(Ordering::Relaxed);
         let completed = metrics.completed_jobs.load(Ordering::Relaxed);
         let failed = metrics.failed_jobs.load(Ordering::Relaxed);
+        let raw_metrics = vec![
+            json!({
+                "name": "oneuptime.runner.up",
+                "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": "1" }] }
+            }),
+            json!({
+                "name": "oneuptime.runner.uptime_seconds",
+                "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asDouble": uptime_seconds }] }
+            }),
+            json!({
+                "name": "oneuptime.runner.jobs.active",
+                "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": active.to_string() }] }
+            }),
+            json!({
+                "name": "oneuptime.runner.jobs.completed",
+                "sum": {
+                    "isMonotonic": true,
+                    "aggregationTemporality": 2,
+                    "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": completed.to_string() }]
+                }
+            }),
+            json!({
+                "name": "oneuptime.runner.jobs.failed",
+                "sum": {
+                    "isMonotonic": true,
+                    "aggregationTemporality": 2,
+                    "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": failed.to_string() }]
+                }
+            }),
+        ];
+        let metric_list = if self.delta_metrics {
+            let mut delta = self.delta.lock().await;
+            delta.deltas(raw_metrics, &now_nanos)
+        } else {
+            raw_metrics
+        };
         let payload = json!({
             "resourceMetrics": [{
-                "resource": {
-                    "attributes": [
-                        { "key": "service.name", "value": { "stringValue": self.service_name } },
-                        { "key": "service.version", "value": { "stringValue": self.runner_version } },
-                    ]
-                },
+                "resource": { "attributes": self.resource_attributes_json() },
                 "scopeMetrics": [{
                     "scope": { "name": "ou-runbook", "version": self.runner_version },
-                    "metrics": [
-                        {
-                            "name": "oneuptime.runner.up",
-                            "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": "1" }] }
-                        },
-                        {
-                            "name": "oneuptime.runner.uptime_seconds",
-                            "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asDouble": uptime_seconds }] }
-                        },
-                        {
-                            "name": "oneuptime.runner.jobs.active",
-                            "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": active.to_string() }] }
-                        },
-                        {
-                            "name": "oneuptime.runner.jobs.completed",
-                            "sum": {
-                                "isMonotonic": true,
-                                "aggregationTemporality": 2,
-                                "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": completed.to_string() }]
-                            }
-                        },
-                        {
-                            "name": "oneuptime.runner.jobs.failed",
-                            "sum": {
-                                "isMonotonic": true,
-                                "aggregationTemporality": 2,
-                                "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": failed.to_string() }]
-                            }
-                        }
-                    ]
+                    "metrics": metric_list
                 }]
             }]
         });
         let resp = self
             .http
             .post(self.metrics_url())
-            .headers(self.build_headers())
+            .timeout(self.export_timeout)
+            .headers(self.build_headers_for(&self.metrics_headers))
             .json(&payload)
             .send()
             .await
@@ -1422,7 +1718,8 @@ impl RunnerOtlpExporter {
         Ok(())
     }
 
-    /// Exports a single `runner.job` span to `/v1/traces` (`runner.job {job_kind}/{job_subtype}`).
+    /// Exports a single `runner.job` span to `/v1/traces` (`runner.job {job_kind}/{job_subtype}`),
+    /// respecting `OPENTELEMETRY_TRACES_SAMPLE_RATIO` and per-signal headers.
     #[allow(clippy::too_many_arguments)]
     pub async fn export_job_span(
         &self,
@@ -1434,6 +1731,9 @@ impl RunnerOtlpExporter {
         start_time: DateTime<Utc>,
         end_time: DateTime<Utc>,
     ) -> Result<(), String> {
+        if !self.export_traces || !self.should_sample_trace() {
+            return Ok(());
+        }
         let trace_id = {
             let bytes: [u8; 16] = rand::thread_rng().gen();
             encode_lower_hex(&bytes)
@@ -1454,12 +1754,7 @@ impl RunnerOtlpExporter {
         };
         let payload = json!({
             "resourceSpans": [{
-                "resource": {
-                    "attributes": [
-                        { "key": "service.name", "value": { "stringValue": self.service_name } },
-                        { "key": "service.version", "value": { "stringValue": self.runner_version } },
-                    ]
-                },
+                "resource": { "attributes": self.resource_attributes_json() },
                 "scopeSpans": [{
                     "scope": { "name": "ou-runbook", "version": self.runner_version },
                     "spans": [{
@@ -1483,7 +1778,8 @@ impl RunnerOtlpExporter {
         let resp = self
             .http
             .post(self.traces_url())
-            .headers(self.build_headers())
+            .timeout(self.export_timeout)
+            .headers(self.build_headers_for(&self.traces_headers))
             .json(&payload)
             .send()
             .await
@@ -1493,6 +1789,105 @@ impl RunnerOtlpExporter {
                 "OTLP traces endpoint answered HTTP {}",
                 resp.status().as_u16()
             ));
+        }
+        Ok(())
+    }
+
+    /// Exports a batch of [`OtlpLogRecord`] entries to `/v1/logs`.
+    pub async fn export_log_records(&self, records: &[OtlpLogRecord]) -> Result<(), String> {
+        if !self.export_logs || records.is_empty() {
+            return Ok(());
+        }
+        let payload = otlp_logs_request(
+            &self.resource,
+            "ou-runbook",
+            Some(env!("CARGO_PKG_VERSION")),
+            records,
+        );
+        let resp = self
+            .http
+            .post(self.logs_url())
+            .timeout(self.export_timeout)
+            .headers(self.build_headers_for(&self.logs_headers))
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "OTLP logs endpoint answered HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Exports one structured Runner log record to `/v1/logs`.
+    pub async fn export_log_event(
+        &self,
+        severity_number: u8,
+        severity_text: &'static str,
+        body: &str,
+        attributes: &[(&str, &str)],
+    ) -> Result<(), String> {
+        if !self.export_logs {
+            return Ok(());
+        }
+        let now_nanos = u128::try_from(Utc::now().timestamp_nanos_opt().unwrap_or(0)).unwrap_or(0);
+        let record = OtlpLogRecord {
+            time_unix_nano: now_nanos.to_string(),
+            severity_number,
+            severity_text,
+            body: body.to_string(),
+            attributes: attributes
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+            trace_id: None,
+            span_id: None,
+        };
+        self.export_log_records(&[record]).await
+    }
+
+    /// Drains and exports buffered tracing log records and spans captured by `collector`.
+    pub async fn flush_collector(&self, collector: &OwnTelemetryCollector) -> Result<(), String> {
+        if self.export_logs {
+            loop {
+                let batch = collector.drain_logs(OTLP_MAX_BATCH_SIZE);
+                if batch.is_empty() {
+                    break;
+                }
+                self.export_log_records(&batch).await?;
+            }
+        }
+        if self.export_traces {
+            loop {
+                let batch = collector.drain_spans(OTLP_MAX_BATCH_SIZE);
+                if batch.is_empty() {
+                    break;
+                }
+                let payload = otlp_spans_request(
+                    &self.resource,
+                    "ou-runbook",
+                    Some(env!("CARGO_PKG_VERSION")),
+                    &batch,
+                );
+                let resp = self
+                    .http
+                    .post(self.traces_url())
+                    .timeout(self.export_timeout)
+                    .headers(self.build_headers_for(&self.traces_headers))
+                    .json(&payload)
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if !resp.status().is_success() {
+                    return Err(format!(
+                        "OTLP traces endpoint answered HTTP {}",
+                        resp.status().as_u16()
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -4268,6 +4663,7 @@ pub struct RunnerRuntime {
     executor: Arc<RunnerStepExecutor>,
     metrics: Arc<RunnerMetricsState>,
     otlp_exporter: Option<RunnerOtlpExporter>,
+    telemetry_collector: Option<OwnTelemetryCollector>,
     /// The logs a raise for the global Runner reaches: this process's (`None`),
     /// or a test's.
     raised_logs: Option<LogLevelSwitch>,
@@ -4326,8 +4722,17 @@ impl RunnerRuntime {
             executor,
             metrics,
             otlp_exporter,
+            telemetry_collector: None,
             raised_logs: None,
         })
+    }
+
+    /// Attaches an [`OwnTelemetryCollector`] (typically installed into the process
+    /// tracing subscriber via `ou_runtime::init_tracing_with_collector`) so captured
+    /// Runner logs and spans are periodically flushed to OTLP `/v1/logs` and `/v1/traces`.
+    pub fn with_telemetry_collector(mut self, collector: OwnTelemetryCollector) -> Self {
+        self.telemetry_collector = Some(collector);
+        self
     }
 
     /// Applies the raises its heartbeats are answered with to `switch`'s logs
@@ -4397,36 +4802,107 @@ impl RunnerRuntime {
                 .await;
         });
 
+        // Optional dedicated Prometheus scrape endpoint (`OPENTELEMETRY_PROMETHEUS_PORT`,
+        // matching Node's `PrometheusMetricsEndpoint.ts` & `ou-app/src/own_telemetry.rs`).
+        let mut prometheus_task = match self.config.prometheus_port {
+            Some(port) if !self.config.disable_telemetry => {
+                let host = self.config.prometheus_host.as_str();
+                match TcpListener::bind((host, port)).await {
+                    Ok(prom_listener) => {
+                        let prom_router = Router::new()
+                            .route("/metrics", get(handle_prometheus_metrics))
+                            .with_state(self.metrics.clone());
+                        let mut prom_shutdown = shutdown_rx.clone();
+                        tracing::info!(
+                            target: OWN_TELEMETRY_INTERNAL_TARGET,
+                            %host,
+                            port,
+                            "serving Runner's own metrics for Prometheus at /metrics"
+                        );
+                        Some(tokio::spawn(async move {
+                            let _ = axum::serve(prom_listener, prom_router)
+                                .with_graceful_shutdown(async move {
+                                    wait_for_shutdown(&mut prom_shutdown).await;
+                                })
+                                .await;
+                        }))
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            target: OWN_TELEMETRY_INTERNAL_TARGET,
+                            "{}",
+                            describe_serve_failure(port, &err)
+                        );
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+
+        if self.config.profiling.enabled {
+            if let Some(ref server_address) = self.config.profiling.server_address {
+                tracing::warn!(
+                    target: OWN_TELEMETRY_INTERNAL_TARGET,
+                    server_address = %server_address,
+                    "Profiling enabled for service: {} -> {}, but the native continuous profiler is unavailable in the Rust Runner build. Continuing without profiling.",
+                    self.config.otlp_service_name,
+                    server_address
+                );
+            }
+        }
+
         let standing = self.executor.standing.clone();
 
-        // Optional OTLP periodic metrics exporter task (Finding 9).
+        // Optional OTLP periodic metrics & collector log/span exporter task (#14100).
         let otlp_metrics_task = self.otlp_exporter.clone().map(|exporter| {
             let metrics = self.metrics.clone();
+            let collector = self.telemetry_collector.clone();
             let mut otlp_shutdown = shutdown_rx.clone();
             tokio::spawn(async move {
-                let mut ticker =
-                    tokio::time::interval(Duration::from_secs(DEFAULT_OTLP_METRICS_INTERVAL_SECS));
-                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                let mut metrics_ticker = tokio::time::interval(exporter.metric_export_interval());
+                metrics_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 // First tick waits one interval so startup work isn't blocked.
-                ticker.tick().await;
+                metrics_ticker.tick().await;
+                let mut collector_ticker = tokio::time::interval(OTLP_LOG_SPAN_FLUSH_INTERVAL);
+                collector_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 let mut last_err: Option<String> = None;
                 loop {
                     tokio::select! {
                         biased;
-                        _ = wait_for_shutdown(&mut otlp_shutdown) => break,
-                        _ = ticker.tick() => {
+                        _ = wait_for_shutdown(&mut otlp_shutdown) => {
+                            // Final flush on shutdown (matching Node's GracefulShutdown OTLP flush).
+                            let uptime = started_at.elapsed().as_secs_f64();
+                            if let Err(err) = exporter.export_metrics_once(&metrics, uptime).await {
+                                tracing::warn!(target: OWN_TELEMETRY_INTERNAL_TARGET, error = %err, "Runner final OTLP metrics flush failed");
+                            }
+                            if let Some(ref collector) = collector {
+                                if let Err(err) = exporter.flush_collector(collector).await {
+                                    tracing::warn!(target: OWN_TELEMETRY_INTERNAL_TARGET, error = %err, "Runner final OTLP logs/traces flush failed");
+                                }
+                            }
+                            break;
+                        }
+                        _ = metrics_ticker.tick() => {
                             let uptime = started_at.elapsed().as_secs_f64();
                             match exporter.export_metrics_once(&metrics, uptime).await {
                                 Ok(()) => {
                                     if last_err.take().is_some() {
-                                        tracing::info!("Runner OTLP metrics export recovered.");
+                                        tracing::info!(target: OWN_TELEMETRY_INTERNAL_TARGET, "Runner OTLP metrics export recovered.");
                                     }
                                 }
                                 Err(err) => {
                                     if last_err.as_deref() != Some(err.as_str()) {
-                                        tracing::warn!(error = %err, "Runner OTLP metrics export failed");
+                                        tracing::warn!(target: OWN_TELEMETRY_INTERNAL_TARGET, error = %err, "Runner OTLP metrics export failed");
                                         last_err = Some(err);
                                     }
+                                }
+                            }
+                        }
+                        _ = collector_ticker.tick(), if collector.is_some() => {
+                            if let Some(ref collector) = collector {
+                                if let Err(err) = exporter.flush_collector(collector).await {
+                                    tracing::debug!(target: OWN_TELEMETRY_INTERNAL_TARGET, error = %err, "Runner OTLP logs/traces flush failed");
                                 }
                             }
                         }
@@ -4533,6 +5009,9 @@ impl RunnerRuntime {
                     None => {
                         if let Some(task) = otlp_metrics_task {
                             task.abort();
+                        }
+                        if let Some(prom_task) = prometheus_task {
+                            prom_task.abort();
                         }
                         remove_step_dirs(&self.config.temp_dir);
                         if tokio::time::timeout(
@@ -4739,11 +5218,41 @@ impl RunnerRuntime {
                                                         .await
                                                     {
                                                         tracing::debug!(
+                                                            target: OWN_TELEMETRY_INTERNAL_TARGET,
                                                             job_id = %job_id_str,
                                                             error = %err,
                                                             "Runner OTLP span export failed"
                                                         );
                                                     }
+                                                    let (sev_num, sev_txt, msg) = if outcome == "success" {
+                                                        (
+                                                            9u8,
+                                                            "INFO",
+                                                            format!("Runner completed runbook/{subtype} job {job_id_str}"),
+                                                        )
+                                                    } else {
+                                                        (
+                                                            17u8,
+                                                            "ERROR",
+                                                            format!(
+                                                                "Runner failed runbook/{subtype} job {job_id_str}: {}",
+                                                                err_msg.as_deref().unwrap_or("Runner job failed")
+                                                            ),
+                                                        )
+                                                    };
+                                                    let _ = exporter
+                                                        .export_log_event(
+                                                            sev_num,
+                                                            sev_txt,
+                                                            &msg,
+                                                            &[
+                                                                ("job.kind", "runbook"),
+                                                                ("job.subtype", subtype.as_str()),
+                                                                ("runner.job.id", job_id_str.as_str()),
+                                                                ("runner.job.outcome", outcome),
+                                                            ],
+                                                        )
+                                                        .await;
                                                 }
                                             }
                                             .instrument(span),
@@ -4860,8 +5369,23 @@ impl RunnerRuntime {
             }
         }
 
-        if let Some(task) = otlp_metrics_task {
-            task.abort();
+        if let Some(mut task) = otlp_metrics_task {
+            if tokio::time::timeout(Duration::from_millis(METRICS_SERVER_DRAIN_MS), &mut task)
+                .await
+                .is_err()
+            {
+                task.abort();
+            }
+        }
+        if let Some(ref mut prom_task) = prometheus_task {
+            if tokio::time::timeout(Duration::from_millis(METRICS_SERVER_DRAIN_MS), prom_task)
+                .await
+                .is_err()
+            {
+                if let Some(t) = prometheus_task.take() {
+                    t.abort();
+                }
+            }
         }
         // Every step's secrets go at the stop, a step's still running too.
         remove_step_dirs(&self.config.temp_dir);
