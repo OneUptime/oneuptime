@@ -51,8 +51,8 @@ use ou_db_pg::{
     find_table, AccessChangeRelay, CarryForward, CreateBy, DbError, FailedStatement, HookContext,
     HookRegistryError, InteractionProps, MarkingRealtimeEmitter, ModelEventEmitters, ModelHooks,
     OnCreate, OnUpdate, PermissionRefreshRelay, PgExecutor, PgHookRegistry, PgRow, PgService,
-    PgServiceConfig, RbacEngine, ReadReplicaRouter, RealtimeEventEmitter, SqlxPgExecutor, UpdateBy,
-    WorkflowTriggerEmitter, WorkspaceMessagingRelay,
+    PgServiceConfig, RbacEngine, ReadReplicaRouter, RealtimeEventEmitter, RehashOnUse,
+    SqlxPgExecutor, UpdateBy, WorkflowTriggerEmitter, WorkspaceMessagingRelay,
 };
 use ou_domain_core::hooks::ProjectBillingConfig;
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
@@ -1790,6 +1790,9 @@ pub struct AppDatabase {
     /// Per-project activation milestone recorder shared across PG hooks, ClickHouse ingest,
     /// identity invitations, on-call execution, and subscribers (`#14805`).
     milestones: Arc<ProjectMilestones>,
+    /// Process-wide `RehashOnUse` tracker shared by credential verifiers during
+    /// `ENCRYPTION_SECRET` rotation.
+    rehash_on_use: Arc<RehashOnUse>,
 }
 
 impl AppDatabase {
@@ -1854,6 +1857,11 @@ impl AppDatabase {
         };
         let encryption_secret = keys::encryption_secret(env);
         let previous_encryption_secret = env.previous_encryption_secret();
+        let rehash_on_use = Arc::new(RehashOnUse::new(
+            datastores.postgres.clone(),
+            &encryption_secret,
+            previous_encryption_secret.as_deref(),
+        ));
         let mut hooks = PgHookRegistry::new();
         let workflow = workflow_hook_deps(env, &datastores.postgres);
         let message_limits = Arc::new(MessageLimits::new(
@@ -2082,7 +2090,13 @@ impl AppDatabase {
             payg_admission,
             saas_analytics,
             milestones,
+            rehash_on_use,
         })
+    }
+
+    /// Process-wide [`RehashOnUse`] tracker for `ENCRYPTION_SECRET` key rotation.
+    pub fn rehash_on_use(&self) -> Arc<RehashOnUse> {
+        Arc::clone(&self.rehash_on_use)
     }
 
     /// Shared server-side product analytics, outbound marketing event dispatcher, and

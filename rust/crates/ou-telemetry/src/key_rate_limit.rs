@@ -12,8 +12,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use fred::prelude::{Client, ClientLike, LuaInterface};
 use parking_lot::Mutex;
+use rand::Rng;
+use sha1::{Digest, Sha1};
 
 use crate::auth::{RpmDecision, RpmRateLimiter};
 use crate::wall_clock::{SystemWallClock, WallClock};
@@ -86,10 +89,14 @@ pub fn key_rate_retry_after_seconds(now_ms: u64, random: f64) -> u64 {
     until_window_end.div_ceil(1000).max(1) + jitter
 }
 
-/// The per-key ceiling counted on the App's Valkey client.
+/// The per-key ceiling counted on the App's Valkey client, using Node's exact
+/// atomic `INCRBY` + `EXPIRE` Lua script (`EVALSHA` with `NOSCRIPT` fallback).
+/// Fails open (`RpmDecision::CounterUnavailable`) when Valkey is unreachable.
 pub struct ValkeyRpmLimiter {
     client: Client,
     clock: Arc<dyn WallClock>,
+    script_sha: String,
+    jitter_max_seconds: u64,
 }
 
 impl fmt::Debug for ValkeyRpmLimiter {
@@ -100,38 +107,65 @@ impl fmt::Debug for ValkeyRpmLimiter {
 
 impl ValkeyRpmLimiter {
     /// The ceiling counted on `client` (`ValkeyCacheBackend::client`), by
-    /// the system's clock.
+    /// the system's clock with Node's default jitter (`0..=15s`).
     pub fn new(client: Client) -> Self {
         Self::with_clock(client, Arc::new(SystemWallClock))
     }
 
-    /// The ceiling counted on `client`, by `clock`.
+    /// The ceiling counted on `client`, by `clock`, with Node's default jitter (`0..=15s`).
     pub fn with_clock(client: Client, clock: Arc<dyn WallClock>) -> Self {
-        Self { client, clock }
+        let script_sha = hex::encode(Sha1::digest(KEY_RATE_SCRIPT.as_bytes()));
+        Self {
+            client,
+            clock,
+            script_sha,
+            jitter_max_seconds: RETRY_AFTER_JITTER_MAX_SECONDS,
+        }
     }
-}
 
-#[async_trait]
-impl RpmRateLimiter for ValkeyRpmLimiter {
-    /// Node's `consume`: no ceiling admits the request uncounted; a client
-    /// not connected cannot count it, nor can a counter that fails, which
-    /// is said once a minute.
-    async fn consume(&self, ingestion_key_id: &str, limit_per_minute: u64) -> RpmDecision {
+    /// The ceiling counted on `client` with explicit max jitter seconds (`0` for
+    /// deterministic tests).
+    pub fn with_jitter(client: Client, jitter_max_seconds: u64) -> Self {
+        let mut limiter = Self::new(client);
+        limiter.jitter_max_seconds = jitter_max_seconds;
+        limiter
+    }
+
+    fn retry_after_seconds(&self, now_ms: u64) -> u64 {
+        let until_window_end = KEY_RATE_WINDOW_MS - now_ms % KEY_RATE_WINDOW_MS;
+        let base = until_window_end.div_ceil(1000).max(1);
+        let jitter = if self.jitter_max_seconds > 0 {
+            rand::thread_rng().gen_range(0..=self.jitter_max_seconds)
+        } else {
+            0
+        };
+        base.saturating_add(jitter)
+    }
+
+    async fn consume_at_ms(
+        &self,
+        ingestion_key_id: &str,
+        limit_per_minute: u64,
+        now_ms: u64,
+    ) -> RpmDecision {
         if limit_per_minute == 0 {
             return RpmDecision::Allowed;
         }
         if !self.client.is_connected() {
             return RpmDecision::CounterUnavailable;
         }
-        let counter = key_rate_counter(ingestion_key_id, self.clock.now_ms());
-        let raised: Result<i64, fred::error::Error> = self
+        let keys = vec![key_rate_counter(ingestion_key_id, now_ms)];
+        let args = vec!["1".to_string(), KEY_RATE_TTL_SECONDS.to_string()];
+        let raised: Result<i64, fred::error::Error> = match self
             .client
-            .eval(
-                KEY_RATE_SCRIPT,
-                vec![counter],
-                vec!["1".to_string(), KEY_RATE_TTL_SECONDS.to_string()],
-            )
-            .await;
+            .evalsha::<i64, _, _, _>(&self.script_sha, keys.clone(), args.clone())
+            .await
+        {
+            Err(err) if err.details().contains("NOSCRIPT") => {
+                self.client.eval(KEY_RATE_SCRIPT, keys, args).await
+            }
+            other => other,
+        };
         let total = match raised {
             Ok(total) => total,
             Err(err) => {
@@ -146,15 +180,36 @@ impl RpmRateLimiter for ValkeyRpmLimiter {
         let limit = i64::try_from(limit_per_minute).unwrap_or(i64::MAX);
         if total > limit {
             RpmDecision::RateLimited {
-                retry_after_seconds: key_rate_retry_after_seconds(
-                    self.clock.now_ms(),
-                    rand::random(),
-                ),
+                retry_after_seconds: self.retry_after_seconds(now_ms),
                 first_in_window: total == limit.saturating_add(1),
             }
         } else {
             RpmDecision::Allowed
         }
+    }
+
+    /// Consumes 1 request at `now` (exposed for deterministic window testing).
+    pub async fn consume_at(
+        &self,
+        ingestion_key_id: &str,
+        limit_per_minute: u64,
+        now: DateTime<Utc>,
+    ) -> RpmDecision {
+        let now_ms = u64::try_from(now.timestamp_millis().max(0)).unwrap_or(0);
+        self.consume_at_ms(ingestion_key_id, limit_per_minute, now_ms)
+            .await
+    }
+}
+
+#[async_trait]
+impl RpmRateLimiter for ValkeyRpmLimiter {
+    /// Node's `consume`: no ceiling admits the request uncounted; a client
+    /// not connected cannot count it, nor can a counter that fails, which
+    /// is said once a minute.
+    async fn consume(&self, ingestion_key_id: &str, limit_per_minute: u64) -> RpmDecision {
+        let now_ms = self.clock.now_ms();
+        self.consume_at_ms(ingestion_key_id, limit_per_minute, now_ms)
+            .await
     }
 }
 
