@@ -162,22 +162,19 @@ async fn a_store_is_scanned_and_checked_now_when_something_scans_it() -> TestRes
         vec![json!({ "projectId": platform.project })]
     );
 
-    // A cloud's store is not read again here, and says so.
+    // A cloud's store queues a read of its connection alongside project evaluation.
     let (status, answer) = platform
         .post_api(&ada, &format!("/data-store/{bucket}/check-now"), json!({}))
         .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(
-        answer["error"]
-            .as_str()
-            .unwrap_or_default()
-            .starts_with("OneUptime does not read cloud accounts"),
-        "{answer}"
+    assert_eq!((status, answer), (StatusCode::OK, json!({})));
+    assert_eq!(
+        platform.take_jobs("DataSecurity:ReadConnection").await?,
+        vec![json!({ "projectId": platform.project, "cloudConnectionId": connection.to_string() })]
     );
-    assert!(platform
-        .take_jobs("DataSecurity:EvaluateProject")
-        .await?
-        .is_empty());
+    assert_eq!(
+        platform.take_jobs("DataSecurity:EvaluateProject").await?,
+        vec![json!({ "projectId": platform.project })]
+    );
 
     platform
         .run(&[&format!(

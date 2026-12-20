@@ -851,6 +851,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         .merge(crate::data_observability::lineage::routes::routes())
         // -- DataSecurityAPI --
         .merge(crate::data_security::routes::routes())
+        .merge(crate::data_security::response::routes::router())
         .route(
             "/data-security/audit-evidence/{action}",
             refusing_actions(MethodFilter::POST, &AUDIT_EVIDENCE_ACTIONS),
@@ -3949,10 +3950,8 @@ static IMPACT_ASSESSMENT_ACTIONS: [(&str, Unserved); 2] =
     [("draft", DS_OPERATE), ("edit", DS_OPERATE)];
 
 /// `/data-store/:id/:action`.
-static DATA_STORE_ACTIONS: [(&str, Unserved); 4] = [
+static DATA_STORE_ACTIONS: [(&str, Unserved); 2] = [
     ("draft-record", DS_OPERATE),
-    ("respond", DS_OPERATE),
-    ("response-actions", DS_READ),
     ("impact-assessment", DS_READ_ISSUES),
 ];
 
@@ -3978,10 +3977,9 @@ const DS_FIX_WITH_AI: Unserved = Unserved::thrown(
 );
 
 /// `/data-security-issue/:id/:action`.
-static DATA_SECURITY_ISSUE_ACTIONS: [(&str, Unserved); 6] = [
+static DATA_SECURITY_ISSUE_ACTIONS: [(&str, Unserved); 5] = [
     ("explain", DS_READ_ISSUES),
     ("analysis", DS_READ_ISSUES),
-    ("containment", DS_READ_ISSUES),
     ("code-fix", DS_READ_ISSUES),
     ("fix-with-ai", DS_FIX_WITH_AI),
     ("fix-plan", DS_WORK_ISSUES),

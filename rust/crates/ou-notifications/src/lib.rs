@@ -85,13 +85,13 @@ pub mod workspace_user_groups;
 pub use account_mailer::NotificationAccountMailer;
 pub use email::{
     build_mime_message, format_mailbox, send_broadcast_email, send_even_without_images,
-    send_even_without_images_linking, sign_aws_sigv4, verify_amazon_sns_event,
-    verify_mailgun_event, verify_postmark_event, verify_resend_event, verify_sendgrid_event,
-    AmazonSesTransport, BroadcastEmailSummary, EmailError, EmailEventVerification,
-    EmailFileAttachment, EmailMessage, EmailSendResult, HttpMailApi, InlineImageRefusal,
-    MailTransport, MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
-    SendGridTransport, SmtpAuth, SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService, SmtpRetries,
-    SmtpTlsMode, SmtpTransport,
+    send_even_without_images_linking, sign_aws_sigv4, sign_aws_sigv4_with_headers,
+    verify_amazon_sns_event, verify_mailgun_event, verify_postmark_event, verify_resend_event,
+    verify_sendgrid_event, AmazonSesTransport, BroadcastEmailSummary, EmailError,
+    EmailEventVerification, EmailFileAttachment, EmailMessage, EmailSendResult, HttpMailApi,
+    InlineImageRefusal, MailTransport, MailgunTransport, MicrosoftGraphTransport,
+    PostmarkTransport, ResendTransport, SendGridTransport, SmtpAuth, SmtpOAuthConfig,
+    SmtpOAuthGrant, SmtpOAuthService, SmtpRetries, SmtpTlsMode, SmtpTransport,
 };
 pub use messaging_push::{
     build_expo_message_json, build_vapid_authorization, can_transition_whatsapp_status,
