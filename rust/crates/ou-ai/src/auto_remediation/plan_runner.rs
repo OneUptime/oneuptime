@@ -909,9 +909,25 @@ async fn settle(
     }
     match runbook {
         Some(runbook) => {
-            let markdown =
-                proposed_feed_markdown(fix, &runbook.snapshot_name(), proposal_note.as_deref());
-            say(remediation, fix, FixNote::told(markdown)).await;
+            let runbook_name = runbook.snapshot_name();
+            let markdown = proposed_feed_markdown(fix, &runbook_name, proposal_note.as_deref());
+            let blocks = super::chat_message::get_proposal_blocks(
+                &remediation.pool,
+                fix,
+                None,
+                None,
+                Some((runbook.id, &runbook_name)),
+                track_record.as_ref(),
+                remediation.dashboard_url.as_deref(),
+                &remediation.product_name,
+            )
+            .await;
+            say(
+                remediation,
+                fix,
+                FixNote::told(markdown).with_fix_message(fix.id, blocks),
+            )
+            .await;
         }
         None if is_quiet_when_none => {}
         None => {
@@ -1199,9 +1215,25 @@ async fn start_picked_runbook(
         )
         .await?
         {
-            let markdown =
-                proposed_feed_markdown(fix, &runbook.snapshot_name(), Some(NOT_STARTED_NOTE));
-            say(remediation, fix, FixNote::told(markdown)).await;
+            let runbook_name = runbook.snapshot_name();
+            let markdown = proposed_feed_markdown(fix, &runbook_name, Some(NOT_STARTED_NOTE));
+            let blocks = super::chat_message::get_proposal_blocks(
+                &remediation.pool,
+                fix,
+                None,
+                None,
+                Some((runbook.id, &runbook_name)),
+                track_record,
+                remediation.dashboard_url.as_deref(),
+                &remediation.product_name,
+            )
+            .await;
+            say(
+                remediation,
+                fix,
+                FixNote::told(markdown).with_fix_message(fix.id, blocks),
+            )
+            .await;
         }
         return Ok(PickedStart::Settled);
     };

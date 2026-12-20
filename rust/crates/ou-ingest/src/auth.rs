@@ -1823,6 +1823,17 @@ impl JobEnqueuer for MemoryJobEnqueuer {
                 return Ok(None);
             }
         }
+        if let Some(ref wkey) = job.waiting_dedup_key {
+            let mut jobs = self.jobs.lock();
+            if let Some(existing) = jobs.iter_mut().find(|j| {
+                j.queue == job.queue && j.waiting_dedup_key.as_deref() == Some(wkey.as_str())
+            }) {
+                existing.payload = job.payload.clone();
+                existing.priority = existing.priority.max(job.priority);
+                existing.delay = existing.delay.min(job.delay);
+                return Ok(Some(0));
+            }
+        }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst) as i64;
         self.jobs.lock().push(job.clone());
         Ok(Some(id))

@@ -13,14 +13,15 @@ pub mod rooms;
 pub mod server;
 
 pub use access::{
-    AccessChange, AccessChangeEnvelope, AudienceQuery, AuthProviderError, HandshakeAuthResult,
-    HandshakeCredentials, ManualRealtimeClock, PostmortemAccess, RealtimeAudience,
-    RealtimeAuthProvider, RealtimeClock, RealtimeJoinAccess, RealtimeReader,
-    RealtimeReaderIdentity, RealtimeReaders, RealtimeSessions, RealtimeSocketSession, SessionFacts,
-    SessionLengthRule, SessionLengths, SystemRealtimeClock, ACCESS_CHANGES_CHANNEL,
-    AUDIENCE_MAX_RUNNING, AUDIENCE_MAX_RUNNING_PER_PROJECT, DEFAULT_SESSION_IDLE_TIMEOUT_MS,
-    MAX_SESSIONS_PER_MESSAGE, READER_CACHE_MAX_ENTRIES, READER_CACHE_TTL_MS,
-    SESSION_ENDED_MEMORY_MS, SESSION_MAX_ENDED_ENTRIES, SESSION_RENEWAL_NOTICE_MS,
+    AccessChange, AccessChangeEnvelope, AnalyticsReadScope, AnalyticsRealtimeAccess, AudienceQuery,
+    AuthProviderError, HandshakeAuthResult, HandshakeCredentials, ManualRealtimeClock,
+    PostmortemAccess, RealtimeAudience, RealtimeAuthProvider, RealtimeClock, RealtimeJoinAccess,
+    RealtimeReader, RealtimeReaderIdentity, RealtimeReaders, RealtimeSessions,
+    RealtimeSocketSession, SessionFacts, SessionLengthRule, SessionLengths, SystemRealtimeClock,
+    ACCESS_CHANGES_CHANNEL, AUDIENCE_MAX_RUNNING, AUDIENCE_MAX_RUNNING_PER_PROJECT,
+    DEFAULT_SESSION_IDLE_TIMEOUT_MS, MAX_SESSIONS_PER_MESSAGE, READER_CACHE_MAX_ENTRIES,
+    READER_CACHE_TTL_MS, SESSION_ENDED_MEMORY_MS, SESSION_MAX_ENDED_ENTRIES,
+    SESSION_RENEWAL_NOTICE_MS,
 };
 pub use bus::{
     tag_of, waiting_events, ActiveRoomRegistry, BatchKey, ClusterMessage, EngineAnswer,
@@ -40,7 +41,8 @@ pub use collaborative_document::{
 };
 pub use events::{
     realtime_events_on, sends_realtime_event, ReadersBeforeWrite, RealtimeEventsOn,
-    RealtimeModelEventEmitter, BEFORE_WRITE_DECISION_TIMEOUT, REALTIME_EVENT_MODELS,
+    RealtimeModelEventEmitter, ANALYTICS_REALTIME_EVENT_MODELS, BEFORE_WRITE_DECISION_TIMEOUT,
+    REALTIME_EVENT_MODELS,
 };
 pub use postmortem::{
     adds_content, adds_content_beyond, empty_note_document, is_known_to_document,

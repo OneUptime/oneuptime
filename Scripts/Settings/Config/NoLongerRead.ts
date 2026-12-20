@@ -38,24 +38,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.4.0",
     },
     {
-      name: "INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR",
-      why: "OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).",
-      lastShippedIn: "18.7.0",
-      helm: ["incomingRequests.maxPendingRequestsPerMonitor"],
-    },
-    {
-      name: "INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR",
-      why: "OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).",
-      lastShippedIn: "18.7.0",
-      helm: ["incomingRequests.maxPendingMegabytesPerMonitor"],
-    },
-    {
-      name: "INCOMING_REQUEST_MAX_REQUESTS_PER_JOB",
-      why: "OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207).",
-      lastShippedIn: "18.7.0",
-      helm: ["incomingRequests.maxRequestsPerJob"],
-    },
-    {
       name: "AIRTABLE_API_KEY",
       why: "Nothing in OneUptime uses Airtable.",
       lastShippedIn: "18.7.0",
@@ -164,18 +146,8 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       shipped: ["SendGrid"],
     },
     {
-      name: "INCOMING_REQUEST_INGEST_COALESCE_ENABLED",
-      why: "OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS",
       why: "OneUptime does not space out the writes of an unchanged probe result yet (#14693).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "MONITOR_SWEEP_INLINE_ONLY",
-      why: "OneUptime checks the monitors a sweep finds inside the sweep job itself, so there is no fan-out to turn off.",
       lastShippedIn: "18.7.0",
     },
     {
@@ -442,45 +414,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
       helm: ["billing.telemetry.averageSpanRowSizeInBytes"],
       shipped: ["1024"],
-    },
-    {
-      name: "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT",
-      why: "OneUptime does not post new projects to this Slack webhook yet (#14691).",
-      lastShippedIn: "18.7.0",
-      helm: ["notifications.webhooks.slack.onCreateProject"],
-    },
-    {
-      name: "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER",
-      why: "OneUptime does not post new users to this Slack webhook yet (#14691).",
-      lastShippedIn: "18.7.0",
-      helm: ["notifications.webhooks.slack.onCreateUser"],
-    },
-    {
-      name: "NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT",
-      why: "OneUptime does not post deleted projects to this Slack webhook yet (#14691).",
-      lastShippedIn: "18.7.0",
-      helm: ["notifications.webhooks.slack.onDeleteProject"],
-    },
-    {
-      name: "NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK",
-      why: "OneUptime does not post feedback on its AI answers to this Slack webhook yet (#14691).",
-      lastShippedIn: "18.7.0",
-      helm: ["notifications.webhooks.slack.onAiFeedback"],
-    },
-    {
-      name: "OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL",
-      why: "OneUptime records the deployment reports self-hosted installations send, and does not forward them to this address yet (#14695).",
-      lastShippedIn: "18.7.0",
-      helm: ["openSourceDeployment.webhookUrl"],
-    },
-    {
-      name: "GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET",
-      why: "OneUptime does not send billing conversions to Google Analytics yet (#14695).",
-      lastShippedIn: "18.7.0",
-      helm: [
-        "analytics.googleAnalytics.measurementProtocolApiSecret",
-        "analytics.googleAnalytics.existingSecret.name",
-      ],
     },
     {
       name: "REDIS_IP_FAMILY",

@@ -41,6 +41,7 @@ use super::breakers::{
     find_round_holding_cluster, find_round_holding_resource, get_cluster_breaker_state,
     get_resource_breaker_state, get_rule_breaker_state, RoundReference,
 };
+use super::chat_message;
 use super::cloud_dry_run;
 use super::command_plan::{
     CommandPlan, CommandRunStatus, CommandStepType, PlanCommand, PlanExecutionStatus,
@@ -1138,33 +1139,138 @@ async fn settle_proposed_for_approval(
         return Ok(());
     }
 
-    // Background dry runs for any CloudResourceCommand steps.
-    cloud_dry_run::start_for_proposed_plan(pool, fix.id, Some(&plan));
+    announce_proposed_plan(services, fix, &plan, Some(target_label), false).await;
+    Ok(())
+}
 
-    let ai_name = services.ai_name();
-    let count_text = format!("{} command(s)", plan.commands.len());
-    let text = FeedMarkdown::template(
-        &[
-            "⚡ **",
-            " proposes a command fix on ",
-            "** (",
-            "). Review it on the Remediation card: nothing runs until someone approves it.",
-        ],
-        &[
-            MarkdownArg::Text(&ai_name),
-            MarkdownArg::Text(target_label),
-            MarkdownArg::Text(&count_text),
-        ],
+/// Announces a proposed `CommandPlan` on its incident/alert feed and in its Slack/Microsoft Teams
+/// channels with approval buttons (`RemediationExecutionRunner.announceProposedPlan`, `#15545`,
+/// `#14886`), starts background cloud dry runs, and triggers lasting GitOps fixes if applicable.
+pub async fn announce_proposed_plan(
+    services: &RemediationServices,
+    fix: &Suggestion,
+    plan: &CommandPlan,
+    target_label: Option<&str>,
+    is_proposed_by_workflow: bool,
+) {
+    // Background dry runs for any CloudResourceCommand steps.
+    cloud_dry_run::start_for_proposed_plan(&services.pool, fix.id, Some(plan));
+
+    let text =
+        describe_proposed_plan_for_feed(services, fix, plan, target_label, is_proposed_by_workflow);
+    let blocks = chat_message::get_proposal_blocks(
+        &services.pool,
+        fix,
+        Some(plan),
+        None,
+        None,
+        None,
+        services.dashboard_url.as_deref(),
+        &services.product_name,
     )
-    .into_string();
-    say(services, fix, FixNote::told(text).in_color(INDIGO_500)).await;
+    .await;
+    say(
+        services,
+        fix,
+        FixNote::told(text)
+            .in_color(INDIGO_500)
+            .with_fix_message(fix.id, blocks),
+    )
+    .await;
 
     let mut refreshed_fix = fix.clone();
     refreshed_fix.command_plan = Some(plan.to_json());
     for cmd in &plan.commands {
         let _ = lasting_fix::for_temporary_mutation(services, &refreshed_fix, cmd).await;
     }
-    Ok(())
+}
+
+fn describe_openstack_reach_for_feed(commands: &[PlanCommand]) -> String {
+    let mut instances: u64 = 0;
+    let mut project_ids: HashSet<String> = HashSet::new();
+    let mut has_changes = false;
+    for cmd in commands {
+        let Some(reach) = cmd.reach.as_ref() else {
+            continue;
+        };
+        if reach.get("kind").and_then(Value::as_str) != Some("changes") {
+            continue;
+        }
+        has_changes = true;
+        instances += reach
+            .get("instanceCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if let Some(projects) = reach.get("projects").and_then(Value::as_array) {
+            for p in projects {
+                if let Some(id) = p.get("id").and_then(Value::as_str) {
+                    project_ids.insert(id.to_owned());
+                }
+            }
+        }
+    }
+    if !has_changes {
+        return String::new();
+    }
+    let inst_word = if instances == 1 {
+        "instance"
+    } else {
+        "instances"
+    };
+    let proj_count = project_ids.len();
+    let proj_word = if proj_count == 1 {
+        "project"
+    } else {
+        "projects"
+    };
+    format!(" It changes {instances} {inst_word} in {proj_count} {proj_word}.")
+}
+
+fn describe_proposed_plan_for_feed(
+    services: &RemediationServices,
+    fix: &Suggestion,
+    plan: &CommandPlan,
+    target_label: Option<&str>,
+    is_proposed_by_workflow: bool,
+) -> String {
+    let reach = describe_openstack_reach_for_feed(&plan.commands);
+    if is_proposed_by_workflow {
+        let source = fix
+            .rule_name_snapshot
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Workflow");
+        return FeedMarkdown::template(
+            &[
+                "⚡ **",
+                " proposes a fix.**",
+                " Review the exact command and why, then approve with one click to run it.",
+            ],
+            &[MarkdownArg::Text(source), MarkdownArg::Text(&reach)],
+        )
+        .into_string();
+    }
+    let ai_name = services.ai_name();
+    let target = target_label
+        .or(fix.rule_name_snapshot.as_deref())
+        .unwrap_or("the target");
+    let count_text = format!("{} command(s)", plan.commands.len());
+    FeedMarkdown::template(
+        &[
+            "⚡ **",
+            " proposes a command fix on ",
+            "** (",
+            ").",
+            " Review it on the Remediation card: nothing runs until someone approves it.",
+        ],
+        &[
+            MarkdownArg::Text(&ai_name),
+            MarkdownArg::Text(target),
+            MarkdownArg::Text(&count_text),
+            MarkdownArg::Text(&reach),
+        ],
+    )
+    .into_string()
 }
 
 async fn is_proposed_command_target_still_ready(

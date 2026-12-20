@@ -52,6 +52,8 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_pg::milestones::{ProjectMilestones, ProjectMilestonesRelay};
+use ou_db_pg::AccessChangeRelay;
 use ou_db_pg::{AccessChange, AccessChangeAnnouncer, AuditEmitter, Slug};
 use ou_wire::pagination::LIMIT_PER_PROJECT;
 use parking_lot::RwLock;
@@ -114,6 +116,18 @@ const INVITATION_QUERY: &str = r#"SELECT m."_id", m."projectId", m."teamId",
     FROM "TeamMember" m LEFT JOIN "User" u ON u."_id" = m."userId"
     WHERE m."deletedAt" IS NULL"#;
 
+/// Observer notified after a new user account is committed into `"User"` (for server-side
+/// product analytics and outbound `sign_up` marketing events, `#15568`).
+pub trait AccountCreatedObserver: Send + Sync {
+    /// Called right after `user` is committed. Implementations must be fire-and-forget.
+    fn on_account_created(
+        &self,
+        user: &UserRecord,
+        has_password: bool,
+        attribution: Option<&SignUpAttribution>,
+    );
+}
+
 /// [`IdentityStore`] over Node's tables, through `pool`.
 pub struct PgIdentityStore {
     pool: PgPool,
@@ -128,6 +142,9 @@ pub struct PgIdentityStore {
     /// Who the sign-ins and the ends of sessions are recorded by: nobody until
     /// [`PgIdentityStore::with_audit_log`] says.
     session_audit: Option<SessionAudit>,
+    /// Observer notified when a new account row is committed (`#15568`).
+    account_created: Option<Arc<dyn AccountCreatedObserver>>,
+    milestones: ProjectMilestonesRelay,
 }
 
 /// The pool, the secret and the setup token are not printed.
@@ -153,7 +170,49 @@ impl PgIdentityStore {
             first_account_setup_token: RwLock::new(None),
             access_changes: None,
             session_audit: None,
+            account_created: None,
+            milestones: ProjectMilestonesRelay::new(),
         }
+    }
+
+    /// Registers an [`AccountCreatedObserver`] invoked after a new account is committed.
+    pub fn with_account_created_observer(
+        mut self,
+        observer: Arc<dyn AccountCreatedObserver>,
+    ) -> Self {
+        self.account_created = Some(observer);
+        self
+    }
+
+    fn notify_account_created(&self, user: &UserRecord, attribution: Option<&SignUpAttribution>) {
+        if let Some(observer) = &self.account_created {
+            observer.on_account_created(user, !user.password_hash.is_empty(), attribution);
+        }
+    }
+
+    /// Wires a shared [`ProjectMilestones`] recorder (`#14805`).
+    pub fn with_milestones(self, milestones: Arc<ProjectMilestones>) -> Self {
+        self.milestones.fill(milestones);
+        self
+    }
+
+    fn milestones(&self) -> Arc<ProjectMilestones> {
+        if let Some(existing) = self.milestones.get() {
+            return Arc::clone(existing);
+        }
+        let created = Arc::new(ProjectMilestones::new(
+            self.pool.clone(),
+            AccessChangeRelay::new(),
+            None,
+        ));
+        let _ = self.milestones.fill(created);
+        self.milestones.get().cloned().unwrap_or_else(|| {
+            Arc::new(ProjectMilestones::new(
+                self.pool.clone(),
+                AccessChangeRelay::new(),
+                None,
+            ))
+        })
     }
 
     /// The same store, recording with `recorder` who signs in and how each session it ends
@@ -1552,6 +1611,7 @@ impl IdentityStore for PgIdentityStore {
         }
         let user = insert_account(&mut *election, user, attribution).await?;
         election.commit().await.map_err(failed)?;
+        self.notify_account_created(&user, attribution);
         Ok(Some(user))
     }
 
@@ -1560,7 +1620,9 @@ impl IdentityStore for PgIdentityStore {
         user: UserRecord,
         attribution: Option<&SignUpAttribution>,
     ) -> Result<UserRecord, AuthError> {
-        insert_account(&self.pool, user, attribution).await
+        let user = insert_account(&self.pool, user, attribution).await?;
+        self.notify_account_created(&user, attribution);
+        Ok(user)
     }
 
     async fn get_user_attribution(
@@ -2397,6 +2459,8 @@ impl IdentityStore for PgIdentityStore {
         .await
         .map_err(failed)?;
         if let Some(project) = project_id {
+            self.milestones()
+                .note_second_member_joined_in_background(project.to_string());
             if let Err(err) =
                 crate::default_notification_settings::seed_default_notification_settings_for_user(
                     &self.pool, project, user,
@@ -2574,6 +2638,8 @@ impl IdentityStore for PgIdentityStore {
         .await
         .map_err(failed)?;
         if done.rows_affected() > 0 {
+            self.milestones()
+                .note_second_member_joined_in_background(project.to_string());
             if let Err(err) =
                 crate::default_notification_settings::seed_default_notification_settings_for_user(
                     &self.pool, project, user,
@@ -3064,6 +3130,8 @@ impl IdentityStore for PgIdentityStore {
             .await
             .map_err(failed)?;
         }
+        self.milestones()
+            .note_second_member_joined_in_background(project.to_string());
         if let Err(err) =
             crate::default_notification_settings::seed_default_notification_settings_for_user(
                 &self.pool, project, user,
@@ -3194,6 +3262,8 @@ impl IdentityStore for PgIdentityStore {
         .map_err(failed)?;
         let accepted = usize::try_from(res.rows_affected()).unwrap_or(0);
         if accepted > 0 {
+            self.milestones()
+                .note_second_member_joined_in_background(project.to_string());
             if let Err(err) =
                 crate::default_notification_settings::seed_default_notification_settings_for_user(
                     &self.pool, project, user,

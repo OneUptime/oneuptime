@@ -219,8 +219,8 @@ async fn a_messages_buttons_are_sent_to_the_workspaces_that_draw_them() -> TestR
     let posted = messaging.post_message(&message).await;
     assert_eq!(posted.len(), 2, "{posted:?}");
 
-    let requests = requests.lock().clone();
-    let slack = requests
+    let first_requests = requests.lock().clone();
+    let slack = first_requests
         .iter()
         .find(|(method, _)| method == "chat.postMessage")
         .map(|(_, body)| body.clone())
@@ -260,7 +260,7 @@ async fn a_messages_buttons_are_sent_to_the_workspaces_that_draw_them() -> TestR
         ]
     );
 
-    let mattermost = requests
+    let mattermost = first_requests
         .iter()
         .find(|(method, _)| method == "posts")
         .map(|(_, body)| body.clone())
@@ -269,6 +269,79 @@ async fn a_messages_buttons_are_sent_to_the_workspaces_that_draw_them() -> TestR
     assert!(
         !mattermost.to_string().contains("Join call"),
         "Mattermost draws no buttons: {mattermost}"
+    );
+
+    // A kept remediation fix message (`keep_posts_as: RemediationFix:<id>`) posts Markdown,
+    // Context and Buttons, saves `WorkspaceLiveMessage`, and `refresh_kept_message_blocks` edits
+    // it in place via `chat.update` preserving the lead text while replacing the appended blocks
+    // and stripping the action buttons (#15545).
+    let fix_key = format!("RemediationFix:{}", Uuid::new_v4());
+    let mut proposal = WorkspaceMessage::new(
+        WorkspaceRecord::new(
+            project.to_string(),
+            WorkspaceEventType::OnCallDutyPolicy,
+            policy.to_string(),
+        ),
+        "OneUptime AI proposed a fix for Checkout is down.",
+    );
+    proposal.keep_posts_as = Some(fix_key.clone());
+    proposal.blocks.push(WorkspaceMessageBlocks::Markdown {
+        text: "Command: `kubectl rollout restart deploy/api`".to_string(),
+        workspaces: vec![WorkspaceType::Slack, WorkspaceType::MicrosoftTeams],
+    });
+    proposal.blocks.push(WorkspaceMessageBlocks::Context {
+        text: "Waiting for approval".to_string(),
+        workspaces: vec![WorkspaceType::Slack, WorkspaceType::MicrosoftTeams],
+    });
+    proposal.blocks.push(WorkspaceMessageBlocks::Buttons(vec![
+        button(
+            "Review and approve",
+            None,
+            "ViewApproveRemediation",
+            true,
+            &[WorkspaceType::Slack, WorkspaceType::MicrosoftTeams],
+        ),
+        button(
+            "Dismiss",
+            None,
+            "DismissRemediation",
+            false,
+            &[WorkspaceType::Slack, WorkspaceType::MicrosoftTeams],
+        ),
+    ]));
+    let proposal_posted = messaging.post_message(&proposal).await;
+    assert_eq!(proposal_posted.len(), 2, "{proposal_posted:?}");
+
+    messaging
+        .refresh_kept_message_blocks(
+            &project.to_string(),
+            &fix_key,
+            &[WorkspaceMessageBlocks::Context {
+                text: "Approved by Jane Doe.".to_string(),
+                workspaces: vec![WorkspaceType::Slack, WorkspaceType::MicrosoftTeams],
+            }],
+        )
+        .await;
+
+    let all_requests = requests.lock().clone();
+    let updated = all_requests
+        .iter()
+        .find(|(method, _)| method == "chat.update")
+        .map(|(_, body)| body.clone())
+        .ok_or("Slack received chat.update for kept remediation message")?;
+    let updated_text = updated.to_string();
+    assert!(
+        updated_text.contains("OneUptime AI proposed a fix for Checkout is down."),
+        "lead markdown preserved: {updated}"
+    );
+    assert!(
+        updated_text.contains("Approved by Jane Doe."),
+        "new status block drawn: {updated}"
+    );
+    assert!(
+        !updated_text.contains("ViewApproveRemediation")
+            && !updated_text.contains("DismissRemediation"),
+        "action buttons removed on settle: {updated}"
     );
     Ok(())
 }

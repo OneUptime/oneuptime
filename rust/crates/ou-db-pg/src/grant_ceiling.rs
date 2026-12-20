@@ -315,6 +315,19 @@ pub fn custom_role_grant_refused_message(
     )
 }
 
+/// Why a workflow may not give a team a custom role that contains an `Owned`-scoped permission
+/// (`#14380`): workflows own nothing, so they do not inherit `"Only resources they own"`
+/// permissions even when running as that custom role.
+pub fn custom_role_owned_grant_refused_message_for_workflow(
+    role_name: &str,
+    permission: &str,
+) -> String {
+    let permission = permission_title_for_sentence(permission);
+    format!(
+        "This workflow can't give {role_name}: it has {permission} scoped to “Only resources they own”, and workflows don't inherit “Only resources they own” permissions (a workflow owns nothing). Run the workflow as Project Owner, or as a custom role that holds {permission} for all resources."
+    )
+}
+
 /// Why an API key's copy of a role's permission is not changed or removed on its own: it is
 /// the role's (Node's `getApiKeyRoleCopyChangeRefusedMessage`).
 pub fn api_key_role_copy_change_refused_message(
@@ -504,6 +517,15 @@ pub fn permission_grant_refused_message(permission: &str, is_workflow: bool) -> 
     )
 }
 
+/// Why a workflow may not directly grant a team an `Owned`-scoped permission (`#14380`):
+/// workflows own nothing, so they do not inherit `"Only resources they own"` permissions.
+pub fn permission_owned_grant_refused_message_for_workflow(permission: &str) -> String {
+    let permission = permission_title_for_sentence(permission);
+    format!(
+        "This workflow cannot grant {permission} scoped to “Only resources they own” because workflows don't inherit “Only resources they own” permissions (a workflow owns nothing). Run the workflow as Project Owner, or as a custom role that holds {permission} for all resources."
+    )
+}
+
 /// Why a team's copy of a role's permission is not changed or removed on its own: it is the
 /// role's (Node's `getRoleCopyChangeRefusedMessage`).
 pub fn team_role_copy_change_refused_message(role_name: Option<&str>, permission: &str) -> String {
@@ -568,10 +590,13 @@ pub fn assert_can_grant_team_permission(
     if may_give_team_permission(props, permission, scope, labels, joined_team) {
         return Ok(());
     }
-    Err(DbError::NotAuthorized(permission_grant_refused_message(
-        permission,
-        props.user_type == crate::props::UserType::Workflow,
-    )))
+    let is_workflow = props.user_type == crate::props::UserType::Workflow;
+    let message = if is_workflow && scope == Some(PermissionScope::Owned) {
+        permission_owned_grant_refused_message_for_workflow(permission)
+    } else {
+        permission_grant_refused_message(permission, is_workflow)
+    };
+    Err(DbError::NotAuthorized(message))
 }
 
 /// A scope as a row stores it: `All`, `Owned`, `Labels`, or none.
@@ -1030,11 +1055,13 @@ pub async fn assert_can_give_role_to_team(
     for row in role_permissions(service, role_id, project_id).await? {
         let scope = scope_named(row.scope.as_deref());
         if !may_give_team_permission(props, &row.permission, scope, &row.label_ids, None) {
-            return Err(DbError::NotAuthorized(custom_role_grant_refused_message(
-                &role_name,
-                &row.permission,
-                props.user_type == crate::props::UserType::Workflow,
-            )));
+            let is_workflow = props.user_type == crate::props::UserType::Workflow;
+            let message = if is_workflow && scope == Some(PermissionScope::Owned) {
+                custom_role_owned_grant_refused_message_for_workflow(&role_name, &row.permission)
+            } else {
+                custom_role_grant_refused_message(&role_name, &row.permission, is_workflow)
+            };
+            return Err(DbError::NotAuthorized(message));
         }
     }
     Ok(())
@@ -1758,6 +1785,39 @@ mod tests {
             Err(DbError::NotAuthorized(
                 "You cannot grant Project Owner because your own access does not include that permission at an equal or broader scope.".to_string()
             ))
+        );
+        // A workflow refused an Owned-scoped permission gets the clear "Only resources they own" explanation (#14380).
+        let mut workflow = person_holding(vec![]);
+        workflow.user_type = crate::props::UserType::Workflow;
+        assert_eq!(
+            assert_can_grant_team_permission(
+                &workflow,
+                "IncidentMember",
+                Some(PermissionScope::Owned),
+                &[],
+                None,
+            ),
+            Err(DbError::NotAuthorized(
+                permission_owned_grant_refused_message_for_workflow("IncidentMember")
+            ))
+        );
+        assert!(
+            custom_role_owned_grant_refused_message_for_workflow("Role A", "IncidentMember")
+                .contains("Only resources they own")
+        );
+        // Non-Owned refusal for a workflow keeps the existing wording.
+        assert_eq!(
+            assert_can_grant_team_permission(
+                &workflow,
+                "IncidentMember",
+                Some(PermissionScope::All),
+                &[],
+                None,
+            ),
+            Err(DbError::NotAuthorized(permission_grant_refused_message(
+                "IncidentMember",
+                true
+            )))
         );
     }
 

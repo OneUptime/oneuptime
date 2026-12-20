@@ -46,6 +46,10 @@ pub enum ClusterMessage {
         event_type: ModelEventType,
         /// Batch of record IDs (`<= MAX_EVENTS_PER_DELIVERY`).
         model_ids: Vec<String>,
+        /// Owner resource IDs (e.g. `serviceId` for `ExceptionItemV3`) keyed by lowercased
+        /// record ID, used to authorize analytics model events without querying ClickHouse.
+        #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+        owner_ids: HashMap<String, String>,
         /// The [`ReadersBefore`](Self::ReadersBefore) asked before the write: those of each
         /// server's pages who could read the records then hear of it too (Node's
         /// `readableByEither`).
@@ -345,6 +349,9 @@ pub fn waiting_events() -> usize {
     WAITING_EVENTS.load(Ordering::Relaxed)
 }
 
+/// One queued `(record_id, optional_service_id)` pair waiting to be flushed.
+type BatchQueueEntry = (String, Option<String>);
+
 /// Bounded pending-event batcher enforcing `MAX_WAITING_EVENTS` (5,000) and
 /// draining up to `MAX_EVENTS_PER_DELIVERY` (100) IDs per delivery. Each change it queues or
 /// drops is counted (`oneuptime.realtime.event.count`), and what it holds is part of
@@ -353,7 +360,7 @@ pub fn waiting_events() -> usize {
 pub struct ModelEventBatcher {
     max_per_delivery: usize,
     max_waiting: usize,
-    queues: Mutex<HashMap<BatchKey, VecDeque<String>>>,
+    queues: Mutex<HashMap<BatchKey, VecDeque<BatchQueueEntry>>>,
 }
 
 impl Default for ModelEventBatcher {
@@ -380,13 +387,28 @@ impl ModelEventBatcher {
     /// Enqueues `model_id` for `key`. Returns `true` if queued, or `false` if dropped
     /// because the queue already reached `max_waiting`.
     pub fn enqueue(&self, key: BatchKey, model_id: String) -> bool {
+        self.enqueue_with_owner(key, model_id, None)
+    }
+
+    /// Enqueues `model_id` together with an optional resource `owner_id` (such as
+    /// `serviceId` for `ExceptionItemV3`) so analytics realtime events can be authorized
+    /// without querying ClickHouse.
+    pub fn enqueue_with_owner(
+        &self,
+        key: BatchKey,
+        model_id: String,
+        owner_id: Option<String>,
+    ) -> bool {
         let (table, event_type) = (key.model_name.clone(), key.event_type.as_str());
         let queued = {
             let mut guard = self.queues.lock();
             let queue = guard.entry(key).or_default();
             let queued = queue.len() < self.max_waiting;
             if queued {
-                queue.push_back(model_id);
+                let normalized_owner = owner_id
+                    .map(|id| id.trim().to_ascii_lowercase())
+                    .filter(|id| !id.is_empty());
+                queue.push_back((model_id, normalized_owner));
                 WAITING_EVENTS.fetch_add(1, Ordering::Relaxed);
             }
             queued
@@ -402,17 +424,30 @@ impl ModelEventBatcher {
 
     /// Drains up to `max_per_delivery` model IDs for `key`.
     pub fn drain_next(&self, key: &BatchKey) -> Vec<String> {
+        self.drain_next_with_owners(key).0
+    }
+
+    /// Drains up to `max_per_delivery` model IDs and any attached owner resource IDs
+    /// (keyed by lowercased record ID) for `key`.
+    pub fn drain_next_with_owners(&self, key: &BatchKey) -> (Vec<String>, HashMap<String, String>) {
         let mut guard = self.queues.lock();
         let Some(queue) = guard.get_mut(key) else {
-            return Vec::new();
+            return (Vec::new(), HashMap::new());
         };
         let count = queue.len().min(self.max_per_delivery);
-        let batch: Vec<String> = queue.drain(..count).collect();
+        let mut ids = Vec::with_capacity(count);
+        let mut owners = HashMap::new();
+        for (model_id, owner_id) in queue.drain(..count) {
+            if let Some(owner) = owner_id {
+                owners.insert(model_id.trim().to_ascii_lowercase(), owner);
+            }
+            ids.push(model_id);
+        }
         if queue.is_empty() {
             guard.remove(key);
         }
-        WAITING_EVENTS.fetch_sub(batch.len(), Ordering::Relaxed);
-        batch
+        WAITING_EVENTS.fetch_sub(ids.len(), Ordering::Relaxed);
+        (ids, owners)
     }
 
     /// Returns total waiting events across all keys.

@@ -31645,6 +31645,7 @@
   "None of this project's LLM providers is its default, and OneUptime AI uses the default.": "이 프로젝트의 LLM 공급자 중 기본값으로 지정된 것이 없으며, OneUptime AI는 기본값을 사용합니다.",
   "None of this queue's spans in the selected range records a message being handled: no consumer spans, leaving out receives that returned nothing and SQS receive calls. The Traces tab lists the spans it has.": "선택한 기간에 이 큐의 스팬 중 메시지 처리를 기록한 것이 없습니다. 아무것도 받지 못한 수신과 SQS 수신 호출을 빼면 컨슈머 스팬이 없습니다. 트레이스 탭에 있는 스팬이 나열됩니다.",
   "None of this queue's spans in the selected range records a publish: no producer spans, and no client spans that record a send. The Traces tab lists the spans it has.": "선택한 기간에 이 큐의 스팬 중 게시를 기록한 것이 없습니다. 프로듀서 스팬도, 전송을 기록한 클라이언트 스팬도 없습니다. 트레이스 탭에 있는 스팬이 나열됩니다.",
+  "None of this role's permissions apply to a workflow: each is scoped to “{{scope}}”, and a workflow owns nothing. Run as Project Owner, or as a role with permissions scoped to all resources.": "이 역할의 권한 중 워크플로에 적용되는 것은 없습니다. 모두 범위가 ‘{{scope}}’이며 워크플로는 리소스를 소유하지 않기 때문입니다. 프로젝트 소유자 또는 모든 리소스에 대한 권한이 있는 역할로 실행하세요.",
   "None of this role's permissions apply to these API keys: each is scoped to “{{scope}}”.": "이 역할의 권한 중 이 API 키들에 적용되는 것은 없습니다. 모두 범위가 ‘{{scope}}’입니다.",
   "None of your costs carry tags yet.": "아직 태그가 붙은 비용이 없습니다.",
   "None of your enabled burn rate rules open an alert or declare an incident.": "활성화된 소진율 규칙 중 경고를 열거나 인시던트를 선언하는 규칙이 없습니다.",
@@ -70254,5 +70255,7 @@
   "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.": "15분마다, Cursor는 1시간마다 읽습니다. 사용량과 비용은 사용량의 공급자 계정에 도착하며 예산으로 집계할 수 있습니다.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "회사가 비용을 내는 AI 도구에 구성원이 묻는 내용을 사람별 대화로 보여 줍니다. 다르게 선택하지 않는 한 프로젝트 소유자와 프로젝트 관리자만 읽을 수 있습니다.",
   "Blocked Email Domains": "차단된 이메일 도메인",
-  "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "각 계정의 사용 내역과 비용을 일, 모델, 프로젝트, 키, 사람별로 보여 줍니다. 키와 클릭 한 번이면 되고 코드는 필요 없습니다. 사용량은 사용량의 공급자 계정에 도착합니다."
+  "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "각 계정의 사용 내역과 비용을 일, 모델, 프로젝트, 키, 사람별로 보여 줍니다. 키와 클릭 한 번이면 되고 코드는 필요 없습니다. 사용량은 사용량의 공급자 계정에 도착합니다.",
+  "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing.": "이 워크플로는 이 역할의 권한 {{count}}개 중 {{applied}}개를 받습니다. 범위가 ‘{{scope}}’인 권한은 워크플로가 리소스를 소유하지 않으므로 적용되지 않습니다.",
+  "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "이 워크플로는 이 역할의 권한 {{count}}개 중 {{applied}}개를 받습니다. 범위가 ‘{{scope}}’인 권한은 워크플로가 리소스를 소유하지 않으므로 적용되지 않습니다."
 }

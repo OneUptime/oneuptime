@@ -17,9 +17,10 @@
 //!   postmortem's edit the update check (`RbacEngine::check_update_permission`).
 
 use crate::access::{
-    AuthProviderError, HandshakeAuthResult, HandshakeCredentials, PostmortemAccess,
-    RealtimeAuthProvider, RealtimeClock, RealtimeReader, RealtimeReaderIdentity, RealtimeReaders,
-    RealtimeSocketSession, SessionFacts, SessionLengths, SystemRealtimeClock,
+    AnalyticsReadScope, AnalyticsRealtimeAccess, AuthProviderError, HandshakeAuthResult,
+    HandshakeCredentials, PostmortemAccess, RealtimeAuthProvider, RealtimeClock, RealtimeReader,
+    RealtimeReaderIdentity, RealtimeReaders, RealtimeSocketSession, SessionFacts, SessionLengths,
+    SystemRealtimeClock,
 };
 use async_trait::async_trait;
 use chrono::DateTime;
@@ -35,6 +36,7 @@ use ou_db_pg::{
 };
 use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -74,6 +76,7 @@ pub struct RealtimeAuthSources {
 pub struct PgRealtimeAuthProvider {
     sources: RealtimeAuthSources,
     session_lengths: Option<Arc<dyn SessionLengthsSource>>,
+    analytics_access: Option<Arc<dyn AnalyticsRealtimeAccess>>,
     clock: Arc<dyn RealtimeClock>,
 }
 
@@ -108,6 +111,7 @@ impl PgRealtimeAuthProvider {
         Self {
             sources,
             session_lengths: None,
+            analytics_access: None,
             clock: Arc::new(SystemRealtimeClock),
         }
     }
@@ -116,6 +120,13 @@ impl PgRealtimeAuthProvider {
     #[must_use]
     pub fn with_session_lengths(mut self, source: Arc<dyn SessionLengthsSource>) -> Self {
         self.session_lengths = Some(source);
+        self
+    }
+
+    /// This provider, authorizing analytics (ClickHouse) model events through `access`.
+    #[must_use]
+    pub fn with_analytics_access(mut self, access: Arc<dyn AnalyticsRealtimeAccess>) -> Self {
+        self.analytics_access = Some(access);
         self
     }
 
@@ -293,6 +304,24 @@ impl PgRealtimeAuthProvider {
         };
         self.sources.executor.count(&request).await.ok()
     }
+    /// Loads and memoizes `reader`'s analytics read scope for `model_name`, returning `Ok(None)`
+    /// when no analytics access resolver is configured. Errors are never memoized.
+    async fn analytics_read_scope(
+        &self,
+        reader: &RealtimeReader,
+        model_name: &str,
+    ) -> Result<Option<AnalyticsReadScope>, AuthProviderError> {
+        let Some(access) = &self.analytics_access else {
+            return Ok(None);
+        };
+        let key = format!("analytics-read-scope:{model_name}");
+        if let Some(scope) = reader.get_remembered_analytics_scope(&key) {
+            return Ok(Some(scope));
+        }
+        let scope = access.read_scope(reader.props(), model_name).await?;
+        reader.set_remembered_analytics_scope(key, scope.clone());
+        Ok(Some(scope))
+    }
 }
 
 #[async_trait]
@@ -415,9 +444,25 @@ impl RealtimeAuthProvider for PgRealtimeAuthProvider {
         if let Some(answer) = reader.get_remembered_answer(&key) {
             return answer;
         }
-        let answer = self.reads_whole_project(reader, model_name);
-        reader.set_remembered_answer(key, answer);
-        answer
+        if find_table(model_name).is_some() {
+            let answer = self.reads_whole_project(reader, model_name);
+            reader.set_remembered_answer(key, answer);
+            return answer;
+        }
+        if find_ch_table(model_name).is_some() {
+            // Match Node's AnalyticsDatabaseService.getRealtimeReadAccess: project-wide scope
+            // answers without reading; errors fail closed without memoizing.
+            return match self.analytics_read_scope(reader, model_name).await {
+                Ok(Some(scope)) => {
+                    let answer = scope.is_project_wide();
+                    reader.set_remembered_answer(key, answer);
+                    answer
+                }
+                Ok(None) | Err(_) => false,
+            };
+        }
+        reader.set_remembered_answer(key, false);
+        false
     }
 
     async fn get_readable_ids(
@@ -427,44 +472,74 @@ impl RealtimeAuthProvider for PgRealtimeAuthProvider {
         model_ids: &[String],
         include_deleted: bool,
     ) -> Result<Vec<String>, AuthProviderError> {
-        // Only the database's models are told about here: nothing tells of an analytics one.
-        let Some(table) = find_table(model_name) else {
-            return Ok(Vec::new());
-        };
-        let ids: Vec<String> = model_ids
-            .iter()
-            .filter_map(|id| Uuid::try_parse(id.trim()).ok())
-            .map(|id| id.to_string())
-            .collect();
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
-        let query = Map::from_iter([(
-            "_id".to_string(),
-            json!({ "_type": "Includes", "value": ids }),
-        )]);
-        let found = self
-            .sources
-            .service
-            .find_by(
-                table,
-                query,
-                Some(&id_select()),
-                None,
-                0,
-                limit,
-                reader.props(),
-                include_deleted,
-            )
+        let empty = HashMap::new();
+        self.get_readable_ids_with_owners(reader, model_name, model_ids, &empty, include_deleted)
             .await
-            .map_err(failed)?;
-        Ok(found
-            .rows
-            .iter()
-            .filter_map(|row| row.get("_id").and_then(Value::as_str))
-            .map(str::to_string)
-            .collect())
+    }
+
+    async fn get_readable_ids_with_owners(
+        &self,
+        reader: &RealtimeReader,
+        model_name: &str,
+        model_ids: &[String],
+        owner_ids: &HashMap<String, String>,
+        include_deleted: bool,
+    ) -> Result<Vec<String>, AuthProviderError> {
+        if let Some(table) = find_table(model_name) {
+            let ids: Vec<String> = model_ids
+                .iter()
+                .filter_map(|id| Uuid::try_parse(id.trim()).ok())
+                .map(|id| id.to_string())
+                .collect();
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+            let query = Map::from_iter([(
+                "_id".to_string(),
+                json!({ "_type": "Includes", "value": ids }),
+            )]);
+            let found = self
+                .sources
+                .service
+                .find_by(
+                    table,
+                    query,
+                    Some(&id_select()),
+                    None,
+                    0,
+                    limit,
+                    reader.props(),
+                    include_deleted,
+                )
+                .await
+                .map_err(failed)?;
+            return Ok(found
+                .rows
+                .iter()
+                .filter_map(|row| row.get("_id").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect());
+        }
+        if find_ch_table(model_name).is_some() {
+            let Some(scope) = self.analytics_read_scope(reader, model_name).await? else {
+                return Ok(Vec::new());
+            };
+            return Ok(model_ids
+                .iter()
+                .filter(|id| {
+                    let norm = id.trim().to_ascii_lowercase();
+                    let owner = owner_ids
+                        .get(&norm)
+                        .or_else(|| owner_ids.get(id.as_str()))
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    scope.is_readable(owner)
+                })
+                .cloned()
+                .collect());
+        }
+        Ok(Vec::new())
     }
 
     async fn check_postmortem_access(

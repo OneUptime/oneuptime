@@ -25,6 +25,9 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_http_kit::CLUSTER_KEY_HEADER;
 use ou_monitor::edge::EdgeKeys;
+use ou_monitor::incoming_request_stores::{
+    IncomingRequestPendingStore, IncomingRequestReceivedAtStore, PendingRequestLimits,
+};
 use ou_monitor::incoming_secrets::{
     decide, hash_secret, monitor_access, PolicyMonitor, PolicySecret, SecretDecision, SecretPolicy,
     SecretProblem, SecretVerdict,
@@ -32,7 +35,7 @@ use ou_monitor::incoming_secrets::{
 use ou_monitor::incoming_signature::{
     read_presented_signatures, seen_key, verify, MatchedSignature, SignatureProblem, SigningSecret,
 };
-use ou_monitor::ingest_jobs::{ingest_job, jobs};
+use ou_monitor::ingest_jobs::{incoming_request_pending_job, ingest_job, jobs};
 use ou_monitor::json::canonical_id;
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::server_process_watch::WatchedProcesses;
@@ -569,6 +572,17 @@ pub struct MonitorIngestState {
     /// The clock a signature's time is held to, and a request's arrival
     /// read from.
     pub clock: fn() -> DateTime<Utc>,
+    /// Per-monitor waiting-request store (`IncomingRequestPendingStore`), used
+    /// when `coalesce_enabled` is `true` (#14207).
+    pub pending_store: Option<IncomingRequestPendingStore>,
+    /// Edge-recorded arrival times per monitor (`IncomingRequestReceivedAtStore`),
+    /// read by `IncomingRequestMonitor:CheckHeartbeat` (#14207).
+    pub received_at_store: Option<IncomingRequestReceivedAtStore>,
+    /// Whether incoming requests coalesce per monitor through
+    /// [`Self::pending_store`] (`INCOMING_REQUEST_INGEST_COALESCE_ENABLED`).
+    pub coalesce_enabled: bool,
+    /// Per-monitor waiting-request caps (`INCOMING_REQUEST_MAX_PENDING_*`).
+    pub pending_limits: PendingRequestLimits,
     /// The monitors registered in memory, when those are what it finds.
     memory: Option<Arc<MemoryMonitorKeys>>,
 }
@@ -594,8 +608,37 @@ impl MonitorIngestState {
             wrong_secrets: None,
             client_ip: ClientIpResolver::default(),
             clock: Utc::now,
+            pending_store: None,
+            received_at_store: None,
+            coalesce_enabled: false,
+            pending_limits: PendingRequestLimits::default(),
             memory: None,
         }
+    }
+
+    /// Configures per-monitor coalescing through [`IncomingRequestPendingStore`]
+    /// (`INCOMING_REQUEST_INGEST_COALESCE_ENABLED` and `INCOMING_REQUEST_MAX_PENDING_*`).
+    pub fn with_pending_store(
+        mut self,
+        pending_store: IncomingRequestPendingStore,
+        coalesce_enabled: bool,
+        pending_limits: PendingRequestLimits,
+    ) -> Self {
+        self.pending_store = Some(pending_store);
+        self.coalesce_enabled = coalesce_enabled;
+        self.pending_limits = pending_limits;
+        self
+    }
+
+    /// Configures edge arrival-time tracking (`IncomingRequestReceivedAtStore`)
+    /// so `IncomingRequestMonitor:CheckHeartbeat` judges liveness from arrival
+    /// time even during a queue backlog (#14207).
+    pub fn with_received_at_store(
+        mut self,
+        received_at_store: IncomingRequestReceivedAtStore,
+    ) -> Self {
+        self.received_at_store = Some(received_at_store);
+        self
     }
 
     /// Creates an in-memory `MonitorIngestState` for tests: wrong secrets
@@ -1273,11 +1316,12 @@ async fn handle_incoming_request(
                 all_hashes.push(signed.clone());
             }
         }
-        // On MonitorIngest, in Node's fields (`IncomingRequestIngestJobData`),
-        // for ou-monitor's IncomingRequestJob. Each request is a job of its
-        // own, as Node queues them with coalescing off: a job waiting under
-        // an idempotency key keeps the oldest request and drops the newer
-        // ones, where Node's coalescing keeps the newest.
+        // On MonitorIngest, in Node's fields (`IncomingRequestIngestJobData`).
+        // With coalescing on (`INCOMING_REQUEST_INGEST_COALESCE_ENABLED=true`,
+        // the default in production), the request is stored in
+        // `IncomingRequestPendingStore` BEFORE the deduplicated
+        // `incoming-request-pending` job is enqueued (#14207). With coalescing
+        // off, each request is queued as its own `incoming-request-ingest` job.
         let mut data = json!({
             "secretKey": trimmed_key,
             "requestHeaders": sanitized.safe_headers,
@@ -1296,19 +1340,63 @@ async fn handle_incoming_request(
         if let (Some(answer), None) = (&answered, &probe_id) {
             data["answeredVerification"] = json!(answer.provider.as_str());
         }
-        let job = ingest_job(jobs::INCOMING_REQUEST_INGEST, data);
 
-        if state.job_enqueuer.enqueue(&job).await.is_err() {
+        let queued_ok = if state.coalesce_enabled {
+            if let Some(pending) = &state.pending_store {
+                let request_id = Uuid::new_v4().to_string();
+                match pending
+                    .push(trimmed_key, &request_id, &data, Some(state.pending_limits))
+                    .await
+                {
+                    Ok(kept) => {
+                        if kept.skipped > 0 {
+                            tracing::debug!(
+                                skipped = kept.skipped,
+                                "Incoming request kept; older waiting request(s) of its monitor were skipped to stay within the limit."
+                            );
+                        }
+                        let secret_key_hash =
+                            IncomingRequestPendingStore::get_secret_key_hash(trimmed_key);
+                        let job = incoming_request_pending_job(&secret_key_hash, Duration::ZERO);
+                        state.job_enqueuer.enqueue(&job).await.is_ok()
+                    }
+                    Err(error) => {
+                        tracing::error!(
+                            %error,
+                            "Error keeping incoming request in IncomingRequestPendingStore"
+                        );
+                        false
+                    }
+                }
+            } else {
+                let job = ingest_job(jobs::INCOMING_REQUEST_INGEST, data);
+                state.job_enqueuer.enqueue(&job).await.is_ok()
+            }
+        } else {
+            let job = ingest_job(jobs::INCOMING_REQUEST_INGEST, data);
+            state.job_enqueuer.enqueue(&job).await.is_ok()
+        };
+
+        if !queued_ok {
             return json_refusal_with_retry_after(
                 StatusCode::SERVICE_UNAVAILABLE,
                 INCOMING_REQUEST_NOT_QUEUED_MESSAGE,
                 MONITOR_INGEST_RETRY_AFTER_SECS,
             );
         }
+
+        // Record arrival at the edge (best effort — never fails the request) so
+        // `IncomingRequestMonitor:CheckHeartbeat` judges liveness from arrival
+        // time even during a queue backlog (#14207). Only once the request is
+        // known to count; an untracked request is recorded by the worker once
+        // accepted.
+        if decision.may_record_arrival {
+            if let Some(store) = &state.received_at_store {
+                store.advance_if_tracked(trimmed_key, received_at).await;
+            }
+        }
     }
 
-    // Node records the arrival here too (`IncomingRequestReceivedAtStore`,
-    // #14207), which Rust does not keep yet: the worker records it.
     if let Some(answer) = answered {
         return answer.into_response();
     }

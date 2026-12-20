@@ -57,12 +57,13 @@ pub fn register_executors(
         adaptive_autonomy::JOB_NAME,
         Arc::new(EvaluateAutonomy {
             deps: deps.clone(),
-            dashboard_url,
+            dashboard_url: dashboard_url.clone(),
         }),
     );
     let stores = Stores {
         deps: deps.clone(),
         products,
+        dashboard_url: dashboard_url.clone(),
         external_mcp,
         code,
     };
@@ -80,6 +81,7 @@ pub fn register_executors(
 struct Stores {
     deps: ExecutorDeps,
     products: ServerProducts,
+    dashboard_url: String,
     /// What a fix of changes through MCP servers is made and undone through.
     external_mcp: ExternalMcpAccess,
     /// What a kubectl fix a GitOps controller puts back gets its lasting pull request through.
@@ -101,7 +103,7 @@ impl Stores {
     async fn services(&self) -> RemediationServices {
         let deps = &self.deps;
         let telemetry = deps.clickhouse.as_ref().and_then(|clickhouse| {
-            crate::features::ai_clickhouse_query_client(&deps.env, clickhouse.database())
+            crate::features::ai_clickhouse_query_client(&deps.env, clickhouse)
         });
         RemediationServices::new(
             deps.pool.clone(),
@@ -109,6 +111,7 @@ impl Stores {
             Arc::clone(&deps.workspace_messaging),
         )
         .with_product_name(deps.branding.product_name().await)
+        .with_dashboard_url(Some(self.dashboard_url.clone()))
         .with_clickhouse(telemetry)
         .with_server_products(self.products.clone())
         .with_external_mcp(Some(self.external_mcp.clone()))

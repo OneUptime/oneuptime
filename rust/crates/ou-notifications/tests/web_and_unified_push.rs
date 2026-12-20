@@ -4,6 +4,8 @@
 
 mod support;
 
+use std::collections::BTreeMap;
+
 use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM};
 use aws_lc_rs::agreement::{agree_ephemeral, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256};
 use aws_lc_rs::hmac;
@@ -13,10 +15,16 @@ use aws_lc_rs::signature::{
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::push_support::{
+    send_push_to_device, DevicePushMessage, VapidKeyPair, DEFAULT_VAPID_SUBJECT,
+    DEFAULT_WEB_PUSH_BADGE, DEFAULT_WEB_PUSH_ICON, DEFAULT_WEB_PUSH_TAG,
+};
 use ou_notifications::{
     build_vapid_authorization, encrypt_rfc8291_aes128gcm, is_allowed_web_push_endpoint,
-    parse_unified_push_subscription, send_unified_push, send_web_push, MessagingError,
-    PushEndpointOutcome, UnifiedPushDeviceKeys, UnifiedPushSubscription,
+    parse_unified_push_subscription, send_unified_push, send_web_push, ExpoPushClient,
+    MessagingError, PushDeliveryLevel, PushEndpointOutcome, UnifiedPushDeviceKeys,
+    UnifiedPushSubscription,
 };
 use serde_json::{json, Value};
 use support::{refused_url, Answer, FakeServer, TestResult};
@@ -555,5 +563,183 @@ async fn unified_push_answers_are_read_as_web_pushs() -> TestResult {
     broken.auth = "short".to_owned();
     assert!(send_unified_push(&broken, b"x", "normal").await.is_err());
     assert_eq!(gone.hits(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn web_push_and_unified_push_carry_tag_icon_badge_and_require_interaction() -> TestResult {
+    let server = FakeServer::start(vec![
+        Answer::new(201, ""),
+        Answer::new(201, ""),
+        Answer::new(201, ""),
+        Answer::new(201, ""),
+    ])
+    .await?;
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let vapid_pkcs8 = vapid_key()?;
+    let vapid_pair = VapidKeyPair {
+        public_key: String::new(),
+        private_key: String::new(),
+        pkcs8_der: vapid_pkcs8,
+    };
+    let expo = ExpoPushClient::new(
+        "http://127.0.0.1:9/send",
+        "http://127.0.0.1:9/receipts",
+        None,
+    );
+    let local_ssrf = SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    };
+
+    let web_sub = json!({
+        "endpoint": format!("{}/web/push", server.base),
+        "keys": { "p256dh": device.p256dh, "auth": device.auth },
+    })
+    .to_string();
+
+    // 1. Web Push with explicit tag, custom icon/badge, and requireInteraction=true.
+    let explicit_web = send_push_to_device(
+        &DevicePushMessage {
+            device_token: &web_sub,
+            device_type: Some("web"),
+            title: "New Incident #7: DB down",
+            body: "A new incident has been created.",
+            url: Some("https://oneuptime.example.com/dashboard/p/incidents/i"),
+            level: PushDeliveryLevel::Critical,
+            sound_name: None,
+            volume: None,
+            category_id: None,
+            data: BTreeMap::from([("type".to_owned(), "incident-created".to_owned())]),
+            tag: Some("incident-created"),
+            icon: Some("/custom/icon.png"),
+            badge: Some("/custom/badge.png"),
+            require_interaction: true,
+        },
+        &expo,
+        false,
+        Some(&vapid_pair),
+        DEFAULT_VAPID_SUBJECT,
+        false,
+        &local_ssrf,
+    )
+    .await;
+    assert!(explicit_web.accepted, "{explicit_web:?}");
+    let web_body_0: Value =
+        serde_json::from_slice(&device.decrypt_rfc8291_aes128gcm(&server.request(0)?.body)?)?;
+    assert_eq!(web_body_0["title"], "New Incident #7: DB down");
+    assert_eq!(web_body_0["tag"], "incident-created");
+    assert_eq!(web_body_0["icon"], "/custom/icon.png");
+    assert_eq!(web_body_0["badge"], "/custom/badge.png");
+    assert_eq!(web_body_0["requireInteraction"], true);
+    assert_eq!(web_body_0["actions"], json!([]));
+    assert_eq!(
+        web_body_0["url"],
+        "https://oneuptime.example.com/dashboard/p/incidents/i"
+    );
+
+    // 2. Web Push with defaults (Node PushNotificationUtil.applyDefaults + sendWebPushNotification).
+    let default_web = send_push_to_device(
+        &DevicePushMessage {
+            device_token: &web_sub,
+            device_type: Some("web"),
+            title: "Added as Owner",
+            body: "You own this.",
+            url: None,
+            level: PushDeliveryLevel::Standard,
+            sound_name: None,
+            volume: None,
+            category_id: None,
+            data: BTreeMap::new(),
+            tag: None,
+            icon: None,
+            badge: None,
+            require_interaction: false,
+        },
+        &expo,
+        false,
+        Some(&vapid_pair),
+        DEFAULT_VAPID_SUBJECT,
+        false,
+        &local_ssrf,
+    )
+    .await;
+    assert!(default_web.accepted, "{default_web:?}");
+    let web_body_1: Value =
+        serde_json::from_slice(&device.decrypt_rfc8291_aes128gcm(&server.request(1)?.body)?)?;
+    assert_eq!(web_body_1["tag"], DEFAULT_WEB_PUSH_TAG);
+    assert_eq!(web_body_1["icon"], DEFAULT_WEB_PUSH_ICON);
+    assert_eq!(web_body_1["badge"], DEFAULT_WEB_PUSH_BADGE);
+    assert_eq!(web_body_1["requireInteraction"], false);
+    assert_eq!(web_body_1["actions"], json!([]));
+
+    // 3. UnifiedPush with explicit tag + requireInteraction=true and default icon/badge.
+    let up_sub = subscription_json(&format!("{}/up/push", server.base), &device).to_string();
+    let explicit_up = send_push_to_device(
+        &DevicePushMessage {
+            device_token: &up_sub,
+            device_type: Some("unifiedpush"),
+            title: "Added as Kubernetes Cluster Owner",
+            body: "You have been added as an owner.",
+            url: Some("https://oneuptime.example.com/dashboard/p/kubernetes/k"),
+            level: PushDeliveryLevel::Standard,
+            sound_name: None,
+            volume: None,
+            category_id: None,
+            data: BTreeMap::new(),
+            tag: Some("kubernetes-cluster-owner-added"),
+            icon: None,
+            badge: None,
+            require_interaction: true,
+        },
+        &expo,
+        false,
+        None,
+        DEFAULT_VAPID_SUBJECT,
+        false,
+        &local_ssrf,
+    )
+    .await;
+    assert!(explicit_up.accepted, "{explicit_up:?}");
+    let up_body_2: Value =
+        serde_json::from_slice(&device.decrypt_rfc8291_aes128gcm(&server.request(2)?.body)?)?;
+    assert_eq!(up_body_2["tag"], "kubernetes-cluster-owner-added");
+    assert_eq!(up_body_2["icon"], DEFAULT_WEB_PUSH_ICON);
+    assert_eq!(up_body_2["badge"], DEFAULT_WEB_PUSH_BADGE);
+    assert_eq!(up_body_2["requireInteraction"], true);
+
+    // 4. UnifiedPush with defaults.
+    let default_up = send_push_to_device(
+        &DevicePushMessage {
+            device_token: &up_sub,
+            device_type: Some("unifiedpush"),
+            title: "Plain",
+            body: "Notice",
+            url: None,
+            level: PushDeliveryLevel::Standard,
+            sound_name: None,
+            volume: None,
+            category_id: None,
+            data: BTreeMap::new(),
+            tag: None,
+            icon: None,
+            badge: None,
+            require_interaction: false,
+        },
+        &expo,
+        false,
+        None,
+        DEFAULT_VAPID_SUBJECT,
+        false,
+        &local_ssrf,
+    )
+    .await;
+    assert!(default_up.accepted, "{default_up:?}");
+    let up_body_3: Value =
+        serde_json::from_slice(&device.decrypt_rfc8291_aes128gcm(&server.request(3)?.body)?)?;
+    assert_eq!(up_body_3["tag"], DEFAULT_WEB_PUSH_TAG);
+    assert_eq!(up_body_3["icon"], DEFAULT_WEB_PUSH_ICON);
+    assert_eq!(up_body_3["badge"], DEFAULT_WEB_PUSH_BADGE);
+    assert_eq!(up_body_3["requireInteraction"], false);
     Ok(())
 }

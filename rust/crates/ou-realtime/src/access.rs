@@ -384,6 +384,72 @@ pub struct RealtimeReader {
     /// Memoized yes-or-no answers (`reads-every-record:<table>`, `postmortem-document-edit:<id>`),
     /// scoped as `remembered` is.
     remembered_answers: Arc<Mutex<HashMap<String, bool>>>,
+    /// Memoized analytics (ClickHouse) resource read scopes (`analytics-read-scope:<table>`),
+    /// scoped to this cached reader's lifetime (Node's `AnalyticsDatabaseService.getRealtimeReadAccess`).
+    remembered_analytics_scopes: Arc<Mutex<HashMap<String, AnalyticsReadScope>>>,
+}
+
+/// Resource-owner read scope for an analytics (ClickHouse) model (`TelemetryReadScope`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalyticsReadScope {
+    /// Allowed owner resource IDs (e.g. `serviceId`), lowercased; `None` means all
+    /// resources in the project except `blocked_ids`.
+    pub readable_ids: Option<HashSet<String>>,
+    /// Explicitly blocked owner resource IDs, lowercased.
+    pub blocked_ids: HashSet<String>,
+}
+
+impl AnalyticsReadScope {
+    /// Scope permitting every resource in the project (no allow-list and no blocks).
+    pub fn project_wide() -> Self {
+        Self {
+            readable_ids: None,
+            blocked_ids: HashSet::new(),
+        }
+    }
+
+    /// Scope permitting no resources.
+    pub fn nothing() -> Self {
+        Self {
+            readable_ids: Some(HashSet::new()),
+            blocked_ids: HashSet::new(),
+        }
+    }
+
+    /// Whether every row in the project is readable regardless of owner resource ID.
+    pub fn is_project_wide(&self) -> bool {
+        self.readable_ids.is_none() && self.blocked_ids.is_empty()
+    }
+
+    /// Exact match to Node's `TelemetryReadScopeUtil.isReadable`: empty owner IDs are
+    /// readable only with project-wide scope; otherwise rejected if blocked, else allowed
+    /// when `readable_ids` is `None` or contains the lowercased owner ID.
+    pub fn is_readable(&self, owner_id: &str) -> bool {
+        let normalized = owner_id.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            return self.is_project_wide();
+        }
+        if self.blocked_ids.contains(&normalized) {
+            return false;
+        }
+        match &self.readable_ids {
+            None => true,
+            Some(allowed) => allowed.contains(&normalized),
+        }
+    }
+}
+
+/// Computes an analytics (ClickHouse) table's read scope for a realtime reader
+/// (`AnalyticsDatabaseService.getRealtimeReadAccess`) without querying ClickHouse.
+#[async_trait]
+pub trait AnalyticsRealtimeAccess: Send + Sync + std::fmt::Debug {
+    /// Returns the reader's read scope for `table_name`, or `AnalyticsReadScope::nothing()`
+    /// if the reader lacks read permission on `table_name`.
+    async fn read_scope(
+        &self,
+        props: &InteractionProps,
+        table_name: &str,
+    ) -> Result<AnalyticsReadScope, AuthProviderError>;
 }
 
 impl RealtimeReader {
@@ -412,6 +478,7 @@ impl RealtimeReader {
             props: Arc::new(props),
             remembered: Arc::new(Mutex::new(HashMap::new())),
             remembered_answers: Arc::new(Mutex::new(HashMap::new())),
+            remembered_analytics_scopes: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -445,6 +512,21 @@ impl RealtimeReader {
     /// Stores a memoized record-ID result for the lifetime of this cached reader.
     pub fn set_remembered(&self, cache_key: String, ids: Vec<String>) {
         self.remembered.lock().insert(cache_key, ids);
+    }
+
+    /// Reads a memoized analytics read scope kept with this reader, if present.
+    pub fn get_remembered_analytics_scope(&self, cache_key: &str) -> Option<AnalyticsReadScope> {
+        self.remembered_analytics_scopes
+            .lock()
+            .get(cache_key)
+            .cloned()
+    }
+
+    /// Stores a memoized analytics read scope for the lifetime of this cached reader.
+    pub fn set_remembered_analytics_scope(&self, cache_key: String, scope: AnalyticsReadScope) {
+        self.remembered_analytics_scopes
+            .lock()
+            .insert(cache_key, scope);
     }
 }
 
@@ -510,6 +592,22 @@ pub trait RealtimeAuthProvider: Send + Sync + std::fmt::Debug {
         model_ids: &[String],
         include_deleted: bool,
     ) -> Result<Vec<String>, AuthProviderError>;
+
+    /// Like [`Self::get_readable_ids`], carrying optional per-record owner resource IDs
+    /// (keyed by lowercased record ID) so analytics models can authorize deliveries without
+    /// querying ClickHouse. Defaults to [`Self::get_readable_ids`].
+    async fn get_readable_ids_with_owners(
+        &self,
+        reader: &RealtimeReader,
+        model_name: &str,
+        model_ids: &[String],
+        owner_ids: &HashMap<String, String>,
+        include_deleted: bool,
+    ) -> Result<Vec<String>, AuthProviderError> {
+        let _ = owner_ids;
+        self.get_readable_ids(reader, model_name, model_ids, include_deleted)
+            .await
+    }
 
     /// Checks read/write access for collaborative postmortem editing on `incident_id`.
     async fn check_postmortem_access(
@@ -757,6 +855,21 @@ impl RealtimeAudience {
         readers_cache: Arc<RealtimeReaders>,
         query: AudienceQuery<'_>,
     ) -> HashMap<String, HashSet<String>> {
+        let empty = HashMap::new();
+        self.get_readable_ids_with_owners(provider, readers_cache, query, &empty)
+            .await
+    }
+
+    /// Resolves readable lowercased record IDs per distinct `RealtimeReaders::key_for`
+    /// identity, forwarding `owner_ids` (keyed by lowercased record ID) for analytics
+    /// model authorization. Never errors: a listener whose lookup fails reads nothing.
+    pub async fn get_readable_ids_with_owners(
+        &self,
+        provider: Arc<dyn RealtimeAuthProvider>,
+        readers_cache: Arc<RealtimeReaders>,
+        query: AudienceQuery<'_>,
+        owner_ids: &HashMap<String, String>,
+    ) -> HashMap<String, HashSet<String>> {
         let mut distinct_ids: Vec<String> = query
             .model_ids
             .iter()
@@ -789,6 +902,7 @@ impl RealtimeAudience {
             tenant_id: query.tenant_id,
             model_name: query.model_name,
             ids: &distinct_ids,
+            owner_ids,
             asked: &asked,
             remember_as: remember_as.as_deref(),
             include_deleted: query.include_deleted,
@@ -838,7 +952,13 @@ impl RealtimeAudience {
         let _global_permit = self.global_limiter.acquire().await.ok()?;
         let readable = query
             .provider
-            .get_readable_ids(&reader, query.model_name, query.ids, query.include_deleted)
+            .get_readable_ids_with_owners(
+                &reader,
+                query.model_name,
+                query.ids,
+                query.owner_ids,
+                query.include_deleted,
+            )
             .await
             .ok()?;
         if let Some(key) = query.remember_as {
@@ -856,6 +976,7 @@ struct PersonQuery<'a> {
     tenant_id: &'a str,
     model_name: &'a str,
     ids: &'a [String],
+    owner_ids: &'a HashMap<String, String>,
     asked: &'a HashSet<String>,
     remember_as: Option<&'a str>,
     include_deleted: bool,

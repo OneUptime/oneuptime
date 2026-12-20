@@ -20,7 +20,8 @@
 use async_trait::async_trait;
 use chrono::{SubsecRound, Utc};
 use ou_db_pg::{
-    DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnDelete, OnFind, PgRow, UpdateBy,
+    DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind,
+    PgRow, UpdateBy,
 };
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -121,6 +122,63 @@ fn changes_what_it_runs_as(row: &PgRow, run_as: RunAsKind, custom_role_id: Optio
 
 #[async_trait]
 impl ModelHooks for WorkflowRunAsHooks {
+    /// `giveRunAsOnCreate`, asked once the create has passed its permission checks: a workflow
+    /// created with raised Run As is given its permissions only by a person or project API key
+    /// who holds them (`assertMayGive`), and may not reference global variables.
+    async fn on_create_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        let props = on_create.create_by.props.clone();
+        if props.is_root {
+            return Ok(());
+        }
+        let run_as = run_as::read_run_as(on_create.create_by.data.get("runAs"))
+            .unwrap_or(RunAsKind::ProjectOwner);
+        if run_as == RunAsKind::Default {
+            return Ok(());
+        }
+        let project_id = id_in(&on_create.create_by.data, "projectId")
+            .or_else(|| props.normalized_tenant_id())
+            .ok_or_else(|| {
+                DbError::BadData(
+                    "This workflow does not belong to a project, so it can't run with a project's permissions."
+                        .to_string(),
+                )
+            })?;
+        let custom_role_id = ou_db_pg::relation_id::read_consistent(
+            &on_create.create_by.data,
+            &RUN_AS_CUSTOM_ROLE_KEYS,
+            "Run As Custom Role",
+        )?;
+        let role = run_as::assert_may_give(
+            ctx.service,
+            on_create.create_by.data.get("runAs"),
+            custom_role_id.as_deref(),
+            &project_id,
+            &props,
+        )
+        .await?;
+        run_as::assert_no_global_variables(
+            run_as,
+            role.as_ref().map(|r| r.name.as_str()),
+            on_create.create_by.data.get("graph"),
+        )?;
+        if let Some(giver) = RunAsGiver::of(&props) {
+            let (user_id, api_key_id) = giver.given_by();
+            let id = |id: Option<&str>| id.map_or(Value::Null, |id| Value::String(id.to_string()));
+            let data = &mut on_create.create_by.data;
+            data.insert("runAsGivenByUserId".to_string(), id(user_id));
+            data.insert("runAsGivenByApiKeyId".to_string(), id(api_key_id));
+            data.insert(
+                "runAsGivenAt".to_string(),
+                Value::String(Utc::now().trunc_subsecs(3).to_rfc3339()),
+            );
+        }
+        Ok(())
+    }
+
     /// `holdRunAsToItsHolders`, asked once the update has passed its checks, of the rows it
     /// writes, which it is held to: a refused change writes nothing.
     async fn on_update_permitted(
@@ -151,10 +209,15 @@ impl ModelHooks for WorkflowRunAsHooks {
         let turns_off_only = written.iter().all(|column| *column == "isEnabled")
             && data.get("isEnabled") == Some(&Value::Bool(false));
         let sent_run_as = data.get("runAs").cloned();
+        let sent_graph = data.get("graph").cloned();
 
+        let mut select = setting_select();
+        if sends_run_as {
+            select.insert("graph".to_string(), Value::Bool(true));
+        }
         let rows = ctx
             .service
-            .find_rows_and_hold_update_to_them(ctx.table, update_by, &setting_select())
+            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
             .await?;
         if sends_run_as && rows.len() > 1 {
             return Err(DbError::BadData(RUN_AS_ONE_WORKFLOW_PROBLEM.to_string()));
@@ -162,10 +225,11 @@ impl ModelHooks for WorkflowRunAsHooks {
 
         let mut gives_run_as = false;
         let mut raised = Vec::new();
+        let mut clear_custom_role = false;
         for row in &rows {
-            if id_in(row, "projectId").is_none() {
+            let Some(project_id) = id_in(row, "projectId") else {
                 continue;
-            }
+            };
             if !turns_off_only {
                 assert_may_change(&ctx, row, &update_by.props).await?;
             }
@@ -174,22 +238,57 @@ impl ModelHooks for WorkflowRunAsHooks {
             } else {
                 id_in(row, "runAsCustomRoleId")
             };
-            let next = run_as::read_run_as(sent_run_as.as_ref().or(row.get("runAs")))
-                .unwrap_or(RunAsKind::ProjectOwner);
+            let next_raw = sent_run_as.as_ref().or(row.get("runAs"));
+            let next = run_as::read_run_as(next_raw).unwrap_or(RunAsKind::ProjectOwner);
+            if next != RunAsKind::CustomRole && sends_run_as {
+                clear_custom_role = true;
+            }
+            let role = if sends_run_as {
+                run_as::assert_may_give(
+                    ctx.service,
+                    next_raw,
+                    next_role.as_deref(),
+                    &project_id,
+                    &update_by.props,
+                )
+                .await?
+            } else if next == RunAsKind::CustomRole {
+                match next_role.as_deref() {
+                    Some(role_id) => run_as::read_role(ctx.service, role_id, &project_id).await?,
+                    None => None,
+                }
+            } else {
+                None
+            };
             if next == RunAsKind::Default || (!sends_run_as && !sends_graph) {
                 continue;
             }
+            run_as::assert_no_global_variables(
+                next,
+                role.as_ref().map(|r| r.name.as_str()),
+                if sends_graph {
+                    sent_graph.as_ref()
+                } else {
+                    row.get("graph")
+                },
+            )?;
             if sends_run_as && changes_what_it_runs_as(row, next, next_role.as_deref()) {
                 raised.extend(id_in(row, "_id"));
             }
             gives_run_as = true;
         }
 
+        if clear_custom_role {
+            update_by
+                .data
+                .insert("runAsCustomRoleId".to_string(), Value::Null);
+            update_by.data.remove("runAsCustomRole");
+        }
         if !raised.is_empty() {
             give_new_trigger_keys(&ctx, &raised, &mut update_by.data).await?;
         }
-        // Whoever passed `assertMayAct` is a person or a project API key: the one who gives it
-        // its permissions from now on.
+        // Whoever passed `assertMayAct` and `assertMayGive` is a person or a project API key:
+        // the one who gives it its permissions from now on.
         if let Some(giver) = RunAsGiver::of(&update_by.props).filter(|_| gives_run_as) {
             let (user_id, api_key_id) = giver.given_by();
             let id = |id: Option<&str>| id.map_or(Value::Null, |id| Value::String(id.to_string()));
@@ -200,6 +299,17 @@ impl ModelHooks for WorkflowRunAsHooks {
                 "runAsGivenAt".to_string(),
                 Value::String(Utc::now().trunc_subsecs(3).to_rfc3339()),
             );
+        } else if sends_run_as
+            && run_as::read_run_as(
+                sent_run_as
+                    .as_ref()
+                    .or_else(|| rows.first().and_then(|row| row.get("runAs"))),
+            ) == Some(RunAsKind::Default)
+        {
+            let data = &mut update_by.data;
+            data.insert("runAsGivenByUserId".to_string(), Value::Null);
+            data.insert("runAsGivenByApiKeyId".to_string(), Value::Null);
+            data.insert("runAsGivenAt".to_string(), Value::Null);
         }
         Ok(())
     }
