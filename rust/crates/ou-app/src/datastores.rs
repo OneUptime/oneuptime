@@ -29,8 +29,9 @@ use ou_config::{
     PostgresSettings,
 };
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseInsertSettings};
-use ou_db_pg::{ReadReplicaStats, ReplicaReads};
+use ou_db_pg::{PgPoolWaiters, ReadReplicaStats, ReplicaReads};
 use ou_http_kit::process_extra_certificates_pem;
+use ou_runtime::app_metrics::database::{observe_postgres_pools, DbPoolRole};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::PgPool;
 use tokio::sync::mpsc;
@@ -258,6 +259,8 @@ impl PostgresTlsInfo {
 pub struct Datastores {
     /// Node's PostgreSQL database: the pool connects as it is first used.
     pub postgres: PgPool,
+    /// Shared waiter counter for [`Self::postgres`] (`db.client.connection.count{state="pending"}`).
+    pub postgres_waiters: PgPoolWaiters,
     /// PostgreSQL TLS settings for explaining certificate verification errors.
     pub postgres_tls: PostgresTlsInfo,
     /// The PostgreSQL read replica the API's reads may go to, when
@@ -315,6 +318,7 @@ impl Datastores {
                 .connect_lazy_with(server_postgres_options(settings, &session))
         };
         let postgres = pool_of(&settings.postgres);
+        let postgres_waiters = PgPoolWaiters::new();
         let read_replica = replica.map(|replica| {
             tracing::info!(
                 host = %replica.host,
@@ -323,6 +327,18 @@ impl Datastores {
             );
             ReplicaReads::new(pool_of(&replica), Arc::new(ReadReplicaStats::default()))
         });
+        {
+            let primary_pool = postgres.clone();
+            let primary_waiters = postgres_waiters.clone();
+            let replica_reader = read_replica.clone();
+            observe_postgres_pools(move || {
+                let mut pools = vec![primary_waiters.snapshot(&primary_pool, DbPoolRole::Primary)];
+                if let Some(replica) = &replica_reader {
+                    pools.push(replica.pool_snapshot());
+                }
+                pools
+            });
+        }
         // The limits of each read tier, for every query of the process: its
         // statements carry them (#14400).
         for warning in ou_db_ch::configure_query_guardrail_tiers(env) {
@@ -349,6 +365,7 @@ impl Datastores {
         let blob = blob_store(env)?;
         Ok(Self {
             postgres,
+            postgres_waiters,
             postgres_tls,
             read_replica,
             clickhouse,

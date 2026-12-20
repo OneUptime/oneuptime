@@ -13,6 +13,7 @@ use crate::wal::{LocalDiskWal, WalRecord};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use ou_config::{ClickHouseReadEndpoint, ConfigWarning, EnvSource};
+use ou_runtime::app_metrics::database::{self as db_metrics, DbPoolRole, DbSystem};
 use ou_runtime::app_metrics::telemetry_ingest;
 use parking_lot::Mutex;
 use reqwest::Client;
@@ -1439,6 +1440,50 @@ impl std::fmt::Debug for ClickHouseClient {
     }
 }
 
+/// Extracts a bounded `error.type` label from a `ClickHouseError` matching Node's
+/// `describeDatabaseError`: ClickHouse symbolic name like `TIMEOUT_EXCEEDED` or numeric
+/// code when ClickHouse answered with one, else the transport/error category.
+fn describe_clickhouse_error(err: &ClickHouseError) -> String {
+    let text = err.to_string();
+    if let Some((_code, kind)) = clickhouse_error_code_and_type(&text) {
+        return kind.to_string();
+    }
+    match err {
+        ClickHouseError::Timeout(msg) if is_clickhouse_timeout_response(0, msg) => {
+            "TIMEOUT_EXCEEDED".to_string()
+        }
+        ClickHouseError::Timeout(_) => "RequestTimeout".to_string(),
+        ClickHouseError::Http(_) => "HttpError".to_string(),
+        ClickHouseError::Backpressure { .. } => "Backpressure".to_string(),
+        ClickHouseError::BadQuery(_) => "BadQuery".to_string(),
+        ClickHouseError::Protocol(_) => "ProtocolError".to_string(),
+        ClickHouseError::Schema(_) => "SchemaError".to_string(),
+        ClickHouseError::Io(_) => "IoError".to_string(),
+    }
+}
+
+fn record_ch_op<T>(operation: &str, duration: Duration, result: &Result<T, ClickHouseError>) {
+    db_metrics::record_operation(
+        DbSystem::ClickHouse,
+        operation,
+        DbPoolRole::Default,
+        result.is_ok(),
+        duration,
+    );
+    if let Err(err) = result {
+        let err_type = describe_clickhouse_error(err);
+        db_metrics::record_error(DbSystem::ClickHouse, operation, DbPoolRole::Default, &err_type);
+        if let ClickHouseError::Timeout(msg) = err {
+            let reason = if is_clickhouse_timeout_response(0, msg) {
+                "max_execution_time"
+            } else {
+                "request_timeout"
+            };
+            db_metrics::record_timeout(DbSystem::ClickHouse, reason);
+        }
+    }
+}
+
 impl ClickHouseClient {
     /// Creates a new `ClickHouseClient`.
     pub fn new(config: ClickHouseConfig) -> Result<Self, ClickHouseError> {
@@ -1592,15 +1637,21 @@ impl ClickHouseClient {
     }
 
     async fn ping_at(&self, url: &str) -> Result<(), ClickHouseError> {
-        let resp = self.http.get(format!("{url}/ping")).send().await?;
-        if resp.status().is_success() {
-            Ok(())
-        } else {
-            Err(ClickHouseError::Http(format!(
-                "ping failed with status {}",
-                resp.status()
-            )))
+        let started = Instant::now();
+        let result = async {
+            let resp = self.http.get(format!("{url}/ping")).send().await?;
+            if resp.status().is_success() {
+                Ok(())
+            } else {
+                Err(ClickHouseError::Http(format!(
+                    "ping failed with status {}",
+                    resp.status()
+                )))
+            }
         }
+        .await;
+        record_ch_op("PING", started.elapsed(), &result);
+        result
     }
 
     /// Executes a raw DDL/DML statement against ClickHouse.
@@ -1616,22 +1667,29 @@ impl ClickHouseClient {
     }
 
     async fn post(&self, path: &str, sql: &str) -> Result<String, ClickHouseError> {
-        let _turn = self.request_turn().await?;
-        let resp = self
-            .statement_post(path, sql)
-            .query(&self.config.statement_settings)
-            .body(sql.to_string())
-            .send()
-            .await?;
-        let status = resp.status();
-        let text = resp.text().await?;
-        if status.is_success() {
-            Ok(text)
-        } else if is_clickhouse_timeout_response(status.as_u16(), &text) {
-            Err(ClickHouseError::Timeout(format!("HTTP {status}: {text}")))
-        } else {
-            Err(ClickHouseError::Http(format!("HTTP {status}: {text}")))
+        let op = db_metrics::summarize_sql_operation(sql);
+        let started = Instant::now();
+        let result = async {
+            let _turn = self.request_turn().await?;
+            let resp = self
+                .statement_post(path, sql)
+                .query(&self.config.statement_settings)
+                .body(sql.to_string())
+                .send()
+                .await?;
+            let status = resp.status();
+            let text = resp.text().await?;
+            if status.is_success() {
+                Ok(text)
+            } else if is_clickhouse_timeout_response(status.as_u16(), &text) {
+                Err(ClickHouseError::Timeout(format!("HTTP {status}: {text}")))
+            } else {
+                Err(ClickHouseError::Http(format!("HTTP {status}: {text}")))
+            }
         }
+        .await;
+        record_ch_op(op, started.elapsed(), &result);
+        result
     }
 
     /// Executes a parameterized `Statement` with `param_pN=...` query bindings
@@ -1753,26 +1811,33 @@ impl ClickHouseClient {
         statement: &Statement,
         settings: &QuerySettings,
     ) -> Result<JsonRowStream, ClickHouseError> {
-        let turn = self.request_turn().await?;
-        let response = self
-            .statement_request(statement, settings, Some("JSONEachRow"), &[])
-            .send()
-            .await?;
-        let status = response.status();
-        if !status.is_success() {
-            let text = response.text().await?;
-            return Err(if is_clickhouse_timeout_response(status.as_u16(), &text) {
-                ClickHouseError::Timeout(format!("HTTP {status}: {text}"))
-            } else {
-                ClickHouseError::Http(format!("HTTP {status}: {text}"))
-            });
+        let op = db_metrics::summarize_sql_operation(&statement.sql);
+        let started = Instant::now();
+        let result = async {
+            let turn = self.request_turn().await?;
+            let response = self
+                .statement_request(statement, settings, Some("JSONEachRow"), &[])
+                .send()
+                .await?;
+            let status = response.status();
+            if !status.is_success() {
+                let text = response.text().await?;
+                return Err(if is_clickhouse_timeout_response(status.as_u16(), &text) {
+                    ClickHouseError::Timeout(format!("HTTP {status}: {text}"))
+                } else {
+                    ClickHouseError::Http(format!("HTTP {status}: {text}"))
+                });
+            }
+            Ok(JsonRowStream {
+                response,
+                buffer: Vec::new(),
+                is_done: false,
+                _turn: turn,
+            })
         }
-        Ok(JsonRowStream {
-            response,
-            buffer: Vec::new(),
-            is_done: false,
-            _turn: turn,
-        })
+        .await;
+        record_ch_op(op, started.elapsed(), &result);
+        result
     }
 
     /// The request that runs `statement`: its SQL with `settings` and
@@ -1846,20 +1911,27 @@ impl ClickHouseClient {
         format: Option<&str>,
         extra_http_params: &[(&str, &str)],
     ) -> Result<String, ClickHouseError> {
-        let _turn = self.request_turn().await?;
-        let resp = self
-            .statement_request(statement, settings, format, extra_http_params)
-            .send()
-            .await?;
-        let status = resp.status();
-        let text = resp.text().await?;
-        if status.is_success() {
-            Ok(text)
-        } else if is_clickhouse_timeout_response(status.as_u16(), &text) {
-            Err(ClickHouseError::Timeout(format!("HTTP {status}: {text}")))
-        } else {
-            Err(ClickHouseError::Http(format!("HTTP {status}: {text}")))
+        let op = db_metrics::summarize_sql_operation(&statement.sql);
+        let started = Instant::now();
+        let result = async {
+            let _turn = self.request_turn().await?;
+            let resp = self
+                .statement_request(statement, settings, format, extra_http_params)
+                .send()
+                .await?;
+            let status = resp.status();
+            let text = resp.text().await?;
+            if status.is_success() {
+                Ok(text)
+            } else if is_clickhouse_timeout_response(status.as_u16(), &text) {
+                Err(ClickHouseError::Timeout(format!("HTTP {status}: {text}")))
+            } else {
+                Err(ClickHouseError::Http(format!("HTTP {status}: {text}")))
+            }
         }
+        .await;
+        record_ch_op(op, started.elapsed(), &result);
+        result
     }
 
     /// Executes a query with `FORMAT JSONEachRow` and deserializes each returned row.
@@ -1888,27 +1960,35 @@ impl ClickHouseClient {
         let query = format!("{clean} FORMAT JSONEachRow");
         let timeout_str = max_execution_time_secs.to_string();
         let ceilings = self.read_ceiling_params();
-        let _turn = self.request_turn().await?;
-        let resp = self
-            .statement_post("/", &query)
-            .query(&[
-                ("database", self.config.database.as_str()),
-                ("readonly", "1"),
-                ("max_execution_time", timeout_str.as_str()),
-            ])
-            .query(&ceilings)
-            .body(query)
-            .send()
-            .await?;
-        let status = resp.status();
-        let text = resp.text().await?;
-        if !status.is_success() {
-            return if is_clickhouse_timeout_response(status.as_u16(), &text) {
-                Err(ClickHouseError::Timeout(format!("HTTP {status}: {text}")))
-            } else {
-                Err(ClickHouseError::Http(format!("HTTP {status}: {text}")))
-            };
+        let op = db_metrics::summarize_sql_operation(clean);
+        let started = Instant::now();
+        let text_res = async {
+            let _turn = self.request_turn().await?;
+            let resp = self
+                .statement_post("/", &query)
+                .query(&[
+                    ("database", self.config.database.as_str()),
+                    ("readonly", "1"),
+                    ("max_execution_time", timeout_str.as_str()),
+                ])
+                .query(&ceilings)
+                .body(query)
+                .send()
+                .await?;
+            let status = resp.status();
+            let text = resp.text().await?;
+            if !status.is_success() {
+                return if is_clickhouse_timeout_response(status.as_u16(), &text) {
+                    Err(ClickHouseError::Timeout(format!("HTTP {status}: {text}")))
+                } else {
+                    Err(ClickHouseError::Http(format!("HTTP {status}: {text}")))
+                };
+            }
+            Ok(text)
         }
+        .await;
+        record_ch_op(op, started.elapsed(), &text_res);
+        let text = text_res?;
         let mut rows = Vec::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
             let item: T = deserialize_clickhouse_json_row(line)?;
@@ -1931,22 +2011,29 @@ impl ClickHouseClient {
         let mut pairs: Vec<(&str, &str)> = Vec::with_capacity(settings.len() + 1);
         pairs.push(("database", self.config.database.as_str()));
         pairs.extend_from_slice(settings);
-        let _turn = self.request_turn().await?;
-        let resp = self
-            .statement_post("/", sql)
-            .query(&pairs)
-            .body(sql.to_string())
-            .send()
-            .await?;
-        let status = resp.status();
-        let text = resp.text().await?;
-        if status.is_success() {
-            Ok(text)
-        } else if is_clickhouse_timeout_response(status.as_u16(), &text) {
-            Err(ClickHouseError::Timeout(format!("HTTP {status}: {text}")))
-        } else {
-            Err(ClickHouseError::Http(format!("HTTP {status}: {text}")))
+        let op = db_metrics::summarize_sql_operation(sql);
+        let started = Instant::now();
+        let result = async {
+            let _turn = self.request_turn().await?;
+            let resp = self
+                .statement_post("/", sql)
+                .query(&pairs)
+                .body(sql.to_string())
+                .send()
+                .await?;
+            let status = resp.status();
+            let text = resp.text().await?;
+            if status.is_success() {
+                Ok(text)
+            } else if is_clickhouse_timeout_response(status.as_u16(), &text) {
+                Err(ClickHouseError::Timeout(format!("HTTP {status}: {text}")))
+            } else {
+                Err(ClickHouseError::Http(format!("HTTP {status}: {text}")))
+            }
         }
+        .await;
+        record_ch_op(op, started.elapsed(), &result);
+        result
     }
 
     /// Inserts gzip-compressed `JSONEachRow` payload bytes into `table` using this
@@ -1987,40 +2074,46 @@ impl ClickHouseClient {
         query_pairs.push(("query".to_string(), query));
         query_pairs.extend(extra_settings);
 
-        let _turn = self.insert_turn().await?;
-        let mut request = self
-            .apply_auth(self.http.post(format!("{}/", self.config.url)))
-            .query(&query_pairs);
-        if let Some(encoding) = compression.content_encoding() {
-            request = request.header("Content-Encoding", encoding);
-        }
-        let resp = request.body(body).send().await?;
-        let status = resp.status();
-        if status.is_success() {
-            // What ClickHouse took, by table (Node's `telemetry.ingest.persisted.*`, counted
-            // for every insert of `AnalyticsDatabaseService`).
-            let collection = [("db.collection.name", collection_name(table))];
-            telemetry_ingest::PERSISTED_ROWS
-                .add(ndjson_row_count(ndjson_bytes) as f64, &collection);
-            telemetry_ingest::PERSISTED_BYTES.add(ndjson_bytes.len() as f64, &collection);
-            // ClickHouse takes the table's inserts again (#12765).
-            crate::insert_refusals::clear(table);
-            // Tell any registered observer (activation milestones, #14805).
-            self.notify_insert_accepted(table, ndjson_bytes);
-            Ok(())
-        } else {
-            let body = resp.text().await.unwrap_or_default();
-            let err = if is_clickhouse_timeout_response(status.as_u16(), &body) {
-                ClickHouseError::Timeout(format!("insert HTTP {status}: {body}"))
+        let started = Instant::now();
+        let insert_res: Result<(), ClickHouseError> = async {
+            let _turn = self.insert_turn().await?;
+            let mut request = self
+                .apply_auth(self.http.post(format!("{}/", self.config.url)))
+                .query(&query_pairs);
+            if let Some(encoding) = compression.content_encoding() {
+                request = request.header("Content-Encoding", encoding);
+            }
+            let resp = request.body(body).send().await?;
+            let status = resp.status();
+            if status.is_success() {
+                // What ClickHouse took, by table (Node's `telemetry.ingest.persisted.*`, counted
+                // for every insert of `AnalyticsDatabaseService`).
+                let collection = [("db.collection.name", collection_name(table))];
+                telemetry_ingest::PERSISTED_ROWS
+                    .add(ndjson_row_count(ndjson_bytes) as f64, &collection);
+                telemetry_ingest::PERSISTED_BYTES.add(ndjson_bytes.len() as f64, &collection);
+                // ClickHouse takes the table's inserts again (#12765).
+                crate::insert_refusals::clear(table);
+                // Tell any registered observer (activation milestones, #14805).
+                self.notify_insert_accepted(table, ndjson_bytes);
+                Ok(())
             } else {
-                ClickHouseError::Http(format!("insert HTTP {status}: {body}"))
-            };
-            // A read-only table, a full disk, Keeper out of reach, a password
-            // ClickHouse no longer takes: kept for OneUptime Health to say
-            // (#12765), as nothing else would. Any other error marks nothing.
-            crate::insert_refusals::record(table, &err);
-            Err(err)
+                let body = resp.text().await.unwrap_or_default();
+                let err = if is_clickhouse_timeout_response(status.as_u16(), &body) {
+                    ClickHouseError::Timeout(format!("insert HTTP {status}: {body}"))
+                } else {
+                    ClickHouseError::Http(format!("insert HTTP {status}: {body}"))
+                };
+                // A read-only table, a full disk, Keeper out of reach, a password
+                // ClickHouse no longer takes: kept for OneUptime Health to say
+                // (#12765), as nothing else would. Any other error marks nothing.
+                crate::insert_refusals::record(table, &err);
+                Err(err)
+            }
         }
+        .await;
+        record_ch_op("INSERT", started.elapsed(), &insert_res);
+        insert_res
     }
 
     async fn insert_wal_chunk(&self, table: &str, chunk: &[u8]) -> Result<(), ClickHouseError> {
@@ -2866,5 +2959,92 @@ mod tests {
         ));
         assert!(body.ends_with(&format!("--{boundary}--\r\n")));
         assert!(estimated_encoded_query_len(&params) > MAX_STATEMENT_URL_QUERY_BYTES);
+    }
+
+    #[tokio::test]
+    async fn live_clickhouse_operations_errors_and_timeouts_record_db_metrics() {
+        let Ok(url) = std::env::var("OU_TEST_CLICKHOUSE_URL") else {
+            if std::env::var("OU_TEST_REQUIRE_SERVICES").as_deref() == Ok("1") {
+                unreachable!("OU_TEST_CLICKHOUSE_URL must be set when OU_TEST_REQUIRE_SERVICES=1");
+            }
+            return;
+        };
+        let mut cfg = ClickHouseConfig::new(url);
+        cfg.database = "default".to_string();
+        let client = match ClickHouseClient::new(cfg) {
+            Ok(client) => client,
+            Err(err) => unreachable!("failed to build ClickHouseClient: {err}"),
+        };
+
+        // 1. Successful SELECT records db.client.operation.count + duration.
+        let select_ok_before = db_metrics::OPERATION_COUNT.sum_of(&[
+            ("db.system.name", "clickhouse"),
+            ("db.operation.name", "SELECT"),
+            ("db.pool.role", "default"),
+            ("outcome", "success"),
+        ]);
+        let rows = match client
+            .query_with_settings("SELECT 1 AS ok", &[])
+            .await
+        {
+            Ok(rows) => rows,
+            Err(err) => unreachable!("SELECT 1 failed against live ClickHouse: {err}"),
+        };
+        assert_eq!(rows.trim(), "1");
+        assert!(
+            db_metrics::OPERATION_COUNT.sum_of(&[
+                ("db.system.name", "clickhouse"),
+                ("db.operation.name", "SELECT"),
+                ("db.pool.role", "default"),
+                ("outcome", "success"),
+            ]) >= select_ok_before + 1.0
+        );
+        assert!(
+            db_metrics::OPERATION_DURATION.count_of(&[
+                ("db.system.name", "clickhouse"),
+                ("db.operation.name", "SELECT"),
+                ("db.pool.role", "default"),
+                ("outcome", "success"),
+            ]) >= 1
+        );
+
+        // 2. Failing query records db.client.error.count with ClickHouse's symbolic error type.
+        let err_before = db_metrics::ERROR_COUNT.sum_of(&[
+            ("db.system.name", "clickhouse"),
+            ("db.operation.name", "SELECT"),
+            ("db.pool.role", "default"),
+            ("error.type", "UNKNOWN_TABLE"),
+        ]);
+        let bad = client
+            .query_with_settings("SELECT * FROM __nonexistent_oneuptime_metrics_table__", &[])
+            .await;
+        assert!(bad.is_err());
+        assert!(
+            db_metrics::ERROR_COUNT.sum_of(&[
+                ("db.system.name", "clickhouse"),
+                ("db.operation.name", "SELECT"),
+                ("db.pool.role", "default"),
+                ("error.type", "UNKNOWN_TABLE"),
+            ]) >= err_before + 1.0
+        );
+
+        // 3. Query stopped by max_execution_time records db.client.timeout.count.
+        let timeout_before = db_metrics::TIMEOUT_COUNT.sum_of(&[
+            ("db.system.name", "clickhouse"),
+            ("reason", "max_execution_time"),
+        ]);
+        let timed_out = client
+            .query_with_settings(
+                "SELECT sleep(3)",
+                &[("max_execution_time", "1")],
+            )
+            .await;
+        assert!(matches!(timed_out, Err(ClickHouseError::Timeout(_))));
+        assert!(
+            db_metrics::TIMEOUT_COUNT.sum_of(&[
+                ("db.system.name", "clickhouse"),
+                ("reason", "max_execution_time"),
+            ]) >= timeout_before + 1.0
+        );
     }
 }

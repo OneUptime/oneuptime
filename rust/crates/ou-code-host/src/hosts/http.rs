@@ -23,8 +23,6 @@
 //! and they never see a socket.
 
 use std::collections::BTreeMap;
-
-use ou_http_kit::MeasuredRequestExt;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;

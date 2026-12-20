@@ -3703,6 +3703,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-db-pg",
+ "ou-runtime",
  "ou-schema-ir",
  "ou-testkit",
  "ou-wire",

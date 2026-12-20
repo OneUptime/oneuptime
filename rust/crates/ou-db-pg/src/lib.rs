@@ -22,6 +22,7 @@ mod kept_columns;
 pub mod labelled_references;
 pub mod list_order;
 pub mod metadata;
+pub mod metrics;
 pub mod migration_lock;
 pub mod migration_progress;
 pub mod milestones;
@@ -147,6 +148,7 @@ pub use read_audience::{AudienceCondition, NarrowedThrough, ReadAudience};
 pub use read_audience_reader::{
     ReadAudienceOptions, ReadAudienceSubject, ReadNarrowingPermissions, ReadNarrowingRow,
 };
+pub use metrics::PgPoolWaiters;
 pub use read_replica::{
     MarkingRealtimeEmitter, ReadReplicaFallbacks, ReadReplicaRouter, ReadReplicaRouting,
     ReadReplicaStats, ReplicaReads, LISTS_FROM_REPLICA_TABLES,

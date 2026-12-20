@@ -39,11 +39,15 @@
 //! primary's. Without a read replica none of this runs: no mark is written or
 //! read, and no read moves.
 
+use crate::metrics::PgPoolWaiters;
 use crate::props::InteractionProps;
 use crate::service::{PgRow, RealtimeEvent, RealtimeEventEmitter, RealtimeWriteDecision};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::{CacheBackend, CacheError};
+use ou_runtime::app_metrics::database::{
+    self as db_metrics, DbPoolRole, PostgresPoolSnapshot, ReadReplicaOutcome,
+};
 use ou_schema_ir::PgTableDescriptor;
 use parking_lot::Mutex;
 use sqlx::pool::PoolConnection;
@@ -216,13 +220,17 @@ pub struct ReadReplicaStats {
 
 impl ReadReplicaStats {
     fn count(&self, outcome: Outcome) {
-        let counter = match outcome {
-            Outcome::Replica => &self.served,
-            Outcome::RecentWrite => &self.for_writes,
-            Outcome::ReplicaBehind => &self.for_lag,
-            Outcome::MarksUnavailable => &self.for_marks,
+        let (counter, metric_outcome) = match outcome {
+            Outcome::Replica => (&self.served, ReadReplicaOutcome::Replica),
+            Outcome::RecentWrite => (&self.for_writes, ReadReplicaOutcome::PrimaryRecentWrite),
+            Outcome::ReplicaBehind => (&self.for_lag, ReadReplicaOutcome::PrimaryReplicaBehind),
+            Outcome::MarksUnavailable => (
+                &self.for_marks,
+                ReadReplicaOutcome::PrimaryMarksUnavailable,
+            ),
         };
         counter.fetch_add(1, Ordering::Relaxed);
+        db_metrics::record_read_replica_read(metric_outcome);
     }
 
     /// A read the primary served because the replica failed it, for `error`,
@@ -625,6 +633,7 @@ impl RealtimeEventEmitter for MarkingRealtimeEmitter {
 pub struct ReplicaReads {
     pool: PgPool,
     stats: Arc<ReadReplicaStats>,
+    waiters: PgPoolWaiters,
     left_alone_until: Arc<Mutex<Option<Instant>>>,
 }
 
@@ -634,6 +643,7 @@ impl ReplicaReads {
         Self {
             pool,
             stats,
+            waiters: PgPoolWaiters::new(),
             left_alone_until: Arc::new(Mutex::new(None)),
         }
     }
@@ -641,6 +651,11 @@ impl ReplicaReads {
     /// The replica's pool.
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// Live connection counts (`used`, `idle`, `pending`) for the replica pool.
+    pub fn pool_snapshot(&self) -> PostgresPoolSnapshot {
+        self.waiters.snapshot(&self.pool, DbPoolRole::Replica)
     }
 
     /// What became of the reads the replica could serve.
@@ -670,7 +685,7 @@ impl ReplicaReads {
             self.stats.fell_back(None);
             return None;
         }
-        let mut connection = match self.pool.acquire().await {
+        let mut connection = match self.waiters.acquire(&self.pool, DbPoolRole::Replica).await {
             Ok(connection) => connection,
             Err(error) => {
                 self.fell_back(&error);

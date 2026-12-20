@@ -1922,9 +1922,10 @@ impl AppDatabase {
             realtime_emitter: Some(Arc::clone(&realtime_emitter)),
             hooks,
         };
-        let executor: Arc<dyn PgExecutor> = Arc::new(SqlxPgExecutor::new(
+        let executor: Arc<dyn PgExecutor> = Arc::new(SqlxPgExecutor::with_waiters(
             datastores.postgres.clone(),
             datastores.read_replica.clone(),
+            datastores.postgres_waiters.clone(),
         ));
         let analytics: Option<Arc<dyn MilestoneAnalyticsSink>> =
             crate::milestones::PostHogMilestoneAnalytics::from_env(
