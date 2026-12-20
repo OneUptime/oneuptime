@@ -847,6 +847,401 @@ fn get_aws_regions_read_for_streamed_health(
     regions
 }
 
+async fn sweep_aws_active_pairs(
+    reader: &Reader<'_>,
+    settings: &ConnectionSettings,
+    state: &mut Map<String, Value>,
+    active_pairs: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+    inventory_due: bool,
+    now: DateTime<Utc>,
+) -> Result<(), CloudError> {
+    let configured = configured_regions(settings);
+    let is_auto = configured.is_empty();
+    let full_sweep_due = is_auto
+        && is_older_than(
+            state_text(state, "fullSweepAt").as_deref(),
+            Duration::days(1),
+            now,
+        );
+    if !full_sweep_due && !inventory_due {
+        return Ok(());
+    }
+    let mut active_regions: Vec<String> = Vec::new();
+    for key in active_pairs.iter() {
+        if let Some((region, _)) = read_pair(key) {
+            if !active_regions.iter().any(|known| known == region) {
+                active_regions.push(region.to_string());
+            }
+        }
+    }
+    let regions: Vec<String> = if !is_auto {
+        configured
+    } else if full_sweep_due {
+        aws_catalog::ALL_COMMERCIAL_REGIONS
+            .iter()
+            .map(|region| (*region).to_string())
+            .collect()
+    } else {
+        active_regions
+    };
+    let swept = if regions.is_empty() {
+        Ok(Swept::default())
+    } else {
+        reader.sweep(&regions).await
+    };
+    match swept {
+        Ok(swept) => {
+            // Pairs of Regions not swept this time are kept as they were.
+            active_pairs.retain(|key| {
+                read_pair(key).is_none_or(|(region, _)| !regions.iter().any(|r| r == region))
+            });
+            active_pairs.extend(swept.active_pairs);
+            if !is_auto && !swept.unreachable_regions.is_empty() {
+                warnings.push(format!(
+                    "Could not read {}: the Region is not enabled for the account, or could not be reached.",
+                    swept.unreachable_regions.join(", ")
+                ));
+            }
+            if full_sweep_due {
+                state.insert("fullSweepAt".to_string(), json!(iso(now)));
+            }
+            state.insert("inventoryAt".to_string(), json!(iso(now)));
+        }
+        // Out of budget: the pairs found before stay, and the sweep runs again.
+        Err(ReadError::BudgetSpent) => {}
+        Err(ReadError::Cloud(error)) => return Err(error),
+    }
+    Ok(())
+}
+
+async fn list_aws_account_series(
+    reader: &Reader<'_>,
+    account_id: &str,
+    active_pairs: &[String],
+    added_metrics: &[CloudAddedMetric],
+    units: &BTreeMap<String, UnitState>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<Series>, CloudError> {
+    let pairs: Vec<(String, &'static AwsNamespaceKeyMetrics)> = active_pairs
+        .iter()
+        .filter_map(|key| {
+            let (region, namespace) = read_pair(key)?;
+            let entry = aws_catalog::key_metrics()
+                .iter()
+                .find(|entry| entry.namespace == namespace)?;
+            Some((region.to_string(), entry))
+        })
+        .collect();
+    let namespace_additions: Vec<Vec<CloudAddedMetric>> = pairs
+        .iter()
+        .map(|(_, namespace)| type_additions_of_namespace(added_metrics, &namespace.namespace))
+        .collect();
+    let asks: Vec<_> = pairs
+        .iter()
+        .zip(&namespace_additions)
+        .map(|((region, namespace), additions)| {
+            reader.list_series(region, namespace, account_id, additions, units)
+        })
+        .collect();
+    let listed: Vec<Result<Vec<Series>, ReadError>> =
+        stream::iter(asks).buffered(CONCURRENCY).collect().await;
+    let mut series: Vec<Series> = Vec::new();
+    for ((region, namespace), outcome) in pairs.iter().zip(listed) {
+        match outcome {
+            Ok(found) => series.extend(found),
+            Err(ReadError::BudgetSpent) => {}
+            Err(error) => {
+                if let Some(refused) = refused(&error) {
+                    return Err(refused);
+                }
+                warnings.push(format!(
+                    "Could not list {} in {region}: {error}",
+                    namespace.namespace
+                ));
+            }
+        }
+    }
+
+    // The resources' own additions, on the series their listing found.
+    for metric in resource_additions_to_read(added_metrics, account_id, active_pairs) {
+        let learned = units.get(&metric.key).and_then(|state| state.unit.clone());
+        if metric.split_by.is_some() {
+            // Split (#9808): its series of each value, as CloudWatch lists them now.
+            match reader
+                .list_own_split_series(&metric, account_id, learned.as_deref())
+                .await
+            {
+                Ok(found) => series.extend(found),
+                Err(ReadError::BudgetSpent) => break,
+                Err(error) => {
+                    if let Some(refused) = refused(&error) {
+                        return Err(refused);
+                    }
+                    warnings.push(format!(
+                        "Could not list {} {} in {}: {error}",
+                        metric.namespace.as_deref().unwrap_or(""),
+                        metric.name,
+                        metric.region.as_deref().unwrap_or("")
+                    ));
+                }
+            }
+            continue;
+        }
+        let listed = ListedMetric {
+            namespace: metric.namespace.clone().unwrap_or_default(),
+            metric_name: metric.name.clone(),
+            dimensions: own_dimensions(&metric),
+        };
+        if let Some(resource) =
+            resolve_series(&listed, account_id, metric.region.as_deref().unwrap_or(""))
+        {
+            series.push(Series {
+                metric: listed,
+                key_metric: added_key_metric(&metric, learned.as_deref()),
+                resource,
+                added_key: Some(metric.key.clone()),
+            });
+        }
+    }
+    Ok(series)
+}
+
+struct AwsMetricReadCtx<'a> {
+    reader: &'a Reader<'a>,
+    service_name: &'a str,
+    connection_id: &'a str,
+    account_id: &'a str,
+    now: DateTime<Utc>,
+}
+
+struct AwsMetricReadAcc {
+    cursors: Map<String, Value>,
+    groups: Groups,
+    reported: HashSet<String>,
+    unit_probes_left: usize,
+}
+
+async fn read_aws_metric_windows(
+    ctx: &AwsMetricReadCtx<'_>,
+    series: &[Series],
+    to_read: &[&Series],
+    units: &mut BTreeMap<String, UnitState>,
+    acc: &mut AwsMetricReadAcc,
+    warnings: &mut Vec<String>,
+) -> Result<(), CloudError> {
+    // Every listed series' period, read or not: its cursor moves on either way.
+    let mut periods: Vec<i64> = series
+        .iter()
+        .map(|entry| entry.key_metric.period_seconds)
+        .collect();
+    periods.sort_unstable();
+    periods.dedup();
+    for period_seconds in periods {
+        if ctx.reader.budget.is_spent() {
+            break;
+        }
+        let cursor_key = period_seconds.to_string();
+        let policy = metric_window_policy(period_seconds, AWS_METRIC_DELAY_MS, None);
+        let Some(window) = metric_window(
+            &policy,
+            acc.cursors.get(&cursor_key).and_then(Value::as_str),
+            ctx.now,
+        ) else {
+            continue;
+        };
+        let mut regions: Vec<String> = Vec::new();
+        let mut by_region: HashMap<String, Vec<&Series>> = HashMap::new();
+        for &entry in to_read
+            .iter()
+            .filter(|entry| entry.key_metric.period_seconds == period_seconds)
+        {
+            let region = entry.resource.region.clone();
+            if !by_region.contains_key(&region) {
+                regions.push(region.clone());
+            }
+            by_region.entry(region).or_default().push(entry);
+        }
+        if regions.is_empty() {
+            acc.cursors.insert(cursor_key, json!(iso(window.end)));
+            continue;
+        }
+        // The units of the additions the calls read, asked in those calls where it is due
+        // (#10077): no call more, only a few queries.
+        let probes_of: Vec<Vec<UnitProbe>> = regions
+            .iter()
+            .map(|region| {
+                let of_region = by_region.get(region).map_or(&[][..], Vec::as_slice);
+                let probes = plan_unit_probes(
+                    &unit_probe_additions(of_region),
+                    units,
+                    ctx.now,
+                    MAX_QUERIES_PER_CALL.saturating_sub(of_region.len()),
+                    acc.unit_probes_left,
+                );
+                acc.unit_probes_left = acc.unit_probes_left.saturating_sub(probes.len());
+                probes
+            })
+            .collect();
+        let asks: Vec<_> = regions
+            .iter()
+            .zip(&probes_of)
+            .map(|(region, probes)| {
+                let of_region = by_region.get(region).map_or(&[][..], Vec::as_slice);
+                let queries: Vec<MetricQuery> = of_region
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| MetricQuery {
+                        id: format!("q{index}"),
+                        namespace: item.metric.namespace.clone(),
+                        metric_name: item.metric.metric_name.clone(),
+                        dimensions: item.metric.dimensions.clone(),
+                        statistic: item.key_metric.statistic.clone(),
+                        period_seconds,
+                        unit: None,
+                    })
+                    .chain(
+                        probes
+                            .iter()
+                            .flat_map(|probe| unit_probe_queries(probe, period_seconds)),
+                    )
+                    .collect();
+                let reader = ctx.reader;
+                async move {
+                    reader
+                        .cloudwatch(region)
+                        .get_metric_data(&queries, window.start, window.end)
+                        .await
+                }
+            })
+            .collect();
+        let read: Vec<Result<Vec<MetricResult>, ReadError>> =
+            stream::iter(asks).buffered(CONCURRENCY).collect().await;
+        // The window moves on only when every Region was read: a partial window is dropped
+        // whole and read again, or a Region that worked would be written twice.
+        if read.iter().any(Result::is_err) {
+            for outcome in &read {
+                if let Err(error) = outcome {
+                    if matches!(error, ReadError::BudgetSpent) {
+                        continue;
+                    }
+                    if let Some(refused) = refused(error) {
+                        return Err(refused);
+                    }
+                    warnings.push(format!("Could not read metrics: {error}"));
+                }
+            }
+            continue;
+        }
+        for ((region, outcome), probes) in regions.iter().zip(read).zip(&probes_of) {
+            let Ok(results) = outcome else {
+                continue;
+            };
+            let of_region = by_region.get(region).map_or(&[][..], Vec::as_slice);
+            // What the calls' unit queries say of each addition's unit (#10077); learned now,
+            // this read's points are written with it.
+            let mut learned_now: HashMap<String, String> = HashMap::new();
+            for probe in probes {
+                let before = units.get(&probe.key).and_then(|state| state.unit.clone());
+                let next = read_unit_probe(probe, &results, units.get(&probe.key), ctx.now);
+                if let Some(unit) = next
+                    .unit
+                    .clone()
+                    .filter(|unit| Some(unit) != before.as_ref())
+                {
+                    learned_now.insert(probe.key.clone(), unit);
+                }
+                units.insert(probe.key.clone(), next);
+            }
+            for result in results {
+                // A unit query's answer is no series of the read's.
+                if is_unit_probe_result(&result.id) {
+                    continue;
+                }
+                let Some(item) = result
+                    .id
+                    .strip_prefix('q')
+                    .and_then(|index| index.parse::<usize>().ok())
+                    .and_then(|index| of_region.get(index))
+                else {
+                    continue;
+                };
+                let learned = item.added_key.as_ref().and_then(|key| learned_now.get(key));
+                let points: Vec<CloudMetricPoint> = result
+                    .timestamps
+                    .iter()
+                    .zip(&result.values)
+                    .map(|(time_ms, value)| CloudMetricPoint {
+                        time_ms: *time_ms,
+                        value: *value,
+                    })
+                    .collect();
+                if !points.is_empty() {
+                    acc.reported.insert(item.resource.identifier());
+                }
+                match learned {
+                    Some(unit) => {
+                        let mut item = (*item).clone();
+                        item.key_metric.unit = unit.clone();
+                        acc.groups.add(
+                            ctx.service_name,
+                            ctx.connection_id,
+                            ctx.account_id,
+                            region,
+                            &item,
+                            points,
+                        );
+                    }
+                    None => acc.groups.add(
+                        ctx.service_name,
+                        ctx.connection_id,
+                        ctx.account_id,
+                        region,
+                        item,
+                        points,
+                    ),
+                }
+            }
+        }
+        acc.cursors.insert(cursor_key, json!(iso(window.end)));
+    }
+    Ok(())
+}
+
+async fn fetch_aws_resource_names(
+    reader: &Reader<'_>,
+    series: &[Series],
+    warnings: &mut Vec<String>,
+) -> HashMap<String, String> {
+    let mut names: HashMap<String, String> = HashMap::new();
+    let mut regions: Vec<String> = Vec::new();
+    for entry in series {
+        if !regions.contains(&entry.resource.region) {
+            regions.push(entry.resource.region.clone());
+        }
+    }
+    let asks: Vec<_> = regions
+        .iter()
+        .map(|region| reader.name_tags(region))
+        .collect();
+    let tagged: Vec<Result<HashMap<String, String>, ReadError>> =
+        stream::iter(asks).buffered(CONCURRENCY).collect().await;
+    let mut refused_names = false;
+    for outcome in tagged {
+        match outcome {
+            Ok(found) => names.extend(found),
+            Err(ReadError::Cloud(error)) if error.kind == FailureKind::Permission => {
+                refused_names = true;
+            }
+            Err(_) => {}
+        }
+    }
+    if refused_names {
+        warnings.push(NAME_TAGS_REFUSED_WARNING.to_string());
+    }
+    names
+}
+
 /// Reads one AWS account (`readOneAccount`): signs in, sweeps for where resources are when
 /// that is due, lists the key metrics' series and reads their values since the last read.
 /// A refused credential or permission fails the read; anything else is a warning.
@@ -884,153 +1279,35 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
         accounts = vec![caller_identity(clouds, keys, sts).await?.account];
     }
     let account_id = accounts.first().cloned().unwrap_or_default();
-    let configured = configured_regions(settings);
-    let is_auto = configured.is_empty();
     let mut active_pairs = state_strings(&state, "activePairs");
 
     // 1. Where resources are.
-    let full_sweep_due = is_auto
-        && is_older_than(
-            state_text(&state, "fullSweepAt").as_deref(),
-            Duration::days(1),
-            now,
-        );
-    if full_sweep_due || inventory_due {
-        let mut active_regions: Vec<String> = Vec::new();
-        for key in &active_pairs {
-            if let Some((region, _)) = read_pair(key) {
-                if !active_regions.iter().any(|known| known == region) {
-                    active_regions.push(region.to_string());
-                }
-            }
-        }
-        let regions: Vec<String> = if !is_auto {
-            configured.clone()
-        } else if full_sweep_due {
-            aws_catalog::ALL_COMMERCIAL_REGIONS
-                .iter()
-                .map(|region| (*region).to_string())
-                .collect()
-        } else {
-            active_regions
-        };
-        let swept = if regions.is_empty() {
-            Ok(Swept::default())
-        } else {
-            reader.sweep(&regions).await
-        };
-        match swept {
-            Ok(swept) => {
-                // Pairs of Regions not swept this time are kept as they were.
-                active_pairs.retain(|key| {
-                    read_pair(key).is_none_or(|(region, _)| !regions.iter().any(|r| r == region))
-                });
-                active_pairs.extend(swept.active_pairs);
-                if !is_auto && !swept.unreachable_regions.is_empty() {
-                    warnings.push(format!(
-                        "Could not read {}: the Region is not enabled for the account, or could not be reached.",
-                        swept.unreachable_regions.join(", ")
-                    ));
-                }
-                if full_sweep_due {
-                    state.insert("fullSweepAt".to_string(), json!(iso(now)));
-                }
-                state.insert("inventoryAt".to_string(), json!(iso(now)));
-            }
-            // Out of budget: the pairs found before stay, and the sweep runs again.
-            Err(ReadError::BudgetSpent) => {}
-            Err(ReadError::Cloud(error)) => return Err(error),
-        }
-    }
+    sweep_aws_active_pairs(
+        &reader,
+        settings,
+        &mut state,
+        &mut active_pairs,
+        &mut warnings,
+        inventory_due,
+        now,
+    )
+    .await?;
     state.insert("activePairs".to_string(), json!(active_pairs));
     state.insert("accounts".to_string(), json!(accounts));
 
     // 2. Each key metric's series, per Region and namespace in use.
-    let pairs: Vec<(String, &'static AwsNamespaceKeyMetrics)> = active_pairs
-        .iter()
-        .filter_map(|key| {
-            let (region, namespace) = read_pair(key)?;
-            let entry = aws_catalog::key_metrics()
-                .iter()
-                .find(|entry| entry.namespace == namespace)?;
-            Some((region.to_string(), entry))
-        })
-        .collect();
     // The units the reads learned of the additions (#10077), of the ones that are still added:
     // asked again in this read where that is due.
     let mut units: BTreeMap<String, UnitState> = read_units(&state, added_metrics);
-    let mut unit_probes_left = AWS_UNIT_PROBES_PER_READ;
-    let namespace_additions: Vec<Vec<CloudAddedMetric>> = pairs
-        .iter()
-        .map(|(_, namespace)| type_additions_of_namespace(added_metrics, &namespace.namespace))
-        .collect();
-    let asks: Vec<_> = pairs
-        .iter()
-        .zip(&namespace_additions)
-        .map(|((region, namespace), additions)| {
-            reader.list_series(region, namespace, &account_id, additions, &units)
-        })
-        .collect();
-    let listed: Vec<Result<Vec<Series>, ReadError>> =
-        stream::iter(asks).buffered(CONCURRENCY).collect().await;
-    let mut series: Vec<Series> = Vec::new();
-    for ((region, namespace), outcome) in pairs.iter().zip(listed) {
-        match outcome {
-            Ok(found) => series.extend(found),
-            Err(ReadError::BudgetSpent) => {}
-            Err(error) => {
-                if let Some(refused) = refused(&error) {
-                    return Err(refused);
-                }
-                warnings.push(format!(
-                    "Could not list {} in {region}: {error}",
-                    namespace.namespace
-                ));
-            }
-        }
-    }
-
-    // The resources' own additions, on the series their listing found.
-    for metric in resource_additions_to_read(added_metrics, &account_id, &active_pairs) {
-        let learned = units.get(&metric.key).and_then(|state| state.unit.clone());
-        if metric.split_by.is_some() {
-            // Split (#9808): its series of each value, as CloudWatch lists them now.
-            match reader
-                .list_own_split_series(&metric, &account_id, learned.as_deref())
-                .await
-            {
-                Ok(found) => series.extend(found),
-                Err(ReadError::BudgetSpent) => break,
-                Err(error) => {
-                    if let Some(refused) = refused(&error) {
-                        return Err(refused);
-                    }
-                    warnings.push(format!(
-                        "Could not list {} {} in {}: {error}",
-                        metric.namespace.as_deref().unwrap_or(""),
-                        metric.name,
-                        metric.region.as_deref().unwrap_or("")
-                    ));
-                }
-            }
-            continue;
-        }
-        let listed = ListedMetric {
-            namespace: metric.namespace.clone().unwrap_or_default(),
-            metric_name: metric.name.clone(),
-            dimensions: own_dimensions(&metric),
-        };
-        if let Some(resource) =
-            resolve_series(&listed, &account_id, metric.region.as_deref().unwrap_or(""))
-        {
-            series.push(Series {
-                metric: listed,
-                key_metric: added_key_metric(&metric, learned.as_deref()),
-                resource,
-                added_key: Some(metric.key.clone()),
-            });
-        }
-    }
+    let series = list_aws_account_series(
+        &reader,
+        &account_id,
+        &active_pairs,
+        added_metrics,
+        &units,
+        &mut warnings,
+    )
+    .await?;
 
     // 3. Their values since the last read, per period - leaving to active AWS streams the key
     //    metrics their stacks carry (reading health metrics only when streamed readings are not
@@ -1069,220 +1346,41 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
     })
     .collect();
 
-    let mut cursors: Map<String, Value> = state
-        .get("cursors")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let mut groups = Groups::default();
-    let mut reported: HashSet<String> = HashSet::new();
-    // Every listed series' period, read or not: its cursor moves on either way.
-    let mut periods: Vec<i64> = series
-        .iter()
-        .map(|entry| entry.key_metric.period_seconds)
-        .collect();
-    periods.sort_unstable();
-    periods.dedup();
-    for period_seconds in periods {
-        if budget.is_spent() {
-            break;
-        }
-        let cursor_key = period_seconds.to_string();
-        let policy = metric_window_policy(period_seconds, AWS_METRIC_DELAY_MS, None);
-        let Some(window) = metric_window(
-            &policy,
-            cursors.get(&cursor_key).and_then(Value::as_str),
-            now,
-        ) else {
-            continue;
-        };
-        let mut regions: Vec<String> = Vec::new();
-        let mut by_region: HashMap<String, Vec<&Series>> = HashMap::new();
-        for &entry in to_read
-            .iter()
-            .filter(|entry| entry.key_metric.period_seconds == period_seconds)
-        {
-            let region = entry.resource.region.clone();
-            if !by_region.contains_key(&region) {
-                regions.push(region.clone());
-            }
-            by_region.entry(region).or_default().push(entry);
-        }
-        if regions.is_empty() {
-            cursors.insert(cursor_key, json!(iso(window.end)));
-            continue;
-        }
-        // The units of the additions the calls read, asked in those calls where it is due
-        // (#10077): no call more, only a few queries.
-        let probes_of: Vec<Vec<UnitProbe>> = regions
-            .iter()
-            .map(|region| {
-                let of_region = by_region.get(region).map_or(&[][..], Vec::as_slice);
-                let probes = plan_unit_probes(
-                    &unit_probe_additions(of_region),
-                    &units,
-                    now,
-                    MAX_QUERIES_PER_CALL.saturating_sub(of_region.len()),
-                    unit_probes_left,
-                );
-                unit_probes_left = unit_probes_left.saturating_sub(probes.len());
-                probes
-            })
-            .collect();
-        let asks: Vec<_> = regions
-            .iter()
-            .zip(&probes_of)
-            .map(|(region, probes)| {
-                let of_region = by_region.get(region).map_or(&[][..], Vec::as_slice);
-                let queries: Vec<MetricQuery> = of_region
-                    .iter()
-                    .enumerate()
-                    .map(|(index, item)| MetricQuery {
-                        id: format!("q{index}"),
-                        namespace: item.metric.namespace.clone(),
-                        metric_name: item.metric.metric_name.clone(),
-                        dimensions: item.metric.dimensions.clone(),
-                        statistic: item.key_metric.statistic.clone(),
-                        period_seconds,
-                        unit: None,
-                    })
-                    .chain(
-                        probes
-                            .iter()
-                            .flat_map(|probe| unit_probe_queries(probe, period_seconds)),
-                    )
-                    .collect();
-                let reader = &reader;
-                async move {
-                    reader
-                        .cloudwatch(region)
-                        .get_metric_data(&queries, window.start, window.end)
-                        .await
-                }
-            })
-            .collect();
-        let read: Vec<Result<Vec<MetricResult>, ReadError>> =
-            stream::iter(asks).buffered(CONCURRENCY).collect().await;
-        // The window moves on only when every Region was read: a partial window is dropped
-        // whole and read again, or a Region that worked would be written twice.
-        if read.iter().any(Result::is_err) {
-            for outcome in &read {
-                if let Err(error) = outcome {
-                    if matches!(error, ReadError::BudgetSpent) {
-                        continue;
-                    }
-                    if let Some(refused) = refused(error) {
-                        return Err(refused);
-                    }
-                    warnings.push(format!("Could not read metrics: {error}"));
-                }
-            }
-            continue;
-        }
-        for ((region, outcome), probes) in regions.iter().zip(read).zip(&probes_of) {
-            let Ok(results) = outcome else {
-                continue;
-            };
-            let of_region = by_region.get(region).map_or(&[][..], Vec::as_slice);
-            // What the calls' unit queries say of each addition's unit (#10077); learned now,
-            // this read's points are written with it.
-            let mut learned_now: HashMap<String, String> = HashMap::new();
-            for probe in probes {
-                let before = units.get(&probe.key).and_then(|state| state.unit.clone());
-                let next = read_unit_probe(probe, &results, units.get(&probe.key), now);
-                if let Some(unit) = next
-                    .unit
-                    .clone()
-                    .filter(|unit| Some(unit) != before.as_ref())
-                {
-                    learned_now.insert(probe.key.clone(), unit);
-                }
-                units.insert(probe.key.clone(), next);
-            }
-            for result in results {
-                // A unit query's answer is no series of the read's.
-                if is_unit_probe_result(&result.id) {
-                    continue;
-                }
-                let Some(item) = result
-                    .id
-                    .strip_prefix('q')
-                    .and_then(|index| index.parse::<usize>().ok())
-                    .and_then(|index| of_region.get(index))
-                else {
-                    continue;
-                };
-                let learned = item.added_key.as_ref().and_then(|key| learned_now.get(key));
-                let points: Vec<CloudMetricPoint> = result
-                    .timestamps
-                    .iter()
-                    .zip(&result.values)
-                    .map(|(time_ms, value)| CloudMetricPoint {
-                        time_ms: *time_ms,
-                        value: *value,
-                    })
-                    .collect();
-                if !points.is_empty() {
-                    reported.insert(item.resource.identifier());
-                }
-                match learned {
-                    Some(unit) => {
-                        let mut item = (*item).clone();
-                        item.key_metric.unit = unit.clone();
-                        groups.add(
-                            service_name,
-                            connection_id,
-                            &account_id,
-                            region,
-                            &item,
-                            points,
-                        );
-                    }
-                    None => groups.add(
-                        service_name,
-                        connection_id,
-                        &account_id,
-                        region,
-                        item,
-                        points,
-                    ),
-                }
-            }
-        }
-        cursors.insert(cursor_key, json!(iso(window.end)));
-    }
-    state.insert("cursors".to_string(), Value::Object(cursors));
+    let mut acc = AwsMetricReadAcc {
+        cursors: state
+            .get("cursors")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default(),
+        groups: Groups::default(),
+        reported: HashSet::new(),
+        unit_probes_left: AWS_UNIT_PROBES_PER_READ,
+    };
+    let read_ctx = AwsMetricReadCtx {
+        reader: &reader,
+        service_name,
+        connection_id,
+        account_id: &account_id,
+        now,
+    };
+    read_aws_metric_windows(
+        &read_ctx,
+        &series,
+        &to_read,
+        &mut units,
+        &mut acc,
+        &mut warnings,
+    )
+    .await?;
+    state.insert("cursors".to_string(), Value::Object(acc.cursors));
     state.insert("awsAddedMetricUnits".to_string(), units_json(&units));
 
     // 4. Names for resources known by an id.
-    let mut names: HashMap<String, String> = HashMap::new();
-    if inventory_due && !budget.is_spent() {
-        let mut regions: Vec<String> = Vec::new();
-        for entry in &series {
-            if !regions.contains(&entry.resource.region) {
-                regions.push(entry.resource.region.clone());
-            }
-        }
-        let asks: Vec<_> = regions
-            .iter()
-            .map(|region| reader.name_tags(region))
-            .collect();
-        let tagged: Vec<Result<HashMap<String, String>, ReadError>> =
-            stream::iter(asks).buffered(CONCURRENCY).collect().await;
-        let mut refused_names = false;
-        for outcome in tagged {
-            match outcome {
-                Ok(found) => names.extend(found),
-                Err(ReadError::Cloud(error)) if error.kind == FailureKind::Permission => {
-                    refused_names = true;
-                }
-                Err(_) => {}
-            }
-        }
-        if refused_names {
-            warnings.push(NAME_TAGS_REFUSED_WARNING.to_string());
-        }
-    }
+    let names = if inventory_due && !budget.is_spent() {
+        fetch_aws_resource_names(&reader, &series, &mut warnings).await
+    } else {
+        HashMap::new()
+    };
 
     let mut resources: Vec<DiscoveredResource> = Vec::new();
     let mut known: HashSet<String> = HashSet::new();
@@ -1298,7 +1396,7 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
         });
     }
 
-    let groups = groups.into_groups();
+    let groups = acc.groups.into_groups();
     let spent = budget.is_spent();
     if spent {
         warnings.push(BUDGET_SPENT_WARNING.to_string());
@@ -1309,7 +1407,7 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
         completely_listed_accounts: Vec::new(),
         payloads: build_metrics_payloads(&groups),
         points_written: count_points(&groups),
-        reported,
+        reported: acc.reported,
         request_count: budget.used(),
         warnings,
         complete: !spent,

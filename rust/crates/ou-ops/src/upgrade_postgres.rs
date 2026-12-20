@@ -251,25 +251,45 @@ fn rollback_new_volume(
     ));
 }
 
-/// Runs `oneuptime upgrade-postgres`; returns exit code (`0` ok/up-to-date, `1` failed).
-pub async fn run(
+struct UpgradePlan {
+    contents: String,
+    from_version: String,
+    to_version: String,
+    to_volume: String,
+    new_volume: String,
+    user: String,
+    database: String,
+    dump_name: String,
+    dump_path: PathBuf,
+}
+
+impl UpgradePlan {
+    fn new_overrides(&self) -> [(&str, &str); 2] {
+        [
+            ("POSTGRES_VERSION", self.to_version.as_str()),
+            ("POSTGRES_VOLUME", self.to_volume.as_str()),
+        ]
+    }
+}
+
+fn preflight_upgrade_postgres(
     args: &UpgradePostgresArgs,
     context: &Context<'_>,
+    install: &Install,
+    config_path: &std::path::Path,
     console: &mut Console<'_>,
-) -> i32 {
-    let install = Install::load(&args.folder, context.process.clone());
-    let config_path = install.folder.join(CONFIG_FILE);
+) -> Result<UpgradePlan, i32> {
     if !config_path.exists() {
         console.say(&format!(
             "  {STOP} There is no {CONFIG_FILE} in this folder, so there is no OneUptime here to move. Run oneuptime upgrade-postgres in the oneuptime folder."
         ));
-        return 1;
+        return Err(1);
     }
-    let contents = match fs::read_to_string(&config_path) {
+    let contents = match fs::read_to_string(config_path) {
         Ok(raw) => raw,
         Err(err) => {
             console.say(&format!("  {STOP} Could not read {CONFIG_FILE}: {err}"));
-            return 1;
+            return Err(1);
         }
     };
     let settings = Settings::parse(&contents);
@@ -281,12 +301,12 @@ pub async fn run(
             v
         }
     };
-    let to_version = args.target_version.trim();
-    let Some(to_major) = major_of(to_version) else {
+    let to_version = args.target_version.trim().to_string();
+    let Some(to_major) = major_of(&to_version) else {
         console.say(&format!(
             "  {STOP} --target-version {to_version} is not a PostgreSQL major version."
         ));
-        return 1;
+        return Err(1);
     };
     let to_volume = format!("{DEFAULT_VOLUME}-{to_major}");
     let user = {
@@ -306,34 +326,33 @@ pub async fn run(
         }
     };
 
-    // 1. Pre-flight checks (before touching any container or file)
     if !uses_bundled_postgres(&settings) {
         console.say(&format!(
             "  {STOP} {CONFIG_FILE} points OneUptime at a PostgreSQL of your own (DATABASE_HOST={}), not the one Docker Compose runs. Move yours to PostgreSQL {to_version} the way its provider says. Nothing changed.",
             settings.trimmed("DATABASE_HOST")
         ));
-        return 1;
+        return Err(1);
     }
     let Some(from_major) = major_of(&from_version) else {
         console.say(&format!(
             "  {STOP} POSTGRES_VERSION in {CONFIG_FILE} is {from_version}, which names no major version of PostgreSQL. Set it to the one your data was made by, such as {DEFAULT_VERSION}, and run oneuptime upgrade-postgres again. Nothing changed."
         ));
-        return 1;
+        return Err(1);
     };
     if from_major >= to_major {
         console.say(&format!(
             "  {OK} OneUptime's PostgreSQL runs {from_version} (POSTGRES_VERSION in {CONFIG_FILE}), so there is nothing to move."
         ));
-        return 0;
+        return Err(0);
     }
 
     let new_overrides = [
-        ("POSTGRES_VERSION", to_version),
+        ("POSTGRES_VERSION", to_version.as_str()),
         ("POSTGRES_VOLUME", to_volume.as_str()),
     ];
     let rendered = run_compose_with(
         context,
-        &install,
+        install,
         &["config", "--format", "json"],
         &new_overrides,
         None,
@@ -348,7 +367,7 @@ pub async fn run(
             "  {STOP} Docker Compose could not read this folder's compose files: {}. Nothing changed.",
             error_of(&rendered)
         ));
-        return 1;
+        return Err(1);
     };
     let project_name = project
         .get("name")
@@ -358,7 +377,7 @@ pub async fn run(
         console.say(&format!(
             "  {STOP} This release's compose files declare no {to_volume} volume for PostgreSQL {to_version}: run oneuptime update first, then oneuptime upgrade-postgres. Nothing changed."
         ));
-        return 1;
+        return Err(1);
     };
     let new_volume = vol_def
         .get("name")
@@ -376,7 +395,7 @@ pub async fn run(
         console.say(&format!(
             "  {STOP} The volume {new_volume} is there already, from a move that did not finish. Nothing in it is in use: remove it with docker volume rm {new_volume}, then run oneuptime upgrade-postgres again. Nothing changed."
         ));
-        return 1;
+        return Err(1);
     }
 
     let image = project
@@ -401,7 +420,7 @@ pub async fn run(
                 "  {STOP} Could not pull {image}: {}. Nothing changed.",
                 error_of(&pulled)
             ));
-            return 1;
+            return Err(1);
         }
     }
 
@@ -411,7 +430,7 @@ pub async fn run(
             "  {STOP} Could not create backup folder {}: {err}. Nothing changed.",
             backups_dir.display()
         ));
-        return 1;
+        return Err(1);
     }
     let dump_name = format!(
         "before-postgres-{from_major}-to-{to_major}-{}.backup",
@@ -419,40 +438,61 @@ pub async fn run(
     );
     let dump_path = backups_dir.join(&dump_name);
 
-    // 2. Stop stack, start old PostgreSQL alone
+    Ok(UpgradePlan {
+        contents,
+        from_version,
+        to_version,
+        to_volume,
+        new_volume,
+        user,
+        database,
+        dump_name,
+        dump_path,
+    })
+}
+
+fn dump_old_postgres(
+    context: &Context<'_>,
+    install: &Install,
+    plan: &UpgradePlan,
+    console: &mut Console<'_>,
+) -> Option<BTreeMap<String, u64>> {
     console.say(&format!(
-        "  {OK} Stopping OneUptime and preparing PostgreSQL {from_version} dump..."
+        "  {OK} Stopping OneUptime and preparing PostgreSQL {} dump...",
+        plan.from_version
     ));
-    let stopped = run_compose_with(context, &install, &["stop"], &[], None, None);
+    let stopped = run_compose_with(context, install, &["stop"], &[], None, None);
     if !stopped.succeeded() {
         console.say(&format!(
             "  {STOP} Could not stop OneUptime: {}.",
             error_of(&stopped)
         ));
-        return 1;
+        return None;
     }
-    let up_old = run_compose_with(context, &install, &["up", "-d", SERVICE], &[], None, None);
-    if !up_old.succeeded() || !wait_postgres_ready(context, &install, &user, &database, &[]) {
-        let _ = run_compose_with(context, &install, &["up", "-d"], &[], None, None);
+    let up_old = run_compose_with(context, install, &["up", "-d", SERVICE], &[], None, None);
+    if !up_old.succeeded()
+        || !wait_postgres_ready(context, install, &plan.user, &plan.database, &[])
+    {
+        let _ = run_compose_with(context, install, &["up", "-d"], &[], None, None);
         console.say(&format!(
-            "  {STOP} PostgreSQL {from_version} did not become ready. Restarted OneUptime without changing data."
+            "  {STOP} PostgreSQL {} did not become ready. Restarted OneUptime without changing data.",
+            plan.from_version
         ));
-        return 1;
+        return None;
     }
 
-    // 3. Count rows & dump custom format
     let before_res = run_compose_with(
         context,
-        &install,
+        install,
         &[
             "exec",
             "-T",
             SERVICE,
             "psql",
             "-U",
-            &user,
+            &plan.user,
             "-d",
-            &database,
+            &plan.database,
             "-At",
             "-c",
             COUNT_ROWS_QUERY,
@@ -462,75 +502,89 @@ pub async fn run(
         None,
     );
     if !before_res.succeeded() {
-        let _ = run_compose_with(context, &install, &["up", "-d"], &[], None, None);
+        let _ = run_compose_with(context, install, &["up", "-d"], &[], None, None);
         console.say(&format!(
             "  {STOP} Could not count rows before upgrade: {}.",
             error_of(&before_res)
         ));
-        return 1;
+        return None;
     }
     let before_counts = row_counts_of(&before_res.stdout);
 
     console.say(&format!(
-        "  {OK} Dumping {database} to {}...",
-        dump_path.display()
+        "  {OK} Dumping {} to {}...",
+        plan.database,
+        plan.dump_path.display()
     ));
     let dumped = run_compose_with(
         context,
-        &install,
+        install,
         &[
             "exec",
             "-T",
             SERVICE,
             "pg_dump",
             "-U",
-            &user,
+            &plan.user,
             "-d",
-            &database,
+            &plan.database,
             "--format=custom",
         ],
         &[],
         None,
-        Some(dump_path.clone()),
+        Some(plan.dump_path.clone()),
     );
-    if !dumped.succeeded() || fs::metadata(&dump_path).map_or(true, |m| m.len() == 0) {
-        let _ = fs::remove_file(&dump_path);
-        let _ = run_compose_with(context, &install, &["up", "-d"], &[], None, None);
+    if !dumped.succeeded() || fs::metadata(&plan.dump_path).map_or(true, |m| m.len() == 0) {
+        let _ = fs::remove_file(&plan.dump_path);
+        let _ = run_compose_with(context, install, &["up", "-d"], &[], None, None);
         console.say(&format!(
-            "  {STOP} pg_dump failed: {}. Restarted OneUptime on PostgreSQL {from_version}.",
-            error_of(&dumped)
+            "  {STOP} pg_dump failed: {}. Restarted OneUptime on PostgreSQL {}.",
+            error_of(&dumped),
+            plan.from_version
         ));
-        return 1;
+        return None;
     }
 
-    // 4. Stop old postgres, start new postgres on empty new volume
-    let _ = run_compose_with(context, &install, &["stop", SERVICE], &[], None, None);
-    let _ = run_compose_with(context, &install, &["rm", "-f", SERVICE], &[], None, None);
+    Some(before_counts)
+}
+
+fn restore_and_verify_new_postgres(
+    context: &Context<'_>,
+    install: &Install,
+    plan: &UpgradePlan,
+    before_counts: &BTreeMap<String, u64>,
+    console: &mut Console<'_>,
+) -> Option<usize> {
+    let new_overrides = plan.new_overrides();
+    let _ = run_compose_with(context, install, &["stop", SERVICE], &[], None, None);
+    let _ = run_compose_with(context, install, &["rm", "-f", SERVICE], &[], None, None);
     console.say(&format!(
-        "  {OK} Starting PostgreSQL {to_version} on new volume {new_volume}..."
+        "  {OK} Starting PostgreSQL {} on new volume {}...",
+        plan.to_version, plan.new_volume
     ));
     let up_new = run_compose_with(
         context,
-        &install,
+        install,
         &["up", "-d", SERVICE],
         &new_overrides,
         None,
         None,
     );
     if !up_new.succeeded()
-        || !wait_postgres_ready(context, &install, &user, &database, &new_overrides)
+        || !wait_postgres_ready(context, install, &plan.user, &plan.database, &new_overrides)
     {
         console.say(&format!(
-            "  {STOP} PostgreSQL {to_version} did not start cleanly: {}.",
+            "  {STOP} PostgreSQL {} did not start cleanly: {}.",
+            plan.to_version,
             error_of(&up_new)
         ));
-        rollback_new_volume(context, &install, &new_volume, &new_overrides, console);
-        return 1;
+        rollback_new_volume(context, install, &plan.new_volume, &new_overrides, console);
+        return None;
     }
 
-    // 5. Restore, ANALYZE, verify exact row counts
     console.say(&format!(
-        "  {OK} Restoring {dump_name} into PostgreSQL {to_version}..."
+        "  {OK} Restoring {} into PostgreSQL {}...",
+        plan.dump_name, plan.to_version
     ));
     let mut restore_args = vec![
         "exec",
@@ -538,33 +592,43 @@ pub async fn run(
         SERVICE,
         "pg_restore",
         "-U",
-        &user,
+        &plan.user,
         "-d",
-        &database,
+        &plan.database,
     ];
     restore_args.extend(RESTORE_FLAGS);
     let restored = run_compose_with(
         context,
-        &install,
+        install,
         &restore_args,
         &new_overrides,
-        Some(dump_path.clone()),
+        Some(plan.dump_path.clone()),
         None,
     );
     if !restored.succeeded() {
         console.say(&format!(
-            "  {STOP} pg_restore into PostgreSQL {to_version} failed: {}.",
+            "  {STOP} pg_restore into PostgreSQL {} failed: {}.",
+            plan.to_version,
             error_of(&restored)
         ));
-        rollback_new_volume(context, &install, &new_volume, &new_overrides, console);
-        return 1;
+        rollback_new_volume(context, install, &plan.new_volume, &new_overrides, console);
+        return None;
     }
 
     let _ = run_compose_with(
         context,
-        &install,
+        install,
         &[
-            "exec", "-T", SERVICE, "psql", "-U", &user, "-d", &database, "-c", "ANALYZE;",
+            "exec",
+            "-T",
+            SERVICE,
+            "psql",
+            "-U",
+            &plan.user,
+            "-d",
+            &plan.database,
+            "-c",
+            "ANALYZE;",
         ],
         &new_overrides,
         None,
@@ -573,16 +637,16 @@ pub async fn run(
 
     let after_res = run_compose_with(
         context,
-        &install,
+        install,
         &[
             "exec",
             "-T",
             SERVICE,
             "psql",
             "-U",
-            &user,
+            &plan.user,
             "-d",
-            &database,
+            &plan.database,
             "-At",
             "-c",
             COUNT_ROWS_QUERY,
@@ -593,14 +657,15 @@ pub async fn run(
     );
     if !after_res.succeeded() {
         console.say(&format!(
-            "  {STOP} Could not verify row counts on PostgreSQL {to_version}: {}.",
+            "  {STOP} Could not verify row counts on PostgreSQL {}: {}.",
+            plan.to_version,
             error_of(&after_res)
         ));
-        rollback_new_volume(context, &install, &new_volume, &new_overrides, console);
-        return 1;
+        rollback_new_volume(context, install, &plan.new_volume, &new_overrides, console);
+        return None;
     }
     let after_counts = row_counts_of(&after_res.stdout);
-    let diffs = row_count_differences(&before_counts, &after_counts);
+    let diffs = row_count_differences(before_counts, &after_counts);
     if !diffs.is_empty() {
         let shown: Vec<&str> = diffs
             .iter()
@@ -613,22 +678,50 @@ pub async fn run(
             if diffs.len() == 1 { "" } else { "s" },
             shown.join("; ")
         ));
-        rollback_new_volume(context, &install, &new_volume, &new_overrides, console);
-        return 1;
+        rollback_new_volume(context, install, &plan.new_volume, &new_overrides, console);
+        return None;
     }
 
-    // 6. Commit config.env change and start OneUptime
+    Some(after_counts.len())
+}
+
+/// Runs `oneuptime upgrade-postgres`; returns exit code (`0` ok/up-to-date, `1` failed).
+pub async fn run(
+    args: &UpgradePostgresArgs,
+    context: &Context<'_>,
+    console: &mut Console<'_>,
+) -> i32 {
+    let install = Install::load(&args.folder, context.process.clone());
+    let config_path = install.folder.join(CONFIG_FILE);
+
+    let plan = match preflight_upgrade_postgres(args, context, &install, &config_path, console) {
+        Ok(plan) => plan,
+        Err(code) => return code,
+    };
+
+    let Some(before_counts) = dump_old_postgres(context, &install, &plan, console) else {
+        return 1;
+    };
+
+    let Some(verified_tables) =
+        restore_and_verify_new_postgres(context, &install, &plan, &before_counts, console)
+    else {
+        return 1;
+    };
+
+    // Commit config.env change and start OneUptime
+    let new_overrides = plan.new_overrides();
     let next_config = set_setting(
-        &set_setting(&contents, "POSTGRES_VERSION", to_version),
+        &set_setting(&plan.contents, "POSTGRES_VERSION", &plan.to_version),
         "POSTGRES_VOLUME",
-        &to_volume,
+        &plan.to_volume,
     );
     if let Err(err) = rewrite_config(&config_path, &next_config, context.now) {
         console.say(&format!(
             "  {STOP} Could not update {CONFIG_FILE}: {}.",
             not_written_reason_of(&err)
         ));
-        rollback_new_volume(context, &install, &new_volume, &new_overrides, console);
+        rollback_new_volume(context, &install, &plan.new_volume, &new_overrides, console);
         return 1;
     }
 
@@ -636,16 +729,18 @@ pub async fn run(
     let started = run_compose_with(context, &reloaded, &["up", "-d"], &[], None, None);
     if !started.succeeded() {
         console.say(&format!(
-            "  {STOP} OneUptime did not start on PostgreSQL {to_version}: {}.",
+            "  {STOP} OneUptime did not start on PostgreSQL {}: {}.",
+            plan.to_version,
             error_of(&started)
         ));
         return 1;
     }
 
     console.say(&format!(
-        "  {OK} Upgraded PostgreSQL from {from_version} to {to_version} ({} tables verified, dump kept at {}).",
-        after_counts.len(),
-        dump_path.display()
+        "  {OK} Upgraded PostgreSQL from {} to {} ({verified_tables} tables verified, dump kept at {}).",
+        plan.from_version,
+        plan.to_version,
+        plan.dump_path.display()
     ));
     0
 }

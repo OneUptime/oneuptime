@@ -1265,44 +1265,24 @@ async fn read_turned_down(
     Ok(ids)
 }
 
-/// `DataSecurityFindingVerdicts.judgeStore` (`DataSecurity:JudgeFindings`).
-pub async fn judge_findings_for_store(
-    deps: &ExecutorDeps,
-    llm: &dyn ProjectLlm,
+struct VerdictBatchContext<'a> {
+    deps: &'a ExecutorDeps,
+    llm: &'a dyn ProjectLlm,
     project_id: Uuid,
     data_store_id: Uuid,
+    store: &'a OwnerStore,
+    decisions: &'a HashMap<String, Option<JudgeDecision>>,
+    language: &'a str,
+    namer: &'a DataTypeNamer,
     now: DateTime<Utc>,
-) -> FindingVerdictOutcome {
-    let mut outcome = FindingVerdictOutcome::default();
-    let pool = &deps.pool;
+}
 
-    let switches = match read_switches(pool, project_id).await {
-        Ok(Some(switches)) if switches.are_on() => switches,
-        Ok(_) => {
-            outcome.skipped = Some(FindingVerdictSkip::AiOff);
-            return outcome;
-        }
-        Err(error) => {
-            tracing::error!(
-                "DataSecurity verdicts: could not read switches of project {project_id}: {error}"
-            );
-            return outcome;
-        }
-    };
-
-    let store = match read_owner_store(pool, project_id, data_store_id).await {
-        Ok(Some(store)) => store,
-        Ok(None) => {
-            outcome.skipped = Some(FindingVerdictSkip::StoreGone);
-            return outcome;
-        }
-        Err(error) => {
-            tracing::error!("DataSecurity verdicts: could not read store {data_store_id}: {error}");
-            return outcome;
-        }
-    };
-
-    let rows = match sqlx::query(
+async fn load_waiting_findings(
+    pool: &PgPool,
+    project_id: Uuid,
+    data_store_id: Uuid,
+) -> Result<Vec<VerdictFindingRow>, sqlx::Error> {
+    let rows = sqlx::query(
         r#"SELECT "_id", "dataTypeId", "dataTypeName", "dataCategory", "sensitivity",
                   "location", "locationKind", "confidence", "valueCount", "matchPercent",
                   "matchCount", "distinctValues", "testValueCount", "isFreeText",
@@ -1320,18 +1300,9 @@ pub async fn judge_findings_for_store(
     .bind(data_store_id)
     .bind(MAX_FINDINGS_PER_STORE)
     .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::error!(
-                "DataSecurity verdicts: could not read findings of store {data_store_id}: {error}"
-            );
-            return outcome;
-        }
-    };
+    .await?;
 
-    let waiting: Vec<VerdictFindingRow> = rows
+    Ok(rows
         .into_iter()
         .filter_map(|row| {
             let id: Uuid = row.try_get("_id").ok()?;
@@ -1425,7 +1396,389 @@ pub async fn judge_findings_for_store(
             };
             is_finding_awaiting_judgement(&finding.judgement_facts()).then_some(finding)
         })
+        .collect())
+}
+
+async fn prepare_findings_to_judge(
+    pool: &PgPool,
+    project_id: Uuid,
+    store_id_lower: &str,
+    store: &OwnerStore,
+    judged_findings: &[VerdictFindingRow],
+    namer: &DataTypeNamer,
+    language: &str,
+) -> Option<Vec<FindingToJudge>> {
+    let unique_types: Vec<String> = judged_findings
+        .iter()
+        .map(|f| f.data_type_id.clone())
+        .collect::<HashSet<_>>()
+        .into_iter()
         .collect();
+    let candidates = match read_precedent_candidates(pool, project_id, &unique_types).await {
+        Ok(c) => c,
+        Err(error) => {
+            tracing::error!("DataSecurity verdicts: could not read precedent: {error}");
+            return None;
+        }
+    };
+
+    let mut chosen_precedent: HashMap<Uuid, Vec<DataStoreFindingPrecedent>> = HashMap::new();
+    let mut precedent_store_ids: HashSet<String> = HashSet::new();
+    for f in judged_findings {
+        let fid_lower = f.id.to_string().to_lowercase();
+        let subject = PrecedentSubject {
+            id: &fid_lower,
+            data_store_id: store_id_lower,
+            data_type_id: &f.data_type_id,
+            location: &f.location,
+            location_kind: f.location_kind.as_deref().unwrap_or_default(),
+            is_free_text: f.is_free_text,
+        };
+        let list = candidates
+            .get(&f.data_type_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let picked = select_finding_precedent(&subject, list, None);
+        for entry in &picked {
+            precedent_store_ids.insert(entry.data_store_id.clone());
+        }
+        chosen_precedent.insert(f.id, picked);
+    }
+
+    let precedent_stores = match read_precedent_stores(pool, project_id, &precedent_store_ids).await
+    {
+        Ok(s) => s,
+        Err(error) => {
+            tracing::error!("DataSecurity verdicts: could not read precedent stores: {error}");
+            return None;
+        }
+    };
+
+    let mut to_judge: Vec<FindingToJudge> = Vec::new();
+    for f in judged_findings {
+        let precedent = chosen_precedent.remove(&f.id).unwrap_or_default();
+        let signs = get_wrong_match_signs(&f.judgement_facts());
+        let place = FindingPlaceFacts {
+            location: Some(&f.location),
+            location_kind: f.location_kind.as_deref(),
+            is_free_text: f.is_free_text,
+        };
+        let name_says_instead = match finding_field_name(&place) {
+            Some(field) => {
+                let js = JsString::from(field.as_str());
+                hinted_data_type_ids(js.as_js(), &[])
+                    .into_iter()
+                    .filter(|id| id != &f.data_type_id)
+                    .map(|id| namer.name_of(&id, None))
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        let ai_precedent: Vec<AiFindingPrecedent> = precedent
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let st = precedent_stores.get(&entry.data_store_id.to_lowercase());
+                AiFindingPrecedent {
+                    reference: get_precedent_reference(index),
+                    decision: entry.decision,
+                    location: entry.location.clone(),
+                    is_same_name: entry.is_same_name,
+                    reason: entry.reason.clone(),
+                    store_kind: st.map(|(k, _)| k.clone()).filter(|s| !s.is_empty()),
+                    store_environment: st.map(|(_, e)| e.clone()).filter(|s| !s.is_empty()),
+                    is_same_store: entry.data_store_id.to_lowercase() == store_id_lower,
+                }
+            })
+            .collect();
+        let item = AiFindingToJudge {
+            reference: String::new(),
+            finding: f.clone(),
+            signs: signs.clone(),
+            name_says_instead,
+            precedent: ai_precedent,
+        };
+        let data_json = finding_verdict_data(store, &item, namer);
+        let hash = get_finding_verdict_input_hash(&data_json, language, None);
+        if f.ai_verdict_input_hash.as_deref() == Some(hash.as_str()) {
+            continue;
+        }
+        to_judge.push(FindingToJudge {
+            finding: f.clone(),
+            item,
+            precedent,
+            signs,
+            hash,
+        });
+    }
+
+    Some(to_judge)
+}
+
+async fn request_and_save_verdicts(
+    ctx: &VerdictBatchContext<'_>,
+    to_judge: &[FindingToJudge],
+    outcome: &mut FindingVerdictOutcome,
+) -> Vec<(FindingToJudge, DataStoreFindingVerdictRecord)> {
+    let Some(findings_table) = find_table("DataStoreFinding") else {
+        return Vec::new();
+    };
+    let mut written: Vec<(FindingToJudge, DataStoreFindingVerdictRecord)> = Vec::new();
+    for chunk in to_judge.chunks(MAX_FINDINGS_PER_VERDICT_REQUEST) {
+        let batch_items: Vec<AiFindingToJudge> = chunk
+            .iter()
+            .enumerate()
+            .map(|(idx, entry)| {
+                let mut item = entry.item.clone();
+                item.reference = get_finding_reference(idx);
+                item
+            })
+            .collect();
+        let provider_id = chunk
+            .first()
+            .and_then(|e| ctx.decisions.get(&e.finding.data_type_id))
+            .and_then(|d| d.as_ref())
+            .map(|d| d.llm_provider_id.as_str())
+            .unwrap_or("");
+
+        let prompt = build_finding_verdict_prompt(ctx.store, &batch_items, ctx.language, ctx.namer);
+        let references: HashSet<String> = batch_items.iter().map(|i| i.reference.clone()).collect();
+        let response = ask_within(
+            ctx.llm,
+            CallRequest {
+                project_id: ctx.project_id,
+                user_id: None,
+                feature: Feature::JudgeFindings,
+                prompt: &prompt,
+                max_tokens: FINDING_VERDICT_MAX_TOKENS,
+                temperature: Some(FINDING_VERDICT_TEMPERATURE),
+                protect_request_parameters: true,
+                rule_picked_provider_id: provider_id,
+            },
+            RunBounds {
+                ai_run_id: None,
+                request_timeout_in_ms: Some(FINDING_VERDICT_TIMEOUT_IN_MS),
+                request_retries: Some(0),
+            },
+        )
+        .await;
+        let answers = match response {
+            Err(error) => {
+                tracing::info!(
+                    "DataSecurity verdicts: OneUptime AI did not judge the findings of store {}: {error}",
+                    ctx.data_store_id
+                );
+                outcome.skipped = Some(FindingVerdictSkip::NoAnswer);
+                break;
+            }
+            Ok(resp) => match parse_finding_verdict_response(&resp.content, &references) {
+                Some(parsed) => parsed,
+                None => {
+                    tracing::warn!(
+                        "DataSecurity verdicts: OneUptime AI's verdicts on the findings of store {} were not the JSON asked for.",
+                        ctx.data_store_id
+                    );
+                    outcome.skipped = Some(FindingVerdictSkip::NoAnswer);
+                    break;
+                }
+            },
+        };
+
+        for (index, entry) in chunk.iter().enumerate() {
+            let Some(answer) = answers.get(&get_finding_reference(index)) else {
+                continue;
+            };
+            let record = hold_finding_verdict_to_facts(
+                answer,
+                &entry.precedent,
+                &entry.signs,
+                ctx.language,
+                ctx.now,
+            );
+            let mut cols = Map::new();
+            cols.insert("aiVerdict".to_string(), json!(record.verdict.as_str()));
+            cols.insert("aiVerdictAnalysis".to_string(), record.to_json());
+            cols.insert(
+                "aiVerdictAt".to_string(),
+                json!(ctx.now.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            );
+            cols.insert("aiVerdictInputHash".to_string(), json!(entry.hash));
+            if let Err(error) = ctx
+                .deps
+                .service
+                .update_columns_by_id_without_hooks(findings_table, entry.finding.id, cols)
+                .await
+            {
+                tracing::error!(
+                    "DataSecurity verdicts: could not save verdict on finding {}: {error}",
+                    entry.finding.id
+                );
+                continue;
+            }
+            outcome.judged += 1;
+            written.push((entry.clone(), record));
+        }
+    }
+    written
+}
+
+async fn propose_without_asking_confirmations(
+    ctx: &VerdictBatchContext<'_>,
+    store_id_lower: &str,
+    require_two_approvals: bool,
+    written: &[(FindingToJudge, DataStoreFindingVerdictRecord)],
+    outcome: &mut FindingVerdictOutcome,
+) {
+    let mut eligible: Vec<(
+        &FindingToJudge,
+        &DataStoreFindingVerdictRecord,
+        &WorkDecision,
+    )> = Vec::new();
+    for (entry, record) in written {
+        if let Some(Some(decision)) = ctx.decisions.get(&entry.finding.data_type_id) {
+            if record.verdict == DataStoreFindingVerdict::Confirm
+                && decision.judge.autonomy == Autonomy::WithoutAsking
+                && !decision.judge.from_defaults
+                && can_confirm_on_its_own(record, entry.finding.is_name_hinted)
+            {
+                eligible.push((entry, record, &decision.judge));
+            }
+        }
+    }
+    if eligible.is_empty() {
+        return;
+    }
+
+    let pool = &ctx.deps.pool;
+    let turned_down = read_turned_down(pool, ctx.project_id, ctx.data_store_id)
+        .await
+        .unwrap_or_default();
+    let mut by_rule: Vec<(String, WorkDecision, Vec<ConfirmFindingEntry>)> = Vec::new();
+    for (entry, record, judge) in eligible {
+        let fid = entry.finding.id.to_string().to_lowercase();
+        if turned_down.contains(&fid) {
+            continue;
+        }
+        let key = judge.rule_id.clone().unwrap_or_default();
+        let pos = match by_rule.iter().position(|(k, _, _)| *k == key) {
+            Some(pos) => pos,
+            None => {
+                by_rule.push((key, (*judge).clone(), Vec::new()));
+                by_rule.len() - 1
+            }
+        };
+        let group = &mut by_rule[pos].2;
+        if group.len() < MAX_FINDINGS_CONFIRMED_AT_ONCE {
+            group.push(ConfirmFindingEntry {
+                finding_id: fid,
+                data_type_id: entry.finding.data_type_id.clone(),
+                data_type_name: ctx.namer.name_of(
+                    &entry.finding.data_type_id,
+                    entry.finding.data_type_name.as_deref(),
+                ),
+                location: entry.finding.location.clone(),
+                reason: record.reason.clone(),
+            });
+        }
+    }
+
+    for (_, judge, findings) in by_rule {
+        if findings.is_empty() {
+            continue;
+        }
+        let changes_this_hour =
+            count_changes_without_asking_this_hour(pool, ctx.project_id, ctx.now)
+                .await
+                .unwrap_or(0);
+        let verdict = without_asking_verdict(&ChangeFacts {
+            work: &judge,
+            safety: ChangeSafety::RecordsJudgement,
+            meets_default_conditions: false,
+            can_run_without_asking: true,
+            is_named_by_rule: false,
+            require_two_approvals_for_riskier_changes: require_two_approvals,
+            changes_without_asking_this_hour: changes_this_hour,
+        });
+        let change = plan_confirm_findings(&ConfirmFindingsPlan {
+            data_store_id: store_id_lower.to_string(),
+            store_name: ctx.store.name().to_string(),
+            findings: findings.clone(),
+        });
+        if let Err(error) = propose(
+            ctx.deps,
+            Proposal {
+                project_id: ctx.project_id,
+                issue: None,
+                data_store_id: Some(ctx.data_store_id),
+                group_id: None,
+                kind: ProposalKind::ConfirmFindings,
+                change: &change,
+                work: &judge,
+                verdict,
+                risk_score: Some(0),
+                now: ctx.now,
+                code_tasks: None,
+                clouds: None,
+            },
+        )
+        .await
+        {
+            tracing::error!(
+                "DataSecurity verdicts: could not propose ConfirmFindings for store {}: {error}",
+                ctx.data_store_id
+            );
+            continue;
+        }
+        outcome.confirmed_on_its_own += findings.len();
+    }
+}
+
+/// `DataSecurityFindingVerdicts.judgeStore` (`DataSecurity:JudgeFindings`).
+pub async fn judge_findings_for_store(
+    deps: &ExecutorDeps,
+    llm: &dyn ProjectLlm,
+    project_id: Uuid,
+    data_store_id: Uuid,
+    now: DateTime<Utc>,
+) -> FindingVerdictOutcome {
+    let mut outcome = FindingVerdictOutcome::default();
+    let pool = &deps.pool;
+
+    let switches = match read_switches(pool, project_id).await {
+        Ok(Some(switches)) if switches.are_on() => switches,
+        Ok(_) => {
+            outcome.skipped = Some(FindingVerdictSkip::AiOff);
+            return outcome;
+        }
+        Err(error) => {
+            tracing::error!(
+                "DataSecurity verdicts: could not read switches of project {project_id}: {error}"
+            );
+            return outcome;
+        }
+    };
+
+    let store = match read_owner_store(pool, project_id, data_store_id).await {
+        Ok(Some(store)) => store,
+        Ok(None) => {
+            outcome.skipped = Some(FindingVerdictSkip::StoreGone);
+            return outcome;
+        }
+        Err(error) => {
+            tracing::error!("DataSecurity verdicts: could not read store {data_store_id}: {error}");
+            return outcome;
+        }
+    };
+
+    let waiting = match load_waiting_findings(pool, project_id, data_store_id).await {
+        Ok(waiting) => waiting,
+        Err(error) => {
+            tracing::error!(
+                "DataSecurity verdicts: could not read findings of store {data_store_id}: {error}"
+            );
+            return outcome;
+        }
+    };
 
     outcome.waiting = waiting.len();
     if waiting.is_empty() {
@@ -1485,113 +1838,22 @@ pub async fn judge_findings_for_store(
     }
 
     let language = project_language(pool, project_id).await;
-    let unique_types: Vec<String> = judged_findings
-        .iter()
-        .map(|f| f.data_type_id.clone())
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    let candidates = match read_precedent_candidates(pool, project_id, &unique_types).await {
-        Ok(c) => c,
-        Err(error) => {
-            tracing::error!("DataSecurity verdicts: could not read precedent: {error}");
-            return outcome;
-        }
-    };
-
     let store_id_lower = data_store_id.to_string().to_lowercase();
-    let mut chosen_precedent: HashMap<Uuid, Vec<DataStoreFindingPrecedent>> = HashMap::new();
-    let mut precedent_store_ids: HashSet<String> = HashSet::new();
-    for f in &judged_findings {
-        let fid_lower = f.id.to_string().to_lowercase();
-        let subject = PrecedentSubject {
-            id: &fid_lower,
-            data_store_id: &store_id_lower,
-            data_type_id: &f.data_type_id,
-            location: &f.location,
-            location_kind: f.location_kind.as_deref().unwrap_or_default(),
-            is_free_text: f.is_free_text,
-        };
-        let list = candidates
-            .get(&f.data_type_id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let picked = select_finding_precedent(&subject, list, None);
-        for entry in &picked {
-            precedent_store_ids.insert(entry.data_store_id.clone());
-        }
-        chosen_precedent.insert(f.id, picked);
-    }
-
-    let precedent_stores = match read_precedent_stores(pool, project_id, &precedent_store_ids).await
-    {
-        Ok(s) => s,
-        Err(error) => {
-            tracing::error!("DataSecurity verdicts: could not read precedent stores: {error}");
-            return outcome;
-        }
+    let Some(mut to_judge) = prepare_findings_to_judge(
+        pool,
+        project_id,
+        &store_id_lower,
+        &store,
+        &judged_findings,
+        &namer,
+        &language,
+    )
+    .await
+    else {
+        return outcome;
     };
-
-    let mut to_judge: Vec<FindingToJudge> = Vec::new();
-    for f in &judged_findings {
-        let precedent = chosen_precedent.remove(&f.id).unwrap_or_default();
-        let signs = get_wrong_match_signs(&f.judgement_facts());
-        let place = FindingPlaceFacts {
-            location: Some(&f.location),
-            location_kind: f.location_kind.as_deref(),
-            is_free_text: f.is_free_text,
-        };
-        let name_says_instead = match finding_field_name(&place) {
-            Some(field) => {
-                let js = JsString::from(field.as_str());
-                hinted_data_type_ids(js.as_js(), &[])
-                    .into_iter()
-                    .filter(|id| id != &f.data_type_id)
-                    .map(|id| namer.name_of(&id, None))
-                    .collect()
-            }
-            None => Vec::new(),
-        };
-        let ai_precedent: Vec<AiFindingPrecedent> = precedent
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| {
-                let st = precedent_stores.get(&entry.data_store_id.to_lowercase());
-                AiFindingPrecedent {
-                    reference: get_precedent_reference(index),
-                    decision: entry.decision,
-                    location: entry.location.clone(),
-                    is_same_name: entry.is_same_name,
-                    reason: entry.reason.clone(),
-                    store_kind: st.map(|(k, _)| k.clone()).filter(|s| !s.is_empty()),
-                    store_environment: st.map(|(_, e)| e.clone()).filter(|s| !s.is_empty()),
-                    is_same_store: entry.data_store_id.to_lowercase() == store_id_lower,
-                }
-            })
-            .collect();
-        let item = AiFindingToJudge {
-            reference: String::new(),
-            finding: f.clone(),
-            signs: signs.clone(),
-            name_says_instead,
-            precedent: ai_precedent,
-        };
-        let data_json = finding_verdict_data(&store, &item, &namer);
-        let hash = get_finding_verdict_input_hash(&data_json, &language, None);
-        if f.ai_verdict_input_hash.as_deref() == Some(hash.as_str()) {
-            continue;
-        }
-        to_judge.push(FindingToJudge {
-            finding: f.clone(),
-            item,
-            precedent,
-            signs,
-            hash,
-        });
-    }
 
     outcome.unchanged = judged_findings.len().saturating_sub(to_judge.len());
-
     to_judge.sort_by(|a, b| {
         let never_a = i32::from(a.finding.ai_verdict_input_hash.is_some());
         let never_b = i32::from(b.finding.ai_verdict_input_hash.is_some());
@@ -1605,204 +1867,26 @@ pub async fn judge_findings_for_store(
     });
     to_judge.truncate(MAX_FINDINGS_PER_VERDICT_REQUEST * MAX_VERDICT_REQUESTS_PER_RUN);
 
-    let findings_table = match find_table("DataStoreFinding") {
-        Some(t) => t,
-        None => return outcome,
+    let ctx = VerdictBatchContext {
+        deps,
+        llm,
+        project_id,
+        data_store_id,
+        store: &store,
+        decisions: &decisions,
+        language: &language,
+        namer: &namer,
+        now,
     };
-
-    let mut written: Vec<(FindingToJudge, DataStoreFindingVerdictRecord)> = Vec::new();
-    for chunk in to_judge.chunks(MAX_FINDINGS_PER_VERDICT_REQUEST) {
-        let batch_items: Vec<AiFindingToJudge> = chunk
-            .iter()
-            .enumerate()
-            .map(|(idx, entry)| {
-                let mut item = entry.item.clone();
-                item.reference = get_finding_reference(idx);
-                item
-            })
-            .collect();
-        let provider_id = chunk
-            .first()
-            .and_then(|e| decisions.get(&e.finding.data_type_id))
-            .and_then(|d| d.as_ref())
-            .map(|d| d.llm_provider_id.as_str())
-            .unwrap_or("");
-
-        let prompt = build_finding_verdict_prompt(&store, &batch_items, &language, &namer);
-        let references: HashSet<String> = batch_items.iter().map(|i| i.reference.clone()).collect();
-        let response = ask_within(
-            llm,
-            CallRequest {
-                project_id,
-                user_id: None,
-                feature: Feature::JudgeFindings,
-                prompt: &prompt,
-                max_tokens: FINDING_VERDICT_MAX_TOKENS,
-                temperature: Some(FINDING_VERDICT_TEMPERATURE),
-                protect_request_parameters: true,
-                rule_picked_provider_id: provider_id,
-            },
-            RunBounds {
-                ai_run_id: None,
-                request_timeout_in_ms: Some(FINDING_VERDICT_TIMEOUT_IN_MS),
-                request_retries: Some(0),
-            },
-        )
-        .await;
-        let answers = match response {
-            Err(error) => {
-                tracing::info!(
-                    "DataSecurity verdicts: OneUptime AI did not judge the findings of store {data_store_id}: {error}"
-                );
-                outcome.skipped = Some(FindingVerdictSkip::NoAnswer);
-                break;
-            }
-            Ok(resp) => match parse_finding_verdict_response(&resp.content, &references) {
-                Some(parsed) => parsed,
-                None => {
-                    tracing::warn!(
-                        "DataSecurity verdicts: OneUptime AI's verdicts on the findings of store {data_store_id} were not the JSON asked for."
-                    );
-                    outcome.skipped = Some(FindingVerdictSkip::NoAnswer);
-                    break;
-                }
-            },
-        };
-
-        for (index, entry) in chunk.iter().enumerate() {
-            let Some(answer) = answers.get(&get_finding_reference(index)) else {
-                continue;
-            };
-            let record = hold_finding_verdict_to_facts(
-                answer,
-                &entry.precedent,
-                &entry.signs,
-                &language,
-                now,
-            );
-            let mut cols = Map::new();
-            cols.insert("aiVerdict".to_string(), json!(record.verdict.as_str()));
-            cols.insert("aiVerdictAnalysis".to_string(), record.to_json());
-            cols.insert(
-                "aiVerdictAt".to_string(),
-                json!(now.to_rfc3339_opts(SecondsFormat::Millis, true)),
-            );
-            cols.insert("aiVerdictInputHash".to_string(), json!(entry.hash));
-            if let Err(error) = deps
-                .service
-                .update_columns_by_id_without_hooks(findings_table, entry.finding.id, cols)
-                .await
-            {
-                tracing::error!(
-                    "DataSecurity verdicts: could not save verdict on finding {}: {error}",
-                    entry.finding.id
-                );
-                continue;
-            }
-            outcome.judged += 1;
-            written.push((entry.clone(), record));
-        }
-    }
-
-    // Confirm on its own where a rule sets Judge = WithoutAsking (never defaults).
-    let mut eligible: Vec<(
-        &FindingToJudge,
-        &DataStoreFindingVerdictRecord,
-        &WorkDecision,
-    )> = Vec::new();
-    for (entry, record) in &written {
-        if let Some(Some(decision)) = decisions.get(&entry.finding.data_type_id) {
-            if record.verdict == DataStoreFindingVerdict::Confirm
-                && decision.judge.autonomy == Autonomy::WithoutAsking
-                && !decision.judge.from_defaults
-                && can_confirm_on_its_own(record, entry.finding.is_name_hinted)
-            {
-                eligible.push((entry, record, &decision.judge));
-            }
-        }
-    }
-
-    if !eligible.is_empty() {
-        let turned_down = read_turned_down(pool, project_id, data_store_id)
-            .await
-            .unwrap_or_default();
-        let mut by_rule: Vec<(String, WorkDecision, Vec<ConfirmFindingEntry>)> = Vec::new();
-        for (entry, record, judge) in eligible {
-            let fid = entry.finding.id.to_string().to_lowercase();
-            if turned_down.contains(&fid) {
-                continue;
-            }
-            let key = judge.rule_id.clone().unwrap_or_default();
-            let pos = match by_rule.iter().position(|(k, _, _)| *k == key) {
-                Some(pos) => pos,
-                None => {
-                    by_rule.push((key, (*judge).clone(), Vec::new()));
-                    by_rule.len() - 1
-                }
-            };
-            let group = &mut by_rule[pos].2;
-            if group.len() < MAX_FINDINGS_CONFIRMED_AT_ONCE {
-                group.push(ConfirmFindingEntry {
-                    finding_id: fid,
-                    data_type_id: entry.finding.data_type_id.clone(),
-                    data_type_name: namer.name_of(
-                        &entry.finding.data_type_id,
-                        entry.finding.data_type_name.as_deref(),
-                    ),
-                    location: entry.finding.location.clone(),
-                    reason: record.reason.clone(),
-                });
-            }
-        }
-
-        for (_, judge, findings) in by_rule {
-            if findings.is_empty() {
-                continue;
-            }
-            let changes_this_hour = count_changes_without_asking_this_hour(pool, project_id, now)
-                .await
-                .unwrap_or(0);
-            let verdict = without_asking_verdict(&ChangeFacts {
-                work: &judge,
-                safety: ChangeSafety::RecordsJudgement,
-                meets_default_conditions: false,
-                can_run_without_asking: true,
-                is_named_by_rule: false,
-                require_two_approvals_for_riskier_changes: switches.require_two_approvals,
-                changes_without_asking_this_hour: changes_this_hour,
-            });
-            let change = plan_confirm_findings(&ConfirmFindingsPlan {
-                data_store_id: store_id_lower.clone(),
-                store_name: store.name().to_string(),
-                findings: findings.clone(),
-            });
-            if let Err(error) = propose(
-                deps,
-                Proposal {
-                    project_id,
-                    issue: None,
-                    data_store_id: Some(data_store_id),
-                    group_id: None,
-                    kind: ProposalKind::ConfirmFindings,
-                    change: &change,
-                    work: &judge,
-                    verdict,
-                    risk_score: Some(0),
-                    now,
-                    code_tasks: None,
-                    clouds: None,
-                },
-            )
-            .await
-            {
-                tracing::error!(
-                    "DataSecurity verdicts: could not propose ConfirmFindings for store {data_store_id}: {error}"
-                );
-                continue;
-            }
-            outcome.confirmed_on_its_own += findings.len();
-        }
-    }
+    let written = request_and_save_verdicts(&ctx, &to_judge, &mut outcome).await;
+    propose_without_asking_confirmations(
+        &ctx,
+        &store_id_lower,
+        switches.require_two_approvals,
+        &written,
+        &mut outcome,
+    )
+    .await;
 
     outcome
 }

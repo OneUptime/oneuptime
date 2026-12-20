@@ -273,21 +273,9 @@ export interface UiAnalyticsModelDescriptor {{
     )
 }
 
-fn render_database_base_model_ts(has_user_model: bool) -> String {
-    let user_import = if has_user_model {
-        "import type User from \"../User\";\n"
-    } else {
-        ""
-    };
-    let last_modified_by_user_type = if has_user_model {
-        "User | null | undefined"
-    } else {
-        "DatabaseBaseModel | null | undefined"
-    };
-    format!(
-        r#"{UI_MODELS_HEADER}
+const DATABASE_BASE_MODEL_IMPORTS_TS: &str = r#"
 
-import type {{
+import type {
   UiColumnAccess,
   UiDatabaseColumnDescriptor,
   UiDatabaseModelDescriptor,
@@ -297,33 +285,35 @@ import type {{
   UiJSONObject,
   UiPermissionList,
   UiWorkflowFlags,
-}} from "../../Types";
-{user_import}
+} from "../../Types";
+"#;
+
+const DATABASE_BASE_MODEL_CLASS_HEADER_TS: &str = r#"
 export type DatabaseBaseModelConstructor<
   T extends DatabaseBaseModel = DatabaseBaseModel,
-> = {{
+> = {
   new (id?: UiIdLike): T;
   readonly descriptor: UiDatabaseModelDescriptor;
-}};
+};
 
 const databaseModelRegistry: Map<string, DatabaseBaseModelConstructor> =
   new Map<string, DatabaseBaseModelConstructor>();
 
 export function registerDatabaseModel(
   ctor: DatabaseBaseModelConstructor,
-): void {{
+): void {
   databaseModelRegistry.set(ctor.descriptor.tableName, ctor);
-}}
+}
 
 export function getDatabaseModelConstructor(
   tableName: string,
-): DatabaseBaseModelConstructor | null {{
+): DatabaseBaseModelConstructor | null {
   return databaseModelRegistry.get(tableName) ?? null;
-}}
+}
 
 const EMPTY_PERMISSIONS: UiPermissionList = [];
 
-const BASE_DESCRIPTOR: UiDatabaseModelDescriptor = {{
+const BASE_DESCRIPTOR: UiDatabaseModelDescriptor = {
   kind: "Database",
   className: "DatabaseBaseModel",
   tableName: "DatabaseBaseModel",
@@ -344,72 +334,72 @@ const BASE_DESCRIPTOR: UiDatabaseModelDescriptor = {{
   enableDocumentation: false,
   enableMcp: false,
   enableAuditLog: false,
-  enableWorkflow: {{ create: false, read: false, update: false, delete: false }},
-  access: {{
+  enableWorkflow: { create: false, read: false, update: false, delete: false },
+  access: {
     create: EMPTY_PERMISSIONS,
     read: EMPTY_PERMISSIONS,
     update: EMPTY_PERMISSIONS,
     delete: EMPTY_PERMISSIONS,
-  }},
-  columns: {{}},
-  relations: {{}},
-}};
+  },
+  columns: {},
+  relations: {},
+};
 
-function pascalCaseToDashes(value: string): string {{
+function pascalCaseToDashes(value: string): string {
   return value
     .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
     .replace(/\s+/g, "-")
     .toLowerCase();
-}}
+}
 
 function coerceFieldValue(
   column: UiDatabaseColumnDescriptor,
   raw: unknown,
-): unknown {{
-  if (raw === null || raw === undefined) {{
+): unknown {
+  if (raw === null || raw === undefined) {
     return raw;
-  }}
-  if (typeof raw === "object" && raw !== null && "_type" in raw && "value" in raw) {{
-    const tagged: {{ _type?: unknown; value?: unknown }} = raw as {{
+  }
+  if (typeof raw === "object" && raw !== null && "_type" in raw && "value" in raw) {
+    const tagged: { _type?: unknown; value?: unknown } = raw as {
       _type?: unknown;
       value?: unknown;
-    }};
-    if (tagged._type === "DateTime" && typeof tagged.value === "string") {{
+    };
+    if (tagged._type === "DateTime" && typeof tagged.value === "string") {
       const parsed: Date = new Date(tagged.value);
       return Number.isNaN(parsed.getTime()) ? tagged.value : parsed;
-    }}
-    if (tagged._type === "ObjectID" && typeof tagged.value === "string") {{
+    }
+    if (tagged._type === "ObjectID" && typeof tagged.value === "string") {
       return tagged.value;
-    }}
-    if (typeof tagged.value === "string" || typeof tagged.value === "number") {{
+    }
+    if (typeof tagged.value === "string" || typeof tagged.value === "number") {
       return tagged.value;
-    }}
-  }}
-  if (column.tsType === "Date") {{
-    if (raw instanceof Date) {{
+    }
+  }
+  if (column.tsType === "Date") {
+    if (raw instanceof Date) {
       return raw;
-    }}
-    if (typeof raw === "string" || typeof raw === "number") {{
+    }
+    if (typeof raw === "string" || typeof raw === "number") {
       const parsed: Date = new Date(raw);
       return Number.isNaN(parsed.getTime()) ? raw : parsed;
-    }}
-  }}
-  if (column.tsType === "number" && typeof raw === "string" && raw.trim() !== "") {{
+    }
+  }
+  if (column.tsType === "number" && typeof raw === "string" && raw.trim() !== "") {
     const parsed: number = Number(raw);
     return Number.isNaN(parsed) ? raw : parsed;
-  }}
-  if (column.tsType === "boolean" && typeof raw === "string") {{
+  }
+  if (column.tsType === "boolean" && typeof raw === "string") {
     const lowered: string = raw.trim().toLowerCase();
-    if (lowered === "true" || lowered === "1" || lowered === "yes") {{
+    if (lowered === "true" || lowered === "1" || lowered === "yes") {
       return true;
-    }}
-    if (lowered === "false" || lowered === "0" || lowered === "no") {{
+    }
+    if (lowered === "false" || lowered === "0" || lowered === "no") {
       return false;
-    }}
-  }}
+    }
+  }
   return raw;
-}}
+}
 
 /**
  * Descriptor-backed zero-ORM base class for all PostgreSQL UI models.
@@ -417,7 +407,7 @@ function coerceFieldValue(
  * Metadata, column lists, relation targets, and permission lists are read from
  * the subclass's static `descriptor` without decorators or runtime reflection.
  */
-export default class DatabaseBaseModel {{
+export default class DatabaseBaseModel {
   public static readonly descriptor: UiDatabaseModelDescriptor = BASE_DESCRIPTOR;
 
   public _id?: string | null | undefined = undefined;
@@ -431,298 +421,300 @@ export default class DatabaseBaseModel {{
   public lastModifiedByActorType?: string | null | undefined = undefined;
   public lastModifiedByActorId?: string | null | undefined = undefined;
   public lastModifiedByUserId?: string | null | undefined = undefined;
-  public lastModifiedByUser?: {last_modified_by_user_type} = undefined;
+  public lastModifiedByUser?: "#;
 
-  public constructor(id?: UiIdLike) {{
-    if (id !== undefined) {{
+const DATABASE_BASE_MODEL_CLASS_BODY_TS: &str = r#" = undefined;
+
+  public constructor(id?: UiIdLike) {
+    if (id !== undefined) {
       this._id = id.toString();
-    }}
-  }}
+    }
+  }
 
-  public get descriptor(): UiDatabaseModelDescriptor {{
+  public get descriptor(): UiDatabaseModelDescriptor {
     return (this.constructor as DatabaseBaseModelConstructor).descriptor;
-  }}
+  }
 
-  public get tableName(): string {{
+  public get tableName(): string {
     return this.descriptor.tableName;
-  }}
+  }
 
-  public get singularName(): string {{
+  public get singularName(): string {
     return this.descriptor.singularName;
-  }}
+  }
 
-  public get pluralName(): string {{
+  public get pluralName(): string {
     return this.descriptor.pluralName;
-  }}
+  }
 
-  public get crudApiPath(): string | null {{
+  public get crudApiPath(): string | null {
     return this.descriptor.crudApiPath;
-  }}
+  }
 
-  public get tenantColumn(): string | null {{
+  public get tenantColumn(): string | null {
     return this.descriptor.tenantColumn;
-  }}
+  }
 
-  public get accessControlColumn(): string | null {{
+  public get accessControlColumn(): string | null {
     return this.descriptor.accessControlColumn;
-  }}
+  }
 
-  public get slugifyColumn(): string | null {{
+  public get slugifyColumn(): string | null {
     return this.descriptor.slugifyColumn;
-  }}
+  }
 
-  public get saveSlugToColumn(): string | null {{
+  public get saveSlugToColumn(): string | null {
     return this.descriptor.saveSlugToColumn;
-  }}
+  }
 
-  public get displayNameColumn(): string | null {{
+  public get displayNameColumn(): string | null {
     return this.descriptor.displayNameColumn;
-  }}
+  }
 
-  public get isMultiTenantRequestAllowed(): boolean {{
+  public get isMultiTenantRequestAllowed(): boolean {
     return this.descriptor.isMultiTenantQueryAllowed;
-  }}
+  }
 
-  public get allowUserQueryWithoutTenant(): boolean {{
+  public get allowUserQueryWithoutTenant(): boolean {
     return this.descriptor.allowUserQueryWithoutTenant;
-  }}
+  }
 
-  public get allowAccessIfSubscriptionIsUnpaid(): boolean {{
+  public get allowAccessIfSubscriptionIsUnpaid(): boolean {
     return this.descriptor.allowAccessIfSubscriptionIsUnpaid;
-  }}
+  }
 
-  public get hasTimeOrderedIds(): boolean {{
+  public get hasTimeOrderedIds(): boolean {
     return this.descriptor.hasTimeOrderedIds;
-  }}
+  }
 
-  public get isOperationalResource(): boolean {{
+  public get isOperationalResource(): boolean {
     return this.descriptor.isOperationalResource;
-  }}
+  }
 
-  public get requiresEnterprise(): boolean {{
+  public get requiresEnterprise(): boolean {
     return this.descriptor.requiresEnterprise;
-  }}
+  }
 
-  public get enableDocumentation(): boolean {{
+  public get enableDocumentation(): boolean {
     return this.descriptor.enableDocumentation;
-  }}
+  }
 
-  public get enableMCP(): boolean {{
+  public get enableMCP(): boolean {
     return this.descriptor.enableMcp;
-  }}
+  }
 
-  public get enableAuditLogOn(): boolean {{
+  public get enableAuditLogOn(): boolean {
     return this.descriptor.enableAuditLog;
-  }}
+  }
 
-  public get enableWorkflowOn(): UiWorkflowFlags {{
+  public get enableWorkflowOn(): UiWorkflowFlags {
     return this.descriptor.enableWorkflow;
-  }}
+  }
 
-  public get createRecordPermissions(): UiPermissionList {{
+  public get createRecordPermissions(): UiPermissionList {
     return this.descriptor.access.create;
-  }}
+  }
 
-  public get readRecordPermissions(): UiPermissionList {{
+  public get readRecordPermissions(): UiPermissionList {
     return this.descriptor.access.read;
-  }}
+  }
 
-  public get updateRecordPermissions(): UiPermissionList {{
+  public get updateRecordPermissions(): UiPermissionList {
     return this.descriptor.access.update;
-  }}
+  }
 
-  public get deleteRecordPermissions(): UiPermissionList {{
+  public get deleteRecordPermissions(): UiPermissionList {
     return this.descriptor.access.delete;
-  }}
+  }
 
-  public get id(): string | null {{
+  public get id(): string | null {
     return this._id ?? null;
-  }}
+  }
 
-  public set id(value: UiIdLike | null) {{
-    if (value !== null) {{
+  public set id(value: UiIdLike | null) {
+    if (value !== null) {
       this._id = value.toString();
-    }}
-  }}
+    }
+  }
 
-  public getCrudApiPath(): string | null {{
+  public getCrudApiPath(): string | null {
     return this.descriptor.crudApiPath;
-  }}
+  }
 
-  public getTenantColumn(): string | null {{
+  public getTenantColumn(): string | null {
     return this.descriptor.tenantColumn;
-  }}
+  }
 
-  public getAccessControlColumn(): string | null {{
+  public getAccessControlColumn(): string | null {
     return this.descriptor.accessControlColumn;
-  }}
+  }
 
-  public getSlugifyColumn(): string | null {{
+  public getSlugifyColumn(): string | null {
     return this.descriptor.slugifyColumn;
-  }}
+  }
 
-  public getSaveSlugToColumn(): string | null {{
+  public getSaveSlugToColumn(): string | null {
     return this.descriptor.saveSlugToColumn;
-  }}
+  }
 
-  public getDisplayNameColumn(): string | null {{
+  public getDisplayNameColumn(): string | null {
     return this.descriptor.displayNameColumn;
-  }}
+  }
 
-  public canQueryMultiTenant(): boolean {{
+  public canQueryMultiTenant(): boolean {
     return this.descriptor.isMultiTenantQueryAllowed;
-  }}
+  }
 
-  public isUserQueryWithoutTenantAllowed(): boolean {{
+  public isUserQueryWithoutTenantAllowed(): boolean {
     return this.descriptor.allowUserQueryWithoutTenant;
-  }}
+  }
 
-  public getTableColumns(): Array<string> {{
+  public getTableColumns(): Array<string> {
     return [
       ...Object.keys(this.descriptor.columns),
       ...Object.keys(this.descriptor.relations),
     ];
-  }}
+  }
 
-  public getRequiredColumns(): Array<string> {{
+  public getRequiredColumns(): Array<string> {
     return Object.values(this.descriptor.columns)
       .filter((col: UiDatabaseColumnDescriptor): boolean => Boolean(col.required))
       .map((col: UiDatabaseColumnDescriptor): string => col.name);
-  }}
+  }
 
-  public getUniqueColumns(): Array<string> {{
+  public getUniqueColumns(): Array<string> {
     return Object.values(this.descriptor.columns)
       .filter((col: UiDatabaseColumnDescriptor): boolean => Boolean(col.unique))
       .map((col: UiDatabaseColumnDescriptor): string => col.name);
-  }}
+  }
 
-  public getHashedColumns(): Array<string> {{
+  public getHashedColumns(): Array<string> {
     return Object.values(this.descriptor.columns)
       .filter((col: UiDatabaseColumnDescriptor): boolean => Boolean(col.hashed))
       .map((col: UiDatabaseColumnDescriptor): string => col.name);
-  }}
+  }
 
-  public getEncryptedColumns(): Array<string> {{
+  public getEncryptedColumns(): Array<string> {
     return Object.values(this.descriptor.columns)
       .filter((col: UiDatabaseColumnDescriptor): boolean => Boolean(col.encrypted))
       .map((col: UiDatabaseColumnDescriptor): string => col.name);
-  }}
+  }
 
   public getTableColumnMetadata(
     columnName: string,
-  ): UiDatabaseColumnDescriptor | null {{
+  ): UiDatabaseColumnDescriptor | null {
     return this.descriptor.columns[columnName] ?? null;
-  }}
+  }
 
   public getRelationMetadata(
     relationName: string,
-  ): UiDatabaseRelationDescriptor | null {{
+  ): UiDatabaseRelationDescriptor | null {
     return this.descriptor.relations[relationName] ?? null;
-  }}
+  }
 
-  public hasColumn(columnName: string): boolean {{
+  public hasColumn(columnName: string): boolean {
     return (
       Object.prototype.hasOwnProperty.call(this.descriptor.columns, columnName) ||
       Object.prototype.hasOwnProperty.call(this.descriptor.relations, columnName)
     );
-  }}
+  }
 
-  public isTableColumn(columnName: string): boolean {{
+  public isTableColumn(columnName: string): boolean {
     return this.hasColumn(columnName);
-  }}
+  }
 
-  public isEntityColumn(columnName: string): boolean {{
+  public isEntityColumn(columnName: string): boolean {
     return Object.prototype.hasOwnProperty.call(
       this.descriptor.relations,
       columnName,
     );
-  }}
+  }
 
-  public isHashedStringColumn(columnName: string): boolean {{
+  public isHashedStringColumn(columnName: string): boolean {
     return Boolean(this.descriptor.columns[columnName]?.hashed);
-  }}
+  }
 
-  public getColumnAccessControlFor(columnName: string): UiColumnAccess | null {{
+  public getColumnAccessControlFor(columnName: string): UiColumnAccess | null {
     return this.descriptor.columns[columnName]?.access ?? null;
-  }}
+  }
 
-  public getColumnAccessControlForAllColumns(): Record<string, UiColumnAccess> {{
-    const out: Record<string, UiColumnAccess> = {{}};
-    for (const [name, col] of Object.entries(this.descriptor.columns)) {{
+  public getColumnAccessControlForAllColumns(): Record<string, UiColumnAccess> {
+    const out: Record<string, UiColumnAccess> = {};
+    for (const [name, col] of Object.entries(this.descriptor.columns)) {
       out[name] = col.access;
-    }}
+    }
     return out;
-  }}
+  }
 
-  public getCreatePermissions(): UiPermissionList {{
+  public getCreatePermissions(): UiPermissionList {
     return this.descriptor.access.create;
-  }}
+  }
 
-  public getReadPermissions(): UiPermissionList {{
+  public getReadPermissions(): UiPermissionList {
     return this.descriptor.access.read;
-  }}
+  }
 
-  public getUpdatePermissions(): UiPermissionList {{
+  public getUpdatePermissions(): UiPermissionList {
     return this.descriptor.access.update;
-  }}
+  }
 
-  public getDeletePermissions(): UiPermissionList {{
+  public getDeletePermissions(): UiPermissionList {
     return this.descriptor.access.delete;
-  }}
+  }
 
-  public hasValue(columnName: string): boolean {{
+  public hasValue(columnName: string): boolean {
     return Boolean((this as unknown as Record<string, unknown>)[columnName]);
-  }}
+  }
 
-  public getValue<T = unknown>(columnName: string): T | undefined {{
+  public getValue<T = unknown>(columnName: string): T | undefined {
     return (this as unknown as Record<string, unknown>)[columnName] as
       | T
       | undefined;
-  }}
+  }
 
-  public setValue<T = unknown>(columnName: string, value: T): void {{
+  public setValue<T = unknown>(columnName: string, value: T): void {
     (this as unknown as Record<string, unknown>)[columnName] = value;
-  }}
+  }
 
-  public removeValue(columnName: string): void {{
+  public removeValue(columnName: string): void {
     (this as unknown as Record<string, unknown>)[columnName] = undefined;
-  }}
+  }
 
-  public getColumnValue(columnName: string): unknown {{
-    if (!this.hasColumn(columnName)) {{
+  public getColumnValue(columnName: string): unknown {
+    if (!this.hasColumn(columnName)) {
       return null;
-    }}
+    }
     const value: unknown = (this as unknown as Record<string, unknown>)[
       columnName
     ];
     return value ?? null;
-  }}
+  }
 
-  public setColumnValue(columnName: string, value: unknown): void {{
-    if (this.hasColumn(columnName)) {{
+  public setColumnValue(columnName: string, value: unknown): void {
+    if (this.hasColumn(columnName)) {
       (this as unknown as Record<string, unknown>)[columnName] = value;
-    }}
-  }}
+    }
+  }
 
-  public isTenantModel(): boolean {{
+  public isTenantModel(): boolean {
     return false;
-  }}
+  }
 
-  public isFileModel(): boolean {{
+  public isFileModel(): boolean {
     return false;
-  }}
+  }
 
-  public isAccessControlModel(): boolean {{
+  public isAccessControlModel(): boolean {
     return false;
-  }}
+  }
 
-  public isUserModel(): boolean {{
+  public isUserModel(): boolean {
     return false;
-  }}
+  }
 
-  public getAPIDocumentationPath(): string {{
+  public getAPIDocumentationPath(): string {
     return pascalCaseToDashes(this.descriptor.tableName);
-  }}
+  }
 
   public static toJSON(key: string): string;
   public static toJSON<T extends DatabaseBaseModel>(
@@ -732,89 +724,89 @@ export default class DatabaseBaseModel {{
   public static toJSON<T extends DatabaseBaseModel>(
     model: T | string,
     modelType?: DatabaseBaseModelConstructor<T>,
-  ): UiJSONObject | string {{
-    if (typeof model === "string" && modelType === undefined) {{
+  ): UiJSONObject | string {
+    if (typeof model === "string" && modelType === undefined) {
       return this.name;
-    }}
+    }
     return this.toJSONObject(
       model as T,
       modelType as DatabaseBaseModelConstructor<T>,
     );
-  }}
+  }
 
   public static toJSONObject<T extends DatabaseBaseModel>(
     model: T,
     modelType: DatabaseBaseModelConstructor<T>,
-  ): UiJSONObject {{
+  ): UiJSONObject {
     const descriptor: UiDatabaseModelDescriptor = modelType.descriptor;
     const record: Record<string, unknown> = model as unknown as Record<
       string,
       unknown
     >;
-    const json: UiJSONObject = {{}};
+    const json: UiJSONObject = {};
 
-    for (const colName of Object.keys(descriptor.columns)) {{
+    for (const colName of Object.keys(descriptor.columns)) {
       const value: unknown = record[colName];
-      if (value === undefined) {{
+      if (value === undefined) {
         continue;
-      }}
-      if (value instanceof Date) {{
+      }
+      if (value instanceof Date) {
         json[colName] = value.toISOString();
-      }} else {{
+      } else {
         json[colName] = value as UiJSONObject[string];
-      }}
-    }}
+      }
+    }
 
-    for (const [relName, rel] of Object.entries(descriptor.relations)) {{
+    for (const [relName, rel] of Object.entries(descriptor.relations)) {
       const value: unknown = record[relName];
-      if (value === undefined) {{
+      if (value === undefined) {
         continue;
-      }}
+      }
       const targetCtor: DatabaseBaseModelConstructor | null =
         getDatabaseModelConstructor(rel.target);
       if (
         rel.type === "many-to-many" &&
         Array.isArray(value) &&
         targetCtor !== null
-      ) {{
-        json[relName] = value.map((item: unknown): UiJSONObject => {{
+      ) {
+        json[relName] = value.map((item: unknown): UiJSONObject => {
           return item instanceof DatabaseBaseModel
             ? this.toJSONObject(item, targetCtor)
             : (item as UiJSONObject);
-        }});
-      }} else if (value instanceof DatabaseBaseModel && targetCtor !== null) {{
+        });
+      } else if (value instanceof DatabaseBaseModel && targetCtor !== null) {
         json[relName] = this.toJSONObject(value, targetCtor);
-      }} else {{
+      } else {
         json[relName] = value as UiJSONObject[string];
-      }}
-    }}
+      }
+    }
 
     return json;
-  }}
+  }
 
   public static toJSONObjectArray<T extends DatabaseBaseModel>(
     list: ReadonlyArray<T>,
     modelType: DatabaseBaseModelConstructor<T>,
-  ): UiJSONArray {{
-    return list.map((item: T): UiJSONObject => {{
+  ): UiJSONArray {
+    return list.map((item: T): UiJSONObject => {
       return this.toJSONObject(item, modelType);
-    }});
-  }}
+    });
+  }
 
   public static toJSONArray<T extends DatabaseBaseModel>(
     list: ReadonlyArray<T>,
     modelType: DatabaseBaseModelConstructor<T>,
-  ): UiJSONArray {{
+  ): UiJSONArray {
     return this.toJSONObjectArray(list, modelType);
-  }}
+  }
 
   public static fromJSONObject<T extends DatabaseBaseModel>(
     json: UiJSONObject | T,
     modelType: DatabaseBaseModelConstructor<T>,
-  ): T {{
-    if (json instanceof DatabaseBaseModel) {{
+  ): T {
+    if (json instanceof DatabaseBaseModel) {
       return json as T;
-    }}
+    }
     const instance: T = new modelType();
     const record: Record<string, unknown> = instance as unknown as Record<
       string,
@@ -822,20 +814,20 @@ export default class DatabaseBaseModel {{
     >;
     const descriptor: UiDatabaseModelDescriptor = modelType.descriptor;
 
-    for (const [rawKey, rawValue] of Object.entries(json)) {{
+    for (const [rawKey, rawValue] of Object.entries(json)) {
       const key: string = rawKey === "id" ? "_id" : rawKey;
       const col: UiDatabaseColumnDescriptor | undefined =
         descriptor.columns[key];
-      if (col !== undefined) {{
+      if (col !== undefined) {
         record[key] = coerceFieldValue(col, rawValue);
         continue;
-      }}
+      }
       const rel: UiDatabaseRelationDescriptor | undefined =
         descriptor.relations[key];
-      if (rel !== undefined) {{
+      if (rel !== undefined) {
         const targetCtor: DatabaseBaseModelConstructor | null =
           getDatabaseModelConstructor(rel.target);
-        if (rel.type === "many-to-many") {{
+        if (rel.type === "many-to-many") {
           const list: Array<unknown> = Array.isArray(rawValue)
             ? rawValue
             : rawValue === null || rawValue === undefined
@@ -843,19 +835,19 @@ export default class DatabaseBaseModel {{
               : [rawValue];
           record[key] =
             targetCtor !== null
-              ? list.map((item: unknown): DatabaseBaseModel => {{
+              ? list.map((item: unknown): DatabaseBaseModel => {
                   return this.fromJSONObject(
                     item as UiJSONObject | DatabaseBaseModel,
                     targetCtor,
                   );
-                }})
+                })
               : list;
-        }} else if (
+        } else if (
           rawValue !== null &&
           rawValue !== undefined &&
           typeof rawValue === "object" &&
           targetCtor !== null
-        ) {{
+        ) {
           const single: unknown = Array.isArray(rawValue)
             ? rawValue[0]
             : rawValue;
@@ -866,40 +858,54 @@ export default class DatabaseBaseModel {{
                   targetCtor,
                 )
               : null;
-        }} else {{
+        } else {
           record[key] = rawValue;
-        }}
-      }}
-    }}
+        }
+      }
+    }
 
     return instance;
-  }}
+  }
 
   public static fromJSONArray<T extends DatabaseBaseModel>(
     list: ReadonlyArray<UiJSONObject | T>,
     modelType: DatabaseBaseModelConstructor<T>,
-  ): Array<T> {{
-    return list.map((item: UiJSONObject | T): T => {{
+  ): Array<T> {
+    return list.map((item: UiJSONObject | T): T => {
       return this.fromJSONObject(item, modelType);
-    }});
-  }}
+    });
+  }
 
   public static fromJSON<T extends DatabaseBaseModel>(
     json: UiJSONObject | UiJSONArray | T | ReadonlyArray<T>,
     modelType: DatabaseBaseModelConstructor<T>,
-  ): T | Array<T> {{
-    if (Array.isArray(json)) {{
+  ): T | Array<T> {
+    if (Array.isArray(json)) {
       return this.fromJSONArray(
         json as ReadonlyArray<UiJSONObject | T>,
         modelType,
       );
-    }}
+    }
     return this.fromJSONObject(json as UiJSONObject | T, modelType);
-  }}
-}}
+  }
+}
 
 export type DatabaseBaseModelType = DatabaseBaseModelConstructor;
-"#
+"#;
+
+fn render_database_base_model_ts(has_user_model: bool) -> String {
+    let user_import = if has_user_model {
+        "import type User from \"../User\";\n"
+    } else {
+        ""
+    };
+    let last_modified_by_user_type = if has_user_model {
+        "User | null | undefined"
+    } else {
+        "DatabaseBaseModel | null | undefined"
+    };
+    format!(
+        "{UI_MODELS_HEADER}{DATABASE_BASE_MODEL_IMPORTS_TS}{user_import}{DATABASE_BASE_MODEL_CLASS_HEADER_TS}{last_modified_by_user_type}{DATABASE_BASE_MODEL_CLASS_BODY_TS}"
     )
 }
 

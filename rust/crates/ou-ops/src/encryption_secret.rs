@@ -732,6 +732,294 @@ async fn read_key_check_row(
     }))
 }
 
+async fn report_rotation_dry_run(
+    pool: &PgPool,
+    tables: &[EncryptedTableSpec],
+    rehashed_on_use: &[RehashedOnUseColumn],
+    has_begun: bool,
+    console: &mut Console<'_>,
+) {
+    let mut total_rows: i64 = 0;
+    for table in tables {
+        let any_non_null = table
+            .columns
+            .iter()
+            .map(|c| format!("{} IS NOT NULL", quote_ident(&c.column)))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let sql = format!(
+            "SELECT count(*)::bigint FROM {} WHERE ({any_non_null})",
+            quote_ident(&table.table)
+        );
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+        if count > 0 {
+            console.say(&format!(
+                "  {}: {} rows with encrypted columns",
+                table.table, count
+            ));
+            total_rows += count;
+        }
+    }
+    console.say(&format!(
+        "Checked {} tables: {total_rows} rows hold encrypted values.",
+        tables.len()
+    ));
+    report_rehashed_on_use(pool, rehashed_on_use, has_begun, console).await;
+    console.say("");
+    console.say(WHAT_ROTATING_BREAKS);
+}
+
+async fn record_rotation_start(
+    pool: &PgPool,
+    current_secret: &str,
+    prev_secret: &str,
+    current_check: Option<&str>,
+    rehashed_on_use: &[RehashedOnUseColumn],
+    has_pending_table: bool,
+    console: &mut Console<'_>,
+) -> bool {
+    let new_check = encrypt(ENCRYPTION_KEY_CHECK_TEXT, current_secret);
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(err) => {
+            console.warn(&format!("Could not begin rotation transaction: {err}"));
+            return false;
+        }
+    };
+    if has_pending_table {
+        let clear_sql = format!("DELETE FROM {}", quote_ident(PENDING_REHASH_TABLE));
+        if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(clear_sql.as_str()))
+            .execute(&mut *tx)
+            .await
+        {
+            console.warn(&format!(
+                "Could not reset {PENDING_REHASH_TABLE} before rotation: {err}"
+            ));
+            return false;
+        }
+        for col in rehashed_on_use {
+            let deleted_clause = if col.has_deleted_at {
+                r#""row"."deletedAt" IS NULL AND "#
+            } else {
+                ""
+            };
+            let predicate =
+                stored_as_hash_sql(col.kind, &format!(r#""row".{}"#, quote_ident(&col.column)));
+            let insert_sql = format!(
+                r#"INSERT INTO {pending} ("credentialTable", "credentialColumn", "credentialId", "version") SELECT $1, $2, "row"."_id", 1 FROM {table} AS "row" WHERE {deleted_clause}({predicate})"#,
+                pending = quote_ident(PENDING_REHASH_TABLE),
+                table = quote_ident(&col.table)
+            );
+            if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
+                .bind(&col.table)
+                .bind(&col.column)
+                .execute(&mut *tx)
+                .await
+            {
+                console.warn(&format!(
+                    "Could not record pending rehash entries for {}.{}: {err}",
+                    col.table, col.column
+                ));
+                return false;
+            }
+        }
+    }
+    let begin_res = sqlx::query(
+        r#"INSERT INTO "InstanceEncryptionKeyCheck" ("_id", "keyCheck", "rotationKeyCheck", "version")
+           VALUES ($1::uuid, $2, $3, 1)
+           ON CONFLICT ("_id") DO UPDATE SET "rotationKeyCheck" = EXCLUDED."rotationKeyCheck""#,
+    )
+    .bind(KEY_CHECK_ROW_ID)
+    .bind(
+        current_check
+            .map(str::to_string)
+            .unwrap_or_else(|| encrypt(ENCRYPTION_KEY_CHECK_TEXT, prev_secret)),
+    )
+    .bind(&new_check)
+    .execute(&mut *tx)
+    .await;
+    if let Err(err) = begin_res {
+        console.warn(&format!(
+            "Could not mark rotation start on InstanceEncryptionKeyCheck: {err}"
+        ));
+        return false;
+    }
+    if let Err(err) = tx.commit().await {
+        console.warn(&format!(
+            "Could not commit rotation start transaction: {err}"
+        ));
+        return false;
+    }
+    true
+}
+
+async fn rotate_encrypted_table_pass(
+    pool: &PgPool,
+    table: &EncryptedTableSpec,
+    current_secret: &str,
+    prev_secret: &str,
+    console: &mut Console<'_>,
+) -> Option<(usize, usize)> {
+    let mut rotated = 0usize;
+    let mut changed_meanwhile = 0usize;
+    let mut after_id: Option<String> = None;
+    let any_non_null = table
+        .columns
+        .iter()
+        .map(|c| format!("{} IS NOT NULL", quote_ident(&c.column)))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let mut select_cols = vec![
+        r#""_id"::text AS "__id""#.to_string(),
+        r#"xmin::text AS "__xmin""#.to_string(),
+    ];
+    for col in &table.columns {
+        select_cols.push(format!(
+            "{}::text AS {}",
+            quote_ident(&col.column),
+            quote_ident(&col.column)
+        ));
+        if let Some(hash_col) = &col.lookup_hash_column {
+            select_cols.push(format!(
+                "{}::text AS {}",
+                quote_ident(hash_col),
+                quote_ident(hash_col)
+            ));
+        }
+    }
+    let select_list = select_cols.join(", ");
+
+    loop {
+        let cmp = if after_id.is_none() { ">=" } else { ">" };
+        let cursor = after_id
+            .as_deref()
+            .unwrap_or("00000000-0000-0000-0000-000000000000");
+        let sql = format!(
+            "SELECT {select_list} FROM {} WHERE \"_id\" {cmp} $1::uuid AND ({any_non_null}) ORDER BY \"_id\" LIMIT {BATCH_SIZE}",
+            quote_ident(&table.table)
+        );
+        let rows = match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(cursor)
+            .fetch_all(pool)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                console.warn(&format!("Error reading {}: {err}", table.table));
+                return None;
+            }
+        };
+        if rows.is_empty() {
+            break;
+        }
+        for row in &rows {
+            let row_id: String = row.try_get("__id").unwrap_or_default();
+            let row_xmin: String = row.try_get("__xmin").unwrap_or_default();
+            after_id = Some(row_id.clone());
+
+            let mut updates: Vec<(String, String, bool)> = Vec::new();
+            for col in &table.columns {
+                let stored: Option<String> = row.try_get(col.column.as_str()).ok().flatten();
+                let Some(stored_text) = stored else {
+                    continue;
+                };
+                if col.is_json {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&stored_text) {
+                        let mut r_cnt = 0;
+                        let mut u_cnt = 0;
+                        if let Some(updated_val) = rotate_json_value(
+                            &parsed,
+                            current_secret,
+                            prev_secret,
+                            &mut r_cnt,
+                            &mut u_cnt,
+                        ) {
+                            if let Ok(serialized) = serde_json::to_string(&updated_val) {
+                                updates.push((col.column.clone(), serialized, true));
+                            }
+                        }
+                    }
+                } else {
+                    let (replacement, plaintext, decision) =
+                        rotate_single_ciphertext(&stored_text, current_secret, prev_secret);
+                    if decision == CipherDecision::Rotated {
+                        if let Some(new_ct) = replacement {
+                            updates.push((col.column.clone(), new_ct, false));
+                        }
+                    }
+                    if let Some(hash_col) = &col.lookup_hash_column {
+                        let key_text: Option<&str> = match plaintext.as_deref() {
+                            Some(plain) => Some(plain),
+                            None if !stored_text.starts_with(ENCRYPTED_VALUE_PREFIX) => {
+                                Some(stored_text.as_str())
+                            }
+                            None => None,
+                        };
+                        if let Some(plain) = key_text {
+                            let normalized = if col.is_object_id {
+                                plain.trim().to_ascii_lowercase()
+                            } else {
+                                plain.to_string()
+                            };
+                            if !normalized.is_empty() {
+                                let expected_hash = legacy_hash_bare(&normalized, current_secret);
+                                let stored_hash: Option<String> =
+                                    row.try_get(hash_col.as_str()).ok().flatten();
+                                if stored_hash
+                                    .as_deref()
+                                    .is_some_and(|h| !h.is_empty() && h != expected_hash)
+                                {
+                                    updates.push((hash_col.clone(), expected_hash, false));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if updates.is_empty() {
+                continue;
+            }
+            let mut set_clauses = Vec::with_capacity(updates.len());
+            for (idx, (col_name, _, is_json)) in updates.iter().enumerate() {
+                let cast = if *is_json { "::jsonb" } else { "" };
+                set_clauses.push(format!("{} = ${}{cast}", quote_ident(col_name), idx + 1));
+            }
+            let id_param = updates.len() + 1;
+            let xmin_param = updates.len() + 2;
+            let update_sql = format!(
+                "UPDATE {} SET {} WHERE \"_id\" = ${id_param}::uuid AND xmin::text = ${xmin_param}",
+                quote_ident(&table.table),
+                set_clauses.join(", ")
+            );
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(update_sql.as_str()));
+            for (_, val, _) in &updates {
+                query = query.bind(val);
+            }
+            query = query.bind(&row_id).bind(&row_xmin);
+            match query.execute(pool).await {
+                Ok(res) if res.rows_affected() == 1 => {
+                    rotated += 1;
+                }
+                Ok(_) => {
+                    changed_meanwhile += 1;
+                }
+                Err(err) => {
+                    console.warn(&format!(
+                        "Error updating {} row {row_id}: {err}",
+                        table.table
+                    ));
+                    return None;
+                }
+            }
+        }
+    }
+    Some((rotated, changed_meanwhile))
+}
+
 /// Runs `EncryptionSecretRotation` directly against a PostgreSQL pool.
 /// Returns exit code: `0` (Done), `3` (Refused), `4` (RunAgain), `1` (Error).
 pub async fn rotate_database(
@@ -798,40 +1086,10 @@ pub async fn rotate_database(
     let has_pending_table = existing.contains_key(PENDING_REHASH_TABLE);
 
     if !apply {
-        let mut total_rows: i64 = 0;
-        for table in &tables {
-            let any_non_null = table
-                .columns
-                .iter()
-                .map(|c| format!("{} IS NOT NULL", quote_ident(&c.column)))
-                .collect::<Vec<_>>()
-                .join(" OR ");
-            let sql = format!(
-                "SELECT count(*)::bigint FROM {} WHERE ({any_non_null})",
-                quote_ident(&table.table)
-            );
-            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
-                .fetch_one(pool)
-                .await
-                .unwrap_or(0);
-            if count > 0 {
-                console.say(&format!(
-                    "  {}: {} rows with encrypted columns",
-                    table.table, count
-                ));
-                total_rows += count;
-            }
-        }
-        console.say(&format!(
-            "Checked {} tables: {total_rows} rows hold encrypted values.",
-            tables.len()
-        ));
         let has_begun = previous_secret.is_some()
             && reads_check(rotation_check, current_secret)
             && has_pending_table;
-        report_rehashed_on_use(pool, &rehashed_on_use, has_begun, console).await;
-        console.say("");
-        console.say(WHAT_ROTATING_BREAKS);
+        report_rotation_dry_run(pool, &tables, &rehashed_on_use, has_begun, console).await;
         return 0;
     }
 
@@ -840,79 +1098,20 @@ pub async fn rotate_database(
     };
 
     // Record rotationKeyCheck and populate EncryptionSecretPendingRehash once at rotation start
-    if !is_finished && !reads_check(rotation_check, current_secret) {
-        let new_check = encrypt(ENCRYPTION_KEY_CHECK_TEXT, current_secret);
-        let mut tx = match pool.begin().await {
-            Ok(tx) => tx,
-            Err(err) => {
-                console.warn(&format!("Could not begin rotation transaction: {err}"));
-                return 1;
-            }
-        };
-        if has_pending_table {
-            let clear_sql = format!("DELETE FROM {}", quote_ident(PENDING_REHASH_TABLE));
-            if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(clear_sql.as_str()))
-                .execute(&mut *tx)
-                .await
-            {
-                console.warn(&format!(
-                    "Could not reset {PENDING_REHASH_TABLE} before rotation: {err}"
-                ));
-                return 1;
-            }
-            for col in &rehashed_on_use {
-                let deleted_clause = if col.has_deleted_at {
-                    r#""row"."deletedAt" IS NULL AND "#
-                } else {
-                    ""
-                };
-                let predicate =
-                    stored_as_hash_sql(col.kind, &format!(r#""row".{}"#, quote_ident(&col.column)));
-                let insert_sql = format!(
-                    r#"INSERT INTO {pending} ("credentialTable", "credentialColumn", "credentialId", "version") SELECT $1, $2, "row"."_id", 1 FROM {table} AS "row" WHERE {deleted_clause}({predicate})"#,
-                    pending = quote_ident(PENDING_REHASH_TABLE),
-                    table = quote_ident(&col.table)
-                );
-                if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
-                    .bind(&col.table)
-                    .bind(&col.column)
-                    .execute(&mut *tx)
-                    .await
-                {
-                    console.warn(&format!(
-                        "Could not record pending rehash entries for {}.{}: {err}",
-                        col.table, col.column
-                    ));
-                    return 1;
-                }
-            }
-        }
-        let begin_res = sqlx::query(
-            r#"INSERT INTO "InstanceEncryptionKeyCheck" ("_id", "keyCheck", "rotationKeyCheck", "version")
-               VALUES ($1::uuid, $2, $3, 1)
-               ON CONFLICT ("_id") DO UPDATE SET "rotationKeyCheck" = EXCLUDED."rotationKeyCheck""#,
+    if !is_finished
+        && !reads_check(rotation_check, current_secret)
+        && !record_rotation_start(
+            pool,
+            current_secret,
+            prev_secret,
+            current_check,
+            &rehashed_on_use,
+            has_pending_table,
+            console,
         )
-        .bind(KEY_CHECK_ROW_ID)
-        .bind(
-            current_check
-                .map(str::to_string)
-                .unwrap_or_else(|| encrypt(ENCRYPTION_KEY_CHECK_TEXT, prev_secret)),
-        )
-        .bind(&new_check)
-        .execute(&mut *tx)
-        .await;
-        if let Err(err) = begin_res {
-            console.warn(&format!(
-                "Could not mark rotation start on InstanceEncryptionKeyCheck: {err}"
-            ));
-            return 1;
-        }
-        if let Err(err) = tx.commit().await {
-            console.warn(&format!(
-                "Could not commit rotation start transaction: {err}"
-            ));
-            return 1;
-        }
+        .await
+    {
+        return 1;
     }
 
     // Walk all encrypted tables up to MOST_WALKS times until a walk finds 0 rows needing rotation
@@ -920,160 +1119,14 @@ pub async fn rotate_database(
         let mut rotated_this_walk = 0usize;
         let mut changed_meanwhile = 0usize;
         for table in &tables {
-            let mut after_id: Option<String> = None;
-            let any_non_null = table
-                .columns
-                .iter()
-                .map(|c| format!("{} IS NOT NULL", quote_ident(&c.column)))
-                .collect::<Vec<_>>()
-                .join(" OR ");
-            let mut select_cols = vec![
-                r#""_id"::text AS "__id""#.to_string(),
-                r#"xmin::text AS "__xmin""#.to_string(),
-            ];
-            for col in &table.columns {
-                select_cols.push(format!(
-                    "{}::text AS {}",
-                    quote_ident(&col.column),
-                    quote_ident(&col.column)
-                ));
-                if let Some(hash_col) = &col.lookup_hash_column {
-                    select_cols.push(format!(
-                        "{}::text AS {}",
-                        quote_ident(hash_col),
-                        quote_ident(hash_col)
-                    ));
-                }
-            }
-            let select_list = select_cols.join(", ");
-
-            loop {
-                let cmp = if after_id.is_none() { ">=" } else { ">" };
-                let cursor = after_id
-                    .as_deref()
-                    .unwrap_or("00000000-0000-0000-0000-000000000000");
-                let sql = format!(
-                    "SELECT {select_list} FROM {} WHERE \"_id\" {cmp} $1::uuid AND ({any_non_null}) ORDER BY \"_id\" LIMIT {BATCH_SIZE}",
-                    quote_ident(&table.table)
-                );
-                let rows = match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                    .bind(cursor)
-                    .fetch_all(pool)
+            let Some((rotated, changed)) =
+                rotate_encrypted_table_pass(pool, table, current_secret, prev_secret, console)
                     .await
-                {
-                    Ok(rows) => rows,
-                    Err(err) => {
-                        console.warn(&format!("Error reading {}: {err}", table.table));
-                        return 1;
-                    }
-                };
-                if rows.is_empty() {
-                    break;
-                }
-                for row in &rows {
-                    let row_id: String = row.try_get("__id").unwrap_or_default();
-                    let row_xmin: String = row.try_get("__xmin").unwrap_or_default();
-                    after_id = Some(row_id.clone());
-
-                    let mut updates: Vec<(String, String, bool)> = Vec::new();
-                    for col in &table.columns {
-                        let stored: Option<String> =
-                            row.try_get(col.column.as_str()).ok().flatten();
-                        let Some(stored_text) = stored else {
-                            continue;
-                        };
-                        if col.is_json {
-                            if let Ok(parsed) = serde_json::from_str::<Value>(&stored_text) {
-                                let mut r_cnt = 0;
-                                let mut u_cnt = 0;
-                                if let Some(updated_val) = rotate_json_value(
-                                    &parsed,
-                                    current_secret,
-                                    prev_secret,
-                                    &mut r_cnt,
-                                    &mut u_cnt,
-                                ) {
-                                    if let Ok(serialized) = serde_json::to_string(&updated_val) {
-                                        updates.push((col.column.clone(), serialized, true));
-                                    }
-                                }
-                            }
-                        } else {
-                            let (replacement, plaintext, decision) =
-                                rotate_single_ciphertext(&stored_text, current_secret, prev_secret);
-                            if decision == CipherDecision::Rotated {
-                                if let Some(new_ct) = replacement {
-                                    updates.push((col.column.clone(), new_ct, false));
-                                }
-                            }
-                            if let Some(hash_col) = &col.lookup_hash_column {
-                                let key_text: Option<&str> = match plaintext.as_deref() {
-                                    Some(plain) => Some(plain),
-                                    None if !stored_text.starts_with(ENCRYPTED_VALUE_PREFIX) => {
-                                        Some(stored_text.as_str())
-                                    }
-                                    None => None,
-                                };
-                                if let Some(plain) = key_text {
-                                    let normalized = if col.is_object_id {
-                                        plain.trim().to_ascii_lowercase()
-                                    } else {
-                                        plain.to_string()
-                                    };
-                                    if !normalized.is_empty() {
-                                        let expected_hash =
-                                            legacy_hash_bare(&normalized, current_secret);
-                                        let stored_hash: Option<String> =
-                                            row.try_get(hash_col.as_str()).ok().flatten();
-                                        if stored_hash
-                                            .as_deref()
-                                            .is_some_and(|h| !h.is_empty() && h != expected_hash)
-                                        {
-                                            updates.push((hash_col.clone(), expected_hash, false));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if updates.is_empty() {
-                        continue;
-                    }
-                    let mut set_clauses = Vec::with_capacity(updates.len());
-                    for (idx, (col_name, _, is_json)) in updates.iter().enumerate() {
-                        let cast = if *is_json { "::jsonb" } else { "" };
-                        set_clauses.push(format!("{} = ${}{cast}", quote_ident(col_name), idx + 1));
-                    }
-                    let id_param = updates.len() + 1;
-                    let xmin_param = updates.len() + 2;
-                    let update_sql = format!(
-                        "UPDATE {} SET {} WHERE \"_id\" = ${id_param}::uuid AND xmin::text = ${xmin_param}",
-                        quote_ident(&table.table),
-                        set_clauses.join(", ")
-                    );
-                    let mut query = sqlx::query(sqlx::AssertSqlSafe(update_sql.as_str()));
-                    for (_, val, _) in &updates {
-                        query = query.bind(val);
-                    }
-                    query = query.bind(&row_id).bind(&row_xmin);
-                    match query.execute(pool).await {
-                        Ok(res) if res.rows_affected() == 1 => {
-                            rotated_this_walk += 1;
-                        }
-                        Ok(_) => {
-                            changed_meanwhile += 1;
-                        }
-                        Err(err) => {
-                            console.warn(&format!(
-                                "Error updating {} row {row_id}: {err}",
-                                table.table
-                            ));
-                            return 1;
-                        }
-                    }
-                }
-            }
+            else {
+                return 1;
+            };
+            rotated_this_walk += rotated;
+            changed_meanwhile += changed;
         }
 
         console.say(&format!(

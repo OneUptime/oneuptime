@@ -364,17 +364,15 @@ impl SecurityDetectionAndOpsExecutor {
     }
 }
 
-#[async_trait]
-impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
-    async fn execute(
+impl SecurityDetectionAndOpsExecutor {
+    async fn execute_detection_and_event_job(
         &self,
-        spec: &'static JobSpec,
+        name: &str,
         ctx: &WorkerJobContext,
+        now: DateTime<Utc>,
+        policy: &SsrfPolicy,
     ) -> Result<JobExecutionResult, HandlerError> {
-        let now = Utc::now();
-        let policy = default_ssrf_policy(&self.deps);
-
-        match spec.name {
+        match name {
             "DetectionRules:EvaluateDetectionRules" => {
                 // Rules are started while a minute of the job's time is left; a rule left over
                 // is due next minute and resumes from its own last run.
@@ -537,6 +535,19 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                     ),
                 })
             }
+            other => Err(HandlerError::Failed(format!(
+                "SecurityDetectionAndOpsExecutor does not handle `{other}`"
+            ))),
+        }
+    }
+
+    async fn execute_intel_hunt_watchlist_job(
+        &self,
+        name: &str,
+        ctx: &WorkerJobContext,
+        now: DateTime<Utc>,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        match name {
             "ThreatIntel:PollThreatIntelFeeds" => {
                 // Feeds are polled while a minute of the job's time is left; a feed left over is
                 // still due next minute and goes on from its own cursor.
@@ -671,6 +682,19 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                     ),
                 })
             }
+            other => Err(HandlerError::Failed(format!(
+                "SecurityDetectionAndOpsExecutor does not handle `{other}`"
+            ))),
+        }
+    }
+
+    async fn execute_case_and_blocklist_job(
+        &self,
+        name: &str,
+        ctx: &WorkerJobContext,
+        now: DateTime<Utc>,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        match name {
             "SecurityCases:ReviewAiHolds" => {
                 let n = crate::security_case_ai_hold::review_holds(
                     &self.deps.pool,
@@ -745,10 +769,7 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 };
                 Ok(JobExecutionResult {
                     records_processed: sent,
-                    summary: format!(
-                        "{}: emailed {sent} weekly AI security case digest(s)",
-                        spec.name
-                    ),
+                    summary: format!("{name}: emailed {sent} weekly AI security case digest(s)"),
                 })
             }
             "SecurityCases:CloseSourceAlerts" => {
@@ -789,6 +810,56 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                     records_processed: n,
                     summary: format!("Purged {n} expired blocklist feed fetch log(s)"),
                 })
+            }
+            other => Err(HandlerError::Failed(format!(
+                "SecurityDetectionAndOpsExecutor does not handle `{other}`"
+            ))),
+        }
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let now = Utc::now();
+        let policy = default_ssrf_policy(&self.deps);
+
+        match spec.name {
+            "DetectionRules:EvaluateDetectionRules"
+            | "DetectionRules:EvaluateRealTime"
+            | "SecurityEvents:PollSecurityEventConnections"
+            | "SecurityEvents:RunSecurityEventConnection"
+            | "SecurityEvents:ScanLogsForSecurityEvents"
+            | "SecurityEvents:ScanTelemetryForSecurityEvents"
+            | "SecurityEvents:ForwardSecurityEvents" => {
+                self.execute_detection_and_event_job(spec.name, ctx, now, &policy)
+                    .await
+            }
+            "ThreatIntel:PollThreatIntelFeeds"
+            | "ThreatIntel:MatchThreatIntelIndicators"
+            | "SecurityHunts:RunScheduledHunts"
+            | "SecurityHunts:SendNotification"
+            | "SecurityWatchlists:ReadListsFromUrls"
+            | "SecurityWatchlists:RemoveExpiredValues"
+            | "SecurityEntityRisk:Refresh"
+            | "SecurityEntityRisk:RecomputeProject" => {
+                self.execute_intel_hunt_watchlist_job(spec.name, ctx, now)
+                    .await
+            }
+            "SecurityCases:ReviewAiHolds"
+            | "SecurityCases:WorkCasesWithAi"
+            | "SecurityCases:CheckResponseTargets"
+            | "SecurityCases:SendNotification"
+            | "SecurityCases:SendAiWeeklyDigest"
+            | "SecurityCases:CloseSourceAlerts"
+            | "SecurityBlocklist:CheckFeedsAreRead"
+            | "SecurityBlocklist:PurgeFeedFetches" => {
+                self.execute_case_and_blocklist_job(spec.name, ctx, now)
+                    .await
             }
             other => Err(HandlerError::Failed(format!(
                 "SecurityDetectionAndOpsExecutor does not handle `{other}`"

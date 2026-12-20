@@ -106,6 +106,80 @@ impl PgPlatformStore {
             .map_err(failed)?;
 
         // 1. Resources + direct monitors + monitor groups
+        let (resources, monitor_ids, overall_status) =
+            self.load_status_page_resources(page_id).await?;
+
+        // 2. Uptime percentage over reportDataInDays
+        let now = Utc::now();
+        let window_start = now - Duration::days(i64::from(report_days));
+        let uptime_percentage = self
+            .compute_status_page_uptime(page_id, project_id, &monitor_ids, window_start, now)
+            .await
+            .map_err(failed)?;
+
+        // 3. Incidents
+        let incidents = if show_incidents {
+            let since = now - Duration::days(i64::from(incident_history_days));
+            self.load_status_page_incidents(
+                project_id,
+                page_id,
+                since,
+                only_show_scoped_incidents,
+                &monitor_ids,
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
+
+        // 4. Episodes
+        let episodes = if show_episodes {
+            let since = now - Duration::days(i64::from(episode_history_days));
+            self.load_status_page_episodes(
+                project_id,
+                page_id,
+                since,
+                only_show_scoped_incidents,
+                &monitor_ids,
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
+
+        // 5. Scheduled maintenances
+        let scheduled_maintenances = if show_maintenances {
+            let since = now - Duration::days(i64::from(maintenance_history_days));
+            self.load_status_page_maintenances(project_id, page_id, now, since, &monitor_ids)
+                .await?
+        } else {
+            Vec::new()
+        };
+
+        // 6. Announcements (join table is "AnnouncementStatusPage")
+        let announcements = if show_announcements {
+            let since = now - Duration::days(i64::from(announcement_history_days));
+            self.load_status_page_announcements(project_id, page_id, now, since)
+                .await?
+        } else {
+            Vec::new()
+        };
+
+        Ok(StatusPageContent {
+            overall_status,
+            uptime_percentage,
+            resources,
+            incidents,
+            episodes,
+            scheduled_maintenances,
+            announcements,
+        })
+    }
+
+    async fn load_status_page_resources(
+        &self,
+        page_id: Uuid,
+    ) -> StoreResult<(Vec<Value>, Vec<Uuid>, String)> {
         let resource_rows = sqlx::query(
             r#"SELECT r."_id", r."displayName", r."displayDescription", r."displayTooltip",
                       r."monitorId", r."monitorGroupId", r."statusPageGroupId", r."order",
@@ -280,296 +354,288 @@ impl PgPlatformStore {
         let overall_status = worst_overall
             .map(|(_, name)| name)
             .unwrap_or_else(|| "Operational".to_string());
+        Ok((resources, monitor_ids, overall_status))
+    }
 
-        // 2. Uptime percentage over reportDataInDays
-        let now = Utc::now();
-        let window_start = now - Duration::days(i64::from(report_days));
-        let uptime_percentage = self
-            .compute_status_page_uptime(page_id, project_id, &monitor_ids, window_start, now)
-            .await
-            .map_err(failed)?;
-
-        // 3. Incidents
-        let incidents = if show_incidents {
-            let since = now - Duration::days(i64::from(incident_history_days));
-            let rows = sqlx::query(
-                r#"SELECT i."_id", i."title", i."description", i."declaredAt",
-                          i."incidentNumber", i."incidentNumberWithPrefix",
-                          st."name" AS "stateName", st."color" AS "stateColor"
-                   FROM "Incident" i
-                   LEFT JOIN "IncidentState" st ON st."_id" = i."currentIncidentStateId"
-                   WHERE i."projectId" = $1
-                     AND i."deletedAt" IS NULL
-                     AND COALESCE(i."isVisibleOnStatusPage", true) = true
-                     AND COALESCE(i."isPrivate", false) = false
-                     AND (i."declaredAt" >= $2 OR COALESCE(st."isResolvedState", false) = false)
-                     AND (
-                         EXISTS (
-                             SELECT 1 FROM "IncidentStatusPage" isp
-                             WHERE isp."incidentId" = i."_id" AND isp."statusPageId" = $3
-                         )
-                         OR (
-                             NOT $4
-                             AND NOT i."isScopedToStatusPages"
-                             AND EXISTS (
-                                 SELECT 1 FROM "IncidentMonitor" im
-                                 WHERE im."incidentId" = i."_id" AND im."monitorId" = ANY($5)
-                             )
+    async fn load_status_page_incidents(
+        &self,
+        project_id: Uuid,
+        page_id: Uuid,
+        since: DateTime<Utc>,
+        only_show_scoped_incidents: bool,
+        monitor_ids: &[Uuid],
+    ) -> StoreResult<Vec<Value>> {
+        let rows = sqlx::query(
+            r#"SELECT i."_id", i."title", i."description", i."declaredAt",
+                      i."incidentNumber", i."incidentNumberWithPrefix",
+                      st."name" AS "stateName", st."color" AS "stateColor"
+               FROM "Incident" i
+               LEFT JOIN "IncidentState" st ON st."_id" = i."currentIncidentStateId"
+               WHERE i."projectId" = $1
+                 AND i."deletedAt" IS NULL
+                 AND COALESCE(i."isVisibleOnStatusPage", true) = true
+                 AND COALESCE(i."isPrivate", false) = false
+                 AND (i."declaredAt" >= $2 OR COALESCE(st."isResolvedState", false) = false)
+                 AND (
+                     EXISTS (
+                         SELECT 1 FROM "IncidentStatusPage" isp
+                         WHERE isp."incidentId" = i."_id" AND isp."statusPageId" = $3
+                     )
+                     OR (
+                         NOT $4
+                         AND NOT i."isScopedToStatusPages"
+                         AND EXISTS (
+                             SELECT 1 FROM "IncidentMonitor" im
+                             WHERE im."incidentId" = i."_id" AND im."monitorId" = ANY($5)
                          )
                      )
-                   ORDER BY i."declaredAt" DESC, i."_id" DESC"#,
-            )
-            .bind(project_id)
-            .bind(since)
-            .bind(page_id)
-            .bind(only_show_scoped_incidents)
-            .bind(&monitor_ids)
-            .fetch_all(self.pool())
-            .await
-            .map_err(failed)?;
+                 )
+               ORDER BY i."declaredAt" DESC, i."_id" DESC"#,
+        )
+        .bind(project_id)
+        .bind(since)
+        .bind(page_id)
+        .bind(only_show_scoped_incidents)
+        .bind(monitor_ids)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
 
-            rows.iter()
-                .map(|row| -> Result<Value, sqlx::Error> {
-                    let id = row.try_get::<Uuid, _>("_id")?.to_string();
-                    let title: String = row.try_get("title")?;
-                    let description: Option<String> = row.try_get("description")?;
-                    let description =
-                        remove_openstack_reach_from_description(description.as_deref());
-                    let declared_at: DateTime<Utc> = row.try_get("declaredAt")?;
-                    let number: Option<i32> = row.try_get("incidentNumber")?;
-                    let number_prefix: Option<String> = row.try_get("incidentNumberWithPrefix")?;
-                    let state_name: Option<String> = row.try_get("stateName")?;
-                    let state_color: Option<String> = row.try_get("stateColor")?;
-                    Ok(json!({
-                        "id": id,
-                        "_id": id,
-                        "title": title,
-                        "description": description,
-                        "declaredAt": declared_at.to_rfc3339(),
-                        "incidentNumber": number,
-                        "incidentNumberWithPrefix": number_prefix,
-                        "stateName": state_name,
-                        "stateColor": state_color,
-                    }))
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(failed)?
-        } else {
-            Vec::new()
-        };
+        rows.iter()
+            .map(|row| -> Result<Value, sqlx::Error> {
+                let id = row.try_get::<Uuid, _>("_id")?.to_string();
+                let title: String = row.try_get("title")?;
+                let description: Option<String> = row.try_get("description")?;
+                let description = remove_openstack_reach_from_description(description.as_deref());
+                let declared_at: DateTime<Utc> = row.try_get("declaredAt")?;
+                let number: Option<i32> = row.try_get("incidentNumber")?;
+                let number_prefix: Option<String> = row.try_get("incidentNumberWithPrefix")?;
+                let state_name: Option<String> = row.try_get("stateName")?;
+                let state_color: Option<String> = row.try_get("stateColor")?;
+                Ok(json!({
+                    "id": id,
+                    "_id": id,
+                    "title": title,
+                    "description": description,
+                    "declaredAt": declared_at.to_rfc3339(),
+                    "incidentNumber": number,
+                    "incidentNumberWithPrefix": number_prefix,
+                    "stateName": state_name,
+                    "stateColor": state_color,
+                }))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)
+    }
 
-        // 4. Episodes
-        let episodes = if show_episodes {
-            let since = now - Duration::days(i64::from(episode_history_days));
-            let rows = sqlx::query(
-                r#"SELECT e."_id", e."title", e."description",
-                          COALESCE(e."declaredAt", e."createdAt") AS "declaredAt",
-                          e."episodeNumber", e."episodeNumberWithPrefix",
-                          st."name" AS "stateName", st."color" AS "stateColor"
-                   FROM "IncidentEpisode" e
-                   LEFT JOIN "IncidentState" st ON st."_id" = e."currentIncidentStateId"
-                   WHERE e."projectId" = $1
-                     AND e."deletedAt" IS NULL
-                     AND e."isVisibleOnStatusPage" = true
-                     AND COALESCE(e."isPrivate", false) = false
-                     AND (
-                         COALESCE(e."declaredAt", e."createdAt") >= $2
-                         OR COALESCE(st."isResolvedState", false) = false
-                     )
-                     AND EXISTS (
-                         SELECT 1
-                         FROM "IncidentEpisodeMember" iem
-                         JOIN "Incident" inc
-                           ON inc."_id" = iem."incidentId" AND inc."deletedAt" IS NULL
-                         WHERE iem."incidentEpisodeId" = e."_id"
-                           AND iem."deletedAt" IS NULL
-                           AND COALESCE(inc."isVisibleOnStatusPage", true) = true
-                           AND COALESCE(inc."isPrivate", false) = false
-                           AND (
-                               EXISTS (
-                                   SELECT 1 FROM "IncidentStatusPage" isp
-                                   WHERE isp."incidentId" = inc."_id" AND isp."statusPageId" = $3
-                               )
-                               OR (
-                                   NOT $4
-                                   AND NOT inc."isScopedToStatusPages"
-                                   AND EXISTS (
-                                       SELECT 1 FROM "IncidentMonitor" im
-                                       WHERE im."incidentId" = inc."_id"
-                                         AND im."monitorId" = ANY($5)
-                                   )
+    async fn load_status_page_episodes(
+        &self,
+        project_id: Uuid,
+        page_id: Uuid,
+        since: DateTime<Utc>,
+        only_show_scoped_incidents: bool,
+        monitor_ids: &[Uuid],
+    ) -> StoreResult<Vec<Value>> {
+        let rows = sqlx::query(
+            r#"SELECT e."_id", e."title", e."description",
+                      COALESCE(e."declaredAt", e."createdAt") AS "declaredAt",
+                      e."episodeNumber", e."episodeNumberWithPrefix",
+                      st."name" AS "stateName", st."color" AS "stateColor"
+               FROM "IncidentEpisode" e
+               LEFT JOIN "IncidentState" st ON st."_id" = e."currentIncidentStateId"
+               WHERE e."projectId" = $1
+                 AND e."deletedAt" IS NULL
+                 AND e."isVisibleOnStatusPage" = true
+                 AND COALESCE(e."isPrivate", false) = false
+                 AND (
+                     COALESCE(e."declaredAt", e."createdAt") >= $2
+                     OR COALESCE(st."isResolvedState", false) = false
+                 )
+                 AND EXISTS (
+                     SELECT 1
+                     FROM "IncidentEpisodeMember" iem
+                     JOIN "Incident" inc
+                       ON inc."_id" = iem."incidentId" AND inc."deletedAt" IS NULL
+                     WHERE iem."incidentEpisodeId" = e."_id"
+                       AND iem."deletedAt" IS NULL
+                       AND COALESCE(inc."isVisibleOnStatusPage", true) = true
+                       AND COALESCE(inc."isPrivate", false) = false
+                       AND (
+                           EXISTS (
+                               SELECT 1 FROM "IncidentStatusPage" isp
+                               WHERE isp."incidentId" = inc."_id" AND isp."statusPageId" = $3
+                           )
+                           OR (
+                               NOT $4
+                               AND NOT inc."isScopedToStatusPages"
+                               AND EXISTS (
+                                   SELECT 1 FROM "IncidentMonitor" im
+                                   WHERE im."incidentId" = inc."_id"
+                                     AND im."monitorId" = ANY($5)
                                )
                            )
+                       )
+                 )
+               ORDER BY COALESCE(e."declaredAt", e."createdAt") DESC, e."_id" DESC"#,
+        )
+        .bind(project_id)
+        .bind(since)
+        .bind(page_id)
+        .bind(only_show_scoped_incidents)
+        .bind(monitor_ids)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+
+        rows.iter()
+            .map(|row| -> Result<Value, sqlx::Error> {
+                let id = row.try_get::<Uuid, _>("_id")?.to_string();
+                let title: String = row.try_get("title")?;
+                let description: Option<String> = row.try_get("description")?;
+                let description = remove_openstack_reach_from_description(description.as_deref());
+                let declared_at: DateTime<Utc> = row.try_get("declaredAt")?;
+                let number: Option<i32> = row.try_get("episodeNumber")?;
+                let number_prefix: Option<String> = row.try_get("episodeNumberWithPrefix")?;
+                let state_name: Option<String> = row.try_get("stateName")?;
+                let state_color: Option<String> = row.try_get("stateColor")?;
+                Ok(json!({
+                    "id": id,
+                    "_id": id,
+                    "title": title,
+                    "description": description,
+                    "declaredAt": declared_at.to_rfc3339(),
+                    "episodeNumber": number,
+                    "episodeNumberWithPrefix": number_prefix,
+                    "stateName": state_name,
+                    "stateColor": state_color,
+                }))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)
+    }
+
+    async fn load_status_page_maintenances(
+        &self,
+        project_id: Uuid,
+        page_id: Uuid,
+        now: DateTime<Utc>,
+        since: DateTime<Utc>,
+        monitor_ids: &[Uuid],
+    ) -> StoreResult<Vec<Value>> {
+        let rows = sqlx::query(
+            r#"SELECT m."_id", m."title", m."description", m."startsAt", m."endsAt",
+                      m."scheduledMaintenanceNumber", m."scheduledMaintenanceNumberWithPrefix",
+                      st."name" AS "stateName", st."color" AS "stateColor"
+               FROM "ScheduledMaintenance" m
+               LEFT JOIN "ScheduledMaintenanceState" st
+                 ON st."_id" = m."currentScheduledMaintenanceStateId"
+               WHERE m."projectId" = $1
+                 AND m."deletedAt" IS NULL
+                 AND COALESCE(m."isVisibleOnStatusPage", true) = true
+                 AND (m."publishOnStatusPageAt" IS NULL OR m."publishOnStatusPageAt" <= $2)
+                 AND (m."endsAt" >= $3 OR COALESCE(st."isEndedState", false) = false)
+                 AND (
+                     EXISTS (
+                         SELECT 1 FROM "ScheduledMaintenanceStatusPage" smsp
+                         WHERE smsp."scheduledMaintenanceId" = m."_id"
+                           AND smsp."statusPageId" = $4
                      )
-                   ORDER BY COALESCE(e."declaredAt", e."createdAt") DESC, e."_id" DESC"#,
-            )
-            .bind(project_id)
-            .bind(since)
-            .bind(page_id)
-            .bind(only_show_scoped_incidents)
-            .bind(&monitor_ids)
-            .fetch_all(self.pool())
-            .await
-            .map_err(failed)?;
-
-            rows.iter()
-                .map(|row| -> Result<Value, sqlx::Error> {
-                    let id = row.try_get::<Uuid, _>("_id")?.to_string();
-                    let title: String = row.try_get("title")?;
-                    let description: Option<String> = row.try_get("description")?;
-                    let description =
-                        remove_openstack_reach_from_description(description.as_deref());
-                    let declared_at: DateTime<Utc> = row.try_get("declaredAt")?;
-                    let number: Option<i32> = row.try_get("episodeNumber")?;
-                    let number_prefix: Option<String> = row.try_get("episodeNumberWithPrefix")?;
-                    let state_name: Option<String> = row.try_get("stateName")?;
-                    let state_color: Option<String> = row.try_get("stateColor")?;
-                    Ok(json!({
-                        "id": id,
-                        "_id": id,
-                        "title": title,
-                        "description": description,
-                        "declaredAt": declared_at.to_rfc3339(),
-                        "episodeNumber": number,
-                        "episodeNumberWithPrefix": number_prefix,
-                        "stateName": state_name,
-                        "stateColor": state_color,
-                    }))
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(failed)?
-        } else {
-            Vec::new()
-        };
-
-        // 5. Scheduled maintenances
-        let scheduled_maintenances = if show_maintenances {
-            let since = now - Duration::days(i64::from(maintenance_history_days));
-            let rows = sqlx::query(
-                r#"SELECT m."_id", m."title", m."description", m."startsAt", m."endsAt",
-                          m."scheduledMaintenanceNumber", m."scheduledMaintenanceNumberWithPrefix",
-                          st."name" AS "stateName", st."color" AS "stateColor"
-                   FROM "ScheduledMaintenance" m
-                   LEFT JOIN "ScheduledMaintenanceState" st
-                     ON st."_id" = m."currentScheduledMaintenanceStateId"
-                   WHERE m."projectId" = $1
-                     AND m."deletedAt" IS NULL
-                     AND COALESCE(m."isVisibleOnStatusPage", true) = true
-                     AND (m."publishOnStatusPageAt" IS NULL OR m."publishOnStatusPageAt" <= $2)
-                     AND (m."endsAt" >= $3 OR COALESCE(st."isEndedState", false) = false)
-                     AND (
-                         EXISTS (
-                             SELECT 1 FROM "ScheduledMaintenanceStatusPage" smsp
-                             WHERE smsp."scheduledMaintenanceId" = m."_id"
-                               AND smsp."statusPageId" = $4
-                         )
-                         OR EXISTS (
-                             SELECT 1 FROM "ScheduledMaintenanceMonitor" smm
-                             WHERE smm."scheduledMaintenanceId" = m."_id"
-                               AND smm."monitorId" = ANY($5)
-                         )
+                     OR EXISTS (
+                         SELECT 1 FROM "ScheduledMaintenanceMonitor" smm
+                         WHERE smm."scheduledMaintenanceId" = m."_id"
+                           AND smm."monitorId" = ANY($5)
                      )
-                   ORDER BY m."startsAt" DESC, m."_id" DESC"#,
-            )
-            .bind(project_id)
-            .bind(now)
-            .bind(since)
-            .bind(page_id)
-            .bind(&monitor_ids)
-            .fetch_all(self.pool())
-            .await
-            .map_err(failed)?;
+                 )
+               ORDER BY m."startsAt" DESC, m."_id" DESC"#,
+        )
+        .bind(project_id)
+        .bind(now)
+        .bind(since)
+        .bind(page_id)
+        .bind(monitor_ids)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
 
-            rows.iter()
-                .map(|row| -> Result<Value, sqlx::Error> {
-                    let id = row.try_get::<Uuid, _>("_id")?.to_string();
-                    let title: String = row.try_get("title")?;
-                    let description: Option<String> = row.try_get("description")?;
-                    let starts_at: DateTime<Utc> = row.try_get("startsAt")?;
-                    let ends_at: DateTime<Utc> = row.try_get("endsAt")?;
-                    let number: Option<i32> = row.try_get("scheduledMaintenanceNumber")?;
-                    let number_prefix: Option<String> =
-                        row.try_get("scheduledMaintenanceNumberWithPrefix")?;
-                    let state_name: Option<String> = row.try_get("stateName")?;
-                    let state_color: Option<String> = row.try_get("stateColor")?;
-                    Ok(json!({
-                        "id": id,
-                        "_id": id,
-                        "title": title,
-                        "description": description.unwrap_or_default(),
-                        "startsAt": starts_at.to_rfc3339(),
-                        "endsAt": ends_at.to_rfc3339(),
-                        "scheduledMaintenanceNumber": number,
-                        "scheduledMaintenanceNumberWithPrefix": number_prefix,
-                        "stateName": state_name,
-                        "stateColor": state_color,
-                    }))
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(failed)?
-        } else {
-            Vec::new()
-        };
+        rows.iter()
+            .map(|row| -> Result<Value, sqlx::Error> {
+                let id = row.try_get::<Uuid, _>("_id")?.to_string();
+                let title: String = row.try_get("title")?;
+                let description: Option<String> = row.try_get("description")?;
+                let starts_at: DateTime<Utc> = row.try_get("startsAt")?;
+                let ends_at: DateTime<Utc> = row.try_get("endsAt")?;
+                let number: Option<i32> = row.try_get("scheduledMaintenanceNumber")?;
+                let number_prefix: Option<String> =
+                    row.try_get("scheduledMaintenanceNumberWithPrefix")?;
+                let state_name: Option<String> = row.try_get("stateName")?;
+                let state_color: Option<String> = row.try_get("stateColor")?;
+                Ok(json!({
+                    "id": id,
+                    "_id": id,
+                    "title": title,
+                    "description": description.unwrap_or_default(),
+                    "startsAt": starts_at.to_rfc3339(),
+                    "endsAt": ends_at.to_rfc3339(),
+                    "scheduledMaintenanceNumber": number,
+                    "scheduledMaintenanceNumberWithPrefix": number_prefix,
+                    "stateName": state_name,
+                    "stateColor": state_color,
+                }))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)
+    }
 
-        // 6. Announcements (join table is "AnnouncementStatusPage")
-        let announcements = if show_announcements {
-            let since = now - Duration::days(i64::from(announcement_history_days));
-            let rows = sqlx::query(
-                r#"SELECT a."_id", a."title", a."description",
-                          a."showAnnouncementAt", a."endAnnouncementAt"
-                   FROM "StatusPageAnnouncement" a
-                   WHERE a."projectId" = $1
-                     AND a."deletedAt" IS NULL
-                     AND EXISTS (
-                         SELECT 1 FROM "AnnouncementStatusPage" asp
-                         WHERE asp."announcementId" = a."_id" AND asp."statusPageId" = $2
-                     )
-                     AND a."showAnnouncementAt" <= $3
-                     AND (
-                         a."showAnnouncementAt" >= $4
-                         OR (a."endAnnouncementAt" IS NOT NULL AND a."endAnnouncementAt" >= $3)
-                     )
-                   ORDER BY a."showAnnouncementAt" DESC, a."_id" DESC"#,
-            )
-            .bind(project_id)
-            .bind(page_id)
-            .bind(now)
-            .bind(since)
-            .fetch_all(self.pool())
-            .await
-            .map_err(failed)?;
+    async fn load_status_page_announcements(
+        &self,
+        project_id: Uuid,
+        page_id: Uuid,
+        now: DateTime<Utc>,
+        since: DateTime<Utc>,
+    ) -> StoreResult<Vec<Value>> {
+        let rows = sqlx::query(
+            r#"SELECT a."_id", a."title", a."description",
+                      a."showAnnouncementAt", a."endAnnouncementAt"
+               FROM "StatusPageAnnouncement" a
+               WHERE a."projectId" = $1
+                 AND a."deletedAt" IS NULL
+                 AND EXISTS (
+                     SELECT 1 FROM "AnnouncementStatusPage" asp
+                     WHERE asp."announcementId" = a."_id" AND asp."statusPageId" = $2
+                 )
+                 AND a."showAnnouncementAt" <= $3
+                 AND (
+                     a."showAnnouncementAt" >= $4
+                     OR (a."endAnnouncementAt" IS NOT NULL AND a."endAnnouncementAt" >= $3)
+                 )
+               ORDER BY a."showAnnouncementAt" DESC, a."_id" DESC"#,
+        )
+        .bind(project_id)
+        .bind(page_id)
+        .bind(now)
+        .bind(since)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
 
-            rows.iter()
-                .map(|row| -> Result<Value, sqlx::Error> {
-                    let id = row.try_get::<Uuid, _>("_id")?.to_string();
-                    let title: String = row.try_get("title")?;
-                    let description: String = row.try_get("description")?;
-                    let show_at: DateTime<Utc> = row.try_get("showAnnouncementAt")?;
-                    let end_at: Option<DateTime<Utc>> = row.try_get("endAnnouncementAt")?;
-                    Ok(json!({
-                        "id": id,
-                        "_id": id,
-                        "title": title,
-                        "description": description,
-                        "showAnnouncementAt": show_at.to_rfc3339(),
-                        "endAnnouncementAt": end_at.map(|d| d.to_rfc3339()),
-                    }))
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(failed)?
-        } else {
-            Vec::new()
-        };
-
-        Ok(StatusPageContent {
-            overall_status,
-            uptime_percentage,
-            resources,
-            incidents,
-            episodes,
-            scheduled_maintenances,
-            announcements,
-        })
+        rows.iter()
+            .map(|row| -> Result<Value, sqlx::Error> {
+                let id = row.try_get::<Uuid, _>("_id")?.to_string();
+                let title: String = row.try_get("title")?;
+                let description: String = row.try_get("description")?;
+                let show_at: DateTime<Utc> = row.try_get("showAnnouncementAt")?;
+                let end_at: Option<DateTime<Utc>> = row.try_get("endAnnouncementAt")?;
+                Ok(json!({
+                    "id": id,
+                    "_id": id,
+                    "title": title,
+                    "description": description,
+                    "showAnnouncementAt": show_at.to_rfc3339(),
+                    "endAnnouncementAt": end_at.map(|d| d.to_rfc3339()),
+                }))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)
     }
 
     async fn compute_status_page_uptime(
@@ -816,163 +882,20 @@ impl PgPlatformStore {
             row.try_get("darkThemeLogoFileId").map_err(failed)?;
         let favicon_file_uuid: Option<Uuid> = row.try_get("faviconFileId").map_err(failed)?;
 
-        let mut file_uuids: Vec<Uuid> = Vec::new();
-        for uuid in [
-            cover_image_file_uuid,
-            logo_file_uuid,
-            dark_theme_logo_file_uuid,
-            favicon_file_uuid,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !file_uuids.contains(&uuid) {
-                file_uuids.push(uuid);
-            }
-        }
+        let images_by_id = self
+            .load_master_page_images(
+                [
+                    cover_image_file_uuid,
+                    logo_file_uuid,
+                    dark_theme_logo_file_uuid,
+                    favicon_file_uuid,
+                ],
+                include_image_files,
+            )
+            .await?;
 
-        let mut images_by_id: HashMap<Uuid, StatusPageMasterPageImage> = HashMap::new();
-        if !file_uuids.is_empty() {
-            if include_image_files {
-                let file_rows = sqlx::query(
-                    r#"SELECT "_id", "projectId", "name", "fileType", "file"
-                       FROM "File"
-                       WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
-                )
-                .bind(&file_uuids)
-                .fetch_all(self.pool())
-                .await
-                .map_err(failed)?;
-                for frow in &file_rows {
-                    let fid: Uuid = frow.try_get("_id").map_err(failed)?;
-                    let fproj: Option<Uuid> = frow.try_get("projectId").map_err(failed)?;
-                    let fname: String = frow.try_get("name").map_err(failed)?;
-                    let ftype: String = frow.try_get("fileType").map_err(failed)?;
-                    let bytes: Vec<u8> = frow.try_get("file").map_err(failed)?;
-                    images_by_id.insert(
-                        fid,
-                        StatusPageMasterPageImage {
-                            id: fid.to_string(),
-                            project_id: fproj.map(|u| u.to_string()),
-                            name: fname,
-                            file_type: ftype,
-                            bytes: Some(bytes),
-                        },
-                    );
-                }
-            } else {
-                let file_rows = sqlx::query(
-                    r#"SELECT "_id", "projectId"
-                       FROM "File"
-                       WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
-                )
-                .bind(&file_uuids)
-                .fetch_all(self.pool())
-                .await
-                .map_err(failed)?;
-                for frow in &file_rows {
-                    let fid: Uuid = frow.try_get("_id").map_err(failed)?;
-                    let fproj: Option<Uuid> = frow.try_get("projectId").map_err(failed)?;
-                    images_by_id.insert(
-                        fid,
-                        StatusPageMasterPageImage {
-                            id: fid.to_string(),
-                            project_id: fproj.map(|u| u.to_string()),
-                            name: String::new(),
-                            file_type: String::new(),
-                            bytes: None,
-                        },
-                    );
-                }
-            }
-        }
-
-        let sso_count: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)::bigint
-               FROM "StatusPageSSO"
-               WHERE "statusPageId" = $1
-                 AND "isEnabled" = true
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(page_id)
-        .fetch_one(self.pool())
-        .await
-        .map_err(failed)?;
-
-        let header_rows = sqlx::query(
-            r#"SELECT "_id", "title", "link", "order"
-               FROM "StatusPageHeaderLink"
-               WHERE "statusPageId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC
-               LIMIT 10000"#,
-        )
-        .bind(page_id)
-        .fetch_all(self.pool())
-        .await
-        .map_err(failed)?;
-        let header_links: Vec<StatusPageMasterPageLink> = header_rows
-            .iter()
-            .map(|r| -> Result<StatusPageMasterPageLink, sqlx::Error> {
-                Ok(StatusPageMasterPageLink {
-                    id: id_text(r, "_id")?,
-                    title: r.try_get("title")?,
-                    link: r.try_get("link")?,
-                    order: r.try_get("order")?,
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(failed)?;
-
-        let footer_rows = sqlx::query(
-            r#"SELECT "_id", "title", "link", "order"
-               FROM "StatusPageFooterLink"
-               WHERE "statusPageId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC
-               LIMIT 10000"#,
-        )
-        .bind(page_id)
-        .fetch_all(self.pool())
-        .await
-        .map_err(failed)?;
-        let footer_links: Vec<StatusPageMasterPageLink> = footer_rows
-            .iter()
-            .map(|r| -> Result<StatusPageMasterPageLink, sqlx::Error> {
-                Ok(StatusPageMasterPageLink {
-                    id: id_text(r, "_id")?,
-                    title: r.try_get("title")?,
-                    link: r.try_get("link")?,
-                    order: r.try_get("order")?,
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(failed)?;
-
-        let form_rows = sqlx::query(
-            r#"SELECT f."_id",
-                      f."projectId",
-                      f."isEnabled",
-                      COALESCE(f."requireSignIn", false) AS "requireSignIn"
-               FROM "StatusPageForm" spf
-               JOIN "Form" f
-                 ON f."_id" = spf."formId" AND f."deletedAt" IS NULL
-               WHERE spf."statusPageId" = $1"#,
-        )
-        .bind(page_id)
-        .fetch_all(self.pool())
-        .await
-        .map_err(failed)?;
-        let forms: Vec<StatusPageMasterPageForm> = form_rows
-            .iter()
-            .map(|r| -> Result<StatusPageMasterPageForm, sqlx::Error> {
-                Ok(StatusPageMasterPageForm {
-                    id: id_text(r, "_id")?,
-                    project_id: id_text(r, "projectId")?,
-                    is_enabled: r.try_get("isEnabled")?,
-                    require_sign_in: r.try_get("requireSignIn")?,
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(failed)?;
+        let (sso_count, header_links, footer_links, forms) =
+            self.load_master_page_links_and_forms(page_id).await?;
 
         let master_password_raw: Option<String> = row.try_get("masterPassword").map_err(failed)?;
         let has_master_password = master_password_raw
@@ -1095,6 +1018,175 @@ impl PgPlatformStore {
             has_enabled_sso: u64::try_from(sso_count).unwrap_or(0),
             forms,
         }))
+    }
+
+    async fn load_master_page_images(
+        &self,
+        maybe_ids: [Option<Uuid>; 4],
+        include_image_files: bool,
+    ) -> StoreResult<HashMap<Uuid, StatusPageMasterPageImage>> {
+        let mut file_uuids: Vec<Uuid> = Vec::new();
+        for uuid in maybe_ids.into_iter().flatten() {
+            if !file_uuids.contains(&uuid) {
+                file_uuids.push(uuid);
+            }
+        }
+        let mut images_by_id: HashMap<Uuid, StatusPageMasterPageImage> = HashMap::new();
+        if file_uuids.is_empty() {
+            return Ok(images_by_id);
+        }
+        if include_image_files {
+            let file_rows = sqlx::query(
+                r#"SELECT "_id", "projectId", "name", "fileType", "file"
+                   FROM "File"
+                   WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+            )
+            .bind(&file_uuids)
+            .fetch_all(self.pool())
+            .await
+            .map_err(failed)?;
+            for frow in &file_rows {
+                let fid: Uuid = frow.try_get("_id").map_err(failed)?;
+                let fproj: Option<Uuid> = frow.try_get("projectId").map_err(failed)?;
+                let fname: String = frow.try_get("name").map_err(failed)?;
+                let ftype: String = frow.try_get("fileType").map_err(failed)?;
+                let bytes: Vec<u8> = frow.try_get("file").map_err(failed)?;
+                images_by_id.insert(
+                    fid,
+                    StatusPageMasterPageImage {
+                        id: fid.to_string(),
+                        project_id: fproj.map(|u| u.to_string()),
+                        name: fname,
+                        file_type: ftype,
+                        bytes: Some(bytes),
+                    },
+                );
+            }
+        } else {
+            let file_rows = sqlx::query(
+                r#"SELECT "_id", "projectId"
+                   FROM "File"
+                   WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+            )
+            .bind(&file_uuids)
+            .fetch_all(self.pool())
+            .await
+            .map_err(failed)?;
+            for frow in &file_rows {
+                let fid: Uuid = frow.try_get("_id").map_err(failed)?;
+                let fproj: Option<Uuid> = frow.try_get("projectId").map_err(failed)?;
+                images_by_id.insert(
+                    fid,
+                    StatusPageMasterPageImage {
+                        id: fid.to_string(),
+                        project_id: fproj.map(|u| u.to_string()),
+                        name: String::new(),
+                        file_type: String::new(),
+                        bytes: None,
+                    },
+                );
+            }
+        }
+        Ok(images_by_id)
+    }
+
+    async fn load_master_page_links_and_forms(
+        &self,
+        page_id: Uuid,
+    ) -> StoreResult<(
+        i64,
+        Vec<StatusPageMasterPageLink>,
+        Vec<StatusPageMasterPageLink>,
+        Vec<StatusPageMasterPageForm>,
+    )> {
+        let sso_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)::bigint
+               FROM "StatusPageSSO"
+               WHERE "statusPageId" = $1
+                 AND "isEnabled" = true
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(page_id)
+        .fetch_one(self.pool())
+        .await
+        .map_err(failed)?;
+
+        let header_rows = sqlx::query(
+            r#"SELECT "_id", "title", "link", "order"
+               FROM "StatusPageHeaderLink"
+               WHERE "statusPageId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC
+               LIMIT 10000"#,
+        )
+        .bind(page_id)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        let header_links: Vec<StatusPageMasterPageLink> = header_rows
+            .iter()
+            .map(|r| -> Result<StatusPageMasterPageLink, sqlx::Error> {
+                Ok(StatusPageMasterPageLink {
+                    id: id_text(r, "_id")?,
+                    title: r.try_get("title")?,
+                    link: r.try_get("link")?,
+                    order: r.try_get("order")?,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+
+        let footer_rows = sqlx::query(
+            r#"SELECT "_id", "title", "link", "order"
+               FROM "StatusPageFooterLink"
+               WHERE "statusPageId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC
+               LIMIT 10000"#,
+        )
+        .bind(page_id)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        let footer_links: Vec<StatusPageMasterPageLink> = footer_rows
+            .iter()
+            .map(|r| -> Result<StatusPageMasterPageLink, sqlx::Error> {
+                Ok(StatusPageMasterPageLink {
+                    id: id_text(r, "_id")?,
+                    title: r.try_get("title")?,
+                    link: r.try_get("link")?,
+                    order: r.try_get("order")?,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+
+        let form_rows = sqlx::query(
+            r#"SELECT f."_id",
+                      f."projectId",
+                      f."isEnabled",
+                      COALESCE(f."requireSignIn", false) AS "requireSignIn"
+               FROM "StatusPageForm" spf
+               JOIN "Form" f
+                 ON f."_id" = spf."formId" AND f."deletedAt" IS NULL
+               WHERE spf."statusPageId" = $1"#,
+        )
+        .bind(page_id)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        let forms: Vec<StatusPageMasterPageForm> = form_rows
+            .iter()
+            .map(|r| -> Result<StatusPageMasterPageForm, sqlx::Error> {
+                Ok(StatusPageMasterPageForm {
+                    id: id_text(r, "_id")?,
+                    project_id: id_text(r, "projectId")?,
+                    is_enabled: r.try_get("isEnabled")?,
+                    require_sign_in: r.try_get("requireSignIn")?,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+
+        Ok((sso_count, header_links, footer_links, forms))
     }
 }
 

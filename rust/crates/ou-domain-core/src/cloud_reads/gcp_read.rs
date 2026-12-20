@@ -712,6 +712,398 @@ fn times_of<'a>(state: &'a Map<String, Value>, field: &str) -> Option<&'a Map<St
     state.get(field).and_then(Value::as_object)
 }
 
+type SplitAskEntry = (String, AddedAsk, String);
+type FoundByType = HashMap<String, Vec<BTreeMap<String, String>>>;
+type ReadWholeSplit = (String, super::gcp_split::SplitRead, Vec<TimeSeries>);
+
+struct GcpSplitLearningState {
+    split_values: BTreeMap<String, Learned>,
+    learned_now: HashSet<String>,
+    unranked: BTreeMap<String, Unranked>,
+}
+
+async fn learn_gcp_split_values(
+    monitoring: &Monitoring<'_>,
+    split_asks: &[SplitAskEntry],
+    state: &Map<String, Value>,
+    window_end: DateTime<Utc>,
+    now: DateTime<Utc>,
+    warnings: &mut Vec<String>,
+) -> GcpSplitLearningState {
+    let mut split_values: BTreeMap<String, Learned> = BTreeMap::new();
+    let mut learned_now: HashSet<String> = HashSet::new();
+    let kept_values = state.get("gcpSplitValues").and_then(Value::as_object);
+    for (_, _, key) in split_asks {
+        if let Some(learned) = kept_values
+            .and_then(|kept| kept.get(key))
+            .and_then(Learned::read)
+        {
+            split_values.insert(key.clone(), learned);
+        }
+    }
+    let mut learnings: Vec<Learning> = Vec::new();
+    for (project_id, ask, key) in split_asks {
+        if is_learn_due(split_values.get(key), now) {
+            learnings.push((project_id.clone(), ask.clone(), key.clone(), None));
+            continue;
+        }
+        for batch in plan_resource_batches(
+            &ask.metric.metric_type,
+            &ask.resource_type,
+            &resources_to_learn(split_values.get(key)),
+        ) {
+            learnings.push((
+                project_id.clone(),
+                AddedAsk {
+                    resource_labels: batch.labels,
+                    resource_label_in: batch.label_in,
+                    resources: Some(batch.resources.clone()),
+                    ..ask.clone()
+                },
+                key.clone(),
+                Some(batch.resources),
+            ));
+        }
+    }
+    let mut unranked: BTreeMap<String, Unranked> = state
+        .get("gcpSplitUnranked")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| Some((key.clone(), Unranked::read(value)?)))
+        .collect();
+    let calls: Vec<_> = learnings
+        .iter()
+        .map(|(project_id, ask, _, _)| {
+            monitoring.learn_split(project_id, ask, window_end, now, &unranked)
+        })
+        .collect();
+    let outcomes: Vec<_> = stream::iter(calls).buffered(CONCURRENCY).collect().await;
+    let mut warned_splits: HashSet<String> = HashSet::new();
+    for ((_, ask, key, new_resources), (outcome, update)) in learnings.iter().zip(outcomes) {
+        match update {
+            Some((rank, Some(entry))) => {
+                unranked.insert(rank, entry);
+            }
+            Some((rank, None)) => {
+                unranked.remove(&rank);
+            }
+            None => {}
+        }
+        let label = ask
+            .split
+            .as_ref()
+            .map(|split| split.label.as_str())
+            .unwrap_or("");
+        let warning = match outcome {
+            Ok(learned) => {
+                let via_list = learned.via == "list";
+                match new_resources {
+                    None => {
+                        split_values.insert(key.clone(), learned);
+                        learned_now.insert(key.clone());
+                    }
+                    Some(resources) => {
+                        if let Some(known) = split_values.get(key) {
+                            let merged = add_resources_learned(known, resources, &learned);
+                            split_values.insert(key.clone(), merged);
+                        }
+                    }
+                }
+                (via_list && new_resources.is_none()).then(|| format!(
+                    "Cloud Monitoring could not rank the values of {} by {label} with PromQL, so its busiest values were learned from all of them this hour.",
+                    ask.metric.metric_type
+                ))
+            }
+            Err(ReadError::BudgetSpent) => None,
+            Err(ReadError::Cloud(error)) => Some(format!(
+                "Could not learn which values of {} by {label} to read{}: {}",
+                ask.metric.metric_type,
+                if split_values.contains_key(key) {
+                    ", so the last ones learned were read"
+                } else {
+                    ""
+                },
+                error.message
+            )),
+        };
+        if let Some(warning) = warning {
+            if warned_splits.insert(key.clone()) {
+                warnings.push(warning);
+            }
+        }
+    }
+    GcpSplitLearningState {
+        split_values,
+        learned_now,
+        unranked,
+    }
+}
+
+async fn run_gcp_metric_passes(
+    monitoring: &Monitoring<'_>,
+    window: &MetricWindow,
+    mut next: Vec<Ask>,
+    types_by_project: &mut HashMap<String, HashSet<String>>,
+    agent_projects: &mut HashSet<String>,
+    ops_agent_asked_at: &mut Map<String, Value>,
+    now: DateTime<Utc>,
+) -> Vec<Vec<Asked>> {
+    let mut asked_by_project: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut passes: Vec<Vec<Asked>> = Vec::new();
+    while !next.is_empty() && passes.len() < MAX_READ_PASSES {
+        for asked in next.iter().filter(|asked| asked.added.is_none()) {
+            asked_by_project
+                .entry(asked.project_id.clone())
+                .or_default()
+                .insert(asked.metric.stored_name.clone());
+        }
+        let calls: Vec<_> = next
+            .iter()
+            .map(|asked| {
+                monitoring.list_time_series(
+                    &asked.project_id,
+                    &asked.metric,
+                    window,
+                    asked.added.as_ref(),
+                )
+            })
+            .collect();
+        let outcomes: Vec<Result<Vec<TimeSeries>, ReadError>> =
+            stream::iter(calls).buffered(CONCURRENCY).collect().await;
+        let mut found: BTreeMap<String, (HashSet<String>, bool)> = BTreeMap::new();
+        for (asked, outcome) in next.iter().zip(&outcomes) {
+            let (project_id, metric) = (&asked.project_id, &asked.metric);
+            let Ok(series) = outcome else {
+                continue;
+            };
+            if series.is_empty() {
+                continue;
+            }
+            let what = found.entry(project_id.clone()).or_default();
+            for entry in series {
+                if gcp_catalog::is_known_resource_type(&entry.resource_type)
+                    && !types_by_project
+                        .get(project_id)
+                        .is_some_and(|types| types.contains(&entry.resource_type))
+                {
+                    what.0.insert(entry.resource_type.clone());
+                }
+            }
+            if metric.is_ops_agent() && !agent_projects.contains(project_id) {
+                what.1 = true;
+            }
+        }
+        passes.push(next.into_iter().zip(outcomes).collect());
+        next = Vec::new();
+        for (project_id, (types, is_agent)) in found {
+            types_by_project
+                .entry(project_id.clone())
+                .or_default()
+                .extend(types.iter().cloned());
+            if is_agent {
+                agent_projects.insert(project_id.clone());
+            }
+            let ops_agent = if is_agent {
+                OpsAgentAsk::All
+            } else if gcp_catalog::has_ops_agent_resources(&types) {
+                ops_agent_ask_for(&project_id, agent_projects, ops_agent_asked_at, &types, now)
+            } else {
+                OpsAgentAsk::None
+            };
+            for metric in gcp_catalog::metrics_to_ask(
+                &types,
+                Some(asked_by_project.get(&project_id).unwrap_or(&HashSet::new())),
+                ops_agent,
+            ) {
+                next.push(Ask::of(&project_id, metric));
+            }
+        }
+    }
+    passes
+}
+
+struct GcpReadCollector<'a> {
+    service_name: &'a str,
+    connection_id: &'a str,
+    now: DateTime<Utc>,
+    seen_by_project: &'a mut BTreeMap<String, Map<String, Value>>,
+    ops_agent_seen: &'a mut Map<String, Value>,
+    resources: &'a mut Vec<DiscoveredResource>,
+    found_resources: &'a mut HashSet<String>,
+    groups: &'a mut Groups,
+    reported: &'a mut HashSet<String>,
+    warnings: &'a mut Vec<String>,
+}
+
+fn fold_gcp_metric_passes(
+    passes: Vec<Vec<Asked>>,
+    out: &mut GcpReadCollector<'_>,
+) -> Result<(FoundByType, Vec<ReadWholeSplit>), CloudError> {
+    let mut succeeded = 0usize;
+    let mut failed_metrics = 0usize;
+    let mut first_error: Option<CloudError> = None;
+    let mut found_by_type: FoundByType = HashMap::new();
+    let mut read_whole: Vec<ReadWholeSplit> = Vec::new();
+    for (asked, outcome) in passes.into_iter().flatten() {
+        let Ask {
+            project_id,
+            metric,
+            added,
+        } = asked;
+        let metric = &metric;
+        let series = match outcome.map(|series| {
+            let Some(split) = added.as_ref().and_then(|added| added.split.clone()) else {
+                return series;
+            };
+            if let Some(key) = added
+                .as_ref()
+                .filter(|added| added.metric_label_in.is_none())
+                .and_then(|added| added.split_learn_key.clone())
+            {
+                read_whole.push((key, split, series.clone()));
+            }
+            cap_split_series(series)
+        }) {
+            Ok(series) => series,
+            Err(ReadError::BudgetSpent) => continue,
+            Err(ReadError::Cloud(error)) => {
+                if matches!(
+                    error.kind,
+                    FailureKind::Authentication | FailureKind::Settings
+                ) {
+                    return Err(error);
+                }
+                failed_metrics += 1;
+                first_error.get_or_insert(error);
+                continue;
+            }
+        };
+        succeeded += 1;
+        if added.is_none() {
+            for entry in &series {
+                found_by_type
+                    .entry(format!("{project_id}\n{}", entry.resource_type))
+                    .or_default()
+                    .push(entry.resource_labels.clone());
+            }
+        }
+        for entry in &series {
+            if gcp_catalog::is_known_resource_type(&entry.resource_type) {
+                out.seen_by_project
+                    .entry(project_id.clone())
+                    .or_default()
+                    .insert(entry.resource_type.clone(), json!(iso(out.now)));
+            }
+        }
+        if metric.is_ops_agent() && !series.is_empty() {
+            out.ops_agent_seen
+                .insert(project_id.clone(), json!(iso(out.now)));
+        }
+        for entry in &series {
+            let Some(resource) = resolve_series(entry) else {
+                continue;
+            };
+            let identifier = resource.identifier();
+            out.reported.insert(identifier.clone());
+            out.groups.add(
+                &identifier,
+                || resource_attributes(out.service_name, out.connection_id, entry),
+                metric,
+                entry,
+            );
+            if out.found_resources.insert(identifier) {
+                out.resources.push(DiscoveredResource {
+                    resource,
+                    display_name: (!entry.metadata_name.is_empty())
+                        .then(|| entry.metadata_name.clone()),
+                });
+            }
+        }
+    }
+    match first_error {
+        Some(error) if succeeded == 0 => return Err(error),
+        Some(error) => out.warnings.push(format!(
+            "Could not read {failed_metrics} metrics this time: {}",
+            error.message
+        )),
+        None => {}
+    }
+    Ok((found_by_type, read_whole))
+}
+
+fn persist_gcp_split_learnings(
+    split_asks: &[SplitAskEntry],
+    mut split_state: GcpSplitLearningState,
+    found_by_type: &FoundByType,
+    read_whole: &[ReadWholeSplit],
+    state: &mut Map<String, Value>,
+) {
+    for (key, split, series) in read_whole {
+        if let Some(updated) = split_state
+            .split_values
+            .get(key)
+            .and_then(|learned| learn_from_read(learned, series, split))
+        {
+            split_state.split_values.insert(key.clone(), updated);
+        }
+    }
+    for (project_id, ask, key) in split_asks {
+        let (Some(learned), None, Some(split)) = (
+            split_state.split_values.get(key).cloned(),
+            &ask.resources,
+            ask.split.as_ref(),
+        ) else {
+            continue;
+        };
+        let found = found_by_type
+            .get(&format!("{project_id}\n{}", ask.resource_type))
+            .cloned()
+            .unwrap_or_default();
+        if split_state.learned_now.contains(key) {
+            let checked = resources_checked(&learned, split, &found);
+            if !checked.is_empty() {
+                split_state
+                    .split_values
+                    .insert(key.clone(), Learned { checked, ..learned });
+            }
+            continue;
+        }
+        let unseen = resources_unseen(&learned, split, &found);
+        if !unseen.is_empty() {
+            let mut pending = learned.pending.clone();
+            pending.extend(unseen);
+            split_state
+                .split_values
+                .insert(key.clone(), Learned { pending, ..learned });
+        }
+    }
+    let mut kept_values = Map::new();
+    let mut kept_unranked = Map::new();
+    for (project_id, ask, key) in split_asks {
+        if let Some(learned) = split_state.split_values.get(key) {
+            kept_values.insert(key.clone(), learned.to_json());
+        }
+        if let Some(split) = &ask.split {
+            let rank = rank_key(
+                project_id,
+                &ask.metric.metric_type,
+                &ask.metric.aligner,
+                &split.label,
+            );
+            if let Some(entry) = split_state.unranked.get(&rank) {
+                kept_unranked.insert(rank, entry.to_json());
+            }
+        }
+    }
+    state.insert("gcpSplitValues".to_string(), Value::Object(kept_values));
+    if kept_unranked.is_empty() {
+        state.remove("gcpSplitUnranked");
+    } else {
+        state.insert("gcpSplitUnranked".to_string(), Value::Object(kept_unranked));
+    }
+}
+
 /// Reads a Google Cloud connection's projects (`GcpCloudConnector.read`): their resources'
 /// key metrics since the last read, from Cloud Monitoring. A refused credential, a setting to
 /// change, or no metric read at all fails the read; anything else is a warning.
@@ -731,16 +1123,12 @@ pub async fn read_projects(ask: GcpReadAsk<'_>) -> Result<CloudReadResult, Cloud
     let key = read_key(settings)?;
     let projects = match resolve_projects(clouds, settings, &key, &mut state, now, budget).await {
         Ok(projects) => projects,
-        // Out of budget before the listing: the projects the connection names, and the read
-        // stops at its limit.
         Err(ReadError::BudgetSpent) => named_projects(settings),
         Err(ReadError::Cloud(error)) => return Err(error),
     };
     let token = match sign_in(clouds, settings, &key).await {
         Ok(token) => token,
         Err(ReadError::Cloud(error)) => return Err(error),
-        // Out of budget before a metric was asked: nothing is read, and the read carries on
-        // within a minute from where the last one stopped.
         Err(ReadError::BudgetSpent) => {
             return Ok(CloudReadResult {
                 accounts: projects,
@@ -766,8 +1154,6 @@ pub async fn read_projects(ask: GcpReadAsk<'_>) -> Result<CloudReadResult, Cloud
         now,
     );
 
-    // Per project, the resource types it reported lately: the ones the state kept, less those
-    // quiet for a day, plus what this read finds. A project quiet for a day is forgotten.
     let previous_seen = times_of(&state, "gcpResourceTypesSeen");
     let mut seen_by_project: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     let mut project_ids: Vec<String> = projects.clone();
@@ -792,8 +1178,6 @@ pub async fn read_projects(ask: GcpReadAsk<'_>) -> Result<CloudReadResult, Cloud
         }
     }
 
-    // Per project, when one of its VMs last reported an Ops Agent metric (kept a day), and when
-    // a read last asked it whether one does (kept an hour).
     let mut ops_agent_seen: Map<String, Value> = times_of(&state, "gcpOpsAgentSeen")
         .map(|seen| {
             seen.iter()
@@ -837,16 +1221,11 @@ pub async fn read_projects(ask: GcpReadAsk<'_>) -> Result<CloudReadResult, Cloud
             })
             .collect();
         let mut agent_projects: HashSet<String> = ops_agent_seen.keys().cloned().collect();
-        let mut asked_by_project: HashMap<String, HashSet<String>> = HashMap::new();
 
         // 1. Every resource type's first metric, the others of the types each project has, and
         // the Ops Agent's where a VM runs it.
         let mut next: Vec<Ask> = Vec::new();
-        // The split additions' asks (#10076), read once their values are known.
-        let mut split_asks: Vec<(String, AddedAsk, String)> = Vec::new();
-        let mut split_values: BTreeMap<String, Learned> = BTreeMap::new();
-        // The splits learned whole in this read.
-        let mut learned_now: HashSet<String> = HashSet::new();
+        let mut split_asks: Vec<SplitAskEntry> = Vec::new();
         for project_id in &projects {
             let types = types_by_project
                 .get(project_id)
@@ -862,7 +1241,6 @@ pub async fn read_projects(ask: GcpReadAsk<'_>) -> Result<CloudReadResult, Cloud
             for metric in gcp_catalog::metrics_to_ask(&types, None, ops_agent) {
                 next.push(Ask::of(project_id, metric));
             }
-            // The metrics people added, of the types the project has.
             for added in added_metrics_to_ask(added_metrics, project_id, &types) {
                 if added.split.is_some() {
                     let key = learn_key(project_id, &added);
@@ -877,116 +1255,17 @@ pub async fn read_projects(ask: GcpReadAsk<'_>) -> Result<CloudReadResult, Cloud
             }
         }
 
-        // The values each split is read for (#10076): as the read state keeps them, learned
-        // again where that is due, before anything is read.
-        let kept_values = state.get("gcpSplitValues").and_then(Value::as_object);
-        for (_, _, key) in &split_asks {
-            if let Some(learned) = kept_values
-                .and_then(|kept| kept.get(key))
-                .and_then(Learned::read)
-            {
-                split_values.insert(key.clone(), learned);
-            }
-        }
-        // What is learned: each split due whole, and - while the whole is not due - a type's
-        // resources it does not know, alone, narrowed to them.
-        let mut learnings: Vec<Learning> = Vec::new();
+        let split_state = learn_gcp_split_values(
+            &monitoring,
+            &split_asks,
+            &state,
+            window.end,
+            now,
+            &mut warnings,
+        )
+        .await;
         for (project_id, ask, key) in &split_asks {
-            if is_learn_due(split_values.get(key), now) {
-                learnings.push((project_id.clone(), ask.clone(), key.clone(), None));
-                continue;
-            }
-            for batch in plan_resource_batches(
-                &ask.metric.metric_type,
-                &ask.resource_type,
-                &resources_to_learn(split_values.get(key)),
-            ) {
-                learnings.push((
-                    project_id.clone(),
-                    AddedAsk {
-                        resource_labels: batch.labels,
-                        resource_label_in: batch.label_in,
-                        resources: Some(batch.resources.clone()),
-                        ..ask.clone()
-                    },
-                    key.clone(),
-                    Some(batch.resources),
-                ));
-            }
-        }
-        // The split metrics PromQL could not rank, as remembered (#10164).
-        let mut unranked: BTreeMap<String, Unranked> = state
-            .get("gcpSplitUnranked")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-            .filter_map(|(key, value)| Some((key.clone(), Unranked::read(value)?)))
-            .collect();
-        let calls: Vec<_> = learnings
-            .iter()
-            .map(|(project_id, ask, _, _)| {
-                monitoring.learn_split(project_id, ask, window.end, now, &unranked)
-            })
-            .collect();
-        let outcomes: Vec<_> = stream::iter(calls).buffered(CONCURRENCY).collect().await;
-        let mut warned_splits: HashSet<String> = HashSet::new();
-        for ((_, ask, key, new_resources), (outcome, update)) in learnings.iter().zip(outcomes) {
-            match update {
-                Some((rank, Some(entry))) => {
-                    unranked.insert(rank, entry);
-                }
-                Some((rank, None)) => {
-                    unranked.remove(&rank);
-                }
-                None => {}
-            }
-            let label = ask
-                .split
-                .as_ref()
-                .map(|split| split.label.as_str())
-                .unwrap_or("");
-            let warning = match outcome {
-                Ok(learned) => {
-                    let via_list = learned.via == "list";
-                    match new_resources {
-                        None => {
-                            split_values.insert(key.clone(), learned);
-                            learned_now.insert(key.clone());
-                        }
-                        Some(resources) => {
-                            if let Some(known) = split_values.get(key) {
-                                let merged = add_resources_learned(known, resources, &learned);
-                                split_values.insert(key.clone(), merged);
-                            }
-                        }
-                    }
-                    // Said of the hour's learning, not of the resources a read learns alone.
-                    (via_list && new_resources.is_none()).then(|| format!(
-                        "Cloud Monitoring could not rank the values of {} by {label} with PromQL, so its busiest values were learned from all of them this hour.",
-                        ask.metric.metric_type
-                    ))
-                }
-                Err(ReadError::BudgetSpent) => None,
-                Err(ReadError::Cloud(error)) => Some(format!(
-                    "Could not learn which values of {} by {label} to read{}: {}",
-                    ask.metric.metric_type,
-                    if split_values.contains_key(key) {
-                        ", so the last ones learned were read"
-                    } else {
-                        ""
-                    },
-                    error.message
-                )),
-            };
-            if let Some(warning) = warning {
-                if warned_splits.insert(key.clone()) {
-                    warnings.push(warning);
-                }
-            }
-        }
-        for (project_id, ask, key) in &split_asks {
-            // Never learned: read once its values are, never for every value unasked.
-            let Some(learned) = split_values.get(key) else {
+            let Some(learned) = split_state.split_values.get(key) else {
                 continue;
             };
             for planned in plan_split_reads(ask, learned) {
@@ -1002,245 +1281,39 @@ pub async fn read_projects(ask: GcpReadAsk<'_>) -> Result<CloudReadResult, Cloud
         }
 
         // 2. What a pass found for the first time, asked whole in a pass of its own.
-        let mut passes: Vec<Vec<Asked>> = Vec::new();
-        while !next.is_empty() && passes.len() < MAX_READ_PASSES {
-            // An added metric is asked as it is narrowed, whatever else is.
-            for asked in next.iter().filter(|asked| asked.added.is_none()) {
-                asked_by_project
-                    .entry(asked.project_id.clone())
-                    .or_default()
-                    .insert(asked.metric.stored_name.clone());
-            }
-            let calls: Vec<_> = next
-                .iter()
-                .map(|asked| {
-                    monitoring.list_time_series(
-                        &asked.project_id,
-                        &asked.metric,
-                        &window,
-                        asked.added.as_ref(),
-                    )
-                })
-                .collect();
-            let outcomes: Vec<Result<Vec<TimeSeries>, ReadError>> =
-                stream::iter(calls).buffered(CONCURRENCY).collect().await;
-            let mut found: BTreeMap<String, (HashSet<String>, bool)> = BTreeMap::new();
-            for (asked, outcome) in next.iter().zip(&outcomes) {
-                let (project_id, metric) = (&asked.project_id, &asked.metric);
-                let Ok(series) = outcome else {
-                    continue;
-                };
-                if series.is_empty() {
-                    continue;
-                }
-                let what = found.entry(project_id.clone()).or_default();
-                for entry in series {
-                    if gcp_catalog::is_known_resource_type(&entry.resource_type)
-                        && !types_by_project
-                            .get(project_id)
-                            .is_some_and(|types| types.contains(&entry.resource_type))
-                    {
-                        what.0.insert(entry.resource_type.clone());
-                    }
-                }
-                if metric.is_ops_agent() && !agent_projects.contains(project_id) {
-                    what.1 = true;
-                }
-            }
-            passes.push(next.into_iter().zip(outcomes).collect());
-            next = Vec::new();
-            for (project_id, (types, is_agent)) in found {
-                types_by_project
-                    .entry(project_id.clone())
-                    .or_default()
-                    .extend(types.iter().cloned());
-                if is_agent {
-                    agent_projects.insert(project_id.clone());
-                }
-                let ops_agent = if is_agent {
-                    OpsAgentAsk::All
-                } else if gcp_catalog::has_ops_agent_resources(&types) {
-                    ops_agent_ask_for(
-                        &project_id,
-                        &agent_projects,
-                        &mut ops_agent_asked_at,
-                        &types,
-                        now,
-                    )
-                } else {
-                    OpsAgentAsk::None
-                };
-                for metric in gcp_catalog::metrics_to_ask(
-                    &types,
-                    Some(asked_by_project.get(&project_id).unwrap_or(&HashSet::new())),
-                    ops_agent,
-                ) {
-                    next.push(Ask::of(&project_id, metric));
-                }
-            }
-        }
+        let passes = run_gcp_metric_passes(
+            &monitoring,
+            &window,
+            next,
+            &mut types_by_project,
+            &mut agent_projects,
+            &mut ops_agent_asked_at,
+            now,
+        )
+        .await;
 
         // 3. What each answer brings: the types each project has, its Ops Agent, the resources
         // and their metrics.
-        let mut succeeded = 0usize;
-        let mut failed_metrics = 0usize;
-        let mut first_error: Option<CloudError> = None;
-        // Per project and type, the resources the key metrics found.
-        let mut found_by_type: HashMap<String, Vec<BTreeMap<String, String>>> = HashMap::new();
-        // The split calls that read every value, and what they read.
-        let mut read_whole: Vec<(String, super::gcp_split::SplitRead, Vec<TimeSeries>)> =
-            Vec::new();
-        for (asked, outcome) in passes.into_iter().flatten() {
-            let Ask {
-                project_id,
-                metric,
-                added,
-            } = asked;
-            let metric = &metric;
-            let series = match outcome.map(|series| {
-                let Some(split) = added.as_ref().and_then(|added| added.split.clone()) else {
-                    return series;
-                };
-                // Read for every value: what it says of each resource's values (#10076).
-                if let Some(key) = added
-                    .as_ref()
-                    .filter(|added| added.metric_label_in.is_none())
-                    .and_then(|added| added.split_learn_key.clone())
-                {
-                    read_whole.push((key, split, series.clone()));
-                }
-                // A split's busiest values of each resource, at most its cap (#9808).
-                cap_split_series(series)
-            }) {
-                Ok(series) => series,
-                Err(ReadError::BudgetSpent) => continue,
-                Err(ReadError::Cloud(error)) => {
-                    if matches!(
-                        error.kind,
-                        FailureKind::Authentication | FailureKind::Settings
-                    ) {
-                        return Err(error);
-                    }
-                    failed_metrics += 1;
-                    first_error.get_or_insert(error);
-                    continue;
-                }
-            };
-            succeeded += 1;
-            if added.is_none() {
-                for entry in &series {
-                    found_by_type
-                        .entry(format!("{project_id}\n{}", entry.resource_type))
-                        .or_default()
-                        .push(entry.resource_labels.clone());
-                }
-            }
-            for entry in &series {
-                if gcp_catalog::is_known_resource_type(&entry.resource_type) {
-                    seen_by_project
-                        .entry(project_id.clone())
-                        .or_default()
-                        .insert(entry.resource_type.clone(), json!(iso(now)));
-                }
-            }
-            // A VM of the project runs the Ops Agent: its metrics are asked every read.
-            if metric.is_ops_agent() && !series.is_empty() {
-                ops_agent_seen.insert(project_id.clone(), json!(iso(now)));
-            }
-            for entry in &series {
-                let Some(resource) = resolve_series(entry) else {
-                    continue;
-                };
-                let identifier = resource.identifier();
-                reported.insert(identifier.clone());
-                groups.add(
-                    &identifier,
-                    || resource_attributes(service_name, connection_id, entry),
-                    metric,
-                    entry,
-                );
-                if found_resources.insert(identifier) {
-                    resources.push(DiscoveredResource {
-                        resource,
-                        display_name: (!entry.metadata_name.is_empty())
-                            .then(|| entry.metadata_name.clone()),
-                    });
-                }
-            }
-        }
-        match first_error {
-            Some(error) if succeeded == 0 => return Err(error),
-            Some(error) => warnings.push(format!(
-                "Could not read {failed_metrics} metrics this time: {}",
-                error.message
-            )),
-            None => {}
-        }
-        // What the calls read for every value say of their resources (#10076): one that has the
-        // cap's values now is read for its busiest from the next read on.
-        for (key, split, series) in &read_whole {
-            if let Some(updated) = split_values
-                .get(key)
-                .and_then(|learned| learn_from_read(learned, series, split))
-            {
-                split_values.insert(key.clone(), updated);
-            }
-        }
-        for (project_id, ask, key) in &split_asks {
-            // A batch's resources are its own: a type's alone finds new ones.
-            let (Some(learned), None, Some(split)) = (
-                split_values.get(key).cloned(),
-                &ask.resources,
-                ask.split.as_ref(),
-            ) else {
-                continue;
-            };
-            let found = found_by_type
-                .get(&format!("{project_id}\n{}", ask.resource_type))
-                .cloned()
-                .unwrap_or_default();
-            // Learned whole in this read: the resources it found without the metric are no new
-            // ones.
-            if learned_now.contains(key) {
-                let checked = resources_checked(&learned, split, &found);
-                if !checked.is_empty() {
-                    split_values.insert(key.clone(), Learned { checked, ..learned });
-                }
-                continue;
-            }
-            // Found since: learned alone at the next read.
-            let unseen = resources_unseen(&learned, split, &found);
-            if !unseen.is_empty() {
-                let mut pending = learned.pending.clone();
-                pending.extend(unseen);
-                split_values.insert(key.clone(), Learned { pending, ..learned });
-            }
-        }
-        // Only the learnings of what is added now are kept.
-        let mut kept_values = Map::new();
-        let mut kept_unranked = Map::new();
-        for (project_id, ask, key) in &split_asks {
-            if let Some(learned) = split_values.get(key) {
-                kept_values.insert(key.clone(), learned.to_json());
-            }
-            if let Some(split) = &ask.split {
-                let rank = rank_key(
-                    project_id,
-                    &ask.metric.metric_type,
-                    &ask.metric.aligner,
-                    &split.label,
-                );
-                if let Some(entry) = unranked.get(&rank) {
-                    kept_unranked.insert(rank, entry.to_json());
-                }
-            }
-        }
-        state.insert("gcpSplitValues".to_string(), Value::Object(kept_values));
-        if kept_unranked.is_empty() {
-            state.remove("gcpSplitUnranked");
-        } else {
-            state.insert("gcpSplitUnranked".to_string(), Value::Object(kept_unranked));
-        }
+        let mut collector = GcpReadCollector {
+            service_name,
+            connection_id,
+            now,
+            seen_by_project: &mut seen_by_project,
+            ops_agent_seen: &mut ops_agent_seen,
+            resources: &mut resources,
+            found_resources: &mut found_resources,
+            groups: &mut groups,
+            reported: &mut reported,
+            warnings: &mut warnings,
+        };
+        let (found_by_type, read_whole) = fold_gcp_metric_passes(passes, &mut collector)?;
+        persist_gcp_split_learnings(
+            &split_asks,
+            split_state,
+            &found_by_type,
+            &read_whole,
+            &mut state,
+        );
         if !budget.is_spent() {
             cursors.insert(period.to_string(), json!(iso(window.end)));
         }
@@ -1277,7 +1350,6 @@ pub async fn read_projects(ask: GcpReadAsk<'_>) -> Result<CloudReadResult, Cloud
             warnings.insert(0, warning);
         }
     }
-    // A read stopped at its limit writes nothing: its window is read again whole.
     let groups = if spent {
         Vec::new()
     } else {

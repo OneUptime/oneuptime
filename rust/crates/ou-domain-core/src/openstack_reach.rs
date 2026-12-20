@@ -384,6 +384,276 @@ async fn read_stacks_by_id(
     owner_rows(rows).await
 }
 
+async fn hypervisor_blast_radius(
+    mut radius: Radius<'_>,
+    part: &ReachPart,
+    hypervisor_name: Option<&str>,
+    include_every_project: bool,
+) -> Result<BlastRadius, sqlx::Error> {
+    let (pool, project_id, cloud_id) = (radius.pool, radius.project_id, radius.cloud_id);
+    let (server_names, amphorae, load_balancers) = if let Some(hv) = hypervisor_name {
+        radius.instances_on(hv).await?;
+        radius.load_balancers_on(hv).await?;
+        let names: Vec<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "name" FROM "OpenStackResource"
+               WHERE "projectId" = $1 AND "openStackCloudId" = $2
+                 AND "kind" = 'Instance' AND "deletedAt" IS NULL
+                 AND "hypervisorName" = $3 AND "regionName" IS NOT DISTINCT FROM $4
+               LIMIT $5"#,
+        )
+        .bind(project_id)
+        .bind(cloud_id)
+        .bind(hv)
+        .bind(part.region_name.as_deref())
+        .bind(INSTANCES_READ_FOR_THEIR_CLUSTER)
+        .fetch_all(pool)
+        .await?;
+        let amphora_rows = sqlx::query(
+            r#"SELECT amphora."kind", amphora."externalId", amphora."name", amphora."status"
+               FROM "OpenStackResource" AS amphora
+               JOIN "OpenStackResource" AS instance
+                 ON instance."projectId" = amphora."projectId"
+                AND instance."openStackCloudId" = amphora."openStackCloudId"
+                AND instance."kind" = 'Instance'
+                AND instance."deletedAt" IS NULL
+                AND instance."externalId" = amphora."facts"->>'computeId'
+               WHERE amphora."projectId" = $1 AND amphora."openStackCloudId" = $2
+                 AND amphora."kind" = 'Amphora'
+                 AND amphora."deletedAt" IS NULL
+                 AND instance."hypervisorName" = $3
+                 AND instance."regionName" IS NOT DISTINCT FROM $4
+               ORDER BY amphora."externalId"
+               LIMIT $5"#,
+        )
+        .bind(project_id)
+        .bind(cloud_id)
+        .bind(hv)
+        .bind(part.region_name.as_deref())
+        .bind(BLAST_RADIUS_PROJECT_LIMIT as i64)
+        .fetch_all(pool)
+        .await?;
+        let lb_rows = sqlx::query(
+            r#"SELECT lb."kind", lb."externalId", lb."name", lb."status"
+               FROM "OpenStackResource" AS lb
+               WHERE lb."projectId" = $1 AND lb."openStackCloudId" = $2
+                 AND lb."kind" = 'LoadBalancer'
+                 AND lb."deletedAt" IS NULL
+                 AND lb."regionName" IS NOT DISTINCT FROM $4
+                 AND lb."externalId" IN (
+                   SELECT amphora."facts"->>'loadBalancerId'
+                   FROM "OpenStackResource" AS amphora
+                   JOIN "OpenStackResource" AS instance
+                     ON instance."projectId" = amphora."projectId"
+                    AND instance."openStackCloudId" = amphora."openStackCloudId"
+                    AND instance."kind" = 'Instance'
+                    AND instance."deletedAt" IS NULL
+                    AND instance."externalId" = amphora."facts"->>'computeId'
+                   WHERE amphora."projectId" = $1 AND amphora."openStackCloudId" = $2
+                     AND amphora."kind" = 'Amphora'
+                     AND amphora."deletedAt" IS NULL
+                     AND instance."hypervisorName" = $3
+                     AND instance."regionName" IS NOT DISTINCT FROM $4
+                 )
+               ORDER BY lb."name", lb."externalId"
+               LIMIT $5"#,
+        )
+        .bind(project_id)
+        .bind(cloud_id)
+        .bind(hv)
+        .bind(part.region_name.as_deref())
+        .bind(BLAST_RADIUS_PROJECT_LIMIT as i64)
+        .fetch_all(pool)
+        .await?;
+        (
+            names,
+            owner_rows(amphora_rows).await?,
+            owner_rows(lb_rows).await?,
+        )
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
+    };
+    let magnum_clusters = read_magnum_clusters_of_servers(
+        pool,
+        project_id,
+        cloud_id,
+        part.region_name.as_deref(),
+        &server_names,
+    )
+    .await?;
+    let mut result = radius.finish(true, include_every_project).await?;
+    result.amphorae = Some(amphorae);
+    result.load_balancers = Some(load_balancers);
+    result.magnum_clusters = Some(magnum_clusters);
+    Ok(result)
+}
+
+async fn l3_agent_blast_radius(
+    mut radius: Radius<'_>,
+    agent_id: &str,
+    include_every_project: bool,
+) -> Result<BlastRadius, sqlx::Error> {
+    let routers = sqlx::query(
+        r#"SELECT "externalId", "openStackProjectId", "facts" FROM "OpenStackResource"
+           WHERE "projectId" = $1 AND "openStackCloudId" = $2
+             AND "kind" = 'Router' AND "deletedAt" IS NULL
+             AND "facts"->'l3Agents' ? $3"#,
+    )
+    .bind(radius.project_id)
+    .bind(radius.cloud_id)
+    .bind(agent_id)
+    .fetch_all(radius.pool)
+    .await?;
+    // A router no other agent that is alive and up holds goes down with this one.
+    let mut stranded: Vec<(String, Option<String>)> = Vec::new();
+    for router in &routers {
+        let facts: Option<Value> = router.try_get("facts")?;
+        let held_elsewhere = facts
+            .as_ref()
+            .and_then(|facts| facts.get("l3Agents"))
+            .and_then(Value::as_object)
+            .is_some_and(|agents| {
+                agents.iter().any(|(id, agent)| {
+                    id != agent_id
+                        && agent.get("isAlive") == Some(&Value::Bool(true))
+                        && agent.get("isAdminUp") == Some(&Value::Bool(true))
+                })
+            });
+        if !held_elsewhere {
+            stranded.push((
+                router.try_get("externalId")?,
+                router.try_get("openStackProjectId")?,
+            ));
+        }
+    }
+    let mut by_project: Vec<(Option<String>, f64)> = Vec::new();
+    for (_, project) in &stranded {
+        match by_project.iter_mut().find(|(known, _)| known == project) {
+            Some(entry) => entry.1 += 1.0,
+            None => by_project.push((project.clone(), 1.0)),
+        }
+    }
+    radius.counts.push((Count::Router, by_project));
+    radius
+        .floating_ips_through(stranded.into_iter().map(|(id, _)| id).collect())
+        .await?;
+    radius.finish(true, include_every_project).await
+}
+
+async fn storage_pool_blast_radius(
+    mut radius: Radius<'_>,
+    part: &ReachPart,
+    include_every_project: bool,
+) -> Result<BlastRadius, sqlx::Error> {
+    let pool_name = part.name.clone().unwrap_or_default();
+    let region = part.region_name.clone();
+    radius
+        .count(
+            Count::Volume,
+            "Volume",
+            r#""facts"->>'pool' = $3 AND "regionName" IS NOT DISTINCT FROM $4"#,
+            vec![
+                Bind::Text(Some(pool_name.clone())),
+                Bind::Text(region.clone()),
+            ],
+        )
+        .await?;
+    let found = radius
+        .counts
+        .first()
+        .is_some_and(|(_, by_project)| !by_project.is_empty());
+    if found {
+        // What those volumes are attached to, which lose their disks with them.
+        let instances = sqlx::query(
+            r#"SELECT instance."openStackProjectId" AS "projectId",
+                      COUNT(DISTINCT instance."externalId")::text AS "count"
+               FROM "OpenStackResource" AS volume
+               JOIN "OpenStackResource" AS instance
+                 ON instance."projectId" = volume."projectId"
+                AND instance."openStackCloudId" = volume."openStackCloudId"
+                AND instance."kind" = 'Instance'
+                AND instance."externalId" = volume."facts"->>'attachedToInstance'
+                AND instance."deletedAt" IS NULL
+               WHERE volume."projectId" = $1 AND volume."openStackCloudId" = $2
+                 AND volume."kind" = 'Volume'
+                 AND volume."deletedAt" IS NULL
+                 AND volume."facts"->>'pool' = $3
+                 AND volume."regionName" IS NOT DISTINCT FROM $4
+               GROUP BY instance."openStackProjectId""#,
+        )
+        .bind(radius.project_id)
+        .bind(radius.cloud_id)
+        .bind(&pool_name)
+        .bind(region.as_deref())
+        .fetch_all(radius.pool)
+        .await?
+        .iter()
+        .map(|row| -> Result<(Option<String>, f64), sqlx::Error> {
+            let count: Option<String> = row.try_get("count")?;
+            Ok((
+                row.try_get("projectId")?,
+                parse_int(count.as_deref().unwrap_or("")),
+            ))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+        radius.counts.push((Count::Instance, instances));
+        return radius.finish(true, include_every_project).await;
+    }
+    // No volume names this pool. If any of the cloud's volumes names a pool, this one
+    // holds none; if none does, nothing says where they are, so it cannot tell.
+    let named: Option<i32> = sqlx::query_scalar(
+        r#"SELECT 1 FROM "OpenStackResource"
+           WHERE "projectId" = $1 AND "openStackCloudId" = $2
+             AND "kind" = 'Volume' AND "deletedAt" IS NULL
+             AND "regionName" IS NOT DISTINCT FROM $3
+             AND "facts"->>'pool' IS NOT NULL
+           LIMIT 1"#,
+    )
+    .bind(radius.project_id)
+    .bind(radius.cloud_id)
+    .bind(region.as_deref())
+    .fetch_optional(radius.pool)
+    .await?;
+    radius.finish(named.is_some(), include_every_project).await
+}
+
+async fn api_blast_radius(
+    mut radius: Radius<'_>,
+    part: &ReachPart,
+    include_every_project: bool,
+) -> Result<BlastRadius, sqlx::Error> {
+    let service = part.name.as_deref().unwrap_or("");
+    let kinds: &[(&str, Count)] = match service {
+        "compute" | "identity" | "placement" | "image" => &[("Instance", Count::Instance)],
+        "volume" => &[("Volume", Count::Volume)],
+        "network" => &[("Router", Count::Router), ("FloatingIp", Count::FloatingIp)],
+        "orchestration" => &[("Stack", Count::Stack)],
+        "container-infra" => &[("ContainerCluster", Count::ContainerCluster)],
+        "sharev2" => &[("Share", Count::Share)],
+        "load-balancer" => &[("LoadBalancer", Count::LoadBalancer)],
+        "database" => &[("DatabaseInstance", Count::DatabaseInstance)],
+        "object-store" => &[("ObjectContainer", Count::ObjectContainer)],
+        "dns" => &[("DnsZone", Count::DnsZone)],
+        _ => &[],
+    };
+    for (kind, count) in kinds {
+        // Keystone is global: without it nobody can do anything anywhere.
+        if service == "identity" {
+            radius.count(*count, kind, "TRUE", Vec::new()).await?;
+        } else {
+            let region = part.region_name.clone();
+            radius
+                .count(
+                    *count,
+                    kind,
+                    r#""regionName" IS NOT DISTINCT FROM $3"#,
+                    vec![Bind::Text(region)],
+                )
+                .await?;
+        }
+    }
+    radius.finish(true, include_every_project).await
+}
+
 /// `getBlastRadius`: what a part takes with it, project by project, by what its kind reaches. A
 /// part whose reach nothing here can read answers an empty radius that says it cannot tell.
 pub async fn blast_radius(
@@ -413,100 +683,13 @@ pub async fn blast_radius(
 
     match part.kind.as_str() {
         "Hypervisor" => {
-            let (server_names, amphorae, load_balancers) = if let Some(ref hv) = hypervisor_name {
-                radius.instances_on(hv).await?;
-                radius.load_balancers_on(hv).await?;
-                let names: Vec<Option<String>> = sqlx::query_scalar(
-                    r#"SELECT "name" FROM "OpenStackResource"
-                       WHERE "projectId" = $1 AND "openStackCloudId" = $2
-                         AND "kind" = 'Instance' AND "deletedAt" IS NULL
-                         AND "hypervisorName" = $3 AND "regionName" IS NOT DISTINCT FROM $4
-                       LIMIT $5"#,
-                )
-                .bind(project_id)
-                .bind(cloud_id)
-                .bind(hv)
-                .bind(part.region_name.as_deref())
-                .bind(INSTANCES_READ_FOR_THEIR_CLUSTER)
-                .fetch_all(pool)
-                .await?;
-                let amphora_rows = sqlx::query(
-                    r#"SELECT amphora."kind", amphora."externalId", amphora."name", amphora."status"
-                       FROM "OpenStackResource" AS amphora
-                       JOIN "OpenStackResource" AS instance
-                         ON instance."projectId" = amphora."projectId"
-                        AND instance."openStackCloudId" = amphora."openStackCloudId"
-                        AND instance."kind" = 'Instance'
-                        AND instance."deletedAt" IS NULL
-                        AND instance."externalId" = amphora."facts"->>'computeId'
-                       WHERE amphora."projectId" = $1 AND amphora."openStackCloudId" = $2
-                         AND amphora."kind" = 'Amphora'
-                         AND amphora."deletedAt" IS NULL
-                         AND instance."hypervisorName" = $3
-                         AND instance."regionName" IS NOT DISTINCT FROM $4
-                       ORDER BY amphora."externalId"
-                       LIMIT $5"#,
-                )
-                .bind(project_id)
-                .bind(cloud_id)
-                .bind(hv)
-                .bind(part.region_name.as_deref())
-                .bind(BLAST_RADIUS_PROJECT_LIMIT as i64)
-                .fetch_all(pool)
-                .await?;
-                let lb_rows = sqlx::query(
-                    r#"SELECT lb."kind", lb."externalId", lb."name", lb."status"
-                       FROM "OpenStackResource" AS lb
-                       WHERE lb."projectId" = $1 AND lb."openStackCloudId" = $2
-                         AND lb."kind" = 'LoadBalancer'
-                         AND lb."deletedAt" IS NULL
-                         AND lb."regionName" IS NOT DISTINCT FROM $4
-                         AND lb."externalId" IN (
-                           SELECT amphora."facts"->>'loadBalancerId'
-                           FROM "OpenStackResource" AS amphora
-                           JOIN "OpenStackResource" AS instance
-                             ON instance."projectId" = amphora."projectId"
-                            AND instance."openStackCloudId" = amphora."openStackCloudId"
-                            AND instance."kind" = 'Instance'
-                            AND instance."deletedAt" IS NULL
-                            AND instance."externalId" = amphora."facts"->>'computeId'
-                           WHERE amphora."projectId" = $1 AND amphora."openStackCloudId" = $2
-                             AND amphora."kind" = 'Amphora'
-                             AND amphora."deletedAt" IS NULL
-                             AND instance."hypervisorName" = $3
-                             AND instance."regionName" IS NOT DISTINCT FROM $4
-                         )
-                       ORDER BY lb."name", lb."externalId"
-                       LIMIT $5"#,
-                )
-                .bind(project_id)
-                .bind(cloud_id)
-                .bind(hv)
-                .bind(part.region_name.as_deref())
-                .bind(BLAST_RADIUS_PROJECT_LIMIT as i64)
-                .fetch_all(pool)
-                .await?;
-                (
-                    names,
-                    owner_rows(amphora_rows).await?,
-                    owner_rows(lb_rows).await?,
-                )
-            } else {
-                (Vec::new(), Vec::new(), Vec::new())
-            };
-            let magnum_clusters = read_magnum_clusters_of_servers(
-                pool,
-                project_id,
-                cloud_id,
-                part.region_name.as_deref(),
-                &server_names,
+            hypervisor_blast_radius(
+                radius,
+                part,
+                hypervisor_name.as_deref(),
+                include_every_project,
             )
-            .await?;
-            let mut result = radius.finish(true, include_every_project).await?;
-            result.amphorae = Some(amphorae);
-            result.load_balancers = Some(load_balancers);
-            result.magnum_clusters = Some(magnum_clusters);
-            Ok(result)
+            .await
         }
         "Instance" => {
             let mut belongs_to = read_magnum_clusters_of_servers(
@@ -585,51 +768,7 @@ pub async fn blast_radius(
             let Some(agent_id) = fact("agentId") else {
                 return Ok(BlastRadius::empty(false));
             };
-            let routers = sqlx::query(
-                r#"SELECT "externalId", "openStackProjectId", "facts" FROM "OpenStackResource"
-                   WHERE "projectId" = $1 AND "openStackCloudId" = $2
-                     AND "kind" = 'Router' AND "deletedAt" IS NULL
-                     AND "facts"->'l3Agents' ? $3"#,
-            )
-            .bind(project_id)
-            .bind(cloud_id)
-            .bind(&agent_id)
-            .fetch_all(pool)
-            .await?;
-            // A router no other agent that is alive and up holds goes down with this one.
-            let mut stranded: Vec<(String, Option<String>)> = Vec::new();
-            for router in &routers {
-                let facts: Option<Value> = router.try_get("facts")?;
-                let held_elsewhere = facts
-                    .as_ref()
-                    .and_then(|facts| facts.get("l3Agents"))
-                    .and_then(Value::as_object)
-                    .is_some_and(|agents| {
-                        agents.iter().any(|(id, agent)| {
-                            *id != agent_id
-                                && agent.get("isAlive") == Some(&Value::Bool(true))
-                                && agent.get("isAdminUp") == Some(&Value::Bool(true))
-                        })
-                    });
-                if !held_elsewhere {
-                    stranded.push((
-                        router.try_get("externalId")?,
-                        router.try_get("openStackProjectId")?,
-                    ));
-                }
-            }
-            let mut by_project: Vec<(Option<String>, f64)> = Vec::new();
-            for (_, project) in &stranded {
-                match by_project.iter_mut().find(|(known, _)| known == project) {
-                    Some(entry) => entry.1 += 1.0,
-                    None => by_project.push((project.clone(), 1.0)),
-                }
-            }
-            radius.counts.push((Count::Router, by_project));
-            radius
-                .floating_ips_through(stranded.into_iter().map(|(id, _)| id).collect())
-                .await?;
-            radius.finish(true, include_every_project).await
+            l3_agent_blast_radius(radius, &agent_id, include_every_project).await
         }
         "Router" => {
             if let Some(external_id) = external_id {
@@ -643,111 +782,8 @@ pub async fn blast_radius(
             }
             radius.finish(true, include_every_project).await
         }
-        "StoragePool" => {
-            let pool_name = part.name.clone().unwrap_or_default();
-            let region = part.region_name.clone();
-            radius
-                .count(
-                    Count::Volume,
-                    "Volume",
-                    r#""facts"->>'pool' = $3 AND "regionName" IS NOT DISTINCT FROM $4"#,
-                    vec![
-                        Bind::Text(Some(pool_name.clone())),
-                        Bind::Text(region.clone()),
-                    ],
-                )
-                .await?;
-            let found = radius
-                .counts
-                .first()
-                .is_some_and(|(_, by_project)| !by_project.is_empty());
-            if found {
-                // What those volumes are attached to, which lose their disks with them.
-                let instances = sqlx::query(
-                    r#"SELECT instance."openStackProjectId" AS "projectId",
-                              COUNT(DISTINCT instance."externalId")::text AS "count"
-                       FROM "OpenStackResource" AS volume
-                       JOIN "OpenStackResource" AS instance
-                         ON instance."projectId" = volume."projectId"
-                        AND instance."openStackCloudId" = volume."openStackCloudId"
-                        AND instance."kind" = 'Instance'
-                        AND instance."externalId" = volume."facts"->>'attachedToInstance'
-                        AND instance."deletedAt" IS NULL
-                       WHERE volume."projectId" = $1 AND volume."openStackCloudId" = $2
-                         AND volume."kind" = 'Volume'
-                         AND volume."deletedAt" IS NULL
-                         AND volume."facts"->>'pool' = $3
-                         AND volume."regionName" IS NOT DISTINCT FROM $4
-                       GROUP BY instance."openStackProjectId""#,
-                )
-                .bind(project_id)
-                .bind(cloud_id)
-                .bind(&pool_name)
-                .bind(region.as_deref())
-                .fetch_all(pool)
-                .await?
-                .iter()
-                .map(|row| -> Result<(Option<String>, f64), sqlx::Error> {
-                    let count: Option<String> = row.try_get("count")?;
-                    Ok((
-                        row.try_get("projectId")?,
-                        parse_int(count.as_deref().unwrap_or("")),
-                    ))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-                radius.counts.push((Count::Instance, instances));
-                return radius.finish(true, include_every_project).await;
-            }
-            // No volume names this pool. If any of the cloud's volumes names a pool, this one
-            // holds none; if none does, nothing says where they are, so it cannot tell.
-            let named: Option<i32> = sqlx::query_scalar(
-                r#"SELECT 1 FROM "OpenStackResource"
-                   WHERE "projectId" = $1 AND "openStackCloudId" = $2
-                     AND "kind" = 'Volume' AND "deletedAt" IS NULL
-                     AND "regionName" IS NOT DISTINCT FROM $3
-                     AND "facts"->>'pool' IS NOT NULL
-                   LIMIT 1"#,
-            )
-            .bind(project_id)
-            .bind(cloud_id)
-            .bind(region.as_deref())
-            .fetch_optional(pool)
-            .await?;
-            radius.finish(named.is_some(), include_every_project).await
-        }
-        "Api" => {
-            let service = part.name.as_deref().unwrap_or("");
-            let kinds: &[(&str, Count)] = match service {
-                "compute" | "identity" | "placement" | "image" => &[("Instance", Count::Instance)],
-                "volume" => &[("Volume", Count::Volume)],
-                "network" => &[("Router", Count::Router), ("FloatingIp", Count::FloatingIp)],
-                "orchestration" => &[("Stack", Count::Stack)],
-                "container-infra" => &[("ContainerCluster", Count::ContainerCluster)],
-                "sharev2" => &[("Share", Count::Share)],
-                "load-balancer" => &[("LoadBalancer", Count::LoadBalancer)],
-                "database" => &[("DatabaseInstance", Count::DatabaseInstance)],
-                "object-store" => &[("ObjectContainer", Count::ObjectContainer)],
-                "dns" => &[("DnsZone", Count::DnsZone)],
-                _ => &[],
-            };
-            for (kind, count) in kinds {
-                // Keystone is global: without it nobody can do anything anywhere.
-                if service == "identity" {
-                    radius.count(*count, kind, "TRUE", Vec::new()).await?;
-                } else {
-                    let region = part.region_name.clone();
-                    radius
-                        .count(
-                            *count,
-                            kind,
-                            r#""regionName" IS NOT DISTINCT FROM $3"#,
-                            vec![Bind::Text(region)],
-                        )
-                        .await?;
-                }
-            }
-            radius.finish(true, include_every_project).await
-        }
+        "StoragePool" => storage_pool_blast_radius(radius, part, include_every_project).await,
+        "Api" => api_blast_radius(radius, part, include_every_project).await,
         "Stack" if external_id.is_some() => {
             let mut result = radius.finish(true, include_every_project).await?;
             if let Some(stack_id) = external_id.as_deref() {

@@ -406,6 +406,460 @@ fn load_bundle_images(
     true
 }
 
+struct UpdateTarget {
+    version: String,
+    git_ref: Option<String>,
+}
+
+fn resolve_update_target(
+    install: &Install,
+    runner: &dyn Runner,
+    target_override: Option<&str>,
+    bundle: Option<&Path>,
+    is_git: bool,
+    console: &mut Console<'_>,
+) -> Option<UpdateTarget> {
+    let mut target_git_ref: Option<String> = None;
+    let target_version = if let Some(explicit) = target_override {
+        if is_git && bundle.is_none() {
+            let v_tag = if explicit.starts_with('v') {
+                explicit.to_string()
+            } else {
+                format!("v{explicit}")
+            };
+            let resolved = if git(
+                runner,
+                &install.folder,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/tags/{v_tag}^{{commit}}"),
+                ],
+            )
+            .succeeded()
+            {
+                v_tag
+            } else {
+                explicit.to_string()
+            };
+            target_git_ref = Some(resolved);
+        }
+        explicit.to_string()
+    } else if let Some(bundle_dir) = bundle {
+        fs::read_to_string(bundle_dir.join("version.txt"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default()
+    } else if is_git {
+        let fetched = git(runner, &install.folder, &["fetch", "--tags", "--prune"]);
+        if !fetched.succeeded() {
+            console.say(&format!(
+                "  {STOP} Could not fetch updates from git: {}. Nothing was changed.",
+                fetched.stderr.trim()
+            ));
+            return None;
+        }
+        target_git_ref = Some("@{u}".to_string());
+        let upstream_pkg = git(runner, &install.folder, &["show", "@{u}:package.json"]);
+        if upstream_pkg.succeeded() {
+            crate::dumps::package_version(&upstream_pkg.stdout).unwrap_or_default()
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+
+    Some(UpdateTarget {
+        version: target_version,
+        git_ref: target_git_ref,
+    })
+}
+
+struct VersionGuardInputs<'a> {
+    current_version: &'a str,
+    target_version: &'a str,
+    target_git_ref: Option<&'a str>,
+    bundle: Option<&'a Path>,
+    allow_major_skip: bool,
+}
+
+fn guard_version_and_breaking_changes(
+    install: &Install,
+    runner: &dyn Runner,
+    inputs: &VersionGuardInputs<'_>,
+    console: &mut Console<'_>,
+) -> bool {
+    if inputs.current_version.is_empty() || inputs.target_version.is_empty() {
+        return true;
+    }
+    if let (Some(cur), Some(tgt)) = (
+        parse_version(inputs.current_version),
+        parse_version(inputs.target_version),
+    ) {
+        if tgt < cur {
+            console.say(&format!(
+                "  {STOP} {} is older than {}, which runs here. Going back is a rollback, not an update: run oneuptime rollback --to {}. Nothing was changed.",
+                inputs.target_version, inputs.current_version, inputs.target_version
+            ));
+            return false;
+        }
+    }
+    let jump = check_major_version_jump(
+        inputs.current_version,
+        inputs.target_version,
+        inputs.allow_major_skip,
+    );
+    if jump.blocked {
+        if let Some(msg) = jump.message {
+            console.say(&format!("  {STOP} {msg}"));
+        }
+        return false;
+    }
+    if let Some(warn) = jump.warning {
+        console.say(&format!("  {WARN} {warn}"));
+    }
+
+    // BreakingChanges.js: review breaking changes before backing up, pulling, or moving git
+    if let (Some(cur), Some(tgt)) = (
+        parse_version(inputs.current_version),
+        parse_version(inputs.target_version),
+    ) {
+        if tgt > cur {
+            let from_str = cur.to_string();
+            let to_str = tgt.to_string();
+            match read_breaking_changes_ledger(
+                runner,
+                &install.folder,
+                inputs.target_git_ref,
+                inputs.bundle,
+            ) {
+                None => {
+                    console.say(&format!(
+                        "  {WARN} {to_str} ships no list of the breaking changes since {from_str}, so read each release's notes before you go on: {RELEASES_URL}"
+                    ));
+                }
+                Some(ledger) => {
+                    let (count, lines) = describe_breaking_changes(&ledger, &from_str, &to_str);
+                    for line in lines {
+                        console.say(&line);
+                    }
+                    if count > 0 {
+                        if let Some(answer) = console.ask("Go on with the update? [Y/n]: ") {
+                            let trimmed = answer.trim().to_ascii_lowercase();
+                            if !trimmed.is_empty() && trimmed != "y" && trimmed != "yes" {
+                                console.say(&format!(
+                                    "  {STOP} Update stopped before anything was backed up, pulled or restarted, and the checkout is where it was. Once the breaking changes are taken care of, run oneuptime update again."
+                                ));
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+async fn run_pre_update_backups(
+    install: &Install,
+    context: &Context<'_>,
+    target: &UpdateTarget,
+    skip_backup: bool,
+    run_backup: bool,
+    console: &mut Console<'_>,
+) -> bool {
+    let skip_pre_upgrade = is_truthy(install.env.get("SKIP_PRE_UPGRADE_BACKUP"));
+    let is_enterprise = is_truthy(install.env.get("IS_ENTERPRISE_EDITION"))
+        || install
+            .env
+            .or("APP_TAG", "")
+            .starts_with(ENTERPRISE_TAG_PREFIX);
+    let mut ee_backup_handled = false;
+    if !skip_backup
+        && is_enterprise
+        && !skip_pre_upgrade
+        && ask_are_scheduled_backups_on(install, context.runner) == Some(true)
+    {
+        let target_migrations =
+            target_migrations_of(context.runner, &install.folder, target.git_ref.as_deref());
+        let outcome = take_pre_upgrade_backup(
+            install,
+            context.runner,
+            context.pause,
+            target_migrations.as_deref(),
+            run_backup,
+            &target.version,
+            "oneuptime update",
+            console,
+        );
+        match outcome {
+            PreUpgradeOutcome::NotNeeded => {
+                console.say(&format!(
+                    "  {OK} The release updated to has no schema migration to run, so no backup is needed before this update."
+                ));
+                ee_backup_handled = true;
+            }
+            PreUpgradeOutcome::AlreadyTaken { id, ms } => {
+                console.say(&format!(
+                    "  {OK} Backup {id}, taken {} ago before an upgrade, covers the database: no other is needed before this update.",
+                    format_duration_ms(ms)
+                ));
+                ee_backup_handled = true;
+            }
+            PreUpgradeOutcome::Taken { id, ms } => {
+                console.say(&format!(
+                    "  {OK} Backed up PostgreSQL before this update in {}: backup {id}, in Settings > Backups in the Admin Dashboard, which the upgrade guide's way back restores. The new release finds it as it starts.",
+                    format_duration_ms(ms)
+                ));
+                ee_backup_handled = true;
+            }
+            PreUpgradeOutcome::Failed { error, .. } => {
+                console.say(&format!(
+                    "  {STOP} Pre-update backup failed, so nothing new was pulled or started. {error}"
+                ));
+                return false;
+            }
+            PreUpgradeOutcome::NotLicensed { .. } => {
+                console.say(&format!(
+                    "  {WARN} The Enterprise license does not include backups, so the Enterprise Edition's backup was not taken before this update."
+                ));
+            }
+            PreUpgradeOutcome::NoWorker { ms, .. } => {
+                console.say(&format!(
+                    "  {WARN} No worker of the app that runs took the backup queued before this update in {}, so it was withdrawn, and the Enterprise Edition's backup was not taken.",
+                    format_duration_ms(ms)
+                ));
+            }
+            PreUpgradeOutcome::Unreachable(err) => {
+                console.say(&format!(
+                    "  {WARN} PostgreSQL could not be asked for the Enterprise Edition's backup before this update: {err}."
+                ));
+            }
+            PreUpgradeOutcome::NotSetUp | PreUpgradeOutcome::Off => {}
+        }
+    }
+
+    if run_backup && !ee_backup_handled {
+        console.say(&format!("  {OK} Running pre-update backup..."));
+        let backup_args = BackupArgs {
+            folder: install.folder.clone(),
+            ..BackupArgs::default()
+        };
+        let bcode = backup::run(&backup_args, context, console).await;
+        if bcode != 0 {
+            console.say(&format!(
+                "  {STOP} Pre-update backup failed (exit {bcode}); stopping update before changing anything."
+            ));
+            return false;
+        }
+    }
+    true
+}
+
+fn advance_git_checkout(
+    install: &Install,
+    runner: &dyn Runner,
+    target_override: Option<&str>,
+    console: &mut Console<'_>,
+) -> bool {
+    let dirty = git(
+        runner,
+        &install.folder,
+        &["status", "--porcelain", "--untracked-files=no"],
+    );
+    if dirty.succeeded() && !dirty.stdout.trim().is_empty() {
+        console.say(&format!(
+            "  {STOP} Tracked files in {} have local modifications (git status shows them). Commit or stash them, or move customizations to docker-compose.override.yml / config.env, then run oneuptime update again.",
+            install.folder.display()
+        ));
+        return false;
+    }
+    if let Some(to_ver) = target_override {
+        let tag = if to_ver.starts_with('v') {
+            to_ver.to_string()
+        } else {
+            format!("v{to_ver}")
+        };
+        let checked = git(runner, &install.folder, &["checkout", &tag]);
+        if !checked.succeeded() {
+            let fallback = git(runner, &install.folder, &["checkout", to_ver]);
+            if !fallback.succeeded() {
+                console.say(&format!(
+                    "  {STOP} git checkout {to_ver} failed: {}",
+                    fallback.stderr.trim()
+                ));
+                return false;
+            }
+        }
+    } else {
+        let merged = git(runner, &install.folder, &["merge", "--ff-only", "@{u}"]);
+        if !merged.succeeded() {
+            console.say(&format!(
+                "  {STOP} git merge --ff-only failed: {}. Nothing was pulled or restarted.",
+                merged.stderr.trim()
+            ));
+            return false;
+        }
+    }
+    true
+}
+
+fn update_config_file(
+    install: &Install,
+    context: &Context<'_>,
+    config_path: &Path,
+    target_version: &str,
+    target_override: Option<&str>,
+    keep_old_defaults_flag: bool,
+    console: &mut Console<'_>,
+) -> bool {
+    let template_path = install.folder.join(CONFIG_TEMPLATE);
+    let mut updated_config = match fs::read_to_string(config_path) {
+        Ok(raw) => raw,
+        Err(err) => {
+            console.say(&format!("  {STOP} Could not read {CONFIG_FILE}: {err}"));
+            return false;
+        }
+    };
+    let mut config_changed = false;
+    let mut template_settings: Option<Settings> = None;
+    let release_label = (!target_version.is_empty()).then_some(target_version);
+    if template_path.is_file() {
+        if let Ok(template) = fs::read_to_string(&template_path) {
+            template_settings = Some(Settings::parse(&template));
+            let merged = merge_env_template(&template, &updated_config, release_label);
+            if merged.contents != updated_config {
+                updated_config = merged.contents;
+                config_changed = true;
+            }
+            if !merged.added.is_empty() {
+                console.say(&format!(
+                    "  {OK} Added {} new setting{} to {CONFIG_FILE}: {}.",
+                    merged.added.len(),
+                    if merged.added.len() == 1 { "" } else { "s" },
+                    merged.added.join(", ")
+                ));
+            }
+            if !merged.enterprise_tag_changes.is_empty() {
+                let pairs: Vec<String> = merged
+                    .enterprise_tag_changes
+                    .iter()
+                    .map(|(from, to)| format!("{from} to {to}"))
+                    .collect();
+                console.say(&format!(
+                    "  {WARN} IS_ENTERPRISE_EDITION=true in {CONFIG_FILE}, so APP_TAG was changed from {}.",
+                    pairs.join(", ")
+                ));
+            }
+            if !merged.no_longer_read.is_empty() {
+                console.say(&format!(
+                    "  {WARN} Settings no longer read by OneUptime (safe to remove from {CONFIG_FILE}): {}.",
+                    merged.no_longer_read.join(", ")
+                ));
+            }
+        }
+    }
+
+    // ChangedDefaults.js: migrate shipped old defaults unless kept on purpose
+    let keep_old_defaults = if keep_old_defaults_flag {
+        Some("true")
+    } else {
+        context
+            .process
+            .get(KEEP_OLD_DEFAULTS_SETTING)
+            .map(String::as_str)
+    };
+    let defaults_result = apply_changed_defaults(
+        &updated_config,
+        template_settings.as_ref(),
+        release_label,
+        keep_old_defaults,
+    );
+    if defaults_result.contents != updated_config {
+        updated_config = defaults_result.contents;
+        config_changed = true;
+    }
+    for (is_ok, text) in defaults_result.said {
+        let mark = if is_ok { OK } else { WARN };
+        console.say(&format!("  {mark} {text}"));
+    }
+
+    // Pin APP_TAG when --to was passed
+    if let Some(to_ver) = target_override {
+        let current_tag = install.env.or("APP_TAG", "");
+        let pinned = if current_tag.starts_with(ENTERPRISE_TAG_PREFIX)
+            && !to_ver.starts_with(ENTERPRISE_TAG_PREFIX)
+        {
+            format!("{ENTERPRISE_TAG_PREFIX}{}", to_ver.trim_start_matches('v'))
+        } else {
+            to_ver.trim_start_matches('v').to_string()
+        };
+        let next = set_setting(&updated_config, "APP_TAG", &pinned);
+        if next != updated_config {
+            updated_config = next;
+            config_changed = true;
+        }
+    }
+
+    if config_changed {
+        if let Err(err) = rewrite_config(config_path, &updated_config, context.now) {
+            console.say(&format!(
+                "  {STOP} Could not write {CONFIG_FILE}: {}.",
+                not_written_reason_of(&err)
+            ));
+            return false;
+        }
+    }
+    true
+}
+
+fn pull_and_restart_stack(
+    reloaded: &Install,
+    runner: &dyn Runner,
+    bundle: Option<&Path>,
+    console: &mut Console<'_>,
+) -> bool {
+    if let Some(bundle_dir) = bundle {
+        if !load_bundle_images(runner, &reloaded.folder, bundle_dir, console) {
+            return false;
+        }
+    } else {
+        console.say(&format!("  {OK} Pulling updated container images..."));
+        let pulled = runner.run(
+            &compose(&reloaded.folder, &reloaded.env, &words(&["pull"])).stdout(Output::Inherit),
+        );
+        if !pulled.succeeded() {
+            console.say(&format!(
+                "  {STOP} docker compose pull failed (exit {}): the previous release still runs. Fix the pull error and run oneuptime update again.",
+                pulled.code()
+            ));
+            return false;
+        }
+    }
+
+    console.say(&format!("  {OK} Starting updated OneUptime services..."));
+    let started = runner.run(
+        &compose(
+            &reloaded.folder,
+            &reloaded.env,
+            &words(&["up", "--remove-orphans", "-d"]),
+        )
+        .stdout(Output::Inherit),
+    );
+    if !started.succeeded() {
+        console.say(&format!(
+            "  {STOP} docker compose up -d failed (exit {}). Run oneuptime doctor to inspect.",
+            started.code()
+        ));
+        return false;
+    }
+    true
+}
+
 /// Runs `oneuptime update`; returns exit code (`0` ok, `1` stopped/failed).
 pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console<'_>) -> i32 {
     let install = Install::load(&args.folder, context.process.clone());
@@ -481,409 +935,67 @@ pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console
     )
     .succeeded();
 
-    // Resolve target version and git ref (before moving the checkout)
-    let mut target_git_ref: Option<String> = None;
-    let target_version = if let Some(explicit) = target_override.clone() {
-        if is_git && bundle.is_none() {
-            let v_tag = if explicit.starts_with('v') {
-                explicit.clone()
-            } else {
-                format!("v{explicit}")
-            };
-            let resolved = if git(
-                context.runner,
-                &install.folder,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("refs/tags/{v_tag}^{{commit}}"),
-                ],
-            )
-            .succeeded()
-            {
-                v_tag
-            } else {
-                explicit.clone()
-            };
-            target_git_ref = Some(resolved);
-        }
-        explicit
-    } else if let Some(bundle_dir) = &bundle {
-        fs::read_to_string(bundle_dir.join("version.txt"))
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_default()
-    } else if is_git {
-        let fetched = git(
-            context.runner,
-            &install.folder,
-            &["fetch", "--tags", "--prune"],
-        );
-        if !fetched.succeeded() {
-            console.say(&format!(
-                "  {STOP} Could not fetch updates from git: {}. Nothing was changed.",
-                fetched.stderr.trim()
-            ));
-            return 1;
-        }
-        target_git_ref = Some("@{u}".to_string());
-        let upstream_pkg = git(
-            context.runner,
-            &install.folder,
-            &["show", "@{u}:package.json"],
-        );
-        if upstream_pkg.succeeded() {
-            crate::dumps::package_version(&upstream_pkg.stdout).unwrap_or_default()
-        } else {
-            String::new()
-        }
-    } else {
-        String::new()
+    let Some(target) = resolve_update_target(
+        &install,
+        context.runner,
+        target_override.as_deref(),
+        bundle.as_deref(),
+        is_git,
+        console,
+    ) else {
+        return 1;
     };
 
-    // Guard downgrade and major version skip
-    if !current_version.is_empty() && !target_version.is_empty() {
-        if let (Some(cur), Some(tgt)) = (
-            parse_version(&current_version),
-            parse_version(&target_version),
-        ) {
-            if tgt < cur {
-                console.say(&format!(
-                    "  {STOP} {target_version} is older than {current_version}, which runs here. Going back is a rollback, not an update: run oneuptime rollback --to {target_version}. Nothing was changed."
-                ));
-                return 1;
-            }
-        }
-        let jump = check_major_version_jump(&current_version, &target_version, allow_major_skip);
-        if jump.blocked {
-            if let Some(msg) = jump.message {
-                console.say(&format!("  {STOP} {msg}"));
-            }
-            return 1;
-        }
-        if let Some(warn) = jump.warning {
-            console.say(&format!("  {WARN} {warn}"));
-        }
-
-        // BreakingChanges.js: review breaking changes before backing up, pulling, or moving git
-        if let (Some(cur), Some(tgt)) = (
-            parse_version(&current_version),
-            parse_version(&target_version),
-        ) {
-            if tgt > cur {
-                let from_str = cur.to_string();
-                let to_str = tgt.to_string();
-                match read_breaking_changes_ledger(
-                    context.runner,
-                    &install.folder,
-                    target_git_ref.as_deref(),
-                    bundle.as_deref(),
-                ) {
-                    None => {
-                        console.say(&format!(
-                            "  {WARN} {to_str} ships no list of the breaking changes since {from_str}, so read each release's notes before you go on: {RELEASES_URL}"
-                        ));
-                    }
-                    Some(ledger) => {
-                        let (count, lines) = describe_breaking_changes(&ledger, &from_str, &to_str);
-                        for line in lines {
-                            console.say(&line);
-                        }
-                        if count > 0 {
-                            if let Some(answer) = console.ask("Go on with the update? [Y/n]: ") {
-                                let trimmed = answer.trim().to_ascii_lowercase();
-                                if !trimmed.is_empty() && trimmed != "y" && trimmed != "yes" {
-                                    console.say(&format!(
-                                        "  {STOP} Update stopped before anything was backed up, pulled or restarted, and the checkout is where it was. Once the breaking changes are taken care of, run oneuptime update again."
-                                    ));
-                                    return 1;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Pre-update backup: Enterprise scheduled backup while the running app is still alive,
-    // falling back to local backup.sh / `oneuptime backup` when --run-backup is set.
-    let skip_pre_upgrade = is_truthy(install.env.get("SKIP_PRE_UPGRADE_BACKUP"));
-    let is_enterprise = is_truthy(install.env.get("IS_ENTERPRISE_EDITION"))
-        || install
-            .env
-            .or("APP_TAG", "")
-            .starts_with(ENTERPRISE_TAG_PREFIX);
-    let mut ee_backup_handled = false;
-    if !skip_backup
-        && is_enterprise
-        && !skip_pre_upgrade
-        && ask_are_scheduled_backups_on(&install, context.runner) == Some(true)
-    {
-        let target_migrations =
-            target_migrations_of(context.runner, &install.folder, target_git_ref.as_deref());
-        let outcome = take_pre_upgrade_backup(
-            &install,
-            context.runner,
-            context.pause,
-            target_migrations.as_deref(),
-            run_backup,
-            &target_version,
-            "oneuptime update",
-            console,
-        );
-        match outcome {
-            PreUpgradeOutcome::NotNeeded => {
-                console.say(&format!(
-                    "  {OK} The release updated to has no schema migration to run, so no backup is needed before this update."
-                ));
-                ee_backup_handled = true;
-            }
-            PreUpgradeOutcome::AlreadyTaken { id, ms } => {
-                console.say(&format!(
-                    "  {OK} Backup {id}, taken {} ago before an upgrade, covers the database: no other is needed before this update.",
-                    format_duration_ms(ms)
-                ));
-                ee_backup_handled = true;
-            }
-            PreUpgradeOutcome::Taken { id, ms } => {
-                console.say(&format!(
-                    "  {OK} Backed up PostgreSQL before this update in {}: backup {id}, in Settings > Backups in the Admin Dashboard, which the upgrade guide's way back restores. The new release finds it as it starts.",
-                    format_duration_ms(ms)
-                ));
-                ee_backup_handled = true;
-            }
-            PreUpgradeOutcome::Failed { error, .. } => {
-                console.say(&format!(
-                    "  {STOP} Pre-update backup failed, so nothing new was pulled or started. {error}"
-                ));
-                return 1;
-            }
-            PreUpgradeOutcome::NotLicensed { .. } => {
-                console.say(&format!(
-                    "  {WARN} The Enterprise license does not include backups, so the Enterprise Edition's backup was not taken before this update."
-                ));
-            }
-            PreUpgradeOutcome::NoWorker { ms, .. } => {
-                console.say(&format!(
-                    "  {WARN} No worker of the app that runs took the backup queued before this update in {}, so it was withdrawn, and the Enterprise Edition's backup was not taken.",
-                    format_duration_ms(ms)
-                ));
-            }
-            PreUpgradeOutcome::Unreachable(err) => {
-                console.say(&format!(
-                    "  {WARN} PostgreSQL could not be asked for the Enterprise Edition's backup before this update: {err}."
-                ));
-            }
-            PreUpgradeOutcome::NotSetUp | PreUpgradeOutcome::Off => {}
-        }
-    }
-
-    if run_backup && !ee_backup_handled {
-        console.say(&format!("  {OK} Running pre-update backup..."));
-        let backup_args = BackupArgs {
-            folder: install.folder.clone(),
-            ..BackupArgs::default()
-        };
-        let bcode = backup::run(&backup_args, context, console).await;
-        if bcode != 0 {
-            console.say(&format!(
-                "  {STOP} Pre-update backup failed (exit {bcode}); stopping update before changing anything."
-            ));
-            return 1;
-        }
-    }
-
-    // Move git checkout if applicable
-    if is_git && bundle.is_none() {
-        let dirty = git(
-            context.runner,
-            &install.folder,
-            &["status", "--porcelain", "--untracked-files=no"],
-        );
-        if dirty.succeeded() && !dirty.stdout.trim().is_empty() {
-            console.say(&format!(
-                "  {STOP} Tracked files in {} have local modifications (git status shows them). Commit or stash them, or move customizations to docker-compose.override.yml / config.env, then run oneuptime update again.",
-                install.folder.display()
-            ));
-            return 1;
-        }
-        if let Some(ref to_ver) = target_override {
-            let tag = if to_ver.starts_with('v') {
-                to_ver.clone()
-            } else {
-                format!("v{to_ver}")
-            };
-            let checked = git(context.runner, &install.folder, &["checkout", &tag]);
-            if !checked.succeeded() {
-                let fallback = git(context.runner, &install.folder, &["checkout", to_ver]);
-                if !fallback.succeeded() {
-                    console.say(&format!(
-                        "  {STOP} git checkout {to_ver} failed: {}",
-                        fallback.stderr.trim()
-                    ));
-                    return 1;
-                }
-            }
-        } else {
-            let merged = git(
-                context.runner,
-                &install.folder,
-                &["merge", "--ff-only", "@{u}"],
-            );
-            if !merged.succeeded() {
-                console.say(&format!(
-                    "  {STOP} git merge --ff-only failed: {}. Nothing was pulled or restarted.",
-                    merged.stderr.trim()
-                ));
-                return 1;
-            }
-        }
-    }
-
-    // Merge config.example.env -> config.env
-    let template_path = install.folder.join(CONFIG_TEMPLATE);
-    let mut updated_config = match fs::read_to_string(&config_path) {
-        Ok(raw) => raw,
-        Err(err) => {
-            console.say(&format!("  {STOP} Could not read {CONFIG_FILE}: {err}"));
-            return 1;
-        }
-    };
-    let mut config_changed = false;
-    let mut template_settings: Option<Settings> = None;
-    let release_label = (!target_version.is_empty()).then_some(target_version.as_str());
-    if template_path.is_file() {
-        if let Ok(template) = fs::read_to_string(&template_path) {
-            template_settings = Some(Settings::parse(&template));
-            let merged = merge_env_template(&template, &updated_config, release_label);
-            if merged.contents != updated_config {
-                updated_config = merged.contents;
-                config_changed = true;
-            }
-            if !merged.added.is_empty() {
-                console.say(&format!(
-                    "  {OK} Added {} new setting{} to {CONFIG_FILE}: {}.",
-                    merged.added.len(),
-                    if merged.added.len() == 1 { "" } else { "s" },
-                    merged.added.join(", ")
-                ));
-            }
-            if !merged.enterprise_tag_changes.is_empty() {
-                let pairs: Vec<String> = merged
-                    .enterprise_tag_changes
-                    .iter()
-                    .map(|(from, to)| format!("{from} to {to}"))
-                    .collect();
-                console.say(&format!(
-                    "  {WARN} IS_ENTERPRISE_EDITION=true in {CONFIG_FILE}, so APP_TAG was changed from {}.",
-                    pairs.join(", ")
-                ));
-            }
-            if !merged.no_longer_read.is_empty() {
-                console.say(&format!(
-                    "  {WARN} Settings no longer read by OneUptime (safe to remove from {CONFIG_FILE}): {}.",
-                    merged.no_longer_read.join(", ")
-                ));
-            }
-        }
-    }
-
-    // ChangedDefaults.js: migrate shipped old defaults unless kept on purpose
-    let keep_old_defaults = if args.keep_old_defaults {
-        Some("true")
-    } else {
-        context
-            .process
-            .get(KEEP_OLD_DEFAULTS_SETTING)
-            .map(String::as_str)
-    };
-    let defaults_result = apply_changed_defaults(
-        &updated_config,
-        template_settings.as_ref(),
-        release_label,
-        keep_old_defaults,
-    );
-    if defaults_result.contents != updated_config {
-        updated_config = defaults_result.contents;
-        config_changed = true;
-    }
-    for (is_ok, text) in defaults_result.said {
-        let mark = if is_ok { OK } else { WARN };
-        console.say(&format!("  {mark} {text}"));
-    }
-
-    // Pin APP_TAG when --to was passed
-    if let Some(ref to_ver) = target_override {
-        let current_tag = install.env.or("APP_TAG", "");
-        let pinned = if current_tag.starts_with(ENTERPRISE_TAG_PREFIX)
-            && !to_ver.starts_with(ENTERPRISE_TAG_PREFIX)
-        {
-            format!("{ENTERPRISE_TAG_PREFIX}{}", to_ver.trim_start_matches('v'))
-        } else {
-            to_ver.trim_start_matches('v').to_string()
-        };
-        let next = set_setting(&updated_config, "APP_TAG", &pinned);
-        if next != updated_config {
-            updated_config = next;
-            config_changed = true;
-        }
-    }
-
-    if config_changed {
-        if let Err(err) = rewrite_config(&config_path, &updated_config, context.now) {
-            console.say(&format!(
-                "  {STOP} Could not write {CONFIG_FILE}: {}.",
-                not_written_reason_of(&err)
-            ));
-            return 1;
-        }
-    }
-
-    // Reload env after config update
-    let reloaded = Install::load(&install.folder, context.process.clone());
-
-    // Load bundle images OR pull images
-    if let Some(bundle_dir) = &bundle {
-        if !load_bundle_images(context.runner, &reloaded.folder, bundle_dir, console) {
-            return 1;
-        }
-    } else {
-        console.say(&format!("  {OK} Pulling updated container images..."));
-        let pulled = context.runner.run(
-            &compose(&reloaded.folder, &reloaded.env, &words(&["pull"])).stdout(Output::Inherit),
-        );
-        if !pulled.succeeded() {
-            console.say(&format!(
-                "  {STOP} docker compose pull failed (exit {}): the previous release still runs. Fix the pull error and run oneuptime update again.",
-                pulled.code()
-            ));
-            return 1;
-        }
-    }
-
-    // Restart stack
-    console.say(&format!("  {OK} Starting updated OneUptime services..."));
-    let started = context.runner.run(
-        &compose(
-            &reloaded.folder,
-            &reloaded.env,
-            &words(&["up", "--remove-orphans", "-d"]),
-        )
-        .stdout(Output::Inherit),
-    );
-    if !started.succeeded() {
-        console.say(&format!(
-            "  {STOP} docker compose up -d failed (exit {}). Run oneuptime doctor to inspect.",
-            started.code()
-        ));
+    if !guard_version_and_breaking_changes(
+        &install,
+        context.runner,
+        &VersionGuardInputs {
+            current_version: &current_version,
+            target_version: &target.version,
+            target_git_ref: target.git_ref.as_deref(),
+            bundle: bundle.as_deref(),
+            allow_major_skip,
+        },
+        console,
+    ) {
         return 1;
     }
 
-    let final_version = if !target_version.is_empty() {
-        target_version
+    if !run_pre_update_backups(&install, context, &target, skip_backup, run_backup, console).await {
+        return 1;
+    }
+
+    if is_git
+        && bundle.is_none()
+        && !advance_git_checkout(
+            &install,
+            context.runner,
+            target_override.as_deref(),
+            console,
+        )
+    {
+        return 1;
+    }
+
+    if !update_config_file(
+        &install,
+        context,
+        &config_path,
+        &target.version,
+        target_override.as_deref(),
+        args.keep_old_defaults,
+        console,
+    ) {
+        return 1;
+    }
+
+    let reloaded = Install::load(&install.folder, context.process.clone());
+    if !pull_and_restart_stack(&reloaded, context.runner, bundle.as_deref(), console) {
+        return 1;
+    }
+
+    let final_version = if !target.version.is_empty() {
+        target.version
     } else {
         reloaded.installed_version(context.runner)
     };

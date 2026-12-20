@@ -277,6 +277,511 @@ struct CaseStoreRow {
 
 /// Attempts `Fix the code with AI` for a Data Security case (`SecurityPlaybookIssueGroupFix`).
 /// Returns `Ok(None)` for non-Data-Security cases so the caller falls through to exception fixes.
+struct CaseFixContext<'a> {
+    pool: &'a PgPool,
+    service: &'a Arc<PgService>,
+    project_id: Uuid,
+    case_id: Uuid,
+    stores: &'a HashMap<Uuid, CaseStoreRow>,
+    repos: &'a [ConnectedRepo],
+    ai_enabled: bool,
+    readiness: &'a CodeFixReadiness,
+    issues_page_url: String,
+}
+
+#[derive(Default)]
+struct CaseFixOutcomes {
+    started: Vec<MarkdownText>,
+    not_started: Vec<MarkdownText>,
+    waiting: Vec<MarkdownText>,
+}
+
+async fn fix_grouped_case_issues(
+    ctx: &CaseFixContext<'_>,
+    issues: &[CaseIssueRow],
+    out: &mut CaseFixOutcomes,
+) -> Result<(), String> {
+    let mut group_ids: Vec<Uuid> = Vec::new();
+    for issue in issues {
+        if let Some(gid) = issue.group_id {
+            if !group_ids.contains(&gid) && group_ids.len() < MAX_CASE_GROUPS_FIXED {
+                group_ids.push(gid);
+            }
+        }
+    }
+
+    for group_id in group_ids {
+        let case_issues: Vec<&CaseIssueRow> = issues
+            .iter()
+            .filter(|i| i.group_id == Some(group_id))
+            .collect();
+        let case_store_ids: HashSet<Uuid> =
+            case_issues.iter().filter_map(|i| i.data_store_id).collect();
+
+        let group_row = sqlx::query(
+            r#"SELECT "_id", "checkId", "cause", "facts", "name", "codeTaskId"
+               FROM "DataSecurityIssueGroup"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(group_id)
+        .bind(ctx.project_id)
+        .fetch_optional(ctx.pool)
+        .await
+        .map_err(|error| format!("Issue group could not be read: {error}"))?;
+
+        let Some(group_row) = group_row else {
+            out.not_started.push(FeedMarkdown::template(
+                &["the cause of the case's issue: This group of issues could not be found."],
+                &[],
+            ));
+            continue;
+        };
+
+        let facts_val: Option<Value> = group_row.try_get("facts").ok().flatten();
+        let existing_task_id: Option<Uuid> = group_row.try_get("codeTaskId").ok().flatten();
+        let group_facts = GroupFacts::read(facts_val.as_ref());
+        let cause = group_facts
+            .as_ref()
+            .map(describe_issue_group_cause)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "the cause of the case's issue".to_string());
+
+        // Inspect case stores in this group: console-made wait for a person; declared-as-code need a PR.
+        let mut declared_store_ids: Vec<Uuid> = Vec::new();
+        for sid in &case_store_ids {
+            let Some(store) = ctx.stores.get(sid) else {
+                continue;
+            };
+            if store.is_archived {
+                continue;
+            }
+            let tags = read_tags_map(store.cloud_tags.as_ref());
+            if read_declared_code(managed_as_code(&tags).as_deref()).is_some() {
+                declared_store_ids.push(*sid);
+            } else {
+                let store_name = if store.name.is_empty() {
+                    "The case's store"
+                } else {
+                    store.name.as_str()
+                };
+                out.waiting.push(FeedMarkdown::template(
+                    &[
+                        "",
+                        ": made in the console. A change through its cloud connection always asks a person, so it waits for its group's one approval on the Issues list (Fix the Cause).",
+                    ],
+                    &[MarkdownArg::Text(store_name)],
+                ));
+            }
+        }
+
+        if declared_store_ids.is_empty() {
+            continue;
+        }
+
+        // Check declared code repository from group facts (`declaredCode.repositoryId`), else single repo.
+        let facts_repo_id = facts_val
+            .as_ref()
+            .and_then(|v| v.get("declaredCode"))
+            .and_then(|dc| dc.get("repositoryId"))
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok());
+        let repo = facts_repo_id
+            .and_then(|rid| ctx.repos.iter().find(|r| r.id == rid))
+            .or_else(|| (ctx.repos.len() == 1).then(|| &ctx.repos[0]));
+        let Some(repo) = repo else {
+            let link =
+                FeedMarkdown::link(MarkdownArg::Text("the Issues list"), &ctx.issues_page_url);
+            out.not_started.push(FeedMarkdown::template(
+                &[
+                    "",
+                    ": OneUptime could not find the code that declares the case's store. Fix the cause from ",
+                    ", where you pick the repository.",
+                ],
+                &[MarkdownArg::Text(&cause), MarkdownArg::Markdown(&link)],
+            ));
+            continue;
+        };
+
+        // Check whether a group fix is already queued or running.
+        if let Some(task_id) = existing_task_id {
+            let is_active: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS (
+                       SELECT 1 FROM "AIRun"
+                       WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+                         AND "status" IN ('Queued', 'Running')
+                   )"#,
+            )
+            .bind(task_id)
+            .bind(ctx.project_id)
+            .fetch_one(ctx.pool)
+            .await
+            .unwrap_or(false);
+            if is_active {
+                out.started.push(FeedMarkdown::template(
+                    &[
+                        "one pull request that fixes the cause once, in the code that declares it: ",
+                        " (already on its way)",
+                    ],
+                    &[MarkdownArg::Text(&cause)],
+                ));
+                continue;
+            }
+        }
+
+        if !ctx.ai_enabled {
+            out.not_started.push(FeedMarkdown::template(
+                &[
+                    "",
+                    ": OneUptime AI is turned off for this project. Turn it on in Project Settings > AI.",
+                ],
+                &[MarkdownArg::Text(&cause)],
+            ));
+            continue;
+        }
+
+        if let Err(reason) = check_repo_readiness(ctx.readiness, ctx.project_id, repo.id).await {
+            out.not_started.push(FeedMarkdown::template(
+                &["", ": ", ""],
+                &[MarkdownArg::Text(&cause), MarkdownArg::Text(&reason)],
+            ));
+            continue;
+        }
+
+        let issue_ids: Vec<Uuid> = case_issues.iter().map(|i| i.id).collect();
+        let task_context = json!({
+            "infrastructureFix": {
+                "groupId": group_id.to_string(),
+                "cause": cause,
+                "issueIds": issue_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+            }
+        });
+        match create_data_security_fix_run(
+            ctx.pool,
+            ctx.service,
+            ctx.project_id,
+            ctx.case_id,
+            repo.id,
+            "FixInfrastructureCode",
+            None,
+            task_context,
+        )
+        .await
+        {
+            Ok(run_id) => {
+                let _ = sqlx::query(
+                    r#"UPDATE "DataSecurityIssueGroup" SET "codeTaskId" = $1, "updatedAt" = NOW()
+                       WHERE "_id" = $2 AND "projectId" = $3 AND "deletedAt" IS NULL"#,
+                )
+                .bind(run_id)
+                .bind(group_id)
+                .bind(ctx.project_id)
+                .execute(ctx.pool)
+                .await;
+                let _ = sqlx::query(
+                    r#"UPDATE "DataSecurityIssue" SET "codeFixTaskId" = $1, "updatedAt" = NOW()
+                       WHERE "projectId" = $2 AND "_id" = ANY($3) AND "deletedAt" IS NULL"#,
+                )
+                .bind(run_id)
+                .bind(ctx.project_id)
+                .bind(&issue_ids)
+                .execute(ctx.pool)
+                .await;
+                out.started.push(FeedMarkdown::template(
+                    &[
+                        "one pull request that fixes the cause once, in the code that declares it: ",
+                        "",
+                    ],
+                    &[MarkdownArg::Text(&cause)],
+                ));
+            }
+            Err(error) => {
+                out.not_started.push(FeedMarkdown::template(
+                    &["", ": ", ""],
+                    &[MarkdownArg::Text(&cause), MarkdownArg::Text(&error)],
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+async fn fix_standalone_telemetry_issue(
+    ctx: &CaseFixContext<'_>,
+    issue: &CaseIssueRow,
+    store: Option<&CaseStoreRow>,
+    store_name: &str,
+    services_asked: &mut HashSet<Uuid>,
+    out: &mut CaseFixOutcomes,
+) {
+    let Some(store) = store else {
+        out.not_started.push(FeedMarkdown::template(
+            &[
+                "",
+                ": This service writes no sensitive data to its telemetry that OneUptime still sees, so there is nothing to fix in its code.",
+            ],
+            &[MarkdownArg::Text(store_name)],
+        ));
+        return;
+    };
+    let owner_id = store.service_id.unwrap_or(store.id);
+    if !services_asked.insert(owner_id) {
+        return;
+    }
+    let service_name: String = if let Some(svc_id) = store.service_id {
+        sqlx::query_scalar::<_, Option<String>>(
+            r#"SELECT "name" FROM "Service" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(svc_id)
+        .bind(ctx.project_id)
+        .fetch_optional(ctx.pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| store_name.to_string())
+    } else {
+        store_name.to_string()
+    };
+
+    let repo = match store.service_id {
+        Some(svc_id) => find_repo_linked_to_service(ctx.pool, ctx.project_id, svc_id, ctx.repos)
+            .await
+            .or_else(|| find_repo_by_service_or_single(ctx.repos, &service_name).cloned()),
+        None => find_repo_by_service_or_single(ctx.repos, &service_name).cloned(),
+    };
+    let Some(repo) = repo else {
+        out.not_started.push(FeedMarkdown::template(
+            &[
+                "",
+                ": OneUptime could not tell which repository holds the code that writes its telemetry. Ask for the fix from its issue, where you pick the repository.",
+            ],
+            &[MarkdownArg::Text(&service_name)],
+        ));
+        return;
+    };
+
+    // Check if a telemetry leak fix is already active for this service+repo.
+    let already_active: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "AIRun"
+               WHERE "projectId" = $1 AND "runType" = 'CodeFix'
+                 AND "codeFixTaskType" = 'FixSensitiveDataInTelemetry'
+                 AND "codeRepositoryId" = $2
+                 AND "status" IN ('Queued', 'Running')
+                 AND "deletedAt" IS NULL
+                 AND LOWER(COALESCE("taskContext"->'telemetryLeakFix'->>'serviceId', '')) = $3
+           )"#,
+    )
+    .bind(ctx.project_id)
+    .bind(repo.id)
+    .bind(owner_id.to_string().to_lowercase())
+    .fetch_one(ctx.pool)
+    .await
+    .unwrap_or(false);
+    if already_active {
+        out.started.push(FeedMarkdown::template(
+            &[
+                "one pull request that stops ",
+                " writing sensitive data to its telemetry, in ",
+                " (already on its way)",
+            ],
+            &[
+                MarkdownArg::Text(&service_name),
+                MarkdownArg::Text(&repo.display_name),
+            ],
+        ));
+        return;
+    }
+
+    if !ctx.ai_enabled {
+        out.not_started.push(FeedMarkdown::template(
+            &[
+                "",
+                ": OneUptime AI is turned off for this project. Turn it on in Project Settings > AI.",
+            ],
+            &[MarkdownArg::Text(&service_name)],
+        ));
+        return;
+    }
+
+    if let Err(reason) = check_repo_readiness(ctx.readiness, ctx.project_id, repo.id).await {
+        out.not_started.push(FeedMarkdown::template(
+            &["", ": ", ""],
+            &[MarkdownArg::Text(&service_name), MarkdownArg::Text(&reason)],
+        ));
+        return;
+    }
+
+    let task_context = json!({
+        "telemetryLeakFix": {
+            "serviceId": owner_id.to_string(),
+            "serviceName": service_name,
+            "issueIds": [issue.id.to_string()],
+        }
+    });
+    match create_data_security_fix_run(
+        ctx.pool,
+        ctx.service,
+        ctx.project_id,
+        ctx.case_id,
+        repo.id,
+        "FixSensitiveDataInTelemetry",
+        Some(issue.id),
+        task_context,
+    )
+    .await
+    {
+        Ok(run_id) => {
+            let _ = sqlx::query(
+                r#"UPDATE "DataSecurityIssue" SET "codeFixTaskId" = $1, "updatedAt" = NOW()
+                   WHERE "_id" = $2 AND "projectId" = $3 AND "deletedAt" IS NULL"#,
+            )
+            .bind(run_id)
+            .bind(issue.id)
+            .bind(ctx.project_id)
+            .execute(ctx.pool)
+            .await;
+            out.started.push(FeedMarkdown::template(
+                &[
+                    "one pull request that stops ",
+                    " writing sensitive data to its telemetry, in ",
+                    "",
+                ],
+                &[
+                    MarkdownArg::Text(&service_name),
+                    MarkdownArg::Text(&repo.display_name),
+                ],
+            ));
+        }
+        Err(error) => {
+            out.not_started.push(FeedMarkdown::template(
+                &["", ": ", ""],
+                &[MarkdownArg::Text(&service_name), MarkdownArg::Text(&error)],
+            ));
+        }
+    }
+}
+
+async fn fix_standalone_store_issue(
+    ctx: &CaseFixContext<'_>,
+    issue: &CaseIssueRow,
+    store: Option<&CaseStoreRow>,
+    store_name: &str,
+    out: &mut CaseFixOutcomes,
+) {
+    let Some(store) = store.filter(|s| !s.is_archived) else {
+        out.not_started.push(FeedMarkdown::template(
+            &[
+                "",
+                ": the store is gone from its source, so there is no code to fix.",
+            ],
+            &[MarkdownArg::Text(store_name)],
+        ));
+        return;
+    };
+
+    let tags = read_tags_map(store.cloud_tags.as_ref());
+    let Some(declared) = read_declared_code(managed_as_code(&tags).as_deref()) else {
+        out.waiting.push(FeedMarkdown::template(
+            &[
+                "",
+                ": made in the console, so there is no code to fix. Fix it from here on its issue: a change through its cloud connection always asks a person.",
+            ],
+            &[MarkdownArg::Text(store_name)],
+        ));
+        return;
+    };
+
+    let repo = find_repo_by_service_or_single(
+        ctx.repos,
+        declared.stack_name.as_deref().unwrap_or(&store.name),
+    );
+    let Some(repo) = repo else {
+        out.not_started.push(FeedMarkdown::template(
+            &[
+                "",
+                ": no repository OneUptime AI can work in holds the code that declares it. Ask for the fix from its issue, where you pick the repository.",
+            ],
+            &[MarkdownArg::Text(store_name)],
+        ));
+        return;
+    };
+
+    if !ctx.ai_enabled {
+        out.not_started.push(FeedMarkdown::template(
+            &[
+                "",
+                ": OneUptime AI is turned off for this project. Turn it on in Project Settings > AI.",
+            ],
+            &[MarkdownArg::Text(store_name)],
+        ));
+        return;
+    }
+
+    if let Err(reason) = check_repo_readiness(ctx.readiness, ctx.project_id, repo.id).await {
+        out.not_started.push(FeedMarkdown::template(
+            &["", ": ", ""],
+            &[MarkdownArg::Text(store_name), MarkdownArg::Text(&reason)],
+        ));
+        return;
+    }
+
+    let prompt = format!(
+        "Fix Data Security issue \"{}\" on {} ({}).",
+        issue.title, store_name, store.kind
+    );
+    let task_context = json!({
+        "message": prompt,
+        "context": [],
+        "infrastructureFix": {
+            "issueIds": [issue.id.to_string()],
+            "storeName": store_name,
+            "storeKey": store.store_key,
+            "codeKind": declared.name,
+        }
+    });
+    match create_data_security_fix_run(
+        ctx.pool,
+        ctx.service,
+        ctx.project_id,
+        ctx.case_id,
+        repo.id,
+        "FixInfrastructureCode",
+        Some(issue.id),
+        task_context,
+    )
+    .await
+    {
+        Ok(run_id) => {
+            let _ = sqlx::query(
+                r#"UPDATE "DataSecurityIssue" SET "codeFixTaskId" = $1, "updatedAt" = NOW()
+                   WHERE "_id" = $2 AND "projectId" = $3 AND "deletedAt" IS NULL"#,
+            )
+            .bind(run_id)
+            .bind(issue.id)
+            .bind(ctx.project_id)
+            .execute(ctx.pool)
+            .await;
+            out.started.push(FeedMarkdown::template(
+                &["one pull request that fixes ", ", in the ", " code in ", ""],
+                &[
+                    MarkdownArg::Text(store_name),
+                    MarkdownArg::Text(&declared.name),
+                    MarkdownArg::Text(&repo.display_name),
+                ],
+            ));
+        }
+        Err(error) => {
+            out.not_started.push(FeedMarkdown::template(
+                &["", ": ", ""],
+                &[MarkdownArg::Text(store_name), MarkdownArg::Text(&error)],
+            ));
+        }
+    }
+}
+
 ///
 /// # Errors
 ///
@@ -354,214 +859,21 @@ pub async fn fix_data_security_case(
     let issues_page_url =
         DashboardUrl::from_env(env).add_route(&format!("/{project_id}/data-security/issues"));
 
-    let mut started: Vec<MarkdownText> = Vec::new();
-    let mut not_started: Vec<MarkdownText> = Vec::new();
-    let mut waiting: Vec<MarkdownText> = Vec::new();
+    let ctx = CaseFixContext {
+        pool,
+        service,
+        project_id,
+        case_id,
+        stores: &stores,
+        repos: &repos,
+        ai_enabled,
+        readiness: &readiness,
+        issues_page_url,
+    };
+    let mut out = CaseFixOutcomes::default();
 
     // 1. Grouped issues (up to MAX_CASE_GROUPS_FIXED).
-    let mut group_ids: Vec<Uuid> = Vec::new();
-    for issue in &issues {
-        if let Some(gid) = issue.group_id {
-            if !group_ids.contains(&gid) && group_ids.len() < MAX_CASE_GROUPS_FIXED {
-                group_ids.push(gid);
-            }
-        }
-    }
-
-    for group_id in group_ids {
-        let case_issues: Vec<&CaseIssueRow> = issues
-            .iter()
-            .filter(|i| i.group_id == Some(group_id))
-            .collect();
-        let case_store_ids: HashSet<Uuid> =
-            case_issues.iter().filter_map(|i| i.data_store_id).collect();
-
-        let group_row = sqlx::query(
-            r#"SELECT "_id", "checkId", "cause", "facts", "name", "codeTaskId"
-               FROM "DataSecurityIssueGroup"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(group_id)
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| format!("Issue group could not be read: {error}"))?;
-
-        let Some(group_row) = group_row else {
-            not_started.push(FeedMarkdown::template(
-                &["the cause of the case's issue: This group of issues could not be found."],
-                &[],
-            ));
-            continue;
-        };
-
-        let facts_val: Option<Value> = group_row.try_get("facts").ok().flatten();
-        let existing_task_id: Option<Uuid> = group_row.try_get("codeTaskId").ok().flatten();
-        let group_facts = GroupFacts::read(facts_val.as_ref());
-        let cause = group_facts
-            .as_ref()
-            .map(describe_issue_group_cause)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "the cause of the case's issue".to_string());
-
-        // Inspect case stores in this group: console-made wait for a person; declared-as-code need a PR.
-        let mut declared_store_ids: Vec<Uuid> = Vec::new();
-        for sid in &case_store_ids {
-            let Some(store) = stores.get(sid) else {
-                continue;
-            };
-            if store.is_archived {
-                continue;
-            }
-            let tags = read_tags_map(store.cloud_tags.as_ref());
-            if read_declared_code(managed_as_code(&tags).as_deref()).is_some() {
-                declared_store_ids.push(*sid);
-            } else {
-                let store_name = if store.name.is_empty() {
-                    "The case's store"
-                } else {
-                    store.name.as_str()
-                };
-                waiting.push(FeedMarkdown::template(
-                    &[
-                        "",
-                        ": made in the console. A change through its cloud connection always asks a person, so it waits for its group's one approval on the Issues list (Fix the Cause).",
-                    ],
-                    &[MarkdownArg::Text(store_name)],
-                ));
-            }
-        }
-
-        if declared_store_ids.is_empty() {
-            continue;
-        }
-
-        // Check declared code repository from group facts (`declaredCode.repositoryId`), else single repo.
-        let facts_repo_id = facts_val
-            .as_ref()
-            .and_then(|v| v.get("declaredCode"))
-            .and_then(|dc| dc.get("repositoryId"))
-            .and_then(Value::as_str)
-            .and_then(|id| Uuid::parse_str(id).ok());
-        let repo = facts_repo_id
-            .and_then(|rid| repos.iter().find(|r| r.id == rid))
-            .or_else(|| (repos.len() == 1).then(|| &repos[0]));
-        let Some(repo) = repo else {
-            let link = FeedMarkdown::link(MarkdownArg::Text("the Issues list"), &issues_page_url);
-            not_started.push(FeedMarkdown::template(
-                &[
-                    "",
-                    ": OneUptime could not find the code that declares the case's store. Fix the cause from ",
-                    ", where you pick the repository.",
-                ],
-                &[MarkdownArg::Text(&cause), MarkdownArg::Markdown(&link)],
-            ));
-            continue;
-        };
-
-        // Check whether a group fix is already queued or running.
-        if let Some(task_id) = existing_task_id {
-            let is_active: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS (
-                       SELECT 1 FROM "AIRun"
-                       WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-                         AND "status" IN ('Queued', 'Running')
-                   )"#,
-            )
-            .bind(task_id)
-            .bind(project_id)
-            .fetch_one(pool)
-            .await
-            .unwrap_or(false);
-            if is_active {
-                started.push(FeedMarkdown::template(
-                    &[
-                        "one pull request that fixes the cause once, in the code that declares it: ",
-                        " (already on its way)",
-                    ],
-                    &[MarkdownArg::Text(&cause)],
-                ));
-                continue;
-            }
-        }
-
-        if !ai_enabled {
-            not_started.push(FeedMarkdown::template(
-                &[
-                    "",
-                    ": OneUptime AI is turned off for this project. Turn it on in Project Settings > AI.",
-                ],
-                &[MarkdownArg::Text(&cause)],
-            ));
-            continue;
-        }
-
-        match check_repo_readiness(&readiness, project_id, repo.id).await {
-            Ok(()) => {}
-            Err(reason) => {
-                not_started.push(FeedMarkdown::template(
-                    &["", ": ", ""],
-                    &[MarkdownArg::Text(&cause), MarkdownArg::Text(&reason)],
-                ));
-                continue;
-            }
-        }
-
-        let issue_ids: Vec<Uuid> = case_issues.iter().map(|i| i.id).collect();
-        let task_context = json!({
-            "infrastructureFix": {
-                "groupId": group_id.to_string(),
-                "cause": cause,
-                "issueIds": issue_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
-            }
-        });
-        match create_data_security_fix_run(
-            pool,
-            service,
-            project_id,
-            case_id,
-            repo.id,
-            "FixInfrastructureCode",
-            None,
-            task_context,
-        )
-        .await
-        {
-            Ok(run_id) => {
-                let _ = sqlx::query(
-                    r#"UPDATE "DataSecurityIssueGroup" SET "codeTaskId" = $1, "updatedAt" = NOW()
-                       WHERE "_id" = $2 AND "projectId" = $3 AND "deletedAt" IS NULL"#,
-                )
-                .bind(run_id)
-                .bind(group_id)
-                .bind(project_id)
-                .execute(pool)
-                .await;
-                let _ = sqlx::query(
-                    r#"UPDATE "DataSecurityIssue" SET "codeFixTaskId" = $1, "updatedAt" = NOW()
-                       WHERE "projectId" = $2 AND "_id" = ANY($3) AND "deletedAt" IS NULL"#,
-                )
-                .bind(run_id)
-                .bind(project_id)
-                .bind(&issue_ids)
-                .execute(pool)
-                .await;
-                started.push(FeedMarkdown::template(
-                    &[
-                        "one pull request that fixes the cause once, in the code that declares it: ",
-                        "",
-                    ],
-                    &[MarkdownArg::Text(&cause)],
-                ));
-            }
-            Err(error) => {
-                not_started.push(FeedMarkdown::template(
-                    &["", ": ", ""],
-                    &[MarkdownArg::Text(&cause), MarkdownArg::Text(&error)],
-                ));
-            }
-        }
-    }
+    fix_grouped_case_issues(&ctx, &issues, &mut out).await?;
 
     // 2. Standalone issues (`dataSecurityIssueGroupId IS NULL`, up to MAX_CASE_ISSUES_FIXED).
     let mut services_asked: HashSet<Uuid> = HashSet::new();
@@ -575,282 +887,33 @@ pub async fn fix_data_security_case(
             .map(|s| s.name.as_str())
             .filter(|n| !n.is_empty())
             .unwrap_or("The case's store");
-
         if is_telemetry_finding_check(&issue.check_id) {
-            let Some(store) = store else {
-                not_started.push(FeedMarkdown::template(
-                    &[
-                        "",
-                        ": This service writes no sensitive data to its telemetry that OneUptime still sees, so there is nothing to fix in its code.",
-                    ],
-                    &[MarkdownArg::Text(store_name)],
-                ));
-                continue;
-            };
-            let owner_id = store.service_id.unwrap_or(store.id);
-            if !services_asked.insert(owner_id) {
-                continue;
-            }
-            let service_name: String = if let Some(svc_id) = store.service_id {
-                sqlx::query_scalar::<_, Option<String>>(
-                    r#"SELECT "name" FROM "Service" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-                )
-                .bind(svc_id)
-                .bind(project_id)
-                .fetch_optional(pool)
-                .await
-                .ok()
-                .flatten()
-                .flatten()
-                .filter(|n| !n.trim().is_empty())
-                .unwrap_or_else(|| store_name.to_string())
-            } else {
-                store_name.to_string()
-            };
-
-            let repo = match store.service_id {
-                Some(svc_id) => find_repo_linked_to_service(pool, project_id, svc_id, &repos)
-                    .await
-                    .or_else(|| find_repo_by_service_or_single(&repos, &service_name).cloned()),
-                None => find_repo_by_service_or_single(&repos, &service_name).cloned(),
-            };
-            let Some(repo) = repo else {
-                not_started.push(FeedMarkdown::template(
-                    &[
-                        "",
-                        ": OneUptime could not tell which repository holds the code that writes its telemetry. Ask for the fix from its issue, where you pick the repository.",
-                    ],
-                    &[MarkdownArg::Text(&service_name)],
-                ));
-                continue;
-            };
-
-            // Check if a telemetry leak fix is already active for this service+repo.
-            let already_active: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS (
-                       SELECT 1 FROM "AIRun"
-                       WHERE "projectId" = $1 AND "runType" = 'CodeFix'
-                         AND "codeFixTaskType" = 'FixSensitiveDataInTelemetry'
-                         AND "codeRepositoryId" = $2
-                         AND "status" IN ('Queued', 'Running')
-                         AND "deletedAt" IS NULL
-                         AND LOWER(COALESCE("taskContext"->'telemetryLeakFix'->>'serviceId', '')) = $3
-                   )"#,
+            fix_standalone_telemetry_issue(
+                &ctx,
+                issue,
+                store,
+                store_name,
+                &mut services_asked,
+                &mut out,
             )
-            .bind(project_id)
-            .bind(repo.id)
-            .bind(owner_id.to_string().to_lowercase())
-            .fetch_one(pool)
-            .await
-            .unwrap_or(false);
-            if already_active {
-                started.push(FeedMarkdown::template(
-                    &[
-                        "one pull request that stops ",
-                        " writing sensitive data to its telemetry, in ",
-                        " (already on its way)",
-                    ],
-                    &[
-                        MarkdownArg::Text(&service_name),
-                        MarkdownArg::Text(&repo.display_name),
-                    ],
-                ));
-                continue;
-            }
-
-            if !ai_enabled {
-                not_started.push(FeedMarkdown::template(
-                    &[
-                        "",
-                        ": OneUptime AI is turned off for this project. Turn it on in Project Settings > AI.",
-                    ],
-                    &[MarkdownArg::Text(&service_name)],
-                ));
-                continue;
-            }
-
-            if let Err(reason) = check_repo_readiness(&readiness, project_id, repo.id).await {
-                not_started.push(FeedMarkdown::template(
-                    &["", ": ", ""],
-                    &[MarkdownArg::Text(&service_name), MarkdownArg::Text(&reason)],
-                ));
-                continue;
-            }
-
-            let task_context = json!({
-                "telemetryLeakFix": {
-                    "serviceId": owner_id.to_string(),
-                    "serviceName": service_name,
-                    "issueIds": [issue.id.to_string()],
-                }
-            });
-            match create_data_security_fix_run(
-                pool,
-                service,
-                project_id,
-                case_id,
-                repo.id,
-                "FixSensitiveDataInTelemetry",
-                Some(issue.id),
-                task_context,
-            )
-            .await
-            {
-                Ok(run_id) => {
-                    let _ = sqlx::query(
-                        r#"UPDATE "DataSecurityIssue" SET "codeFixTaskId" = $1, "updatedAt" = NOW()
-                           WHERE "_id" = $2 AND "projectId" = $3 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(run_id)
-                    .bind(issue.id)
-                    .bind(project_id)
-                    .execute(pool)
-                    .await;
-                    started.push(FeedMarkdown::template(
-                        &[
-                            "one pull request that stops ",
-                            " writing sensitive data to its telemetry, in ",
-                            "",
-                        ],
-                        &[
-                            MarkdownArg::Text(&service_name),
-                            MarkdownArg::Text(&repo.display_name),
-                        ],
-                    ));
-                }
-                Err(error) => {
-                    not_started.push(FeedMarkdown::template(
-                        &["", ": ", ""],
-                        &[MarkdownArg::Text(&service_name), MarkdownArg::Text(&error)],
-                    ));
-                }
-            }
-            continue;
-        }
-
-        // Non-telemetry standalone issue.
-        let Some(store) = store.filter(|s| !s.is_archived) else {
-            not_started.push(FeedMarkdown::template(
-                &[
-                    "",
-                    ": the store is gone from its source, so there is no code to fix.",
-                ],
-                &[MarkdownArg::Text(store_name)],
-            ));
-            continue;
-        };
-
-        let tags = read_tags_map(store.cloud_tags.as_ref());
-        let Some(declared) = read_declared_code(managed_as_code(&tags).as_deref()) else {
-            waiting.push(FeedMarkdown::template(
-                &[
-                    "",
-                    ": made in the console, so there is no code to fix. Fix it from here on its issue: a change through its cloud connection always asks a person.",
-                ],
-                &[MarkdownArg::Text(store_name)],
-            ));
-            continue;
-        };
-
-        let repo = find_repo_by_service_or_single(
-            &repos,
-            declared.stack_name.as_deref().unwrap_or(&store.name),
-        );
-        let Some(repo) = repo else {
-            not_started.push(FeedMarkdown::template(
-                &[
-                    "",
-                    ": no repository OneUptime AI can work in holds the code that declares it. Ask for the fix from its issue, where you pick the repository.",
-                ],
-                &[MarkdownArg::Text(store_name)],
-            ));
-            continue;
-        };
-
-        if !ai_enabled {
-            not_started.push(FeedMarkdown::template(
-                &[
-                    "",
-                    ": OneUptime AI is turned off for this project. Turn it on in Project Settings > AI.",
-                ],
-                &[MarkdownArg::Text(store_name)],
-            ));
-            continue;
-        }
-
-        if let Err(reason) = check_repo_readiness(&readiness, project_id, repo.id).await {
-            not_started.push(FeedMarkdown::template(
-                &["", ": ", ""],
-                &[MarkdownArg::Text(store_name), MarkdownArg::Text(&reason)],
-            ));
-            continue;
-        }
-
-        let prompt = format!(
-            "Fix Data Security issue \"{}\" on {} ({}).",
-            issue.title, store_name, store.kind
-        );
-        let task_context = json!({
-            "message": prompt,
-            "context": [],
-            "infrastructureFix": {
-                "issueIds": [issue.id.to_string()],
-                "storeName": store_name,
-                "storeKey": store.store_key,
-                "codeKind": declared.name,
-            }
-        });
-        match create_data_security_fix_run(
-            pool,
-            service,
-            project_id,
-            case_id,
-            repo.id,
-            "FixInfrastructureCode",
-            Some(issue.id),
-            task_context,
-        )
-        .await
-        {
-            Ok(run_id) => {
-                let _ = sqlx::query(
-                    r#"UPDATE "DataSecurityIssue" SET "codeFixTaskId" = $1, "updatedAt" = NOW()
-                       WHERE "_id" = $2 AND "projectId" = $3 AND "deletedAt" IS NULL"#,
-                )
-                .bind(run_id)
-                .bind(issue.id)
-                .bind(project_id)
-                .execute(pool)
-                .await;
-                started.push(FeedMarkdown::template(
-                    &["one pull request that fixes ", ", in the ", " code in ", ""],
-                    &[
-                        MarkdownArg::Text(store_name),
-                        MarkdownArg::Text(&declared.name),
-                        MarkdownArg::Text(&repo.display_name),
-                    ],
-                ));
-            }
-            Err(error) => {
-                not_started.push(FeedMarkdown::template(
-                    &["", ": ", ""],
-                    &[MarkdownArg::Text(store_name), MarkdownArg::Text(&error)],
-                ));
-            }
+            .await;
+        } else {
+            fix_standalone_store_issue(&ctx, issue, store, store_name, &mut out).await;
         }
     }
 
     let mut detail_sections: Vec<MarkdownText> = Vec::new();
-    if !not_started.is_empty() {
-        let args: Vec<MarkdownArg<'_>> = not_started.iter().map(MarkdownArg::Markdown).collect();
+    if !out.not_started.is_empty() {
+        let args: Vec<MarkdownArg<'_>> =
+            out.not_started.iter().map(MarkdownArg::Markdown).collect();
         let list = FeedMarkdown::bullet_list(&args, None);
         detail_sections.push(FeedMarkdown::template(
             &["Not asked for:\n", ""],
             &[MarkdownArg::Markdown(&list)],
         ));
     }
-    if !waiting.is_empty() {
-        let args: Vec<MarkdownArg<'_>> = waiting.iter().map(MarkdownArg::Markdown).collect();
+    if !out.waiting.is_empty() {
+        let args: Vec<MarkdownArg<'_>> = out.waiting.iter().map(MarkdownArg::Markdown).collect();
         let list = FeedMarkdown::bullet_list(&args, None);
         detail_sections.push(FeedMarkdown::template(
             &["Waiting for a person:\n", ""],
@@ -863,7 +926,7 @@ pub async fn fix_data_security_case(
         FeedMarkdown::join(&args, "\n\n")
     });
 
-    if started.is_empty() {
+    if out.started.is_empty() {
         return Ok(Some(PlaybookAiFixOutcome {
             is_succeeded: false,
             summary: FeedMarkdown::as_markdown(
@@ -873,7 +936,8 @@ pub async fn fix_data_security_case(
         }));
     }
 
-    let started_args: Vec<MarkdownArg<'_>> = started.iter().map(MarkdownArg::Markdown).collect();
+    let started_args: Vec<MarkdownArg<'_>> =
+        out.started.iter().map(MarkdownArg::Markdown).collect();
     let joined = FeedMarkdown::join(&started_args, "; ");
     Ok(Some(PlaybookAiFixOutcome {
         is_succeeded: true,

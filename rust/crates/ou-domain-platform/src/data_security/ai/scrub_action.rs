@@ -903,6 +903,175 @@ fn build_lane_change(
     }
 }
 
+async fn plan_metric_scrub_place(
+    deps: &ExecutorDeps,
+    ctx: &ScrubIssueContext<'_>,
+    finding: &CountedFinding,
+    finding_row: &TelemetryFindingRow,
+    target: &ScrubTarget,
+    service_id_str: Option<&str>,
+    place: ScrubPlace,
+) -> Result<Option<PlannedPlace>, String> {
+    let type_name = ctx
+        .namer
+        .name_of(&finding.data_type_id, finding.data_type_name.as_deref());
+    let metric_rule = match build_metric_scrub_rule(finding_row, target, &type_name) {
+        Ok(rule) => rule,
+        Err(DbError::BadData(_)) => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+
+    let mut metric_proof = None;
+    let mut metric_readers = None;
+    if let (Some(ch), Some(svc)) = (deps.clickhouse.as_ref(), service_id_str) {
+        let setup = scan_setup(&deps.pool, ctx.project_id, "", ctx.now)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(rec) = read_scrub_plan_finding_record(
+            &deps.pool,
+            ctx.project_id,
+            finding.id,
+            ctx.store_kind,
+            target.clone(),
+        )
+        .await
+        {
+            let pipeline_filters: Vec<MetricRuleFilter> = metric_rule
+                .filters
+                .iter()
+                .filter_map(|f| {
+                    to_pipeline_metric_filter(
+                        f.get("checkOn").and_then(Value::as_str).unwrap_or_default(),
+                        f.get("attributeKey").and_then(Value::as_str),
+                        f.get("conditionType")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default(),
+                        f.get("value").and_then(Value::as_str),
+                    )
+                })
+                .collect();
+            let combinator = if metric_rule.filter_condition == "Any" {
+                MetricFilterCombinator::Any
+            } else {
+                MetricFilterCombinator::All
+            };
+            let mut cache = ProofRowCache::default();
+            let outcome = prove_metric_scrub_rule(
+                ch,
+                &mut cache,
+                ctx.project_id,
+                &svc.to_lowercase(),
+                &metric_rule.attribute_key,
+                &pipeline_filters,
+                combinator,
+                &metric_rule.redact_replacement,
+                &ScrubProofFinding {
+                    finding_id: Some(&rec.finding_id),
+                    kind: &rec.kind,
+                    data_type_id: &rec.data_type_id,
+                    location: &rec.location,
+                    sample_records: &rec.sample_records,
+                    last_seen_at: rec.last_seen_at,
+                    is_found_by_model: rec.is_found_by_model,
+                },
+                &setup,
+                ctx.now,
+            )
+            .await;
+            if outcome.failure.is_none() && outcome.covers {
+                metric_proof = Some(outcome.proof);
+            }
+        }
+        metric_readers = find_metric_scrub_rule_readers(
+            &deps.pool,
+            Some(ch),
+            &deps.service,
+            ctx.project_id,
+            &svc.to_lowercase(),
+            &metric_rule.attribute_key,
+            &InteractionProps::root(),
+            ctx.now,
+        )
+        .await;
+    }
+
+    Ok(Some(PlannedPlace {
+        place,
+        attribute_key: None,
+        rule: None,
+        metric: Some(metric_rule),
+        metric_proof,
+        metric_readers,
+    }))
+}
+
+async fn populate_scrub_rule_readers_and_wait_reasons(
+    deps: &ExecutorDeps,
+    ctx: &ScrubIssueContext<'_>,
+    rules: &mut [MergedRule],
+    taken_back: &HashSet<String>,
+    service_id_str: Option<&str>,
+) {
+    let project_str = ctx.project_id.to_string();
+    let root = InteractionProps::root();
+    for entry in rules {
+        if entry.rule.signal == ScrubRuleSignal::Metric {
+            entry.rule.readers = entry.places.first().and_then(|p| p.metric_readers.clone());
+        } else {
+            let unique_types: HashSet<&str> = entry
+                .places
+                .iter()
+                .map(|p| p.place.data_type_id.as_str())
+                .collect();
+            let single_type =
+                (unique_types.len() == 1).then(|| entry.places[0].place.data_type_id.clone());
+            let known_keys: Vec<String> = entry
+                .places
+                .iter()
+                .filter_map(|p| p.attribute_key.clone())
+                .collect();
+            let reading = ScrubRuleReading {
+                signal: if entry.rule.signal == ScrubRuleSignal::Log {
+                    Signal::Log
+                } else {
+                    Signal::Trace
+                },
+                pattern_type: entry.rule.pattern_type.clone().unwrap_or_default(),
+                custom_regex: entry.rule.custom_regex.clone(),
+                scrub_action: entry.rule.scrub_action.clone(),
+                fields_to_scrub: entry.rule.fields_to_scrub.clone(),
+                service_id: entry.service_id.clone(),
+                data_type_id: single_type,
+                attribute_keys: entry.rule.attribute_keys.clone(),
+            };
+            let raw_readers = find_scrub_rule_readers_with_service(
+                &deps.service,
+                &deps.pool,
+                &root,
+                &project_str,
+                reading,
+                &known_keys,
+            )
+            .await;
+            if let Some((counts, se_loses)) = parse_reader_counts(&raw_readers) {
+                entry.rule.readers = Some(counts);
+                entry.rule.security_events_loses = se_loses;
+            }
+        }
+        let is_taken_back = entry
+            .places
+            .iter()
+            .any(|p| taken_back.contains(&place_key(&p.place.data_type_id, &p.place.location)));
+        let effective_svc = entry.service_id.as_deref().or(service_id_str);
+        entry.rule.wait_reasons = scrub_wait_reasons(
+            &entry.rule,
+            effective_svc,
+            is_taken_back,
+            ctx.store_kind == kind::TELEMETRY_SESSION_REPLAYS,
+        );
+    }
+}
+
 /// Plans `ScrubTelemetry` containment proposals for a telemetry issue (`ScrubTelemetryAction.plan`).
 pub async fn plan_scrub_telemetry(
     deps: &ExecutorDeps,
@@ -1018,99 +1187,20 @@ pub async fn plan_scrub_telemetry(
         };
 
         if target.signal == ScrubRuleSignal::Metric {
-            let type_name = ctx
-                .namer
-                .name_of(&finding.data_type_id, finding.data_type_name.as_deref());
-            let metric_rule = match build_metric_scrub_rule(&finding_row, &target, &type_name) {
-                Ok(rule) => rule,
-                Err(DbError::BadData(_)) => {
-                    unscrubbable += 1;
-                    continue;
-                }
-                Err(error) => return Err(error.to_string()),
-            };
-
-            let mut metric_proof = None;
-            let mut metric_readers = None;
-            if let (Some(ch), Some(svc)) = (deps.clickhouse.as_ref(), service_id_str.as_deref()) {
-                let setup = scan_setup(&deps.pool, ctx.project_id, "", ctx.now)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                if let Some(rec) = read_scrub_plan_finding_record(
-                    &deps.pool,
-                    ctx.project_id,
-                    finding.id,
-                    ctx.store_kind,
-                    target.clone(),
-                )
-                .await
-                {
-                    let pipeline_filters: Vec<MetricRuleFilter> = metric_rule
-                        .filters
-                        .iter()
-                        .filter_map(|f| {
-                            to_pipeline_metric_filter(
-                                f.get("checkOn").and_then(Value::as_str).unwrap_or_default(),
-                                f.get("attributeKey").and_then(Value::as_str),
-                                f.get("conditionType")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default(),
-                                f.get("value").and_then(Value::as_str),
-                            )
-                        })
-                        .collect();
-                    let combinator = if metric_rule.filter_condition == "Any" {
-                        MetricFilterCombinator::Any
-                    } else {
-                        MetricFilterCombinator::All
-                    };
-                    let mut cache = ProofRowCache::default();
-                    let outcome = prove_metric_scrub_rule(
-                        ch,
-                        &mut cache,
-                        ctx.project_id,
-                        &svc.to_lowercase(),
-                        &metric_rule.attribute_key,
-                        &pipeline_filters,
-                        combinator,
-                        &metric_rule.redact_replacement,
-                        &ScrubProofFinding {
-                            finding_id: Some(&rec.finding_id),
-                            kind: &rec.kind,
-                            data_type_id: &rec.data_type_id,
-                            location: &rec.location,
-                            sample_records: &rec.sample_records,
-                            last_seen_at: rec.last_seen_at,
-                            is_found_by_model: rec.is_found_by_model,
-                        },
-                        &setup,
-                        ctx.now,
-                    )
-                    .await;
-                    if outcome.failure.is_none() && outcome.covers {
-                        metric_proof = Some(outcome.proof);
-                    }
-                }
-                metric_readers = find_metric_scrub_rule_readers(
-                    &deps.pool,
-                    Some(ch),
-                    &deps.service,
-                    ctx.project_id,
-                    &svc.to_lowercase(),
-                    &metric_rule.attribute_key,
-                    &InteractionProps::root(),
-                    ctx.now,
-                )
-                .await;
-            }
-            planned.push(PlannedPlace {
+            match plan_metric_scrub_place(
+                deps,
+                ctx,
+                &finding,
+                &finding_row,
+                &target,
+                service_id_str.as_deref(),
                 place,
-                attribute_key: None,
-                rule: None,
-                metric: Some(metric_rule),
-                metric_proof,
-                metric_readers,
-            });
+            )
+            .await?
+            {
+                Some(entry) => planned.push(entry),
+                None => unscrubbable += 1,
+            }
             continue;
         }
 
@@ -1170,65 +1260,14 @@ pub async fn plan_scrub_telemetry(
     }
 
     let mut rules = merge_planned_places(ctx, planned);
-    let project_str = ctx.project_id.to_string();
-    let root = InteractionProps::root();
-
-    for entry in &mut rules {
-        if entry.rule.signal == ScrubRuleSignal::Metric {
-            entry.rule.readers = entry.places.first().and_then(|p| p.metric_readers.clone());
-        } else {
-            let unique_types: HashSet<&str> = entry
-                .places
-                .iter()
-                .map(|p| p.place.data_type_id.as_str())
-                .collect();
-            let single_type =
-                (unique_types.len() == 1).then(|| entry.places[0].place.data_type_id.clone());
-            let known_keys: Vec<String> = entry
-                .places
-                .iter()
-                .filter_map(|p| p.attribute_key.clone())
-                .collect();
-            let reading = ScrubRuleReading {
-                signal: if entry.rule.signal == ScrubRuleSignal::Log {
-                    Signal::Log
-                } else {
-                    Signal::Trace
-                },
-                pattern_type: entry.rule.pattern_type.clone().unwrap_or_default(),
-                custom_regex: entry.rule.custom_regex.clone(),
-                scrub_action: entry.rule.scrub_action.clone(),
-                fields_to_scrub: entry.rule.fields_to_scrub.clone(),
-                service_id: entry.service_id.clone(),
-                data_type_id: single_type,
-                attribute_keys: entry.rule.attribute_keys.clone(),
-            };
-            let raw_readers = find_scrub_rule_readers_with_service(
-                &deps.service,
-                &deps.pool,
-                &root,
-                &project_str,
-                reading,
-                &known_keys,
-            )
-            .await;
-            if let Some((counts, se_loses)) = parse_reader_counts(&raw_readers) {
-                entry.rule.readers = Some(counts);
-                entry.rule.security_events_loses = se_loses;
-            }
-        }
-        let is_taken_back = entry
-            .places
-            .iter()
-            .any(|p| taken_back.contains(&place_key(&p.place.data_type_id, &p.place.location)));
-        let effective_svc = entry.service_id.as_deref().or(service_id_str.as_deref());
-        entry.rule.wait_reasons = scrub_wait_reasons(
-            &entry.rule,
-            effective_svc,
-            is_taken_back,
-            ctx.store_kind == kind::TELEMETRY_SESSION_REPLAYS,
-        );
-    }
+    populate_scrub_rule_readers_and_wait_reasons(
+        deps,
+        ctx,
+        &mut rules,
+        &taken_back,
+        service_id_str.as_deref(),
+    )
+    .await;
 
     let all_places: Vec<ScrubPlace> = rules
         .iter()

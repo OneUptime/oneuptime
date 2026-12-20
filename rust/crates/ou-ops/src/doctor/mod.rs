@@ -417,20 +417,20 @@ fn stopped(code: i32, entry: Finding) -> Result<Checked, String> {
     Ok(Checked::Stopped(code, entry))
 }
 
-async fn check(
-    args: &DoctorArgs,
-    said: &mut Vec<String>,
-    console: &mut Console<'_>,
-    context: &mut DoctorContext<'_>,
-    hooks: &DoctorHooks<'_>,
-) -> Result<Checked, String> {
-    // 1. Validate option combinations and values.
+struct ValidatedDoctorOptions {
+    reference: Option<String>,
+    since: String,
+    show_logs: bool,
+    every_minutes: Option<u32>,
+}
+
+fn validate_doctor_options(args: &DoctorArgs) -> Result<ValidatedDoctorOptions, Box<Checked>> {
     let reference = match &args.reference {
         None => None,
         Some(given) => match reference_of(given) {
             Some(valid) => Some(valid),
             None => {
-                return stopped(
+                return Err(Box::new(Checked::Stopped(
                     2,
                     Finding::fix(
                         "doctor-option-invalid",
@@ -441,7 +441,7 @@ async fn check(
                         },
                         "Give the reference the error message shows, such as --reference 1a2b3c4d.",
                     ),
-                );
+                )));
             }
         },
     };
@@ -456,7 +456,7 @@ async fn check(
         Some(given) => match since_of(given) {
             Some(valid) => valid,
             None => {
-                return stopped(
+                return Err(Box::new(Checked::Stopped(
                     2,
                     Finding::fix(
                         "doctor-option-invalid",
@@ -467,7 +467,7 @@ async fn check(
                         },
                         "Give how far back to read, such as --since 30m, --since 6h or --since 2d, or a date, such as --since 2026-12-04.",
                     ),
-                );
+                )));
             }
         },
     };
@@ -477,19 +477,19 @@ async fn check(
         None => None,
         Some(given) => {
             if !args.report {
-                return stopped(
+                return Err(Box::new(Checked::Stopped(
                     2,
                     Finding::fix(
                         "doctor-option-invalid",
                         "--every says how often a schedule runs --report, so it goes with --report.",
                         "Give 5m, 10m, 15m, 30m or 1h, such as --report --every 15m, or leave --every out for a run by hand.",
                     ),
-                );
+                )));
             }
             match every_minutes_of(given) {
                 Some(mins) => Some(mins),
                 None => {
-                    return stopped(
+                    return Err(Box::new(Checked::Stopped(
                         2,
                         Finding::fix(
                             "doctor-option-invalid",
@@ -500,14 +500,14 @@ async fn check(
                             },
                             "Give 5m, 10m, 15m, 30m or 1h, such as --report --every 15m, or leave --every out for a run by hand.",
                         ),
-                    );
+                    )));
                 }
             }
         }
     };
 
     if args.fix && (args.json || args.quiet) {
-        return stopped(
+        return Err(Box::new(Checked::Stopped(
             2,
             Finding::fix(
                 "doctor-option-invalid",
@@ -517,10 +517,10 @@ async fn check(
                 ),
                 "Run npm run doctor -- --fix on its own, then check again.",
             ),
-        );
+        )));
     }
     if args.bundle && (args.json || args.quiet) {
-        return stopped(
+        return Err(Box::new(Checked::Stopped(
             2,
             Finding::fix(
                 "doctor-option-invalid",
@@ -530,8 +530,584 @@ async fn check(
                 ),
                 "Run npm run doctor -- --bundle on its own, and attach the archive it writes.",
             ),
-        );
+        )));
     }
+
+    Ok(ValidatedDoctorOptions {
+        reference,
+        since,
+        show_logs,
+        every_minutes,
+    })
+}
+
+#[derive(Default)]
+struct DockerCheckState {
+    docker_works: bool,
+    compose_services: Option<Vec<String>>,
+    service_names: Vec<String>,
+    running_services: Vec<String>,
+    healthy_services: Vec<String>,
+    containers_seen: Vec<Value>,
+    waiting_seen: Vec<(String, Vec<String>)>,
+    disk_is_low: bool,
+}
+
+fn collect_docker_and_disk_findings(
+    args: &DoctorArgs,
+    settings: &Settings,
+    env: &Environment,
+    raw: &str,
+    context: &DoctorContext<'_>,
+    hooks: &DoctorHooks<'_>,
+    findings: &mut Vec<Finding>,
+) -> DockerCheckState {
+    let mut state = DockerCheckState::default();
+    if args.after_start {
+        return state;
+    }
+
+    let (docker, daemon) = docker_findings_with_daemon(context.runner, &args.folder);
+    state.docker_works = daemon.is_some() && !docker.iter().any(|entry| entry.level == Level::Fix);
+    findings.extend(docker);
+    if let Some((ref daemon_info, _)) = daemon.as_ref().filter(|_| state.docker_works) {
+        let host_info = hooks.host.clone().unwrap_or_else(HostInfo::current);
+        findings.extend(docker_boot_findings(
+            context.runner,
+            daemon_info,
+            &host_info,
+            true,
+        ));
+    }
+    if state.docker_works {
+        let mut snapshot = services_snapshot(context.runner, &args.folder, env);
+        state.compose_services = snapshot.compose_services.clone();
+        findings.extend(snapshot.findings);
+
+        if !snapshot.service_names.is_empty() {
+            state.service_names = snapshot.service_names.clone();
+            state.running_services = snapshot.running_services.clone();
+            state.healthy_services = snapshot.healthy_services.clone();
+            state.containers_seen = snapshot.containers.clone();
+            state.waiting_seen = snapshot.waiting.clone();
+
+            let waiting_names: Vec<&str> = state
+                .waiting_seen
+                .iter()
+                .flat_map(|(_, others)| others.iter().map(String::as_str))
+                .collect();
+            let checked_services: Vec<String> = state
+                .service_names
+                .iter()
+                .filter(|s| !waiting_names.contains(&s.as_str()))
+                .cloned()
+                .collect();
+
+            findings.extend(container_run_findings(
+                context.runner,
+                &args.folder,
+                env,
+                &checked_services,
+                &state.containers_seen,
+                context.now,
+            ));
+
+            findings.extend(scale_tier_running_findings(
+                env,
+                &snapshot.services_output,
+                &state.containers_seen,
+                Some(context.runner),
+                &args.folder,
+            ));
+
+            let mut logs_once = |service: &str| -> Vec<String> {
+                if let Some(cached) = snapshot.logs_read.get(service) {
+                    return cached.clone();
+                }
+                let read = context.runner.run(
+                    &compose(
+                        &args.folder,
+                        env,
+                        &words(&["logs", "--no-color", "--tail", "200", service]),
+                    )
+                    .timeout(COMMAND_TIMEOUT),
+                );
+                let lines = if read.succeeded() {
+                    services::log_details_of(&services::log_lines_of(&read.stdout, 200))
+                } else {
+                    Vec::new()
+                };
+                snapshot
+                    .logs_read
+                    .insert(service.to_string(), lines.clone());
+                lines
+            };
+            findings.extend(encryption_secret_mismatch_findings(
+                &checked_services,
+                &state.containers_seen,
+                &mut logs_once,
+                &settings.trimmed("ENCRYPTION_SECRET_FILE"),
+            ));
+
+            findings.extend(probe_url_findings(raw, &state.containers_seen));
+        }
+    }
+    if let Some((_, ref root_dir)) = daemon.as_ref().filter(|_| state.docker_works) {
+        let root = root_dir.as_str();
+        let root_df = if root.is_empty() {
+            None
+        } else {
+            let res = context
+                .runner
+                .run(&Command::new("df", ["-Pk", root]).timeout(COMMAND_TIMEOUT));
+            res.succeeded()
+                .then(|| disk_entry_of(&res.stdout))
+                .flatten()
+        };
+        let root_disk_findings = match &root_df {
+            Some(disk) => root_disk_findings_of(disk.free_bytes, disk.total_bytes, root),
+            None => Vec::new(),
+        };
+        let volume_disks =
+            volume_disks_of(context.runner, &args.folder, env, &state.running_services);
+        let vol_findings = volume_disk_findings(
+            root_df.as_ref(),
+            root,
+            &volume_disks,
+            MINIMUM_FREE_DISK_TO_RUN_BYTES,
+        );
+        state.disk_is_low = root_disk_findings
+            .iter()
+            .chain(vol_findings.iter())
+            .any(|f| f.level == Level::Fix);
+        findings.extend(root_disk_findings);
+        findings.extend(vol_findings);
+    }
+    state
+}
+
+struct ServerCheckState {
+    host_is_an_address: bool,
+    public_url: Option<String>,
+    answer_json: Option<Value>,
+    address_proof: Option<String>,
+    are_scheduled_backups_on: Option<bool>,
+}
+
+async fn collect_ingress_and_server_findings(
+    args: &DoctorArgs,
+    settings: &Settings,
+    env: &Environment,
+    docker: &DockerCheckState,
+    context: &DoctorContext<'_>,
+    hooks: &DoctorHooks<'_>,
+    findings: &mut Vec<Finding>,
+) -> ServerCheckState {
+    let proxy_protocol = reads_proxy_protocol(settings.get(PROXY_PROTOCOL_SETTING));
+    let ingress = ingress_of(settings);
+    let ready = ask(&request(
+        reqwest::Method::GET,
+        format!("{}{READY_PATH}", ingress.url),
+        &ingress.host,
+        Vec::new(),
+    ))
+    .await;
+    let is_ready = matches!(&ready, Ok(answer) if answer.status == 200);
+    findings.push(ingress_finding(&ingress.url, &ready));
+
+    if is_ready {
+        if let Some(target) = otlp_grpc_target_of(settings) {
+            let otlp_answer = match hooks.ask_otlp_grpc {
+                Some(hook) => hook(target.address.clone(), target.port, proxy_protocol).await,
+                None => ask_otlp_grpc(&target.address, target.port, proxy_protocol).await,
+            };
+            findings.extend(otlp_grpc_findings(settings, &otlp_answer));
+        }
+    }
+
+    let host_is_an_address = !host_findings(settings)
+        .iter()
+        .any(|entry| entry.level == Level::Fix);
+    let public_url = host_is_an_address
+        .then(|| public_url_of(settings))
+        .flatten();
+    let secret = settings.trimmed("ONEUPTIME_SECRET");
+    let mut answer_json: Option<Value> = None;
+    let mut address_proof: Option<String> = None;
+    let mut are_scheduled_backups_on: Option<bool> = None;
+
+    if is_ready && !secret.is_empty() && !is_placeholder_value(&secret) {
+        let key = encode_cluster_key_header_value(&secret).unwrap_or_default();
+        let asked = ask(&request(
+            reqwest::Method::POST,
+            format!("{}{DOCTOR_PATH}", ingress.url),
+            &ingress.host,
+            vec![(CLUSTER_KEY_HEADER.to_string(), key)],
+        ))
+        .await;
+        let asked = without_findings_said(Some(asked), findings);
+        findings.extend(server_findings(
+            asked.as_ref(),
+            public_url.as_deref(),
+            &settings.trimmed("ONEUPTIME_SECRET_FILE"),
+        ));
+        if let Some(Ok(answer)) = &asked {
+            if answer.status == 200 {
+                if let Some(json) = &answer.json {
+                    address_proof = json
+                        .get("addressProof")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    are_scheduled_backups_on =
+                        json.get("areScheduledBackupsOn").and_then(Value::as_bool);
+                    findings.extend(products_findings(
+                        json.get("products"),
+                        public_url.as_deref(),
+                    ));
+                    answer_json = Some(json.clone());
+                }
+            }
+        }
+    } else if docker.docker_works && !is_ready {
+        let inside = if docker.running_services.iter().any(|s| s == APP_SERVICE) {
+            ask_the_app(context.runner, &args.folder, env)
+        } else {
+            None
+        };
+        let compose_words = ServerWords::compose(&settings.trimmed("ONEUPTIME_SECRET_FILE"));
+        match inside {
+            Some(AppAnswer::Answered { answer, .. })
+                if answer.status == 200 && answer.json.is_some() =>
+            {
+                let asked_ok: Asked = Ok(answer.clone());
+                findings.extend(server_findings_with_words(
+                    Some(&asked_ok),
+                    public_url.as_deref(),
+                    &compose_words,
+                ));
+                if let Some(json) = answer.json {
+                    findings.extend(products_findings(
+                        json.get("products"),
+                        public_url.as_deref(),
+                    ));
+                    answer_json = Some(json);
+                }
+            }
+            other => {
+                if let Some(AppAnswer::Skipped {
+                    key_file,
+                    key_file_error,
+                }) = &other
+                {
+                    let (msg, fix) = match (key_file, key_file_error) {
+                        (Some(file), Some(err)) => (
+                            format!(
+                                "OneUptime's app container could not read {file} (ONEUPTIME_SECRET_FILE: {err}), so the doctor cannot ask it how it is."
+                            ),
+                            compose_words.key_file_fix.clone(),
+                        ),
+                        (Some(file), None) => (
+                            format!(
+                                "The key in {file} (ONEUPTIME_SECRET_FILE) is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is."
+                            ),
+                            compose_words.key_file_fix.clone(),
+                        ),
+                        (None, _) => (
+                            compose_words.key_placeholder.clone(),
+                            compose_words.key_placeholder_fix.clone(),
+                        ),
+                    };
+                    findings.push(Finding::warn("server-key-placeholder", msg, fix));
+                } else if let Some(AppAnswer::Answered { answer, .. }) = &other {
+                    if answer.status == 404 {
+                        let asked_404: Asked = Ok(answer.clone());
+                        findings.extend(server_findings_with_words(
+                            Some(&asked_404),
+                            public_url.as_deref(),
+                            &compose_words,
+                        ));
+                    }
+                }
+                findings.extend(datastore_findings(
+                    context.runner,
+                    &args.folder,
+                    env,
+                    settings,
+                    &docker.service_names,
+                    &docker.healthy_services,
+                ));
+            }
+        }
+    }
+
+    ServerCheckState {
+        host_is_an_address,
+        public_url,
+        answer_json,
+        address_proof,
+        are_scheduled_backups_on,
+    }
+}
+
+struct DoctorCheckEnv<'a, 'ctx, 'hooks> {
+    args: &'a DoctorArgs,
+    settings: &'a Settings,
+    env: &'a Environment,
+    context: &'a DoctorContext<'ctx>,
+    hooks: &'a DoctorHooks<'hooks>,
+}
+
+async fn collect_public_reachability_and_tls_findings(
+    run: &DoctorCheckEnv<'_, '_, '_>,
+    docker: &DockerCheckState,
+    server: &ServerCheckState,
+    findings: &mut Vec<Finding>,
+) {
+    let args = run.args;
+    let settings = run.settings;
+    let env = run.env;
+    let context = run.context;
+    let hooks = run.hooks;
+    let raw_host = settings.trimmed("HOST");
+    if let (Some(proof), Some(ref pub_url)) = (server.address_proof.as_deref(), &server.public_url)
+    {
+        if !is_loopback_or_empty(&raw_host) {
+            let proof_url = format!("{pub_url}/status-page-api/custom-domain-readiness/{proof}");
+            let reached = match hooks.ask_public_proof {
+                Some(hook) => hook(proof_url).await,
+                None => {
+                    let req = request(reqwest::Method::GET, proof_url, &raw_host, Vec::new());
+                    ask_accepting_any_cert(&req).await
+                }
+            };
+            findings.extend(address_findings(pub_url, &reached));
+
+            let has_request_info = matches!(
+                &reached,
+                Ok(ans) if ans.status == 200 && ans.json.as_ref().and_then(|j| j.get("request")).is_some_and(Value::is_object)
+            );
+            let checked = if !args.after_start && has_request_info {
+                let resp = ask_address_check(settings).await;
+                address_check_findings(resp.as_ref(), pub_url)
+            } else {
+                Vec::new()
+            };
+            let checked_ids: Vec<&str> = checked.iter().filter_map(|e| e.id.as_deref()).collect();
+            for entry in proxy_findings(pub_url, &raw_host, &reached) {
+                if !entry
+                    .id
+                    .as_deref()
+                    .is_some_and(|id| checked_ids.contains(&id))
+                {
+                    findings.push(entry);
+                }
+            }
+            findings.extend(checked);
+        }
+    }
+
+    let (hostname, _) = split_host(&raw_host);
+    if settings.trimmed("PROVISION_SSL") == "true"
+        && server.host_is_an_address
+        && !hostname.is_empty()
+        && !is_loopback_or_empty(&raw_host)
+        && !is_ip_address(&hostname)
+    {
+        let trusted_ca =
+            trusted_ca_file_of(settings, &args.folder).and_then(|p| fs::read_to_string(p).ok());
+        let presented = match hooks.check_certificate {
+            Some(hook) => hook(hostname.clone(), 443, trusted_ca).await,
+            None => inspect_certificate(&hostname, 443, trusted_ca.as_deref()).await,
+        };
+        let needs_ssl_log = match &presented {
+            CertificateOutcome::Failed(_) => true,
+            CertificateOutcome::Presented(info) => !info.authorized,
+        };
+        let ssl_log = if docker.docker_works && needs_ssl_log {
+            let res = context.runner.run(
+                &compose(
+                    &args.folder,
+                    env,
+                    &words(&["logs", "--no-color", "--tail", "2000", APP_SERVICE]),
+                )
+                .timeout(COMMAND_TIMEOUT),
+            );
+            if res.succeeded() {
+                core_ssl_log_lines_of(&res.stdout, 2000)
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        findings.extend(certificate_findings(
+            &hostname,
+            &presented,
+            context.now,
+            &ssl_log,
+            &settings.trimmed("ACME_DIRECTORY_URL"),
+            &settings.trimmed("ACME_DNS_PROVIDER"),
+        ));
+    }
+}
+
+struct ReportAndRenderInputs<'a> {
+    args: &'a DoctorArgs,
+    options: &'a ValidatedDoctorOptions,
+    settings: &'a Settings,
+    env: &'a Environment,
+    raw: &'a str,
+    config_path: &'a Path,
+    config_changes: &'a [(String, String)],
+    docker: &'a DockerCheckState,
+    answer_json: Option<&'a Value>,
+    host: Option<&'a str>,
+    doctor_sched_mode: Option<DoctorScheduleMode>,
+}
+
+async fn report_and_render_doctor_outcome(
+    inputs: &ReportAndRenderInputs<'_>,
+    console: &mut Console<'_>,
+    context: &DoctorContext<'_>,
+    hooks: &DoctorHooks<'_>,
+    said: &mut Vec<String>,
+    findings: &mut Vec<Finding>,
+) -> bool {
+    let args = inputs.args;
+    let host_checks_body = if args.report {
+        let filtered: Vec<Finding> = findings
+            .iter()
+            .filter(|e| e.covers.is_empty())
+            .cloned()
+            .collect();
+        let exit_code = i32::from(filtered.iter().any(|e| e.level == Level::Fix));
+        let temp_ended = Ended {
+            findings: filtered,
+            answer: inputs.answer_json.cloned(),
+            host: inputs.host.map(str::to_string),
+            bundle_failed: false,
+        };
+        let report = report_of(args, context.now, &temp_ended, exit_code);
+        Some(host_checks_body_of(&report, inputs.options.every_minutes))
+    } else if inputs.doctor_sched_mode == Some(DoctorScheduleMode::Off)
+        && (args.after_start || args.fix)
+        && awaits_host_reports(inputs.answer_json)
+    {
+        Some(stopped_body_of())
+    } else {
+        None
+    };
+
+    if let Some(body) = host_checks_body {
+        let told = match hooks.send_host_checks {
+            Some(hook) => hook(body).await,
+            None => send_host_checks(inputs.settings, body).await,
+        };
+        if !told.told {
+            findings.push(Finding::new(
+                "host-checks-not-reported",
+                Level::Warn,
+                told.message.unwrap_or_else(|| {
+                    "OneUptime Health was not told what this run found.".to_string()
+                }),
+                told.fix,
+            ));
+        } else if args.report {
+            findings.push(Finding::note(
+                "host-checks-reported",
+                "OneUptime Health was told what this run found, and lists it under Seen from the host.",
+            ));
+        } else {
+            said.push(format!(
+                "  {OK} Checks: OneUptime Health no longer awaits the reports of npm run doctor -- --report: DOCTOR_SCHEDULE=off in {CONFIG_FILE}."
+            ));
+        }
+    }
+
+    let mut bundle_failed = false;
+    if !args.json && !args.quiet {
+        let extra_logs = if inputs.options.show_logs && inputs.docker.docker_works {
+            logs_section_of(
+                context.runner,
+                &args.folder,
+                inputs.env,
+                &inputs.options.since,
+                inputs.options.reference.as_deref(),
+            )
+        } else {
+            Vec::new()
+        };
+        render_human(args, findings, &extra_logs, said);
+
+        if !args.after_start && args.fix && inputs.docker.docker_works {
+            let fix_ctx = FixContext {
+                folder: &args.folder,
+                config_path: inputs.config_path,
+                env: inputs.env,
+                runner: context.runner,
+                raw_config: inputs.raw,
+                now: context.now,
+                service_names: &inputs.docker.service_names,
+                containers: &inputs.docker.containers_seen,
+                waiting: &inputs.docker.waiting_seen,
+                config_changes: inputs.config_changes,
+                disk_is_low: inputs.docker.disk_is_low,
+            };
+            let fixes = fixes_of(&fix_ctx);
+            make_fixes(
+                &fixes,
+                args.yes,
+                hooks.interactive,
+                context.runner,
+                &args.folder,
+                inputs.env,
+                console,
+                said,
+            );
+        }
+
+        if args.bundle {
+            let bundle_inputs = BundleInputs {
+                folder: &args.folder,
+                settings: inputs.settings,
+                raw_config: inputs.raw,
+                runner: context.runner,
+                env: inputs.env,
+                docker_works: inputs.docker.docker_works,
+                service_names: &inputs.docker.service_names,
+                running_services: &inputs.docker.running_services,
+                server_answer: inputs.answer_json,
+                said,
+                now: context.now,
+                hostname: hooks.hostname.as_deref(),
+            };
+            let mut bundle_lines = Vec::new();
+            if write_support_bundle(&bundle_inputs, &mut bundle_lines)
+                .await
+                .is_none()
+            {
+                bundle_failed = true;
+            }
+            said.extend(bundle_lines);
+        }
+    }
+
+    bundle_failed
+}
+
+async fn check(
+    args: &DoctorArgs,
+    said: &mut Vec<String>,
+    console: &mut Console<'_>,
+    context: &mut DoctorContext<'_>,
+    hooks: &DoctorHooks<'_>,
+) -> Result<Checked, String> {
+    // 1. Validate option combinations and values.
+    let options = match validate_doctor_options(args) {
+        Ok(options) => options,
+        Err(stopped_checked) => return Ok(*stopped_checked),
+    };
 
     if args.after_failure {
         said.push("npm start did not finish. Running npm run doctor to see why:".to_string());
@@ -602,277 +1178,34 @@ async fn check(
     }
 
     // 3. Docker, services, container runs, scale tiers, encryption mismatch, probe URLs, disks.
-    let mut docker_works = false;
-    let mut compose_services: Option<Vec<String>> = None;
-    let mut service_names: Vec<String> = Vec::new();
-    let mut running_services: Vec<String> = Vec::new();
-    let mut healthy_services: Vec<String> = Vec::new();
-    let mut containers_seen: Vec<Value> = Vec::new();
-    let mut waiting_seen: Vec<(String, Vec<String>)> = Vec::new();
-    let mut disk_is_low = false;
-
-    if !args.after_start {
-        let (docker, daemon) = docker_findings_with_daemon(context.runner, &args.folder);
-        docker_works = daemon.is_some() && !docker.iter().any(|entry| entry.level == Level::Fix);
-        findings.extend(docker);
-        if let Some((ref daemon_info, _)) = daemon.as_ref().filter(|_| docker_works) {
-            let host_info = hooks.host.clone().unwrap_or_else(HostInfo::current);
-            findings.extend(docker_boot_findings(
-                context.runner,
-                daemon_info,
-                &host_info,
-                true,
-            ));
-        }
-        if docker_works {
-            let mut snapshot = services_snapshot(context.runner, &args.folder, &env);
-            compose_services = snapshot.compose_services.clone();
-            findings.extend(snapshot.findings);
-
-            if !snapshot.service_names.is_empty() {
-                service_names = snapshot.service_names.clone();
-                running_services = snapshot.running_services.clone();
-                healthy_services = snapshot.healthy_services.clone();
-                containers_seen = snapshot.containers.clone();
-                waiting_seen = snapshot.waiting.clone();
-
-                let waiting_names: Vec<&str> = waiting_seen
-                    .iter()
-                    .flat_map(|(_, others)| others.iter().map(String::as_str))
-                    .collect();
-                let checked_services: Vec<String> = service_names
-                    .iter()
-                    .filter(|s| !waiting_names.contains(&s.as_str()))
-                    .cloned()
-                    .collect();
-
-                findings.extend(container_run_findings(
-                    context.runner,
-                    &args.folder,
-                    &env,
-                    &checked_services,
-                    &containers_seen,
-                    context.now,
-                ));
-
-                findings.extend(scale_tier_running_findings(
-                    &env,
-                    &snapshot.services_output,
-                    &containers_seen,
-                    Some(context.runner),
-                    &args.folder,
-                ));
-
-                let mut logs_once = |service: &str| -> Vec<String> {
-                    if let Some(cached) = snapshot.logs_read.get(service) {
-                        return cached.clone();
-                    }
-                    let read = context.runner.run(
-                        &compose(
-                            &args.folder,
-                            &env,
-                            &words(&["logs", "--no-color", "--tail", "200", service]),
-                        )
-                        .timeout(COMMAND_TIMEOUT),
-                    );
-                    let lines = if read.succeeded() {
-                        services::log_details_of(&services::log_lines_of(&read.stdout, 200))
-                    } else {
-                        Vec::new()
-                    };
-                    snapshot
-                        .logs_read
-                        .insert(service.to_string(), lines.clone());
-                    lines
-                };
-                findings.extend(encryption_secret_mismatch_findings(
-                    &checked_services,
-                    &containers_seen,
-                    &mut logs_once,
-                    &settings.trimmed("ENCRYPTION_SECRET_FILE"),
-                ));
-
-                findings.extend(probe_url_findings(&raw, &containers_seen));
-            }
-        }
-        if let Some((_, ref root_dir)) = daemon.as_ref().filter(|_| docker_works) {
-            let root = root_dir.as_str();
-            let root_df = if root.is_empty() {
-                None
-            } else {
-                let res = context
-                    .runner
-                    .run(&Command::new("df", ["-Pk", root]).timeout(COMMAND_TIMEOUT));
-                res.succeeded()
-                    .then(|| disk_entry_of(&res.stdout))
-                    .flatten()
-            };
-            let root_disk_findings = match &root_df {
-                Some(disk) => root_disk_findings_of(disk.free_bytes, disk.total_bytes, root),
-                None => Vec::new(),
-            };
-            let volume_disks =
-                volume_disks_of(context.runner, &args.folder, &env, &running_services);
-            let vol_findings = volume_disk_findings(
-                root_df.as_ref(),
-                root,
-                &volume_disks,
-                MINIMUM_FREE_DISK_TO_RUN_BYTES,
-            );
-            disk_is_low = root_disk_findings
-                .iter()
-                .chain(vol_findings.iter())
-                .any(|f| f.level == Level::Fix);
-            findings.extend(root_disk_findings);
-            findings.extend(vol_findings);
-        }
-    }
+    let docker = collect_docker_and_disk_findings(
+        args,
+        &settings,
+        &env,
+        &raw,
+        context,
+        hooks,
+        &mut findings,
+    );
 
     // 4. LOG_LEVEL notes using active Compose services.
     findings.extend(log_level_findings_for(
         &settings,
-        compose_services.as_deref(),
+        docker.compose_services.as_deref(),
         Some(&env_map),
     ));
 
     // 5. Ingress readiness, OTLP over gRPC, server health (or in-container fallback).
-    let proxy_protocol = reads_proxy_protocol(settings.get(PROXY_PROTOCOL_SETTING));
-    let ingress = ingress_of(&settings);
-    let ready = ask(&request(
-        reqwest::Method::GET,
-        format!("{}{READY_PATH}", ingress.url),
-        &ingress.host,
-        Vec::new(),
-    ))
+    let server = collect_ingress_and_server_findings(
+        args,
+        &settings,
+        &env,
+        &docker,
+        context,
+        hooks,
+        &mut findings,
+    )
     .await;
-    let is_ready = matches!(&ready, Ok(answer) if answer.status == 200);
-    findings.push(ingress_finding(&ingress.url, &ready));
-
-    if is_ready {
-        if let Some(target) = otlp_grpc_target_of(&settings) {
-            let otlp_answer = match hooks.ask_otlp_grpc {
-                Some(hook) => hook(target.address.clone(), target.port, proxy_protocol).await,
-                None => ask_otlp_grpc(&target.address, target.port, proxy_protocol).await,
-            };
-            findings.extend(otlp_grpc_findings(&settings, &otlp_answer));
-        }
-    }
-
-    let host_is_an_address = !host_findings(&settings)
-        .iter()
-        .any(|entry| entry.level == Level::Fix);
-    let public_url = host_is_an_address
-        .then(|| public_url_of(&settings))
-        .flatten();
-    let secret = settings.trimmed("ONEUPTIME_SECRET");
-    let mut answer_json: Option<Value> = None;
-    let mut address_proof: Option<String> = None;
-    let mut are_scheduled_backups_on: Option<bool> = None;
-
-    if is_ready && !secret.is_empty() && !is_placeholder_value(&secret) {
-        let key = encode_cluster_key_header_value(&secret).unwrap_or_default();
-        let asked = ask(&request(
-            reqwest::Method::POST,
-            format!("{}{DOCTOR_PATH}", ingress.url),
-            &ingress.host,
-            vec![(CLUSTER_KEY_HEADER.to_string(), key)],
-        ))
-        .await;
-        let asked = without_findings_said(Some(asked), &findings);
-        findings.extend(server_findings(
-            asked.as_ref(),
-            public_url.as_deref(),
-            &settings.trimmed("ONEUPTIME_SECRET_FILE"),
-        ));
-        if let Some(Ok(answer)) = &asked {
-            if answer.status == 200 {
-                if let Some(json) = &answer.json {
-                    address_proof = json
-                        .get("addressProof")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string);
-                    are_scheduled_backups_on =
-                        json.get("areScheduledBackupsOn").and_then(Value::as_bool);
-                    findings.extend(products_findings(
-                        json.get("products"),
-                        public_url.as_deref(),
-                    ));
-                    answer_json = Some(json.clone());
-                }
-            }
-        }
-    } else if docker_works && !is_ready {
-        let inside = if running_services.iter().any(|s| s == APP_SERVICE) {
-            ask_the_app(context.runner, &args.folder, &env)
-        } else {
-            None
-        };
-        let compose_words = ServerWords::compose(&settings.trimmed("ONEUPTIME_SECRET_FILE"));
-        match inside {
-            Some(AppAnswer::Answered { answer, .. })
-                if answer.status == 200 && answer.json.is_some() =>
-            {
-                let asked_ok: Asked = Ok(answer.clone());
-                findings.extend(server_findings_with_words(
-                    Some(&asked_ok),
-                    public_url.as_deref(),
-                    &compose_words,
-                ));
-                if let Some(json) = answer.json {
-                    findings.extend(products_findings(
-                        json.get("products"),
-                        public_url.as_deref(),
-                    ));
-                    answer_json = Some(json);
-                }
-            }
-            other => {
-                if let Some(AppAnswer::Skipped {
-                    key_file,
-                    key_file_error,
-                }) = &other
-                {
-                    let (msg, fix) = match (key_file, key_file_error) {
-                        (Some(file), Some(err)) => (
-                            format!(
-                                "OneUptime's app container could not read {file} (ONEUPTIME_SECRET_FILE: {err}), so the doctor cannot ask it how it is."
-                            ),
-                            compose_words.key_file_fix.clone(),
-                        ),
-                        (Some(file), None) => (
-                            format!(
-                                "The key in {file} (ONEUPTIME_SECRET_FILE) is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is."
-                            ),
-                            compose_words.key_file_fix.clone(),
-                        ),
-                        (None, _) => (
-                            compose_words.key_placeholder.clone(),
-                            compose_words.key_placeholder_fix.clone(),
-                        ),
-                    };
-                    findings.push(Finding::warn("server-key-placeholder", msg, fix));
-                } else if let Some(AppAnswer::Answered { answer, .. }) = &other {
-                    if answer.status == 404 {
-                        let asked_404: Asked = Ok(answer.clone());
-                        findings.extend(server_findings_with_words(
-                            Some(&asked_404),
-                            public_url.as_deref(),
-                            &compose_words,
-                        ));
-                    }
-                }
-                findings.extend(datastore_findings(
-                    context.runner,
-                    &args.folder,
-                    &env,
-                    &settings,
-                    &service_names,
-                    &healthy_services,
-                ));
-            }
-        }
-    }
 
     // 6. Backup and doctor schedules, and offsite backup check.
     let system_effects = SystemScheduleEffects::from_system(&env_map);
@@ -882,7 +1215,7 @@ async fn check(
         &settings,
         &env_map,
         args.after_start || args.fix,
-        are_scheduled_backups_on,
+        server.are_scheduled_backups_on,
         sched_effects,
     );
     said.extend(backups.lines);
@@ -898,7 +1231,7 @@ async fn check(
     said.extend(doctor_sched.lines);
     findings.extend(doctor_sched.findings);
 
-    if !args.after_start && docker_works && args.every.is_none() {
+    if !args.after_start && docker.docker_works && args.every.is_none() {
         if let Some(offsite_finding) =
             offsite_finding_of(&settings, &args.folder, context.runner, context.now).await
         {
@@ -907,210 +1240,42 @@ async fn check(
     }
 
     // 7. Public HOST reachability, proxy headers, server-side address check, TLS certificate.
-    let raw_host = settings.trimmed("HOST");
-    if let (Some(proof), Some(ref pub_url)) = (address_proof.as_deref(), &public_url) {
-        if !is_loopback_or_empty(&raw_host) {
-            let proof_url = format!("{pub_url}/status-page-api/custom-domain-readiness/{proof}");
-            let reached = match hooks.ask_public_proof {
-                Some(hook) => hook(proof_url).await,
-                None => {
-                    let req = request(reqwest::Method::GET, proof_url, &raw_host, Vec::new());
-                    ask_accepting_any_cert(&req).await
-                }
-            };
-            findings.extend(address_findings(pub_url, &reached));
-
-            let has_request_info = matches!(
-                &reached,
-                Ok(ans) if ans.status == 200 && ans.json.as_ref().and_then(|j| j.get("request")).is_some_and(Value::is_object)
-            );
-            let checked = if !args.after_start && has_request_info {
-                let resp = ask_address_check(&settings).await;
-                address_check_findings(resp.as_ref(), pub_url)
-            } else {
-                Vec::new()
-            };
-            let checked_ids: Vec<&str> = checked.iter().filter_map(|e| e.id.as_deref()).collect();
-            for entry in proxy_findings(pub_url, &raw_host, &reached) {
-                if !entry
-                    .id
-                    .as_deref()
-                    .is_some_and(|id| checked_ids.contains(&id))
-                {
-                    findings.push(entry);
-                }
-            }
-            findings.extend(checked);
-        }
-    }
-
-    let (hostname, _) = split_host(&raw_host);
-    if settings.trimmed("PROVISION_SSL") == "true"
-        && host_is_an_address
-        && !hostname.is_empty()
-        && !is_loopback_or_empty(&raw_host)
-        && !is_ip_address(&hostname)
-    {
-        let trusted_ca =
-            trusted_ca_file_of(&settings, &args.folder).and_then(|p| fs::read_to_string(p).ok());
-        let presented = match hooks.check_certificate {
-            Some(hook) => hook(hostname.clone(), 443, trusted_ca).await,
-            None => inspect_certificate(&hostname, 443, trusted_ca.as_deref()).await,
-        };
-        let needs_ssl_log = match &presented {
-            CertificateOutcome::Failed(_) => true,
-            CertificateOutcome::Presented(info) => !info.authorized,
-        };
-        let ssl_log = if docker_works && needs_ssl_log {
-            let res = context.runner.run(
-                &compose(
-                    &args.folder,
-                    &env,
-                    &words(&["logs", "--no-color", "--tail", "2000", APP_SERVICE]),
-                )
-                .timeout(COMMAND_TIMEOUT),
-            );
-            if res.succeeded() {
-                core_ssl_log_lines_of(&res.stdout, 2000)
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
-        };
-        findings.extend(certificate_findings(
-            &hostname,
-            &presented,
-            context.now,
-            &ssl_log,
-            &settings.trimmed("ACME_DIRECTORY_URL"),
-            &settings.trimmed("ACME_DNS_PROVIDER"),
-        ));
-    }
-
-    // 8. --report / stopped notice to OneUptime Health.
-    let host_checks_body = if args.report {
-        let filtered: Vec<Finding> = findings
-            .iter()
-            .filter(|e| e.covers.is_empty())
-            .cloned()
-            .collect();
-        let exit_code = i32::from(filtered.iter().any(|e| e.level == Level::Fix));
-        let temp_ended = Ended {
-            findings: filtered,
-            answer: answer_json.clone(),
-            host: host.clone(),
-            bundle_failed: false,
-        };
-        let report = report_of(args, context.now, &temp_ended, exit_code);
-        Some(host_checks_body_of(&report, every_minutes))
-    } else if doctor_sched.mode == Some(DoctorScheduleMode::Off)
-        && (args.after_start || args.fix)
-        && awaits_host_reports(answer_json.as_ref())
-    {
-        Some(stopped_body_of())
-    } else {
-        None
+    let check_env = DoctorCheckEnv {
+        args,
+        settings: &settings,
+        env: &env,
+        context,
+        hooks,
     };
+    collect_public_reachability_and_tls_findings(&check_env, &docker, &server, &mut findings).await;
 
-    if let Some(body) = host_checks_body {
-        let told = match hooks.send_host_checks {
-            Some(hook) => hook(body).await,
-            None => send_host_checks(&settings, body).await,
-        };
-        if !told.told {
-            findings.push(Finding::new(
-                "host-checks-not-reported",
-                Level::Warn,
-                told.message.unwrap_or_else(|| {
-                    "OneUptime Health was not told what this run found.".to_string()
-                }),
-                told.fix,
-            ));
-        } else if args.report {
-            findings.push(Finding::note(
-                "host-checks-reported",
-                "OneUptime Health was told what this run found, and lists it under Seen from the host.",
-            ));
-        } else {
-            said.push(format!(
-                "  {OK} Checks: OneUptime Health no longer awaits the reports of npm run doctor -- --report: DOCTOR_SCHEDULE=off in {CONFIG_FILE}."
-            ));
-        }
-    }
-
-    // 9. Human output, --logs, --after-failure, --fix follow-up actions, --bundle.
-    let mut bundle_failed = false;
-    if !args.json && !args.quiet {
-        let extra_logs = if show_logs && docker_works {
-            logs_section_of(
-                context.runner,
-                &args.folder,
-                &env,
-                &since,
-                reference.as_deref(),
-            )
-        } else {
-            Vec::new()
-        };
-        render_human(args, &findings, &extra_logs, said);
-
-        if !args.after_start && args.fix && docker_works {
-            let fix_ctx = FixContext {
-                folder: &args.folder,
-                config_path: &config_path,
-                env: &env,
-                runner: context.runner,
-                raw_config: &raw,
-                now: context.now,
-                service_names: &service_names,
-                containers: &containers_seen,
-                waiting: &waiting_seen,
-                config_changes: &config_changes,
-                disk_is_low,
-            };
-            let fixes = fixes_of(&fix_ctx);
-            make_fixes(
-                &fixes,
-                args.yes,
-                hooks.interactive,
-                context.runner,
-                &args.folder,
-                &env,
-                console,
-                said,
-            );
-        }
-
-        if args.bundle {
-            let bundle_inputs = BundleInputs {
-                folder: &args.folder,
-                settings: &settings,
-                raw_config: &raw,
-                runner: context.runner,
-                env: &env,
-                docker_works,
-                service_names: &service_names,
-                running_services: &running_services,
-                server_answer: answer_json.as_ref(),
-                said,
-                now: context.now,
-                hostname: hooks.hostname.as_deref(),
-            };
-            let mut bundle_lines = Vec::new();
-            if write_support_bundle(&bundle_inputs, &mut bundle_lines)
-                .await
-                .is_none()
-            {
-                bundle_failed = true;
-            }
-            said.extend(bundle_lines);
-        }
-    }
+    // 8-9. --report / stopped notice to OneUptime Health, human output, --logs, --fix, --bundle.
+    let report_inputs = ReportAndRenderInputs {
+        args,
+        options: &options,
+        settings: &settings,
+        env: &env,
+        raw: &raw,
+        config_path: &config_path,
+        config_changes: &config_changes,
+        docker: &docker,
+        answer_json: server.answer_json.as_ref(),
+        host: host.as_deref(),
+        doctor_sched_mode: doctor_sched.mode,
+    };
+    let bundle_failed = report_and_render_doctor_outcome(
+        &report_inputs,
+        console,
+        context,
+        hooks,
+        said,
+        &mut findings,
+    )
+    .await;
 
     Ok(Checked::Done(Ended {
         findings,
-        answer: answer_json,
+        answer: server.answer_json,
         host,
         bundle_failed,
     }))
