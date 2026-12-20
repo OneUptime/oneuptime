@@ -9,14 +9,24 @@ use axum::http::{Request, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router};
 use http_body_util::BodyExt as _;
+use ou_config::EnvSource;
 use ou_runbook::{
-    build_metrics_router, CodeFixBackendClient, RunnerCapabilitySet, RunnerMetricsState,
+    build_metrics_router, poll_code_fix_work_once, run_claimed_job_lifecycle, ClaimedRunnerJob,
+    CodeFixBackendClient, RunbookStepType, RunnerCapabilitySet, RunnerConfig, RunnerHeartbeatReply,
+    RunnerIngestClient, RunnerJobOrigin, RunnerMetricsState, RunnerOtlpExporter, RunnerStanding,
+    RunnerStepExecutor,
+};
+use ou_runtime::app_metrics::automation::{
+    RUNNER_JOB_ACTIVE, RUNNER_JOB_COUNT, RUNNER_JOB_DURATION,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::Duration;
+use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tower::ServiceExt as _;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -215,5 +225,216 @@ async fn the_runner_is_live_at_once_and_ready_as_nodes_runner_is() -> TestResult
 
     // Live whatever the heartbeats say.
     assert_eq!(get(&router, "/status/live").await?.0, StatusCode::OK);
+    Ok(())
+}
+
+#[tokio::test]
+async fn runner_jobs_record_count_duration_and_active_across_prometheus_and_otlp() -> TestResult {
+    // 1. Mock OneUptime ingest + code-fix server.
+    let pending_calls: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
+    let pending_for_route = pending_calls.clone();
+    let mock_server = Router::new()
+        .route(
+            "/api/ai-agent-task/get-pending-task",
+            post(move || {
+                let calls = pending_for_route.clone();
+                async move {
+                    let mut n = calls.lock();
+                    *n += 1;
+                    if *n == 1 {
+                        // First poll: empty queue -> must record no code_fix metrics.
+                        (StatusCode::OK, Json(json!({ "task": null })))
+                    } else {
+                        // Second poll: unknown task type -> records error outcome cleanly.
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "task": {
+                                    "id": Uuid::new_v4().to_string(),
+                                    "projectId": Uuid::new_v4().to_string(),
+                                    "taskType": "UnknownMetricsTestType"
+                                }
+                            })),
+                        )
+                    }
+                }
+            }),
+        )
+        .fallback(|| async {
+            (
+                StatusCode::OK,
+                Json(json!({ "accepted": true, "ok": true, "status": "ok" })),
+            )
+        });
+    let server_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let server_url = format!("http://{}", server_listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(server_listener, mock_server).await;
+    });
+
+    // 2. Mock OTLP metrics collector.
+    let otlp_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let otlp_for_route = otlp_bodies.clone();
+    let otlp_app = Router::new().route(
+        "/v1/metrics",
+        post(move |Json(body): Json<Value>| {
+            let bodies = otlp_for_route.clone();
+            async move {
+                bodies.lock().push(body);
+                StatusCode::OK
+            }
+        }),
+    );
+    let otlp_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let otlp_url = format!("http://{}", otlp_listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(otlp_listener, otlp_app).await;
+    });
+
+    let temp = TempDir::new()?;
+    let mut env = EnvSource::new();
+    env.set("ONEUPTIME_URL", &server_url);
+    env.set("ONEUPTIME_RUNNER_ID", Uuid::new_v4().to_string());
+    env.set("ONEUPTIME_RUNNER_KEY", "runner-metrics-key");
+    env.set("OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT", &otlp_url);
+    env.set("OPENTELEMETRY_EXPORTER_OTLP_HEADERS", "none");
+    env.set("TMPDIR", temp.path().display().to_string());
+    let cfg = RunnerConfig::from_env(&env)?;
+    let (roots, _) = cfg.trust_roots();
+    let ingest = RunnerIngestClient::new(&server_url, Uuid::new_v4(), "runner-metrics-key")?;
+    let executor = RunnerStepExecutor::new(cfg.clone(), "runner-metrics-key");
+
+    let ok_attrs = [
+        ("job.kind", "runbook"),
+        ("job.subtype", "Bash"),
+        ("outcome", "success"),
+    ];
+    let fail_attrs = [
+        ("job.kind", "runbook"),
+        ("job.subtype", "Kubectl"),
+        ("outcome", "failed"),
+    ];
+    let code_fix_err_attrs = [
+        ("job.kind", "code_fix"),
+        ("job.subtype", "UnknownMetricsTestType"),
+        ("outcome", "error"),
+    ];
+
+    let ok_before = RUNNER_JOB_COUNT.sum_of(&ok_attrs);
+    let ok_dur_before = RUNNER_JOB_DURATION.count_of(&ok_attrs);
+    let fail_before = RUNNER_JOB_COUNT.sum_of(&fail_attrs);
+    let cf_before = RUNNER_JOB_COUNT.sum_of(&code_fix_err_attrs);
+
+    // Run a succeeding Bash runbook job.
+    let bash_job = ClaimedRunnerJob {
+        job_id: Uuid::new_v4(),
+        runbook_execution_id: None,
+        origin: RunnerJobOrigin::Runbook,
+        step_id: "step-ok".to_string(),
+        step_type: RunbookStepType::Bash,
+        script: "echo runner-metric-ok".to_string(),
+        timeout_in_ms: 5_000,
+        payload: json!({}),
+        credential: None,
+        inputs: json!({}),
+        trigger: None,
+        lease_expires_at: None,
+        secret_values: Vec::new(),
+    };
+    assert!(
+        run_claimed_job_lifecycle(&ingest, &executor, bash_job, Duration::from_secs(10)).await?
+    );
+
+    // Run a failing Kubectl runbook job (missing required kubectl instructions).
+    let kubectl_job = ClaimedRunnerJob {
+        job_id: Uuid::new_v4(),
+        runbook_execution_id: None,
+        origin: RunnerJobOrigin::Runbook,
+        step_id: "step-fail".to_string(),
+        step_type: RunbookStepType::Kubectl,
+        script: String::new(),
+        timeout_in_ms: 5_000,
+        payload: json!({}),
+        credential: None,
+        inputs: json!({}),
+        trigger: None,
+        lease_expires_at: None,
+        secret_values: Vec::new(),
+    };
+    assert!(
+        run_claimed_job_lifecycle(&ingest, &executor, kubectl_job, Duration::from_secs(10)).await?
+    );
+
+    // Empty code-fix poll records nothing; claimed unknown-type task records error outcome.
+    let code_fix_client = CodeFixBackendClient::new(&server_url, "agent-1", "key-1")?;
+    let standing = RunnerStanding::new(&cfg);
+    standing.note_heartbeat(&RunnerHeartbeatReply {
+        capabilities: Some(TAKES_CODE_FIXES),
+        is_global_runner: Some(false),
+        raised_log_level: None,
+    });
+    assert!(poll_code_fix_work_once(&code_fix_client, &cfg, &standing)
+        .await?
+        .is_none());
+    let cf_outcome = poll_code_fix_work_once(&code_fix_client, &cfg, &standing)
+        .await?
+        .ok_or("expected claimed code-fix task outcome")?;
+    assert_eq!(cf_outcome.reported_status, "Error");
+
+    // Verify in-process metrics (counts, histograms, and balanced active gauges).
+    assert_eq!(RUNNER_JOB_COUNT.sum_of(&ok_attrs), ok_before + 1.0);
+    assert_eq!(RUNNER_JOB_DURATION.count_of(&ok_attrs), ok_dur_before + 1);
+    assert_eq!(RUNNER_JOB_COUNT.sum_of(&fail_attrs), fail_before + 1.0);
+    assert_eq!(
+        RUNNER_JOB_COUNT.sum_of(&code_fix_err_attrs),
+        cf_before + 1.0
+    );
+    assert_eq!(RUNNER_JOB_ACTIVE.sum_of(&[("job.kind", "runbook")]), 0.0);
+    assert_eq!(RUNNER_JOB_ACTIVE.sum_of(&[("job.kind", "code_fix")]), 0.0);
+
+    // Verify Prometheus `/metrics` exposition includes all 3 metrics.
+    let metrics_state = Arc::new(RunnerMetricsState::new(TAKES_CODE_FIXES, None));
+    let router = build_metrics_router(metrics_state.clone());
+    let (status, prom) = get(&router, "/metrics").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        prom.contains("oneuptime_runner_job_count_total{job_kind=\"runbook\",job_subtype=\"Bash\",outcome=\"success\"}"),
+        "{prom}"
+    );
+    assert!(
+        prom.contains("oneuptime_runner_job_count_total{job_kind=\"code_fix\",job_subtype=\"UnknownMetricsTestType\",outcome=\"error\"}"),
+        "{prom}"
+    );
+    assert!(
+        prom.contains("oneuptime_runner_job_duration_count{"),
+        "{prom}"
+    );
+    assert!(
+        prom.contains("oneuptime_runner_job_active{job_kind=\"runbook\"} 0"),
+        "{prom}"
+    );
+
+    // Verify OTLP `/v1/metrics` export carries all 3 metrics.
+    let exporter = RunnerOtlpExporter::from_config(&cfg, &roots).ok_or("expected OTLP exporter")?;
+    exporter.export_metrics_once(&metrics_state, 5.0).await?;
+    let bodies = otlp_bodies.lock();
+    assert_eq!(bodies.len(), 1);
+    let metrics_arr = bodies[0]["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
+        .as_array()
+        .ok_or("missing scopeMetrics.metrics array")?;
+    let names: Vec<&str> = metrics_arr
+        .iter()
+        .filter_map(|m| m["name"].as_str())
+        .collect();
+    for expected in [
+        "oneuptime.runner.job.count",
+        "oneuptime.runner.job.duration",
+        "oneuptime.runner.job.active",
+    ] {
+        assert!(
+            names.contains(&expected),
+            "expected {expected} in OTLP export, got {names:?}"
+        );
+    }
     Ok(())
 }
