@@ -10,17 +10,14 @@
 //! `ProbeService.create` / `updateOneById` make them, with the hooks a crate
 //! registers for `Probe`.
 
-use crate::claimed_monitor::{
-    derive_probe_monitor_steps, monitor_for_probe, read_test_steps, ClaimedMonitorRow,
-    PROBE_MONITOR_STEPS_VERSION,
-};
+use crate::claimed_monitor::{monitor_for_probe, read_test_steps, ClaimedMonitorRow};
 use crate::criteria::stored_id;
 use crate::monitor_keys::KeySecrets;
 use crate::network_device_hydration::hydrate_network_device_monitors;
 use crate::probe_extras::{pending_work_feature, ProbeAuthCache, ProbePendingWorkHints};
 use crate::probe_secrets::{
-    load_project_all_monitor_secrets, load_secrets_for_monitors, populate_secrets_in_monitor_steps,
-    steps_reference_secrets, MonitorSecretCache,
+    load_secrets_for_monitors, populate_secrets_in_monitor_steps, steps_reference_secrets,
+    MonitorSecretCache,
 };
 use crate::probe_step_gate::{
     is_capability_declared, keep_steps_from_probes_too_old, probe_capability, ItemForProbeKind,
@@ -41,6 +38,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
+
+mod tests_and_scheduling;
 
 /// The most monitor probes one claim hands out (`MAX_MONITOR_PROBES_PER_CLAIM`).
 pub const MAX_MONITOR_PROBES_PER_CLAIM: i64 = 5000;
@@ -375,16 +374,16 @@ pub fn canonical_address(address: &str) -> Option<String> {
 }
 
 /// The time as Node's `Date` holds it: whole milliseconds.
-fn now_in_ms() -> DateTime<Utc> {
+pub(super) fn now_in_ms() -> DateTime<Utc> {
     let now = Utc::now();
     DateTime::from_timestamp_millis(now.timestamp_millis()).unwrap_or(now)
 }
 
-fn parse_id(text: &str) -> Option<Uuid> {
+pub(super) fn parse_id(text: &str) -> Option<Uuid> {
     Uuid::parse_str(text.trim()).ok()
 }
 
-fn active_statuses() -> Vec<String> {
+pub(super) fn active_statuses() -> Vec<String> {
     ACTIVE_SUBSCRIPTION_STATUSES
         .iter()
         .map(ToString::to_string)
@@ -393,7 +392,7 @@ fn active_statuses() -> Vec<String> {
 
 /// Whether `mp` (a `MonitorProbe`, with its monitor `m` and project `p`) may
 /// be probed now (`MonitorProbeService.getProbeableSql`).
-fn probeable_sql(statuses: &str) -> String {
+pub(super) fn probeable_sql(statuses: &str) -> String {
     [
         r#"mp."deletedAt" IS NULL"#.to_string(),
         r#"m."isArchived" = false"#.to_string(),
@@ -415,7 +414,7 @@ fn probeable_sql(statuses: &str) -> String {
 
 /// Whether `nd` (a `NetworkDevice`, with its project `p` and probe `pr`) may
 /// be polled now (`NetworkDeviceService.getPollableSql`).
-fn pollable_sql(statuses: &str) -> String {
+pub(super) fn pollable_sql(statuses: &str) -> String {
     [
         r#"nd."isPollingEnabled" = true"#.to_string(),
         r#"nd."deletedAt" IS NULL"#.to_string(),
@@ -667,7 +666,7 @@ fn claim_statement(limits_synthetic: bool) -> String {
 
 /// Sets aside the due rows the claim stepped over that nothing may probe now,
 /// and makes due the rows that have no next check (`setAsideUnprobeable`).
-fn set_aside_statement() -> String {
+pub(super) fn set_aside_statement() -> String {
     format!(
         r#"
         WITH "steppedOver" AS (
@@ -729,7 +728,7 @@ fn set_aside_statement() -> String {
 
 /// When the next monitor the probe may be handed comes due after `$2`
 /// (`getNextProbeDueAt` through `getClaimNextDueStatement`).
-fn next_due_statement() -> String {
+pub(super) fn next_due_statement() -> String {
     let from = r#""MonitorProbe" mp
             INNER JOIN "Monitor" m ON mp."monitorId" = m."_id"
             INNER JOIN "Project" p ON mp."projectId" = p."_id""#;
@@ -801,7 +800,7 @@ impl ProbeMonitorStepsPace {
 
 /// A claimed row of the claim's answer.
 #[derive(Debug)]
-struct ClaimedRow {
+pub(super) struct ClaimedRow {
     id: Uuid,
     due_at: Option<DateTime<Utc>>,
     monitoring_interval: Option<String>,
@@ -1400,546 +1399,6 @@ impl PgProbeStore {
         }
         Ok(())
     }
-
-    /// The steps of each claimed monitor (`attachMonitorStepsToClaimedRows`):
-    /// the probe steps it keeps when this release made them, else its stored
-    /// steps, from which the probe steps are made and kept (paced, and only on
-    /// the row version they were read from).
-    async fn monitor_steps_of(
-        &self,
-        claimed: &[ClaimedRow],
-    ) -> Result<HashMap<Uuid, Value>, ProbeStoreError> {
-        let ids: Vec<Uuid> = claimed
-            .iter()
-            .map(|row| row.monitor_id)
-            .collect::<HashSet<Uuid>>()
-            .into_iter()
-            .collect();
-        let mut steps = HashMap::new();
-        if ids.is_empty() {
-            return Ok(steps);
-        }
-        let ready = r#"(m."probeMonitorSteps" IS NOT NULL AND m."probeMonitorStepsVersion" = $2)"#;
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT m."_id" AS "monitorId",
-                 CASE WHEN {ready} THEN m."probeMonitorSteps" END AS "probeMonitorSteps",
-                 CASE WHEN {ready} THEN NULL ELSE m."monitorSteps" END AS "monitorSteps",
-                 CASE WHEN {ready} THEN NULL ELSE m."monitorType" END AS "monitorType",
-                 CASE WHEN {ready} THEN NULL ELSE m.xmin::text END AS "rowVersion",
-                 CASE WHEN {ready} THEN NULL ELSE m."probeMonitorStepsVersion" END AS "probeMonitorStepsVersion"
-               FROM "Monitor" m
-               WHERE m."_id" = ANY($1::uuid[])"#
-        )))
-        .bind(&ids)
-        .bind(PROBE_MONITOR_STEPS_VERSION)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut to_make: Vec<(Uuid, String, Value, Option<String>)> = Vec::new();
-        for row in rows {
-            let monitor_id: Uuid = row.try_get("monitorId")?;
-            if let Some(kept) = row.try_get::<Option<Value>, _>("probeMonitorSteps")? {
-                steps.insert(monitor_id, kept);
-                continue;
-            }
-            let stored: Option<Value> = row.try_get("monitorSteps")?;
-            steps.insert(monitor_id, stored.clone().unwrap_or(Value::Null));
-            let made_by_newer_release = row
-                .try_get::<Option<i32>, _>("probeMonitorStepsVersion")?
-                .is_some_and(|version| version > PROBE_MONITOR_STEPS_VERSION);
-            let row_version: Option<String> = row.try_get("rowVersion")?;
-            if let (false, Some(row_version), Some(stored)) =
-                (made_by_newer_release, row_version, stored)
-            {
-                to_make.push((monitor_id, row_version, stored, row.try_get("monitorType")?));
-            }
-        }
-
-        let paced = self.steps_pace.take(to_make.len());
-        let mut to_keep: Vec<(Uuid, String, Value)> = Vec::new();
-        for (monitor_id, row_version, stored, monitor_type) in to_make.into_iter().take(paced) {
-            if let Some(derived) = derive_probe_monitor_steps(&stored, monitor_type.as_deref()) {
-                steps.insert(monitor_id, derived.clone());
-                to_keep.push((monitor_id, row_version, derived));
-            }
-        }
-        if let Err(err) = self.keep_probe_monitor_steps(&to_keep).await {
-            tracing::error!(
-                error = %err,
-                "claimMonitorProbesForProbing: could not keep the probe steps made for {} claimed monitor(s); the next claim of each makes them again.",
-                to_keep.len()
-            );
-        }
-        Ok(steps)
-    }
-
-    /// Keeps the probe steps made for claimed monitors on the row version they
-    /// were made from (`keepProbeMonitorSteps`); answers how many were kept.
-    pub async fn keep_probe_monitor_steps(
-        &self,
-        to_keep: &[(Uuid, String, Value)],
-    ) -> Result<u64, ProbeStoreError> {
-        if to_keep.is_empty() {
-            return Ok(0);
-        }
-        let ids: Vec<Uuid> = to_keep.iter().map(|(id, _, _)| *id).collect();
-        let versions: Vec<String> = to_keep
-            .iter()
-            .map(|(_, version, _)| version.clone())
-            .collect();
-        let steps: Vec<String> = to_keep
-            .iter()
-            .map(|(_, _, steps)| steps.to_string())
-            .collect();
-        let done = sqlx::query(
-            r#"WITH "candidate" AS (
-                 SELECT * FROM unnest($1::uuid[], $2::text[], $3::text[])
-                   AS c("monitorId", "rowVersion", "probeMonitorSteps")
-               ),
-               "locked" AS (
-                 SELECT m."_id", c."probeMonitorSteps"
-                 FROM "candidate" c
-                 JOIN "Monitor" m ON m."_id" = c."monitorId"
-                 WHERE m.xmin::text = c."rowVersion"
-                   AND (
-                     m."probeMonitorSteps" IS NULL
-                     OR m."probeMonitorStepsVersion" IS NULL
-                     OR m."probeMonitorStepsVersion" < $4
-                   )
-                 FOR NO KEY UPDATE OF m SKIP LOCKED
-               )
-               UPDATE "Monitor" AS m
-               SET "probeMonitorSteps" = l."probeMonitorSteps"::jsonb,
-                 "probeMonitorStepsVersion" = $4
-               FROM "locked" l
-               WHERE m."_id" = l."_id""#,
-        )
-        .bind(ids)
-        .bind(versions)
-        .bind(steps)
-        .bind(PROBE_MONITOR_STEPS_VERSION)
-        .execute(&self.pool)
-        .await?;
-        Ok(done.rows_affected())
-    }
-
-    /// Writes the next run of claimed rows whose schedule the claim's statement
-    /// did not know yet (`scheduleNewIntervals`), unless another claim has
-    /// handed them out since.
-    async fn schedule_new_intervals(
-        &self,
-        claimed: &[ClaimedRow],
-        now: DateTime<Utc>,
-        fallback: DateTime<Utc>,
-    ) -> Result<(), ProbeStoreError> {
-        let mut scheduled: Vec<(Uuid, DateTime<Utc>)> = Vec::new();
-        let mut unreadable: Vec<Value> = Vec::new();
-        for row in claimed.iter().filter(|row| !row.scheduled) {
-            let Some(interval) = row
-                .monitoring_interval
-                .as_deref()
-                .filter(|interval| !interval.is_empty())
-            else {
-                continue;
-            };
-            let run = self.schedules.next_run(interval, now, fallback);
-            if !run.readable {
-                unreadable.push(json!({
-                    "monitorProbeId": row.id.to_string(),
-                    "monitoringInterval": interval,
-                }));
-                continue;
-            }
-            scheduled.push((row.id, run.next_ping_at));
-        }
-        // A row whose schedule says the fallback already has it.
-        let (ids, next_ping_ats): (Vec<Uuid>, Vec<DateTime<Utc>>) = scheduled
-            .into_iter()
-            .filter(|(_, next)| *next != fallback)
-            .unzip();
-        if !unreadable.is_empty() {
-            let offenders = Value::Array(unreadable.iter().take(20).cloned().collect()).to_string();
-            tracing::error!(
-                "claimMonitorProbesForProbing: {} monitor(s) have a monitoringInterval that cannot be read as a schedule and are falling back to a 1-minute cadence. Fix the stored value - \"*/5 * * * *\" means every 5 minutes. Offenders: {}",
-                unreadable.len(),
-                offenders
-            );
-        }
-        if ids.is_empty() {
-            return Ok(());
-        }
-        sqlx::query(
-            r#"UPDATE "MonitorProbe" AS mp
-               SET "nextPingAt" = schedule."nextPingAt"
-               FROM unnest($1::uuid[], $2::timestamptz[])
-                 AS schedule("id", "nextPingAt")
-               WHERE mp."_id" = schedule."id"
-                 AND mp."lastPingAt" = $3::timestamptz
-                 AND mp."nextPingAt" = $4::timestamptz"#,
-        )
-        .bind(ids)
-        .bind(next_ping_ats)
-        .bind(now)
-        .bind(fallback)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    /// Sets aside, in up to four rounds, the due rows nothing may probe now
-    /// that the claim stepped over, and makes due the rows with no next check
-    /// (`setAsideUnprobeableSafely`). A failure is logged: the next claim tries again.
-    async fn set_aside_unprobeable(
-        &self,
-        probe: Uuid,
-        now: DateTime<Utc>,
-        due_before: DateTime<Utc>,
-    ) {
-        let statement = set_aside_statement();
-        for _ in 0..SET_ASIDE_ROUNDS_PER_CLAIM {
-            let moved = sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
-                .bind(probe)
-                .bind(now)
-                .bind(due_before)
-                .bind(SET_ASIDE_PER_CLAIM)
-                .bind(active_statuses())
-                .bind(SET_ASIDE_FOR_MINUTES)
-                .bind(SET_ASIDE_SPREAD_IN_MINUTES)
-                .fetch_one(&self.pool)
-                .await
-                .and_then(|row| {
-                    Ok((
-                        i64::from(row.try_get::<Option<i32>, _>("setAside")?.unwrap_or(0)),
-                        i64::from(row.try_get::<Option<i32>, _>("madeDue")?.unwrap_or(0)),
-                    ))
-                });
-            match moved {
-                Ok((set_aside, made_due)) => {
-                    if set_aside > 0 || made_due > 0 {
-                        tracing::debug!(
-                            "claimMonitorProbesForProbing: probe {probe} set aside {set_aside} due monitor probe(s) nothing may probe now, and made due {made_due} that had no next check."
-                        );
-                    }
-                    if set_aside < SET_ASIDE_PER_CLAIM && made_due < SET_ASIDE_PER_CLAIM {
-                        break;
-                    }
-                }
-                Err(err) => {
-                    tracing::error!(
-                        error = %err,
-                        "claimMonitorProbesForProbing: could not set aside the due monitor probes of probe {probe} that nothing may probe now; the next claim tries again."
-                    );
-                    break;
-                }
-            }
-        }
-    }
-
-    /// When the next monitor this probe may be handed comes due after
-    /// `after`, or `None` when none does (`getNextProbeDueAt`).
-    pub async fn next_probe_due_at(
-        &self,
-        probe_id: &str,
-        after: DateTime<Utc>,
-    ) -> Result<Option<DateTime<Utc>>, ProbeStoreError> {
-        let Some(probe) = parse_id(probe_id) else {
-            return Ok(None);
-        };
-        let next: Option<DateTime<Utc>> =
-            sqlx::query_scalar(sqlx::AssertSqlSafe(next_due_statement()))
-                .bind(probe)
-                .bind(after)
-                .bind(NEXT_DUE_ROWS_READ)
-                .bind(active_statuses())
-                .fetch_one(&self.pool)
-                .await?;
-        Ok(next)
-    }
-
-    /// When the next monitor comes due, when the probe was handed all that was
-    /// due (`getMonitorsDueAfterClaim`): `None` when it was not, or the read
-    /// failed (the answer then does not say); `Some(None)` when nothing comes due.
-    pub async fn monitors_due_after_claim(
-        &self,
-        probe_id: &str,
-        poll_started_at: DateTime<Utc>,
-        claim: &MonitorClaim,
-        claim_limit: i64,
-        synthetic_limit: Option<i64>,
-    ) -> Option<Option<DateTime<Utc>>> {
-        if !handed_out_everything_due(claim, claim_limit, synthetic_limit) {
-            return None;
-        }
-        match self.next_probe_due_at(probe_id, poll_started_at).await {
-            Ok(next) => Some(next),
-            Err(err) => {
-                tracing::debug!(
-                    "Could not read when the next monitor of probe {probe_id} comes due: its answer does not say, and it asks again at its next moment. {err}"
-                );
-                None
-            }
-        }
-    }
-
-    /// How much work is due to the probe now: its due monitors that may be
-    /// probed, then its due network devices that may be polled, together at
-    /// most 10,000 (`ProbePendingWorkCount.countDueForProbe`).
-    pub async fn count_pending_work(
-        &self,
-        probe_id: &str,
-        due_at: DateTime<Utc>,
-    ) -> Result<i64, ProbeStoreError> {
-        let Some(probe) = parse_id(probe_id) else {
-            return Ok(0);
-        };
-        let monitors: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"SELECT COUNT(*)::int AS "count"
-               FROM (
-                 SELECT 1
-                 FROM "MonitorProbe" mp
-                 INNER JOIN "Monitor" m ON mp."monitorId" = m."_id"
-                 INNER JOIN "Project" p ON mp."projectId" = p."_id"
-                 WHERE mp."probeId" = $1
-                   AND mp."isEnabled" = true
-                   AND mp."nextPingAt" <= $2
-                   AND {}
-                 LIMIT $3
-               ) AS "pending""#,
-            probeable_sql("$4")
-        )))
-        .bind(probe)
-        .bind(due_at)
-        .bind(PENDING_PROBE_WORK_COUNT_CAP)
-        .bind(active_statuses())
-        .fetch_one(&self.pool)
-        .await?;
-        let monitors = i64::from(monitors.unwrap_or(0).max(0));
-        let remaining = PENDING_PROBE_WORK_COUNT_CAP - monitors;
-        if remaining <= 0 {
-            return Ok(monitors.min(PENDING_PROBE_WORK_COUNT_CAP));
-        }
-
-        let devices: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"SELECT COUNT(*)::int AS "count"
-               FROM (
-                 SELECT 1
-                 FROM "NetworkDevice" nd
-                 INNER JOIN "Project" p ON nd."projectId" = p."_id"
-                 INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
-                 WHERE nd."probeId" = $1
-                   AND nd."nextPollAt" <= $2
-                   AND {}
-                 LIMIT $3
-               ) AS "pending""#,
-            pollable_sql("$4")
-        )))
-        .bind(probe)
-        .bind(due_at)
-        .bind(remaining)
-        .bind(active_statuses())
-        .fetch_one(&self.pool)
-        .await?;
-        let devices = i64::from(devices.unwrap_or(0).max(0));
-        Ok((monitors + devices).min(PENDING_PROBE_WORK_COUNT_CAP))
-    }
-
-    /// Claims the probe's waiting monitor tests, oldest first, and hands them
-    /// out as the probe gets them (`claimMonitorTestsForProbing`, then the
-    /// tests read back by id): tests still queued, or claimed over ten
-    /// minutes ago without an answer, each locked as it is read.
-    pub async fn claim_monitor_tests(
-        &self,
-        probe_id: &str,
-        limit: i64,
-    ) -> Result<Vec<Value>, ProbeStoreError> {
-        Ok(self
-            .claim_monitor_tests_inner(probe_id, limit, false)
-            .await?
-            .0)
-    }
-
-    /// Claims monitor tests for a probe request body, applying `NetworkDeviceHydration`,
-    /// project-scoped `{{monitorSecrets.*}}` substitution, `secretValuesToHide`, and
-    /// `ProbeStepGate`.
-    pub async fn claim_monitor_tests_for_request(
-        &self,
-        probe_id: &str,
-        limit: i64,
-        request_body: &Value,
-    ) -> Result<(Vec<Value>, Vec<WithheldStepReport>, Vec<DateTime<Utc>>), ProbeStoreError> {
-        let hand_secret_values_to_hide =
-            is_capability_declared(request_body, probe_capability::HIDE_SECRET_VALUES_IN_LOGS);
-        let (tests, asked_at) = self
-            .claim_monitor_tests_inner(probe_id, limit, hand_secret_values_to_hide)
-            .await?;
-        let gated = keep_steps_from_probes_too_old(
-            tests,
-            probe_id,
-            request_body,
-            ItemForProbeKind::MonitorTest,
-            now_in_ms(),
-        );
-        Ok((gated.items, gated.withheld_reports, asked_at))
-    }
-
-    async fn claim_monitor_tests_inner(
-        &self,
-        probe_id: &str,
-        limit: i64,
-        hand_secret_values_to_hide: bool,
-    ) -> Result<(Vec<Value>, Vec<DateTime<Utc>>), ProbeStoreError> {
-        let Some(probe) = parse_id(probe_id) else {
-            return Ok((Vec::new(), Vec::new()));
-        };
-        let poll_started_at = now_in_ms();
-        let stale_before = poll_started_at - Duration::minutes(STALE_TEST_CLAIM_TIMEOUT_IN_MINUTES);
-        let claimed: Vec<Uuid> = sqlx::query_scalar(
-            r#"WITH "pending" AS (
-                 SELECT mt."_id", mt."createdAt", mt."isInQueue" AS "wasQueued"
-                 FROM "MonitorTest" mt
-                 WHERE mt."probeId" = $1
-                   AND (
-                     mt."isInQueue" = true
-                     OR (
-                       mt."isInQueue" = false
-                       AND mt."updatedAt" <= $3
-                     )
-                   )
-                   AND mt."monitorStepProbeResponse" IS NULL
-                   AND mt."deletedAt" IS NULL
-                 ORDER BY mt."createdAt" ASC
-                 LIMIT $2
-                 FOR NO KEY UPDATE OF mt SKIP LOCKED
-               ),
-               "claimed" AS (
-                 UPDATE "MonitorTest" AS mt
-                 SET "isInQueue" = false,
-                     "updatedAt" = now()
-                 FROM "pending"
-                 WHERE mt."_id" = "pending"."_id"
-                 RETURNING mt."_id"
-               )
-               SELECT "pending"."_id"
-               FROM "pending"
-               INNER JOIN "claimed" ON "claimed"."_id" = "pending"."_id"
-               ORDER BY "pending"."createdAt" ASC"#,
-        )
-        .bind(probe)
-        .bind(limit)
-        .bind(stale_before)
-        .fetch_all(&self.pool)
-        .await?;
-        if claimed.is_empty() {
-            if let Some(hints) = &self.pending_work_hints {
-                hints
-                    .record_poll_outcome(
-                        probe_id,
-                        pending_work_feature::MONITOR_TESTS,
-                        false,
-                        Some(poll_started_at),
-                        None,
-                    )
-                    .await;
-            }
-            return Ok((Vec::new(), Vec::new()));
-        }
-
-        let rows = sqlx::query(
-            r#"SELECT "_id", "projectId", "monitorId", "monitorType", "monitorSteps", "createdAt"
-               FROM "MonitorTest"
-               WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC
-               LIMIT $2"#,
-        )
-        .bind(claimed)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?;
-        // When each test was asked for, for how long it waited for a probe.
-        let asked_at: Vec<DateTime<Utc>> = rows
-            .iter()
-            .filter_map(|row| row.try_get::<DateTime<Utc>, _>("createdAt").ok())
-            .collect();
-        let mut tests: Vec<Value> = rows
-            .iter()
-            .map(monitor_test_for_probe)
-            .collect::<Result<Vec<_>, _>>()?;
-        self.hydrate_and_populate_monitor_tests(&mut tests, hand_secret_values_to_hide)
-            .await?;
-        if let Some(hints) = &self.pending_work_hints {
-            hints
-                .record_poll_outcome(
-                    probe_id,
-                    pending_work_feature::MONITOR_TESTS,
-                    !tests.is_empty(),
-                    Some(poll_started_at),
-                    None,
-                )
-                .await;
-        }
-        Ok((tests, asked_at))
-    }
-
-    async fn hydrate_and_populate_monitor_tests(
-        &self,
-        tests: &mut [Value],
-        hand_secret_values_to_hide: bool,
-    ) -> Result<(), ProbeStoreError> {
-        if tests.is_empty() {
-            return Ok(());
-        }
-        hydrate_network_device_monitors(&self.pool, &self.secrets, tests).await?;
-
-        for test in tests.iter_mut() {
-            let needs_secrets = test
-                .get("monitorSteps")
-                .is_some_and(steps_reference_secrets);
-            if !needs_secrets {
-                continue;
-            }
-            let Some(project_id) =
-                stored_id(test.get("projectId")).and_then(|s| Uuid::parse_str(&s).ok())
-            else {
-                continue;
-            };
-            let monitor_id =
-                stored_id(test.get("monitorId")).and_then(|s| Uuid::parse_str(&s).ok());
-            let secrets = match monitor_id {
-                Some(mid) => {
-                    // Project-scoped resolution: cross-project monitorId gets no secrets.
-                    load_secrets_for_monitors(
-                        &self.pool,
-                        &self.secrets,
-                        None,
-                        &[mid],
-                        Some(project_id),
-                    )
-                    .await?
-                    .remove(&mid)
-                    .unwrap_or_default()
-                }
-                None => {
-                    load_project_all_monitor_secrets(&self.pool, &self.secrets, project_id).await?
-                }
-            };
-            if secrets.is_empty() {
-                continue;
-            }
-            let mtype = test
-                .get("monitorType")
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-            if let Some(steps) = test.get_mut("monitorSteps") {
-                populate_secrets_in_monitor_steps(
-                    steps,
-                    mtype.as_deref(),
-                    &secrets,
-                    hand_secret_values_to_hide,
-                );
-            }
-        }
-        Ok(())
-    }
 }
 
 /// A same-named global probe a registration may take over.
@@ -2010,7 +1469,7 @@ fn claimed_row(row: &PgRow) -> Result<Option<ClaimedRow>, sqlx::Error> {
 
 /// A monitor test as its probe gets it (`BaseModel.toJSON` of the test read
 /// with `_id`, `projectId`, `monitorId`, `monitorType` and `monitorSteps`).
-fn monitor_test_for_probe(row: &PgRow) -> Result<Value, ProbeStoreError> {
+pub(super) fn monitor_test_for_probe(row: &PgRow) -> Result<Value, ProbeStoreError> {
     let object_id = |id: Option<Uuid>| {
         id.map_or(
             Value::Null,

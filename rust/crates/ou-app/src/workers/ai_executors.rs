@@ -1,0 +1,830 @@
+//! AI executors, LLM connection reads, PR sync/verification, and live AI investigation consumer.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use chrono::{Duration as ChronoDuration, Utc};
+use ou_ai::code_fix::code_host_run_reply::CodeHostRunOutcomeSweep;
+use ou_ai::code_fix::fix_production::verifier::FixProductionVerifier;
+use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
+use ou_ai::code_fix::github_run_outcome_sweep::GitHubRunOutcomeSweep;
+use ou_ai::code_fix::pull_request_opener::CodeHosts;
+use ou_ai::code_fix::pull_request_sync::PullRequestSync;
+use ou_ai::llm_connections::chat_import::ChatSpanImporter;
+use ou_ai::llm_connections::read::LLM_CONNECTION_PULL_DUE_JOB;
+use ou_ai::{execute_queued_ai_run, ProjectLlm, QueuedRunServices};
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use ou_db_pg::PgService;
+use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
+use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
+use ou_workers::consumers::ai_investigation::{
+    hand_back_ai_run, is_hand_back_allowed, AI_INVESTIGATION_HANDLER_NAME,
+    RUN_AI_INVESTIGATION_JOB_NAME,
+};
+use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
+use ou_workers::queues::QueueName;
+use ou_workers::WorkerRuntime;
+use serde_json::Value;
+use sqlx::{PgPool, Row};
+use tokio::sync::watch;
+use uuid::Uuid;
+
+use crate::features::Composition;
+
+// ============================================================================
+// #14463: Adaptive Autonomy Policy Executor & Live AIInvestigation Consumer
+// ============================================================================
+
+/// `AIAgent:ReportGitHubRunOutcomes`: each finished run started from GitHub answered in its
+/// thread (`ou_ai::code_fix::github_run_outcome_sweep`), then each started from a comment on
+/// GitLab, Forgejo or Gitea (`ou_ai::code_fix::code_host_run_reply`). A run it could not
+/// answer is counted as a failure of the tick and left to the next one.
+#[derive(Debug)]
+pub(super) struct GitHubRunOutcomesExecutor {
+    pub(super) sweep: GitHubRunOutcomeSweep,
+    /// The runs started on GitLab, Forgejo and Gitea, answered the same way.
+    pub(super) code_hosts: CodeHostRunOutcomeSweep,
+}
+
+#[async_trait]
+impl DomainJobExecutor for GitHubRunOutcomesExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let deadline = ctx.deadline.clone();
+        let keep_going = move || !deadline.has_passed();
+        let report = self
+            .sweep
+            .sweep_once(Utc::now(), &keep_going)
+            .await
+            .map_err(|error| {
+                HandlerError::Failed(format!(
+                    "The GitHub runs owed an answer could not be read: {error}"
+                ))
+            })?;
+        if report.failed > 0 {
+            ctx.report.partial(
+                "GitHub runs",
+                report.failed,
+                report.handled() - report.failed,
+                report.first_error.clone(),
+            );
+        }
+        let on_code_hosts = self
+            .code_hosts
+            .sweep_once(Utc::now(), &keep_going)
+            .await
+            .map_err(|error| {
+                HandlerError::Failed(format!(
+                    "The GitLab, Forgejo and Gitea runs owed an answer could not be read: {error}"
+                ))
+            })?;
+        if on_code_hosts.failed > 0 {
+            ctx.report.partial(
+                "GitLab, Forgejo and Gitea runs",
+                on_code_hosts.failed,
+                on_code_hosts.handled() - on_code_hosts.failed,
+                on_code_hosts.first_error.clone(),
+            );
+        }
+        Ok(JobExecutionResult {
+            records_processed: report.handled() + on_code_hosts.handled(),
+            summary: format!(
+                "{}: {}; {}",
+                spec.name,
+                report.summary(),
+                on_code_hosts.summary()
+            ),
+        })
+    }
+}
+
+/// `AIAgent:RevokeMintedRepositoryTokens`: every token GitLab made for a code fix's run
+/// that the run no longer needs - it ended, went back to the queue, passed to another
+/// worker, or is gone - revoked on GitLab, and marked revoked only when GitLab confirmed
+/// (`ou_code_host::minted_tokens`). A token GitLab did not revoke is asked about again a
+/// few minutes later.
+#[derive(Debug)]
+pub(super) struct RevokeMintedTokensExecutor {
+    pub(super) code_hosts: CodeHosts,
+}
+
+#[async_trait]
+impl DomainJobExecutor for RevokeMintedTokensExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        _ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let revoked = self
+            .code_hosts
+            .minted_tokens()
+            .try_revoke_ended(Utc::now())
+            .await
+            .map_err(|error| {
+                HandlerError::Failed(format!(
+                    "The tokens code fixes were handed could not be read: {error}"
+                ))
+            })?;
+        Ok(JobExecutionResult {
+            records_processed: u64::try_from(revoked).unwrap_or(u64::MAX),
+            summary: format!("{}: {revoked} token(s) revoked or found ended", spec.name),
+        })
+    }
+}
+
+/// The jobs of the queue of OneUptime AI's runs (#14466).
+pub(super) const AI_RUN_QUEUE_JOBS: [&str; 4] = [
+    "AIChat:InvestigateAfterDailyLimitReset",
+    "AIChat:InvestigateAfterRuleWait",
+    "AIChat:ProcessQueuedInvestigations",
+    "AIChat:TimeoutStuckRuns",
+];
+
+/// The queue of OneUptime AI's runs, every minute: due runs are sent to the workers and late
+/// ones expire, runs whose server or Runner went silent are tried again or ended, and the
+/// records that waited - for an AI rule's wait, or for the project's daily limit - are
+/// investigated after the checks a new one gets (`ou_ai::run_queue`,
+/// `ou_ai::investigation_start`). The postmortem drafts resolved incidents wait for are
+/// written beside it.
+#[derive(Debug)]
+pub(super) struct AiRunQueueExecutor {
+    pub(super) pool: PgPool,
+    pub(super) project_llm: Arc<dyn ProjectLlm>,
+    pub(super) server_products: ServerProducts,
+    pub(super) drafter: Arc<PostmortemDrafter>,
+    /// Whether this server is writing drafts now.
+    pub(super) is_drafting: Arc<AtomicBool>,
+}
+
+impl AiRunQueueExecutor {
+    /// Writes the postmortem drafts that are due, without keeping the queue waiting for the
+    /// model: one batch at a time on this server, and each draft by one server.
+    async fn write_postmortem_drafts(&self) {
+        let is_off = self
+            .server_products
+            .off_reason_of_server_work(ProductKey::Incidents)
+            .await
+            .is_some();
+        if is_off || self.is_drafting.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let drafter = Arc::clone(&self.drafter);
+        let is_drafting = Arc::clone(&self.is_drafting);
+        tokio::spawn(async move {
+            if let Err(error) = drafter.write_wanted().await {
+                tracing::error!("AI: could not write the postmortem drafts: {error}");
+            }
+            is_drafting.store(false, Ordering::SeqCst);
+        });
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for AiRunQueueExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        _ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let starter = ou_ai::InvestigationStarter {
+            pool: &self.pool,
+            project_llm: Some(self.project_llm.as_ref()),
+            server_products: Some(&self.server_products),
+        };
+        let done = match spec.name {
+            "AIChat:TimeoutStuckRuns" => {
+                let now = Utc::now();
+                let silent_since =
+                    now - ChronoDuration::minutes(ou_ai::run_queue::HEARTBEAT_TIMEOUT_MINUTES);
+                // A code fix's Runner settles on its own terms: a branch may be pushed.
+                let code_fixes = ou_workers::executors::code_fix_queue::settle_stale_runs(
+                    &self.pool,
+                    now,
+                    silent_since,
+                )
+                .await?;
+                ou_ai::settle_stale_runs(&self.pool)
+                    .await
+                    .map(|settled| settled + code_fixes)
+            }
+            "AIChat:ProcessQueuedInvestigations" => {
+                self.write_postmortem_drafts().await;
+                ou_ai::process_queued_runs(&self.pool).await
+            }
+            "AIChat:InvestigateAfterRuleWait" => ou_ai::end_rule_waits(&starter).await,
+            "AIChat:InvestigateAfterDailyLimitReset" => {
+                ou_ai::catch_up_after_daily_limit(&starter).await
+            }
+            other => Err(format!("{other} is no job of the AI run queue.")),
+        }
+        .map_err(HandlerError::Failed)?;
+        Ok(JobExecutionResult {
+            records_processed: done,
+            summary: format!("{}: {done} record(s)", spec.name),
+        })
+    }
+}
+
+/// Catalog job name of AI Insights' scan (#14466 finding 6).
+pub const AI_INSIGHT_SCAN_JOB_NAME: &str = "AIInsight:ScanForInsights";
+
+/// How near its deadline the scan starts no further project (Node's
+/// `INSIGHT_SCAN_START_RESERVE_IN_MS`).
+const AI_INSIGHT_SCAN_START_RESERVE_MS: u64 = 2 * 60 * 1000;
+
+/// `AIInsight:ScanForInsights`: AI Insights' scan (`ou_ai::insight_scan`), in place of
+/// `ou-workers`', which cannot reach `ou-ai`.
+#[derive(Debug, Clone)]
+pub struct AiInsightScanExecutor {
+    /// The scan.
+    pub scanner: ou_ai::insight_scan::InsightScanner,
+}
+
+#[async_trait]
+impl DomainJobExecutor for AiInsightScanExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let deadline = ctx.deadline.clone();
+        let out_of_time = move || {
+            deadline.has_passed()
+                || deadline
+                    .remaining_ms(Utc::now())
+                    .is_some_and(|remaining| remaining < AI_INSIGHT_SCAN_START_RESERVE_MS)
+        };
+        let summary = self.scanner.scan_all_projects(&out_of_time).await;
+        let text = match &summary.skipped {
+            Some(reason) => format!("{}: nothing scanned: {reason}", spec.name),
+            None => format!(
+                "{}: scanned {} projects{}; created {}, refreshed {}, routed {}, triages started {}, pull requests opened {}, suppressed {}, dropped by the cap {}",
+                spec.name,
+                summary.projects_scanned,
+                if summary.stopped_early {
+                    " (out of time, the next run carries on)"
+                } else {
+                    ""
+                },
+                summary.created,
+                summary.refreshed,
+                summary.routed,
+                summary.triages,
+                summary.fixes,
+                summary.suppressed,
+                summary.dropped_by_cap
+            ),
+        };
+        Ok(JobExecutionResult {
+            records_processed: summary.created + summary.refreshed,
+            summary: text,
+        })
+    }
+}
+
+/// `LlmObservability:PullDueConnections` and `LlmObservability:PullConnection`: the reads of the
+/// projects' AI provider accounts (`ou_ai::llm_connections::read`, Node's
+/// `LlmConnectionScheduler` and `LlmConnectionPullRunner`), in place of `ou-workers`', which
+/// cannot reach `ou-ai`'s connectors.
+#[derive(Clone)]
+pub struct LlmConnectionReadsExecutor {
+    /// The database.
+    pub pool: PgPool,
+    /// The model service credentials are decrypted, and telemetry services made, through.
+    pub service: Arc<PgService>,
+    /// The metric table's database.
+    pub clickhouse: ClickHouseClient,
+    /// The shared cache the metric catalog's fences are kept in.
+    pub valkey: Option<Arc<ou_cache::ValkeyCacheBackend>>,
+    /// What providers are asked through: the egress guard.
+    pub transport: Arc<dyn ou_ai::llm_connections::ConnectorTransport>,
+    /// Where company AI tools' conversations are kept: the trace ingest.
+    pub chat_importer: Option<Arc<dyn ChatSpanImporter>>,
+    /// Whether the installation turned telemetry ingestion off.
+    pub telemetry_ingestion_disabled: bool,
+}
+
+impl std::fmt::Debug for LlmConnectionReadsExecutor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LlmConnectionReadsExecutor")
+            .field(
+                "telemetry_ingestion_disabled",
+                &self.telemetry_ingestion_disabled,
+            )
+            .field("imports_chats", &self.chat_importer.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for LlmConnectionReadsExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        if spec.name == LLM_CONNECTION_PULL_DUE_JOB {
+            let deadline = ctx.deadline.clone();
+            let out_of_time = move || deadline.has_passed();
+            let queued = ou_ai::llm_connections::read::enqueue_due_reads(
+                &self.pool,
+                Utc::now(),
+                &out_of_time,
+            )
+            .await
+            .map_err(HandlerError::Failed)?;
+            return Ok(JobExecutionResult {
+                records_processed: queued,
+                summary: format!("{}: queued {queued} AI connection read(s)", spec.name),
+            });
+        }
+        let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
+        let connection_id = ["connectionId", "llmObservabilityConnectionId"]
+            .iter()
+            .find_map(|key| data.get(*key).and_then(Value::as_str))
+            .and_then(|id| Uuid::parse_str(id.trim()).ok())
+            .ok_or_else(|| {
+                HandlerError::Failed(format!("{} names no connection to read", spec.name))
+            })?;
+        let stores = ou_ai::llm_connections::read::ReadStores {
+            pool: &self.pool,
+            service: self.service.as_ref(),
+            clickhouse: Some(&self.clickhouse),
+            valkey: self.valkey.as_deref(),
+            transport: self.transport.as_ref(),
+            chat_importer: self.chat_importer.as_deref(),
+            telemetry_ingestion_disabled: self.telemetry_ingestion_disabled,
+        };
+        let outcome =
+            ou_ai::llm_connections::read::read_connection(&stores, connection_id, Utc::now()).await;
+        Ok(JobExecutionResult {
+            records_processed: u64::from(
+                outcome.status == ou_ai::llm_connections::read::ReadStatus::Success,
+            ),
+            summary: match outcome.error {
+                Some(error) => format!(
+                    "{}: {connection_id} {}: {error}",
+                    spec.name,
+                    outcome.status.as_str()
+                ),
+                None => format!("{}: {connection_id} {}", spec.name, outcome.status.as_str()),
+            },
+        })
+    }
+}
+
+/// What `AIAgent:SyncPullRequestStates` reads OneUptime AI's pull requests with (#14464):
+/// GitHub's as the server's GitHub App, when one is configured (`GITHUB_APP_ID`,
+/// `GITHUB_APP_PRIVATE_KEY`); GitLab's, Forgejo's and Gitea's through each repository's
+/// connection, behind the egress guard the code fixes' pull requests are opened through. The
+/// failing CI of one still open is repaired, within the day's AI limits as `ai_service` counts
+/// them.
+pub(super) fn pull_request_sync(
+    composition: &Composition,
+    ai_service: Arc<ou_ai::AiService>,
+) -> PullRequestSync {
+    let env = &composition.env;
+    let mut warnings = Vec::new();
+    let block_private = crate::features::code_hosts_block_private_addresses(env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let mut sync = PullRequestSync::new(
+        composition.datastores.postgres.clone(),
+        composition.database.service(),
+    )
+    .with_code_hosts(CodeHosts::guarded(
+        composition.database.service(),
+        block_private,
+    ))
+    // Where the GitHub App's webhooks arrive, its pull requests are read once a day.
+    .with_deliveries(GitHubDeliveries::new(
+        composition.datastores.cache_backend(),
+    ))
+    .with_ci_repairs(crate::code_webhooks::ci_repairs(
+        env,
+        &composition.datastores,
+        &composition.database,
+        composition.datastores.atomic_cache(),
+        Some(ai_service),
+        crate::ai_events::publisher_for_jobs(&composition.config, &composition.datastores),
+    ));
+    let github_app = crate::features::github_app(env).map(Arc::new);
+    // What a merged or closed pull request teaches its repository is kept in the shared cache.
+    sync = sync.with_lessons(
+        ou_ai::code_fix::lessons::capture::LessonCapture::new(
+            ou_ai::code_fix::lessons::store::LessonStore::new(
+                composition.datastores.cache_backend(),
+            ),
+            composition.datastores.postgres.clone(),
+            composition.database.service(),
+        )
+        .with_github_app(github_app.clone())
+        .with_code_hosts(Some(CodeHosts::guarded(
+            composition.database.service(),
+            block_private,
+        ))),
+    );
+    if let Some(github_app) = github_app {
+        sync = sync.with_github_app(github_app);
+    }
+    sync
+}
+
+/// The production checks of merged AI fixes, comparing commits on GitHub as the OneUptime
+/// GitHub App and on the other hosts through `code_hosts`, measuring a profile fix's function
+/// with `profiles` (the Profiler's reads, as OneUptime), keeping a regressed fix's lesson in the
+/// shared cache, and announcing a decided fix where MCP is served.
+pub(super) fn fix_production_verifier(
+    composition: &Composition,
+    code_hosts: CodeHosts,
+    profiles: Arc<dyn ou_ai::code_task::telemetry::TelemetryReads>,
+) -> FixProductionVerifier {
+    let mut verifier = FixProductionVerifier::new(
+        composition.datastores.postgres.clone(),
+        composition.database.service(),
+        composition.datastores.clickhouse.clone(),
+    )
+    .with_code_hosts(code_hosts)
+    .with_profiles(profiles)
+    .with_lessons(ou_ai::code_fix::lessons::capture::LessonCapture::new(
+        ou_ai::code_fix::lessons::store::LessonStore::new(composition.datastores.cache_backend()),
+        composition.datastores.postgres.clone(),
+        composition.database.service(),
+    ))
+    .with_publisher(crate::ai_events::publisher_for_jobs(
+        &composition.config,
+        &composition.datastores,
+    ))
+    // A regressed fix's demotion is kept where the Closed Loop page reads it, and a verdict
+    // comment is written once for every replica, linking into the Dashboard.
+    .with_cache(composition.datastores.cache_backend())
+    .with_atomic_cache(composition.datastores.atomic_cache())
+    .with_dashboard_url(format!("{}/dashboard", composition.config.base_url()))
+    .with_data_security(crate::database::data_security_fix_verifier(
+        &composition.env,
+        &composition.database.service(),
+        &composition.datastores,
+        &composition.database.emitters().realtime,
+        &composition.config.base_url(),
+    ));
+    if let Some(github_app) = crate::features::github_app(&composition.env) {
+        verifier = verifier.with_github_app(Arc::new(github_app));
+    }
+    verifier
+}
+
+/// `AIAgent:VerifyFixesInProduction`: whether merged AI fixes worked in production
+/// ([`ou_ai::code_fix::fix_production::verifier`]).
+#[derive(Debug)]
+pub(super) struct VerifyFixesInProductionExecutor {
+    pub(super) verifier: FixProductionVerifier,
+}
+
+#[async_trait]
+impl DomainJobExecutor for VerifyFixesInProductionExecutor {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let report = self
+            .verifier
+            .verify_all(&|| ctx.deadline.has_passed())
+            .await
+            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+        Ok(JobExecutionResult {
+            records_processed: u64::try_from(report.checked).unwrap_or(u64::MAX),
+            summary: report.summary(),
+        })
+    }
+}
+
+/// `AIAgent:SyncPullRequestStates`: OneUptime AI's pull requests followed on their hosts
+/// until they are merged or closed ([`ou_ai::code_fix::pull_request_sync`]).
+#[derive(Debug)]
+pub(super) struct SyncPullRequestStatesExecutor {
+    pub(super) sync: PullRequestSync,
+}
+
+#[async_trait]
+impl DomainJobExecutor for SyncPullRequestStatesExecutor {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let report = self
+            .sync
+            .run(&|| ctx.deadline.has_passed())
+            .await
+            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+        Ok(JobExecutionResult {
+            records_processed: u64::try_from(report.read).unwrap_or(u64::MAX),
+            summary: report.summary(),
+        })
+    }
+}
+
+/// Registers the live `ou-ai`-backed `AIInvestigation` / `RunAIInvestigation`
+/// queue consumer on `runtime.dictionary()`, overriding `ou-workers`'s
+/// placeholder stub while preserving atomic claim, subject-lane exclusion,
+/// graceful shutdown hand-back, and `securityCaseId` dispatch (`#14463` Finding 1).
+pub fn register_live_ai_investigation_consumer(
+    runtime: &WorkerRuntime,
+    services: QueuedRunServices,
+    server_products: Option<ServerProducts>,
+) {
+    let ai_timeout = u64::try_from(
+        QueueName::AIInvestigation
+            .policy()
+            .lock_duration
+            .as_millis(),
+    )
+    .ok();
+    let consumer: Arc<dyn WorkerJobHandler> = Arc::new(LiveAiInvestigationConsumer {
+        pool: services.pool.clone(),
+        services,
+        server_products,
+        shutdown_begun: runtime.shutdown_begun(),
+    });
+    let dict = runtime.dictionary();
+    dict.register_handler(
+        AI_INVESTIGATION_HANDLER_NAME,
+        ai_timeout,
+        Arc::clone(&consumer),
+    );
+    dict.register_handler(RUN_AI_INVESTIGATION_JOB_NAME, ai_timeout, consumer);
+    runtime.also_work(QueueName::AIInvestigation);
+}
+
+struct LiveAiInvestigationConsumer {
+    pool: PgPool,
+    /// What a run works with: every model call through the project's AI service (#14462), its
+    /// project's limits per run and its own MCP servers (#14466).
+    services: QueuedRunServices,
+    /// The products switched off on this server: a run that works on one waits.
+    server_products: Option<ServerProducts>,
+    shutdown_begun: watch::Receiver<bool>,
+}
+
+impl std::fmt::Debug for LiveAiInvestigationConsumer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveAiInvestigationConsumer")
+            .field("has_clickhouse", &self.services.clickhouse.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+fn unwrap_ai_job_data(payload: &Value) -> &Value {
+    if payload.get("jobName").is_some() {
+        if let Some(inner) = payload.get("data").filter(|v| v.is_object()) {
+            return inner;
+        }
+    }
+    payload
+}
+
+async fn has_active_ai_subject_lane_run(
+    pool: &PgPool,
+    exclude_run_id: Uuid,
+    incident_id: Option<Uuid>,
+    alert_id: Option<Uuid>,
+    security_case_id: Option<Uuid>,
+    insight_id: Option<Uuid>,
+) -> Result<bool, HandlerError> {
+    if incident_id.is_none()
+        && alert_id.is_none()
+        && security_case_id.is_none()
+        && insight_id.is_none()
+    {
+        return Ok(false);
+    }
+
+    let active: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1
+               FROM "AIRun"
+               WHERE "deletedAt" IS NULL
+                 AND "_id" <> $1
+                 AND "status" = 'Running'
+                 AND (
+                     ($2::uuid IS NOT NULL AND "triggeredByIncidentId" = $2)
+                     OR ($3::uuid IS NOT NULL AND "triggeredByAlertId" = $3)
+                     OR ($4::uuid IS NOT NULL AND "triggeredBySecurityCaseId" = $4)
+                     OR ($5::uuid IS NOT NULL AND "triggeredByAiInsightId" = $5)
+                 )
+           )"#,
+    )
+    .bind(exclude_run_id)
+    .bind(incident_id)
+    .bind(alert_id)
+    .bind(security_case_id)
+    .bind(insight_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| HandlerError::Failed(e.to_string()))?;
+    Ok(active)
+}
+
+#[async_trait]
+impl WorkerJobHandler for LiveAiInvestigationConsumer {
+    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        let data = unwrap_ai_job_data(&ctx.payload);
+        let run_id = data
+            .get("runId")
+            .or_else(|| data.get("aiRunId"))
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok());
+        let security_case_id = data
+            .get("securityCaseId")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok());
+        let project_id_hint = data
+            .get("projectId")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok());
+
+        if run_id.is_none() && security_case_id.is_none() {
+            tracing::error!(
+                "AI: dropping an AIInvestigation job that names neither runId nor securityCaseId."
+            );
+            return Ok(());
+        }
+
+        // A worker already shutting down claims nothing so another replica takes it.
+        if *self.shutdown_begun.borrow() {
+            return Ok(());
+        }
+
+        if let Some(rid) = run_id {
+            let Some(queued) = ou_ai::QueuedAiRun::load(&self.pool, rid)
+                .await
+                .map_err(|e| HandlerError::Failed(e.to_string()))?
+            else {
+                return Ok(());
+            };
+
+            if has_active_ai_subject_lane_run(
+                &self.pool,
+                rid,
+                queued.incident_id,
+                queued.alert_id,
+                queued.security_case_id.or(security_case_id),
+                queued.insight_id,
+            )
+            .await?
+            {
+                tracing::debug!(
+                    %rid,
+                    "AI: leaving run Queued because another run is already Running on its subject lane"
+                );
+                return Ok(());
+            }
+
+            // The claim gates (#14466): a product switched off on the server, the lane's cap on
+            // runs at once, the lane's daily budget and the project's own daily AI limit. A run
+            // that must wait stays Queued; the poller sends it again, and expires what never
+            // fits.
+            match ou_ai::queued_run_must_wait(
+                &self.pool,
+                self.server_products.as_ref(),
+                self.services.project_llm.as_ref(),
+                &queued,
+            )
+            .await
+            {
+                Ok(None) => {}
+                Ok(Some(reason)) => {
+                    tracing::debug!(%rid, %reason, "AI: leaving run Queued");
+                    return Ok(());
+                }
+                Err(error) => {
+                    tracing::error!(%rid, %error, "AI: leaving run Queued: its claim gates could not be read");
+                    return Ok(());
+                }
+            }
+
+            // Atomic conditional claim: Queued -> Running.
+            let now = Utc::now();
+            let claimed = sqlx::query(
+                r#"UPDATE "AIRun"
+                   SET "status" = 'Running',
+                       "startedAt" = COALESCE("startedAt", $2),
+                       "lastHeartbeatAt" = $2,
+                       "attemptCount" = COALESCE("attemptCount", 0) + 1,
+                       "updatedAt" = $2
+                   WHERE "_id" = $1
+                     AND "status" = 'Queued'
+                     AND "deletedAt" IS NULL
+                   RETURNING "attemptCount", "runType", "projectId""#,
+            )
+            .bind(rid)
+            .bind(now)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| HandlerError::Failed(e.to_string()))?;
+
+            let Some(claimed) = claimed else {
+                return Ok(());
+            };
+            let attempt: i32 = claimed
+                .try_get("attemptCount")
+                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            let run_type: String = claimed
+                .try_get("runType")
+                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            let project_id: Uuid = claimed
+                .try_get("projectId")
+                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+
+            if *self.shutdown_begun.borrow() {
+                let _ = hand_back_ai_run(&self.pool, rid, attempt, &run_type).await?;
+                return Ok(());
+            }
+
+            // Preserve cooperative pause point for graceful shutdown hand-back tests.
+            if data
+                .get("holdUntilShutdown")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                let _ = sqlx::query(
+                    r#"INSERT INTO "AIRunEvent"
+                       ("_id", "version", "projectId", "aiRunId", "eventType")
+                       VALUES ($1, 1, $2, $3, 'RunStarted')"#,
+                )
+                .bind(Uuid::new_v4())
+                .bind(project_id)
+                .bind(rid)
+                .execute(&self.pool)
+                .await;
+                let mut rx = self.shutdown_begun.clone();
+                let _ = rx.wait_for(|shutting_down| *shutting_down).await;
+                let _ = hand_back_ai_run(&self.pool, rid, attempt, &run_type).await?;
+                return Ok(());
+            }
+
+            if is_hand_back_allowed(&run_type) {
+                let mut shutdown_rx = self.shutdown_begun.clone();
+                let wait_shutdown = async move {
+                    let _ = shutdown_rx.wait_for(|shutting_down| *shutting_down).await;
+                };
+                let interrupted_by_shutdown = tokio::select! {
+                    res = execute_queued_ai_run(
+                        &self.services,
+                        Some(rid),
+                        security_case_id,
+                        project_id_hint,
+                    ) => {
+                        if let Err(err) = res {
+                            tracing::warn!(%rid, error = %err, "AIInvestigation execution failed");
+                        }
+                        false
+                    }
+                    () = wait_shutdown => true,
+                };
+                if interrupted_by_shutdown {
+                    let _ = hand_back_ai_run(&self.pool, rid, attempt, &run_type).await?;
+                }
+            } else if let Err(err) =
+                execute_queued_ai_run(&self.services, Some(rid), security_case_id, project_id_hint)
+                    .await
+            {
+                tracing::warn!(%rid, error = %err, "AIInvestigation execution failed");
+            }
+            return Ok(());
+        }
+
+        // SecurityCaseResponse path (`securityCaseId` without a pre-existing `AIRun`).
+        if let Some(sc_id) = security_case_id {
+            if has_active_ai_subject_lane_run(
+                &self.pool,
+                Uuid::nil(),
+                None,
+                None,
+                Some(sc_id),
+                None,
+            )
+            .await?
+            {
+                tracing::debug!(
+                    %sc_id,
+                    "AI: skipping SecurityCaseResponse because another run is already Running for this security case"
+                );
+                return Ok(());
+            }
+            if let Err(err) =
+                execute_queued_ai_run(&self.services, None, Some(sc_id), project_id_hint).await
+            {
+                tracing::warn!(%sc_id, error = %err, "SecurityCaseResponse AIInvestigation execution failed");
+            }
+        }
+        Ok(())
+    }
+}
