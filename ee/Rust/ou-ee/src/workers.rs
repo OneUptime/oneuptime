@@ -295,50 +295,14 @@ fn dropped_without_project(spec: &JobSpec) -> JobExecutionResult {
     }
 }
 
-#[async_trait]
-impl DomainJobExecutor for EnterpriseJobExecutor {
-    async fn execute(
+impl EnterpriseJobExecutor {
+    async fn execute_governance_job(
         &self,
         spec: &'static JobSpec,
         ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        let now = Utc::now();
-        let billing_store = Arc::new(
-            PgBillingStore::new(self.ctx.pool.clone()).with_clickhouse(self.ctx.clickhouse.clone()),
-        );
-        let plans = subscription_plans_from_env(&self.ctx.env);
-        let billing_settings = billing_settings_from_env(&self.ctx.env);
-        let billing_service =
-            BillingService::new(billing_settings, self.ctx.billing_provider.clone());
-        let payg = PgPayAsYouGoService::new(
-            Arc::clone(&billing_store),
-            self.ctx.cache.clone(),
-            plans.clone(),
-        );
-        let license_store = PgLicenseStore::from_env(self.ctx.pool.clone(), &self.ctx.env);
-        license_store.set_mailer(self.ctx.billing_mailer.clone(), &self.ctx.dashboard_url);
-        let marketplace_store = PgMarketplaceStore::new(self.ctx.pool.clone());
-
-        let (records, summary) = match spec.name {
-            "ActiveMonitoring:ReportUsage" => {
-                let Some(project_id) = payload_project_id(ctx) else {
-                    return Ok(dropped_without_project(spec));
-                };
-                // An error fails the run, and the queue tries it again (Node's BullMQ attempts).
-                let count = billing_store
-                    .report_active_monitor_usage_with_provider(
-                        Some(project_id),
-                        &billing_service,
-                        &payg,
-                        now,
-                    )
-                    .await
-                    .map_err(job_err)?;
-                (
-                    count,
-                    format!("reported the active monitors of project {project_id}"),
-                )
-            }
+        now: DateTime<Utc>,
+    ) -> Result<(u64, String), HandlerError> {
+        match spec.name {
             "AuditLog:EndSessionsThatRanOut" => {
                 let lengths = self
                     .ctx
@@ -352,7 +316,7 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                     .end_sessions_that_ran_out(lengths, now)
                     .await
                     .map_err(job_err)?;
-                (count, format!("ended {count} expired user session(s)"))
+                Ok((count, format!("ended {count} expired user session(s)")))
             }
             "AuditLogExport:ExportAuditLogs" => {
                 if let Some(mailer) = &self.ctx.billing_mailer {
@@ -360,8 +324,6 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                         .governance_store
                         .set_mailer(Some(Arc::clone(mailer)));
                 }
-                // Exporting runs while recording does: with billing on always (each project's
-                // plan is asked on its own), self-hosted while the license covers audit logs.
                 let is_exporting_active = self
                     .feature_is_active(EnterpriseFeature::AuditLogs, now)
                     .await;
@@ -384,7 +346,6 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                     )
                     .await
                     .map_err(job_err)?;
-                // An export an error stopped fails the run once the others are sent.
                 ctx.report.partial(
                     "audit log exports",
                     run.failed,
@@ -392,20 +353,20 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                     run.first_error.clone(),
                 );
                 let summary = match run.skipped {
-                    Some(_) => "nothing was exported: the license does not cover audit logs".to_string(),
+                    Some(_) => {
+                        "nothing was exported: the license does not cover audit logs".to_string()
+                    }
                     None => format!(
                         "sent {} entries in {} batch(es) of {} export(s); {} export(s) failed at their destination",
                         run.delivered, run.batches, run.exports, run.destination_failures
                     ),
                 };
-                (run.delivered, summary)
+                Ok((run.delivered, summary))
             }
             "Backup:RunBackups" => {
                 self.ctx
                     .governance_store
                     .set_mailer(self.ctx.billing_mailer.clone());
-                // New backups and restore drills need a license that includes backups; a
-                // restore never does.
                 let is_backups_active = self
                     .feature_is_active(EnterpriseFeature::Backups, now)
                     .await;
@@ -415,8 +376,50 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                     .tick(&self.ctx.env, is_backups_active, now)
                     .await
                     .map_err(job_err)?;
-                (tick.count(), tick.summary())
+                Ok((tick.count(), tick.summary()))
             }
+            "OnCallDutyPolicy:AddCustomChannelToEveryonesRules" => {
+                if !self
+                    .feature_is_active(EnterpriseFeature::CustomNotificationChannels, now)
+                    .await
+                {
+                    return Ok((
+                        0,
+                        "custom channels are not active under this license: no channel was added to anyone's rules".to_string(),
+                    ));
+                }
+                let run = add_custom_channels_to_everyones_rules(&self.ctx.pool, now)
+                    .await
+                    .map_err(job_err)?;
+                let left = if run.failed > 0 {
+                    format!(
+                        "; {} channel(s) failed and are tried again by the next run",
+                        run.failed
+                    )
+                } else {
+                    String::new()
+                };
+                Ok((
+                    run.finished,
+                    format!(
+                        "added {} custom channel(s) to everyone's on-call rules{left}",
+                        run.finished
+                    ),
+                ))
+            }
+            _ => crate::instance_health::run_instance_health_job(&self.ctx, spec.name, now)
+                .await
+                .map_err(job_err),
+        }
+    }
+
+    async fn execute_license_job(
+        &self,
+        spec: &'static JobSpec,
+        license_store: &PgLicenseStore,
+        now: DateTime<Utc>,
+    ) -> Result<(u64, String), HandlerError> {
+        match spec.name {
             "EnterpriseLicense:ReconcileInstanceUsage" => {
                 let ids = license_store.list_license_ids().await.map_err(job_err)?;
                 let mut reconciled = 0u64;
@@ -427,52 +430,62 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                         .map_err(job_err)?;
                     reconciled += 1;
                 }
-                (
+                Ok((
                     reconciled,
                     format!("reconciled {reconciled} enterprise license(s)"),
-                )
+                ))
             }
             "EnterpriseLicense:ReportUserCount" => {
                 let outcome =
-                    run_report_user_count(&license_store, &self.ctx.license, &self.ctx.env, now)
+                    run_report_user_count(license_store, &self.ctx.license, &self.ctx.env, now)
                         .await
                         .map_err(job_err)?;
-                (
+                Ok((
                     u64::from(outcome.reported),
                     format!(
                         "user count report: reported={}, local_users={}",
                         outcome.reported, outcome.local_user_count
                     ),
-                )
+                ))
             }
             "EnterpriseLicense:SendCustomerLicenseEmails" => {
-                // Licenses are issued on OneUptime Cloud (billing enabled): a self-hosted
-                // installation's license table is empty, and the run does nothing.
                 let run = license_store
                     .process_pending_customer_emails(now)
                     .await
                     .map_err(job_err)?;
-                (
+                Ok((
                     run.sent,
                     format!(
                         "sent {} license or renewal email(s); {} the mail service took for nobody, tried again in a quarter hour; {} new license(s) wait for a contact; {} license(s) took their expiry as their customer's; {} license(s) failed and are tried again by the next run",
                         run.sent, run.undelivered, run.waiting, run.started, run.failed
                     ),
-                )
+                ))
             }
-            "EnterpriseLicense:SendLicenseNotificationEmails" => {
+            _ => {
                 let run = license_store
                     .process_expiry_reminders(now)
                     .await
                     .map_err(job_err)?;
-                (
+                Ok((
                     run.user_limit_emails + run.expiry_reminders,
                     format!(
                         "sent {} user limit email(s) and {} expiry reminder(s); {} license(s) failed and are tried again by the next run",
                         run.user_limit_emails, run.expiry_reminders, run.failed
                     ),
-                )
+                ))
             }
+        }
+    }
+
+    async fn execute_marketplace_job(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+        plans: &ou_billing::SubscriptionPlans,
+        marketplace_store: &PgMarketplaceStore,
+        now: DateTime<Utc>,
+    ) -> Result<(u64, String), HandlerError> {
+        match spec.name {
             "EnterpriseMarketplace:ReportUsage" => {
                 let run = run_self_hosted_usage_job(
                     &SelfHostedMarketplaceConfig::read(&self.ctx.env),
@@ -481,41 +494,31 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                         self.ctx.self_hosted_transport_for(config)
                     },
                     self.ctx.lock.as_ref(),
-                    &marketplace_store,
+                    marketplace_store,
                     now,
                 )
                 .await
                 .map_err(job_err)?;
                 if run.license_changed() {
-                    // The marketplace confirmed or refused the subscription: this
-                    // process reads its license again at once.
                     self.ctx.license.invalidate();
                     let _ = self.ctx.license.get_snapshot(Utc::now()).await;
                 }
-                (run.reports_sent(), run.summary())
-            }
-            "InstanceHealth:EvaluatePostgresHealth" | "InstanceHealth:EvaluateRedisHealth" => {
-                crate::instance_health::run_instance_health_job(&self.ctx, spec.name, now)
-                    .await
-                    .map_err(job_err)?
+                Ok((run.reports_sent(), run.summary()))
             }
             "Marketplace:ReportUsage" | "Marketplace:SyncPurchases" => {
-                // Only OneUptime Cloud sells through the marketplaces (Node's
-                // `IsBillingEnabled` check at the top of both jobs).
                 if !is_billing_enabled(&self.ctx.env) {
                     tracing::debug!("{} Billing is not enabled. Skipping job.", spec.name);
-                    return Ok(JobExecutionResult {
-                        records_processed: 0,
-                        summary: "billing is not enabled: no marketplace bills a project here"
-                            .to_string(),
-                    });
+                    return Ok((
+                        0,
+                        "billing is not enabled: no marketplace bills a project here".to_string(),
+                    ));
                 }
                 let adapters = self.ctx.cloud_marketplace_adapters();
                 let local_cache = LocalCacheBackend::new(64);
                 let billing = CloudMarketplaceBilling {
                     pool: &self.ctx.pool,
                     adapters: &adapters,
-                    plans: &plans,
+                    plans,
                     semaphore: &self.ctx.semaphore,
                     cache: self.ctx.cache.as_deref().unwrap_or(&local_cache),
                 };
@@ -525,39 +528,35 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                         .await
                         .map_err(job_err)?;
                     let done = run.started - run.failed;
-                    // A purchase whose report failed fails the run once the others
-                    // are reported, saying how many (#13242).
                     ctx.report
                         .partial("purchases", run.failed, done, run.first_error.clone());
-                    (
+                    Ok((
                         done,
                         format!(
                             "reported the usage of {done} of {} marketplace purchase(s)",
                             run.started
                         ),
-                    )
+                    ))
                 } else {
                     let run = billing
                         .sync_all(spec.name, &ctx.deadline)
                         .await
                         .map_err(job_err)?;
                     let done = run.started - run.failed;
-                    (done, run.sync_summary())
+                    Ok((done, run.sync_summary()))
                 }
             }
-            "Marketplace:VercelBilling" => {
-                // Only OneUptime Cloud, with the integration's credentials, sells through Vercel.
+            _ => {
                 if VercelClient::from_env(&self.ctx.env).is_none() {
                     tracing::debug!(
                         "{} Vercel Marketplace is not set up. Skipping job.",
                         spec.name
                     );
-                    return Ok(JobExecutionResult {
-                        records_processed: 0,
-                        summary:
-                            "Vercel Marketplace is not set up: no team is billed through it here"
-                                .to_string(),
-                    });
+                    return Ok((
+                        0,
+                        "Vercel Marketplace is not set up: no team is billed through it here"
+                            .to_string(),
+                    ));
                 }
                 let adapters = self.ctx.cloud_marketplace_adapters();
                 let local_cache = LocalCacheBackend::new(64);
@@ -567,7 +566,7 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                     marketplace: CloudMarketplaceBilling {
                         pool: &self.ctx.pool,
                         adapters: &adapters,
-                        plans: &plans,
+                        plans,
                         semaphore: &self.ctx.semaphore,
                         cache: self.ctx.cache.as_deref().unwrap_or(&local_cache),
                     },
@@ -578,17 +577,55 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 let run = billing.run_all(spec.name, &ctx.deadline).await;
                 let run = run.map_err(job_err)?;
                 let done = run.started - run.failed;
-                // An installation whose billing failed fails the run once the others are billed
-                // (#13242).
                 ctx.report.partial(
                     "Vercel installations",
                     run.failed,
                     done,
                     run.first_error.clone(),
                 );
-                (
+                Ok((
                     done,
                     format!("billed {done} of {} Vercel installation(s)", run.started),
+                ))
+            }
+        }
+    }
+
+    async fn execute_billing_job(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+        plans: &ou_billing::SubscriptionPlans,
+        now: DateTime<Utc>,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let billing_store = Arc::new(
+            PgBillingStore::new(self.ctx.pool.clone()).with_clickhouse(self.ctx.clickhouse.clone()),
+        );
+        let billing_settings = billing_settings_from_env(&self.ctx.env);
+        let billing_service =
+            BillingService::new(billing_settings, self.ctx.billing_provider.clone());
+        let payg = PgPayAsYouGoService::new(
+            Arc::clone(&billing_store),
+            self.ctx.cache.clone(),
+            plans.clone(),
+        );
+        let (records, summary) = match spec.name {
+            "ActiveMonitoring:ReportUsage" => {
+                let Some(project_id) = payload_project_id(ctx) else {
+                    return Ok(dropped_without_project(spec));
+                };
+                let count = billing_store
+                    .report_active_monitor_usage_with_provider(
+                        Some(project_id),
+                        &billing_service,
+                        &payg,
+                        now,
+                    )
+                    .await
+                    .map_err(job_err)?;
+                (
+                    count,
+                    format!("reported the active monitors of project {project_id}"),
                 )
             }
             "MeteredPlan:ReportTelemetryMeteredPlan" => {
@@ -610,37 +647,6 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 (
                     count,
                     format!("reported {count} telemetry metered billing row(s)"),
-                )
-            }
-            "OnCallDutyPolicy:AddCustomChannelToEveryonesRules" => {
-                // Nothing is added while the feature is not active (Node's
-                // CustomChannelEdition.isActive); the first run once it is catches up.
-                if !self
-                    .feature_is_active(EnterpriseFeature::CustomNotificationChannels, now)
-                    .await
-                {
-                    return Ok(JobExecutionResult {
-                        records_processed: 0,
-                        summary: "custom channels are not active under this license: no channel was added to anyone's rules".to_string(),
-                    });
-                }
-                let run = add_custom_channels_to_everyones_rules(&self.ctx.pool, now)
-                    .await
-                    .map_err(job_err)?;
-                let left = if run.failed > 0 {
-                    format!(
-                        "; {} channel(s) failed and are tried again by the next run",
-                        run.failed
-                    )
-                } else {
-                    String::new()
-                };
-                (
-                    run.finished,
-                    format!(
-                        "added {} custom channel(s) to everyone's on-call rules{left}",
-                        run.finished
-                    ),
                 )
             }
             "PaymentProvider:CheckSubscriptionStatus" => {
@@ -666,7 +672,7 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                     )
                 } else {
                     let count = billing_store
-                        .populate_missing_plan_names_with_plans(&plans)
+                        .populate_missing_plan_names_with_plans(plans)
                         .await
                         .map_err(job_err)?;
                     (count, format!("populated plan name for {count} project(s)"))
@@ -686,7 +692,7 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 let count = billing_store
                     .reconcile_drifted_seats(
                         self.ctx.billing_provider.as_deref(),
-                        &plans,
+                        plans,
                         &self.ctx.semaphore,
                     )
                     .await
@@ -696,20 +702,16 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                     format!("updated team seat count on {count} project(s)"),
                 )
             }
-            "TeamMember:SyncSubscriptionSeats" => {
+            _ => {
                 let Some(project_id) = payload_project_id(ctx) else {
                     return Ok(dropped_without_project(spec));
                 };
-                // With billing off the sync does nothing, as Node's did.
                 let Some(provider) = self.ctx.billing_provider.as_deref() else {
                     return Ok(JobExecutionResult {
                         records_processed: 0,
                         summary: "billing is not enabled: there are no seats to sync".to_string(),
                     });
                 };
-                // An error fails the run, and the queue tries it again (Node's BullMQ attempts);
-                // a project still out of step after the last attempt is synced by
-                // PaymentProvider:UpdateTeamMembersIfNull.
                 let seats = billing_store
                     .sync_project_seats_locked(project_id, Some(provider), &self.ctx.semaphore)
                     .await
@@ -718,6 +720,58 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                     1,
                     format!("synced the seats of project {project_id} to {seats}"),
                 )
+            }
+        };
+        Ok(JobExecutionResult {
+            records_processed: records,
+            summary,
+        })
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for EnterpriseJobExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let now = Utc::now();
+        let plans = subscription_plans_from_env(&self.ctx.env);
+        let license_store = PgLicenseStore::from_env(self.ctx.pool.clone(), &self.ctx.env);
+        license_store.set_mailer(self.ctx.billing_mailer.clone(), &self.ctx.dashboard_url);
+        let marketplace_store = PgMarketplaceStore::new(self.ctx.pool.clone());
+
+        let (records, summary) = match spec.name {
+            "AuditLog:EndSessionsThatRanOut"
+            | "AuditLogExport:ExportAuditLogs"
+            | "Backup:RunBackups"
+            | "OnCallDutyPolicy:AddCustomChannelToEveryonesRules"
+            | "InstanceHealth:EvaluatePostgresHealth"
+            | "InstanceHealth:EvaluateRedisHealth" => {
+                self.execute_governance_job(spec, ctx, now).await?
+            }
+            "EnterpriseLicense:ReconcileInstanceUsage"
+            | "EnterpriseLicense:ReportUserCount"
+            | "EnterpriseLicense:SendCustomerLicenseEmails"
+            | "EnterpriseLicense:SendLicenseNotificationEmails" => {
+                self.execute_license_job(spec, &license_store, now).await?
+            }
+            "EnterpriseMarketplace:ReportUsage"
+            | "Marketplace:ReportUsage"
+            | "Marketplace:SyncPurchases"
+            | "Marketplace:VercelBilling" => {
+                self.execute_marketplace_job(spec, ctx, &plans, &marketplace_store, now)
+                    .await?
+            }
+            "ActiveMonitoring:ReportUsage"
+            | "MeteredPlan:ReportTelemetryMeteredPlan"
+            | "PaymentProvider:CheckSubscriptionStatus"
+            | "PaymentProvider:PopulatePlanNameInProject"
+            | "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue"
+            | "PaymentProvider:UpdateTeamMembersIfNull"
+            | "TeamMember:SyncSubscriptionSeats" => {
+                return self.execute_billing_job(spec, ctx, &plans, now).await;
             }
             unknown => {
                 return Err(HandlerError::Failed(format!(
