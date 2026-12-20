@@ -21,7 +21,10 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use ou_http_kit::cluster_key::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 
-use self::config_checks::{apply_safe_config_fixes, config_findings, not_read_findings, DOCS_URL};
+use self::config_checks::{
+    apply_safe_config_fixes, compose_env_file_findings, config_findings, not_read_findings,
+    DOCS_URL,
+};
 use self::finding::{
     quiet_lines_of, report_finding_of, summary_of, Finding, Level, Report, Target,
 };
@@ -292,6 +295,9 @@ async fn check(
             shared.message,
             shared.fix,
         ));
+    }
+    if crate::compose::env_file_links_to_config(&args.folder) {
+        findings.extend(compose_env_file_findings(&raw));
     }
     // A setting config.env sets that nothing reads (Doctor.js's settingNameFindings, #14400).
     findings.extend(not_read_findings(&settings));

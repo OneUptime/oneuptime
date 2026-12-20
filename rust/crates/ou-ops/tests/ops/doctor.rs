@@ -1692,3 +1692,65 @@ async fn an_answer_that_is_no_json_is_said_unreadable() -> TestResult {
     assert!(ran.said.contains("  ! OneUptime could not say how its databases, migrations, queues and setup are (HTTP 200).\n"), "{}", ran.said);
     Ok(())
 }
+
+#[tokio::test]
+async fn compose_env_file_differs_is_reported_only_when_dot_env_links_to_config_env() -> TestResult
+{
+    let raw = [
+        "# ok",
+        "// c-style comment",
+        "A='it''s'",
+        "B='unclosed",
+        "C=a${b",
+        "D=${A:?}",
+        "E=val # comment",
+        "F='safe $val # kept'",
+        "stray-line",
+    ]
+    .join("\n");
+    let found = config_checks::compose_env_file_findings(&raw);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id.as_deref(), Some("config-compose-env-differs"));
+    assert_eq!(found[0].details.len(), 7);
+    let details = found[0].details.join("\n");
+    assert!(details.contains("line 2: starts with \"//\""));
+    assert!(details.contains("line 3 (A):"));
+    assert!(details.contains("line 4 (B): quote is not closed"));
+    assert!(details.contains("line 5 (C):"));
+    assert!(details.contains("line 6 (D):"));
+    assert!(details.contains("line 7 (E):"));
+    assert!(!details.contains("line 8 (F)"));
+    assert!(details.contains("line 9: has no"));
+    assert!(!details.contains("it''s"));
+
+    // Clean template produces zero findings.
+    let template_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../config.example.env");
+    let template = std::fs::read_to_string(template_path)?;
+    assert!(config_checks::compose_env_file_findings(&template).is_empty());
+
+    // Live doctor run: only emitted when `.env` symlinks to `config.env`.
+    let router = Router::new()
+        .route("/status/ready", get(|| async { "{}" }))
+        .route(
+            "/api/admin/health/doctor",
+            post(|| async { r#"{"findings":[]}"# }),
+        );
+    let (without_link, install) =
+        doctor_asking(router, "// comment compose refuses\n", |a| a).await?;
+    assert!(
+        !without_link.said.contains("through the .env link"),
+        "{}",
+        without_link.said
+    );
+
+    std::os::unix::fs::symlink("config.env", install.path().join(".env"))?;
+    let mut args = install.args();
+    args.json = true;
+    let ran = doctor_with(&args, docker_down()).await;
+    assert!(
+        ran.said.contains("\"config-compose-env-differs\""),
+        "{}",
+        ran.said
+    );
+    Ok(())
+}

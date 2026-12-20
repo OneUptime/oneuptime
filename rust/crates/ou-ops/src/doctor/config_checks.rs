@@ -1296,6 +1296,153 @@ pub fn not_read_findings(settings: &Settings) -> Vec<Finding> {
         .collect()
 }
 
+const MAX_COMPOSE_ENV_DETAIL_LINES: usize = 12;
+
+fn compose_env_line_problem(raw_line: &str, line_number: usize) -> Option<String> {
+    let line = split_line_ending(raw_line).0.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    if line.starts_with("//") {
+        return Some(format!(
+            "line {line_number}: starts with \"//\" (Docker Compose only accepts \"#\" comments and fails to read .env)"
+        ));
+    }
+    let Some((raw_lhs, raw_rhs)) = line.split_once('=') else {
+        return Some(format!(
+            "line {line_number}: has no \"=\" (Docker Compose may fail or inherit from the shell instead of skipping it)"
+        ));
+    };
+    let lhs_trimmed = raw_lhs.trim();
+    let raw_key = match lhs_trimmed.strip_prefix("export") {
+        Some(rest) if rest.starts_with([' ', '\t']) => rest.trim_start_matches([' ', '\t']),
+        _ => lhs_trimmed,
+    };
+    let label = if raw_key.is_empty() {
+        format!("line {line_number}")
+    } else {
+        format!("line {line_number} ({raw_key})")
+    };
+    let value = raw_rhs.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let bytes = value.as_bytes();
+    let first = bytes[0];
+    if first == b'\'' || first == b'"' {
+        if bytes.len() < 2 || bytes[bytes.len() - 1] != first {
+            return Some(format!(
+                "{label}: quote is not closed (Docker Compose refuses unclosed quotes)"
+            ));
+        }
+        let inner = &value[1..value.len() - 1];
+        if first == b'\'' {
+            if inner.contains('\'') {
+                return Some(format!(
+                    "{label}: single-quoted value contains \"'\" (Docker Compose stops at the inner quote)"
+                ));
+            }
+            if inner != inner.trim() {
+                return Some(format!(
+                    "{label}: spaces just inside quotes are trimmed by npm start but kept by Docker Compose"
+                ));
+            }
+            return None;
+        }
+        let mut escaped = false;
+        let mut has_escape = false;
+        for ch in inner.chars() {
+            if escaped {
+                if matches!(ch, 'n' | 'r' | 't' | '\\' | '"') {
+                    has_escape = true;
+                }
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+                continue;
+            }
+            if ch == '"' {
+                return Some(format!(
+                    "{label}: double-quoted value contains an unescaped '\"' (Docker Compose stops at the inner quote)"
+                ));
+            }
+        }
+        if escaped {
+            return Some(format!(
+                "{label}: double-quoted value ends with an unescaped \"\\\" (Docker Compose treats the closing quote as escaped)"
+            ));
+        }
+        if inner.contains('$') {
+            return Some(format!(
+                "{label}: contains \"$\" outside single quotes (Docker Compose expands variables and rejects malformed ${{...}})"
+            ));
+        }
+        if has_escape {
+            return Some(format!(
+                "{label}: double-quoted value contains backslash escapes that Docker Compose interprets"
+            ));
+        }
+        if inner != inner.trim() {
+            return Some(format!(
+                "{label}: spaces just inside quotes are trimmed by npm start but kept by Docker Compose"
+            ));
+        }
+        return None;
+    }
+    if value.contains('$') {
+        return Some(format!(
+            "{label}: contains \"$\" outside single quotes (Docker Compose expands variables and rejects malformed ${{...}})"
+        ));
+    }
+    if value.contains(" #") || value.contains("\t#") {
+        return Some(format!(
+            "{label}: unquoted value contains \" #\" (Docker Compose strips the rest of the line as a comment)"
+        ));
+    }
+    None
+}
+
+/// Lines of `config.env` that a plain `docker compose` command reads
+/// differently from `WithConfig.sh`, or refuses outright, when `.env` links
+/// to `config.env` (#14015). Never includes setting values in details.
+pub fn compose_env_file_findings(raw: &str) -> Vec<Finding> {
+    let mut problems = Vec::new();
+    for (idx, line) in raw.split('\n').enumerate() {
+        if let Some(problem) = compose_env_line_problem(line, idx + 1) {
+            problems.push(problem);
+        }
+    }
+    if problems.is_empty() {
+        return Vec::new();
+    }
+    let mut shown: Vec<String> = problems
+        .iter()
+        .take(MAX_COMPOSE_ENV_DETAIL_LINES)
+        .cloned()
+        .collect();
+    if problems.len() > MAX_COMPOSE_ENV_DETAIL_LINES {
+        shown.push(format!(
+            "... and {} more",
+            problems.len() - MAX_COMPOSE_ENV_DETAIL_LINES
+        ));
+    }
+    let noun = if problems.len() == 1 { "line" } else { "lines" };
+    let mut entry = Finding::warn(
+        "config-compose-env-differs",
+        format!(
+            "{CONFIG_FILE} has {} {noun} that a plain docker compose command reads differently or refuses through the .env link (npm start and oneuptime commands are unaffected).",
+            problems.len()
+        ),
+        format!(
+            "Rewrite those lines in {CONFIG_FILE} so Docker Compose and npm start read them alike (use # for comments, wrap values containing $ or \" #\" in single quotes, and avoid unclosed or nested quotes), or run Compose through npm start or sh Scripts/Install/WithConfig.sh docker compose ..."
+        ),
+    );
+    entry.details = shown;
+    vec![entry]
+}
+
 /// Doctor.js's `configFindings`: Preflight's port, host, PROXY protocol, and
 /// image registry checks; SSL, placeholder secret, CNAME/backup, day-2,
 /// HTTP/2, and log-level checks.
