@@ -105,18 +105,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Attack campaigns are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-event/attack-campaigns",
-            "POST /api/security-event/attack-campaigns/block",
-            "POST /api/security-event/attack-campaigns/block-check",
-            "POST /api/security-event/attack-campaigns/network-challenge",
-            "POST /api/security-event/attack-campaigns/network-check",
-            "POST /api/security-event/attack-campaigns/of-case-address",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Cloud WAFs are not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-block-cloud-waf/:cloudWafId/check",
@@ -159,13 +147,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Drafting a detection rule with OneUptime AI is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/detection-rule/draft-with-ai",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Finding your trusted proxies is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-trusted-proxies/automatic",
@@ -196,13 +177,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Responding to a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/start",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Running a rule on past events is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/detection-rule/retrohunt",
         ],
         issue: 14511,
     },
@@ -238,13 +212,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14524,
         missing: "Started following a linked fix at once: took a telemetry leak's baseline, set a pull request merged already waiting for the deploy that ships it and checked it, and said on the issue's timeline that OneUptime follows it to production.",
-    },
-    NotPortedHook {
-        table: "SecurityAutomaticResponsePolicy",
-        when: &[When::Update],
-        gap: Gap::Partial,
-        issue: 14511,
-        missing: "Ran the Rule Library's rules a ready policy acts on in real time once it was turned into its trial run or on, adding those the project had not got; here the project's rules stay as it left them.",
     },
     NotPortedHook {
         table: "SecurityBlockCloudWaf",

@@ -360,6 +360,41 @@ pub async fn read_record(
     })
 }
 
+/// Every block of a network by its ASN in the 30 days before `now`, the latest first
+/// (`SecurityCampaignContainment.readAsnRecord`).
+///
+/// # Errors
+///
+/// When PostgreSQL cannot be read.
+pub async fn read_asn_record(
+    pool: &PgPool,
+    project_id: Uuid,
+    value: &str,
+    now: DateTime<Utc>,
+) -> Result<OffenderRecord, String> {
+    let since = now - Duration::days(WINDOW_DAYS);
+    let blocks = read_blocks(
+        pool,
+        project_id,
+        since,
+        &BlockRead {
+            condition: r#"b."value" = ANY($3)"#,
+            texts: vec![value.to_string()],
+            limit: LIMIT_PER_PROJECT,
+        },
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    let offences: Vec<&OffenderBlock> = blocks.iter().filter(|held| is_offence(held)).collect();
+    Ok(OffenderRecord {
+        value: value.to_string(),
+        since,
+        offence_count: offences.len(),
+        last: offences.first().map(|held| (*held).clone()),
+        blocks,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
