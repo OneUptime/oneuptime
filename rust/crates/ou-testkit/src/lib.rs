@@ -152,6 +152,17 @@ fn with_database(admin_url: &str, database: &str) -> Result<String, TestkitError
     Ok(url.to_string())
 }
 
+fn create_database_statement(name: &str, template: Option<&str>) -> String {
+    match template {
+        Some(template) => format!(
+            "CREATE DATABASE {} TEMPLATE {} STRATEGY WAL_LOG",
+            quote_pg_ident(name),
+            quote_pg_ident(template)
+        ),
+        None => format!("CREATE DATABASE {}", quote_pg_ident(name)),
+    }
+}
+
 /// A PostgreSQL database of a test's own, dropped with the fixture.
 #[derive(Debug)]
 pub struct TestPgDatabase {
@@ -186,14 +197,7 @@ impl TestPgDatabase {
     /// `template`.
     pub async fn create_on(admin_url: &str, template: Option<&str>) -> Result<Self, TestkitError> {
         let name = unique_name("ou_test");
-        let statement = match template {
-            Some(template) => format!(
-                "CREATE DATABASE {} TEMPLATE {} STRATEGY FILE_COPY",
-                quote_pg_ident(&name),
-                quote_pg_ident(template)
-            ),
-            None => format!("CREATE DATABASE {}", quote_pg_ident(&name)),
-        };
+        let statement = create_database_statement(&name, template);
         let url = with_database(admin_url, &name)?;
         execute_admin_with_retry(admin_url, &statement).await?;
         Ok(Self {
@@ -576,6 +580,56 @@ mod tests {
             execute_admin(&admin_url, "CREATE DATABASE \"\"").await,
             Err(TestkitError::Postgres(_))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn template_clone_statement_uses_wal_log_strategy() {
+        assert_eq!(
+            create_database_statement("ou_test_1", Some("ou_tpl_abc")),
+            r#"CREATE DATABASE "ou_test_1" TEMPLATE "ou_tpl_abc" STRATEGY WAL_LOG"#
+        );
+        assert_eq!(
+            create_database_statement("ou_test_1", None),
+            r#"CREATE DATABASE "ou_test_1""#
+        );
+    }
+
+    #[tokio::test]
+    async fn template_clones_with_wal_log_support_concurrent_clones(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let template = or_skip!(TestPgDatabase::create_empty().await?);
+        let admin_url = template.admin_url().to_string();
+        let template_name = template.name().to_string();
+
+        let seed_pool = template.connect().await?;
+        sqlx::query("CREATE TABLE cloned_check (id integer PRIMARY KEY)")
+            .execute(&seed_pool)
+            .await?;
+        sqlx::query("INSERT INTO cloned_check (id) VALUES (42)")
+            .execute(&seed_pool)
+            .await?;
+        seed_pool.close().await;
+
+        let mut tasks = Vec::new();
+        for _ in 0..4 {
+            let admin = admin_url.clone();
+            let tpl = template_name.clone();
+            tasks.push(tokio::spawn(async move {
+                let db = TestPgDatabase::create_on(&admin, Some(&tpl)).await?;
+                let pool = db.connect().await?;
+                let val: i32 = sqlx::query_scalar("SELECT id FROM cloned_check")
+                    .fetch_one(&pool)
+                    .await?;
+                pool.close().await;
+                drop(db);
+                Ok::<i32, TestkitError>(val)
+            }));
+        }
+        for task in tasks {
+            assert_eq!(task.await??, 42);
+        }
+        drop(template);
         Ok(())
     }
 
