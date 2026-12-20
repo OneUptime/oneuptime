@@ -4,39 +4,13 @@
 //! "99,95 %" and "4 Stunden, 39 Minuten" in German, "۹۹٫۹۵٪" in Persian. English is written as
 //! it always was: "99.95%", "4 hours, 39 minutes". An amount keeps its unit on its line.
 //!
-//! `data/figure_formats.json` holds how, read from Node.js's Intl (the Unicode CLDR) by
-//! `Scripts/I18n/WriteServerDateFormats.js`, as the dates are ([`crate::dates`]): run it to add a
-//! language. The tests hold each to what Intl writes (`fixtures/intl_figures.json`).
+//! `src/intl.json` holds how, read from Node.js's Intl (the Unicode CLDR) by
+//! `Scripts/I18n/ServerIntl.js` (`npm run i18n:server-intl`), shared with [`crate::intl`] and
+//! [`crate::dates`]: run it to add a language. The tests hold each to what Intl writes
+//! (`fixtures/intl_figures.json`).
 
-use serde::Deserialize;
-use std::collections::HashMap;
-use std::sync::OnceLock;
-
-use crate::dates::write_digits;
-use crate::to_reader_language;
-
-/// How one language writes a figure.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FigureFormats {
-    /// A percentage, around its figure: "{figure} %".
-    percent: String,
-    /// What it writes before a decimal.
-    decimal_mark: String,
-    /// A day's, an hour's and a minute's name in full, by plural form: "{amount} Stunden".
-    units: HashMap<String, HashMap<String, String>>,
-    /// How a duration lists two units, and three: "{0}, {1} und {2}".
-    lists: Vec<String>,
-}
-
-fn formats_of(language: &str) -> Option<&'static FigureFormats> {
-    static FORMATS: OnceLock<HashMap<String, FigureFormats>> = OnceLock::new();
-    FORMATS
-        .get_or_init(|| {
-            serde_json::from_str(include_str!("../data/figure_formats.json")).unwrap_or_default()
-        })
-        .get(to_reader_language(Some(language)))
-}
+use crate::intl::{self, Patterns};
+use crate::{to_reader_language, DEFAULT_LANGUAGE};
 
 /// A percentage written in English, "99.95%", as `language` writes it (`writePercent`): with the
 /// English text's own digits, so it is never rounded another way. A text that is no such
@@ -48,17 +22,20 @@ pub fn write_percent(english: &str, language: &str) -> String {
         Some((whole, decimals)) => (whole, Some(decimals)),
         None => (figure, None),
     };
-    let Some(formats) =
-        formats_of(language).filter(|_| is_digits(whole) && decimals.is_none_or(is_digits))
-    else {
+    let reader = to_reader_language(Some(language));
+    if reader == DEFAULT_LANGUAGE || !is_digits(whole) || !decimals.is_none_or(is_digits) {
+        return english.to_string();
+    }
+    let Some(patterns) = intl::patterns(reader) else {
         return english.to_string();
     };
-    let mut written = write_digits(whole, language);
+    let mut written = patterns.in_digits(whole);
     if let Some(decimals) = decimals {
-        written.push_str(&formats.decimal_mark);
-        written.push_str(&write_digits(decimals, language));
+        written.push_str(&patterns.percent.number.decimal);
+        written.push_str(&patterns.in_digits(decimals));
     }
-    formats.percent.replace("{figure}", &written)
+    let [before, after] = &patterns.percent.affixes;
+    format!("{before}{written}{after}")
 }
 
 /// So many minutes as days, hours and minutes in `language`
@@ -71,26 +48,34 @@ pub fn write_duration(minutes: u64, language: &str) -> String {
     ];
     parts.retain(|(_, amount)| *amount > 0);
     parts.push(("minute", minutes % 60));
-    formats_of(language)
-        .and_then(|formats| list_units(&parts, formats, language))
-        .unwrap_or_else(|| {
-            let units = parts.iter().map(|(unit, amount)| {
-                let plural = if *amount == 1 { "" } else { "s" };
-                format!("{amount}\u{a0}{unit}{plural}")
-            });
-            units.collect::<Vec<_>>().join(", ")
-        })
+    let reader = to_reader_language(Some(language));
+    if reader != DEFAULT_LANGUAGE {
+        if let Some(written) =
+            intl::patterns(reader).and_then(|patterns| list_units(&parts, patterns, reader))
+        {
+            return written;
+        }
+    }
+    let units = parts.iter().map(|(unit, amount)| {
+        let plural = if *amount == 1 { "" } else { "s" };
+        format!("{amount}\u{a0}{unit}{plural}")
+    });
+    units.collect::<Vec<_>>().join(", ")
 }
 
-fn list_units(parts: &[(&str, u64)], formats: &FigureFormats, language: &str) -> Option<String> {
+fn list_units(parts: &[(&str, u64)], patterns: &Patterns, language: &str) -> Option<String> {
     let amounts = parts
         .iter()
-        .map(|(unit, amount)| write_amount(unit, *amount, formats, language))
+        .map(|(unit, amount)| write_amount(unit, *amount, patterns, language))
         .collect::<Option<Vec<String>>>()?;
     if let [only] = amounts.as_slice() {
         return Some(only.clone());
     }
-    let list = formats.lists.get(amounts.len().checked_sub(2)?)?.clone();
+    let list = patterns
+        .durations
+        .lists
+        .get(amounts.len().checked_sub(2)?)?
+        .clone();
     Some(
         amounts
             .iter()
@@ -102,15 +87,10 @@ fn list_units(parts: &[(&str, u64)], formats: &FigureFormats, language: &str) ->
 }
 
 /// "4 Stunden": an amount of a unit, its name in the plural form the amount takes.
-fn write_amount(
-    unit: &str,
-    amount: u64,
-    formats: &FigureFormats,
-    language: &str,
-) -> Option<String> {
-    let names = formats.units.get(unit)?;
+fn write_amount(unit: &str, amount: u64, patterns: &Patterns, language: &str) -> Option<String> {
+    let names = patterns.durations.units.get(unit)?;
     let name = names.get(plural_form(to_reader_language(Some(language)), amount))?;
-    let amount = write_digits(&amount.to_string(), language);
+    let amount = patterns.in_digits(&amount.to_string());
     Some(name.replace("{amount}", &amount))
 }
 
@@ -143,6 +123,8 @@ fn plural_form(language: &str, amount: u64) -> &'static str {
 mod tests {
     use super::*;
     use crate::SUPPORTED_LOCALES;
+    use serde::Deserialize;
+    use std::collections::HashMap;
 
     /// What Intl writes of each percentage, amount and number of minutes, by language.
     #[derive(Deserialize)]
@@ -172,12 +154,12 @@ mod tests {
                 .map(|english| write_percent(english, language))
                 .collect();
             assert_eq!(percents, texts.percents, "{language}");
-            let formats = formats_of(language).ok_or(*language)?;
+            let patterns = intl::patterns(language).ok_or(*language)?;
             for (unit, written) in &texts.amounts {
                 let amounts: Option<Vec<String>> = intl
                     .amounts
                     .iter()
-                    .map(|amount| write_amount(unit, *amount, formats, language))
+                    .map(|amount| write_amount(unit, *amount, patterns, language))
                     .collect();
                 assert_eq!(amounts.as_ref(), Some(written), "{language} {unit}");
             }
