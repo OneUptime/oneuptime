@@ -141,19 +141,19 @@ fn stop_daemon_with(signal: &str) -> TestResult {
     Ok(())
 }
 
-/// `configure`, then `start`, on a Linux that does not run systemd, such as
-/// Alpine Linux: each says so, naming the system, and fails; neither saves
-/// the configuration, writes a unit or writes the agent's log (#14712).
+/// `configure`, then `start`, on a Linux with NO supported init system (neither
+/// systemd, OpenRC, nor SysV init): each says so, naming the system, and fails;
+/// neither saves the configuration, writes a unit or writes the agent's log (#14712, #14713).
 #[cfg(target_os = "linux")]
 #[test]
-fn configure_on_a_linux_without_systemd_says_so_and_changes_nothing() -> TestResult {
+fn configure_on_a_linux_without_any_init_system_says_so_and_changes_nothing() -> TestResult {
     let dir = tempfile::tempdir()?;
     let config = dir.path().join("config.json");
     let unit_dir = dir.path().join("systemd");
     let os_release = dir.path().join("os-release");
     std::fs::write(
         &os_release,
-        "NAME=\"Alpine Linux\"\nID=alpine\nPRETTY_NAME=\"Alpine Linux v3.20\"\n",
+        "NAME=\"Minimal Linux\"\nID=minimal\nPRETTY_NAME=\"Minimal Linux\"\n",
     )?;
     let run = |args: &[&str]| {
         Command::new(BIN)
@@ -164,6 +164,18 @@ fn configure_on_a_linux_without_systemd_says_so_and_changes_nothing() -> TestRes
                 "ONEUPTIME_AGENT_SYSTEMD_RUNTIME_DIR",
                 dir.path().join("no-run-systemd-system"),
             )
+            .env(
+                "ONEUPTIME_AGENT_OPENRC_RUNTIME_DIR",
+                dir.path().join("no-run-openrc"),
+            )
+            .env(
+                "ONEUPTIME_AGENT_OPENRC_RUN_BIN",
+                dir.path().join("no-openrc-run"),
+            )
+            .env(
+                "ONEUPTIME_AGENT_SYSV_INIT_DIR",
+                dir.path().join("no-sysv-init-d"),
+            )
             .env("ONEUPTIME_AGENT_OS_RELEASE", &os_release)
             .env(
                 "ONEUPTIME_AGENT_SYSTEMCTL_BIN",
@@ -172,7 +184,7 @@ fn configure_on_a_linux_without_systemd_says_so_and_changes_nothing() -> TestRes
             .args(args)
             .output()
     };
-    let expected = "This system (Alpine Linux v3.20) does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service. The agent runs on Linux with systemd, macOS and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems";
+    let expected = "This system (Minimal Linux) does not run systemd, OpenRC, or SysV init, so the OneUptime infrastructure agent cannot install itself as a service here. The agent runs as a service on Linux (systemd, OpenRC, or SysV), FreeBSD, OpenBSD, macOS, and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems";
 
     for args in [
         &[
@@ -196,6 +208,58 @@ fn configure_on_a_linux_without_systemd_says_so_and_changes_nothing() -> TestRes
     assert!(!config.exists());
     assert!(!unit_dir.exists());
     assert!(!log_file(&config).exists());
+    Ok(())
+}
+
+/// On Alpine Linux running OpenRC (no systemd), `configure` auto-selects the
+/// OpenRC service controller and installs `/etc/init.d/oneuptime-infrastructure-agent` (#14713).
+#[cfg(target_os = "linux")]
+#[test]
+fn configure_on_alpine_with_openrc_installs_openrc_service() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("config.json");
+    let openrc_run_dir = dir.path().join("run-openrc");
+    let init_dir = dir.path().join("etc-init-d");
+    let os_release = dir.path().join("os-release");
+    std::fs::create_dir_all(&openrc_run_dir)?;
+    std::fs::write(
+        &os_release,
+        "NAME=\"Alpine Linux\"\nID=alpine\nPRETTY_NAME=\"Alpine Linux v3.20\"\n",
+    )?;
+    let out = Command::new(BIN)
+        .env("ONEUPTIME_AGENT_CONFIG_PATH", &config)
+        .env("ONEUPTIME_AGENT_LOG_PATH", log_file(&config))
+        .env(
+            "ONEUPTIME_AGENT_SYSTEMD_RUNTIME_DIR",
+            dir.path().join("no-run-systemd-system"),
+        )
+        .env("ONEUPTIME_AGENT_OPENRC_RUNTIME_DIR", &openrc_run_dir)
+        .env("ONEUPTIME_AGENT_OPENRC_INIT_DIR", &init_dir)
+        .env("ONEUPTIME_AGENT_RC_UPDATE_BIN", "echo")
+        .env("ONEUPTIME_AGENT_RC_SERVICE_BIN", "echo")
+        .env("ONEUPTIME_AGENT_OS_RELEASE", &os_release)
+        .args([
+            "configure",
+            "--secret-key",
+            "alpine-test-key",
+            "--oneuptime-url",
+            "http://127.0.0.1:1",
+        ])
+        .output()?;
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(
+            "Service installed. Run the service using 'oneuptime-infrastructure-agent start'"
+        ),
+        "{stdout}"
+    );
+    assert!(config.exists());
+    let script = init_dir.join("oneuptime-infrastructure-agent");
+    assert!(script.exists(), "OpenRC script must be created");
+    let text = std::fs::read_to_string(&script)?;
+    assert!(text.starts_with("#!/sbin/openrc-run\n"), "{text}");
+    assert!(text.contains("respawn_delay=120"), "{text}");
     Ok(())
 }
 
