@@ -59,7 +59,7 @@ const MAX_ENDPOINTS_PER_USAGE: usize = 10;
 const MAX_ENDPOINT_LENGTH: usize = 200;
 
 /// What a client span says about one call, as the reads below group it (`usageColumns`).
-const USAGE_COLUMNS: &str = "primaryEntityId AS serviceId, \
+pub(crate) const USAGE_COLUMNS: &str = "primaryEntityId AS serviceId, \
  lower(multiIf(attributes['db.system.name'] != '', attributes['db.system.name'], attributes['db.system'])) AS dbSystem, \
  multiIf(attributes['db.namespace'] != '', attributes['db.namespace'], attributes['db.name']) AS dbNamespace, \
  multiIf(attributes['server.address'] != '', attributes['server.address'], attributes['net.peer.name']) AS serverAddress, \
@@ -68,7 +68,8 @@ const USAGE_COLUMNS: &str = "primaryEntityId AS serviceId, \
 
 /// The granules holding a span that names a database system
 /// (`granulesWithAnyAttributeKey(DATABASE_SYSTEM_ATTRIBUTES)`).
-const NAMES_A_DATABASE: &str = "indexHint(hasAny(attributeKeys, ['db.system.name', 'db.system']))";
+pub(crate) const NAMES_A_DATABASE: &str =
+    "indexHint(hasAny(attributeKeys, ['db.system.name', 'db.system']))";
 
 /// The hour a run's counts cover, as the quarters it is read in (`TableUsageWindow`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,7 +133,7 @@ struct Group {
 }
 
 /// `readClickhouseDate`: ClickHouse's `YYYY-MM-DD hh:mm:ss.ffffff`, in UTC.
-fn read_date(value: Option<&Value>) -> Option<DateTime<Utc>> {
+pub(crate) fn read_date(value: Option<&Value>) -> Option<DateTime<Utc>> {
     let text = js_trim(value?.as_str()?);
     NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f")
         .ok()
@@ -652,7 +653,7 @@ struct UsageRow<'a> {
     draft: &'a Draft,
 }
 
-fn push_window(statement: &mut Statement, since: DateTime<Utc>, until: DateTime<Utc>) {
+pub(crate) fn push_window(statement: &mut Statement, since: DateTime<Utc>, until: DateTime<Utc>) {
     for (bound, at) in [(" AND startTime >= ", since), (" AND startTime < ", until)] {
         statement.push_sql(bound);
         statement.push_param(
