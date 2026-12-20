@@ -1270,6 +1270,145 @@ pub struct RecordFieldView {
     pub previous_facts: Option<Vec<Value>>,
 }
 
+/// A country's English name, for the exports and prompts (`getCountryNameInEnglish`).
+pub fn country_name_in_english(country: Option<&str>) -> String {
+    let Some(code) = country.filter(|s| !s.is_empty()) else {
+        return "the European Economic Area".to_string();
+    };
+    let upper = code.to_uppercase();
+    let name = match upper.as_str() {
+        "AE" => "United Arab Emirates",
+        "AR" => "Argentina",
+        "AT" => "Austria",
+        "AU" => "Australia",
+        "BE" => "Belgium",
+        "BG" => "Bulgaria",
+        "BH" => "Bahrain",
+        "BR" => "Brazil",
+        "CA" => "Canada",
+        "CH" => "Switzerland",
+        "CL" => "Chile",
+        "CN" => "China",
+        "CO" => "Colombia",
+        "CY" => "Cyprus",
+        "CZ" => "Czechia",
+        "DE" => "Germany",
+        "DK" => "Denmark",
+        "EE" => "Estonia",
+        "ES" => "Spain",
+        "FI" => "Finland",
+        "FR" => "France",
+        "GB" => "United Kingdom",
+        "GR" => "Greece",
+        "HK" => "Hong Kong SAR China",
+        "HR" => "Croatia",
+        "HU" => "Hungary",
+        "ID" => "Indonesia",
+        "IE" => "Ireland",
+        "IL" => "Israel",
+        "IN" => "India",
+        "IS" => "Iceland",
+        "IT" => "Italy",
+        "JP" => "Japan",
+        "KR" => "South Korea",
+        "LI" => "Liechtenstein",
+        "LT" => "Lithuania",
+        "LU" => "Luxembourg",
+        "LV" => "Latvia",
+        "MT" => "Malta",
+        "MX" => "Mexico",
+        "MY" => "Malaysia",
+        "NL" => "Netherlands",
+        "NO" => "Norway",
+        "NZ" => "New Zealand",
+        "PH" => "Philippines",
+        "PL" => "Poland",
+        "PT" => "Portugal",
+        "QA" => "Qatar",
+        "RO" => "Romania",
+        "SA" => "Saudi Arabia",
+        "SE" => "Sweden",
+        "SG" => "Singapore",
+        "SI" => "Slovenia",
+        "SK" => "Slovakia",
+        "TH" => "Thailand",
+        "TW" => "Taiwan",
+        "US" => "United States",
+        "ZA" => "South Africa",
+        _ => return code.to_string(),
+    };
+    name.to_string()
+}
+
+/// `describeRecordTransfer`: a transfer as one English line (`"Germany to United States (us-east-1)"`).
+pub fn describe_record_transfer(transfer: &RecordTransfer) -> String {
+    let from = transfer
+        .from_countries
+        .iter()
+        .map(|code| country_name_in_english(Some(code.as_str())))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let to = country_name_in_english(transfer.to_country);
+    let through = match transfer.route {
+        RecordTransferRoute::Replication => ", by replication".to_string(),
+        RecordTransferRoute::Copy => format!(
+            ", in {}",
+            transfer
+                .copy_store_name
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("another store")
+        ),
+        RecordTransferRoute::Store => String::new(),
+    };
+    format!("{from} to {to} ({}{through})", transfer.to_region)
+}
+
+/// Why OneUptime AI drafted nothing for a store (`RecordDraftSkip`). Sent by the API: never rename.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum RecordDraftSkip {
+    /// The store holds no personal data: it is not in the record.
+    #[serde(rename = "not-personal-data")]
+    NotPersonalData,
+    /// OneUptime declares the store and fills in its record itself.
+    #[serde(rename = "declared")]
+    Declared,
+    /// Every field is a person's, filled in by OneUptime, or up to date.
+    #[serde(rename = "nothing-to-draft")]
+    NothingToDraft,
+    /// OneUptime AI's answer could not be read, or none of it held to its facts.
+    #[serde(rename = "nothing-held")]
+    NothingHeld,
+    /// No LLM provider is configured.
+    #[serde(rename = "no-llm-provider")]
+    NoLlmProvider,
+    /// AI credit balance is exhausted.
+    #[serde(rename = "no-ai-credits")]
+    NoAiCredits,
+    /// Project daily AI limit reached.
+    #[serde(rename = "ai-daily-limit-reached")]
+    AiDailyLimitReached,
+    /// Drafting failed.
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+impl RecordDraftSkip {
+    /// Wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotPersonalData => "not-personal-data",
+            Self::Declared => "declared",
+            Self::NothingToDraft => "nothing-to-draft",
+            Self::NothingHeld => "nothing-held",
+            Self::NoLlmProvider => "no-llm-provider",
+            Self::NoAiCredits => "no-ai-credits",
+            Self::AiDailyLimitReached => "ai-daily-limit-reached",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,818 @@
+//! Live PostgreSQL + mock-LLM integration tests for the 8 Data Security AI routes and 5 newly
+//! ported proposal actions (`Part of #14516`):
+//!
+//! - `POST /api/data-security-custom-data-type/draft-with-ai`
+//! - `POST /api/data-security/audit-evidence`, `/draft`, `/edit`
+//! - `POST /api/data-store/:id/draft-record`
+//! - `POST /api/data-store/:id/impact-assessment`, `/draft`, `/edit`
+//! - `POST /api/data-security-ai-proposal/:id/{approve,undo}` for `ConfirmFindings`,
+//!   `TurnOffDataType`, `AddScanExclusion`, `AddDataType`, and `FixTelemetryLeaksInCode`.
+
+use crate::common::TestResult;
+use crate::support::{refused, Platform};
+use async_trait::async_trait;
+use axum::http::StatusCode;
+use ou_ai::store::{LlmLogRecord, LlmLogStatus};
+use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
+use ou_db_pg::DbError;
+use ou_domain_platform::data_security::ai::audit_evidence::EVIDENCE_NOTHING_TO_DRAFT_MESSAGE;
+use ou_domain_platform::data_security::ai::data_type_action::ADD_DATA_TYPE_FROM_FORM_MESSAGE;
+use ou_domain_platform::data_security::ai::data_types::{
+    DESCRIBE_EXAMPLES_NOT_SHAPES_MESSAGE, DESCRIBE_SENTENCE_MISSING_MESSAGE,
+};
+use ou_domain_platform::data_security::ai::impact_assessment::NOT_NEEDED_MESSAGE;
+use ou_domain_platform::data_security::ai::telemetry_fixes::TELEMETRY_FIX_UNDO_REFUSED_MESSAGE;
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Scripted `ProjectLlm` returning per-feature JSON answers and recording every `AiLogRequest`.
+#[derive(Debug, Default)]
+struct ScriptedModel {
+    answers: HashMap<&'static str, String>,
+    calls: Mutex<Vec<AiLogRequest>>,
+}
+
+impl ScriptedModel {
+    fn with_answers(entries: &[(&'static str, Value)]) -> Arc<Self> {
+        let mut answers = HashMap::new();
+        for (feature, val) in entries {
+            answers.insert(*feature, val.to_string());
+        }
+        Arc::new(Self {
+            answers,
+            calls: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn calls(&self) -> Vec<AiLogRequest> {
+        self.calls.lock().clone()
+    }
+}
+
+#[async_trait]
+impl ProjectLlm for ScriptedModel {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        let mut log = LlmLogRecord::new(request.project_id, LlmLogStatus::Success);
+        log.feature = Some(request.feature.clone());
+        let content = if request.feature == "AI Data Security Audit Evidence" {
+            // Read the requirements and their exact fact ids from the prompt, as a real LLM does.
+            let prompt_data: Value = request
+                .messages
+                .get(1)
+                .and_then(|m| serde_json::from_str(&m.content).ok())
+                .unwrap_or(Value::Null);
+            let paragraphs: Vec<Value> = prompt_data["requirements"]
+                .as_array()
+                .map(|reqs| {
+                    reqs.iter()
+                        .filter_map(|req| {
+                            let code = req["requirement"].as_str()?;
+                            let facts = req["facts"].clone();
+                            Some(json!({
+                                "requirement": code,
+                                "text": format!("No store in scope has been read yet for {code}."),
+                                "facts": facts
+                            }))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            json!({ "paragraphs": paragraphs }).to_string()
+        } else {
+            self.answers
+                .get(request.feature.as_str())
+                .cloned()
+                .unwrap_or_else(|| "{}".to_string())
+        };
+        self.calls.lock().push(request);
+        Ok(AiLogResponse {
+            content,
+            tool_calls: None,
+            stop_reason: None,
+            reasoning: None,
+            llm_log_id: Uuid::new_v4(),
+            llm_log: log,
+        })
+    }
+}
+
+/// Asserts that every Data Security AI call suppresses content previews, error details, and
+/// telemetry content recording.
+fn assert_privacy_flags(call: &AiLogRequest, expected_feature: &str, expected_fast: bool) {
+    assert_eq!(call.feature, expected_feature);
+    assert!(!call.store_content_previews);
+    assert!(!call.store_error_details);
+    assert_eq!(call.record_content_in_telemetry, Some(false));
+    assert_eq!(call.use_fast_model, expected_fast);
+}
+
+#[tokio::test]
+async fn custom_data_type_draft_with_ai_validates_shapes_and_returns_form_values_without_saving(
+) -> TestResult {
+    let model = ScriptedModel::with_answers(&[(
+        "AI Data Security Data Type Describe",
+        json!({
+            "dataType": {
+                "name": "Employee Badge ID",
+                "description": "Internal badge code formatted as EMP followed by 6 digits.",
+                "category": "Contact and identity",
+                "sensitivity": "Confidential",
+                "pattern": r"\bEMP-?\d{6}\b",
+                "ignoreCase": false,
+                "keywords": ["employee", "badge"],
+                "nameHints": ["employee badge", "badge id"],
+                "validator": "None"
+            },
+            "reason": "Matches EMP followed by six digits with an optional dash."
+        }),
+    )]);
+    let Some(platform) = Platform::start_asking(Arc::clone(&model) as Arc<dyn ProjectLlm>).await?
+    else {
+        return Ok(());
+    };
+    platform
+        .run(&[r#"UPDATE "Project" SET "enableAi" = true WHERE "_id" = '{project}'"#])
+        .await?;
+    let creator = platform.member("ProjectAdmin").await?;
+
+    // Raw example values (not shapes!) must be refused before any LLM call.
+    let (status, answer) = platform
+        .post_api(
+            &creator,
+            "/data-security-custom-data-type/draft-with-ai",
+            json!({
+                "sentence": "Our employee badge IDs look like EMP-123456",
+                "exampleShapes": ["EMP-123456"]
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer, refused(DESCRIBE_EXAMPLES_NOT_SHAPES_MESSAGE));
+    assert!(model.calls().is_empty());
+
+    // Too-short sentence must be refused before any LLM call.
+    let (status, answer) = platform
+        .post_api(
+            &creator,
+            "/data-security-custom-data-type/draft-with-ai",
+            json!({ "sentence": "ok" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer, refused(DESCRIBE_SENTENCE_MISSING_MESSAGE));
+    assert!(model.calls().is_empty());
+
+    // Valid sentence + shapes returns form values and saves nothing in Postgres.
+    let (status, answer) = platform
+        .post_api(
+            &creator,
+            "/data-security-custom-data-type/draft-with-ai",
+            json!({
+                "sentence": "Our employee badge IDs start with EMP and 6 digits",
+                "exampleShapes": ["AAA-999999", "AAA999999"]
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["dataType"]["name"], json!("Employee Badge ID"));
+    assert_eq!(answer["dataType"]["pattern"], json!(r"\bEMP-?\d{6}\b"));
+    assert_eq!(answer["dataType"]["sensitivity"], json!("Confidential"));
+    assert_eq!(
+        answer["reason"],
+        json!("Matches EMP followed by six digits with an optional dash.")
+    );
+
+    let calls = model.calls();
+    assert_eq!(calls.len(), 1);
+    assert_privacy_flags(&calls[0], "AI Data Security Data Type Describe", false);
+
+    let saved = platform
+        .read(r#"SELECT "_id" FROM "DataSecurityCustomDataType" WHERE "projectId" = '{project}'"#)
+        .await?;
+    assert!(saved.is_empty(), "draft-with-ai must never save a row");
+    Ok(())
+}
+
+#[tokio::test]
+async fn store_draft_record_route_drafts_fields_without_overwriting_person_columns() -> TestResult {
+    let model = ScriptedModel::with_answers(&[(
+        "AI Data Security Record Draft Request",
+        json!({
+            "purpose": {
+                "text": "Holds customer orders and contact emails for the checkout service.",
+                "facts": ["F1", "F2"]
+            },
+            "retention": null,
+            "legalBasis": {
+                "value": "Contract",
+                "reason": "Order records are needed to fulfil customer purchases.",
+                "facts": ["F1", "F2"]
+            },
+            "people": {
+                "value": ["Customers"],
+                "reason": "The store holds customer email addresses for checkout.",
+                "facts": ["F2"]
+            }
+        }),
+    )]);
+    let Some(platform) = Platform::start_asking(Arc::clone(&model) as Arc<dyn ProjectLlm>).await?
+    else {
+        return Ok(());
+    };
+    let store_id = Uuid::new_v4();
+    let finding_id = Uuid::new_v4();
+    platform
+        .run(&[
+            r#"UPDATE "Project" SET "enableAi" = true WHERE "_id" = '{project}'"#,
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                       "provider", "family", "environment", "region", "sensitivity", "retention",
+                       "dataTypeIds", "dataCategories", "isArchived")
+                   VALUES ('{store_id}', 1, '{{project}}', 'checkout-orders', 'pg:checkout-orders',
+                       'PostgreSQL', 'aws', 'Database', 'Production', 'eu-west-1', 'Confidential',
+                       '30 days', '["email-address"]'::jsonb, '["Contact and identity"]'::jsonb, false)"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStoreFinding" ("_id", "version", "projectId", "dataStoreId",
+                       "findingKey", "dataTypeId", "dataTypeName", "dataCategory", "sensitivity",
+                       "location", "locationKind", "confidence", "matchCount", "isConfirmed",
+                       "isSuppressed")
+                   VALUES ('{finding_id}', 1, '{{project}}', '{store_id}',
+                       'email-address:public.orders.customer_email', 'email-address',
+                       'Email address', 'Contact and identity', 'Confidential',
+                       'public.orders.customer_email', 'Column', 'High', 120, true, false)"#
+            ),
+        ])
+        .await?;
+
+    let member = platform.member("SecurityMember").await?;
+    let (status, answer) = platform
+        .post_api(
+            &member,
+            &format!("/data-store/{store_id}/draft-record"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let drafted_fields = answer["draftedFields"]
+        .as_array()
+        .ok_or("expected draftedFields array")?;
+    assert!(!drafted_fields.is_empty(), "{answer}");
+    assert_eq!(
+        answer["row"]["fields"][0]["status"],
+        json!("Drafted"),
+        "{answer}"
+    );
+
+    let calls = model.calls();
+    assert_eq!(calls.len(), 1);
+    assert_privacy_flags(&calls[0], "AI Data Security Record Draft Request", false);
+
+    // Person-facing columns remain NULL until a person confirms; drafts sit in recordDrafts.
+    let stored = platform
+        .read(&format!(
+            r#"SELECT "purpose", "legalBasis", "recordDrafts" IS NOT NULL AS "hasDrafts"
+               FROM "DataStore" WHERE "_id" = '{store_id}'"#
+        ))
+        .await?;
+    assert_eq!(stored[0]["purpose"], Value::Null);
+    assert_eq!(stored[0]["legalBasis"], Value::Null);
+    assert_eq!(stored[0]["hasDrafts"], json!(true));
+
+    // Re-calling without force returns nothingDraftedBecause = nothing-to-draft with no new LLM call.
+    let (status, second) = platform
+        .post_api(
+            &member,
+            &format!("/data-store/{store_id}/draft-record"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(
+        second["nothingDraftedBecause"],
+        json!("nothing-to-draft"),
+        "{second}"
+    );
+    assert_eq!(model.calls().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn impact_assessment_read_draft_edit_and_redraft_preserves_person_edits() -> TestResult {
+    let model = ScriptedModel::with_answers(&[(
+        "AI Data Security Impact Assessment",
+        json!({
+            "processing": { "markdown": "Stores patient health records in PostgreSQL.", "facts": ["F1", "F2"] },
+            "necessity": { "markdown": "Why processing is necessary is not known from what OneUptime sees and is for the team to complete.", "facts": ["F1"] },
+            "risks": { "markdown": "Unauthorised access to health records poses high risk to patients.", "facts": ["F2"] },
+            "measures": { "markdown": "Review encryption and access controls; additional safeguards are for the team to complete.", "facts": ["F1"] }
+        }),
+    )]);
+    let Some(platform) = Platform::start_asking(Arc::clone(&model) as Arc<dyn ProjectLlm>).await?
+    else {
+        return Ok(());
+    };
+    let simple_store = Uuid::new_v4();
+    let simple_finding_id = Uuid::new_v4();
+    let health_store = Uuid::new_v4();
+    let finding_id = Uuid::new_v4();
+    platform
+        .run(&[
+            r#"UPDATE "Project" SET "enableAi" = true WHERE "_id" = '{project}'"#,
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                       "provider", "family", "environment", "region", "sensitivity", "dataTypeIds",
+                       "dataCategories", "isArchived")
+                   VALUES ('{simple_store}', 1, '{{project}}', 'contact-list', 'pg:contact-list',
+                       'PostgreSQL', 'aws', 'Database', 'Production', 'eu-west-1', 'Confidential',
+                       '["email-address"]'::jsonb, '["Contact and identity"]'::jsonb, false),
+                       ('{health_store}', 1, '{{project}}', 'patient-ehr', 'pg:patient-ehr',
+                       'PostgreSQL', 'aws', 'Database', 'Production', 'eu-west-1', 'Restricted',
+                       '["health-record-id"]'::jsonb, '["Health"]'::jsonb, false)"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStoreFinding" ("_id", "version", "projectId", "dataStoreId",
+                       "findingKey", "dataTypeId", "dataTypeName", "dataCategory", "sensitivity",
+                       "location", "locationKind", "confidence", "matchCount", "isConfirmed",
+                       "isSuppressed")
+                   VALUES ('{simple_finding_id}', 1, '{{project}}', '{simple_store}',
+                       'email-address:public.contacts.email', 'email-address',
+                       'Email address', 'Contact and identity', 'Confidential',
+                       'public.contacts.email', 'Column', 'High', 10, true, false),
+                       ('{finding_id}', 1, '{{project}}', '{health_store}',
+                       'health-record-id:public.patients.mrn', 'health-record-id',
+                       'Health record ID', 'Health', 'Restricted',
+                       'public.patients.mrn', 'Column', 'High', 250, true, false)"#
+            ),
+        ])
+        .await?;
+
+    let member = platform.member("SecurityMember").await?;
+
+    // Store without any DPIA trigger refuses /draft with NOT_NEEDED_MESSAGE.
+    let (status, answer) = platform
+        .post_api(
+            &member,
+            &format!("/data-store/{simple_store}/impact-assessment/draft"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer, refused(NOT_NEEDED_MESSAGE));
+    assert!(model.calls().is_empty());
+
+    // Read on the special-category store reports status = Needed.
+    let (status, read_res) = platform
+        .post_api(
+            &member,
+            &format!("/data-store/{health_store}/impact-assessment"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{read_res}");
+    assert_eq!(read_res["status"], json!("Needed"), "{read_res}");
+
+    // Draft writes all 4 sections and posts a DataStoreFeed timeline item.
+    let (status, drafted) = platform
+        .post_api(
+            &member,
+            &format!("/data-store/{health_store}/impact-assessment/draft"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{drafted}");
+    assert_eq!(
+        drafted["assessment"]["sections"]["processing"]["source"],
+        json!("Drafted"),
+        "{drafted}"
+    );
+    assert_eq!(
+        drafted["assessment"]["sections"]["risks"]["source"],
+        json!("Drafted"),
+        "{drafted}"
+    );
+    let calls = model.calls();
+    assert_eq!(calls.len(), 1);
+    assert_privacy_flags(&calls[0], "AI Data Security Impact Assessment", false);
+
+    // Edit 'risks' in a person's own words.
+    let (status, edited) = platform
+        .post_api(
+            &member,
+            &format!("/data-store/{health_store}/impact-assessment/edit"),
+            json!({
+                "part": "risks",
+                "markdown": "Our privacy team reviewed the EHR risks and added encryption."
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(
+        edited["assessment"]["sections"]["risks"]["source"],
+        json!("Edited"),
+        "{edited}"
+    );
+    assert_eq!(
+        edited["assessment"]["sections"]["risks"]["markdown"],
+        json!("Our privacy team reviewed the EHR risks and added encryption.")
+    );
+
+    // Re-draft asks only for unedited parts and keeps the person's edited 'risks' untouched!
+    let (status, redrafted) = platform
+        .post_api(
+            &member,
+            &format!("/data-store/{health_store}/impact-assessment/draft"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{redrafted}");
+    assert_eq!(
+        redrafted["assessment"]["sections"]["risks"]["source"],
+        json!("Edited"),
+        "{redrafted}"
+    );
+    assert_eq!(
+        redrafted["assessment"]["sections"]["risks"]["markdown"],
+        json!("Our privacy team reviewed the EHR risks and added encryption.")
+    );
+    let calls = model.calls();
+    assert_eq!(calls.len(), 2);
+    let sent_parts: Value = serde_json::from_str(&calls[1].messages[1].content)?;
+    let asked_keys: Vec<&str> = sent_parts["parts"]
+        .as_array()
+        .ok_or("parts array")?
+        .iter()
+        .filter_map(|p| p["part"].as_str())
+        .collect();
+    assert!(
+        !asked_keys.contains(&"risks"),
+        "edited part must not be asked again: {asked_keys:?}"
+    );
+
+    let feeds = platform
+        .read(&format!(
+            r#"SELECT "dataStoreFeedEventType" FROM "DataStoreFeed" WHERE "dataStoreId" = '{health_store}'"#
+        ))
+        .await?;
+    assert!(feeds.len() >= 2, "expected timeline items for draft + edit");
+    Ok(())
+}
+
+#[tokio::test]
+async fn audit_evidence_read_draft_edit_and_redraft_preserves_edited_paragraphs() -> TestResult {
+    // Draft answers covering all GDPR requirements (using fact id E1 which every requirement has).
+    let model = ScriptedModel::with_answers(&[(
+        "AI Data Security Audit Evidence",
+        json!({
+            "paragraphs": [
+                { "requirement": "Art. 5(1)(e)", "text": "Retention checks cover the stores in scope with 0 open issues in 90 days.", "facts": ["E1"] },
+                { "requirement": "Art. 30", "text": "OneUptime Data Security keeps a record of processing for every store in scope.", "facts": ["E1"] },
+                { "requirement": "Art. 32", "text": "Security checks cover the stores in scope over the 90 day period.", "facts": ["E1"] },
+                { "requirement": "Art. 44", "text": "Residency checks cover the stores in scope over the 90 day period.", "facts": ["E1"] }
+            ]
+        }),
+    )]);
+    let Some(platform) = Platform::start_asking(Arc::clone(&model) as Arc<dyn ProjectLlm>).await?
+    else {
+        return Ok(());
+    };
+    platform
+        .run(&[r#"UPDATE "Project" SET "enableAi" = true WHERE "_id" = '{project}'"#])
+        .await?;
+    let admin = platform.member("ProjectAdmin").await?;
+
+    // Invalid framework is refused with exact sentence.
+    let (status, bad_fw) = platform
+        .post_api(
+            &admin,
+            "/data-security/audit-evidence",
+            json!({ "framework": "UNKNOWN" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_fw}");
+
+    // Read GDPR evidence.
+    let (status, read_res) = platform
+        .post_api(
+            &admin,
+            "/data-security/audit-evidence",
+            json!({ "framework": "GDPR", "periodInDays": 90 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{read_res}");
+    assert_eq!(read_res["framework"], json!("GDPR"));
+    assert_eq!(read_res["periodInDays"], json!(90));
+
+    let req_codes: Vec<String> = read_res["requirements"]
+        .as_array()
+        .ok_or("requirements array")?
+        .iter()
+        .filter_map(|r| r["requirement"].as_str().map(str::to_string))
+        .collect();
+    assert!(!req_codes.is_empty());
+
+    // Draft writes paragraphs into DataSecuritySetting.auditEvidence.
+    let (status, drafted) = platform
+        .post_api(
+            &admin,
+            "/data-security/audit-evidence/draft",
+            json!({ "framework": "GDPR", "periodInDays": 90 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{drafted}");
+    let calls = model.calls();
+    assert_eq!(calls.len(), 1);
+    assert_privacy_flags(&calls[0], "AI Data Security Audit Evidence", false);
+
+    // Edit every requirement in a person's own words.
+    for code in &req_codes {
+        let (status, edited) = platform
+            .post_api(
+                &admin,
+                "/data-security/audit-evidence/edit",
+                json!({
+                    "framework": "GDPR",
+                    "periodInDays": 90,
+                    "requirement": code,
+                    "text": format!("Auditor note written by privacy lead for {code}.")
+                }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{edited}");
+    }
+
+    // Now every paragraph is Edited, so /draft refuses with EVIDENCE_NOTHING_TO_DRAFT_MESSAGE and
+    // makes no LLM call!
+    let (status, refused_draft) = platform
+        .post_api(
+            &admin,
+            "/data-security/audit-evidence/draft",
+            json!({ "framework": "GDPR", "periodInDays": 90 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused_draft}");
+    assert_eq!(refused_draft, refused(EVIDENCE_NOTHING_TO_DRAFT_MESSAGE));
+    assert_eq!(model.calls().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn proposal_actions_approve_and_undo_for_scan_tuning_custom_type_confirm_and_telemetry_fix(
+) -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let admin = platform.member("ProjectAdmin").await?;
+    let store_id = Uuid::new_v4();
+    let finding_id = Uuid::new_v4();
+    let custom_type_id = Uuid::new_v4();
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                       "provider", "sensitivity", "isArchived")
+                   VALUES ('{store_id}', 1, '{{project}}', 'orders-db', 'pg:orders-db',
+                       'PostgreSQL', 'aws', 'Confidential', false)"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStoreFinding" ("_id", "version", "projectId", "dataStoreId",
+                       "findingKey", "dataTypeId", "dataTypeName", "dataCategory", "sensitivity",
+                       "location", "locationKind", "confidence", "matchCount", "isConfirmed",
+                       "isSuppressed")
+                   VALUES ('{finding_id}', 1, '{{project}}', '{store_id}',
+                       'email-address:public.orders.email', 'email-address',
+                       'Email address', 'Contact and identity', 'Confidential',
+                       'public.orders.email', 'Column', 'Low', 10, false, false)"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataSecurityCustomDataType" ("_id", "version", "projectId", "name",
+                       "category", "sensitivity", "pattern", "isEnabled")
+                   VALUES ('{custom_type_id}', 1, '{{project}}', 'Employee Badge',
+                       'Contact and identity', 'Confidential', '\bEMP-\d{{6}}\b', true)"#
+            ),
+        ])
+        .await?;
+
+    let make_proposal = |kind: &str, plan: Value, status: &str, result: Option<Value>| {
+        let id = Uuid::new_v4();
+        let res_sql = result.map_or_else(
+            || "NULL".to_string(),
+            |v| format!("'{}'::jsonb", v.to_string().replace('\'', "''")),
+        );
+        let sql = format!(
+            r#"INSERT INTO "DataSecurityAiProposal" ("_id", "version", "projectId", "kind", "work",
+                   "safety", "status", "title", "plan", "planKey", "planFingerprint", "riskScore",
+                   "autonomy", "dataStoreId", "result")
+               VALUES ('{id}', 1, '{{project}}', '{kind}', 'Judge', 'ChangesWhatScansLookFor',
+                   '{status}', 'Test {kind}', '{}'::jsonb, 'key:{id}', '0000000000000000',
+                   0, 'Suggest', '{store_id}', {res_sql})"#,
+            plan.to_string().replace('\'', "''")
+        );
+        (id, sql)
+    };
+
+    // 1. TurnOffDataType approve + undo
+    let (turn_off_id, sql) = make_proposal(
+        "TurnOffDataType",
+        json!({
+            "dataTypeId": "ip-address",
+            "dataTypeName": "IP address",
+            "dismissedFindings": 4,
+            "dismissedStores": 2,
+            "dismissedShare": 0.9
+        }),
+        "Proposed",
+        None,
+    );
+    platform.run(&[&sql]).await?;
+    let (status, ans) = platform
+        .post_api(
+            &admin,
+            &format!("/data-security-ai-proposal/{turn_off_id}/approve"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{ans}");
+    let setting = platform
+        .read(r#"SELECT "disabledDataTypeIds" FROM "DataSecuritySetting" WHERE "projectId" = '{project}'"#)
+        .await?;
+    assert_eq!(setting[0]["disabledDataTypeIds"], json!(["ip-address"]));
+
+    let (status, ans) = platform
+        .post_api(
+            &admin,
+            &format!("/data-security-ai-proposal/{turn_off_id}/undo"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{ans}");
+    let setting = platform
+        .read(r#"SELECT "disabledDataTypeIds" FROM "DataSecuritySetting" WHERE "projectId" = '{project}'"#)
+        .await?;
+    assert_eq!(setting[0]["disabledDataTypeIds"], json!([]));
+
+    // 2. AddScanExclusion approve + undo
+    let (excl_id, sql) = make_proposal(
+        "AddScanExclusion",
+        json!({
+            "dataStoreId": store_id.to_string(),
+            "dataStoreName": "orders-db",
+            "exclusion": "public.audit_log",
+            "dismissedFindings": 3
+        }),
+        "Proposed",
+        None,
+    );
+    platform.run(&[&sql]).await?;
+    let (status, ans) = platform
+        .post_api(
+            &admin,
+            &format!("/data-security-ai-proposal/{excl_id}/approve"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{ans}");
+    let store_row = platform
+        .read(&format!(
+            r#"SELECT "scanExclusions" FROM "DataStore" WHERE "_id" = '{store_id}'"#
+        ))
+        .await?;
+    assert_eq!(store_row[0]["scanExclusions"], json!(["public.audit_log"]));
+
+    let (status, ans) = platform
+        .post_api(
+            &admin,
+            &format!("/data-security-ai-proposal/{excl_id}/undo"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{ans}");
+    let store_row = platform
+        .read(&format!(
+            r#"SELECT "scanExclusions" FROM "DataStore" WHERE "_id" = '{store_id}'"#
+        ))
+        .await?;
+    assert_eq!(store_row[0]["scanExclusions"], json!([]));
+
+    // 3. ConfirmFindings approve + undo
+    let (confirm_id, sql) = make_proposal(
+        "ConfirmFindings",
+        json!({
+            "dataStoreId": store_id.to_string(),
+            "storeName": "orders-db",
+            "findings": [{
+                "findingId": finding_id.to_string(),
+                "dataTypeId": "email-address",
+                "dataTypeName": "Email address",
+                "location": "public.orders.email",
+                "reason": "Column name says email."
+            }]
+        }),
+        "Proposed",
+        None,
+    );
+    platform.run(&[&sql]).await?;
+    let (status, ans) = platform
+        .post_api(
+            &admin,
+            &format!("/data-security-ai-proposal/{confirm_id}/approve"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{ans}");
+    let finding = platform
+        .read(&format!(
+            r#"SELECT "isConfirmed", "confidence" FROM "DataStoreFinding" WHERE "_id" = '{finding_id}'"#
+        ))
+        .await?;
+    assert_eq!(finding[0]["isConfirmed"], json!(true));
+    assert_eq!(finding[0]["confidence"], json!("High"));
+
+    let (status, ans) = platform
+        .post_api(
+            &admin,
+            &format!("/data-security-ai-proposal/{confirm_id}/undo"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{ans}");
+    let finding = platform
+        .read(&format!(
+            r#"SELECT "isConfirmed", "confidence" FROM "DataStoreFinding" WHERE "_id" = '{finding_id}'"#
+        ))
+        .await?;
+    assert_eq!(finding[0]["isConfirmed"], json!(false));
+    assert_eq!(finding[0]["confidence"], json!("Low"));
+
+    // 4. AddDataType refuses without customDataTypeId (wrapping apply error as Node does),
+    //    succeeds when approved with { customDataTypeId }, and undo deletes the type.
+    let (add_type_missing_id, sql) = make_proposal("AddDataType", json!({}), "Proposed", None);
+    platform.run(&[&sql]).await?;
+    let (status, ans) = platform
+        .post_api(
+            &admin,
+            &format!("/data-security-ai-proposal/{add_type_missing_id}/approve"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{ans}");
+    assert_eq!(
+        ans,
+        refused(&format!(
+            "The change could not be made, and nothing changed. {ADD_DATA_TYPE_FROM_FORM_MESSAGE}"
+        ))
+    );
+
+    let (add_type_id, sql) = make_proposal("AddDataType", json!({}), "Proposed", None);
+    platform.run(&[&sql]).await?;
+    let (status, ans) = platform
+        .post_api(
+            &admin,
+            &format!("/data-security-ai-proposal/{add_type_id}/approve"),
+            json!({ "changes": { "customDataTypeId": custom_type_id.to_string() } }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{ans}");
+
+    let (status, ans) = platform
+        .post_api(
+            &admin,
+            &format!("/data-security-ai-proposal/{add_type_id}/undo"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{ans}");
+    let remaining_types = platform
+        .read(&format!(
+            r#"SELECT "_id" FROM "DataSecurityCustomDataType"
+               WHERE "_id" = '{custom_type_id}' AND "deletedAt" IS NULL"#
+        ))
+        .await?;
+    assert!(remaining_types.is_empty());
+
+    // 5. FixTelemetryLeaksInCode undo is always refused (PR must be closed on code host).
+    let (telem_fix_id, sql) = make_proposal(
+        "FixTelemetryLeaksInCode",
+        json!({ "serviceId": Uuid::new_v4().to_string() }),
+        "Applied",
+        Some(json!({ "aiRunId": Uuid::new_v4().to_string() })),
+    );
+    platform.run(&[&sql]).await?;
+    let (status, ans) = platform
+        .post_api(
+            &admin,
+            &format!("/data-security-ai-proposal/{telem_fix_id}/undo"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{ans}");
+    assert_eq!(ans, refused(TELEMETRY_FIX_UNDO_REFUSED_MESSAGE));
+    Ok(())
+}

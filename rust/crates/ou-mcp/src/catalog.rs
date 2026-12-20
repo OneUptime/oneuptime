@@ -357,47 +357,39 @@ pub struct WaitsOn {
     pub issue: Option<&'static str>,
 }
 
-/// Where Ask AI's setup actions that are not ported yet are tracked.
-const SETUP_ACTIONS_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/15674";
-
 /// What the tool `name`, one of [`TOOLS_NOT_OFFERED_YET`], waits on.
 pub fn waits_on(name: &str) -> WaitsOn {
-    let waits = |why: &'static str, issue: &'static str| WaitsOn {
-        why,
-        issue: Some(issue),
-    };
     let renamed = |why: &'static str| WaitsOn { why, issue: None };
     match name {
-        "sre_trace_waterfall" => renamed("it is this server's earlier name for get_trace: call get_trace instead."),
-        "sre_metric_anomaly" => renamed("it is this server's earlier name for baseline_anomaly: call baseline_anomaly instead."),
-        "sre_top_exceptions" => renamed("it is this server's earlier name for top_exceptions: call top_exceptions instead."),
-        "sre_log_histogram" => renamed("it is this server's earlier name for log_histogram: call log_histogram instead."),
-        "sre_profile_hotspots" => renamed("it is this server's earlier name for get_profile_hotspots: call get_profile_hotspots instead."),
-        "sre_recent_changes" => renamed("it is this server's earlier name for recent_changes: call recent_changes instead."),
-        "list_auto_remediations" => renamed("it is this server's earlier name for list_auto_remediation_suggestions: call list_auto_remediation_suggestions instead."),
-        // The Setup tools whose Ask AI actions are not ported yet.
-        _ => waits(
-            "the Ask AI setup action it runs has not been ported to this server yet.",
-            SETUP_ACTIONS_ISSUE,
+        "sre_trace_waterfall" => {
+            renamed("it is this server's earlier name for get_trace: call get_trace instead.")
+        }
+        "sre_metric_anomaly" => renamed(
+            "it is this server's earlier name for baseline_anomaly: call baseline_anomaly instead.",
         ),
+        "sre_top_exceptions" => renamed(
+            "it is this server's earlier name for top_exceptions: call top_exceptions instead.",
+        ),
+        "sre_log_histogram" => renamed(
+            "it is this server's earlier name for log_histogram: call log_histogram instead.",
+        ),
+        "sre_profile_hotspots" => renamed(
+            "it is this server's earlier name for get_profile_hotspots: call get_profile_hotspots instead.",
+        ),
+        "sre_recent_changes" => renamed(
+            "it is this server's earlier name for recent_changes: call recent_changes instead.",
+        ),
+        "list_auto_remediations" => renamed(
+            "it is this server's earlier name for list_auto_remediation_suggestions: call list_auto_remediation_suggestions instead.",
+        ),
+        _ => renamed("this tool name has been retired on this server."),
     }
 }
 
-/// The hand-written tools Node's MCP server offered (`packages/App/FeatureSet/MCP/Tools`:
-/// `WorkflowTools`, `SetupTools`, `ClosedLoopTools`, `SreIntelligenceTools`,
-/// `DataSecurityTools`, `DocsTools`, `PublicStatusPageTools`, `CallReadTool`, `MoveInList`)
-/// that this server does not offer yet, and the names this server offered in their place
-/// before it could run them. None is listed; a call of one is answered with an error the agent
-/// can read - never a success, as nothing is done (#14465).
+/// Legacy tool names this server offered before Node's hand-written tool names came back
+/// (`SreIntelligenceTools`, `ClosedLoopTools`). None is listed; a call of one is answered with
+/// an error pointing to its canonical name (#14465).
 pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
-    // Setup (SetupTools): their Ask AI actions are not ported to this server yet.
-    "apply_setup_health_fix",
-    "set_up_paging",
-    "add_to_on_call_policy",
-    "invite_people",
-    "set_how_to_reach_me",
-    "add_monitors_to_status_page",
-    "who_is_told",
     // Names this server offered in place of Node's before it could run them
     "sre_trace_waterfall",
     "sre_metric_anomaly",
@@ -491,7 +483,10 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
             table.starts_with("Monitor")
                 || matches!(
                     name,
-                    "set_up_website_monitoring" | "set_up_monitor" | "set_up_service_monitor"
+                    "set_up_website_monitoring"
+                        | "set_up_monitor"
+                        | "set_up_service_monitor"
+                        | "who_is_told"
                 )
         }
         "telemetry" => {
@@ -520,6 +515,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                     "who_is_told"
                         | "set_up_paging"
                         | "add_to_on_call_policy"
+                        | "invite_people"
                         | "set_how_to_reach_me"
                 )
         }
@@ -570,6 +566,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
         _ => matches!(
             name,
             "get_setup_health"
+                | "apply_setup_health_fix"
                 | "set_up_website_monitoring"
                 | "set_up_monitor"
                 | "set_up_service_monitor"
@@ -580,6 +577,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                 | "invite_people"
                 | "publish_status_page"
                 | "add_monitors_to_status_page"
+                | "who_is_told"
         ),
     }
 }

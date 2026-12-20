@@ -8,6 +8,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{DatabaseRequestType, PgService};
 use ou_markdown::escape::escape_markdown_inline;
 use serde_json::{json, Map, Value};
@@ -83,6 +84,8 @@ pub struct AutoRemediationApprovals {
     pool: PgPool,
     service: Arc<PgService>,
     products: Option<ServerProducts>,
+    workspace_messaging: Option<Arc<dyn WorkspaceMessaging>>,
+    dashboard_url: Option<String>,
 }
 
 impl AutoRemediationApprovals {
@@ -93,6 +96,8 @@ impl AutoRemediationApprovals {
             pool,
             service,
             products: None,
+            workspace_messaging: None,
+            dashboard_url: None,
         }
     }
 
@@ -101,6 +106,19 @@ impl AutoRemediationApprovals {
     #[must_use]
     pub fn with_server_products(mut self, products: ServerProducts) -> Self {
         self.products = Some(products);
+        self
+    }
+
+    /// Refreshes kept Slack/Teams messages of a fix in place when it is approved or dismissed
+    /// (`#15545`).
+    #[must_use]
+    pub fn with_workspace_messaging(
+        mut self,
+        messaging: Arc<dyn WorkspaceMessaging>,
+        dashboard_url: Option<String>,
+    ) -> Self {
+        self.workspace_messaging = Some(messaging);
+        self.dashboard_url = dashboard_url;
         self
     }
 
@@ -291,6 +309,17 @@ impl AutoRemediationApprovals {
             now,
         )
         .await;
+        if let Some(messaging) = self.workspace_messaging.as_deref() {
+            crate::auto_remediation::chat_message::refresh_kept_messages(
+                &self.pool,
+                messaging,
+                self.dashboard_url.as_deref(),
+                crate::auto_remediation::DEFAULT_PRODUCT_NAME,
+                project_uuid,
+                suggestion_id,
+            )
+            .await;
+        }
         let mut result = UnifiedApprovalDecisionResult::new(
             UnifiedApprovalEngine::AutoRemediation,
             &suggestion_id.to_string(),
@@ -351,6 +380,17 @@ impl AutoRemediationApprovals {
             _ => AiError::Internal(message),
         })
         .map_err(ApprovalError::from)?;
+        if let Some(messaging) = self.workspace_messaging.as_deref() {
+            crate::auto_remediation::chat_message::refresh_kept_messages(
+                &self.pool,
+                messaging,
+                self.dashboard_url.as_deref(),
+                crate::auto_remediation::DEFAULT_PRODUCT_NAME,
+                project_uuid,
+                suggestion_id,
+            )
+            .await;
+        }
         let expected_required = current.required_approvals.max(1);
         let waiting = outcome.is_waiting_for_second_approval;
         let required = if waiting {

@@ -637,6 +637,9 @@ pub struct AiState {
     notifier: Arc<dyn AiNotificationSender>,
     /// Base dashboard URL for AI settings links in owner notifications.
     dashboard_url: Option<String>,
+    /// Workspace messaging engine used to refresh kept Slack/Teams remediation messages in place
+    /// when a fix is approved or dismissed (`#15545`).
+    workspace_messaging: Option<Arc<dyn ou_db_pg::workspace_messaging::WorkspaceMessaging>>,
     /// What the project's plan holds Ask AI's setup actions to before their card is shown.
     plan_limits: crate::setup_actions::plan_limits::PlanLimits,
     /// Optional closed-loop MCP event publisher (`McpEventBroadcaster` bridge).
@@ -861,6 +864,7 @@ impl AiState {
             log_store: None,
             notifier: Arc::new(NoopAiNotificationSender),
             dashboard_url: None,
+            workspace_messaging: None,
             plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
             closed_loop_publisher: None,
             first_responder_hold_releaser: None,
@@ -1114,6 +1118,16 @@ impl AiState {
     pub fn with_dashboard_url(mut self, dashboard_url: impl Into<String>) -> Self {
         self.dashboard_url = Some(dashboard_url.into());
         self.read_run_limits_from_the_store();
+        self
+    }
+
+    /// Attaches [`ou_db_pg::workspace_messaging::WorkspaceMessaging`] so approving or dismissing
+    /// a remediation fix refreshes its kept Slack/Teams messages in place (`#15545`).
+    pub fn with_workspace_messaging(
+        mut self,
+        messaging: Arc<dyn ou_db_pg::workspace_messaging::WorkspaceMessaging>,
+    ) -> Self {
+        self.workspace_messaging = Some(messaging);
         self
     }
 
@@ -3269,6 +3283,17 @@ async fn auto_remediation_approve(
             http::StatusCode::BAD_REQUEST => AiError::BadData(msg),
             _ => AiError::Internal(msg),
         })?;
+        if let Some(messaging) = state.workspace_messaging.as_deref() {
+            crate::auto_remediation::chat_message::refresh_kept_messages(
+                pool,
+                messaging,
+                state.dashboard_url.as_deref(),
+                crate::auto_remediation::DEFAULT_PRODUCT_NAME,
+                project_uuid,
+                suggestion_uuid,
+            )
+            .await;
+        }
         return Ok(Json(json!({
             "suggestionId": outcome.suggestion_id.to_string(),
             "remediationId": outcome.suggestion_id.to_string(),
@@ -3681,6 +3706,20 @@ async fn auto_remediation_dismiss(
             now,
         )
         .await;
+        if let (Some(messaging), Ok(sid)) = (
+            state.workspace_messaging.as_deref(),
+            Uuid::parse_str(suggestion_id),
+        ) {
+            crate::auto_remediation::chat_message::refresh_kept_messages(
+                pool,
+                messaging,
+                state.dashboard_url.as_deref(),
+                crate::auto_remediation::DEFAULT_PRODUCT_NAME,
+                pid,
+                sid,
+            )
+            .await;
+        }
     }
 
     Ok(Json(json!({

@@ -111,6 +111,8 @@ pub struct CoreDomainConfig {
     /// Webhook URL invoked when a self-hosted OneUptime install registers
     /// (`OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL`, `#14695`).
     pub open_source_deployment_webhook_url: Option<String>,
+    /// Operator Slack incoming webhooks (`NOTIFICATION_SLACK_WEBHOOK_ON_*`, #14691).
+    pub operator_slack: ou_notifications::operator_slack::OperatorSlackWebhooks,
 }
 
 /// What `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` hold (Node's
@@ -204,6 +206,7 @@ impl std::fmt::Debug for CoreDomainConfig {
                     .as_ref()
                     .map(|_| REDACTED),
             )
+            .field("operator_slack", &self.operator_slack)
             .finish()
     }
 }
@@ -236,6 +239,7 @@ impl Default for CoreDomainConfig {
             tls_certificates: ou_admin::tls_certificates::TlsCertificateSettings::default(),
             call_voice_problems: Vec::new(),
             open_source_deployment_webhook_url: None,
+            operator_slack: ou_notifications::operator_slack::OperatorSlackWebhooks::default(),
         }
     }
 }

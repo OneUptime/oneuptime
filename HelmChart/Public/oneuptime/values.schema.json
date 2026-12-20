@@ -7457,22 +7457,19 @@
                                     "type": [
                                         "string",
                                         "null"
-                                    ],
-                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                                    ]
                                 },
                                 "onDeleteProject": {
                                     "type": [
                                         "string",
                                         "null"
-                                    ],
-                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                                    ]
                                 },
                                 "onCreateProject": {
                                     "type": [
                                         "string",
                                         "null"
-                                    ],
-                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                                    ]
                                 },
                                 "onSubscriptionUpdate": {
                                     "type": [
@@ -7484,8 +7481,7 @@
                                     "type": [
                                         "string",
                                         "null"
-                                    ],
-                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                                    ]
                                 }
                             },
                             "additionalProperties": false

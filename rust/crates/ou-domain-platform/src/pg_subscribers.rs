@@ -289,7 +289,15 @@ impl PgPlatformStore {
             }
         }
 
-        tx.commit().await.map_err(failed)
+        tx.commit().await.map_err(failed)?;
+        if sub.record.is_confirmed && !sub.record.is_unsubscribed {
+            self.milestones().reach_in_background(
+                project_uuid.to_string(),
+                ou_db_pg::milestones::ActivationMilestone::FirstStatusPageSubscriberAdded,
+                None,
+            );
+        }
+        Ok(())
     }
 
     pub(crate) async fn pg_soft_delete_subscriber(&self, subscriber_id: &str) -> StoreResult<()> {

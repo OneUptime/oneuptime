@@ -3,7 +3,7 @@
 //! controller's REST API, for playbooks that quarantine containers: its address, an API key or a
 //! user, and the organization's own CA. Its test asks whether that side works.
 
-mod client;
+pub(crate) mod client;
 
 use crate::catalog::{Provider, PUSHED_ALERTS_NOTHING_TO_POLL};
 use crate::pem::{certificates, Problem};
@@ -66,7 +66,9 @@ fn check_ca(ca: &str, is_https: bool, title: &str) -> Result<(), ConnectorError>
 }
 
 /// The controller's settings; `None` for a connection that only receives events.
-fn read_controller(settings: &ConnectorSettings) -> Result<Option<Controller>, ConnectorError> {
+pub(crate) fn read_controller(
+    settings: &ConnectorSettings,
+) -> Result<Option<Controller>, ConnectorError> {
     let title = |key: &str| Provider::NeuVector.definition().field_title(key);
     let refuse = |said: String| Err(ConnectorError::new(said));
     let url = setting_text(&settings.config, "controllerUrl");

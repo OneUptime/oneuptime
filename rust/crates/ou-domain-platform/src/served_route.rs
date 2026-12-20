@@ -220,3 +220,39 @@ macro_rules! route {
     };
 }
 pub(crate) use route;
+
+/// A route that asks OneUptime AI (`state.project_llm`): refuses as not served when the server has
+/// no LLM configured, after running the same caller checks first.
+macro_rules! ai_route {
+    ($(#[$doc:meta])* $name:ident, $guard:expr, |$call:ident, $llm:ident| $work:block) => {
+        $(#[$doc])*
+        async fn $name(
+            ::axum::extract::State(state): ::axum::extract::State<
+                ::std::sync::Arc<$crate::state::PlatformDomainState>,
+            >,
+            headers: $crate::RequestHeaders,
+            ::axum::extract::Path(params): ::axum::extract::Path<
+                ::std::collections::HashMap<String, String>,
+            >,
+            body: ::axum::body::Bytes,
+        ) -> ::axum::response::Response {
+            static GUARD: $crate::unserved::Unserved = $guard;
+            let begun =
+                $crate::served_route::Call::begin(&GUARD, &state, &headers, &params, &body).await;
+            let $call = match begun {
+                Ok(call) => call,
+                Err(refused) => return refused,
+            };
+            let Some($llm) = state.project_llm.clone() else {
+                return GUARD
+                    .answer_with_state(&state, &headers, &params, &$call.body)
+                    .await;
+            };
+            $crate::served_route::answer(
+                async { $work }.await,
+                $crate::service_map_details::request_id_of(&headers),
+            )
+        }
+    };
+}
+pub(crate) use ai_route;

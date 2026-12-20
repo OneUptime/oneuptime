@@ -67,8 +67,8 @@ pub use round_two::AutomaticRoundTwo;
 mod routes;
 pub(crate) mod runner;
 mod runners;
-mod source_links;
-pub(crate) mod stack_repository;
+pub mod source_links;
+pub mod stack_repository;
 pub mod task_list;
 pub mod telemetry;
 pub mod telemetry_ai;
@@ -417,7 +417,8 @@ impl CodeTaskApiState {
     }
 
     /// The Dashboard's address a task's links start with, when it is known.
-    pub(crate) fn dashboard_url(&self) -> Option<&str> {
+    /// The Dashboard base URL, when configured (`DASHBOARD_URL`).
+    pub fn dashboard_url(&self) -> Option<&str> {
         self.dashboard_url.as_deref()
     }
 
@@ -860,6 +861,28 @@ impl CodeTaskApiState {
         .await
     }
 
+    /// Same as [`Self::enqueue_telemetry_leak_fix`], passing an optional rule-selected LLM provider.
+    pub async fn enqueue_telemetry_leak_fix_with_provider(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        repository_id: Uuid,
+        task_context: Map<String, Value>,
+        llm_provider_id: Option<Uuid>,
+    ) -> Result<(Uuid, String), DbError> {
+        writes::enqueue_data_security_subject_fix(
+            self,
+            props,
+            project_id,
+            repository_id,
+            ou_code_host::task_type::CodeFixTaskType::FixSensitiveDataInTelemetry,
+            task_context,
+            llm_provider_id,
+            None,
+        )
+        .await
+    }
+
     /// Starts a `FixSensitiveDataInTelemetry` Code task with optional LLM provider & security case
     /// (`DataSecurityCodeTask.requestTelemetryLeakFix`).
     pub async fn enqueue_telemetry_leak_fix_with_options(
@@ -882,6 +905,24 @@ impl CodeTaskApiState {
             triggered_by_security_case_id,
         )
         .await
+    }
+
+    /// Main-branch file paths of each given repository (`getRepositoryTreePaths`).
+    pub async fn read_main_branch_trees(
+        &self,
+        project_id: Uuid,
+        repositories: &[readiness::ResolvableRepository],
+    ) -> HashMap<Uuid, Vec<String>> {
+        match readiness::read_main_branch_trees(&self.db, &self.readers, project_id, repositories)
+            .await
+        {
+            Ok(Some(main_trees)) => main_trees
+                .trees
+                .into_iter()
+                .map(|(id, tree)| (id, (*tree).clone()))
+                .collect(),
+            _ => HashMap::new(),
+        }
     }
 
     /// Starts a `FixInfrastructureCode` Code task for a group of issues
@@ -907,8 +948,7 @@ impl CodeTaskApiState {
         .await
     }
 
-    /// Reads the state of a Data Security issue group's Code task for `props`
-    /// (`DataSecurityIssueGroupFix.readFixState`).
+    /// Reads the state of a Data Security issue or group's Code task for `props`.
     pub async fn read_data_security_fix_state(
         &self,
         props: &InteractionProps,

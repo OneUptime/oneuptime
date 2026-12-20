@@ -3397,10 +3397,17 @@ async fn xcp_ng_work(
     };
     let running = parse_uuid_list(data.get("runningXcpNgConnectionIds"), 100);
     let poll_started_at = Utc::now();
-    let (collections, tests) = work
-        .claim_xcp_ng_work(&probe.id, &running, poll_started_at)
-        .await
-        .map_err(|err| work_store_failure(&err))?;
+    let (collections, tests) = if state.ingestion_switch.is_disabled() {
+        let tests = work
+            .claim_xcp_ng_tests_only(&probe.id, poll_started_at)
+            .await
+            .map_err(|err| work_store_failure(&err))?;
+        (Vec::new(), tests)
+    } else {
+        work.claim_xcp_ng_work(&probe.id, &running, poll_started_at)
+            .await
+            .map_err(|err| work_store_failure(&err))?
+    };
     record_pending_work_hint(
         &state,
         &probe.id,

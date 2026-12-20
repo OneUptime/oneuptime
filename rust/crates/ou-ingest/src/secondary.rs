@@ -35,7 +35,7 @@ use crate::secondary_decoders::{
     decode_pyroscope_payload_to_otlp, kubernetes_cost_retention, mqtt_payload_to_otlp_metrics,
     resolve_kubernetes_cluster_id, wrap_scope_logs,
 };
-use crate::secondary_stores::{DedupClaimOutcome, DedupNamespace};
+use crate::secondary_stores::{DedupClaimOutcome, DedupNamespace, DATA_PIPELINE_METRICS};
 use crate::telemetry_writer::{
     telemetry_wal_handoff, telemetry_writer_insert, telemetry_writer_shed_rate,
 };
@@ -4908,7 +4908,7 @@ async fn openlineage_ingest(
     }
 
     let accepted = if let Some(ref feed_store) = state.feed_store {
-        feed_store
+        let outcome = feed_store
             .record_openlineage(&policy.project_id, &valid_events)
             .await
             .map_err(|err| {
@@ -4921,7 +4921,9 @@ async fn openlineage_ingest(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     UNEXPLAINED_SERVER_ERROR_MESSAGE,
                 )
-            })?
+            })?;
+        write_data_pipeline_metric_rows(&state, &policy.project_id, &outcome.metric_rows).await?;
+        outcome.accepted
     } else {
         let count = valid_events.len();
         for ev in valid_events {
@@ -5015,6 +5017,8 @@ async fn dbt_artifacts_ingest(
                 }
             })?;
         write_dbt_test_metric_rows(&state, &policy.project_id, &outcome.metric_rows).await?;
+        write_data_pipeline_metric_rows(&state, &policy.project_id, &outcome.pipeline_metric_rows)
+            .await?;
         outcome.summary
     } else {
         // No catalog to match against: what the manifest holds, none of it on a watched table.
@@ -5077,6 +5081,38 @@ async fn write_dbt_test_metric_rows(
                     ..Default::default()
                 }],
             )
+            .await;
+    }
+    Ok(())
+}
+
+/// `OpenLineageIngest.writeMetricRows`: the `oneuptime.data.pipeline.*` rows
+/// emitted as pipeline runs end, written to `MetricItemV3` 5,000 rows to an
+/// insert and indexed in the project's metric catalog.
+async fn write_data_pipeline_metric_rows(
+    state: &TelemetryState,
+    project_id: &str,
+    rows: &[Value],
+) -> Result<(), Response> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    for chunk in rows.chunks(5_000) {
+        write_rows_http(state.ingest_buffer.as_ref(), "MetricItemV3", chunk).await?;
+    }
+    if let Some(service) = state.otlp_service.as_ref() {
+        let entries: Vec<MetricTypeEntry> = DATA_PIPELINE_METRICS
+            .iter()
+            .map(|def| MetricTypeEntry {
+                name: def.name.to_string(),
+                description: Some(def.description.to_string()),
+                unit: Some(def.unit.to_string()),
+                ..Default::default()
+            })
+            .collect();
+        service
+            .service_resolver
+            .index_metrics(project_id, &entries)
             .await;
     }
     Ok(())
@@ -5254,7 +5290,7 @@ async fn fivetran_webhook_ingest(
 
     let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
     if let Some(ref feed_store) = state.feed_store {
-        feed_store
+        let outcome = feed_store
             .record_fivetran_webhook(&policy.project_id, &payload)
             .await
             .map_err(|err| {
@@ -5268,6 +5304,7 @@ async fn fivetran_webhook_ingest(
                     UNEXPLAINED_SERVER_ERROR_MESSAGE,
                 )
             })?;
+        write_data_pipeline_metric_rows(&state, &policy.project_id, &outcome.metric_rows).await?;
     } else {
         state.record_side_effect("fivetran", &policy.project_id, payload);
     }
@@ -5296,7 +5333,7 @@ async fn airbyte_webhook_ingest(
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let payload: Value = serde_json::from_slice(&decoded).unwrap_or_else(|_| json!({}));
     if let Some(ref feed_store) = state.feed_store {
-        feed_store
+        let outcome = feed_store
             .record_airbyte_webhook(&policy.project_id, &payload)
             .await
             .map_err(|err| {
@@ -5310,6 +5347,7 @@ async fn airbyte_webhook_ingest(
                     UNEXPLAINED_SERVER_ERROR_MESSAGE,
                 )
             })?;
+        write_data_pipeline_metric_rows(&state, &policy.project_id, &outcome.metric_rows).await?;
     } else {
         state.record_side_effect("airbyte", &policy.project_id, payload);
     }

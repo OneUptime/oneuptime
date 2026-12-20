@@ -120,7 +120,7 @@ fn python_files(line: &str) -> Vec<&str> {
 
 /// The files a stack trace's frames name, as paths in a repository, from its top
 /// (`extractCandidatePathsFromStackTrace`): no library's, each once.
-pub(crate) fn candidate_paths(stack_trace: &str) -> Vec<String> {
+pub fn candidate_paths(stack_trace: &str) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut candidates = Vec::new();
     for line in stack_trace.lines() {
@@ -226,7 +226,7 @@ pub(crate) fn merge_candidate_paths(primary: &[String], secondary: &[String]) ->
 /// and `treePathsByBasename`): indexed once, then looked through for as many traces as are
 /// asked about.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct IndexedFiles {
+pub struct IndexedFiles {
     by_name: HashMap<String, Vec<String>>,
 }
 
@@ -244,7 +244,7 @@ struct SuffixMatch<'a> {
 
 impl IndexedFiles {
     /// `paths`, by the name each ends with (`buildRepositoryMatchState`).
-    pub(crate) fn of(paths: &[String]) -> Self {
+    pub fn of(paths: &[String]) -> Self {
         let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
         for path in paths {
             let name = path.rsplit('/').next().unwrap_or(path);
@@ -258,13 +258,22 @@ impl IndexedFiles {
 
     /// The files that end with the longest end of `path` found here, whether that end has two
     /// segments or more, and whether the file's name is found here once (`matchPathInTree`).
-    pub(crate) fn tree_match(&self, path: &str) -> Option<(Vec<String>, bool, bool)> {
+    pub fn tree_match(&self, path: &str) -> Option<(Vec<String>, bool, bool)> {
         let found = self.longest_match(path)?;
         let name = path.rsplit('/').next().unwrap_or(path);
         Some((
             found.files.iter().map(ToString::to_string).collect(),
             found.segments >= STRONG_MATCH_MIN_SEGMENTS,
             self.count_named(name) == 1,
+        ))
+    }
+
+    /// The longest suffix match of `path`: `(matched_tree_paths, matched_segment_count)`.
+    pub fn longest_tree_match(&self, path: &str) -> Option<(Vec<String>, usize)> {
+        let found = self.longest_match(path)?;
+        Some((
+            found.files.iter().map(ToString::to_string).collect(),
+            found.segments,
         ))
     }
 
@@ -298,16 +307,16 @@ impl IndexedFiles {
 /// How a trace's files matched the repository they are in (the winner of
 /// `resolveViaStackTrace`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TraceMatch {
+pub struct TraceMatch {
     /// The repository, by its place among those looked through.
-    pub(crate) index: usize,
+    pub index: usize,
     /// The ends of the trace's paths found in its files, each once, in the trace's order
     /// (`matchedSuffixes`): what the evidence names.
-    pub(crate) matched: Vec<String>,
+    pub matched: Vec<String>,
     /// The folder every file they matched is in, by whole segments (`deepestCommonPrefix`):
     /// `services/checkout` for `services/checkout/src/x.ts` matched by `src/x.ts`. None when
     /// one of them is at the repository's root, or they share none.
-    pub(crate) folder: Option<String>,
+    pub folder: Option<String>,
 }
 
 /// The repository `candidates` are in (`resolveViaStackTrace`), by its place among
@@ -325,10 +334,7 @@ pub(crate) fn repository_of(candidates: &[String], repositories: &[&[String]]) -
 /// The repository `candidates` are in, with the ends of their paths it has and the folder
 /// they are in (`resolveViaStackTrace`): none when they are in none of `repositories`, or in
 /// two alike.
-pub(crate) fn match_of(
-    candidates: &[String],
-    repositories: &[&IndexedFiles],
-) -> Option<TraceMatch> {
+pub fn match_of(candidates: &[String], repositories: &[&IndexedFiles]) -> Option<TraceMatch> {
     let mut scored: Vec<(usize, usize, usize, Vec<SuffixMatch<'_>>)> = repositories
         .iter()
         .enumerate()

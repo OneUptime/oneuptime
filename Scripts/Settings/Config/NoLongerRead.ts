@@ -444,30 +444,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       shipped: ["1024"],
     },
     {
-      name: "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT",
-      why: "OneUptime does not post new projects to this Slack webhook yet (#14691).",
-      lastShippedIn: "18.7.0",
-      helm: ["notifications.webhooks.slack.onCreateProject"],
-    },
-    {
-      name: "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER",
-      why: "OneUptime does not post new users to this Slack webhook yet (#14691).",
-      lastShippedIn: "18.7.0",
-      helm: ["notifications.webhooks.slack.onCreateUser"],
-    },
-    {
-      name: "NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT",
-      why: "OneUptime does not post deleted projects to this Slack webhook yet (#14691).",
-      lastShippedIn: "18.7.0",
-      helm: ["notifications.webhooks.slack.onDeleteProject"],
-    },
-    {
-      name: "NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK",
-      why: "OneUptime does not post feedback on its AI answers to this Slack webhook yet (#14691).",
-      lastShippedIn: "18.7.0",
-      helm: ["notifications.webhooks.slack.onAiFeedback"],
-    },
-    {
       name: "REDIS_IP_FAMILY",
       why: "OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.",
       lastShippedIn: "18.7.0",

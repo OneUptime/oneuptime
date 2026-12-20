@@ -10,6 +10,7 @@ use ou_data_classifier::custom_data_type_detector::{
 use ou_data_classifier::detector::DataTypeDetector;
 use ou_data_classifier::field_name_hints::NameHints;
 use ou_data_classifier::fingerprint::derive_fingerprint_key;
+use ou_data_classifier::shadow_count::ShadowDetector;
 use ou_data_classifier::{CandidateFinder, Scanner, ScannerOptions};
 use ou_model_hooks::linear_pattern::linear_regexp;
 use serde_json::Value;
@@ -81,6 +82,8 @@ pub struct ScanSetup {
     pub allowed_values: HashSet<String>,
     /// Extra field name hints from the project's custom data types.
     pub extra_hints: Vec<NameHints>,
+    /// Data type drafts being proven in shadow on the store being scanned (`shadowDetectors`).
+    pub shadow_detectors: Vec<ShadowDetector>,
 }
 
 fn texts(value: Option<&Value>) -> Vec<String> {
@@ -95,7 +98,7 @@ fn texts(value: Option<&Value>) -> Vec<String> {
 
 /// What finds a pattern's matches, in linear time, as the pattern was checked when it was saved;
 /// none for one that cannot run so.
-fn finder_of(pattern: &str, flags: &str) -> Option<Arc<dyn CandidateFinder>> {
+pub(crate) fn finder_of(pattern: &str, flags: &str) -> Option<Arc<dyn CandidateFinder>> {
     let regexp = linear_regexp(pattern, flags).ok()?;
     let find = move |text: &str| -> Vec<Range<usize>> {
         regexp
@@ -224,5 +227,6 @@ pub async fn scan_setup(
         disabled_data_type_ids,
         allowed_values,
         extra_hints,
+        shadow_detectors: Vec::new(),
     })
 }

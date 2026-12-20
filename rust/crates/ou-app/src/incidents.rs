@@ -120,7 +120,8 @@ pub fn router(
                     context.config.base_url(),
                 )
                 .with_cache(context.datastores.cache_backend())
-                .with_enterprise_features(Arc::clone(&enterprise_features)),
+                .with_enterprise_features(Arc::clone(&enterprise_features))
+                .with_milestones(context.database.milestones()),
             ),
             Semaphore::from_backend(context.datastores.cache.as_deref()),
             PolicyChannels {
@@ -185,13 +186,15 @@ pub fn router(
         dispatcher
             .with_cache(context.datastores.cache_backend())
             .with_paging_feed(paging_feed.clone())
-            .with_workspace_messaging(Arc::new(context.database.workspace_messaging())),
+            .with_workspace_messaging(Arc::new(context.database.workspace_messaging()))
+            .with_milestones(context.database.milestones()),
     );
     // Readiness counts a custom channel only while custom channels are active.
     let oncall_store = Arc::new(
         PgOnCallStore::new(pool.clone(), secret.clone(), previous.clone())
             .with_paging_feed(paging_feed)
-            .with_enterprise_features(enterprise_features),
+            .with_enterprise_features(enterprise_features)
+            .with_milestones(context.database.milestones()),
     );
     // A provider's report of a page it could not deliver may leave an on-call level nobody
     // can be reached at: its run moves on at once.

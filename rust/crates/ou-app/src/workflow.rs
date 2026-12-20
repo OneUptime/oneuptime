@@ -184,6 +184,17 @@ fn build_parts(
         pool.clone(),
         datastores.clickhouse.clone(),
     ));
+    let openstack_remediation = ou_ai::auto_remediation::RemediationServices::new(
+        pool.clone(),
+        database.service(),
+        Arc::new(database.workspace_messaging()),
+    )
+    .with_dashboard_url(Some(config.base_url().to_owned()));
+    let openstack_fix_proposer = Arc::new(
+        ou_ai::auto_remediation::openstack_workflow_fix::PgOpenStackFixProposer::new(
+            openstack_remediation,
+        ),
+    );
 
     let integration_backend = LiveIntegrationBackend::new()
         .with_pg_workspace_auth_with_secrets(
@@ -196,6 +207,7 @@ fn build_parts(
         .with_on_call_page_backend(on_call_backend)
         .with_runbook_backend(runbook_backend)
         .with_ai_backend(ai_backend)
+        .with_openstack_fix_proposer(openstack_fix_proposer)
         .with_production_health_reader(health_reader)
         // A workflow's texts and calls are held to its project, and paid for, as every message
         // the server sends for one (#15518).

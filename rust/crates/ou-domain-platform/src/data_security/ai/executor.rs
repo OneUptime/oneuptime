@@ -18,16 +18,26 @@
 //!
 //! While Data Security is switched off on the server, its schedule queues nothing.
 
+use super::data_types::discover_data_types_for_project;
 use super::engine::evaluate_issue;
+use super::field_suggestion::suggest_fields_for_store;
+use super::finding_verdicts::judge_findings_for_store;
 use super::group_fix_proof::prove_for_project;
 use super::group_naming::name_groups;
 use super::group_proposals::propose_for_groups;
 use super::jobs::{
-    automatic_ai_projects, queue_store_owner_proposals, PROPOSE_OWNER_RULES_JOB,
-    PROPOSE_STORE_OWNERS_JOB, PROPOSE_STORE_OWNERS_SCHEDULE,
+    automatic_ai_projects, queue_data_type_discovery, queue_record_drafting,
+    queue_store_owner_proposals, DECIDE_DATA_TYPES_SCHEDULE, DISCOVER_DATA_TYPES_JOB,
+    DRAFT_RECORDS_JOB, DRAFT_RECORDS_SCHEDULE, JUDGE_FINDINGS_JOB, PROPOSE_OWNER_RULES_JOB,
+    PROPOSE_STORE_OWNERS_JOB, PROPOSE_STORE_OWNERS_SCHEDULE, PROPOSE_TELEMETRY_FIXES_JOB,
+    SUGGEST_FIELD_TYPES_JOB, TUNE_SCANS_JOB,
 };
 use super::owners::rules::propose_owner_rules;
 use super::owners::run::run as propose_store_owners;
+use super::record_draft::run_record_drafts_for_project;
+use super::scan_tuning::propose_scan_tuning_for_project;
+use super::telemetry_fixes::propose_telemetry_fixes_for_project;
+use crate::data_security::data_type_proving::list_proving_project_ids;
 use crate::data_security::exposure::assessment::{Desk, DraftOutcome};
 use crate::data_security::exposure::run::{run as assess_exposure, RunOutcome};
 use crate::data_security::grouper::Grouper;
@@ -48,13 +58,21 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// The jobs [`DataSecurityAiExecutor`] runs.
-pub const JOBS: [&str; 6] = [
+pub const JOBS: [&str; 14] = [
     AI_EVALUATE_ISSUE_JOB,
     ASSESS_EXPOSURE_JOB,
+    DECIDE_DATA_TYPES_SCHEDULE,
+    DISCOVER_DATA_TYPES_JOB,
+    DRAFT_RECORDS_JOB,
+    DRAFT_RECORDS_SCHEDULE,
     GROUP_ISSUES_JOB,
+    JUDGE_FINDINGS_JOB,
     PROPOSE_OWNER_RULES_JOB,
     PROPOSE_STORE_OWNERS_JOB,
     PROPOSE_STORE_OWNERS_SCHEDULE,
+    PROPOSE_TELEMETRY_FIXES_JOB,
+    SUGGEST_FIELD_TYPES_JOB,
+    TUNE_SCANS_JOB,
 ];
 
 /// Runs [`JOBS`], asking the project's AI through `llm`.
@@ -120,8 +138,8 @@ pub fn register_executors_with_code_tasks(
     code_tasks: Option<Arc<CodeTaskApiState>>,
 ) {
     let mut inner = DataSecurityAiExecutor::new(deps.clone(), llm);
-    if let Some(ct) = code_tasks {
-        inner = inner.with_code_tasks(ct);
+    if let Some(code_tasks) = code_tasks {
+        inner = inner.with_code_tasks(code_tasks);
     }
     let executor: Arc<dyn DomainJobExecutor> = Arc::new(inner);
     for job_name in JOBS {
@@ -350,6 +368,170 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                 Ok(done(
                     count(proposed),
                     format!("Project {project_id}: {proposed} owner rules proposed"),
+                ))
+            }
+            DRAFT_RECORDS_SCHEDULE => {
+                if self.is_data_security_off().await {
+                    return Ok(done(0, "Data Security is off".into()));
+                }
+                let projects = automatic_ai_projects(&self.deps.pool)
+                    .await
+                    .map_err(|error| HandlerError::Failed(error.to_string()))?;
+                let mut queued = 0usize;
+                for project_id in projects {
+                    if ctx.deadline.has_passed() {
+                        break;
+                    }
+                    queued += usize::from(queue_record_drafting(&self.deps.pool, project_id).await);
+                }
+                Ok(done(
+                    count(queued),
+                    format!("Queued OneUptime AI's record drafts for {queued} projects"),
+                ))
+            }
+            DRAFT_RECORDS_JOB => {
+                let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+                    return Ok(done(0, "The job names no project".into()));
+                };
+                let outcome = run_record_drafts_for_project(
+                    &self.deps,
+                    self.llm.as_ref(),
+                    project_id,
+                    Utc::now(),
+                )
+                .await;
+                Ok(done(
+                    count(outcome.stores_drafted),
+                    match outcome.skipped {
+                        Some(why) => format!("Project {project_id}: {why}"),
+                        None => format!(
+                            "Project {project_id}: asked OneUptime AI about {} stores, drafted {}",
+                            outcome.stores_asked, outcome.stores_drafted
+                        ),
+                    },
+                ))
+            }
+            DECIDE_DATA_TYPES_SCHEDULE => {
+                if self.is_data_security_off().await {
+                    return Ok(done(0, "Data Security is off".into()));
+                }
+                let projects = list_proving_project_ids(&self.deps.pool)
+                    .await
+                    .map_err(|error| HandlerError::Failed(error.to_string()))?;
+                let mut queued = 0usize;
+                for project_id in projects {
+                    if ctx.deadline.has_passed() {
+                        break;
+                    }
+                    queued +=
+                        usize::from(queue_data_type_discovery(&self.deps.pool, project_id).await);
+                }
+                Ok(done(
+                    count(queued),
+                    format!("Queued custom data type decisions for {queued} projects"),
+                ))
+            }
+            DISCOVER_DATA_TYPES_JOB => {
+                let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+                    return Ok(done(0, "The job names no project".into()));
+                };
+                let outcome = discover_data_types_for_project(
+                    &self.deps,
+                    self.llm.as_ref(),
+                    project_id,
+                    Utc::now(),
+                )
+                .await;
+                Ok(done(
+                    count(outcome.decided + outcome.drafted + outcome.dropped),
+                    format!(
+                        "Project {project_id}: {} decided, {} drafted, {} dropped",
+                        outcome.decided, outcome.drafted, outcome.dropped
+                    ),
+                ))
+            }
+            SUGGEST_FIELD_TYPES_JOB => {
+                let (Some(project_id), Some(data_store_id)) = (
+                    id_in(&ctx.payload, "projectId"),
+                    id_in(&ctx.payload, "dataStoreId"),
+                ) else {
+                    return Ok(done(0, "The job names no store".into()));
+                };
+                let outcome = suggest_fields_for_store(
+                    &self.deps.service,
+                    &self.deps.pool,
+                    self.llm.as_ref(),
+                    project_id,
+                    data_store_id,
+                    Utc::now(),
+                )
+                .await;
+                Ok(done(
+                    outcome.written + outcome.removed,
+                    format!(
+                        "Store {data_store_id}: asked {}, wrote {}, removed {}",
+                        outcome.asked, outcome.written, outcome.removed
+                    ),
+                ))
+            }
+            JUDGE_FINDINGS_JOB => {
+                let (Some(project_id), Some(data_store_id)) = (
+                    id_in(&ctx.payload, "projectId"),
+                    id_in(&ctx.payload, "dataStoreId"),
+                ) else {
+                    return Ok(done(0, "The job names no store".into()));
+                };
+                let outcome = judge_findings_for_store(
+                    &self.deps,
+                    self.llm.as_ref(),
+                    project_id,
+                    data_store_id,
+                    Utc::now(),
+                )
+                .await;
+                Ok(done(
+                    count(outcome.judged + outcome.confirmed_on_its_own),
+                    format!(
+                        "Store {data_store_id}: {} waiting, {} judged, {} unchanged, {} confirmed",
+                        outcome.waiting,
+                        outcome.judged,
+                        outcome.unchanged,
+                        outcome.confirmed_on_its_own
+                    ),
+                ))
+            }
+            TUNE_SCANS_JOB => {
+                let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+                    return Ok(done(0, "The job names no project".into()));
+                };
+                let outcome =
+                    propose_scan_tuning_for_project(&self.deps, project_id, Utc::now()).await;
+                Ok(done(
+                    count(outcome.types_proposed + outcome.exclusions_proposed),
+                    match outcome.skipped {
+                        Some(why) => format!("Project {project_id}: {why}"),
+                        None => format!(
+                            "Project {project_id}: {} data types to turn off, {} exclusions proposed",
+                            outcome.types_proposed, outcome.exclusions_proposed
+                        ),
+                    },
+                ))
+            }
+            PROPOSE_TELEMETRY_FIXES_JOB => {
+                let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+                    return Ok(done(0, "The job names no project".into()));
+                };
+                let proposed = propose_telemetry_fixes_for_project(
+                    &self.deps,
+                    self.deps.clickhouse.as_ref(),
+                    self.code_tasks.as_deref(),
+                    project_id,
+                    Utc::now(),
+                )
+                .await;
+                Ok(done(
+                    count(proposed),
+                    format!("Project {project_id}: {proposed} telemetry fixes proposed"),
                 ))
             }
             other => Err(HandlerError::Failed(format!(

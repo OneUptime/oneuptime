@@ -726,10 +726,8 @@ pub async fn start_with_auth(
     workflow_executor.register_on(&runtime);
     runbook_executor.register_on(&runtime);
     register_queue_consumers(&runtime, &deps);
-    let ai_clickhouse = crate::features::ai_clickhouse_query_client(
-        env,
-        composition.datastores.clickhouse.database(),
-    );
+    let ai_clickhouse =
+        crate::features::ai_clickhouse_query_client(env, &composition.datastores.clickhouse);
     // What a run that works out a fix settles it through: the fix, the feed and channels of its
     // incident or alert, the runbook it starts.
     let remediation = ou_ai::auto_remediation::RemediationServices::new(
@@ -738,6 +736,7 @@ pub async fn start_with_auth(
         Arc::clone(&deps.workspace_messaging),
     )
     .with_product_name(deps.branding.product_name().await)
+    .with_dashboard_url(Some(composition.config.base_url().to_owned()))
     .with_clickhouse(ai_clickhouse.clone())
     .with_server_products(server_products.clone())
     .with_external_mcp(Some(external_mcp.clone()));

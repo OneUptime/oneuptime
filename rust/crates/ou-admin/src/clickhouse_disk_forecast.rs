@@ -1,29 +1,28 @@
-//! When ClickHouse's disk fills, as OneUptime Health says it (#14998, the
-//! `clickhouse-disk` row of table 2; the Node release's
+//! When ClickHouse's disk fills, as OneUptime Health says it (#14998, #15614,
+//! the `clickhouse-disk` row of table 2; the Node release's
 //! `clickhouse-disk-forecast`, `diskForecastFinding`, #12799).
 //!
 //! Each disk is forecast as the Capacity page forecasts it
-//! (`crate::instance_capacity`): from its hourly samples, at the median of
-//! its daily changes over the last two weeks, towards its size. The disk
-//! that fills soonest, within two weeks, is said: worth a look, and to fix
-//! within three days or when it is as short of room as the fullest disk's
-//! fix.
-//!
-//! Node forecast a disk from its partitions first, where they told enough,
-//! knowing how long each day of telemetry stays (`ClickhouseGrowth`); this
-//! release's Capacity page forecasts from the samples alone, and so does
-//! this finding, so the two never disagree.
+//! (`crate::clickhouse_growth` and `crate::instance_capacity`): from its
+//! partitions first where they tell enough (knowing what a day of telemetry
+//! takes and how long retention keeps it), and from its hourly samples
+//! otherwise. The disk that fills soonest, within two weeks, is said: worth a
+//! look, and to fix within three days or when it is as short of room as the
+//! fullest disk's fix.
 
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use ou_config::setup::InstallKind;
 
+use crate::clickhouse_growth::{
+    disk_outlooks, ClickhouseDiskForecastInput, ClickhouseDiskForecastReads,
+};
 use crate::health_catalogue::{catalogue, finding, format_bytes, HealthFinding};
 use crate::health_findings::ClickHouseDiskStatus;
 use crate::instance_capacity::{
-    sample_forecast, series_key, CapacityCheck, Growth, TrendPoint,
-    CLICKHOUSE_DISK_FORECAST_CRITICAL_DAYS, CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS,
+    clickhouse_disk_scope, sample_forecast, series_key, CapacityCheck, CapacityForecast, Growth,
+    TrendPoint, CLICKHOUSE_DISK_FORECAST_CRITICAL_DAYS, CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS,
 };
 use crate::status_health::InstallationHealthLevel;
 
@@ -41,6 +40,55 @@ pub struct SoonestToFill {
     pub full_at: String,
     /// How much it grows a day, in bytes, where that is known.
     pub per_day: Option<f64>,
+}
+
+/// The disk that fills soonest, within
+/// [`CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS`], each forecast from its
+/// partitions first where they tell enough, else from its samples
+/// (`readClickhouseDiskOutlooks`).
+pub fn soonest_to_fill_from_reads(
+    disks: &[(ClickHouseDiskStatus, ClickhouseDiskForecastInput)],
+    reads: &ClickhouseDiskForecastReads,
+    now: DateTime<Utc>,
+) -> Option<SoonestToFill> {
+    let inputs: Vec<ClickhouseDiskForecastInput> =
+        disks.iter().map(|(_, input)| input.clone()).collect();
+    let outlooks = disk_outlooks(&inputs, reads, now);
+    let mut soonest: Option<SoonestToFill> = None;
+    for (disk, input) in disks {
+        if disk.total_bytes == 0 {
+            continue;
+        }
+        let scope = clickhouse_disk_scope(&input.host, &input.disk_name);
+        let Some(outlook) = outlooks.get(&scope) else {
+            continue;
+        };
+        soonest = pick_sooner(soonest, disk, &outlook.forecast);
+    }
+    soonest
+}
+
+fn pick_sooner(
+    current: Option<SoonestToFill>,
+    disk: &ClickHouseDiskStatus,
+    forecast: &CapacityForecast,
+) -> Option<SoonestToFill> {
+    let (Growth::Days(days), Some(full_at)) = (forecast.growth, forecast.full_at.clone()) else {
+        return current;
+    };
+    if days.is_nan() || days >= CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS {
+        return current;
+    }
+    if current.as_ref().is_none_or(|soonest| days < soonest.days) {
+        Some(SoonestToFill {
+            disk: disk.clone(),
+            days,
+            full_at,
+            per_day: forecast.per_day,
+        })
+    } else {
+        current
+    }
 }
 
 /// The disk that fills soonest, within
@@ -65,22 +113,7 @@ pub fn soonest_to_fill(
             .map(Vec::as_slice)
             .unwrap_or_default();
         let forecast = sample_forecast(trend, used, Some(disk.total_bytes as f64), now);
-        let (Growth::Days(days), Some(full_at)) = (forecast.growth, forecast.full_at.clone())
-        else {
-            continue;
-        };
-        // Not a number of days, or not within two weeks.
-        if days.is_nan() || days >= CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS {
-            continue;
-        }
-        if soonest.as_ref().is_none_or(|soonest| days < soonest.days) {
-            soonest = Some(SoonestToFill {
-                disk: disk.clone(),
-                days,
-                full_at,
-                per_day: forecast.per_day,
-            });
-        }
+        soonest = pick_sooner(soonest, disk, &forecast);
     }
     soonest
 }

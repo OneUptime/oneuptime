@@ -1138,7 +1138,9 @@ async fn alert_state_changed(
                 alert.project_name
             ),
             Some(&link),
-        ),
+        )
+        .with_tag("alert-state-changed")
+        .with_require_interaction(true),
         whatsapp: whatsapp(
             WhatsAppTemplateId::AlertStateChangedOwnerNotification,
             &[
@@ -1353,7 +1355,8 @@ async fn incident_role_given(
             format!("Assigned as {role} to Incident {number_str}"),
             format!("{sentence} Click to view details."),
             Some(&link),
-        ),
+        )
+        .with_tag("incident-member-added"),
         sms_sentence: sentence,
         whatsapp: whatsapp(
             WhatsAppTemplateId::IncidentMemberAddedNotification,
@@ -1425,7 +1428,9 @@ async fn alert_note(deps: &ExecutorDeps, notice: &Notice) -> Result<Option<Prepa
                 alert.project_name
             ),
             Some(&link),
-        ),
+        )
+        .with_tag("alert-note-posted")
+        .with_require_interaction(true),
         whatsapp: whatsapp(
             WhatsAppTemplateId::AlertNotePostedOwnerNotification,
             &[
@@ -1717,7 +1722,12 @@ async fn episode_created(
                 episode.project_name
             ),
             Some(&link),
-        ),
+        )
+        .with_tag(match side {
+            Side::Incident => "incident-episode-created",
+            Side::Alert => "alert-episode-created",
+        })
+        .with_require_interaction(true),
         whatsapp: whatsapp(
             whatsapp_id,
             &[
@@ -1824,7 +1834,12 @@ async fn episode_state_changed(
                 episode.project_name
             ),
             Some(&link),
-        ),
+        )
+        .with_tag(match side {
+            Side::Incident => "incident-episode-state-changed",
+            Side::Alert => "alert-episode-state-changed",
+        })
+        .with_require_interaction(true),
         whatsapp: whatsapp(
             whatsapp_id,
             &[
@@ -1919,7 +1934,12 @@ async fn episode_note(
                 episode.project_name
             ),
             Some(&link),
-        ),
+        )
+        .with_tag(match side {
+            Side::Incident => "incident-episode-note-posted",
+            Side::Alert => "alert-episode-note-posted",
+        })
+        .with_require_interaction(true),
         whatsapp: whatsapp(
             whatsapp_id,
             &[
@@ -2222,7 +2242,11 @@ pub(crate) async fn prepare_batch(
             format!("{label} added to Episode {number_str}"),
             format!("{summary} Click to view the episode."),
             Some(&link),
-        ),
+        )
+        .with_tag(match side {
+            Side::Incident => "incident-added-to-episode",
+            Side::Alert => "alert-added-to-episode",
+        }),
         whatsapp: whatsapp(
             whatsapp_id,
             &[
@@ -2379,7 +2403,8 @@ async fn maintenance_created(
             format!("Scheduled Maintenance {number_str} Created"),
             format!("New maintenance event created: {identifier}. Click to view details."),
             Some(&link),
-        ),
+        )
+        .with_tag("scheduled-maintenance-created"),
         whatsapp: whatsapp(
             WhatsAppTemplateId::ScheduledMaintenanceCreatedOwnerNotification,
             &[
@@ -2469,7 +2494,8 @@ async fn maintenance_state_changed(
                 "Maintenance event {identifier} state changed{from} to {state}. Click to view details."
             ),
             Some(&link),
-        ),
+        )
+        .with_tag("scheduled-maintenance-state-changed"),
         whatsapp: whatsapp(
             WhatsAppTemplateId::ScheduledMaintenanceStateChangedOwnerNotification,
             &[
@@ -2541,7 +2567,8 @@ async fn maintenance_note(
             format!("Scheduled Maintenance {number_str} Note Posted"),
             format!("New note posted on maintenance event: {identifier}. Click to view details."),
             Some(&link),
-        ),
+        )
+        .with_tag("scheduled-maintenance-note-posted"),
         whatsapp: whatsapp(
             WhatsAppTemplateId::ScheduledMaintenanceNotePostedOwnerNotification,
             &[
@@ -2821,7 +2848,8 @@ async fn status_page_created(
             "Status Page Created",
             format!("New status page created: {name}. Click to view details."),
             Some(&link),
-        ),
+        )
+        .with_tag("status-page-created"),
         whatsapp: whatsapp(
             WhatsAppTemplateId::StatusPageCreatedOwnerNotification,
             &[
@@ -2944,7 +2972,8 @@ fn announcement_words(
                 "New announcement posted on status page {page_name}: {title}. Click to view details."
             ),
             Some(&link),
-        ),
+        )
+        .with_tag("status-page-announcement-created"),
         whatsapp: whatsapp(
             WhatsAppTemplateId::StatusPageAnnouncementCreatedOwnerNotification,
             &[

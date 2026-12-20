@@ -7,7 +7,9 @@ mod support;
 
 use chrono::Utc;
 use ou_http_kit::{sign_oneuptime_webhook, AllowlistEntry, SsrfPolicy};
-use ou_notifications::messaging_push::{MAX_WEBHOOK_BODY_LENGTH, WEBHOOK_USER_AGENT};
+use ou_notifications::messaging_push::{
+    MAX_WEBHOOK_BODY_LENGTH, WEBHOOK_MAX_RESPONSE_BYTES, WEBHOOK_USER_AGENT,
+};
 use ou_notifications::{send_signed_webhook, MessagingError, SignedWebhookDelivery};
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr};
@@ -75,6 +77,7 @@ async fn webhook_is_signed_json_from_oneuptime() -> TestResult {
             status_code: Some(200),
             attempts: 1,
             error: None,
+            response_body: Some(String::new()),
         }
     );
     let request = server.request(0)?;
@@ -200,6 +203,7 @@ async fn receiver_still_failing_after_three_attempts_is_not_delivered() -> TestR
             status_code: Some(503),
             attempts: 3,
             error: Some("HTTP 503".to_owned()),
+            response_body: Some(String::new()),
         }
     );
     Ok(())
@@ -306,5 +310,34 @@ async fn a_success_after_a_failure_clears_the_error() -> TestResult {
     assert_eq!(delivery.status_code, Some(200));
     assert_eq!(delivery.error, None);
     assert_eq!(delivery.attempts, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn delivery_keeps_the_last_answers_body_up_to_one_mib() -> TestResult {
+    let server = FakeServer::start(vec![
+        Answer::new(503, "first attempt busy"),
+        Answer::new(200, r#"{"accepted":true}"#),
+    ])
+    .await?;
+    let ok = send(&server.base, None, None, &json!({}), QUICK).await?;
+    assert!(ok.delivered);
+    assert_eq!(ok.response_body.as_deref(), Some(r#"{"accepted":true}"#));
+
+    let error_server = FakeServer::start(vec![Answer::new(404, "missing route")]).await?;
+    let missing = send(&error_server.base, None, None, &json!({}), QUICK).await?;
+    assert!(!missing.delivered);
+    assert_eq!(missing.response_body.as_deref(), Some("missing route"));
+
+    let refused = send(&refused_url().await?, None, None, &json!({}), QUICK).await?;
+    assert_eq!(refused.response_body, None);
+
+    let oversized = "z".repeat(WEBHOOK_MAX_RESPONSE_BYTES + 4_096);
+    let big_server = FakeServer::start(vec![Answer::new(200, oversized)]).await?;
+    let capped = send(&big_server.base, None, None, &json!({}), QUICK).await?;
+    assert!(capped.delivered);
+    let body = capped.response_body.as_deref().unwrap_or_default();
+    assert_eq!(body.len(), WEBHOOK_MAX_RESPONSE_BYTES);
+    assert!(body.bytes().all(|b| b == b'z'));
     Ok(())
 }

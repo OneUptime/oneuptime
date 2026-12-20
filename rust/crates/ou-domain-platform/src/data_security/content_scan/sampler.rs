@@ -21,6 +21,8 @@ use ou_data_classifier::content_fields::{
 use ou_data_classifier::field_collector::CollectedField;
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::js::JsString;
+use ou_data_classifier::shadow_count::{merge_shadow_counts, ShadowCounts};
+use ou_data_classifier::unplaced_fields::{UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN};
 use ou_data_classifier::FieldValue;
 use ou_database_agent::session::{Param, ReadOnlySession};
 use serde_json::{Map, Value};
@@ -136,6 +138,10 @@ pub struct ContentScanResult {
     pub next_state: Option<Map<String, Value>>,
     /// Posture facts read during the content scan (for self-managed Elasticsearch/OpenSearch).
     pub posture: Option<Map<String, Value>>,
+    /// Fields the scan could not place, described by name and value shapes (`unplacedFields`).
+    pub unplaced_fields: Vec<UnplacedField>,
+    /// Counts from drafts proven in shadow during this scan (`shadowCounts`).
+    pub shadow_counts: ShadowCounts,
 }
 
 /// One connection to a database, of any engine a worker samples.
@@ -611,9 +617,17 @@ fn note_table(
     if rows.is_empty() {
         return 0.0;
     }
-    let scan = FieldsScan::new(&setup.scanner, DataStoreLocationKind::Column);
+    let mut scan = FieldsScan::new(&setup.scanner, DataStoreLocationKind::Column);
+    scan.shadow_detectors = &setup.shadow_detectors;
     let classified = classify_collected_fields(&fields, &scan, fingerprints);
     result.locations.extend(classified.locations);
+    let unplaced_room = MAX_UNPLACED_FIELDS_PER_SCAN.saturating_sub(result.unplaced_fields.len());
+    result
+        .unplaced_fields
+        .extend(classified.unplaced_fields.into_iter().take(unplaced_room));
+    if !setup.shadow_detectors.is_empty() {
+        merge_shadow_counts(&mut result.shadow_counts, &classified.shadow_counts, "");
+    }
     let room = MAX_PLAINTEXT_PASSWORD_FIELDS.saturating_sub(result.plaintext_password_fields.len());
     result
         .plaintext_password_fields

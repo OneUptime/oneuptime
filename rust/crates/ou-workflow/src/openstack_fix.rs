@@ -1,10 +1,15 @@
-//! `openstack-propose-fix` workflow step.
+//! `openstack-propose-fix` workflow step (`ProposeFix.ts` / `OpenStackWorkflowFix.ts`,
+//! `#14835` & `#14886`).
 //!
-//! Evaluates an OpenStack remediation command against OneUptime's safety policy, checks project
-//! rate limits (20/hour) and duplicate pending proposals, and records a pending
-//! `AutoRemediationSuggestion` (with `requiresApproval: true`) plus a finished `AIRun` row.
-//! A workflow never executes or auto-approves the proposed change.
+//! Asks a person to approve one change to an OpenStack cloud. In production, `ou-app` wires an
+//! [`OpenStackFixProposer`] backed by `ou_ai::auto_remediation::openstack_workflow_fix`, which
+//! runs the full Node `OpenStackWorkflowFix.propose` flow (resource command policy, linked cloud
+//! resolution, project AI gates, live agent readiness & write scope, deduplication, 20/hr
+//! project brake, root `AIRun` + `AutoRemediationSuggestion` creation, OpenStack reach dry-run,
+//! `AIRun.triggeredByAutoRemediationSuggestionId` linkage, and channel announcement with approval
+//! buttons). A workflow never executes or auto-approves the proposed change.
 
+use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -17,6 +22,55 @@ pub const MAX_OPENSTACK_WORKFLOW_PROPOSALS_PER_PROJECT_PER_HOUR: usize = 20;
 
 const WORKFLOW_PROPOSAL_NAME_PREFIX: &str = "Workflow \"";
 const OPEN_PROPOSALS_TO_READ: usize = 50;
+const VERIFICATION_WINDOW_MINUTES: i64 = 15;
+const DEFAULT_COMMAND_TIMEOUT_MS: i64 = 60_000;
+const GENERIC_FAILURE_MESSAGE: &str = "The fix could not be proposed, and nothing changed. Run the workflow again, and see the logs if it keeps failing.";
+
+/// Input passed from `openstack-propose-fix` to [`OpenStackFixProposer`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenStackFixProposalRequest {
+    /// Project owning the workflow and alert/incident.
+    pub project_id: Uuid,
+    /// Display name of the workflow proposing the fix (defaults to `"a workflow"`).
+    pub workflow_name: String,
+    /// Optional alert ID the fix is for.
+    pub alert_id: Option<Uuid>,
+    /// Optional incident ID the fix is for.
+    pub incident_id: Option<Uuid>,
+    /// Optional explicit OpenStack cloud ID.
+    pub cloud_id: Option<Uuid>,
+    /// Raw OpenStack command to propose.
+    pub command: String,
+    /// Optional operator reason explaining why the workflow proposes this fix.
+    pub reason: String,
+}
+
+/// Outcome returned by [`OpenStackFixProposer::propose`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenStackFixProposalOutcome {
+    /// Fix proposed (or the same change on this cloud was already waiting for approval).
+    Proposed {
+        /// Created or existing `AutoRemediationSuggestion._id`.
+        suggestion_id: String,
+        /// `"Safe"` or `"Riskier"`.
+        tier_name: String,
+        /// `true` when an identical waiting suggestion already existed.
+        was_already_waiting: bool,
+    },
+    /// Proposal refused cleanly with a user-facing reason.
+    Refused(String),
+}
+
+/// Live backend implementing Node's `OpenStackWorkflowFix.propose` (wired from `ou-ai` by
+/// `ou-app`).
+#[async_trait]
+pub trait OpenStackFixProposer: Send + Sync {
+    /// Evaluates, records, links, and announces one workflow-proposed OpenStack fix.
+    async fn propose(
+        &self,
+        request: OpenStackFixProposalRequest,
+    ) -> Result<OpenStackFixProposalOutcome, WorkflowError>;
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommandTier {
@@ -31,11 +85,19 @@ impl CommandTier {
             Self::Riskier => "Riskier",
         }
     }
+
+    fn stored_policy_tier(self) -> &'static str {
+        match self {
+            Self::Safe => "SafeWrite",
+            Self::Riskier => "RiskyWrite",
+        }
+    }
 }
 
 /// Runs `openstack-propose-fix`.
 pub async fn run_openstack_propose_fix(
     args: &Map<String, Value>,
+    proposer: Option<&dyn OpenStackFixProposer>,
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let alert_id = match read_optional_uuid(args, "alert-id", "Alert ID") {
@@ -51,40 +113,116 @@ pub async fn run_openstack_propose_fix(
         Err(reason) => return Ok(refuse(reason, ctx)),
     };
 
+    let workflow_name = ctx
+        .workflow_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("a workflow")
+        .to_string();
     let command = read_trimmed(args, "command");
+    let reason = read_trimmed(args, "reason");
+
+    if let Some(proposer) = proposer {
+        let project_id = match Uuid::parse_str(ctx.project_id.trim()) {
+            Ok(id) => id,
+            Err(_) => {
+                return Ok(refuse(
+                    format!("Project ID is not an ID: \"{}\".", ctx.project_id.trim()),
+                    ctx,
+                ));
+            }
+        };
+        let request = OpenStackFixProposalRequest {
+            project_id,
+            workflow_name,
+            alert_id,
+            incident_id,
+            cloud_id: explicit_cloud_id,
+            command,
+            reason,
+        };
+        return match proposer.propose(request).await {
+            Ok(OpenStackFixProposalOutcome::Proposed {
+                suggestion_id,
+                tier_name,
+                was_already_waiting,
+            }) => {
+                ctx.logs.push(
+                    if was_already_waiting {
+                        "The same change on this cloud is already waiting for a person's approval."
+                    } else {
+                        "A person has been asked to approve this change."
+                    }
+                    .to_string(),
+                );
+                Ok(ComponentRunOutcome::ok(
+                    "success",
+                    json!({
+                        "suggestion-id": suggestion_id,
+                        "tier": tier_name,
+                        "already-waiting": was_already_waiting,
+                    }),
+                ))
+            }
+            Ok(OpenStackFixProposalOutcome::Refused(refusal)) => Ok(refuse(refusal, ctx)),
+            Err(err) => {
+                // What failed is for the logs: an answer here may hold what the cloud or database said.
+                tracing::error!(%err, project_id = %ctx.project_id, "openstack-propose-fix failed");
+                Ok(refuse(GENERIC_FAILURE_MESSAGE.to_string(), ctx))
+            }
+        };
+    }
+
+    run_in_memory_fallback(
+        alert_id,
+        incident_id,
+        explicit_cloud_id,
+        &workflow_name,
+        &command,
+        &reason,
+        ctx,
+    )
+    .await
+}
+
+/// Fallback used only in unit tests that run `StepHarness` without `ou-ai` wired. Writes exact
+/// Node `AIRun` and `AutoRemediationSuggestion` schema columns and reports any write failure
+/// rather than dropping it.
+#[allow(clippy::too_many_arguments)]
+async fn run_in_memory_fallback(
+    alert_id: Option<Uuid>,
+    incident_id: Option<Uuid>,
+    explicit_cloud_id: Option<Uuid>,
+    workflow_name: &str,
+    command: &str,
+    reason: &str,
+    ctx: &mut ComponentRunContext<'_>,
+) -> Result<ComponentRunOutcome, WorkflowError> {
     if command.is_empty() {
         return Ok(refuse(
-            "Command is empty. Enter the OpenStack command to propose for approval.".to_string(),
+            "The step has no command to propose.".to_string(),
             ctx,
         ));
     }
 
-    let tier = match classify_openstack_command(&command) {
+    let tier = match classify_openstack_command(command) {
         Ok(tier) => tier,
         Err(reason) => return Ok(refuse(reason, ctx)),
     };
 
     if alert_id.is_none() && incident_id.is_none() && explicit_cloud_id.is_none() {
         return Ok(refuse(
-            "Provide an Alert ID, Incident ID, or OpenStack Cloud ID so OneUptime knows which cloud the fix is for.".to_string(),
+            "Say which alert or which incident this fix is for: one of them, not both.".to_string(),
             ctx,
         ));
     }
 
-    let cloud_id = match resolve_cloud_id(
-        explicit_cloud_id,
-        alert_id.as_deref(),
-        incident_id.as_deref(),
-        ctx,
-    )
-    .await
-    {
-        Ok(id) => id,
-        Err(reason) => return Ok(refuse(reason, ctx)),
-    };
+    let (cloud_id, cloud_name) =
+        match resolve_cloud(explicit_cloud_id, alert_id, incident_id, ctx).await {
+            Ok(found) => found,
+            Err(reason) => return Ok(refuse(reason, ctx)),
+        };
 
-    // Inspect existing AutoRemediationSuggestion rows in this project for both deduplication
-    // and the 20/hour workflow proposal brake.
     let existing_rows = ctx
         .model_store
         .find_many(
@@ -94,16 +232,14 @@ pub async fn run_openstack_propose_fix(
             OPEN_PROPOSALS_TO_READ,
         )
         .await
-        .unwrap_or_default();
+        .map_err(|e| WorkflowError::Internal(format!("Could not read suggestions: {e}")))?;
 
     let one_hour_ago = Utc::now() - Duration::hours(1);
     let mut recent_workflow_proposals = 0usize;
 
     for row in &existing_rows {
         let status = row.get("status").and_then(Value::as_str).unwrap_or("");
-        if status.eq_ignore_ascii_case("Pending")
-            && matches_same_proposal(row, cloud_id.as_deref(), &command)
-        {
+        if status == "Suggested" && matches_same_proposal(row, cloud_id.as_deref(), command) {
             if let Some(existing_id) = row.get("_id").and_then(Value::as_str) {
                 ctx.logs.push(
                     "The same change on this cloud is already waiting for a person's approval."
@@ -120,7 +256,10 @@ pub async fn run_openstack_propose_fix(
             }
         }
 
-        let name = row.get("name").and_then(Value::as_str).unwrap_or("");
+        let name = row
+            .get("ruleNameSnapshot")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if name.starts_with(WORKFLOW_PROPOSAL_NAME_PREFIX) {
             let is_recent = row
                 .get("createdAt")
@@ -137,67 +276,100 @@ pub async fn run_openstack_propose_fix(
     if recent_workflow_proposals >= MAX_OPENSTACK_WORKFLOW_PROPOSALS_PER_PROJECT_PER_HOUR {
         return Ok(refuse(
             format!(
-                "This project already has {MAX_OPENSTACK_WORKFLOW_PROPOSALS_PER_PROJECT_PER_HOUR} workflow-proposed OpenStack fixes in the last hour. Wait before proposing more."
+                "This project's workflows have proposed {recent_workflow_proposals} fixes in the last hour, and each is a card somebody has to read. Try again later."
             ),
             ctx,
         ));
     }
 
-    let reason = read_trimmed(args, "reason");
-    let workflow_name = ctx
-        .workflow_name
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("a workflow");
+    let now = Utc::now().to_rfc3339();
+    let rule_name = format!("{WORKFLOW_PROPOSAL_NAME_PREFIX}{workflow_name}\"");
 
-    // Create a finished AIRun record for audit linkage (matching OpenStackWorkflowFix.ts).
+    // Create a finished AIRun with Node's exact columns, reporting any failure.
     let mut ai_run_data = Map::new();
     ai_run_data.insert(
         "projectId".to_string(),
         Value::String(ctx.project_id.to_string()),
     );
+    ai_run_data.insert(
+        "runType".to_string(),
+        Value::String("RemediationExecution".to_string()),
+    );
     ai_run_data.insert("status".to_string(), Value::String("Completed".to_string()));
     ai_run_data.insert(
-        "aiRunType".to_string(),
-        Value::String("AutoRemediation".to_string()),
+        "codeFixRecommendation".to_string(),
+        Value::String("NotRecommended".to_string()),
     );
-    if let Some(ref aid) = alert_id {
-        ai_run_data.insert("alertId".to_string(), Value::String(aid.clone()));
+    ai_run_data.insert(
+        "title".to_string(),
+        Value::String(format!("{rule_name} proposed a fix")),
+    );
+    ai_run_data.insert("startedAt".to_string(), Value::String(now.clone()));
+    ai_run_data.insert("completedAt".to_string(), Value::String(now.clone()));
+    if let Some(aid) = alert_id {
+        ai_run_data.insert(
+            "triggeredByAlertId".to_string(),
+            Value::String(aid.to_string()),
+        );
     }
-    if let Some(ref iid) = incident_id {
-        ai_run_data.insert("incidentId".to_string(), Value::String(iid.clone()));
+    if let Some(iid) = incident_id {
+        ai_run_data.insert(
+            "triggeredByIncidentId".to_string(),
+            Value::String(iid.to_string()),
+        );
     }
-    let ai_run_id = ctx
+
+    let ai_run = match ctx
         .model_store
         .create_one("AIRun", ctx.principal, ai_run_data)
         .await
-        .ok()
-        .and_then(|v| {
-            v.get("_id")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-        });
-
-    let suggestion_name = format!(
-        "{WORKFLOW_PROPOSAL_NAME_PREFIX}{workflow_name}\": {}",
-        truncate_title(&command, 120)
-    );
-    let description = if reason.is_empty() {
-        format!("Proposed by workflow \"{workflow_name}\" for human approval.")
-    } else {
-        reason
+    {
+        Ok(rec) => rec,
+        Err(err) => {
+            tracing::error!(%err, "Failed to record AIRun for OpenStack workflow fix");
+            return Ok(refuse(GENERIC_FAILURE_MESSAGE.to_string(), ctx));
+        }
+    };
+    let Some(ai_run_id) = ai_run
+        .get("_id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return Ok(refuse(GENERIC_FAILURE_MESSAGE.to_string(), ctx));
     };
 
+    let rationale = if reason.is_empty() {
+        format!("The workflow {workflow_name} asked for it.")
+    } else {
+        reason.to_string()
+    };
+    let rationale_markdown = if reason.is_empty() {
+        format!("Proposed by the workflow {workflow_name}.")
+    } else {
+        format!("Proposed by the workflow {workflow_name}: {reason}")
+    };
+    let cloud_id_str = cloud_id
+        .clone()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+
     let command_plan = json!({
-        "resourceType": "OpenStackCloud",
-        "resourceId": cloud_id,
         "commands": [{
+            "sequence": 1,
+            "stepType": "ResourceCommand",
+            "runnerId": cloud_id_str,
+            "runnerNameSnapshot": "OpenStack AI agent",
+            "resourceType": "OpenStackCloud",
+            "resourceId": cloud_id_str,
+            "resourceNameSnapshot": cloud_name.unwrap_or_else(|| "OpenStack cloud".to_string()),
+            "resourceCommandTier": tier.stored_policy_tier(),
             "command": command,
-            "tier": tier.as_str(),
-            "requiresApproval": true,
-            "executionStatus": "PendingApproval",
+            "timeoutInMs": DEFAULT_COMMAND_TIMEOUT_MS,
+            "rationale": rationale,
+            "expectedEffect": "What the command says, once a person approves it.",
+            "policyVerdict": "RequiresApproval",
+            "wasAutoExecuted": false,
         }],
-        "requiresApproval": true,
+        "executionStatus": "NotStarted",
     });
 
     let mut suggestion_data = Map::new();
@@ -205,26 +377,38 @@ pub async fn run_openstack_propose_fix(
         "projectId".to_string(),
         Value::String(ctx.project_id.to_string()),
     );
-    suggestion_data.insert("name".to_string(), Value::String(suggestion_name));
-    suggestion_data.insert("description".to_string(), Value::String(description));
-    suggestion_data.insert("status".to_string(), Value::String("Pending".to_string()));
+    suggestion_data.insert(
+        "resourceType".to_string(),
+        Value::String("OpenStackCloud".to_string()),
+    );
+    suggestion_data.insert("resourceId".to_string(), Value::String(cloud_id_str));
+    suggestion_data.insert("ruleNameSnapshot".to_string(), Value::String(rule_name));
+    suggestion_data.insert(
+        "rationaleMarkdown".to_string(),
+        Value::String(rationale_markdown),
+    );
+    suggestion_data.insert("status".to_string(), Value::String("Suggested".to_string()));
     suggestion_data.insert(
         "suggestionType".to_string(),
-        Value::String("ResourceRemediation".to_string()),
+        Value::String("CommandPlan".to_string()),
     );
-    suggestion_data.insert("commandPlan".to_string(), command_plan);
     suggestion_data.insert(
-        "createdAt".to_string(),
-        Value::String(Utc::now().to_rfc3339()),
+        "executionMode".to_string(),
+        Value::String("Suggest".to_string()),
     );
+    suggestion_data.insert(
+        "verificationWindowMinutes".to_string(),
+        json!(VERIFICATION_WINDOW_MINUTES),
+    );
+    suggestion_data.insert("autoResolveOnRecovery".to_string(), Value::Bool(false));
+    suggestion_data.insert("aiRunId".to_string(), Value::String(ai_run_id.clone()));
+    suggestion_data.insert("commandPlan".to_string(), command_plan);
+    suggestion_data.insert("createdAt".to_string(), Value::String(now));
     if let Some(aid) = alert_id {
-        suggestion_data.insert("alertId".to_string(), Value::String(aid));
+        suggestion_data.insert("alertId".to_string(), Value::String(aid.to_string()));
     }
     if let Some(iid) = incident_id {
-        suggestion_data.insert("incidentId".to_string(), Value::String(iid));
-    }
-    if let Some(run_id) = ai_run_id {
-        suggestion_data.insert("aiRunId".to_string(), Value::String(run_id));
+        suggestion_data.insert("incidentId".to_string(), Value::String(iid.to_string()));
     }
 
     let created = match ctx
@@ -234,12 +418,8 @@ pub async fn run_openstack_propose_fix(
     {
         Ok(rec) => rec,
         Err(err) => {
-            ctx.logs
-                .push(format!("Failed to record OpenStack fix proposal: {err}"));
-            return Ok(refuse(
-                "The fix could not be proposed, and nothing changed. Run the workflow again, and see the logs if it keeps failing.".to_string(),
-                ctx,
-            ));
+            tracing::error!(%err, "Failed to record OpenStack fix proposal");
+            return Ok(refuse(GENERIC_FAILURE_MESSAGE.to_string(), ctx));
         }
     };
 
@@ -248,6 +428,24 @@ pub async fn run_openstack_propose_fix(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+
+    if !suggestion_id.is_empty() {
+        let mut run_query = Map::new();
+        run_query.insert("_id".to_string(), Value::String(ai_run_id.clone()));
+        let mut run_link = Map::new();
+        run_link.insert(
+            "triggeredByAutoRemediationSuggestionId".to_string(),
+            Value::String(suggestion_id.clone()),
+        );
+        if let Err(err) = ctx
+            .model_store
+            .update_many("AIRun", ctx.principal, &run_query, &run_link, 1)
+            .await
+        {
+            tracing::error!(%err, "Failed to link AIRun to AutoRemediationSuggestion");
+            return Ok(refuse(GENERIC_FAILURE_MESSAGE.to_string(), ctx));
+        }
+    }
 
     ctx.logs
         .push("A person has been asked to approve this change.".to_string());
@@ -285,13 +483,13 @@ fn read_optional_uuid(
     args: &Map<String, Value>,
     key: &str,
     label: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<Uuid>, String> {
     let text = read_trimmed(args, key);
     if text.is_empty() {
         return Ok(None);
     }
     Uuid::parse_str(&text)
-        .map(|u| Some(u.to_string()))
+        .map(Some)
         .map_err(|_| format!("{label} is not an ID: \"{text}\"."))
 }
 
@@ -320,7 +518,6 @@ fn classify_openstack_command(command: &str) -> Result<CommandTier, String> {
         return Err("Command must be a single `openstack ...` remediation command.".to_string());
     }
 
-    // Never allow identity, credential, or destructive deletion verbs.
     let forbidden_tokens = [
         "delete",
         "purge",
@@ -382,15 +579,15 @@ fn classify_openstack_command(command: &str) -> Result<CommandTier, String> {
     }
 }
 
-async fn resolve_cloud_id(
-    explicit_cloud_id: Option<String>,
-    alert_id: Option<&str>,
-    incident_id: Option<&str>,
+async fn resolve_cloud(
+    explicit_cloud_id: Option<Uuid>,
+    alert_id: Option<Uuid>,
+    incident_id: Option<Uuid>,
     ctx: &ComponentRunContext<'_>,
-) -> Result<Option<String>, String> {
+) -> Result<(Option<String>, Option<String>), String> {
     if let Some(cloud_id) = explicit_cloud_id {
         let mut q = Map::new();
-        q.insert("_id".to_string(), Value::String(cloud_id.clone()));
+        q.insert("_id".to_string(), Value::String(cloud_id.to_string()));
         let clouds = ctx
             .model_store
             .find_many("OpenStackCloud", ctx.principal, &q, 1)
@@ -398,12 +595,15 @@ async fn resolve_cloud_id(
             .map_err(|e| format!("Could not read OpenStack Cloud: {e}"))?;
         if let Some(cloud) = clouds.first() {
             check_cloud_allows_fixes(cloud)?;
-            return Ok(Some(cloud_id));
+            let name = cloud
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            return Ok((Some(cloud_id.to_string()), name));
         }
         return Err(format!("OpenStack Cloud {cloud_id} was not found."));
     }
 
-    // Look for an explicit OpenStackCloud in the project (if there is exactly one, or via alert/incident).
     if let Some(aid) = alert_id {
         let mut q = Map::new();
         q.insert("_id".to_string(), Value::String(aid.to_string()));
@@ -413,7 +613,7 @@ async fn resolve_cloud_id(
             .await
             .map_err(|e| format!("Could not read Alert: {e}"))?;
         if alerts.is_empty() {
-            return Err(format!("Alert {aid} was not found."));
+            return Err("There is no such alert in this project.".to_string());
         }
     }
     if let Some(iid) = incident_id {
@@ -425,7 +625,7 @@ async fn resolve_cloud_id(
             .await
             .map_err(|e| format!("Could not read Incident: {e}"))?;
         if incidents.is_empty() {
-            return Err(format!("Incident {iid} was not found."));
+            return Err("There is no such incident in this project.".to_string());
         }
     }
 
@@ -436,10 +636,15 @@ async fn resolve_cloud_id(
         .unwrap_or_default();
     if clouds.len() == 1 {
         check_cloud_allows_fixes(&clouds[0])?;
-        return Ok(clouds[0]
+        let id = clouds[0]
             .get("_id")
             .and_then(Value::as_str)
-            .map(ToString::to_string));
+            .map(ToString::to_string);
+        let name = clouds[0]
+            .get("name")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        return Ok((id, name));
     }
 
     if clouds.len() > 1 {
@@ -449,11 +654,15 @@ async fn resolve_cloud_id(
         );
     }
 
-    Ok(None)
+    Ok((None, None))
 }
 
 fn check_cloud_allows_fixes(cloud: &Value) -> Result<(), String> {
-    if let Some(mode) = cloud.get("autoRemediationMode").and_then(Value::as_str) {
+    if let Some(mode) = cloud
+        .get("aiRemediationMode")
+        .or_else(|| cloud.get("autoRemediationMode"))
+        .and_then(Value::as_str)
+    {
         if mode.eq_ignore_ascii_case("Disabled") || mode.eq_ignore_ascii_case("ReadOnly") {
             return Err("Fixes are disabled on this OpenStack cloud.".to_string());
         }
@@ -466,7 +675,7 @@ fn matches_same_proposal(row: &Value, cloud_id: Option<&str>, command: &str) -> 
         return false;
     };
     let same_cloud = match cloud_id {
-        Some(cid) => plan
+        Some(cid) => row
             .get("resourceId")
             .and_then(Value::as_str)
             .is_some_and(|r| r.eq_ignore_ascii_case(cid)),
@@ -499,6 +708,7 @@ fn truncate_title(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::BaseModelStore;
     use crate::test_step_context::StepHarness;
 
     #[test]
@@ -544,14 +754,54 @@ mod tests {
         .cloned()
         .unwrap_or_default();
 
-        let first = run_openstack_propose_fix(&args, &mut harness.context())
+        let first = run_openstack_propose_fix(&args, None, &mut harness.context())
             .await
             .unwrap_or_else(|e| ComponentRunOutcome::ok("err", json!({ "e": e.to_string() })));
         assert_eq!(first.execute_port, "success");
         assert_eq!(first.return_values["tier"], json!("Safe"));
         assert_eq!(first.return_values["already-waiting"], json!(false));
 
-        let second = run_openstack_propose_fix(&args, &mut harness.context())
+        // Verify exact Node schema columns on both AIRun and AutoRemediationSuggestion.
+        let runs = harness
+            .models
+            .find_many("AIRun", &harness.principal, &Map::new(), 10)
+            .await
+            .unwrap_or_default();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0]["runType"], json!("RemediationExecution"));
+        assert_eq!(runs[0]["status"], json!("Completed"));
+        assert_eq!(runs[0]["codeFixRecommendation"], json!("NotRecommended"));
+        assert_eq!(
+            runs[0]["triggeredByAutoRemediationSuggestionId"],
+            first.return_values["suggestion-id"]
+        );
+
+        let suggestions = harness
+            .models
+            .find_many(
+                "AutoRemediationSuggestion",
+                &harness.principal,
+                &Map::new(),
+                10,
+            )
+            .await
+            .unwrap_or_default();
+        assert_eq!(suggestions.len(), 1);
+        assert_eq!(suggestions[0]["status"], json!("Suggested"));
+        assert_eq!(suggestions[0]["suggestionType"], json!("CommandPlan"));
+        assert_eq!(suggestions[0]["executionMode"], json!("Suggest"));
+        assert_eq!(suggestions[0]["resourceType"], json!("OpenStackCloud"));
+        assert_eq!(suggestions[0]["resourceId"], json!(cloud_id));
+        assert_eq!(
+            suggestions[0]["commandPlan"]["commands"][0]["stepType"],
+            json!("ResourceCommand")
+        );
+        assert_eq!(
+            suggestions[0]["commandPlan"]["commands"][0]["policyVerdict"],
+            json!("RequiresApproval")
+        );
+
+        let second = run_openstack_propose_fix(&args, None, &mut harness.context())
             .await
             .unwrap_or_else(|e| ComponentRunOutcome::ok("err", json!({ "e": e.to_string() })));
         assert_eq!(second.execute_port, "success");
