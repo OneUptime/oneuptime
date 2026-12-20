@@ -3717,6 +3717,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-dsym"
+version = "18.8.0"
+dependencies = [
+ "flate2",
+ "ou-config",
+]
+
+[[package]]
 name = "ou-ee"
 version = "18.8.0"
 dependencies = [
@@ -3924,6 +3932,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-dsym",
  "ou-http-kit",
  "ou-jobs",
  "ou-model-hooks",
