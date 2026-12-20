@@ -100,6 +100,17 @@ impl Part {
             Self::Draft => "draft",
         }
     }
+
+    /// `DATA_SECURITY_ANALYSIS_PART_TITLES`: what the card and Markdown heading call it.
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Reason => "Why",
+            Self::Risk => "What it puts at risk",
+            Self::Breaks => "What the fix would break",
+            Self::Path => "The shortest path to fixed",
+            Self::Draft => "A reason you could give",
+        }
+    }
 }
 
 /// The kind of record a fact was read from (`DataSecurityAnalysisFactSource`): what a reader must
@@ -139,6 +150,21 @@ impl FactSource {
             Self::Proposal => "Proposal",
             Self::Code => "Code",
             Self::Owner => "Owner",
+        }
+    }
+
+    /// `DATA_SECURITY_ANALYSIS_HIDDEN_SOURCE_TITLES`: what a reader is told is hidden from them.
+    pub const fn hidden_title(self) -> &'static str {
+        match self {
+            Self::Issue => "the issue",
+            Self::Store => "the store",
+            Self::Finding => "where its data was found",
+            Self::Access => "who can reach the store",
+            Self::Flow => "where the store's data flows",
+            Self::SecurityCase => "security cases",
+            Self::Proposal => "what OneUptime AI proposed",
+            Self::Code => "code repositories",
+            Self::Owner => "who owns the store",
         }
     }
 }
@@ -1189,6 +1215,8 @@ pub fn read_analysis(value: Option<&Value>) -> Option<AnalysisRecord> {
 pub struct AnalysisView {
     /// Its verdict.
     pub verdict: Verdict,
+    /// When it was written, when known.
+    pub analyzed_at: Option<DateTime<Utc>>,
     /// The language its lines are in.
     pub language: String,
     /// Each line the reader may read.
@@ -1199,9 +1227,59 @@ pub struct AnalysisView {
     pub facts: Vec<Fact>,
 }
 
+impl AnalysisView {
+    /// Serializes this view as Node's `DataSecurityIssueAnalysisView` JSON wire object.
+    pub fn to_json(&self) -> Value {
+        let mut lines = Map::new();
+        for (part, line) in &self.lines {
+            lines.insert(
+                part.as_str().to_string(),
+                json!({ "text": line.text, "facts": line.facts }),
+            );
+        }
+        let mut hidden_lines = Map::new();
+        for (part, sources) in &self.hidden_lines {
+            hidden_lines.insert(
+                part.as_str().to_string(),
+                Value::Array(
+                    sources
+                        .iter()
+                        .map(|source| Value::String(source.as_str().to_string()))
+                        .collect(),
+                ),
+            );
+        }
+        let mut out = Map::new();
+        out.insert("verdict".to_string(), json!(self.verdict.as_str()));
+        if let Some(at) = self.analyzed_at {
+            out.insert(
+                "analyzedAt".to_string(),
+                json!(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            );
+        }
+        out.insert("language".to_string(), json!(self.language));
+        out.insert("lines".to_string(), Value::Object(lines));
+        out.insert("hiddenLines".to_string(), Value::Object(hidden_lines));
+        out.insert(
+            "facts".to_string(),
+            Value::Array(self.facts.iter().map(Fact::to_json).collect()),
+        );
+        Value::Object(out)
+    }
+}
+
 /// `getAnalysisView`: the analysis as a reader may read it, from the ids of the facts they may
 /// read - every fact they may not read left out, and every line resting on one.
 pub fn analysis_view(record: &AnalysisRecord, readable: &HashSet<String>) -> AnalysisView {
+    analysis_view_at(record, readable, None)
+}
+
+/// Like [`analysis_view`], preserving `analyzed_at`.
+pub fn analysis_view_at(
+    record: &AnalysisRecord,
+    readable: &HashSet<String>,
+    analyzed_at: Option<DateTime<Utc>>,
+) -> AnalysisView {
     let mut lines = BTreeMap::new();
     let mut hidden_lines = BTreeMap::new();
     for (part, line) in &record.lines {
@@ -1222,6 +1300,7 @@ pub fn analysis_view(record: &AnalysisRecord, readable: &HashSet<String>) -> Ana
     }
     AnalysisView {
         verdict: record.verdict,
+        analyzed_at,
         language: record.language.clone(),
         lines,
         hidden_lines,

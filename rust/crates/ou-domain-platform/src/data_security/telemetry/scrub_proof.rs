@@ -111,6 +111,70 @@ pub fn get_scrub_overreach(share: f64) -> ScrubOverreach {
     }
 }
 
+/// Share of other values at the place changed by the rule (`getScrubOverreachShare`).
+#[allow(clippy::cast_precision_loss)]
+pub fn scrub_overreach_share(proof: &StoredScrubRuleProof) -> f64 {
+    if proof.other_values > 0 {
+        proof.other_values_changed as f64 / proof.other_values as f64
+    } else {
+        0.0
+    }
+}
+
+fn counted_word(count: u64, one: &str, many: &str) -> String {
+    if count == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{count} {many}")
+    }
+}
+
+/// A proof in one sentence (`describeScrubRuleProof`): counts only, never a value.
+pub fn describe_scrub_rule_proof(proof: &StoredScrubRuleProof) -> String {
+    let read = format!(
+        "{}{}",
+        counted_word(proof.records_read, "record", "records"),
+        if proof.finding_records_read > 0 {
+            format!(", {} of them the finding's own", proof.finding_records_read)
+        } else {
+            String::new()
+        }
+    );
+    let hid = if proof.values_still_with_data == 0 {
+        if proof.values_with_data == 1 {
+            "it hid the data in the 1 value that held it".to_string()
+        } else {
+            format!(
+                "it hid the data in all {} values that held it",
+                proof.values_with_data
+            )
+        }
+    } else {
+        format!(
+            "it left the data in {} of the {} that held it",
+            proof.values_still_with_data,
+            counted_word(proof.values_with_data, "value", "values")
+        )
+    };
+    let others = if proof.other_values > 0 {
+        if proof.other_values_changed == 0 {
+            format!(
+                "changed none of the {} at its place",
+                counted_word(proof.other_values, "other value", "other values")
+            )
+        } else {
+            format!(
+                "also changed {} of the {} at its place",
+                proof.other_values_changed,
+                counted_word(proof.other_values, "other value", "other values")
+            )
+        }
+    } else {
+        "there were no other values at its place to change".to_string()
+    };
+    format!("Proven on {read}: {hid}, and {others}.")
+}
+
 /// One place proven by a scrub rule (`ScrubRuleProofPlace`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -208,6 +272,8 @@ pub struct ScrubPlanFindingRecord {
     pub project_type: Option<ProjectDataTypePattern>,
     pub is_found_by_model: bool,
     pub is_found_by_context: Option<bool>,
+    pub ai_scrub_rule_input_hash: Option<String>,
+    pub ai_scrub_rules: Option<Value>,
 }
 
 /// Finding inputs to [`prove_scrub_rule`] (`ScrubProofFinding`).
@@ -1727,6 +1793,45 @@ pub async fn read_project_data_type_pattern(
     }
 }
 
+/// Reads raw values at a finding's place split into `(holding, others)` for shaping
+/// (`readScrubPlaceValues`, never leaves the server).
+#[allow(clippy::too_many_arguments)]
+pub async fn read_scrub_place_values(
+    clickhouse: &ClickHouseClient,
+    project_id: Uuid,
+    finding: &ScrubProofFinding<'_>,
+    owner_id: &str,
+    setup: &ScanSetup,
+    now: DateTime<Utc>,
+) -> Option<(Vec<String>, Vec<String>)> {
+    if finding.is_found_by_model {
+        return None;
+    }
+    let plan = plan_occurrence_read(Some(finding.kind), Some(finding.location))?;
+    let caps = TelemetrySampleCaps::for_source(plan.source, None);
+    let mut cache = ProofRowCache::default();
+    let loaded = load_proof_rows(
+        clickhouse, &mut cache, project_id, &plan, owner_id, finding, caps, now,
+    )
+    .await?;
+    let holds_the_data = build_occurrence_matcher(finding.data_type_id, finding.location, setup);
+    let mut holding = Vec::new();
+    let mut others = Vec::new();
+    for row in &loaded.rows {
+        for value in values_at(row, plan.source, caps, finding.location) {
+            if holds_the_data(&value).is_some() {
+                holding.push(value);
+            } else {
+                others.push(value);
+            }
+        }
+    }
+    if holding.is_empty() && others.is_empty() {
+        return None;
+    }
+    Some((holding, others))
+}
+
 /// Loads a finding's kept records and metadata for scrub rule planning (`readScrubPlanFindingRecord`).
 pub async fn read_scrub_plan_finding_record(
     pool: &PgPool,
@@ -1737,7 +1842,8 @@ pub async fn read_scrub_plan_finding_record(
 ) -> Option<ScrubPlanFindingRecord> {
     let row = sqlx::query(
         r#"SELECT "_id", "dataTypeId", "dataCategory", "location", "sampleRecords",
-                  "lastSeenAt", "isFoundByModel", "isFoundByContext"
+                  "lastSeenAt", "isFoundByModel", "isFoundByContext",
+                  "aiScrubRuleInputHash", "aiScrubRules"
            FROM "DataStoreFinding"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
            LIMIT 1"#,
@@ -1772,6 +1878,8 @@ pub async fn read_scrub_plan_finding_record(
             .flatten()
             .unwrap_or(false),
         is_found_by_context: row.try_get("isFoundByContext").ok().flatten(),
+        ai_scrub_rule_input_hash: row.try_get("aiScrubRuleInputHash").ok().flatten(),
+        ai_scrub_rules: row.try_get("aiScrubRules").ok().flatten(),
     })
 }
 
@@ -1789,17 +1897,35 @@ pub async fn plan_proven_scrub_rule(
     encryption_secret: &str,
     now: DateTime<Utc>,
 ) -> ScrubRulePlanOfFinding {
-    let se_signal = match finding.target.signal {
-        ScrubRuleSignal::Log => Signal::Log,
-        _ => Signal::Trace,
-    };
-    let se_sources = if finding.data_type_id == "ip-address" {
-        security_events_sources(pool, project_id, se_signal)
-            .await
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    plan_proven_scrub_rule_with_candidates(
+        pool,
+        clickhouse,
+        project_id,
+        finding,
+        service_id,
+        owner_id,
+        None,
+        setup,
+        encryption_secret,
+        now,
+    )
+    .await
+}
+
+/// Proves explicit `only_candidates` (or planned candidates when `None`) on real ClickHouse records.
+#[allow(clippy::too_many_arguments)]
+pub async fn plan_proven_scrub_rule_with_candidates(
+    pool: &PgPool,
+    clickhouse: Option<&ClickHouseClient>,
+    project_id: Uuid,
+    finding: &ScrubPlanFindingRecord,
+    service_id: &str,
+    owner_id: Option<&str>,
+    only_candidates: Option<Vec<ScrubRuleCandidate>>,
+    setup: &ScanSetup,
+    encryption_secret: &str,
+    now: DateTime<Utc>,
+) -> ScrubRulePlanOfFinding {
     let plan_finding = ScrubPlanFinding {
         data_type_id: &finding.data_type_id,
         data_category: finding.data_category.as_deref(),
@@ -1807,11 +1933,27 @@ pub async fn plan_proven_scrub_rule(
         target: &finding.target,
         project_type: finding.project_type.as_ref(),
     };
-    let candidates = plan_scrub_rule_candidates(
-        &plan_finding,
-        &se_sources,
-        (!service_id.is_empty()).then_some(service_id),
-    );
+    let candidates = match only_candidates {
+        Some(candidates) => candidates,
+        None => {
+            let se_signal = match finding.target.signal {
+                ScrubRuleSignal::Log => Signal::Log,
+                _ => Signal::Trace,
+            };
+            let se_sources = if finding.data_type_id == "ip-address" {
+                security_events_sources(pool, project_id, se_signal)
+                    .await
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            plan_scrub_rule_candidates(
+                &plan_finding,
+                &se_sources,
+                (!service_id.is_empty()).then_some(service_id),
+            )
+        }
+    };
     let Some(ch) = clickhouse else {
         // Without ClickHouse, nothing can be proven: let the caller fall back to unproven choice.
         return ScrubRulePlanOfFinding {

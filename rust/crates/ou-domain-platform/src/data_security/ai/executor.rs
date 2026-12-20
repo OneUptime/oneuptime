@@ -19,7 +19,9 @@
 //! While Data Security is switched off on the server, its schedule queues nothing.
 
 use super::engine::evaluate_issue;
+use super::group_fix_proof::prove_for_project;
 use super::group_naming::name_groups;
+use super::group_proposals::propose_for_groups;
 use super::jobs::{
     automatic_ai_projects, queue_store_owner_proposals, PROPOSE_OWNER_RULES_JOB,
     PROPOSE_STORE_OWNERS_JOB, PROPOSE_STORE_OWNERS_SCHEDULE,
@@ -32,6 +34,7 @@ use crate::data_security::grouper::Grouper;
 use crate::data_security::jobs::{AI_EVALUATE_ISSUE_JOB, ASSESS_EXPOSURE_JOB, GROUP_ISSUES_JOB};
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::ProjectLlm;
 use ou_db_pg::server_products::{ProductKey, ServerProductsSource};
 use ou_domain_core::cloud_savings::clouds::Clouds;
@@ -40,6 +43,7 @@ use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutio
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -60,6 +64,7 @@ pub struct DataSecurityAiExecutor {
     llm: Arc<dyn ProjectLlm>,
     products: ServerProductsSource,
     clouds: Option<Arc<Clouds>>,
+    code_tasks: Option<Arc<CodeTaskApiState>>,
 }
 
 impl DataSecurityAiExecutor {
@@ -73,12 +78,19 @@ impl DataSecurityAiExecutor {
             llm,
             products,
             clouds,
+            code_tasks: None,
         }
     }
 
     /// Reaches AWS / Azure / GCP through `clouds` (a test's local fake cloud).
     pub fn with_clouds(mut self, clouds: Arc<Clouds>) -> Self {
         self.clouds = Some(clouds);
+        self
+    }
+
+    /// Reads repositories, CODEOWNERS, declared code, and enqueues Code tasks through `code_tasks`.
+    pub fn with_code_tasks(mut self, code_tasks: Arc<CodeTaskApiState>) -> Self {
+        self.code_tasks = Some(code_tasks);
         self
     }
 
@@ -97,8 +109,21 @@ pub fn register_executors(
     deps: &ExecutorDeps,
     llm: Arc<dyn ProjectLlm>,
 ) {
-    let executor: Arc<dyn DomainJobExecutor> =
-        Arc::new(DataSecurityAiExecutor::new(deps.clone(), llm));
+    register_executors_with_code_tasks(registry, deps, llm, None);
+}
+
+/// Registers [`DataSecurityAiExecutor`] for each of [`JOBS`] with optional [`CodeTaskApiState`].
+pub fn register_executors_with_code_tasks(
+    registry: &mut DomainExecutorRegistry,
+    deps: &ExecutorDeps,
+    llm: Arc<dyn ProjectLlm>,
+    code_tasks: Option<Arc<CodeTaskApiState>>,
+) {
+    let mut inner = DataSecurityAiExecutor::new(deps.clone(), llm);
+    if let Some(ct) = code_tasks {
+        inner = inner.with_code_tasks(ct);
+    }
+    let executor: Arc<dyn DomainJobExecutor> = Arc::new(inner);
     for job_name in JOBS {
         registry.register_job(job_name, Arc::clone(&executor));
     }
@@ -162,6 +187,7 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                 let evaluation = evaluate_issue(
                     &self.deps,
                     self.llm.as_ref(),
+                    self.code_tasks.as_deref(),
                     project_id,
                     issue_id,
                     Utc::now(),
@@ -227,12 +253,15 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                     service: &self.deps.service,
                     pool: &self.deps.pool,
                     clickhouse: self.deps.clickhouse.as_ref(),
+                    code_tasks: self.code_tasks.as_deref(),
                 };
                 let now = Utc::now();
                 let outcome = grouper
                     .group_project(project_id, now)
                     .await
                     .map_err(HandlerError::Failed)?;
+                // 7. Prove any applied group fixes whose issues were closed by them.
+                let proven = prove_for_project(&self.deps.pool, project_id, now).await;
                 // OneUptime AI names each open group whose name is not of its facts as they are
                 // now, while the project's AI works on its Data Security issues.
                 let named = name_groups(
@@ -243,10 +272,23 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                     now,
                 )
                 .await;
+                // Propose fixes for open groups, changed groups first.
+                let changed: HashSet<Uuid> = outcome.changed_group_ids.iter().copied().collect();
+                let mut prioritized = outcome.open_group_ids.clone();
+                prioritized.sort_by_key(|id| !changed.contains(id));
+                let proposed = propose_for_groups(
+                    &self.deps,
+                    self.code_tasks.as_deref(),
+                    self.clouds.as_deref(),
+                    project_id,
+                    &prioritized,
+                    now,
+                )
+                .await;
                 Ok(done(
                     count(outcome.open_groups),
                     format!(
-                        "Project {project_id}: {} open groups, {} made, {} changed, {} deleted, {} issues moved, {named} named",
+                        "Project {project_id}: {} open groups, {} made, {} changed, {} deleted, {} issues moved, {proven} proven, {named} named, {proposed} proposed",
                         outcome.open_groups,
                         outcome.created,
                         outcome.updated,
@@ -283,6 +325,7 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
                 let outcome = propose_store_owners(
                     &self.deps,
                     self.llm.as_ref(),
+                    self.code_tasks.as_deref(),
                     project_id,
                     id_in(&ctx.payload, "cloudConnectionId"),
                     Utc::now(),

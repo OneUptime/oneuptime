@@ -20,14 +20,20 @@
 //! group's fix: nothing here does yet (`DataSecurity:GroupIssues` in `ou_workers::not_ported`). A
 //! group keeps the code a Node server found for it.
 
-use super::feed::{write_issue_line, IssueLine, GRAY_500};
+use super::ai::dossier::declared_code_kind_name;
+use super::ai::group_timelines::{expire_waiting_for_group, GroupProposalExpiry};
 use super::grouping::{
     cause_tags, creator_identity, distinct_ids, group_issues, managed_as_code, stack_name,
-    GroupDraft, GroupFacts, GroupIssue, GroupStore, Tags, CREATE_OPERATIONS, GROUP_CHECK_IDS,
-    MIN_ISSUES_PER_GROUP,
+    GroupCode, GroupDraft, GroupFacts, GroupIssue, GroupStore, Tags, CREATE_OPERATIONS,
+    GROUP_CHECK_IDS, MIN_ISSUES_PER_GROUP,
 };
 use super::reconciler::status;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_ai::code_task::CodeTaskApiState;
+use ou_code_host::declared_code::{
+    best as best_declared_code, rank as rank_declared_code, read_declared_code, DeclaredResource,
+    DeclaringRepository,
+};
 use ou_database_agent::js::js_trim;
 use ou_db_ch::{to_array_text, ChParamType, ClickHouseClient, QuerySettings, Statement};
 use ou_db_pg::{find_table, DeleteBy, InteractionProps, PgService, UpdateBy};
@@ -35,6 +41,8 @@ use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::time::Duration as StdDuration;
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 /// The most open issues one run groups; the rest wait for the next.
@@ -45,8 +53,14 @@ const MAX_GROUPS_READ: i64 = 5_000;
 const ISSUE_PAGE_SIZE: usize = 1_000;
 /// The most stores one read of the change log asks about.
 const MAX_STORES_PER_CREATOR_READ: usize = 500;
-/// The most issues a group's proposal is said to have expired on.
-const MAX_TIMELINE_ISSUES: usize = 200;
+/// The most groups one run looks up the code of (`MAX_CODE_LOOKUPS_PER_RUN`).
+pub const MAX_CODE_LOOKUPS_PER_RUN: usize = 10;
+/// How long one lookup of the code that declares a group's stores may take
+/// (`CODE_LOOKUP_TIMEOUT_IN_MS`).
+pub const CODE_LOOKUP_TIMEOUT_IN_MS: u64 = 20_000;
+/// How long a group's code, or that none was found, is trusted before it is looked up again
+/// (`CODE_LOOKUP_KEPT_FOR_IN_HOURS`).
+pub const CODE_LOOKUP_KEPT_FOR_IN_HOURS: i64 = 24;
 /// When a group's code was looked up, kept with its facts.
 const CODE_LOOKED_UP_AT_KEY: &str = "codeLookedUpAt";
 
@@ -57,6 +71,8 @@ pub struct GroupingOutcome {
     pub open_groups: usize,
     /// Their ids (`openGroupIds`): what OneUptime AI names.
     pub open_group_ids: Vec<Uuid>,
+    /// Groups whose open issues or facts changed (`changedGroupIds`): proposed first.
+    pub changed_group_ids: Vec<Uuid>,
     /// Groups made.
     pub created: usize,
     /// Groups whose facts changed.
@@ -113,6 +129,23 @@ pub struct Grouper<'a> {
     pub pool: &'a PgPool,
     /// The telemetry database, whose change log names who created a store.
     pub clickhouse: Option<&'a ClickHouseClient>,
+    /// Code task state for looking up the repository & files declaring a group's stores.
+    pub code_tasks: Option<&'a CodeTaskApiState>,
+}
+
+fn read_code_looked_up_at(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    let raw = value?.as_object()?.get(CODE_LOOKED_UP_AT_KEY)?.as_str()?;
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn to_stored_facts(facts: &GroupFacts, looked_up_at: Option<DateTime<Utc>>) -> Value {
+    let mut stored = facts.to_json();
+    if let Some(at) = looked_up_at {
+        stored.insert(CODE_LOOKED_UP_AT_KEY.to_string(), iso(at));
+    }
+    Value::Object(stored)
 }
 
 fn table(name: &str) -> Result<&'static PgTableDescriptor, String> {
@@ -170,21 +203,35 @@ impl Grouper<'_> {
             .values()
             .map(|group| (group.group_key.clone(), group.id))
             .collect();
+        // 4. The code that declares each group's stores.
+        let code_of = self
+            .find_code(project_id, &drafts, &by_key, &groups, &stores, now)
+            .await;
         // Each group kept: made, or its facts brought up to date.
         let mut touched: BTreeSet<Uuid> = BTreeSet::new();
         let mut target: HashMap<&str, Uuid> = HashMap::new();
         for draft in &drafts {
             let existing = by_key.get(&draft.key).and_then(|id| groups.get(id));
+            let (code, looked_up_at) = Self::code_for(draft, existing, &code_of, now);
+            let facts = draft.facts.clone().with_declared_code(code);
+            let stored = to_stored_facts(&facts, looked_up_at);
             let group_id = match existing {
                 Some(group) => {
-                    outcome.updated += usize::from(self.bring_up_to_date(group, draft).await?);
+                    let changed = self.bring_up_to_date(group, &facts, &stored).await?;
+                    if changed {
+                        outcome.updated += 1;
+                        if !outcome.changed_group_ids.contains(&group.id) {
+                            outcome.changed_group_ids.push(group.id);
+                        }
+                    }
                     group.id
                 }
                 None => {
-                    let group = self.create(project_id, draft, now).await?;
+                    let group = self.create(project_id, draft, &facts, stored, now).await?;
                     let id = group.id;
                     groups.insert(id, group);
                     outcome.created += 1;
+                    outcome.changed_group_ids.push(id);
                     id
                 }
             };
@@ -198,6 +245,13 @@ impl Grouper<'_> {
             if *before != after {
                 moves.entry(after).or_default().push(*issue_id);
                 touched.extend(before.iter().chain(&after));
+                for group_id in before.iter().chain(&after) {
+                    if groups.contains_key(group_id)
+                        && !outcome.changed_group_ids.contains(group_id)
+                    {
+                        outcome.changed_group_ids.push(*group_id);
+                    }
+                }
             }
         }
         for (group_id, issue_ids) in &moves {
@@ -221,6 +275,7 @@ impl Grouper<'_> {
             {
                 self.delete(project_id, group.id).await?;
                 outcome.deleted += 1;
+                outcome.changed_group_ids.retain(|id| *id != group.id);
                 continue;
             }
             self.keep_counts(group, (all, open), now).await?;
@@ -229,12 +284,176 @@ impl Grouper<'_> {
                 outcome.open_group_ids.push(group.id);
             } else if group.open_issue_count > 0 {
                 // What still waited is no longer needed, and each issue it was for says so.
-                if let Err(error) = self.expire_proposals(project_id, group.id, now).await {
-                    tracing::error!("DataSecurity AI: could not settle what group {}'s fix still waited for: {error}", group.id);
-                }
+                expire_waiting_for_group(
+                    self.service,
+                    self.pool,
+                    project_id,
+                    group.id,
+                    None,
+                    now,
+                    GroupProposalExpiry::NoLongerNeeded,
+                    None,
+                    false,
+                )
+                .await;
             }
         }
         Ok(outcome)
+    }
+
+    fn code_for(
+        draft: &GroupDraft,
+        existing: Option<&Group>,
+        code_of: &HashMap<String, Option<GroupCode>>,
+        now: DateTime<Utc>,
+    ) -> (Option<GroupCode>, Option<DateTime<Utc>>) {
+        if let Some(found) = code_of.get(&draft.key) {
+            return (found.clone(), Some(now));
+        }
+        let stored_code = existing
+            .and_then(|group| GroupFacts::read(group.facts.as_ref()))
+            .and_then(|facts| facts.code);
+        let at = existing.and_then(|group| read_code_looked_up_at(group.facts.as_ref()));
+        (stored_code, at)
+    }
+
+    async fn find_code(
+        &self,
+        project_id: Uuid,
+        drafts: &[GroupDraft],
+        by_key: &HashMap<String, Uuid>,
+        groups: &BTreeMap<Uuid, Group>,
+        stores: &[GroupStore],
+        now: DateTime<Utc>,
+    ) -> HashMap<String, Option<GroupCode>> {
+        let mut found = HashMap::new();
+        let Some(code_tasks) = self.code_tasks else {
+            return found;
+        };
+        let keep_ms = CODE_LOOKUP_KEPT_FOR_IN_HOURS * 60 * 60 * 1000;
+        let due: Vec<&GroupDraft> = drafts
+            .iter()
+            .filter(|draft| {
+                if draft.declared_as_code_count == 0 || draft.facts.origin_name().is_none() {
+                    return false;
+                }
+                let looked_up_at = by_key
+                    .get(&draft.key)
+                    .and_then(|id| groups.get(id))
+                    .and_then(|group| read_code_looked_up_at(group.facts.as_ref()));
+                match looked_up_at {
+                    None => true,
+                    Some(at) => (now.timestamp_millis() - at.timestamp_millis()) > keep_ms,
+                }
+            })
+            .take(MAX_CODE_LOOKUPS_PER_RUN)
+            .collect();
+
+        if due.is_empty() {
+            return found;
+        }
+
+        let repositories = match code_tasks.resolvable_repositories(project_id).await {
+            Ok(repos) if !repos.is_empty() => repos,
+            Ok(_) => return found,
+            Err(error) => {
+                tracing::debug!(
+                    "DataSecurity grouping: could not read the repositories of project {project_id}: {error}"
+                );
+                return found;
+            }
+        };
+
+        let declaring_repos: Vec<DeclaringRepository> = repositories
+            .iter()
+            .map(|r| DeclaringRepository {
+                id: r.id.to_string(),
+                name: r.name.clone(),
+                organization_name: r.organization_name.clone(),
+                repository_name: r.repository_name.clone(),
+            })
+            .collect();
+
+        let tree_cache: Mutex<HashMap<Uuid, Result<Vec<String>, String>>> =
+            Mutex::new(HashMap::new());
+        let stores_by_id: HashMap<&str, &GroupStore> =
+            stores.iter().map(|s| (s.id.as_str(), s)).collect();
+
+        for draft in due {
+            let Some(declared_store) = draft
+                .data_store_ids
+                .iter()
+                .filter_map(|id| stores_by_id.get(id.as_str()).copied())
+                .find(|store| store.managed_as_code.is_some())
+            else {
+                continue;
+            };
+            let Some(declared_code) = read_declared_code(
+                draft
+                    .facts
+                    .managed_as_code
+                    .as_deref()
+                    .or(declared_store.managed_as_code.as_deref()),
+            ) else {
+                continue;
+            };
+            let Some(origin_name) = draft.facts.origin_name() else {
+                continue;
+            };
+            let tags_map: Map<String, Value> = declared_store
+                .tags
+                .iter()
+                .map(|(k, v)| (k.clone(), json!(v)))
+                .collect();
+            let ranked = tokio::time::timeout(
+                StdDuration::from_millis(CODE_LOOKUP_TIMEOUT_IN_MS),
+                rank_declared_code(
+                    &declared_code,
+                    DeclaredResource {
+                        name: origin_name,
+                        tags: &tags_map,
+                        additional_names: &[],
+                    },
+                    &declaring_repos,
+                    |repo| {
+                        let cache = &tree_cache;
+                        let repo_id_str = repo.id.clone();
+                        async move {
+                            let repo_id = Uuid::parse_str(&repo_id_str)
+                                .map_err(|_| "invalid repository id".to_string())?;
+                            if let Some(cached) = cache.lock().await.get(&repo_id).cloned() {
+                                return cached;
+                            }
+                            let fetched = code_tasks
+                                .read_repository_tree_as_root(project_id, repo_id)
+                                .await
+                                .map(|opt| opt.unwrap_or_default());
+                            cache.lock().await.insert(repo_id, fetched.clone());
+                            fetched
+                        }
+                    },
+                ),
+            )
+            .await;
+
+            let Ok(candidates) = ranked else {
+                tracing::debug!(
+                    "DataSecurity grouping: declared code lookup timed out for group {}",
+                    draft.key
+                );
+                continue;
+            };
+            let best = best_declared_code(&candidates).map(|b| GroupCode {
+                repository_id: b.repository.id.clone(),
+                repository_name: b.repository.full_name(),
+                paths: b.matched_paths.iter().take(3).cloned().collect(),
+                code_kind: declared_code_kind_name(declared_code.kind).to_string(),
+                reason: b.reason.as_str().to_string(),
+            });
+            found.insert(draft.key.clone(), best);
+        }
+
+        found
     }
 
     async fn read_groups(&self, project_id: Uuid) -> Result<Vec<Group>, sqlx::Error> {
@@ -396,16 +615,17 @@ impl Grouper<'_> {
         &self,
         project_id: Uuid,
         draft: &GroupDraft,
+        facts: &GroupFacts,
+        stored_facts: Value,
         now: DateTime<Utc>,
     ) -> Result<Group, String> {
         let count = i32::try_from(draft.issue_ids.len()).unwrap_or(i32::MAX);
-        let facts = Value::Object(draft.facts.to_json());
         let row = object(json!({
             "projectId": project_id.to_string(),
             "groupKey": draft.key,
             "checkId": draft.check_id,
-            "cause": draft.facts.cause.as_str(),
-            "facts": facts,
+            "cause": facts.cause.as_str(),
+            "facts": stored_facts,
             "issueCount": count,
             "openIssueCount": count,
             "groupedAt": iso(now),
@@ -429,8 +649,8 @@ impl Grouper<'_> {
         Ok(Group {
             id,
             group_key: draft.key.clone(),
-            cause: draft.facts.cause.as_str().to_string(),
-            facts: Some(facts),
+            cause: facts.cause.as_str().to_string(),
+            facts: Some(stored_facts),
             issue_count: count,
             open_issue_count: count,
             fixed_at: None,
@@ -438,24 +658,18 @@ impl Grouper<'_> {
         })
     }
 
-    /// A group's facts as its stores make them now - with the code a Node server found for it,
-    /// which nothing here looks for - written when they changed. Whether they did.
-    async fn bring_up_to_date(&self, group: &Group, draft: &GroupDraft) -> Result<bool, String> {
-        let stored = GroupFacts::read(group.facts.as_ref());
-        let code = stored.as_ref().and_then(|facts| facts.code.clone());
-        let facts = draft.facts.clone().with_declared_code(code);
-        if group.cause == facts.cause.as_str() && stored.as_ref() == Some(&facts) {
+    /// A group's facts as its stores and code lookup make them now, written when they changed.
+    async fn bring_up_to_date(
+        &self,
+        group: &Group,
+        facts: &GroupFacts,
+        stored_facts: &Value,
+    ) -> Result<bool, String> {
+        let existing_facts = GroupFacts::read(group.facts.as_ref());
+        if group.cause == facts.cause.as_str() && existing_facts.as_ref() == Some(facts) {
             return Ok(false);
         }
-        let mut kept = facts.to_json();
-        if let Some(at) = group
-            .facts
-            .as_ref()
-            .and_then(|facts| facts.get(CODE_LOOKED_UP_AT_KEY))
-        {
-            kept.insert(CODE_LOOKED_UP_AT_KEY.to_string(), at.clone());
-        }
-        let data = json!({ "cause": facts.cause.as_str(), "facts": kept });
+        let data = json!({ "cause": facts.cause.as_str(), "facts": stored_facts });
         self.update(group.id, data).await?;
         Ok(true)
     }
@@ -567,71 +781,6 @@ impl Grouper<'_> {
             .await
             .map(drop)
             .map_err(|error| error.to_string())
-    }
-
-    /// `expireWaitingForGroup`, of a group with no open issue left: each proposal that still waits
-    /// expires - claimed one by one, so a person's approval at the same moment wins or loses whole
-    /// - and each issue it was for says so.
-    async fn expire_proposals(
-        &self,
-        project_id: Uuid,
-        group_id: Uuid,
-        now: DateTime<Utc>,
-    ) -> Result<(), sqlx::Error> {
-        let expired: Vec<Option<Value>> = sqlx::query_scalar(
-            r#"UPDATE "DataSecurityAiProposal" SET "status" = 'Expired', "expiredAt" = $3
-               WHERE "projectId" = $1 AND "dataSecurityIssueGroupId" = $2
-                 AND "status" = 'Proposed' AND "deletedAt" IS NULL
-               RETURNING "plan""#,
-        )
-        .bind(project_id)
-        .bind(group_id)
-        .bind(now)
-        .fetch_all(self.pool)
-        .await?;
-        for plan in expired {
-            let ids = |key: &str| -> Vec<Uuid> {
-                let listed = plan
-                    .as_ref()
-                    .and_then(|plan| plan.get(key))
-                    .and_then(Value::as_array);
-                distinct_ids(
-                    listed
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|id| Some(id.as_str()?.to_lowercase())),
-                )
-                .iter()
-                .filter_map(|id| Uuid::parse_str(id).ok())
-                .collect()
-            };
-            let mut issue_ids = ids("issueIds");
-            if issue_ids.is_empty() {
-                // One from before it listed them: the group's issues on the stores it lists.
-                issue_ids = sqlx::query_scalar(
-                    r#"SELECT "_id" FROM "DataSecurityIssue"
-                       WHERE "projectId" = $1 AND "dataSecurityIssueGroupId" = $2
-                         AND "dataStoreId" = ANY($3) AND "deletedAt" IS NULL"#,
-                )
-                .bind(project_id)
-                .bind(group_id)
-                .bind(ids("storeIds"))
-                .fetch_all(self.pool)
-                .await?;
-            }
-            if issue_ids.len() > MAX_TIMELINE_ISSUES {
-                continue;
-            }
-            for issue_id in issue_ids {
-                let line = IssueLine {
-                    event_type: "AiProposalExpired",
-                    color: GRAY_500,
-                    markdown: "OneUptime AI's proposal to fix this issue's cause expired: it is no longer needed.",
-                };
-                write_issue_line(self.service, project_id, issue_id, line, None).await;
-            }
-        }
-        Ok(())
     }
 }
 

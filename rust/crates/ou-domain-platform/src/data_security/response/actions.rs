@@ -56,6 +56,44 @@ pub const ALL_RESPONSE_ACTIONS: [ResponseAction; 8] = [
     ResponseAction::TurnOnPointInTimeRecovery,
 ];
 
+/// Actions that close an exposure — the internet, or accounts outside — rather than harden a store
+/// (`EXPOSURE_RESPONSE_ACTIONS`).
+pub const EXPOSURE_RESPONSE_ACTIONS: [ResponseAction; 2] = [
+    ResponseAction::BlockPublicAccess,
+    ResponseAction::RevokeSharing,
+];
+
+/// What `action` changes on a store of `store_kind`, in a sentence a person reads before
+/// confirming it — and what stops working as a result (`describeDataSecurityResponseAction`).
+pub fn describe_response_action(action: ResponseAction, store_kind: Option<&str>) -> &'static str {
+    match action {
+        ResponseAction::BlockPublicAccess => match store_kind {
+            Some(kind::AZURE_STORAGE_ACCOUNT) => "Turns off anonymous blob access on the storage account, so no container is readable by anyone on the internet. Anything that reads it without a key stops working. No blob is changed.",
+            Some(kind::GCP_STORAGE_BUCKET) => "Enforces public access prevention on the bucket, so nobody on the internet can read it. Anything that reads it publicly stops working. No object is changed.",
+            _ => "Turns on the bucket's four Block Public Access settings, so nobody on the internet can read it. Anything that reads it publicly - a website, a download link - stops working. No object is changed.",
+        },
+        ResponseAction::TurnOnVersioning => {
+            if store_kind == Some(kind::GCP_STORAGE_BUCKET) {
+                "Turns on Object Versioning for the bucket, so an object that is overwritten or deleted can be restored from its earlier version. Earlier versions are kept, and billed, until a lifecycle rule removes them. No object is changed."
+            } else {
+                "Turns on versioning for the bucket, so an object that is overwritten or deleted can be restored from its earlier version. Earlier versions are kept, and billed, until a lifecycle rule removes them. No object is changed."
+            }
+        }
+        ResponseAction::TurnOnSoftDelete => "Turns on soft delete for the storage account's blobs and containers, for 14 days: a deleted blob or container can be restored in that time. Deleted data is kept, and billed, for those 14 days. No blob is changed.",
+        ResponseAction::TurnOffObjectAcls => "Sets the bucket's Object Ownership to Bucket owner enforced: object ACLs no longer grant access, and the bucket's policy alone decides who reads it. Anything that is given access through an ACL - another account, a public link - stops working. No object is changed.",
+        ResponseAction::TurnOnUniformAccess => "Turns on uniform bucket-level access: object ACLs no longer grant access, and the bucket's IAM policy alone decides who reads it. Anything that is given access through an ACL stops working, and after 90 days it cannot be turned off again. No object is changed.",
+        ResponseAction::RequireSecureTransfer => "Turns on Secure transfer required, and sets the minimum TLS version to 1.2, on the storage account: it then takes HTTPS only, with TLS 1.2 or later. Anything that connects over HTTP, or with older TLS, stops working. No blob is changed.",
+        ResponseAction::TurnOnPointInTimeRecovery => "Turns on point-in-time recovery for the table, so it can be restored to any second of the last 35 days. AWS bills it by the table's size. No item is changed.",
+        ResponseAction::RevokeSharing => {
+            if store_kind == Some(kind::AWS_RDS_SNAPSHOT) {
+                "Stops sharing the snapshot with everyone, and with any account outside the ones this project has connected. The snapshot itself is not changed."
+            } else {
+                "Stops sharing every manual snapshot of it with everyone, and with any account outside the ones this project has connected. No snapshot or database is changed."
+            }
+        }
+    }
+}
+
 impl ResponseAction {
     /// Exact wire string as Node's `DataSecurityResponseAction` enum writes it.
     pub const fn as_str(self) -> &'static str {
