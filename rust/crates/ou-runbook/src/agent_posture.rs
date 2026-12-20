@@ -13,9 +13,9 @@ use serde_json::{json, Map, Value};
 use crate::pg_store::DATABASE_SERVER_RESOURCE_TYPE;
 
 /// The most entries a list, or the details, of a posture keep.
-pub const MAX_POSTURE_LIST_ENTRIES: usize = 64;
+const MAX_POSTURE_LIST_ENTRIES: usize = 64;
 /// The longest text a posture keeps, in UTF-16 units.
-pub const MAX_POSTURE_STRING_LENGTH: usize = 256;
+const MAX_POSTURE_STRING_LENGTH: usize = 256;
 
 const UNSAFE_OBJECT_KEYS: [&str; 3] = ["__proto__", "constructor", "prototype"];
 const FIXES_MODES: [&str; 4] = ["Disabled", "RequireApproval", "Automatic", "BypassApproval"];
@@ -106,7 +106,11 @@ fn ai_settings(value: Option<&Value>) -> Option<Value> {
 /// `buildStoredPosture`: what the agent of `resource_type` called `resource_identifier` reported,
 /// as its row keeps it. Whether it reaches its resource is kept only when it says so: one that
 /// does not is not shown as unable to.
-pub fn stored_posture(reported: &Value, resource_type: &str, resource_identifier: &str) -> Value {
+pub(crate) fn stored_posture(
+    reported: &Value,
+    resource_type: &str,
+    resource_identifier: &str,
+) -> Value {
     let empty = Map::new();
     let raw = reported.as_object().unwrap_or(&empty);
     let write_targets = target_list(raw.get("writeTargets"));

@@ -14,7 +14,7 @@ const DIRECTOR: &str = "Director";
 const SRDF_GROUP: &str = "SrdfGroup";
 
 /// The series of the array's own.
-pub fn read(reading: &Reading<'_>, array: &mut ArraySnapshot) {
+pub(super) fn read(reading: &Reading<'_>, array: &mut ArraySnapshot) {
     let value = unless_negative(reading.value);
     match reading.metric {
         "powermax_array_info" => {

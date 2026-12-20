@@ -191,7 +191,7 @@ async fn wait(mut outcome: watch::Receiver<Outcome>) -> Result<Arc<ProjectFindin
 /// The project's findings, kept a minute; `refresh` works them out again now
 /// (`getProjectFindings`). The work goes on when the caller who started it goes away, so
 /// whoever waits on it - and the next minute's callers - still have its answer.
-pub async fn project_findings(
+pub(crate) async fn project_findings(
     state: &Arc<IncidentsDomainState>,
     project: Uuid,
     refresh: bool,
@@ -400,7 +400,7 @@ async fn read_readable(
 
 /// The answer for one person: the findings about records they may read, with the dismissed
 /// ones set apart (`getForCaller`).
-pub async fn answer_for_caller(
+pub(crate) async fn answer_for_caller(
     state: &Arc<IncidentsDomainState>,
     project: Uuid,
     props: &InteractionProps,
@@ -423,7 +423,7 @@ pub async fn answer_for_caller(
 }
 
 /// A record's open findings, for the line at the top of its page (`getForRecord`).
-pub async fn answer_for_record(
+pub(crate) async fn answer_for_record(
     state: &Arc<IncidentsDomainState>,
     project: Uuid,
     props: &InteractionProps,

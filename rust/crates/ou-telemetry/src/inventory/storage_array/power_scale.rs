@@ -46,7 +46,7 @@ fn node_list(nodes: Option<&str>) -> Vec<u64> {
 }
 
 /// `extractPowerScaleSeries`.
-pub fn read(reading: &Reading<'_>, array: &mut ArraySnapshot) {
+pub(super) fn read(reading: &Reading<'_>, array: &mut ArraySnapshot) {
     match reading.metric {
         "powerscale_cluster_health" => return read_cluster_health(reading, array),
         "powerscale_ifs_total_bytes" => {

@@ -31,14 +31,14 @@ pub const SHARED_OUTSIDE_ATTRIBUTE: &str = "microsoft365.sharedOutside";
 
 /// The schema's `AuditLogRecordType`s that are read.
 mod record_type {
-    pub const EXCHANGE_ADMIN: f64 = 1.0;
-    pub const EXCHANGE_ITEM: f64 = 2.0;
-    pub const EXCHANGE_ITEM_GROUP: f64 = 3.0;
-    pub const SHARE_POINT: f64 = 4.0;
-    pub const SHARE_POINT_SHARING: f64 = 14.0;
-    pub const TEAMS: f64 = 25.0;
-    pub const THREAT_INTELLIGENCE: f64 = 28.0;
-    pub const ALERTS: f64 = 40.0;
+    pub(super) const EXCHANGE_ADMIN: f64 = 1.0;
+    pub(super) const EXCHANGE_ITEM: f64 = 2.0;
+    pub(super) const EXCHANGE_ITEM_GROUP: f64 = 3.0;
+    pub(super) const SHARE_POINT: f64 = 4.0;
+    pub(super) const SHARE_POINT_SHARING: f64 = 14.0;
+    pub(super) const TEAMS: f64 = 25.0;
+    pub(super) const THREAT_INTELLIGENCE: f64 = 28.0;
+    pub(super) const ALERTS: f64 = 40.0;
 }
 
 /// Exchange's own system account, as the schema's `UserType` has it.

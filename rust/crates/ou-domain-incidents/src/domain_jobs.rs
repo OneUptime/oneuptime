@@ -25,7 +25,7 @@ use crate::rules::{
 use crate::sla::{IncidentSlaBreachType, IncidentSlaEngine, IncidentSlaRecord, IncidentSlaStatus};
 use crate::sla_breach_notice;
 use crate::sla_note_reminder;
-use crate::state::{is_acknowledged_among, is_resolved_among};
+use crate::state::{is_acknowledged_among, is_resolved_among, StateDefinition};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::metadata::find_table;
@@ -141,6 +141,276 @@ impl DomainJobExecutor for IncidentsDomainJobsExecutor {
 /// - transitions go through `deps.service.create` on `*EpisodeStateTimeline` so neighbor
 ///   `endsAt`, `resolvedAt`, feeds, on-call stop, and status page subscriber notifications run;
 /// - per-episode failures are logged and isolated so remaining episodes still progress.
+struct EpisodeAutoResolveTables {
+    is_incident: bool,
+    ep_table: &'static str,
+    member_table: &'static str,
+    rec_table: &'static str,
+    state_table: &'static str,
+    rule_table: &'static str,
+    ep_col: &'static str,
+    rec_col: &'static str,
+    ep_state_col: &'static str,
+    rec_state_col: &'static str,
+    ep_rule_col: &'static str,
+    all_resolved_col: &'static str,
+    tl_table: &'static str,
+    tl_state_col: &'static str,
+}
+
+impl EpisodeAutoResolveTables {
+    fn for_kind(is_incident: bool) -> Self {
+        if is_incident {
+            Self {
+                is_incident: true,
+                ep_table: "IncidentEpisode",
+                member_table: "IncidentEpisodeMember",
+                rec_table: "Incident",
+                state_table: "IncidentState",
+                rule_table: "IncidentGroupingRule",
+                ep_col: "incidentEpisodeId",
+                rec_col: "incidentId",
+                ep_state_col: "currentIncidentStateId",
+                rec_state_col: "currentIncidentStateId",
+                ep_rule_col: "incidentGroupingRuleId",
+                all_resolved_col: "allIncidentsResolvedAt",
+                tl_table: "IncidentEpisodeStateTimeline",
+                tl_state_col: "incidentStateId",
+            }
+        } else {
+            Self {
+                is_incident: false,
+                ep_table: "AlertEpisode",
+                member_table: "AlertEpisodeMember",
+                rec_table: "Alert",
+                state_table: "AlertState",
+                rule_table: "AlertGroupingRule",
+                ep_col: "alertEpisodeId",
+                rec_col: "alertId",
+                ep_state_col: "currentAlertStateId",
+                rec_state_col: "currentAlertStateId",
+                ep_rule_col: "alertGroupingRuleId",
+                all_resolved_col: "allAlertsResolvedAt",
+                tl_table: "AlertEpisodeStateTimeline",
+                tl_state_col: "alertStateId",
+            }
+        }
+    }
+}
+
+struct AutoResolveEpisodeRow {
+    ep_id: Uuid,
+    project_id: Uuid,
+    current_state_id: Option<Uuid>,
+    all_resolved_at: Option<DateTime<Utc>>,
+    enable_resolve_delay: bool,
+    resolve_delay_mins: i32,
+    is_flapping: bool,
+    enable_flapping: bool,
+    flapping_cooldown_mins: i32,
+    is_visible_sp: bool,
+    is_private: bool,
+}
+
+async fn recheck_all_members_resolved_locked(
+    deps: &ExecutorDeps,
+    tables: &EpisodeAutoResolveTables,
+    ep_id: Uuid,
+    states: &[StateDefinition],
+) -> Result<bool, String> {
+    let mut tx = deps.pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(advisory_lock_key(tables.ep_table, &ep_id.to_string()))
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    let recheck: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT r."{rec_state_col}"
+           FROM "{member_table}" m
+           JOIN "{rec_table}" r ON r."_id" = m."{rec_col}" AND r."deletedAt" IS NULL
+           WHERE m."{ep_col}" = $1 AND m."deletedAt" IS NULL"#,
+        rec_state_col = tables.rec_state_col,
+        member_table = tables.member_table,
+        rec_table = tables.rec_table,
+        rec_col = tables.rec_col,
+        ep_col = tables.ep_col,
+    )))
+    .bind(ep_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let ok = !recheck.is_empty()
+        && recheck
+            .iter()
+            .all(|sid| is_resolved_among(states, &sid.to_string()));
+    let _ = tx.rollback().await;
+    Ok(ok)
+}
+
+async fn auto_resolve_single_episode(
+    deps: &ExecutorDeps,
+    tables: &EpisodeAutoResolveTables,
+    row: &AutoResolveEpisodeRow,
+    now: DateTime<Utc>,
+) -> Result<bool, String> {
+    let states = load_state_definitions(&deps.pool, tables.state_table, row.project_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(cur_sid) = row.current_state_id else {
+        return Ok(false);
+    };
+    if is_resolved_among(&states, &cur_sid.to_string()) {
+        return Ok(false);
+    }
+
+    let member_states: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT r."{rec_state_col}"
+           FROM "{member_table}" m
+           JOIN "{rec_table}" r ON r."_id" = m."{rec_col}" AND r."deletedAt" IS NULL
+           WHERE m."{ep_col}" = $1 AND m."deletedAt" IS NULL"#,
+        rec_state_col = tables.rec_state_col,
+        member_table = tables.member_table,
+        rec_table = tables.rec_table,
+        rec_col = tables.rec_col,
+        ep_col = tables.ep_col,
+    )))
+    .bind(row.ep_id)
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if member_states.is_empty() {
+        if row.all_resolved_at.is_some() {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE "{ep_table}"
+                   SET "{all_resolved_col}" = NULL, "updatedAt" = NOW()
+                   WHERE "_id" = $1"#,
+                ep_table = tables.ep_table,
+                all_resolved_col = tables.all_resolved_col,
+            )))
+            .bind(row.ep_id)
+            .execute(&deps.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        return Ok(false);
+    }
+
+    let any_unresolved = member_states
+        .iter()
+        .any(|sid| !is_resolved_among(&states, &sid.to_string()));
+    let any_unacknowledged = member_states.iter().any(|sid| {
+        let s = sid.to_string();
+        !is_acknowledged_among(&states, &s) && !is_resolved_among(&states, &s)
+    });
+
+    if any_unresolved {
+        if row.all_resolved_at.is_some() {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE "{ep_table}"
+                   SET "{all_resolved_col}" = NULL, "updatedAt" = NOW()
+                   WHERE "_id" = $1"#,
+                ep_table = tables.ep_table,
+                all_resolved_col = tables.all_resolved_col,
+            )))
+            .bind(row.ep_id)
+            .execute(&deps.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        // Auto-acknowledge only when episode is not already at/past Acknowledged.
+        if !any_unacknowledged && !is_acknowledged_among(&states, &cur_sid.to_string()) {
+            if let Some(ack_state) = states.iter().find(|s| s.is_acknowledged_state) {
+                let noun = if tables.is_incident {
+                    "incidents"
+                } else {
+                    "alerts"
+                };
+                let cause = format!("All {noun} in this episode were acknowledged.");
+                create_episode_timeline_via_service(
+                    deps,
+                    tables.is_incident,
+                    tables.tl_table,
+                    tables.ep_col,
+                    tables.tl_state_col,
+                    row.project_id,
+                    row.ep_id,
+                    &ack_state.id,
+                    now,
+                    &cause,
+                    tables.is_incident && row.is_visible_sp && !row.is_private,
+                )
+                .await?;
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+
+    // All members are resolved (including custom states placed after Resolved).
+    let resolved_since = match row.all_resolved_at {
+        Some(ts) => ts,
+        None => {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE "{ep_table}"
+                   SET "{all_resolved_col}" = $2, "updatedAt" = NOW()
+                   WHERE "_id" = $1"#,
+                ep_table = tables.ep_table,
+                all_resolved_col = tables.all_resolved_col,
+            )))
+            .bind(row.ep_id)
+            .bind(now)
+            .execute(&deps.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            now
+        }
+    };
+
+    let mut delay_mins = if row.enable_resolve_delay {
+        i64::from(row.resolve_delay_mins.max(0))
+    } else {
+        0
+    };
+    if row.is_flapping && row.enable_flapping {
+        delay_mins = delay_mins.max(i64::from(row.flapping_cooldown_mins.max(0)));
+    }
+    if now < resolved_since + ChronoDuration::minutes(delay_mins) {
+        return Ok(false);
+    }
+
+    // Re-check under PG advisory lock before resolving so a member joining
+    // concurrently cannot be silently swallowed.
+    if !recheck_all_members_resolved_locked(deps, tables, row.ep_id, &states).await? {
+        return Ok(false);
+    }
+
+    let Some(resolved_state) = states.iter().find(|s| s.is_resolved_state) else {
+        return Ok(false);
+    };
+    let noun = if tables.is_incident {
+        "incidents"
+    } else {
+        "alerts"
+    };
+    let cause = format!("All {noun} in this episode were resolved.");
+    create_episode_timeline_via_service(
+        deps,
+        tables.is_incident,
+        tables.tl_table,
+        tables.ep_col,
+        tables.tl_state_col,
+        row.project_id,
+        row.ep_id,
+        &resolved_state.id,
+        now,
+        &cause,
+        tables.is_incident && row.is_visible_sp && !row.is_private,
+    )
+    .await?;
+    Ok(true)
+}
+
 pub async fn auto_resolve_episodes(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -150,54 +420,7 @@ pub async fn auto_resolve_episodes(
         return Ok(0);
     }
     let now = Utc::now();
-    let (
-        ep_table,
-        member_table,
-        rec_table,
-        state_table,
-        rule_table,
-        ep_col,
-        rec_col,
-        ep_state_col,
-        rec_state_col,
-        ep_rule_col,
-        all_resolved_col,
-        tl_table,
-        tl_state_col,
-    ) = if is_incident {
-        (
-            "IncidentEpisode",
-            "IncidentEpisodeMember",
-            "Incident",
-            "IncidentState",
-            "IncidentGroupingRule",
-            "incidentEpisodeId",
-            "incidentId",
-            "currentIncidentStateId",
-            "currentIncidentStateId",
-            "incidentGroupingRuleId",
-            "allIncidentsResolvedAt",
-            "IncidentEpisodeStateTimeline",
-            "incidentStateId",
-        )
-    } else {
-        (
-            "AlertEpisode",
-            "AlertEpisodeMember",
-            "Alert",
-            "AlertState",
-            "AlertGroupingRule",
-            "alertEpisodeId",
-            "alertId",
-            "currentAlertStateId",
-            "currentAlertStateId",
-            "alertGroupingRuleId",
-            "allAlertsResolvedAt",
-            "AlertEpisodeStateTimeline",
-            "alertStateId",
-        )
-    };
-
+    let tables = EpisodeAutoResolveTables::for_kind(is_incident);
     let mut after_id: Option<Uuid> = None;
     let mut transitioned = 0u64;
 
@@ -232,7 +455,12 @@ pub async fn auto_resolve_episodes(
                  AND ep."resolvedAt" IS NULL
                  AND ($1::uuid IS NULL OR ep."_id" > $1)
                ORDER BY ep."_id" ASC
-               LIMIT $2"#
+               LIMIT $2"#,
+            ep_state_col = tables.ep_state_col,
+            all_resolved_col = tables.all_resolved_col,
+            ep_table = tables.ep_table,
+            rule_table = tables.rule_table,
+            ep_rule_col = tables.ep_rule_col,
         );
 
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -252,192 +480,28 @@ pub async fn auto_resolve_episodes(
             if deadline.has_passed() {
                 break;
             }
-            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-            let current_state_id: Option<Uuid> = row.try_get("currentStateId").ok().flatten();
-            let all_resolved_at: Option<DateTime<Utc>> =
-                row.try_get("allResolvedAt").ok().flatten();
-            let enable_resolve_delay: bool = row.try_get("enableResolveDelay").unwrap_or(false);
-            let resolve_delay_mins: i32 = row.try_get("resolveDelayMinutes").unwrap_or(0);
-            let is_flapping: bool = row.try_get("isFlapping").unwrap_or(false);
-            let enable_flapping: bool = row.try_get("enableFlappingDetection").unwrap_or(false);
-            let flapping_cooldown_mins: i32 = row.try_get("flappingCooldownMinutes").unwrap_or(0);
-            let is_visible_sp: bool = row.try_get("isVisibleOnStatusPage").unwrap_or(false);
-            let is_private: bool = row.try_get("isPrivate").unwrap_or(false);
+            let episode_row = AutoResolveEpisodeRow {
+                ep_id,
+                project_id: row.try_get("projectId").map_err(failed)?,
+                current_state_id: row.try_get("currentStateId").ok().flatten(),
+                all_resolved_at: row.try_get("allResolvedAt").ok().flatten(),
+                enable_resolve_delay: row.try_get("enableResolveDelay").unwrap_or(false),
+                resolve_delay_mins: row.try_get("resolveDelayMinutes").unwrap_or(0),
+                is_flapping: row.try_get("isFlapping").unwrap_or(false),
+                enable_flapping: row.try_get("enableFlappingDetection").unwrap_or(false),
+                flapping_cooldown_mins: row.try_get("flappingCooldownMinutes").unwrap_or(0),
+                is_visible_sp: row.try_get("isVisibleOnStatusPage").unwrap_or(false),
+                is_private: row.try_get("isPrivate").unwrap_or(false),
+            };
 
-            let res: Result<bool, String> = async {
-                let states = load_state_definitions(&deps.pool, state_table, project_id)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let Some(cur_sid) = current_state_id else {
-                    return Ok(false);
-                };
-                if is_resolved_among(&states, &cur_sid.to_string()) {
-                    return Ok(false);
-                }
-
-                let member_states: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                    r#"SELECT r."{rec_state_col}"
-                       FROM "{member_table}" m
-                       JOIN "{rec_table}" r ON r."_id" = m."{rec_col}" AND r."deletedAt" IS NULL
-                       WHERE m."{ep_col}" = $1 AND m."deletedAt" IS NULL"#
-                )))
-                .bind(ep_id)
-                .fetch_all(&deps.pool)
-                .await
-                .map_err(|e| e.to_string())?;
-
-                if member_states.is_empty() {
-                    if all_resolved_at.is_some() {
-                        sqlx::query(sqlx::AssertSqlSafe(format!(
-                            r#"UPDATE "{ep_table}"
-                               SET "{all_resolved_col}" = NULL, "updatedAt" = NOW()
-                               WHERE "_id" = $1"#
-                        )))
-                        .bind(ep_id)
-                        .execute(&deps.pool)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    }
-                    return Ok(false);
-                }
-
-                let any_unresolved = member_states
-                    .iter()
-                    .any(|sid| !is_resolved_among(&states, &sid.to_string()));
-                let any_unacknowledged = member_states.iter().any(|sid| {
-                    let s = sid.to_string();
-                    !is_acknowledged_among(&states, &s) && !is_resolved_among(&states, &s)
-                });
-
-                if any_unresolved {
-                    if all_resolved_at.is_some() {
-                        sqlx::query(sqlx::AssertSqlSafe(format!(
-                            r#"UPDATE "{ep_table}"
-                               SET "{all_resolved_col}" = NULL, "updatedAt" = NOW()
-                               WHERE "_id" = $1"#
-                        )))
-                        .bind(ep_id)
-                        .execute(&deps.pool)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    }
-                    // Auto-acknowledge only when episode is not already at/past Acknowledged.
-                    if !any_unacknowledged && !is_acknowledged_among(&states, &cur_sid.to_string())
-                    {
-                        if let Some(ack_state) = states.iter().find(|s| s.is_acknowledged_state) {
-                            let noun = if is_incident { "incidents" } else { "alerts" };
-                            let cause = format!("All {noun} in this episode were acknowledged.");
-                            create_episode_timeline_via_service(
-                                deps,
-                                is_incident,
-                                tl_table,
-                                ep_col,
-                                tl_state_col,
-                                project_id,
-                                ep_id,
-                                &ack_state.id,
-                                now,
-                                &cause,
-                                is_incident && is_visible_sp && !is_private,
-                            )
-                            .await?;
-                            return Ok(true);
-                        }
-                    }
-                    return Ok(false);
-                }
-
-                // All members are resolved (including custom states placed after Resolved).
-                let resolved_since = match all_resolved_at {
-                    Some(ts) => ts,
-                    None => {
-                        sqlx::query(sqlx::AssertSqlSafe(format!(
-                            r#"UPDATE "{ep_table}"
-                               SET "{all_resolved_col}" = $2, "updatedAt" = NOW()
-                               WHERE "_id" = $1"#
-                        )))
-                        .bind(ep_id)
-                        .bind(now)
-                        .execute(&deps.pool)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                        now
-                    }
-                };
-
-                let mut delay_mins = if enable_resolve_delay {
-                    i64::from(resolve_delay_mins.max(0))
-                } else {
-                    0
-                };
-                if is_flapping && enable_flapping {
-                    delay_mins = delay_mins.max(i64::from(flapping_cooldown_mins.max(0)));
-                }
-                if now < resolved_since + ChronoDuration::minutes(delay_mins) {
-                    return Ok(false);
-                }
-
-                // Re-check under PG advisory lock before resolving so a member joining
-                // concurrently cannot be silently swallowed.
-                let still_all_resolved = {
-                    let mut tx = deps.pool.begin().await.map_err(|e| e.to_string())?;
-                    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-                        .bind(advisory_lock_key(ep_table, &ep_id.to_string()))
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    let recheck: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                        r#"SELECT r."{rec_state_col}"
-                           FROM "{member_table}" m
-                           JOIN "{rec_table}" r ON r."_id" = m."{rec_col}" AND r."deletedAt" IS NULL
-                           WHERE m."{ep_col}" = $1 AND m."deletedAt" IS NULL"#
-                    )))
-                    .bind(ep_id)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                    let ok = !recheck.is_empty()
-                        && recheck
-                            .iter()
-                            .all(|sid| is_resolved_among(&states, &sid.to_string()));
-                    let _ = tx.rollback().await;
-                    ok
-                };
-                if !still_all_resolved {
-                    return Ok(false);
-                }
-
-                let Some(resolved_state) = states.iter().find(|s| s.is_resolved_state) else {
-                    return Ok(false);
-                };
-                let noun = if is_incident { "incidents" } else { "alerts" };
-                let cause = format!("All {noun} in this episode were resolved.");
-                create_episode_timeline_via_service(
-                    deps,
-                    is_incident,
-                    tl_table,
-                    ep_col,
-                    tl_state_col,
-                    project_id,
-                    ep_id,
-                    &resolved_state.id,
-                    now,
-                    &cause,
-                    is_incident && is_visible_sp && !is_private,
-                )
-                .await?;
-                Ok(true)
-            }
-            .await;
-
-            match res {
+            match auto_resolve_single_episode(deps, &tables, &episode_row, now).await {
                 Ok(true) => transitioned = transitioned.saturating_add(1),
                 Ok(false) => {}
                 Err(err) => {
                     tracing::error!(
-                        episode_id = %ep_id,
-                        project_id = %project_id,
-                        table = ep_table,
+                        episode_id = %episode_row.ep_id,
+                        project_id = %episode_row.project_id,
+                        table = tables.ep_table,
                         error = %err,
                         "AutoResolve failed for episode; continuing with remaining episodes"
                     );

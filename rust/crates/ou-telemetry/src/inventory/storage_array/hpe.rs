@@ -94,7 +94,7 @@ fn wsapi_os_name(model: Option<&str>, version: Option<&str>) -> &'static str {
 }
 
 /// The 3PAR, Primera and Alletra 9000 series.
-pub fn read_wsapi(reading: &Reading<'_>, array: &mut ArraySnapshot) {
+pub(super) fn read_wsapi(reading: &Reading<'_>, array: &mut ArraySnapshot) {
     let says = reading.metric.strip_prefix("hpewsapi_").unwrap_or_default();
     if says == "array_info" {
         let version = reading.label("system_version");
@@ -232,7 +232,7 @@ fn read_wsapi_info(row: &mut Entry, reading: &Reading<'_>) {
 }
 
 /// The Nimble, Alletra 5000 and Alletra 6000 series.
-pub fn read_nimble(reading: &Reading<'_>, array: &mut ArraySnapshot) {
+pub(super) fn read_nimble(reading: &Reading<'_>, array: &mut ArraySnapshot) {
     let says = reading
         .metric
         .strip_prefix("hpenimble_")

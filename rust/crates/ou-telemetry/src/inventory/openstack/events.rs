@@ -86,17 +86,17 @@ pub const CLOUD_LOG_ATTRIBUTE: &str = "resource.openstack.cloud.name";
 
 /// `ChangeEventAttribute`: what a change event says of itself.
 mod change_attribute {
-    pub const SOURCE: &str = "oneuptime.change.source";
-    pub const STATUS: &str = "oneuptime.change.status";
-    pub const RESOURCE_TYPE: &str = "oneuptime.resource.type";
-    pub const RESOURCE_ID: &str = "oneuptime.resource.id";
-    pub const CLOUD_PROVIDER: &str = "cloud.provider";
-    pub const CLOUD_REGION: &str = "cloud.region";
-    pub const CLOUD_RESOURCE_ID: &str = "cloud.resource_id";
-    pub const CLOUD_RESOURCE_NAME: &str = "oneuptime.cloud.resource_name";
-    pub const CLOUD_OPERATION: &str = "oneuptime.cloud.operation";
-    pub const CLOUD_ACTOR: &str = "oneuptime.cloud.actor";
-    pub const CLOUD_EVENT_ID: &str = "oneuptime.cloud.event_id";
+    pub(super) const SOURCE: &str = "oneuptime.change.source";
+    pub(super) const STATUS: &str = "oneuptime.change.status";
+    pub(super) const RESOURCE_TYPE: &str = "oneuptime.resource.type";
+    pub(super) const RESOURCE_ID: &str = "oneuptime.resource.id";
+    pub(super) const CLOUD_PROVIDER: &str = "cloud.provider";
+    pub(super) const CLOUD_REGION: &str = "cloud.region";
+    pub(super) const CLOUD_RESOURCE_ID: &str = "cloud.resource_id";
+    pub(super) const CLOUD_RESOURCE_NAME: &str = "oneuptime.cloud.resource_name";
+    pub(super) const CLOUD_OPERATION: &str = "oneuptime.cloud.operation";
+    pub(super) const CLOUD_ACTOR: &str = "oneuptime.cloud.actor";
+    pub(super) const CLOUD_EVENT_ID: &str = "oneuptime.cloud.event_id";
 }
 
 /// `ChangeEventType.OpenStackEvent`.

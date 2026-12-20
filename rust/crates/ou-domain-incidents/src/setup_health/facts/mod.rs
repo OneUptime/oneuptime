@@ -43,7 +43,7 @@ mod senders_fleet;
 #[cfg(test)]
 mod tests;
 
-pub use senders_fleet::*;
+pub(super) use senders_fleet::*;
 
 /// The most rows of a kind Node reads of a project (`LIMIT_PER_PROJECT`).
 const LIMIT_PER_PROJECT: i64 = 10_000;

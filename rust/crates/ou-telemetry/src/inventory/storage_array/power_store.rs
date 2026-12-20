@@ -25,7 +25,7 @@ const PERFORMANCE: [&str; 6] = [
 
 /// What only a request's series together say (`BatchState`).
 #[derive(Debug, Clone, Default)]
-pub struct Batch {
+pub(super) struct Batch {
     appliances: BTreeMap<String, ApplianceSpace>,
     port_errors: BTreeMap<String, BTreeMap<String, f64>>,
     volume_group_appliances: BTreeMap<String, BTreeSet<String>>,
@@ -87,7 +87,7 @@ fn fold(
 }
 
 /// `extractPowerStoreSeries`.
-pub fn read(reading: &Reading<'_>, array: &mut ArraySnapshot) {
+pub(super) fn read(reading: &Reading<'_>, array: &mut ArraySnapshot) {
     let metric = reading.metric;
     let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| metric.starts_with(prefix));
     if metric == "powerstore_cluster" {

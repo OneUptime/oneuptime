@@ -847,7 +847,10 @@ pub(super) async fn read_fleet(
 // ============================================================================
 
 /// The findings somebody dismissed in the project (`readDismissals`).
-pub async fn read_dismissals(pool: &PgPool, project: Uuid) -> Result<Vec<Dismissal>, DomainError> {
+pub(crate) async fn read_dismissals(
+    pool: &PgPool,
+    project: Uuid,
+) -> Result<Vec<Dismissal>, DomainError> {
     let rows = sqlx::query(
         r#"SELECT d."_id"::text AS "id", d."recommendationId", d."resourceType",
                   d."resourceId"::text AS "resourceId", d."dismissalReason", d."createdAt",
@@ -885,7 +888,7 @@ pub async fn read_dismissals(pool: &PgPool, project: Uuid) -> Result<Vec<Dismiss
 // ============================================================================
 
 /// Every fact of the project (`readFacts`).
-pub async fn read_facts(
+pub(crate) async fn read_facts(
     pool: &PgPool,
     state: &IncidentsDomainState,
     settings: &SetupHealthSettings,

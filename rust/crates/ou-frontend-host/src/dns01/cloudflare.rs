@@ -22,7 +22,7 @@ const API_URL: &str = "https://api.cloudflare.com/client/v4";
 const RECORD_TTL_SECONDS: u32 = 120;
 
 /// How long a record is given to reach Cloudflare's name servers, as long as Certbot gives it.
-pub const SERVED_WITHIN: Duration = Duration::from_secs(10);
+const SERVED_WITHIN: Duration = Duration::from_secs(10);
 
 const TOKEN_HINT: &str = "Check ACME_DNS_CLOUDFLARE_API_TOKEN: an API token of the Cloudflare account whose zone holds HOST, with Zone > Zone > Read and Zone > DNS > Edit for that zone.";
 

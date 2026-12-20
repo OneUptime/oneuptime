@@ -120,7 +120,7 @@ fn written(value: f64) -> String {
 }
 
 /// The unit of a series Harvest declares none for (`ONTAP_UNIT_RULES`, the first that fits).
-pub fn unit_of(metric: &str) -> Option<&'static str> {
+pub(super) fn unit_of(metric: &str) -> Option<&'static str> {
     let ends = |ends: &[&str]| ends.iter().any(|end| metric.ends_with(end));
     let starts = |starts: &[&str]| starts.iter().any(|start| metric.starts_with(start));
     // `_space`, `_size`, `_size_used`, `_space_available`.
@@ -183,7 +183,7 @@ pub fn unit_of(metric: &str) -> Option<&'static str> {
 }
 
 /// `extractOntapSeries`.
-pub fn read(reading: &Reading<'_>, array: &mut ArraySnapshot) {
+pub(super) fn read(reading: &Reading<'_>, array: &mut ArraySnapshot) {
     let metric = reading.metric;
     if let Some(cluster) = reading.label("cluster") {
         if array.reported_name.is_none() {
@@ -754,7 +754,7 @@ fn read_snap_mirror(reading: &Reading<'_>, array: &mut ArraySnapshot) {
 }
 
 /// `finishOntapBatch`.
-pub fn finish(array: &mut ArraySnapshot) {
+pub(super) fn finish(array: &mut ArraySnapshot) {
     // ONTAP's own SVMs hold no one's data.
     array.entries.retain(|_, row| {
         row.kind != SVM

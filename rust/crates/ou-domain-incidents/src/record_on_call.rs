@@ -307,37 +307,29 @@ pub async fn schedule_on_call_policies_for_record_at(
     schedule_on_call_policies_for_record_with_clock(pool, kind, project_id, record_id, clock).await
 }
 
-async fn schedule_on_call_policies_for_record_with_clock(
-    pool: &PgPool,
-    kind: TriggeredRecordKind,
+struct RecordScheduleContext<'a> {
+    pool: &'a PgPool,
+    spec: RecordOnCallSpec,
     project_id: Uuid,
     record_id: Uuid,
-    clock: Arc<dyn DomainClock>,
-) -> Result<ScheduledRecordPolicies, DomainError> {
-    let Some(spec) = RecordOnCallSpec::for_kind(kind) else {
-        return Ok(ScheduledRecordPolicies::default());
-    };
+    snapshot: &'a RecordSnapshot,
+    now: DateTime<Utc>,
+    oncall_store: &'a Arc<dyn OnCallStore>,
+    engine: &'a EscalationEngine,
+}
 
-    // Only records starting Open page on call (`StartingStageUtil.pagesOnCall`).
-    let lifecycle =
-        read_record_lifecycle_state(pool, project_id, spec.pending_kind, record_id).await?;
-    if lifecycle != RecordLifecycleState::Open {
-        return Ok(ScheduledRecordPolicies::default());
-    }
+struct CollectedRecordPolicies {
+    matched_rule_ids: Vec<Uuid>,
+    responder_policy_ids: Vec<Uuid>,
+    observer_policy_ids: Vec<Uuid>,
+    hold_by_policy: HashMap<Uuid, PolicyHoldState>,
+}
 
-    let Some(snapshot) = load_record_snapshot(pool, spec, project_id, record_id).await? else {
-        return Ok(ScheduledRecordPolicies::default());
-    };
-
-    let now = clock.now();
-    let oncall_store: Arc<dyn OnCallStore> =
-        Arc::new(PgOnCallStore::new(pool.clone(), String::new(), None));
-    let dispatcher: Arc<dyn NotificationDispatcher> =
-        Arc::new(RecordingNotificationDispatcher::default());
-    let engine = EscalationEngine::new(Arc::clone(&oncall_store), dispatcher, clock);
-
+async fn collect_policies_for_record(
+    ctx: &RecordScheduleContext<'_>,
+) -> Result<CollectedRecordPolicies, DomainError> {
     // 1. Direct policies already attached via M2M join table (direct policies always page right away).
-    let direct_policies = load_attached_policy_ids(pool, spec, record_id).await?;
+    let direct_policies = load_attached_policy_ids(ctx.pool, ctx.spec, ctx.record_id).await?;
     let mut responder_seen: HashSet<Uuid> = HashSet::new();
     let mut responder_policy_ids: Vec<Uuid> = Vec::new();
     let mut hold_by_policy: HashMap<Uuid, PolicyHoldState> = HashMap::new();
@@ -349,12 +341,12 @@ async fn schedule_on_call_policies_for_record_with_clock(
     }
 
     // 2. Evaluate enabled project on-call rules and collect matching responder/observer policies.
-    let loaded_rules = load_enabled_on_call_rules(pool, spec, project_id).await?;
+    let loaded_rules = load_enabled_on_call_rules(ctx.pool, ctx.spec, ctx.project_id).await?;
     let rule_records_by_id: HashMap<Uuid, OnCallRuleRecord> = if loaded_rules.is_empty() {
         HashMap::new()
     } else {
-        oncall_store
-            .list_on_call_rules(&project_id.to_string(), spec.rule_kind)
+        ctx.oncall_store
+            .list_on_call_rules(&ctx.project_id.to_string(), ctx.spec.rule_kind)
             .await?
             .into_iter()
             .filter_map(|rec| Uuid::parse_str(&rec.id).ok().map(|id| (id, rec)))
@@ -370,13 +362,17 @@ async fn schedule_on_call_policies_for_record_with_clock(
         if rule.policy_ids.is_empty() {
             continue;
         }
-        if !rule_matches_record(pool, rule, &snapshot).await? {
+        if !rule_matches_record(ctx.pool, rule, ctx.snapshot).await? {
             continue;
         }
         matched_rule_ids.push(rule.id);
 
         let working_hours_hold = match rule_records_by_id.get(&rule.id) {
-            Some(rule_rec) => engine.compute_rule_paging_hold(rule_rec, now).await?,
+            Some(rule_rec) => {
+                ctx.engine
+                    .compute_rule_paging_hold(rule_rec, ctx.now)
+                    .await?
+            }
             None => None,
         };
         let ai_hold = if rule
@@ -384,19 +380,19 @@ async fn schedule_on_call_policies_for_record_with_clock(
             .trim()
             .eq_ignore_ascii_case("After OneUptime AI")
             && matches!(
-                spec.kind,
+                ctx.spec.kind,
                 TriggeredRecordKind::Incident | TriggeredRecordKind::Alert
             ) {
-            let is_alert = matches!(spec.kind, TriggeredRecordKind::Alert);
+            let is_alert = matches!(ctx.spec.kind, TriggeredRecordKind::Alert);
             match ou_ai::decide_ai_first_responder_hold(
-                pool,
-                project_id,
+                ctx.pool,
+                ctx.project_id,
                 is_alert,
-                record_id,
+                ctx.record_id,
                 Some(rule.when_to_page.as_str()),
                 rule.ai_hold_time_in_minutes,
-                snapshot.is_created_by_person,
-                now,
+                ctx.snapshot.is_created_by_person,
+                ctx.now,
             )
             .await
             {
@@ -405,8 +401,8 @@ async fn schedule_on_call_policies_for_record_with_clock(
                 }) => Some(paging_starts_at),
                 Ok(ou_ai::AiFirstResponderHoldDecision::PageImmediately { code, reason }) => {
                     tracing::debug!(
-                        project_id = %project_id,
-                        record_id = %record_id,
+                        project_id = %ctx.project_id,
+                        record_id = %ctx.record_id,
                         rule_id = %rule.id,
                         code = %code,
                         reason = %reason,
@@ -416,8 +412,8 @@ async fn schedule_on_call_policies_for_record_with_clock(
                 }
                 Err(err) => {
                     tracing::warn!(
-                        project_id = %project_id,
-                        record_id = %record_id,
+                        project_id = %ctx.project_id,
+                        record_id = %ctx.record_id,
                         rule_id = %rule.id,
                         error = %err,
                         "AI first-responder hold check failed; failing open to page immediately"
@@ -459,19 +455,180 @@ async fn schedule_on_call_policies_for_record_with_clock(
     observer_policy_ids.retain(|pid| !responder_seen.contains(pid));
 
     // Persist responder policies added by matching rules onto the record's M2M join table.
-    attach_rule_responder_policies(pool, spec, record_id, &rule_added_responders).await;
+    attach_rule_responder_policies(ctx.pool, ctx.spec, ctx.record_id, &rule_added_responders).await;
 
-    if responder_policy_ids.is_empty() && observer_policy_ids.is_empty() {
+    Ok(CollectedRecordPolicies {
+        matched_rule_ids,
+        responder_policy_ids,
+        observer_policy_ids,
+        hold_by_policy,
+    })
+}
+
+async fn schedule_single_candidate_policy(
+    ctx: &RecordScheduleContext<'_>,
+    pid: Uuid,
+    is_observer_page: bool,
+    is_archived: bool,
+    hold_state: PolicyHoldState,
+) -> Result<Option<(Uuid, bool)>, DomainError> {
+    let project_id_str = ctx.project_id.to_string();
+    let record_id_str = ctx.record_id.to_string();
+
+    if is_archived {
+        let log_id = Uuid::new_v4();
+        let archived_log = ExecutionLogRecord {
+            id: log_id.to_string(),
+            project_id: project_id_str,
+            on_call_duty_policy_id: pid.to_string(),
+            record_kind: ctx.spec.kind,
+            record_id: record_id_str,
+            trigger_title: ctx.snapshot.title.clone(),
+            status: OnCallDutyPolicyStatus::Error,
+            status_message: ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE.to_string(),
+            last_executed_escalation_rule_order: 0,
+            last_executed_escalation_rule_id: None,
+            last_escalation_rule_executed_at: None,
+            execute_next_escalation_rule_in_minutes: 0,
+            executed_policy_repeats: 0,
+            user_notification_event_count: 0,
+            wait_until: None,
+            acknowledged_by_user_id: None,
+            acknowledged_at: None,
+            created_at: ctx.now,
+            passed_on_user_ids: Vec::new(),
+            is_test_page: false,
+            started_by_user_id: None,
+            walks_escalation: false,
+            is_observer_page,
+            triggered_by_workflow_id: None,
+            triggered_by_workflow_name: None,
+        };
+        ctx.oncall_store.upsert_execution_log(archived_log).await?;
+        return Ok(Some((log_id, false)));
+    }
+
+    let hold_pair = hold_state.as_hold_until();
+    let hold_until = hold_pair.map(|(u, _)| u);
+    let is_ai_hold = hold_pair.is_some_and(|(_, ai)| ai);
+
+    match ctx
+        .engine
+        .schedule_execution_with_hold(
+            StartExecutionRequest {
+                project_id: project_id_str,
+                on_call_duty_policy_id: pid.to_string(),
+                record_kind: ctx.spec.kind,
+                record_id: record_id_str,
+                trigger_title: ctx.snapshot.title.clone(),
+                is_test_page: false,
+            },
+            is_observer_page,
+            hold_until,
+        )
+        .await
+    {
+        Ok(log) => {
+            if let Ok(log_uuid) = Uuid::parse_str(&log.id) {
+                if is_ai_hold {
+                    // Mark AI first-responder hold outcome so ReviewAiFirstResponderHolds
+                    // and Page Now track it (`#14414` Finding 4b).
+                    if let Err(err) = sqlx::query(
+                        r#"UPDATE "OnCallDutyPolicyExecutionLog"
+                           SET "aiHoldOutcome" = 'Holding',
+                               "statusMessage" = 'Waiting for OneUptime AI first-responder check.',
+                               "updatedAt" = NOW()
+                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(log_uuid)
+                    .execute(ctx.pool)
+                    .await
+                    {
+                        tracing::error!(
+                            execution_log_id = %log_uuid,
+                            error = %err,
+                            "Failed marking aiHoldOutcome='Holding' on OnCallDutyPolicyExecutionLog"
+                        );
+                    }
+                }
+                return Ok(Some((log_uuid, hold_until.is_none())));
+            }
+            Ok(None)
+        }
+        Err(err) => {
+            tracing::error!(
+                project_id = %ctx.project_id,
+                record_id = %ctx.record_id,
+                policy_id = %pid,
+                error = %err,
+                "Failed to schedule on-call duty policy execution for record"
+            );
+            // A run that never started pages nobody: counted for OneUptime Health >
+            // Delivery and Admin Health, and for whoever runs OneUptime
+            // (`OnCallPolicyStartFailures.report`).
+            ou_delivery_ledger::count_policy_run_not_started(Some(ctx.project_id.to_string()));
+            ou_runtime::app_metrics::notification::count_policy_start_failure(
+                is_observer_page,
+                trigger_type_of(ctx.spec.kind),
+            );
+            Ok(None)
+        }
+    }
+}
+
+async fn schedule_on_call_policies_for_record_with_clock(
+    pool: &PgPool,
+    kind: TriggeredRecordKind,
+    project_id: Uuid,
+    record_id: Uuid,
+    clock: Arc<dyn DomainClock>,
+) -> Result<ScheduledRecordPolicies, DomainError> {
+    let Some(spec) = RecordOnCallSpec::for_kind(kind) else {
+        return Ok(ScheduledRecordPolicies::default());
+    };
+
+    // Only records starting Open page on call (`StartingStageUtil.pagesOnCall`).
+    let lifecycle =
+        read_record_lifecycle_state(pool, project_id, spec.pending_kind, record_id).await?;
+    if lifecycle != RecordLifecycleState::Open {
+        return Ok(ScheduledRecordPolicies::default());
+    }
+
+    let Some(snapshot) = load_record_snapshot(pool, spec, project_id, record_id).await? else {
+        return Ok(ScheduledRecordPolicies::default());
+    };
+
+    let now = clock.now();
+    let oncall_store: Arc<dyn OnCallStore> =
+        Arc::new(PgOnCallStore::new(pool.clone(), String::new(), None));
+    let dispatcher: Arc<dyn NotificationDispatcher> =
+        Arc::new(RecordingNotificationDispatcher::default());
+    let engine = EscalationEngine::new(Arc::clone(&oncall_store), dispatcher, clock);
+
+    let ctx = RecordScheduleContext {
+        pool,
+        spec,
+        project_id,
+        record_id,
+        snapshot: &snapshot,
+        now,
+        oncall_store: &oncall_store,
+        engine: &engine,
+    };
+    let collected = collect_policies_for_record(&ctx).await?;
+
+    if collected.responder_policy_ids.is_empty() && collected.observer_policy_ids.is_empty() {
         return Ok(ScheduledRecordPolicies {
-            matched_rule_ids,
+            matched_rule_ids: collected.matched_rule_ids,
             ..ScheduledRecordPolicies::default()
         });
     }
 
     // 3. Load active/archived status for all candidate policies belonging to this project.
-    let all_candidates: Vec<Uuid> = responder_policy_ids
+    let all_candidates: Vec<Uuid> = collected
+        .responder_policy_ids
         .iter()
-        .chain(observer_policy_ids.iter())
+        .chain(collected.observer_policy_ids.iter())
         .copied()
         .collect();
     let policy_archived_map = load_policy_archive_flags(pool, project_id, &all_candidates).await?;
@@ -482,15 +639,14 @@ async fn schedule_on_call_policies_for_record_with_clock(
     // 5. Deduplicate per policy against existing execution logs for this record.
     let already_started = load_already_started_policy_ids(pool, spec, record_id).await?;
 
-    let project_id_str = project_id.to_string();
-    let record_id_str = record_id.to_string();
     let mut execution_log_ids: Vec<Uuid> = Vec::new();
     let mut immediate_execution_log_ids: Vec<Uuid> = Vec::new();
 
-    for (pid, is_observer_page) in responder_policy_ids
+    for (pid, is_observer_page) in collected
+        .responder_policy_ids
         .iter()
         .map(|&pid| (pid, false))
-        .chain(observer_policy_ids.iter().map(|&pid| (pid, true)))
+        .chain(collected.observer_policy_ids.iter().map(|&pid| (pid, true)))
     {
         if already_started.contains(&pid) {
             continue;
@@ -498,118 +654,27 @@ async fn schedule_on_call_policies_for_record_with_clock(
         let Some(&is_archived) = policy_archived_map.get(&pid) else {
             continue;
         };
-
-        if is_archived {
-            let log_id = Uuid::new_v4();
-            let archived_log = ExecutionLogRecord {
-                id: log_id.to_string(),
-                project_id: project_id_str.clone(),
-                on_call_duty_policy_id: pid.to_string(),
-                record_kind: spec.kind,
-                record_id: record_id_str.clone(),
-                trigger_title: snapshot.title.clone(),
-                status: OnCallDutyPolicyStatus::Error,
-                status_message: ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE.to_string(),
-                last_executed_escalation_rule_order: 0,
-                last_executed_escalation_rule_id: None,
-                last_escalation_rule_executed_at: None,
-                execute_next_escalation_rule_in_minutes: 0,
-                executed_policy_repeats: 0,
-                user_notification_event_count: 0,
-                wait_until: None,
-                acknowledged_by_user_id: None,
-                acknowledged_at: None,
-                created_at: now,
-                passed_on_user_ids: Vec::new(),
-                is_test_page: false,
-                started_by_user_id: None,
-                walks_escalation: false,
-                is_observer_page,
-                triggered_by_workflow_id: None,
-                triggered_by_workflow_name: None,
-            };
-            oncall_store.upsert_execution_log(archived_log).await?;
-            execution_log_ids.push(log_id);
-            continue;
-        }
-
-        let hold_pair = hold_by_policy
+        let hold_state = collected
+            .hold_by_policy
             .get(&pid)
             .copied()
-            .unwrap_or(PolicyHoldState::RightAway)
-            .as_hold_until();
-        let hold_until = hold_pair.map(|(u, _)| u);
-        let is_ai_hold = hold_pair.is_some_and(|(_, ai)| ai);
-
-        match engine
-            .schedule_execution_with_hold(
-                StartExecutionRequest {
-                    project_id: project_id_str.clone(),
-                    on_call_duty_policy_id: pid.to_string(),
-                    record_kind: spec.kind,
-                    record_id: record_id_str.clone(),
-                    trigger_title: snapshot.title.clone(),
-                    is_test_page: false,
-                },
-                is_observer_page,
-                hold_until,
-            )
-            .await
+            .unwrap_or(PolicyHoldState::RightAway);
+        if let Some((log_uuid, is_immediate)) =
+            schedule_single_candidate_policy(&ctx, pid, is_observer_page, is_archived, hold_state)
+                .await?
         {
-            Ok(log) => {
-                if let Ok(log_uuid) = Uuid::parse_str(&log.id) {
-                    if is_ai_hold {
-                        // Mark AI first-responder hold outcome so ReviewAiFirstResponderHolds
-                        // and Page Now track it (`#14414` Finding 4b).
-                        if let Err(err) = sqlx::query(
-                            r#"UPDATE "OnCallDutyPolicyExecutionLog"
-                               SET "aiHoldOutcome" = 'Holding',
-                                   "statusMessage" = 'Waiting for OneUptime AI first-responder check.',
-                                   "updatedAt" = NOW()
-                               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                        )
-                        .bind(log_uuid)
-                        .execute(pool)
-                        .await
-                        {
-                            tracing::error!(
-                                execution_log_id = %log_uuid,
-                                error = %err,
-                                "Failed marking aiHoldOutcome='Holding' on OnCallDutyPolicyExecutionLog"
-                            );
-                        }
-                    }
-                    execution_log_ids.push(log_uuid);
-                    if hold_until.is_none() {
-                        immediate_execution_log_ids.push(log_uuid);
-                    }
-                }
-            }
-            Err(err) => {
-                tracing::error!(
-                    project_id = %project_id,
-                    record_id = %record_id,
-                    policy_id = %pid,
-                    error = %err,
-                    "Failed to schedule on-call duty policy execution for record"
-                );
-                // A run that never started pages nobody: counted for OneUptime Health >
-                // Delivery and Admin Health, and for whoever runs OneUptime
-                // (`OnCallPolicyStartFailures.report`).
-                ou_delivery_ledger::count_policy_run_not_started(Some(project_id.to_string()));
-                ou_runtime::app_metrics::notification::count_policy_start_failure(
-                    is_observer_page,
-                    trigger_type_of(spec.kind),
-                );
+            execution_log_ids.push(log_uuid);
+            if is_immediate {
+                immediate_execution_log_ids.push(log_uuid);
             }
         }
     }
 
     Ok(ScheduledRecordPolicies {
         claimed_start,
-        matched_rule_ids,
-        responder_policy_ids,
-        observer_policy_ids,
+        matched_rule_ids: collected.matched_rule_ids,
+        responder_policy_ids: collected.responder_policy_ids,
+        observer_policy_ids: collected.observer_policy_ids,
         execution_log_ids,
         immediate_execution_log_ids,
     })

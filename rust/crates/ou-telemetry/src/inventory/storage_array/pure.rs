@@ -95,7 +95,7 @@ fn read_usage(row: &mut Entry, reading: &Reading<'_>) {
 }
 
 /// `extractFlashArraySeries`.
-pub fn read_flash_array(reading: &Reading<'_>, array: &mut ArraySnapshot) {
+pub(super) fn read_flash_array(reading: &Reading<'_>, array: &mut ArraySnapshot) {
     let metric = reading.metric;
     match metric {
         "purefa_info" => read_info(reading, array, &FLASH_ARRAY),
@@ -299,7 +299,7 @@ fn read_pod(reading: &Reading<'_>, array: &mut ArraySnapshot) {
 }
 
 /// `extractFlashBladeSeries`.
-pub fn read_flash_blade(reading: &Reading<'_>, array: &mut ArraySnapshot) {
+pub(super) fn read_flash_blade(reading: &Reading<'_>, array: &mut ArraySnapshot) {
     let metric = reading.metric;
     match metric {
         "purefb_info" => read_info(reading, array, &FLASH_BLADE),

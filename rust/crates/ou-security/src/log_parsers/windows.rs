@@ -826,9 +826,11 @@ fn sysmon_file_blocked(event: &WindowsEvent<'_>, what: &str) -> WindowsEventRead
     r
 }
 
-fn read_sysmon(event: &WindowsEvent<'_>) -> Option<WindowsEventReading> {
-    let image = event.field("Image");
-    let mut r = sysmon_base(event);
+fn read_sysmon_low(
+    event: &WindowsEvent<'_>,
+    image: String,
+    mut r: WindowsEventReading,
+) -> Option<WindowsEventReading> {
     match event.record.event_id {
         1 => {
             let user = event.field("User");
@@ -1012,6 +1014,17 @@ fn read_sysmon(event: &WindowsEvent<'_>) -> Option<WindowsEventReading> {
             r.principal_process = file_name_of_path(&source);
             r.process = proc_path(target);
         }
+        _ => return None,
+    }
+    Some(r)
+}
+
+fn read_sysmon_high(
+    event: &WindowsEvent<'_>,
+    image: String,
+    mut r: WindowsEventReading,
+) -> Option<WindowsEventReading> {
+    match event.record.event_id {
         11 => {
             let target = event.field("TargetFilename");
             r.class_uid = FILE_ACTIVITY;
@@ -1165,6 +1178,15 @@ fn read_sysmon(event: &WindowsEvent<'_>) -> Option<WindowsEventReading> {
         _ => return None,
     }
     Some(r)
+}
+
+fn read_sysmon(event: &WindowsEvent<'_>) -> Option<WindowsEventReading> {
+    let image = event.field("Image");
+    let r = sysmon_base(event);
+    match event.record.event_id {
+        1..=10 => read_sysmon_low(event, image, r),
+        _ => read_sysmon_high(event, image, r),
+    }
 }
 
 // ---------------------------------------------------------------- Defender

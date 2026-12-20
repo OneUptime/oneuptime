@@ -426,352 +426,309 @@ fn run_of(row: &PgRow) -> Result<PendingRunRow, sqlx::Error> {
     })
 }
 
-async fn process_pending_run(
+async fn stop_deleted_or_archived_policy_run(
     deps: &ExecutePendingDeps<'_>,
     run: &PendingRunRow,
-    pending_started_feed: Option<&StartedFeedPending>,
-    now: DateTime<Utc>,
+    run_id_str: &str,
+    is_ai_held: bool,
     summary: &mut PendingRunsExecuted,
 ) {
-    let run_id_str = run.id.to_string();
-
-    // Retry any missing "started" or "waiting" feed entry before advancing or ending the run
-    // (`ExecutePendingExecutions.workOnRun`, `#13627`). Never fails paging.
-    if let Some(pending) = pending_started_feed {
-        deps.oncall_store
-            .recover_pending_initial_feed_entry(&run_id_str, pending)
-            .await;
-    }
-
-    let is_ai_held = run.ai_hold_outcome.as_deref() == Some(AI_HOLD_HOLDING);
-
-    // 1. Deleted or archived policy stops paging immediately (`#14406` Finding 1).
-    if run.policy_is_deleted || run.policy_is_archived {
-        let (target_status, msg, ai_hold_update) = if run.status == "Waiting" {
-            (
-                "Error",
-                if run.policy_is_deleted {
-                    POLICY_DELETED_NOT_STARTED_MESSAGE
-                } else {
-                    POLICY_ARCHIVED_NOT_STARTED_MESSAGE
-                },
-                if is_ai_held {
-                    AiHoldOutcomeUpdate::Clear
-                } else {
-                    AiHoldOutcomeUpdate::Keep
-                },
-            )
-        } else {
-            (
-                "Execution Completed",
-                if run.policy_is_deleted {
-                    POLICY_DELETED_STOPPED_MESSAGE
-                } else {
-                    POLICY_ARCHIVED_STOPPED_MESSAGE
-                },
-                AiHoldOutcomeUpdate::Keep,
-            )
-        };
-        match settle_run_in_pg(
-            deps.pool,
-            run.id,
-            &run.status,
-            target_status,
-            msg,
-            ai_hold_update,
+    let (target_status, msg, ai_hold_update) = if run.status == "Waiting" {
+        (
+            "Error",
+            if run.policy_is_deleted {
+                POLICY_DELETED_NOT_STARTED_MESSAGE
+            } else {
+                POLICY_ARCHIVED_NOT_STARTED_MESSAGE
+            },
+            if is_ai_held {
+                AiHoldOutcomeUpdate::Clear
+            } else {
+                AiHoldOutcomeUpdate::Keep
+            },
         )
-        .await
-        {
-            Ok(true) => {
-                if run.policy_is_deleted {
-                    if let Err(err) = sqlx::query(
-                        r#"UPDATE "UserOnCallLog"
-                           SET "status" = 'Completed',
-                               "statusMessage" = 'Stopped because the on-call duty policy was deleted.',
-                               "updatedAt" = NOW()
-                           WHERE "onCallDutyPolicyExecutionLogId" = $1
-                             AND "status" IN ('Scheduled', 'Started', 'Executing', 'Already Paged')
-                             AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(run.id)
-                    .execute(deps.pool)
-                    .await
-                    {
-                        tracing::error!(
-                            run_id = %run.id,
-                            error = %err,
-                            "Failed to cancel UserOnCallLog rows for deleted-policy run"
-                        );
-                    }
-                }
-                forget_level_in_flight(deps.cache, &run_id_str).await;
-                deps.oncall_store
-                    .tell_run_feed(&run_id_str, RunFeedNews::StatusWritten)
-                    .await;
-                let _ = refresh_on_call_policy_run_message_now(
-                    deps.pool,
-                    run.id,
-                    deps.run_message_config,
-                )
-                .await;
-                summary.ended += 1;
-            }
-            Ok(false) => summary.skipped += 1,
-            Err(err) => {
-                tracing::error!(run_id = %run.id, error = %err, "Failed to stop archived/deleted policy run");
-                summary.failed += 1;
-            }
-        }
-        return;
-    }
-
-    // 2. Check underlying record state (for non-test runs).
-    if !run.is_test_page {
-        if let Some((kind, record_id)) = run.record {
-            let ended_only_by_answer = run.page_again_number > 0
-                || run.is_observer_page
-                || run.triggered_by_user_id.is_some();
-            match read_record_lifecycle_state(deps.pool, run.project_id, kind, record_id).await {
-                Ok(RecordLifecycleState::Deleted) => {
-                    let msg = if run.status == "Waiting" {
-                        format!(
-                            "Execution completed without paging because {} was deleted.",
-                            kind.noun()
-                        )
-                    } else {
-                        format!("Execution stopped because the {} was deleted.", kind.noun())
-                    };
-                    let ai_update = if run.status == "Waiting" && is_ai_held {
-                        AiHoldOutcomeUpdate::Set(
-                            classify_ended_ai_hold(deps.pool, run.project_id, kind, record_id)
-                                .await,
-                        )
-                    } else {
-                        AiHoldOutcomeUpdate::Keep
-                    };
-                    if finish_handled_run(deps, run, &msg, ai_update, summary).await {
-                        return;
-                    }
-                }
-                Ok(RecordLifecycleState::Resolved) => {
-                    // Canonical `OnCallPolicyRunLine` sentences (`#14414` Finding 4j); a run
-                    // that waited never paged (`getOnCallPolicyRunEndedWhileWaitingMessage`).
-                    let msg = if run.status == "Waiting" {
-                        run_ended_while_waiting_message(kind.noun())
-                    } else if ended_only_by_answer {
-                        run_record_resolved_message(kind.noun())
-                    } else {
-                        run_record_handled_message(kind.noun())
-                    };
-                    let ai_update = if run.status == "Waiting" && is_ai_held {
-                        AiHoldOutcomeUpdate::Set(
-                            classify_ended_ai_hold(deps.pool, run.project_id, kind, record_id)
-                                .await,
-                        )
-                    } else {
-                        AiHoldOutcomeUpdate::Keep
-                    };
-                    if finish_handled_run(deps, run, &msg, ai_update, summary).await {
-                        return;
-                    }
-                }
-                Ok(RecordLifecycleState::Acknowledged) if !ended_only_by_answer => {
-                    let msg = if run.status == "Waiting" {
-                        run_ended_while_waiting_message(kind.noun())
-                    } else {
-                        run_record_handled_message(kind.noun())
-                    };
-                    let ai_update = if run.status == "Waiting" && is_ai_held {
-                        AiHoldOutcomeUpdate::Set(
-                            classify_ended_ai_hold(deps.pool, run.project_id, kind, record_id)
-                                .await,
-                        )
-                    } else {
-                        AiHoldOutcomeUpdate::Keep
-                    };
-                    if finish_handled_run(deps, run, &msg, ai_update, summary).await {
-                        return;
-                    }
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::error!(
-                        run_id = %run.id,
-                        error = %err,
-                        "Failed to read record state for pending on-call execution"
-                    );
-                    summary.failed += 1;
-                    return;
-                }
-            }
-        }
-    }
-
-    // 2b. Unanswered test pages (both policy and direct-person test pages where
-    //     `onCallDutyPolicyId IS NULL`) end cleanly after 15 minutes (`#14414` Finding 4i).
-    if run.is_test_page && (now - run.created_at) >= Duration::minutes(TEST_PAGE_TIMEOUT_MINUTES) {
-        let msg = "Test ended: nobody acknowledged it within 15 minutes.";
-        if finish_handled_run(deps, run, msg, AiHoldOutcomeUpdate::Keep, summary).await {
-            return;
-        }
-    }
-
-    // A direct page - people, a team or a schedule paged with no policy behind the page - has
-    // no escalation rules to go through and none to look up: it paged everybody when it
-    // started, and ends once their pages are over and it has waited for somebody to acknowledge.
-    // A test page with no policy is ended above, once its answer window is over.
-    if run.on_call_duty_policy_id.is_none() {
-        if run.status == "Executing" && !run.is_test_page {
-            end_direct_page_if_its_pages_are_over(deps, run, now, summary).await;
-        } else {
-            summary.skipped += 1;
-        }
-        return;
-    }
-
-    // Respect per-run transient step retry backoff (`onRunStepFailed`, `#14414` Finding 2).
-    let fk = run_failure_key(run.id);
-    if let Ok(Some(raw)) = deps.cache.get(&fk).await {
-        if let Ok(backoff) = serde_json::from_str::<RunStepFailureBackoff>(&raw) {
-            if now.timestamp_millis() < backoff.retry_at_ms {
-                summary.skipped += 1;
-                return;
-            }
-        }
-    }
-
-    // 3. Handle `Waiting` and due `Scheduled` runs.
-    if run.status == "Waiting" || run.status == "Scheduled" {
-        if run.paging_starts_at.is_some_and(|at| now < at) {
-            summary.skipped += 1;
-            return;
-        }
-        let existing_in_flight = level_in_flight(deps.cache, &run_id_str).await;
-        let existing_page_start = existing_in_flight
-            .as_ref()
-            .and_then(|level| level.page_start.as_ref())
-            .and_then(|start| {
-                Some(PageStartMoment {
-                    started_at: start.started_at,
-                    start: PageStartKind::parse(&start.start)?,
-                })
-            });
-        let page_start = if let Some(ps) = existing_page_start {
-            ps
-        } else if run.status == "Waiting" {
-            PageStartMoment {
-                started_at: timing::get_due_moment(run.paging_starts_at, now),
-                start: PageStartKind::PageStarted,
-            }
-        } else if let Some(kept) = timing::take_run_page_start(deps.cache, &run_id_str).await {
-            kept
-        } else if run.paging_started_early_reason.is_none()
-            && run.page_again_number <= 0
-            && run.triggered_by_user_id.is_none()
-            && !run.is_test_page
-            && run.record.is_some()
-        {
-            PageStartMoment {
-                started_at: timing::get_due_moment(Some(run.created_at), now),
-                start: PageStartKind::RecordCreated,
-            }
-        } else {
-            PageStartMoment {
-                started_at: timing::get_due_moment(run.paging_starts_at, now),
-                start: PageStartKind::PageStarted,
-            }
-        };
-        let clock = Arc::new(ManualClock::new(now));
-        let engine = EscalationEngine::new(
-            Arc::clone(&deps.oncall_store),
-            Arc::clone(&deps.dispatcher),
-            clock,
-        );
-        let in_flight = LevelInFlight {
-            rule_id: run
-                .last_executed_rule_id
-                .map(|u| u.to_string())
-                .unwrap_or_default(),
-            started_at: now,
-            heartbeat_at: now,
-            stopped: false,
-            first_user_ids: existing_in_flight
-                .as_ref()
-                .map(|l| l.first_user_ids.clone())
-                .unwrap_or_default(),
-            scheduled_send: None,
-            page_start: Some(PageStart {
-                started_at: page_start.started_at,
-                start: page_start.start.as_str().to_string(),
-            }),
-            page_again: existing_in_flight.and_then(|l| l.page_again),
-        };
-        keep_level_in_flight(deps.cache, &run_id_str, &in_flight).await;
-
-        let outcome_res = if run.status == "Waiting" {
-            let res =
-                timing::run_in_page_start(page_start, engine.wake_waiting_execution(&run_id_str))
-                    .await;
-            if is_ai_held && matches!(&res, Ok(outcome) if outcome.claimed) {
+    } else {
+        (
+            "Execution Completed",
+            if run.policy_is_deleted {
+                POLICY_DELETED_STOPPED_MESSAGE
+            } else {
+                POLICY_ARCHIVED_STOPPED_MESSAGE
+            },
+            AiHoldOutcomeUpdate::Keep,
+        )
+    };
+    match settle_run_in_pg(
+        deps.pool,
+        run.id,
+        &run.status,
+        target_status,
+        msg,
+        ai_hold_update,
+    )
+    .await
+    {
+        Ok(true) => {
+            if run.policy_is_deleted {
                 if let Err(err) = sqlx::query(
-                    r#"UPDATE "OnCallDutyPolicyExecutionLog"
-                       SET "aiHoldOutcome" = $2,
-                           "updatedAt" = now()
-                       WHERE "_id" = $1
-                         AND "aiHoldOutcome" = $3
+                    r#"UPDATE "UserOnCallLog"
+                       SET "status" = 'Completed',
+                           "statusMessage" = 'Stopped because the on-call duty policy was deleted.',
+                           "updatedAt" = NOW()
+                       WHERE "onCallDutyPolicyExecutionLogId" = $1
+                         AND "status" IN ('Scheduled', 'Started', 'Executing', 'Already Paged')
                          AND "deletedAt" IS NULL"#,
                 )
                 .bind(run.id)
-                .bind(AI_HOLD_TIME_RAN_OUT)
-                .bind(AI_HOLD_HOLDING)
                 .execute(deps.pool)
                 .await
                 {
                     tracing::error!(
                         run_id = %run.id,
                         error = %err,
-                        "Failed marking aiHoldOutcome='TimeRanOut' when waking held execution"
+                        "Failed to cancel UserOnCallLog rows for deleted-policy run"
                     );
                 }
             }
-            res
-        } else {
-            // Atomically claim Scheduled -> Executing, then advance first level immediately.
-            match promote_scheduled_to_executing(deps.pool, run.id).await {
-                Ok(true) => {
-                    deps.oncall_store
-                        .tell_run_feed(&run_id_str, RunFeedNews::ScheduledRunStarted)
-                        .await;
-                    if run.last_executed_rule_id.is_none()
-                        && run.page_again_number <= 0
-                        && !run.is_test_page
-                        && run.on_call_duty_policy_id.is_some()
-                    {
-                        deps.oncall_store
-                            .recover_started_feed_entry_for_escalation(&run_id_str)
-                            .await;
-                    }
-                    timing::run_in_page_start(
-                        page_start,
-                        engine.advance_execution(&run_id_str, None, true),
-                    )
-                    .await
-                }
-                Ok(false) => {
-                    forget_level_in_flight(deps.cache, &run_id_str).await;
-                    summary.skipped += 1;
-                    return;
-                }
-                Err(err) => Err(err),
-            }
-        };
+            forget_level_in_flight(deps.cache, run_id_str).await;
+            deps.oncall_store
+                .tell_run_feed(run_id_str, RunFeedNews::StatusWritten)
+                .await;
+            let _ =
+                refresh_on_call_policy_run_message_now(deps.pool, run.id, deps.run_message_config)
+                    .await;
+            summary.ended += 1;
+        }
+        Ok(false) => summary.skipped += 1,
+        Err(err) => {
+            tracing::error!(run_id = %run.id, error = %err, "Failed to stop archived/deleted policy run");
+            summary.failed += 1;
+        }
+    }
+}
 
-        record_advance_outcome(deps, run.id, &in_flight, now, outcome_res, summary).await;
+async fn check_pending_run_record_state(
+    deps: &ExecutePendingDeps<'_>,
+    run: &PendingRunRow,
+    is_ai_held: bool,
+    summary: &mut PendingRunsExecuted,
+) -> bool {
+    if run.is_test_page {
+        return false;
+    }
+    let Some((kind, record_id)) = run.record else {
+        return false;
+    };
+    let ended_only_by_answer =
+        run.page_again_number > 0 || run.is_observer_page || run.triggered_by_user_id.is_some();
+    match read_record_lifecycle_state(deps.pool, run.project_id, kind, record_id).await {
+        Ok(RecordLifecycleState::Deleted) => {
+            let msg = if run.status == "Waiting" {
+                format!(
+                    "Execution completed without paging because {} was deleted.",
+                    kind.noun()
+                )
+            } else {
+                format!("Execution stopped because the {} was deleted.", kind.noun())
+            };
+            let ai_update = if run.status == "Waiting" && is_ai_held {
+                AiHoldOutcomeUpdate::Set(
+                    classify_ended_ai_hold(deps.pool, run.project_id, kind, record_id).await,
+                )
+            } else {
+                AiHoldOutcomeUpdate::Keep
+            };
+            finish_handled_run(deps, run, &msg, ai_update, summary).await
+        }
+        Ok(RecordLifecycleState::Resolved) => {
+            // Canonical `OnCallPolicyRunLine` sentences (`#14414` Finding 4j); a run
+            // that waited never paged (`getOnCallPolicyRunEndedWhileWaitingMessage`).
+            let msg = if run.status == "Waiting" {
+                run_ended_while_waiting_message(kind.noun())
+            } else if ended_only_by_answer {
+                run_record_resolved_message(kind.noun())
+            } else {
+                run_record_handled_message(kind.noun())
+            };
+            let ai_update = if run.status == "Waiting" && is_ai_held {
+                AiHoldOutcomeUpdate::Set(
+                    classify_ended_ai_hold(deps.pool, run.project_id, kind, record_id).await,
+                )
+            } else {
+                AiHoldOutcomeUpdate::Keep
+            };
+            finish_handled_run(deps, run, &msg, ai_update, summary).await
+        }
+        Ok(RecordLifecycleState::Acknowledged) if !ended_only_by_answer => {
+            let msg = if run.status == "Waiting" {
+                run_ended_while_waiting_message(kind.noun())
+            } else {
+                run_record_handled_message(kind.noun())
+            };
+            let ai_update = if run.status == "Waiting" && is_ai_held {
+                AiHoldOutcomeUpdate::Set(
+                    classify_ended_ai_hold(deps.pool, run.project_id, kind, record_id).await,
+                )
+            } else {
+                AiHoldOutcomeUpdate::Keep
+            };
+            finish_handled_run(deps, run, &msg, ai_update, summary).await
+        }
+        Ok(_) => false,
+        Err(err) => {
+            tracing::error!(
+                run_id = %run.id,
+                error = %err,
+                "Failed to read record state for pending on-call execution"
+            );
+            summary.failed += 1;
+            true
+        }
+    }
+}
+
+async fn advance_waiting_or_scheduled_run(
+    deps: &ExecutePendingDeps<'_>,
+    run: &PendingRunRow,
+    run_id_str: &str,
+    is_ai_held: bool,
+    now: DateTime<Utc>,
+    summary: &mut PendingRunsExecuted,
+) {
+    if run.paging_starts_at.is_some_and(|at| now < at) {
+        summary.skipped += 1;
         return;
     }
+    let existing_in_flight = level_in_flight(deps.cache, run_id_str).await;
+    let existing_page_start = existing_in_flight
+        .as_ref()
+        .and_then(|level| level.page_start.as_ref())
+        .and_then(|start| {
+            Some(PageStartMoment {
+                started_at: start.started_at,
+                start: PageStartKind::parse(&start.start)?,
+            })
+        });
+    let page_start = if let Some(ps) = existing_page_start {
+        ps
+    } else if run.status == "Waiting" {
+        PageStartMoment {
+            started_at: timing::get_due_moment(run.paging_starts_at, now),
+            start: PageStartKind::PageStarted,
+        }
+    } else if let Some(kept) = timing::take_run_page_start(deps.cache, run_id_str).await {
+        kept
+    } else if run.paging_started_early_reason.is_none()
+        && run.page_again_number <= 0
+        && run.triggered_by_user_id.is_none()
+        && !run.is_test_page
+        && run.record.is_some()
+    {
+        PageStartMoment {
+            started_at: timing::get_due_moment(Some(run.created_at), now),
+            start: PageStartKind::RecordCreated,
+        }
+    } else {
+        PageStartMoment {
+            started_at: timing::get_due_moment(run.paging_starts_at, now),
+            start: PageStartKind::PageStarted,
+        }
+    };
+    let clock = Arc::new(ManualClock::new(now));
+    let engine = EscalationEngine::new(
+        Arc::clone(&deps.oncall_store),
+        Arc::clone(&deps.dispatcher),
+        clock,
+    );
+    let in_flight = LevelInFlight {
+        rule_id: run
+            .last_executed_rule_id
+            .map(|u| u.to_string())
+            .unwrap_or_default(),
+        started_at: now,
+        heartbeat_at: now,
+        stopped: false,
+        first_user_ids: existing_in_flight
+            .as_ref()
+            .map(|l| l.first_user_ids.clone())
+            .unwrap_or_default(),
+        scheduled_send: None,
+        page_start: Some(PageStart {
+            started_at: page_start.started_at,
+            start: page_start.start.as_str().to_string(),
+        }),
+        page_again: existing_in_flight.and_then(|l| l.page_again),
+    };
+    keep_level_in_flight(deps.cache, run_id_str, &in_flight).await;
 
-    // 4. Handle `Executing` runs.
-    let existing_in_flight = level_in_flight(deps.cache, &run_id_str).await;
+    let outcome_res = if run.status == "Waiting" {
+        let res =
+            timing::run_in_page_start(page_start, engine.wake_waiting_execution(run_id_str)).await;
+        if is_ai_held && matches!(&res, Ok(outcome) if outcome.claimed) {
+            if let Err(err) = sqlx::query(
+                r#"UPDATE "OnCallDutyPolicyExecutionLog"
+                   SET "aiHoldOutcome" = $2,
+                       "updatedAt" = now()
+                   WHERE "_id" = $1
+                     AND "aiHoldOutcome" = $3
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(run.id)
+            .bind(AI_HOLD_TIME_RAN_OUT)
+            .bind(AI_HOLD_HOLDING)
+            .execute(deps.pool)
+            .await
+            {
+                tracing::error!(
+                    run_id = %run.id,
+                    error = %err,
+                    "Failed marking aiHoldOutcome='TimeRanOut' when waking held execution"
+                );
+            }
+        }
+        res
+    } else {
+        // Atomically claim Scheduled -> Executing, then advance first level immediately.
+        match promote_scheduled_to_executing(deps.pool, run.id).await {
+            Ok(true) => {
+                deps.oncall_store
+                    .tell_run_feed(run_id_str, RunFeedNews::ScheduledRunStarted)
+                    .await;
+                if run.last_executed_rule_id.is_none()
+                    && run.page_again_number <= 0
+                    && !run.is_test_page
+                    && run.on_call_duty_policy_id.is_some()
+                {
+                    deps.oncall_store
+                        .recover_started_feed_entry_for_escalation(run_id_str)
+                        .await;
+                }
+                timing::run_in_page_start(
+                    page_start,
+                    engine.advance_execution(run_id_str, None, true),
+                )
+                .await
+            }
+            Ok(false) => {
+                forget_level_in_flight(deps.cache, run_id_str).await;
+                summary.skipped += 1;
+                return;
+            }
+            Err(err) => Err(err),
+        }
+    };
+
+    record_advance_outcome(deps, run.id, &in_flight, now, outcome_res, summary).await;
+}
+
+async fn advance_executing_run(
+    deps: &ExecutePendingDeps<'_>,
+    run: &PendingRunRow,
+    run_id_str: &str,
+    now: DateTime<Utc>,
+    summary: &mut PendingRunsExecuted,
+) {
+    let existing_in_flight = level_in_flight(deps.cache, run_id_str).await;
     if let Some(existing) = &existing_in_flight {
         if !existing.stopped
             && (now - existing.heartbeat_at) < Duration::minutes(IN_FLIGHT_HEARTBEAT_WINDOW_MINUTES)
@@ -847,7 +804,7 @@ async fn process_pending_run(
         }),
         page_again: None,
     };
-    keep_level_in_flight(deps.cache, &run_id_str, &in_flight).await;
+    keep_level_in_flight(deps.cache, run_id_str, &in_flight).await;
 
     // A run handed over to its escalation before Level 1 ever started (e.g. after a server stop
     // or a start failure) ensures its "started" feed entry exists before Level 1 pages
@@ -858,7 +815,7 @@ async fn process_pending_run(
         && run.on_call_duty_policy_id.is_some()
     {
         deps.oncall_store
-            .recover_started_feed_entry_for_escalation(&run_id_str)
+            .recover_started_feed_entry_for_escalation(run_id_str)
             .await;
     }
 
@@ -869,13 +826,86 @@ async fn process_pending_run(
         clock,
     );
     let outcome_res = if let Some(ps) = preserved_page_start {
-        timing::run_in_page_start(ps, engine.advance_execution(&run_id_str, None, false)).await
+        timing::run_in_page_start(ps, engine.advance_execution(run_id_str, None, false)).await
     } else if let Some(ss) = scheduled_send {
-        timing::run_as_scheduled_send(ss, engine.advance_execution(&run_id_str, None, false)).await
+        timing::run_as_scheduled_send(ss, engine.advance_execution(run_id_str, None, false)).await
     } else {
-        engine.advance_execution(&run_id_str, None, false).await
+        engine.advance_execution(run_id_str, None, false).await
     };
     record_advance_outcome(deps, run.id, &in_flight, now, outcome_res, summary).await;
+}
+
+async fn process_pending_run(
+    deps: &ExecutePendingDeps<'_>,
+    run: &PendingRunRow,
+    pending_started_feed: Option<&StartedFeedPending>,
+    now: DateTime<Utc>,
+    summary: &mut PendingRunsExecuted,
+) {
+    let run_id_str = run.id.to_string();
+
+    // Retry any missing "started" or "waiting" feed entry before advancing or ending the run
+    // (`ExecutePendingExecutions.workOnRun`, `#13627`). Never fails paging.
+    if let Some(pending) = pending_started_feed {
+        deps.oncall_store
+            .recover_pending_initial_feed_entry(&run_id_str, pending)
+            .await;
+    }
+
+    let is_ai_held = run.ai_hold_outcome.as_deref() == Some(AI_HOLD_HOLDING);
+
+    // 1. Deleted or archived policy stops paging immediately (`#14406` Finding 1).
+    if run.policy_is_deleted || run.policy_is_archived {
+        stop_deleted_or_archived_policy_run(deps, run, &run_id_str, is_ai_held, summary).await;
+        return;
+    }
+
+    // 2. Check underlying record state (for non-test runs).
+    if check_pending_run_record_state(deps, run, is_ai_held, summary).await {
+        return;
+    }
+
+    // 2b. Unanswered test pages (both policy and direct-person test pages where
+    //     `onCallDutyPolicyId IS NULL`) end cleanly after 15 minutes (`#14414` Finding 4i).
+    if run.is_test_page && (now - run.created_at) >= Duration::minutes(TEST_PAGE_TIMEOUT_MINUTES) {
+        let msg = "Test ended: nobody acknowledged it within 15 minutes.";
+        if finish_handled_run(deps, run, msg, AiHoldOutcomeUpdate::Keep, summary).await {
+            return;
+        }
+    }
+
+    // A direct page - people, a team or a schedule paged with no policy behind the page - has
+    // no escalation rules to go through and none to look up: it paged everybody when it
+    // started, and ends once their pages are over and it has waited for somebody to acknowledge.
+    // A test page with no policy is ended above, once its answer window is over.
+    if run.on_call_duty_policy_id.is_none() {
+        if run.status == "Executing" && !run.is_test_page {
+            end_direct_page_if_its_pages_are_over(deps, run, now, summary).await;
+        } else {
+            summary.skipped += 1;
+        }
+        return;
+    }
+
+    // Respect per-run transient step retry backoff (`onRunStepFailed`, `#14414` Finding 2).
+    let fk = run_failure_key(run.id);
+    if let Ok(Some(raw)) = deps.cache.get(&fk).await {
+        if let Ok(backoff) = serde_json::from_str::<RunStepFailureBackoff>(&raw) {
+            if now.timestamp_millis() < backoff.retry_at_ms {
+                summary.skipped += 1;
+                return;
+            }
+        }
+    }
+
+    // 3. Handle `Waiting` and due `Scheduled` runs.
+    if run.status == "Waiting" || run.status == "Scheduled" {
+        advance_waiting_or_scheduled_run(deps, run, &run_id_str, is_ai_held, now, summary).await;
+        return;
+    }
+
+    // 4. Handle `Executing` runs.
+    advance_executing_run(deps, run, &run_id_str, now, summary).await;
 }
 
 enum AiHoldOutcomeUpdate {
