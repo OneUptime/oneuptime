@@ -25,8 +25,7 @@ use crate::state::{
 };
 use crate::telemetry_reads::service_filter_of;
 use crate::unserved::{
-    first_refusal, refusing, refusing_actions, refusing_each, Check, Holding, Model, Permissions,
-    Unserved,
+    first_refusal, refusing, refusing_actions, Check, Holding, Model, Permissions, Unserved,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
@@ -581,11 +580,14 @@ pub fn validate_narrowing_series_labels(
 pub fn routes() -> Router<Arc<PlatformDomainState>> {
     Router::new()
         // -- DetectionRuleAPI --
-        .merge(refusing_each(
-            "/detection-rule",
-            MethodFilter::POST,
-            &DETECTION_RULE_ACTIONS,
-        ))
+        .route(
+            "/detection-rule/draft-with-ai",
+            post(crate::detection_rule_draft::post_draft_with_ai),
+        )
+        .route(
+            "/detection-rule/retrohunt",
+            post(crate::detection_rule_retrohunt::post_retrohunt),
+        )
         .route(
             "/detection-rule/retention",
             post(crate::detection_rule_routes::post_retention),
@@ -742,14 +744,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         // -- SecurityWatchlistAPI --
         .merge(crate::security_watchlists::routes::routes())
         // -- SecurityAttackCampaignAPI --
-        .route(
-            "/security-event/attack-campaigns",
-            refusing(MethodFilter::POST, &ATTACK_CAMPAIGNS),
-        )
-        .route(
-            "/security-event/attack-campaigns/{action}",
-            refusing_actions(MethodFilter::POST, &ATTACK_CAMPAIGN_ACTIONS),
-        )
+        .merge(crate::security_attack_campaigns::routes())
         // -- Security Block / Policy / Connections --
         .route(
             "/security-automatic-response-policy/overview",
@@ -3518,43 +3513,6 @@ const SECURITY_EVENT_READER: &[Check] = &[
     Check::Permitted(SECURITY_EVENT_READ, READ_EVENTS_REFUSED),
 ];
 
-/// `DetectionRuleAPI`'s routes: a signed-in member who may use the rules,
-/// and, to run them over events, read those events.
-static DETECTION_RULE_ACTIONS: [(&str, Unserved); 2] = [
-    (
-        "draft-with-ai",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::Member,
-                Check::CanCreate(
-                    "DetectionRule",
-                    "Drafting a detection rule takes a role that can create detection rules.",
-                ),
-            ],
-            "Drafting a detection rule with OneUptime AI is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "retrohunt",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::Member,
-                Check::CanRead(
-                    "DetectionRule",
-                    "Running a rule on past events takes a role that can read detection rules.",
-                ),
-                Check::Permitted(
-                    SECURITY_EVENT_READ,
-                    "Running a rule on past events takes a role that can read security events.",
-                ),
-            ],
-            "Running a rule on past events is not served by this OneUptime server yet.",
-        ),
-    ),
-];
-
 /// `SecurityCaseAPI`'s reads of the events around a case or a resource:
 /// `/entity-activity`, `/connections`, `/connections/telemetry`,
 /// `/resource-security` and `/resource-security-scope`.
@@ -3659,39 +3617,6 @@ static SECURITY_CASE_CONTEXT_ACTIONS: [(&str, Unserved); 3] = [
         "matches",
         Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED),
     ),
-];
-
-/// What attack campaigns are refused with here.
-const ATTACK_CAMPAIGNS_NOT_SERVED: &str =
-    "Attack campaigns are not served by this OneUptime server yet.";
-
-/// `SecurityAttackCampaignAPI`'s list: a reader of security events.
-static ATTACK_CAMPAIGNS: Unserved =
-    Unserved::thrown(SECURITY_EVENT_READER, ATTACK_CAMPAIGNS_NOT_SERVED);
-
-/// A reader of security events who may block: what a campaign's actions
-/// take (`readBlocker`).
-const CAMPAIGN_BLOCKER: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-        Check::Permitted(SECURITY_EVENT_READ, READ_EVENTS_REFUSED),
-        Check::CanCreate(
-            "SecurityBlock",
-            "Blocking or challenging a campaign takes a role that can block addresses: Security Member, Security Admin, Project Admin or Project Owner.",
-        ),
-    ],
-    ATTACK_CAMPAIGNS_NOT_SERVED,
-);
-
-/// A campaign's actions.
-static ATTACK_CAMPAIGN_ACTIONS: [(&str, Unserved); 5] = [
-    ("block-check", CAMPAIGN_BLOCKER),
-    ("block", CAMPAIGN_BLOCKER),
-    ("network-check", CAMPAIGN_BLOCKER),
-    ("network-challenge", CAMPAIGN_BLOCKER),
-    ("of-case-address", CAMPAIGN_BLOCKER),
 ];
 
 /// `SecurityBlockCloudWafAPI`'s routes, each of which may change where the
