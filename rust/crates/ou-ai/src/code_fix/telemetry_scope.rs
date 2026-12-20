@@ -18,23 +18,26 @@
 //! or the agent finds lands on a pull request, where far more people read it than the
 //! project's owners and admins (Node's `LlmConversationPrivacy`).
 //!
-//! Ported so far: the services a repository serves
-//! ([`TelemetryScope::find_repository_services`]), which production reviews read. What a
-//! code-fix run's telemetry tools are offered of them (Node's `readRun`, `getOffer`, and the
-//! readers of the pull request a run writes, #9576) is not: `get-telemetry-tools` and
-//! `run-telemetry-tool` do not hold their reads to a scope yet (#14464).
+//! Ported: the services a repository serves ([`TelemetryScope::find_repository_services`]), which
+//! production reviews read, and what a code-fix run's telemetry tools are offered of them
+//! ([`TelemetryScope::get_offer`], with the pull request's read audience, #9576, #14464).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::iter::once;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_code_host::task_type::CodeFixTaskType;
-use ou_db_pg::{DbError, PgService};
+use ou_db_pg::read_audience::{kind_name, ReadAudience};
+use ou_db_pg::read_audience_reader::{
+    read_named, read_narrowing_permissions, read_readable_ids, ReadAudienceSubject,
+};
+use ou_db_pg::{find_table, DbError, PgService};
 use ou_telemetry::source_maps::max_bytes_per_resolve;
+use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use tokio::sync::OnceCell;
@@ -48,7 +51,16 @@ use crate::code_task::readiness::{
 use crate::code_task::stack_repository::{candidate_paths, match_of, IndexedFiles};
 use crate::code_task::RepositoryReaders;
 use crate::stack_frame_enricher::{enrich, enrich_batch, EnrichInput};
+use crate::store::AiRunRecord;
 use crate::untrusted_line;
+
+/// The recipes production telemetry is offered to (`CODE_AGENT_TELEMETRY_TASK_TYPES`).
+pub const CODE_AGENT_TELEMETRY_TASK_TYPES: [CodeFixTaskType; 4] = [
+    CodeFixTaskType::GitHubPullRequestReview,
+    CodeFixTaskType::FixException,
+    CodeFixTaskType::FixPerformance,
+    CodeFixTaskType::FixFromIncident,
+];
 
 /// How far back a service's exception groups count among its facts
 /// (`SCOPE_EXCEPTION_LOOKBACK_DAYS`).
@@ -70,6 +82,78 @@ pub const MAX_SCOPED_SERVICE_NAME_LENGTH: usize = 100;
 
 /// How long a worked-out scope is kept before it is worked out again (`SCOPE_CACHE_TTL_MS`).
 pub const SCOPE_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// The most runs whose scope is kept at once (`MAX_CACHED_SCOPES`).
+const MAX_CACHED_SCOPES: usize = 500;
+
+/// What a code-fix run's production telemetry tools may read (`CodeAgentScope`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeAgentScope {
+    pub project_id: Uuid,
+    pub ai_run_id: Uuid,
+    pub task_type: CodeFixTaskType,
+    pub code_repository_id: Uuid,
+    /// `"acme/checkout"`, as the repository's page names it.
+    pub repository_full_name: String,
+    pub services: Vec<ScopedService>,
+    /// Who reads what the run writes - a pull request, read by whoever reads the repository
+    /// (`readAudienceOfRun`, #9576): every read the agent makes is narrowed by it.
+    pub read_audience: Option<ReadAudience>,
+}
+
+/// What a run is offered: its scope, or - for a run that may ask but has nothing to read -
+/// why not (`CodeAgentTelemetryOffer`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodeAgentTelemetryOffer {
+    Scoped(CodeAgentScope),
+    Refused(String),
+}
+
+/// The validated running code-fix run that every telemetry request reads
+/// (`CodeAgentTelemetryRun`).
+#[derive(Debug, Clone)]
+pub struct CodeAgentTelemetryRun {
+    pub run: AiRunRecord,
+    pub run_id: Uuid,
+    pub project_id: Uuid,
+    pub task_type: CodeFixTaskType,
+}
+
+#[derive(Debug, Default)]
+struct OfferCache {
+    entries: HashMap<String, (CodeAgentTelemetryOffer, Instant)>,
+    order: VecDeque<String>,
+}
+
+impl OfferCache {
+    fn get(&self, key: &str, now: Instant) -> Option<CodeAgentTelemetryOffer> {
+        self.entries
+            .get(key)
+            .filter(|(_, expires_at)| *expires_at > now)
+            .map(|(offer, _)| offer.clone())
+    }
+
+    fn insert(&mut self, key: String, offer: CodeAgentTelemetryOffer, now: Instant) {
+        self.entries.retain(|_, (_, expires_at)| *expires_at > now);
+        self.order.retain(|k| self.entries.contains_key(k));
+        while self.entries.len() >= MAX_CACHED_SCOPES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        if !self.entries.contains_key(&key) {
+            self.order.push_back(key.clone());
+        }
+        self.entries.insert(key, (offer, now + SCOPE_CACHE_TTL));
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+}
 
 /// The providers of the company AI tools, whose people's chats only owners and admins read
 /// unless a connection lets everyone (`LlmConnectionKind.CompanyTool`).
@@ -367,6 +451,7 @@ pub struct TelemetryScope {
     db: Arc<PgService>,
     pool: PgPool,
     readers: Option<RepositoryReaders>,
+    offer_cache: Arc<Mutex<OfferCache>>,
 }
 
 /// Nothing of the stores is printed.
@@ -475,7 +560,288 @@ impl TelemetryScope {
             db,
             pool,
             readers: None,
+            offer_cache: Arc::new(Mutex::new(OfferCache::default())),
         }
+    }
+
+    /// Forgets every cached run offer (tests).
+    pub fn clear_cache(&self) {
+        self.offer_cache.lock().clear();
+    }
+
+    /// The `PgService` used for audience-narrowed database reads.
+    pub(crate) fn db(&self) -> &Arc<PgService> {
+        &self.db
+    }
+
+    /// What a validated running code-fix run is offered (`CodeAgentTelemetryScope.getOffer`):
+    /// its scope, worked out once and cached for [`SCOPE_CACHE_TTL`] per `(run_id, repo_id)`,
+    /// or why it is offered nothing.
+    pub async fn get_offer(
+        &self,
+        telemetry_run: &CodeAgentTelemetryRun,
+    ) -> Result<CodeAgentTelemetryOffer, DbError> {
+        let repo_part = telemetry_run
+            .run
+            .code_repository_id
+            .as_deref()
+            .map(|id| id.trim().to_lowercase())
+            .unwrap_or_default();
+        let key = format!("{}:{repo_part}", telemetry_run.run_id);
+        let now = Instant::now();
+        if let Some(cached) = self.offer_cache.lock().get(&key, now) {
+            return Ok(cached);
+        }
+        let offer = self.work_out_offer(telemetry_run).await?;
+        self.offer_cache.lock().insert(key, offer.clone(), now);
+        Ok(offer)
+    }
+
+    async fn work_out_offer(
+        &self,
+        telemetry_run: &CodeAgentTelemetryRun,
+    ) -> Result<CodeAgentTelemetryOffer, DbError> {
+        let project_id = telemetry_run.project_id;
+        let task_type = telemetry_run.task_type;
+        let run = &telemetry_run.run;
+
+        if !CODE_AGENT_TELEMETRY_TASK_TYPES.contains(&task_type) {
+            return Ok(CodeAgentTelemetryOffer::Refused(
+                "Production telemetry is offered to reviews and to fixes of an exception, a slow trace or an incident, and this task is none of them."
+                    .to_string(),
+            ));
+        }
+
+        let Some(code_repository_id) = run
+            .code_repository_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id.trim()).ok())
+        else {
+            return Ok(CodeAgentTelemetryOffer::Refused(
+                "This task works in no repository OneUptime knows, so there are no services whose telemetry it may read."
+                    .to_string(),
+            ));
+        };
+
+        let subject = ScopeSubject {
+            task_type,
+            telemetry_exception_id: run
+                .triggered_by_telemetry_exception_id
+                .as_deref()
+                .and_then(|id| Uuid::parse_str(id.trim()).ok()),
+            task_context: run.task_context.clone().unwrap_or(Value::Null),
+        };
+        let found = self
+            .find_repository_services(project_id, code_repository_id, Some(&subject))
+            .await?;
+
+        let Some(repository) = found
+            .repository
+            .filter(|_| found.gap != Some(RepositoryServicesGap::RepositoryNotConnected))
+        else {
+            return Ok(CodeAgentTelemetryOffer::Refused(
+                "This task's repository is no longer connected to the project through the GitHub App, so OneUptime cannot tell which services it serves."
+                    .to_string(),
+            ));
+        };
+
+        let read_audience = self
+            .read_audience_of_run(project_id, run, task_type, &found.services)
+            .await?;
+        let services = if found.gap == Some(RepositoryServicesGap::NoServiceMapped) {
+            Vec::new()
+        } else {
+            self.keep_services_everyone_may_read(&found.services, &read_audience)
+                .await?
+        };
+
+        if services.is_empty() {
+            return Ok(CodeAgentTelemetryOffer::Refused(format!(
+                "No service of this project whose telemetry a pull request may show maps to {}/{}: none of their recent stack traces runs through its files, none is named like it, and the project has other repositories. There is no production telemetry to read for it.",
+                repository.organization_name, repository.repository_name
+            )));
+        }
+
+        tracing::debug!(
+            run_id = %telemetry_run.run_id,
+            services = services.len(),
+            repository = format!("{}/{}", repository.organization_name, repository.repository_name),
+            "Production telemetry scope resolved"
+        );
+
+        Ok(CodeAgentTelemetryOffer::Scoped(CodeAgentScope {
+            project_id,
+            ai_run_id: telemetry_run.run_id,
+            task_type,
+            code_repository_id: repository.id,
+            repository_full_name: format!(
+                "{}/{}",
+                repository.organization_name, repository.repository_name
+            ),
+            services,
+            read_audience: Some(read_audience),
+        }))
+    }
+
+    /// Who reads what a fix writes (`readAudienceOfRun`, #9576): whoever reads the repository,
+    /// inside the project's roles or not.
+    pub async fn read_audience_of_run(
+        &self,
+        project_id: Uuid,
+        run: &AiRunRecord,
+        task_type: CodeFixTaskType,
+        services: &[ScopedService],
+    ) -> Result<ReadAudience, DbError> {
+        let narrowing = read_narrowing_permissions(&self.pool, project_id).await?;
+        let mut audience = ReadAudience {
+            project_id,
+            owned_only_permissions: narrowing.owned_only_permissions,
+            labelled_permissions: narrowing.labelled_permissions,
+            named: BTreeMap::new(),
+            telemetry_blocked_ids: Vec::new(),
+        };
+        if audience.narrows_nobody() {
+            return Ok(audience);
+        }
+        audience.named = self
+            .read_named_by_task(project_id, run, task_type, services)
+            .await;
+        Ok(audience)
+    }
+
+    /// Of the services a repository serves, those a pull request may show
+    /// (`keepServicesEveryoneMayRead`).
+    pub async fn keep_services_everyone_may_read(
+        &self,
+        services: &[ScopedService],
+        read_audience: &ReadAudience,
+    ) -> Result<Vec<ScopedService>, DbError> {
+        if services.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = services
+            .iter()
+            .map(|service| service.id.to_string())
+            .collect();
+        let readable = read_readable_ids(&self.db, "Service", &ids, read_audience).await?;
+        Ok(services
+            .iter()
+            .filter(|service| readable.contains(&service.id.to_string().to_lowercase()))
+            .cloned()
+            .collect())
+    }
+
+    async fn read_named_by_task(
+        &self,
+        project_id: Uuid,
+        run: &AiRunRecord,
+        task_type: CodeFixTaskType,
+        services: &[ScopedService],
+    ) -> BTreeMap<String, Vec<String>> {
+        let incident_id = run
+            .triggered_by_incident_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id.trim()).ok());
+        let alert_id = if incident_id.is_some() {
+            None
+        } else {
+            run.triggered_by_alert_id
+                .as_deref()
+                .and_then(|id| Uuid::parse_str(id.trim()).ok())
+        };
+        let mut named = if incident_id.is_some() || alert_id.is_some() {
+            let subject = ReadAudienceSubject {
+                project_id,
+                incident_id,
+                alert_id,
+                ..ReadAudienceSubject::default()
+            };
+            match read_named(&self.pool, &subject).await {
+                Ok(found) => found,
+                Err(error) => {
+                    tracing::debug!(
+                        run_id = %run.id,
+                        "Could not read what run is about: {error}"
+                    );
+                    BTreeMap::new()
+                }
+            }
+        } else {
+            BTreeMap::new()
+        };
+
+        let service_kind = find_table("Service").map(kind_name).unwrap_or("Service");
+        let mut service_ids: BTreeSet<String> = named
+            .get(service_kind)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        for id in self
+            .read_subject_service_ids(project_id, run, task_type, services)
+            .await
+        {
+            service_ids.insert(id);
+        }
+        named.insert(service_kind.to_string(), service_ids.into_iter().collect());
+        named
+    }
+
+    async fn read_subject_service_ids(
+        &self,
+        project_id: Uuid,
+        run: &AiRunRecord,
+        task_type: CodeFixTaskType,
+        services: &[ScopedService],
+    ) -> Vec<String> {
+        let mut ids: BTreeSet<String> = BTreeSet::new();
+        if task_type == CodeFixTaskType::FixException {
+            if let Some(exception_id) = run
+                .triggered_by_telemetry_exception_id
+                .as_deref()
+                .and_then(|id| Uuid::parse_str(id.trim()).ok())
+            {
+                match sqlx::query_scalar::<_, Option<Uuid>>(
+                    r#"SELECT "primaryEntityId" FROM "TelemetryException"
+                       WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+                       LIMIT 1"#,
+                )
+                .bind(exception_id)
+                .bind(project_id)
+                .fetch_optional(&self.pool)
+                .await
+                {
+                    Ok(Some(Some(service_id))) => {
+                        ids.insert(service_id.to_string().to_lowercase());
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::debug!(
+                            run_id = %run.id,
+                            "Could not read the services run is about: {error}"
+                        );
+                    }
+                }
+            }
+        }
+        if task_type == CodeFixTaskType::FixPerformance {
+            let service_name = run
+                .task_context
+                .as_ref()
+                .and_then(|ctx| ctx.get("serviceName"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase();
+            if !service_name.is_empty() {
+                for service in services {
+                    if service.name.trim().to_lowercase() == service_name {
+                        ids.insert(service.id.to_string().to_lowercase());
+                    }
+                }
+            }
+        }
+        ids.into_iter().collect()
     }
 
     /// Reads the repositories' files with `readers`, so the files a stack trace names map its

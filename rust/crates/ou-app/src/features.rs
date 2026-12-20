@@ -2580,6 +2580,15 @@ fn ai(
             context.datastores.postgres.clone(),
         ))),
     ));
+    // The code agent's production telemetry tools resolve which services a repository serves
+    // with the app's repository readers and read audience (#14464).
+    state_builder = state_builder.with_telemetry_scope(Arc::new(
+        ou_ai::code_fix::telemetry_scope::TelemetryScope::new(
+            context.database.service(),
+            context.datastores.postgres.clone(),
+        )
+        .with_readers(repository_readers(context)),
+    ));
     let pipeline_state = Arc::new(state_builder);
     let pipeline_wiring = vec![(
         "counts_wrong_agent_keys_together",
