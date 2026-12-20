@@ -4,6 +4,7 @@
 //! address the egress policy allows.
 
 use crate::client::causes;
+use crate::metrics::MeasuredRequestExt;
 use crate::proxy::ProxyConfig;
 use crate::ssrf::{SsrfError, SsrfPolicy};
 use crate::tls::trusting_process_roots;
@@ -152,7 +153,10 @@ impl GuardedClient {
             allowed_addresses(&self.policy, url.as_str(), bare).await?;
         }
         let request = self.client.request(method, url).headers(headers).body(body);
-        request.send().await.map_err(|err| NoAnswer::of(&err))
+        request
+            .send_measured()
+            .await
+            .map_err(|err| NoAnswer::of(&err))
     }
 }
 

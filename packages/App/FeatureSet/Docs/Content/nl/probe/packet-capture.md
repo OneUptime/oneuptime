@@ -51,10 +51,13 @@ Degene die de sonde beheert, zet captures aan waar de sonde draait: het dashboar
 | Hostnetwerk | Laat de sonde de eigen interfaces van de host zien, en een gespiegelde poort. Zonder hostnetwerk ziet de sonde alleen het netwerk van haar container. |
 | De capability `NET_RAW` | Laat tcpdump capturen. Docker geeft deze standaard. De Pod Security-standaard 'restricted' van Kubernetes haalt haar weg, dus voeg haar toe. |
 
+The official probe image runs as a non-root user (`65532`), whose effective capability set stays empty even when `NET_RAW` is granted. Run a probe that captures as root (`--user root` in Docker, `user: root` in Docker Compose, `securityContext.runAsUser: 0` in Kubernetes) so `tcpdump` inherits `NET_RAW`.
+
 :::tabs
 @tab Docker
 ```bash
 docker run --name oneuptime-probe --network host --restart unless-stopped \
+  --user root \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
@@ -69,6 +72,7 @@ services:
     image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
+    user: root
     cap_add:
       - NET_RAW
     environment:
@@ -99,6 +103,7 @@ spec:
         - name: oneuptime-probe
           image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
+            runAsUser: 0
             capabilities:
               add: ["NET_RAW"]
           env:
@@ -209,6 +214,8 @@ De sonde draait zonder `PROBE_PACKET_CAPTURE_ENABLED=true`. Start haar opnieuw m
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump kon de interface niet openen. Geef de container van de sonde de capability `NET_RAW`: `--cap-add NET_RAW` met Docker, `cap_add` met Docker Compose, `securityContext.capabilities.add` met Kubernetes.
+
+If the probe runs as the official image's default non-root user (`65532`), `NET_RAW` alone does not reach `tcpdump`'s effective capabilities: run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

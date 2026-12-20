@@ -12,6 +12,8 @@ use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::{ExceptionAssignmentNotice, UserNotificationService};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Utc};
+use futures::future::join_all;
+use ou_config::EnvSource;
 use ou_db_ch::{
     format_clickhouse_datetime, ChParamType, ParamOptions, QuerySettings, Statement,
     TimeoutOverflowMode,
@@ -30,6 +32,8 @@ const FORMER_FINGERPRINT_MIN_AGE_HOURS: i64 = 24;
 const RELATIONSHIP_TTL_DAYS: i64 = 30;
 const RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES: i64 = 15;
 const RECORDING_RULE_MAX_CATCHUP_MINUTES: i64 = 60;
+/// Default number of recording rules evaluated in parallel (`RECORDING_RULE_CONCURRENCY`, `#14693`).
+pub const DEFAULT_RECORDING_RULE_CONCURRENCY: usize = 8;
 const RECORDING_RULE_INSERT_BATCH: usize = 5000;
 const RECORDING_RULE_MAX_SERIES_PER_MINUTE: usize = 1000;
 const RECORDING_RULE_EXPR_MAX_DEPTH: usize = 32;
@@ -1854,10 +1858,30 @@ async fn evaluate_metric_or_trace_recording_rule(
     Ok((out, unit))
 }
 
+/// Reads `RECORDING_RULE_CONCURRENCY` (default `8`, minimum `1`, `#14693`).
+pub fn recording_rule_concurrency_from_env(env: &EnvSource) -> usize {
+    let mut warnings = Vec::new();
+    let parsed = env.parse_int(
+        "RECORDING_RULE_CONCURRENCY",
+        i64::try_from(DEFAULT_RECORDING_RULE_CONCURRENCY).unwrap_or(8),
+        Some(1),
+        None,
+        &mut warnings,
+    );
+    for warning in warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    usize::try_from(parsed)
+        .unwrap_or(DEFAULT_RECORDING_RULE_CONCURRENCY)
+        .max(1)
+}
+
 /// Evaluates enabled Log/Metric/Trace recording rules over 1-minute ClickHouse
 /// windows, claiming `computedUntil` via CAS (capped at 60m catch-up), writing
 /// derived `MetricItemV3` rows with valid `retentionDate`, registering output
 /// metric names in `"MetricType"`, and rolling back `computedUntil` on failure.
+/// Rules are evaluated in parallel chunks sized by `RECORDING_RULE_CONCURRENCY`
+/// (default `8`, `#14693`), stopping cleanly between chunks if `deadline` passes.
 async fn compute_recording_rules(
     deps: &ExecutorDeps,
     source: RecordingRuleSource,
@@ -1869,6 +1893,7 @@ async fn compute_recording_rules(
     let now = Utc::now();
     let window_end = DateTime::from_timestamp((now.timestamp() / 60) * 60, 0).unwrap_or(now);
     let table = source.pg_table();
+    let concurrency = recording_rule_concurrency_from_env(&deps.env);
 
     let select_sql = format!(
         r#"SELECT "_id", "projectId", "outputMetricName", "computedUntil", "definition"
@@ -1890,112 +1915,122 @@ async fn compute_recording_rules(
         return Ok(0);
     }
 
-    let mut processed = 0u64;
+    let mut rules = Vec::with_capacity(rows.len());
     for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
         let rule_id: Uuid = row.try_get("_id").map_err(failed)?;
         let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
         let output_name: String = row.try_get("outputMetricName").unwrap_or_default();
         let prev_until: Option<DateTime<Utc>> = row.try_get("computedUntil").ok().flatten();
         let def: Option<Value> = row.try_get("definition").ok().flatten();
+        rules.push((rule_id, project_id, output_name, prev_until, def));
+    }
 
-        let min_start = window_end - ChronoDuration::minutes(RECORDING_RULE_MAX_CATCHUP_MINUTES);
-        let window_start = prev_until
-            .map(|p| p.max(min_start))
-            .unwrap_or_else(|| window_end - ChronoDuration::minutes(1));
-        if window_start >= window_end {
-            continue;
+    let mut processed = 0u64;
+    for chunk in rules.chunks(concurrency) {
+        if deadline.has_passed() {
+            break;
         }
-
-        // CAS claim computedUntil -> window_end.
-        let claim_sql = format!(
-            r#"UPDATE "{table}"
-               SET "computedUntil" = $2, "updatedAt" = NOW()
-               WHERE "_id" = $1
-                 AND "deletedAt" IS NULL
-                 AND "computedUntil" IS NOT DISTINCT FROM $3"#
-        );
-        let claimed = sqlx::query(sqlx::AssertSqlSafe(claim_sql.as_str()))
-            .bind(rule_id)
-            .bind(window_end)
-            .bind(prev_until)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-        if claimed.rows_affected() == 0 {
-            continue;
+        let outcomes = join_all(chunk.iter().map(
+            |(rule_id, project_id, output_name, prev_until, def)| {
+                compute_single_recording_rule(
+                    deps,
+                    source,
+                    table,
+                    *rule_id,
+                    *project_id,
+                    output_name.as_str(),
+                    *prev_until,
+                    def.as_ref(),
+                    window_end,
+                )
+            },
+        ))
+        .await;
+        for outcome in outcomes {
+            if outcome? {
+                processed += 1;
+            }
         }
+    }
 
-        if let (Some(ref ch), false) = (&deps.clickhouse, output_name.trim().is_empty()) {
-            let retention_days = fetch_project_metric_retention_days(&deps.pool, project_id).await;
-            let eval_res = match source {
-                RecordingRuleSource::Logs => {
-                    evaluate_log_recording_rule(
-                        ch,
-                        project_id,
-                        rule_id,
-                        output_name.trim(),
-                        def.as_ref(),
-                        window_start,
-                        window_end,
-                        retention_days,
-                    )
-                    .await
-                }
-                RecordingRuleSource::Metrics | RecordingRuleSource::Traces => {
-                    evaluate_metric_or_trace_recording_rule(
-                        ch,
-                        source,
-                        project_id,
-                        rule_id,
-                        output_name.trim(),
-                        def.as_ref(),
-                        window_start,
-                        window_end,
-                        retention_days,
-                    )
-                    .await
-                }
-            };
+    Ok(processed)
+}
 
-            match eval_res {
-                Ok((metric_rows, unit)) => {
-                    if let Err(err) = insert_derived_metric_rows(ch, &metric_rows).await {
-                        tracing::warn!(rule_id = %rule_id, error = %err, "Recording rule write failed; rolling back watermark");
-                        let rb_sql = format!(
-                            r#"UPDATE "{table}" SET "computedUntil" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#
-                        );
-                        if let Err(rb_err) = sqlx::query(sqlx::AssertSqlSafe(rb_sql.as_str()))
-                            .bind(rule_id)
-                            .bind(prev_until)
-                            .execute(&deps.pool)
-                            .await
-                        {
-                            tracing::error!(
-                                rule_id = %rule_id,
-                                error = %rb_err,
-                                "Failed to roll back recording rule watermark after ClickHouse write error"
-                            );
-                        }
-                        continue;
-                    }
-                    if !metric_rows.is_empty() {
-                        ensure_metric_type_catalog_entries(
-                            &deps.pool,
-                            project_id,
-                            &[(
-                                output_name.trim(),
-                                Some("Derived metric computed by recording rule"),
-                                unit.as_deref(),
-                            )],
-                        )
-                        .await;
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(rule_id = %rule_id, error = %err, "Recording rule ClickHouse query failed; rolling back watermark");
+#[allow(clippy::too_many_arguments)]
+async fn compute_single_recording_rule(
+    deps: &ExecutorDeps,
+    source: RecordingRuleSource,
+    table: &str,
+    rule_id: Uuid,
+    project_id: Uuid,
+    output_name: &str,
+    prev_until: Option<DateTime<Utc>>,
+    def: Option<&Value>,
+    window_end: DateTime<Utc>,
+) -> Result<bool, HandlerError> {
+    let min_start = window_end - ChronoDuration::minutes(RECORDING_RULE_MAX_CATCHUP_MINUTES);
+    let window_start = prev_until
+        .map(|p| p.max(min_start))
+        .unwrap_or_else(|| window_end - ChronoDuration::minutes(1));
+    if window_start >= window_end {
+        return Ok(false);
+    }
+
+    // CAS claim computedUntil -> window_end.
+    let claim_sql = format!(
+        r#"UPDATE "{table}"
+           SET "computedUntil" = $2, "updatedAt" = NOW()
+           WHERE "_id" = $1
+             AND "deletedAt" IS NULL
+             AND "computedUntil" IS NOT DISTINCT FROM $3"#
+    );
+    let claimed = sqlx::query(sqlx::AssertSqlSafe(claim_sql.as_str()))
+        .bind(rule_id)
+        .bind(window_end)
+        .bind(prev_until)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+    if claimed.rows_affected() == 0 {
+        return Ok(false);
+    }
+
+    if let (Some(ref ch), false) = (&deps.clickhouse, output_name.trim().is_empty()) {
+        let retention_days = fetch_project_metric_retention_days(&deps.pool, project_id).await;
+        let eval_res = match source {
+            RecordingRuleSource::Logs => {
+                evaluate_log_recording_rule(
+                    ch,
+                    project_id,
+                    rule_id,
+                    output_name.trim(),
+                    def,
+                    window_start,
+                    window_end,
+                    retention_days,
+                )
+                .await
+            }
+            RecordingRuleSource::Metrics | RecordingRuleSource::Traces => {
+                evaluate_metric_or_trace_recording_rule(
+                    ch,
+                    source,
+                    project_id,
+                    rule_id,
+                    output_name.trim(),
+                    def,
+                    window_start,
+                    window_end,
+                    retention_days,
+                )
+                .await
+            }
+        };
+
+        match eval_res {
+            Ok((metric_rows, unit)) => {
+                if let Err(err) = insert_derived_metric_rows(ch, &metric_rows).await {
+                    tracing::warn!(rule_id = %rule_id, error = %err, "Recording rule write failed; rolling back watermark");
                     let rb_sql = format!(
                         r#"UPDATE "{table}" SET "computedUntil" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#
                     );
@@ -2008,18 +2043,47 @@ async fn compute_recording_rules(
                         tracing::error!(
                             rule_id = %rule_id,
                             error = %rb_err,
-                            "Failed to roll back recording rule watermark after ClickHouse query error"
+                            "Failed to roll back recording rule watermark after ClickHouse write error"
                         );
                     }
-                    continue;
+                    return Ok(false);
+                }
+                if !metric_rows.is_empty() {
+                    ensure_metric_type_catalog_entries(
+                        &deps.pool,
+                        project_id,
+                        &[(
+                            output_name.trim(),
+                            Some("Derived metric computed by recording rule"),
+                            unit.as_deref(),
+                        )],
+                    )
+                    .await;
                 }
             }
+            Err(err) => {
+                tracing::warn!(rule_id = %rule_id, error = %err, "Recording rule ClickHouse query failed; rolling back watermark");
+                let rb_sql = format!(
+                    r#"UPDATE "{table}" SET "computedUntil" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#
+                );
+                if let Err(rb_err) = sqlx::query(sqlx::AssertSqlSafe(rb_sql.as_str()))
+                    .bind(rule_id)
+                    .bind(prev_until)
+                    .execute(&deps.pool)
+                    .await
+                {
+                    tracing::error!(
+                        rule_id = %rule_id,
+                        error = %rb_err,
+                        "Failed to roll back recording rule watermark after ClickHouse query error"
+                    );
+                }
+                return Ok(false);
+            }
         }
-
-        processed += 1;
     }
 
-    Ok(processed)
+    Ok(true)
 }
 
 /// `Rum:CleanupStaleResources` (`#14397` Finding 2): flips quiet `RumApplication`
@@ -3603,5 +3667,20 @@ mod tests {
                 | PaRetentionBucket::AllBut { months: 25, .. }
         )));
         Ok(())
+    }
+
+    #[test]
+    fn recording_rule_concurrency_defaults_to_8_and_enforces_min_1() {
+        let default_env = EnvSource::from_pairs(std::iter::empty::<(&str, &str)>());
+        assert_eq!(recording_rule_concurrency_from_env(&default_env), 8);
+
+        let custom_env = EnvSource::from_pairs([("RECORDING_RULE_CONCURRENCY", "4")]);
+        assert_eq!(recording_rule_concurrency_from_env(&custom_env), 4);
+
+        let zero_env = EnvSource::from_pairs([("RECORDING_RULE_CONCURRENCY", "0")]);
+        assert_eq!(recording_rule_concurrency_from_env(&zero_env), 8);
+
+        let invalid_env = EnvSource::from_pairs([("RECORDING_RULE_CONCURRENCY", "fast")]);
+        assert_eq!(recording_rule_concurrency_from_env(&invalid_env), 8);
     }
 }

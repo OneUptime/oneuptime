@@ -6,6 +6,7 @@ pub mod aws_credentials;
 pub mod aws_shared_config;
 pub mod aws_sts;
 pub mod blocked_projects;
+pub mod chat_ai;
 pub mod chat_members;
 pub mod credentials_checks;
 pub mod custom_channel;

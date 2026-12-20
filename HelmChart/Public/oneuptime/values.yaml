@@ -2120,12 +2120,13 @@ pgbouncer:
   # Close server connections idle longer than this (seconds).
   serverIdleTimeoutSeconds: 600
   # How long (seconds) a statement may wait in pgbouncer's queue for a free
-  # server connection before pgbouncer refuses it (query_wait_timeout), so no
-  # statement starts long after whoever sent it stopped waiting for it:
-  # pgbouncer does not cancel a statement still in its queue, and at its own
-  # default (120 s) such a statement started minutes after it was sent. 0 lets
-  # a statement wait for ever. See HelmChart/Docs/Postgres.md ("Statements
-  # queued in the pooler").
+  # server connection before pgbouncer refuses it (query_wait_timeout), so
+  # pgbouncer gives up on a queued statement before the app does: pgbouncer
+  # does not cancel a statement still in its queue, and at its own default
+  # (120 s) such a statement started long after the app had reported it failed.
+  # If you raise DATABASE_QUERY_TIMEOUT_MS, you may raise this with it - keep
+  # it a few seconds below. 0 lets a statement wait for ever. See
+  # HelmChart/Docs/Postgres.md ("Statements queued in the pooler").
   queryWaitTimeoutSeconds: 30
   # Startup parameters the app sends that pgbouncer must accept (otherwise it
   # rejects the connection with a FATAL "unsupported startup parameter"). The
@@ -2135,11 +2136,12 @@ pgbouncer:
   # pgbouncer ACCEPTS and IGNORES these — it does NOT forward them to the
   # backend, so those server-side GUCs are not applied through the pooler.
   #
-  # The app does not cut off a statement on its side (#15434): a statement
-  # runs until it ends or the backend's own timeouts end it, even one whose
-  # request went away - and it keeps its place in the lock queue meanwhile,
-  # which is how killed and scaled-down workers left orphaned statements
-  # holding a queue through the pooler during the row-lock convoy incident.
+  # The app's client-side query timeout (DATABASE_QUERY_TIMEOUT_MS) is NOT a
+  # substitute. The app cancels a statement it stops waiting for, and closes
+  # its connection - pgbouncer passes the cancel on to the server connection
+  # the statement runs on - but a cancel cannot reach a backend whose
+  # connection is lost, nor a statement still in pgbouncer's queue
+  # (queryWaitTimeoutSeconds above).
   # Server-side enforcement must therefore be set on the BACKEND — the chart
   # now ships lock_timeout in both postgresql.primary.configuration and
   # postgresOperator.cnpg.parameters. For an externalPostgres, set it yourself
@@ -2148,7 +2150,9 @@ pgbouncer:
   # it on the app's database role, to DATABASE_STATEMENT_TIMEOUT_MS (30 s by
   # default), e.g.
   # `ALTER ROLE "postgres" IN DATABASE "oneuptimedb" SET statement_timeout = '30s'`.
-  # See HelmChart/Docs/Postgres.md ("Statement timeout behind the pooler").
+  # Some writes are held back until a statement the app stopped waiting for
+  # could no longer land, and only this timeout bounds that. See
+  # HelmChart/Docs/Postgres.md ("Statement timeout behind the pooler").
   ignoreStartupParameters: "extra_float_digits,options,statement_timeout,idle_in_transaction_session_timeout,lock_timeout,idle_session_timeout"
   # TLS from pgbouncer to the Postgres backend. When fronting an externalPostgres
   # with ssl.enabled, this auto-defaults to "verify-full" when

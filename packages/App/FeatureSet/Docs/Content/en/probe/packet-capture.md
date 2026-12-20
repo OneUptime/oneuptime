@@ -51,10 +51,13 @@ Whoever runs the probe turns captures on where the probe runs: the dashboard can
 | Host networking | Lets the probe see the host's own interfaces, and a mirrored port. Without it, the probe sees only its container's network. |
 | The `NET_RAW` capability | Lets tcpdump capture. Docker grants it by default. Kubernetes' restricted Pod Security standard drops it, so add it. |
 
+The official probe image runs as a non-root user (`65532`), whose effective capability set stays empty even when `NET_RAW` is granted. Run a probe that captures as root (`--user root` in Docker, `user: root` in Docker Compose, `securityContext.runAsUser: 0` in Kubernetes) so `tcpdump` inherits `NET_RAW`.
+
 :::tabs
 @tab Docker
 ```bash
 docker run --name oneuptime-probe --network host --restart unless-stopped \
+  --user root \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
@@ -69,6 +72,7 @@ services:
     image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
+    user: root
     cap_add:
       - NET_RAW
     environment:
@@ -99,6 +103,7 @@ spec:
         - name: oneuptime-probe
           image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
+            runAsUser: 0
             capabilities:
               add: ["NET_RAW"]
           env:
@@ -209,6 +214,8 @@ The probe runs without `PROBE_PACKET_CAPTURE_ENABLED=true`. Restart it with the 
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump could not open the interface. Give the probe's container the `NET_RAW` capability: `--cap-add NET_RAW` with Docker, `cap_add` with Docker Compose, `securityContext.capabilities.add` with Kubernetes.
+
+If the probe runs as the official image's default non-root user (`65532`), `NET_RAW` alone does not reach `tcpdump`'s effective capabilities: run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

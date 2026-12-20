@@ -64,6 +64,9 @@ use ou_domain_platform::data_observability::reconciliation_compare::compare_all_
 use ou_domain_platform::security_case_pull_request_follower::{
     SecurityCasePullRequestFollower, FOLLOW_LINKED_PULL_REQUESTS_JOB,
 };
+use ou_domain_platform::security_case_step_checks::{
+    SecurityCaseStepCheckExecutor, CHECK_RESPONSE_STEPS_JOB, CHECK_RESPONSE_STEPS_NOW_JOB,
+};
 use ou_frontend_host::spa::ProductBrandingProvider;
 use ou_jobs::EnqueueJob;
 use ou_monitor::edge::KnownKeys;
@@ -303,6 +306,11 @@ pub async fn start_with_auth(
     )
     .with_clickhouse(composition.datastores.clickhouse.clone())
     .with_cache(Arc::clone(&cache))
+    .with_last_log_fence(ou_monitor::monitor_log::ProbeLastLogWriteFence::new(
+        Arc::clone(&cache),
+        composition.datastores.atomic_cache(),
+        ou_monitor::monitor_log::last_log_persist_interval(env),
+    ))
     .with_secret_values_hidden(key_secrets.clone());
     if let Some(emitter) = db_config.realtime_emitter.clone() {
         evaluator = evaluator.with_realtime_emitter(emitter);
@@ -486,6 +494,13 @@ pub async fn start_with_auth(
     // The pull requests people link to security cases and Data Security issues, followed on their
     // code hosts with the reader that checked them when they were linked; changes show at once.
     let worker_realtime = composition.database.emitters().realtime;
+    // Security case Response Plan step checks, notifying open case pages on CAS updates.
+    let step_check_executor: Arc<dyn DomainJobExecutor> = Arc::new(
+        SecurityCaseStepCheckExecutor::new(deps.clone())
+            .with_realtime(Arc::clone(&worker_realtime)),
+    );
+    executors.register_job(CHECK_RESPONSE_STEPS_JOB, Arc::clone(&step_check_executor));
+    executors.register_job(CHECK_RESPONSE_STEPS_NOW_JOB, step_check_executor);
     executors.register_job(
         FOLLOW_LINKED_PULL_REQUESTS_JOB,
         Arc::new(

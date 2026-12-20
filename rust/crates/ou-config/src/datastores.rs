@@ -374,6 +374,17 @@ impl MigrationLockSettings {
     }
 }
 
+/// How long a statement of the server may run before the client cancels it on
+/// PostgreSQL when `DATABASE_QUERY_TIMEOUT_MS` is unset: Node's
+/// `DATABASE_STATEMENT_TIMEOUT_MS + 5000` (so 35 s by default, letting
+/// PostgreSQL's own `statement_timeout` win first where it applies, #15434).
+pub const NODE_QUERY_TIMEOUT_SLACK_MS: u64 = 5_000;
+
+/// Default client-side PostgreSQL query timeout when both
+/// `DATABASE_STATEMENT_TIMEOUT_MS` and `DATABASE_QUERY_TIMEOUT_MS` are unset:
+/// Node's 35 s (`30_000 + 5_000`).
+pub const NODE_QUERY_TIMEOUT_MS: u64 = NODE_STATEMENT_TIMEOUT_MS + NODE_QUERY_TIMEOUT_SLACK_MS;
+
 /// How long a statement of the server waits for a lock when
 /// `DATABASE_LOCK_TIMEOUT_MS` is unset: Node's 3 s, the `lock_timeout` the
 /// PostgreSQL of Docker Compose and of the chart sets.
@@ -421,6 +432,9 @@ pub struct PostgresSessionSettings {
     /// `DATABASE_STATEMENT_TIMEOUT_MS`: `statement_timeout`; unset, Node's
     /// 30 s; 0, none.
     pub statement_timeout_ms: u64,
+    /// `DATABASE_QUERY_TIMEOUT_MS`: client-side per-statement cancel timeout
+    /// (#15434); unset, `statement_timeout_ms + 5000` (35 s); 0, none.
+    pub query_timeout_ms: u64,
     /// `DATABASE_LOCK_TIMEOUT_MS`: `lock_timeout`; unset, Node's 3 s; 0, none.
     pub lock_timeout_ms: u64,
     /// `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS`:
@@ -459,9 +473,13 @@ impl PostgresSessionSettings {
             let value = env.parse_int(key, -1, Some(0), None, warnings);
             u64::try_from(value).ok()
         };
+        let statement_timeout_ms =
+            read("DATABASE_STATEMENT_TIMEOUT_MS").unwrap_or(NODE_STATEMENT_TIMEOUT_MS);
+        let query_timeout_ms = read("DATABASE_QUERY_TIMEOUT_MS")
+            .unwrap_or_else(|| statement_timeout_ms.saturating_add(NODE_QUERY_TIMEOUT_SLACK_MS));
         Self {
-            statement_timeout_ms: read("DATABASE_STATEMENT_TIMEOUT_MS")
-                .unwrap_or(NODE_STATEMENT_TIMEOUT_MS),
+            statement_timeout_ms,
+            query_timeout_ms,
             lock_timeout_ms: read("DATABASE_LOCK_TIMEOUT_MS").unwrap_or(NODE_LOCK_TIMEOUT_MS),
             idle_in_transaction_session_timeout_ms: read("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS")
                 .unwrap_or(NODE_IDLE_IN_TRANSACTION_TIMEOUT_MS),
@@ -507,6 +525,12 @@ impl PostgresSessionSettings {
             options.push(("jit", "off".to_string()));
         }
         options
+    }
+
+    /// Client-side query timeout (`DATABASE_QUERY_TIMEOUT_MS`): `None` when `0`
+    /// (disabled), otherwise `Some(Duration::from_millis(query_timeout_ms))`.
+    pub fn query_timeout(&self) -> Option<std::time::Duration> {
+        (self.query_timeout_ms > 0).then(|| std::time::Duration::from_millis(self.query_timeout_ms))
     }
 }
 
@@ -860,6 +884,7 @@ mod tests {
     fn unset_session() -> PostgresSessionSettings {
         PostgresSessionSettings {
             statement_timeout_ms: 30_000,
+            query_timeout_ms: 35_000,
             lock_timeout_ms: 3_000,
             idle_in_transaction_session_timeout_ms: 60_000,
             idle_session_timeout_ms: 300_000,
@@ -892,6 +917,7 @@ mod tests {
         let empty = PostgresSessionSettings::from_env(
             &env(&[
                 ("DATABASE_STATEMENT_TIMEOUT_MS", ""),
+                ("DATABASE_QUERY_TIMEOUT_MS", ""),
                 ("DATABASE_LOCK_TIMEOUT_MS", ""),
                 ("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS", ""),
                 ("DATABASE_IDLE_SESSION_TIMEOUT_MS", ""),
@@ -903,6 +929,19 @@ mod tests {
             &mut warnings,
         );
         assert_eq!(empty, unset_session());
+        assert_eq!(
+            empty.query_timeout(),
+            Some(std::time::Duration::from_secs(35))
+        );
+        assert!(warnings.is_empty());
+
+        // When DATABASE_STATEMENT_TIMEOUT_MS is raised, unset DATABASE_QUERY_TIMEOUT_MS
+        // follows statement_timeout + 5 s (Node's `PostgresStatementTimeoutMs + 5000`).
+        let raised = PostgresSessionSettings::from_env(
+            &env(&[("DATABASE_STATEMENT_TIMEOUT_MS", "45000")]),
+            &mut warnings,
+        );
+        assert_eq!(raised.query_timeout_ms, 50_000);
         assert!(warnings.is_empty());
     }
 
@@ -912,6 +951,7 @@ mod tests {
         let session = PostgresSessionSettings::from_env(
             &env(&[
                 ("DATABASE_STATEMENT_TIMEOUT_MS", "0"),
+                ("DATABASE_QUERY_TIMEOUT_MS", "0"),
                 ("DATABASE_LOCK_TIMEOUT_MS", "0"),
                 ("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS", "0"),
                 ("DATABASE_IDLE_SESSION_TIMEOUT_MS", "0"),
@@ -923,10 +963,11 @@ mod tests {
             &mut warnings,
         );
         assert!(warnings.is_empty());
-        // No statement, lock, idle transaction or idle session limit, JIT as PostgreSQL
+        // No statement, query, lock, idle transaction or idle session limit, JIT as PostgreSQL
         // has it, the operating system's keepalive, and connections kept for
         // ever and at any age.
         assert!(session.startup_options().is_empty());
+        assert_eq!(session.query_timeout(), None);
         assert_eq!(session.idle_timeout_ms, Some(0));
         assert_eq!(session.max_lifetime_ms, Some(0));
     }

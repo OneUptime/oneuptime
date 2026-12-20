@@ -3,16 +3,18 @@
 //! own and Valkey stood in for by caches that fail, or wait, when told to.
 
 use async_trait::async_trait;
-use ou_cache::{CacheBackend, CacheError, LocalCacheBackend, PubSubBackend};
+use ou_cache::{CacheBackend, CacheError, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_telemetry::cache_generations::{
     is_shared_generation, new_generation_token, CacheGenerations, CACHE_GENERATIONS_CHANNEL,
-    DEFAULT_GENERATION, SHARED_READ_TTL, UNREACHABLE_GENERATION,
+    DEFAULT_GENERATION, PUBSUB_SHARED_READ_TTL, SHARED_READ_TTL, UNREACHABLE_GENERATION,
 };
 use ou_telemetry::ttl_cache::{CacheClock, ManualClock, SystemClock, TtlCache};
+use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::Notify;
+use tokio::sync::{mpsc, Notify};
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -499,4 +501,167 @@ fn a_token_is_made_as_nodes_new_token_makes_one() {
     assert_eq!(random.len(), 12);
     assert!(random.bytes().all(|b| b.is_ascii_hexdigit()));
     assert_ne!(token, new_generation_token());
+}
+
+/// Controllable Pub/Sub channel whose sender a test can send announcements on and drop to
+/// simulate a broken Valkey Pub/Sub connection.
+struct ControlledPubSub {
+    sender: Mutex<Option<mpsc::Sender<String>>>,
+}
+
+impl ControlledPubSub {
+    fn new() -> Self {
+        Self {
+            sender: Mutex::new(None),
+        }
+    }
+
+    async fn send(&self, payload: String) -> Result<(), String> {
+        let tx = self.sender.lock().clone().ok_or("no active subscriber")?;
+        tx.send(payload).await.map_err(|err| err.to_string())
+    }
+
+    fn disconnect(&self) {
+        self.sender.lock().take();
+    }
+}
+
+#[async_trait]
+impl PubSubBackend for ControlledPubSub {
+    async fn publish(&self, _channel: &str, payload: String) -> Result<(), CacheError> {
+        let tx = self.sender.lock().clone();
+        if let Some(tx) = tx {
+            let _ = tx.send(payload).await;
+        }
+        Ok(())
+    }
+
+    async fn subscribe(&self, _channel: &str) -> Result<mpsc::Receiver<String>, CacheError> {
+        let (tx, rx) = mpsc::channel(32);
+        *self.sender.lock() = Some(tx);
+        Ok(rx)
+    }
+}
+
+#[tokio::test]
+async fn while_subscribed_shared_generations_live_30s_hear_bumps_at_once_and_fall_back_on_disconnect(
+) -> TestResult {
+    let clock = ManualClock::new();
+    let valkey = TestValkey::new();
+    let pubsub = ControlledPubSub::new();
+    let gens = generations(Some(valkey.clone()), None, &clock);
+    let key = format!("{NAMESPACE}-k");
+    valkey.kept.set(&key, "before".into(), TTL).await?;
+
+    // Before subscribing, polling TTL is 1 s.
+    assert!(!gens.is_pubsub_subscribed());
+    assert_eq!(gens.effective_shared_read_ttl(), SHARED_READ_TTL);
+    assert_eq!(gens.get("k").await, "before.0");
+
+    // Change Valkey before subscribing; connecting Pub/Sub clears cached shared reads (`heardAgain`)
+    // so stale reads from before subscription are never stretched to 30 s.
+    valkey.kept.set(&key, "v1".into(), TTL).await?;
+    let listener = gens.listen_for_bumps(&pubsub).await?;
+    assert!(gens.is_pubsub_subscribed());
+    assert_eq!(gens.effective_shared_read_ttl(), PUBSUB_SHARED_READ_TTL);
+    assert_eq!(gens.get("k").await, "v1.0");
+
+    // While subscribed, an unannounced Valkey mutation is not re-read for 29 s (30 s TTL)...
+    valkey.kept.set(&key, "silent-v2".into(), TTL).await?;
+    clock.advance(Duration::from_secs(29));
+    assert_eq!(gens.get("k").await, "v1.0");
+
+    // ...but an announced cross-pod bump updates the tracked key immediately!
+    pubsub
+        .send(serde_json::json!([NAMESPACE, "k", "pushed-v3"]).to_string())
+        .await?;
+    // Untracked key announcement is ignored (no cache pollution).
+    pubsub
+        .send(serde_json::json!([NAMESPACE, "never-tracked", "ignored-token"]).to_string())
+        .await?;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while gens.get("k").await != "pushed-v3.0" {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    assert_eq!(gens.get("k").await, "pushed-v3.0");
+    assert_eq!(gens.get("never-tracked").await, "0.0");
+
+    // After 30 s + 1 ms, the pushed value expires and Valkey is re-read.
+    clock.advance(PUBSUB_SHARED_READ_TTL + Duration::from_millis(1));
+    assert_eq!(gens.get("k").await, "silent-v2.0");
+
+    // Dropping the Pub/Sub stream clears shared cache (`onDown`) and falls back to 1 s polling.
+    valkey.kept.set(&key, "after-drop".into(), TTL).await?;
+    pubsub.disconnect();
+    listener.await?;
+    assert!(!gens.is_pubsub_subscribed());
+    assert_eq!(gens.effective_shared_read_ttl(), SHARED_READ_TTL);
+    assert_eq!(gens.get("k").await, "after-drop.0");
+
+    // And subsequent reads use 1 s polling again.
+    valkey.kept.set(&key, "after-1s".into(), TTL).await?;
+    clock.advance(SHARED_READ_TTL + Duration::from_millis(1));
+    assert_eq!(gens.get("k").await, "after-1s.0");
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_valkey_cross_pod_bump_reaches_subscribed_reader_within_30s_window() -> TestResult {
+    let url = ou_testkit::or_skip!(ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)?);
+    let writer_valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let reader_valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let ns = format!("test-gen-pubsub-{}", Uuid::new_v4().simple());
+    let key = "project-alpha";
+    let shared_key = format!("{ns}-{key}");
+
+    let writer_clock = ManualClock::new();
+    let reader_clock = ManualClock::new();
+
+    let writer = CacheGenerations::new(
+        ns.clone(),
+        "test writer",
+        Duration::from_secs(60),
+        Some(writer_valkey.clone() as Arc<dyn CacheBackend>),
+        Some(writer_valkey.clone() as Arc<dyn PubSubBackend>),
+        writer_clock,
+    );
+    let reader = CacheGenerations::new(
+        ns.clone(),
+        "test reader",
+        Duration::from_secs(60),
+        Some(reader_valkey.clone() as Arc<dyn CacheBackend>),
+        None,
+        reader_clock.clone(),
+    );
+
+    let listener = reader.listen_for_bumps(reader_valkey.as_ref()).await?;
+    assert!(reader.is_pubsub_subscribed());
+    assert_eq!(reader.effective_shared_read_ttl(), PUBSUB_SHARED_READ_TTL);
+
+    // Prime reader cache with initial generation "0.0".
+    assert_eq!(reader.get(key).await, "0.0");
+
+    // Advance 15 s (still well inside the 30 s Pub/Sub TTL) and bump from another pod.
+    reader_clock.advance(Duration::from_secs(15));
+    writer.bump(&[key.to_string()]).await;
+    let expected_token = writer_valkey
+        .get(&shared_key)
+        .await?
+        .ok_or("writer should store generation token in Valkey")?;
+    let expected = format!("{expected_token}.0");
+
+    // Reader must learn the new token immediately via Valkey Pub/Sub without waiting 30 s.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while reader.get(key).await != expected {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    assert_eq!(reader.get(key).await, expected);
+
+    listener.abort();
+    let _ = writer_valkey.delete(&shared_key).await;
+    Ok(())
 }

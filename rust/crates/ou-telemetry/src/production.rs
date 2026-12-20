@@ -83,6 +83,9 @@ pub struct ProductionOtlpConfig {
     pub max_wire_bytes: usize,
     /// Decompressed body ceiling (defaults to [`MAX_DECOMPRESSED_OTLP_BODY_BYTES`]).
     pub max_decompressed_bytes: usize,
+    /// Per-pod ceiling on concurrent in-flight decoded telemetry bytes
+    /// (`TELEMETRY_DECODE_MAX_INFLIGHT_BYTES`, default 256 MiB).
+    pub decode_max_inflight_bytes: usize,
     /// Whether error logs extract exception rows (`TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED`).
     pub log_exception_extraction_enabled: bool,
     /// How long the inventories' metric mirrors leave a row whose identity did not
@@ -141,6 +144,8 @@ impl ProductionOtlpConfig {
             shedder_settings: QueueShedderSettings::default(),
             max_wire_bytes: MAX_OTLP_REQUEST_BYTES,
             max_decompressed_bytes: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
+            decode_max_inflight_bytes:
+                crate::decode_budget::DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES,
             log_exception_extraction_enabled: true,
             snapshot_throttle_ms: DEFAULT_INGEST_SNAPSHOT_THROTTLE_MS,
             openstack_stale_minutes: None,
@@ -176,6 +181,8 @@ impl ProductionOtlpConfig {
         );
         self.database_server_auto_create_budget =
             crate::auto_create_budget::database_server_auto_create_budget(env, &mut warnings);
+        self.decode_max_inflight_bytes =
+            crate::decode_budget::telemetry_decode_max_inflight_bytes(env, &mut warnings);
         for warning in &warnings {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }
@@ -336,6 +343,7 @@ pub fn build_production_otlp_router(
     let wal_writer = Arc::new(wal_writer);
     shedder.attach_wal_writer(Arc::clone(&wal_writer));
     set_log_exception_extraction_enabled(config.log_exception_extraction_enabled);
+    crate::decode_budget::configure(config.decode_max_inflight_bytes);
     snapshot_throttle::configure(config.snapshot_throttle_ms, config.valkey.clone());
     inventory_settings::configure(config.inventory_settings);
     crate::inventory::heartbeat::configure(config.valkey.clone());

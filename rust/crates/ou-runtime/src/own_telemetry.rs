@@ -625,7 +625,8 @@ impl OtlpResourceAttribute {
         }
     }
 
-    fn to_otlp_json(&self) -> Value {
+    /// Encodes this resource attribute as an OTLP/JSON `{ key, value }` object.
+    pub fn to_otlp_json(&self) -> Value {
         json!({ "key": self.key, "value": self.value.to_otlp_json() })
     }
 }

@@ -172,7 +172,7 @@ impl PgAuthResolver {
     /// admin.
     pub(super) async fn account_standing(&self, user_id: &str) -> Result<AccountStanding, DbError> {
         let key = user_id.to_lowercase();
-        let pool = self.pool.clone();
+        let timed_pool = self.timed_pool.clone();
         let id = user_id.to_string();
         self.accounts
             .get_or_load(
@@ -181,14 +181,20 @@ impl PgAuthResolver {
                 self.clock_fn(),
                 |_| Some(ACCOUNT_STANDING_TTL_MS),
                 async move {
-                    let row: Option<(bool, bool)> = sqlx::query_as(
-                        r#"SELECT "isBlocked", "isMasterAdmin" FROM "User"
-                        WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(id)
-                    .fetch_optional(&pool)
-                    .await
-                    .map_err(database_error)?;
+                    let row: Option<(bool, bool)> = timed_pool
+                        .execute_with(move |conn| {
+                            Box::pin(async move {
+                                sqlx::query_as(
+                                    r#"SELECT "isBlocked", "isMasterAdmin" FROM "User"
+                                    WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
+                                )
+                                .bind(id)
+                                .fetch_optional(conn)
+                                .await
+                            })
+                        })
+                        .await
+                        .map_err(database_error)?;
                     Ok(AccountStanding {
                         is_blocked: row.is_some_and(|(blocked, _)| blocked),
                         is_master_admin: row.is_some_and(|(_, admin)| admin),
@@ -202,7 +208,7 @@ impl PgAuthResolver {
     async fn is_session_live(&self, token: &SessionToken) -> Result<bool, DbError> {
         let key = token.session_id.to_lowercase();
         let user_key = token.user_id.to_lowercase();
-        let pool = self.pool.clone();
+        let timed_pool = self.timed_pool.clone();
         let id = key.clone();
         let standing = self
             .sessions
@@ -218,14 +224,20 @@ impl PgAuthResolver {
                     })
                 },
                 async move {
-                    let row: Option<(String, bool)> = sqlx::query_as(
-                        r#"SELECT "userId"::text, "isRevoked" FROM "UserSession"
-                        WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(id)
-                    .fetch_optional(&pool)
-                    .await
-                    .map_err(database_error)?;
+                    let row: Option<(String, bool)> = timed_pool
+                        .execute_with(move |conn| {
+                            Box::pin(async move {
+                                sqlx::query_as(
+                                    r#"SELECT "userId"::text, "isRevoked" FROM "UserSession"
+                                    WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
+                                )
+                                .bind(id)
+                                .fetch_optional(conn)
+                                .await
+                            })
+                        })
+                        .await
+                        .map_err(database_error)?;
                     Ok(SessionStanding {
                         is_live: row.as_ref().is_some_and(|(_, revoked)| !revoked),
                         user_key: row.map(|(user, _)| user.to_lowercase()).unwrap_or_default(),
@@ -243,7 +255,7 @@ impl PgAuthResolver {
         project_id: &str,
     ) -> Result<Option<ProjectAccess>, DbError> {
         let key = project_id.to_lowercase();
-        let pool = self.pool.clone();
+        let timed_pool = self.timed_pool.clone();
         let id = project_id.to_string();
         self.projects
             .get_or_load(
@@ -252,17 +264,23 @@ impl PgAuthResolver {
                 self.clock_fn(),
                 |access: &Option<ProjectAccess>| access.as_ref().map(|_| PROJECT_TTL_MS),
                 async move {
-                    let row: Option<ProjectRow> = sqlx::query_as(
-                        r#"SELECT "isBlocked", "requireSsoForLogin",
-                            "requireSsoWithSsoProviderId"::text,
-                            "paymentProviderPlanId", "paymentProviderSubscriptionStatus",
-                            "paymentProviderMeteredSubscriptionStatus"
-                        FROM "Project" WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(id)
-                    .fetch_optional(&pool)
-                    .await
-                    .map_err(database_error)?;
+                    let row: Option<ProjectRow> = timed_pool
+                        .execute_with(move |conn| {
+                            Box::pin(async move {
+                                sqlx::query_as(
+                                    r#"SELECT "isBlocked", "requireSsoForLogin",
+                                        "requireSsoWithSsoProviderId"::text,
+                                        "paymentProviderPlanId", "paymentProviderSubscriptionStatus",
+                                        "paymentProviderMeteredSubscriptionStatus"
+                                    FROM "Project" WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
+                                )
+                                .bind(id)
+                                .fetch_optional(conn)
+                                .await
+                            })
+                        })
+                        .await
+                        .map_err(database_error)?;
                     Ok(row.map(
                         |(blocked, sso, provider, plan, status, metered)| ProjectAccess {
                             is_blocked: blocked,
@@ -280,7 +298,7 @@ impl PgAuthResolver {
 
     /// `GlobalConfigService.getRequireSsoForLogin`: the server's own Require SSO to Sign In.
     pub(super) async fn global_require_sso(&self) -> Result<bool, DbError> {
-        let pool = self.pool.clone();
+        let timed_pool = self.timed_pool.clone();
         self.require_sso
             .get_or_load(
                 "global",
@@ -288,13 +306,19 @@ impl PgAuthResolver {
                 self.clock_fn(),
                 |_| Some(REQUIRE_SSO_TTL_MS),
                 async move {
-                    let flag: Option<Option<bool>> = sqlx::query_scalar(
-                        r#"SELECT "requireSsoForLogin" FROM "GlobalConfig" WHERE "deletedAt" IS NULL
-                        ORDER BY "createdAt" DESC, "_id" ASC LIMIT 1"#,
-                    )
-                    .fetch_optional(&pool)
-                    .await
-                    .map_err(database_error)?;
+                    let flag: Option<Option<bool>> = timed_pool
+                        .execute_with(|conn| {
+                            Box::pin(async move {
+                                sqlx::query_scalar(
+                                    r#"SELECT "requireSsoForLogin" FROM "GlobalConfig" WHERE "deletedAt" IS NULL
+                                    ORDER BY "createdAt" DESC, "_id" ASC LIMIT 1"#,
+                                )
+                                .fetch_optional(conn)
+                                .await
+                            })
+                        })
+                        .await
+                        .map_err(database_error)?;
                     Ok(flag.flatten().unwrap_or(false))
                 },
             )

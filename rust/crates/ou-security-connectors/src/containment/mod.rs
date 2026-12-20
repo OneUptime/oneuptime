@@ -1009,9 +1009,193 @@ pub async fn read_state(
     }
 }
 
+/// Reads back whether an account's password was reset and sessions ended without changing it
+/// (`SecurityPlaybookContainment.readAccountCredentials`, `#10347`).
+///
+/// # Errors
+///
+/// When the product cannot be read or is unsupported.
+pub async fn read_account_credentials(
+    settings: &ConnectorSettings,
+    value: &str,
+    since: DateTime<Utc>,
+    now: DateTime<Utc>,
+    transport: Arc<dyn ConnectorTransport>,
+) -> Result<Option<AccountFixFacts>, ConnectorError> {
+    let provider_label = product_name(settings.provider);
+    let trimmed = value.trim();
+    match settings.provider {
+        Provider::OktaSystemLog => {
+            let org_url = setting_text(&settings.config, "orgUrl");
+            let client = OktaResponseClient::new(
+                &org_url,
+                setting_text(&settings.secrets, "apiToken"),
+                transport,
+            )?;
+            let Some((user, password_changed_at)) = client.read_password_changed(trimmed).await?
+            else {
+                return Ok(None);
+            };
+            let sessions_ended_at = client.read_sessions_cleared_at(&user, since, now).await?;
+            Ok(Some(AccountFixFacts {
+                provider: provider_label,
+                can_tell_password: true,
+                password_changed_at,
+                sessions_ended_at,
+                has_mfa: None,
+                url: okta_user_url(&org_url, &user.id),
+            }))
+        }
+        Provider::MicrosoftEntraId => {
+            let cloud = {
+                let c = setting_text(&settings.config, "cloud");
+                if c.is_empty() {
+                    "public".to_owned()
+                } else {
+                    c
+                }
+            };
+            let client = EntraIdResponseClient::new(
+                setting_text(&settings.config, "tenantId"),
+                setting_text(&settings.config, "clientId"),
+                setting_text(&settings.secrets, "clientSecret"),
+                &cloud,
+                transport,
+            )?;
+            let Some(user) = client.find_user(trimmed).await? else {
+                return Ok(None);
+            };
+            let state = client.read_credential_state(&user).await?;
+            Ok(Some(AccountFixFacts {
+                provider: provider_label,
+                can_tell_password: true,
+                password_changed_at: state.password_changed_at,
+                sessions_ended_at: state.sessions_valid_from,
+                has_mfa: None,
+                url: entra_id_user_url(&cloud, &user.id),
+            }))
+        }
+        Provider::GoogleWorkspace => {
+            let client = GoogleWorkspaceResponseClient::new(
+                setting_text(&settings.secrets, "serviceAccountJson"),
+                setting_text(&settings.config, "adminEmail"),
+                transport,
+            );
+            let Some(user) = client.find_user(trimmed).await? else {
+                return Ok(None);
+            };
+            Ok(Some(AccountFixFacts {
+                provider: provider_label,
+                can_tell_password: false,
+                password_changed_at: None,
+                sessions_ended_at: None,
+                has_mfa: None,
+                url: Some(format!(
+                    "https://admin.google.com/ac/users/{}",
+                    encode_uri_component(&user.id)
+                )),
+            }))
+        }
+        _ => Err(ConnectorError::new(format!(
+            "OneUptime cannot read an account in {provider_label}."
+        ))),
+    }
+}
+
+/// Reads back whether an account has MFA set up without changing it
+/// (`SecurityPlaybookContainment.readAccountMfa`, `#10347`).
+///
+/// # Errors
+///
+/// When the product cannot be read or is unsupported.
+pub async fn read_account_mfa(
+    settings: &ConnectorSettings,
+    value: &str,
+    transport: Arc<dyn ConnectorTransport>,
+) -> Result<Option<AccountFixFacts>, ConnectorError> {
+    let provider_label = product_name(settings.provider);
+    let trimmed = value.trim();
+    match settings.provider {
+        Provider::OktaSystemLog => {
+            let org_url = setting_text(&settings.config, "orgUrl");
+            let client = OktaResponseClient::new(
+                &org_url,
+                setting_text(&settings.secrets, "apiToken"),
+                transport,
+            )?;
+            let Some(user) = client.find_user(trimmed).await? else {
+                return Ok(None);
+            };
+            let has_mfa = client.has_active_factor(&user).await?;
+            Ok(Some(AccountFixFacts {
+                provider: provider_label,
+                can_tell_password: false,
+                password_changed_at: None,
+                sessions_ended_at: None,
+                has_mfa: Some(has_mfa),
+                url: okta_user_url(&org_url, &user.id),
+            }))
+        }
+        Provider::MicrosoftEntraId => {
+            let cloud = {
+                let c = setting_text(&settings.config, "cloud");
+                if c.is_empty() {
+                    "public".to_owned()
+                } else {
+                    c
+                }
+            };
+            let client = EntraIdResponseClient::new(
+                setting_text(&settings.config, "tenantId"),
+                setting_text(&settings.config, "clientId"),
+                setting_text(&settings.secrets, "clientSecret"),
+                &cloud,
+                transport,
+            )?;
+            let Some(user) = client.find_user(trimmed).await? else {
+                return Ok(None);
+            };
+            let methods = client.read_mfa_methods(&user).await?;
+            Ok(Some(AccountFixFacts {
+                provider: provider_label,
+                can_tell_password: false,
+                password_changed_at: None,
+                sessions_ended_at: None,
+                has_mfa: Some(!methods.is_empty()),
+                url: entra_id_user_url(&cloud, &user.id),
+            }))
+        }
+        Provider::GoogleWorkspace => {
+            let client = GoogleWorkspaceResponseClient::new(
+                setting_text(&settings.secrets, "serviceAccountJson"),
+                setting_text(&settings.config, "adminEmail"),
+                transport,
+            );
+            let Some(user) = client.find_user(trimmed).await? else {
+                return Ok(None);
+            };
+            Ok(Some(AccountFixFacts {
+                provider: provider_label,
+                can_tell_password: false,
+                password_changed_at: None,
+                sessions_ended_at: None,
+                has_mfa: Some(user.is_enrolled_in_2sv),
+                url: Some(format!(
+                    "https://admin.google.com/ac/users/{}",
+                    encode_uri_component(&user.id)
+                )),
+            }))
+        }
+        _ => Err(ConnectorError::new(format!(
+            "OneUptime cannot read an account in {provider_label}."
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::containment::google_workspace::GOOGLE_WORKSPACE_ACCESS_NOT_GRANTED_CODE;
     use crate::transport::{HttpBody, HttpRequest, HttpResponse, TransportError};
     use async_trait::async_trait;
     use aws_lc_rs::encoding::AsDer;
@@ -1387,5 +1571,285 @@ mod tests {
         assert!(calls
             .iter()
             .any(|(m, u, _)| *m == Method::DELETE && u.ends_with("/v1/auth")));
+    }
+
+    #[tokio::test]
+    async fn read_account_credentials_and_mfa_cover_okta_entra_and_google(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let since = DateTime::parse_from_rfc3339("2026-04-10T10:00:00Z")?.with_timezone(&Utc);
+        let now = DateTime::parse_from_rfc3339("2026-04-10T12:00:00Z")?.with_timezone(&Utc);
+
+        // Okta: passwordChanged + user.session.clear log + active MFA factor
+        let okta_transport = ScriptedTransport::new(|req| {
+            if req.url.contains("/api/v1/users/alice%40acme.com") {
+                ok_json(json!({
+                    "id": "00u123",
+                    "status": "ACTIVE",
+                    "passwordChanged": "2026-04-10T11:15:00Z",
+                    "profile": { "login": "alice@acme.com" }
+                }))
+            } else if req.url.contains("/api/v1/logs?") {
+                ok_json(json!([
+                    { "published": "2026-04-10T11:16:00Z" }
+                ]))
+            } else if req.url.contains("/api/v1/users/00u123/factors") {
+                ok_json(json!([
+                    { "id": "fct1", "status": "ACTIVE", "factorType": "token:software:totp" }
+                ]))
+            } else {
+                status_json(404, json!({}))
+            }
+        });
+        let okta_settings = make_settings(
+            Provider::OktaSystemLog,
+            json!({ "orgUrl": "https://acme.okta.com" }),
+            json!({ "apiToken": "okta-tok" }),
+        );
+        let okta_creds = read_account_credentials(
+            &okta_settings,
+            "alice@acme.com",
+            since,
+            now,
+            okta_transport.clone(),
+        )
+        .await?
+        .ok_or("expected Okta credentials")?;
+        assert!(okta_creds.can_tell_password);
+        assert_eq!(
+            okta_creds.password_changed_at,
+            Some(DateTime::parse_from_rfc3339("2026-04-10T11:15:00Z")?.with_timezone(&Utc))
+        );
+        assert_eq!(
+            okta_creds.sessions_ended_at,
+            Some(DateTime::parse_from_rfc3339("2026-04-10T11:16:00Z")?.with_timezone(&Utc))
+        );
+        assert_eq!(
+            okta_creds.url.as_deref(),
+            Some("https://acme-admin.okta.com/admin/user/profile/view/00u123")
+        );
+
+        let okta_mfa = read_account_mfa(&okta_settings, "alice@acme.com", okta_transport)
+            .await?
+            .ok_or("expected Okta MFA")?;
+        assert_eq!(okta_mfa.has_mfa, Some(true));
+
+        // Entra ID: password + sessions valid from + MFA methods + directory readback helpers
+        let entra_transport = ScriptedTransport::new(|req| {
+            if req.url.contains("/oauth2/v2.0/token") {
+                ok_json(json!({ "access_token": "entra-tok" }))
+            } else if req.url.contains("lastPasswordChangeDateTime") {
+                ok_json(json!({
+                    "lastPasswordChangeDateTime": "2026-04-10T11:20:00Z",
+                    "signInSessionsValidFromDateTime": "2026-04-10T11:21:00Z"
+                }))
+            } else if req.url.contains("/authentication/methods") {
+                ok_json(json!({
+                    "value": [
+                        { "id": "pw1", "@odata.type": "#microsoft.graph.passwordAuthenticationMethod" },
+                        { "id": "mfa1", "@odata.type": "#microsoft.graph.microsoftAuthenticatorAuthenticationMethod" }
+                    ]
+                }))
+            } else if req.url.contains("/memberOf/microsoft.graph.directoryRole") {
+                ok_json(json!({
+                    "value": [{ "id": "role-1", "roleTemplateId": "tpl-1", "displayName": "Global Administrator" }]
+                }))
+            } else if req.url.contains("/memberOf/microsoft.graph.group") {
+                ok_json(json!({
+                    "value": [{ "id": "grp-1", "displayName": "SecOps" }]
+                }))
+            } else if req.url.contains("/appRoleAssignments") {
+                ok_json(json!({
+                    "value": [{ "id": "ara-1", "resourceId": "sp-1", "resourceDisplayName": "Graph" }]
+                }))
+            } else if req.url.contains("/applications/app-1?") {
+                ok_json(json!({
+                    "id": "app-1",
+                    "passwordCredentials": [{ "keyId": "KEY-PASS-1" }],
+                    "keyCredentials": [{ "keyId": "KEY-CERT-2" }]
+                }))
+            } else if req.url.contains("/servicePrincipals/missing-sp?") {
+                status_json(404, json!({}))
+            } else if req.url.contains("/v1.0/users/bob%40acme.com?") {
+                ok_json(json!({
+                    "id": "u-bob",
+                    "userPrincipalName": "bob@acme.com",
+                    "accountEnabled": true
+                }))
+            } else {
+                status_json(404, json!({}))
+            }
+        });
+        let entra_settings = make_settings(
+            Provider::MicrosoftEntraId,
+            json!({ "cloud": "public", "tenantId": "t1", "clientId": "c1" }),
+            json!({ "clientSecret": "s1" }),
+        );
+        let entra_creds = read_account_credentials(
+            &entra_settings,
+            "bob@acme.com",
+            since,
+            now,
+            entra_transport.clone(),
+        )
+        .await?
+        .ok_or("expected Entra creds")?;
+        assert!(entra_creds.can_tell_password);
+        assert_eq!(
+            entra_creds.password_changed_at,
+            Some(DateTime::parse_from_rfc3339("2026-04-10T11:20:00Z")?.with_timezone(&Utc))
+        );
+        assert_eq!(
+            entra_creds.sessions_ended_at,
+            Some(DateTime::parse_from_rfc3339("2026-04-10T11:21:00Z")?.with_timezone(&Utc))
+        );
+
+        let entra_mfa = read_account_mfa(&entra_settings, "bob@acme.com", entra_transport.clone())
+            .await?
+            .ok_or("expected Entra MFA")?;
+        assert_eq!(entra_mfa.has_mfa, Some(true));
+
+        let entra_client = EntraIdResponseClient::new(
+            "t1".to_owned(),
+            "c1".to_owned(),
+            "s1".to_owned(),
+            "public",
+            entra_transport,
+        )?;
+        let bob = entra_client
+            .find_user("bob@acme.com")
+            .await?
+            .ok_or("expected bob")?;
+        let roles = entra_client.list_directory_roles(&bob).await?;
+        assert_eq!(roles.len(), 1);
+        assert_eq!(roles[0].name, "Global Administrator");
+        let groups = entra_client.list_groups(&bob).await?;
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].id, "grp-1");
+        let assignments = entra_client.list_app_role_assignments(&bob).await?;
+        assert_eq!(assignments.len(), 1);
+        assert_eq!(assignments[0].name, "Graph");
+        let key_ids = entra_client
+            .read_app_key_ids("Application", "app-1")
+            .await?
+            .ok_or("expected key ids")?;
+        assert_eq!(
+            key_ids,
+            vec!["key-pass-1".to_owned(), "key-cert-2".to_owned()]
+        );
+        assert_eq!(
+            entra_client
+                .read_app_key_ids("ServicePrincipal", "missing-sp")
+                .await?,
+            None
+        );
+
+        // Google Workspace: credentials (can_tell_password=false), MFA (isEnrolledIn2Sv),
+        // has_token, and is_group_member (200 / 404 / 403 / unauthorized_client)
+        let gw_transport = ScriptedTransport::new(|req| {
+            if req.url.contains("oauth2.googleapis.com/token") {
+                ok_json(json!({ "access_token": "gw-tok" }))
+            } else if req.url.contains("/tokens/client-present") {
+                ok_json(json!({ "clientId": "client-present" }))
+            } else if req.url.contains("/tokens/client-gone") {
+                status_json(404, json!({}))
+            } else if req
+                .url
+                .contains("/groups/admins%40acme.com/members/carol%40acme.com")
+            {
+                ok_json(json!({ "email": "carol@acme.com" }))
+            } else if req
+                .url
+                .contains("/groups/removed%40acme.com/members/carol%40acme.com")
+            {
+                status_json(404, json!({}))
+            } else if req
+                .url
+                .contains("/groups/forbidden%40acme.com/members/carol%40acme.com")
+            {
+                status_json(403, json!({ "error": { "message": "Forbidden" } }))
+            } else if req.url.contains("/users/carol%40acme.com") {
+                ok_json(json!({
+                    "id": "g-carol",
+                    "primaryEmail": "carol@acme.com",
+                    "suspended": false,
+                    "isEnrolledIn2Sv": true
+                }))
+            } else {
+                status_json(404, json!({}))
+            }
+        });
+        let sa_json = test_google_service_account_json();
+        let gw_settings = make_settings(
+            Provider::GoogleWorkspace,
+            json!({ "adminEmail": "admin@acme.com" }),
+            json!({ "serviceAccountJson": sa_json }),
+        );
+        let gw_creds = read_account_credentials(
+            &gw_settings,
+            "carol@acme.com",
+            since,
+            now,
+            gw_transport.clone(),
+        )
+        .await?
+        .ok_or("expected Google creds")?;
+        assert!(!gw_creds.can_tell_password);
+        let gw_mfa = read_account_mfa(&gw_settings, "carol@acme.com", gw_transport.clone())
+            .await?
+            .ok_or("expected Google MFA")?;
+        assert_eq!(gw_mfa.has_mfa, Some(true));
+
+        let gw_client = GoogleWorkspaceResponseClient::new(
+            sa_json.clone(),
+            "admin@acme.com".to_owned(),
+            gw_transport,
+        );
+        let carol = gw_client
+            .find_user("carol@acme.com")
+            .await?
+            .ok_or("expected carol")?;
+        assert!(gw_client.has_token(&carol, "client-present").await?);
+        assert!(!gw_client.has_token(&carol, "client-gone").await?);
+        assert!(
+            gw_client
+                .is_group_member("admins@acme.com", "carol@acme.com")
+                .await?
+        );
+        assert!(
+            !gw_client
+                .is_group_member("removed@acme.com", "carol@acme.com")
+                .await?
+        );
+        let err_403 = gw_client
+            .is_group_member("forbidden@acme.com", "carol@acme.com")
+            .await;
+        let Err(err_403) = err_403 else {
+            return Err("expected 403 error".into());
+        };
+        assert_eq!(
+            err_403.code(),
+            Some(GOOGLE_WORKSPACE_ACCESS_NOT_GRANTED_CODE)
+        );
+
+        // Delegation missing group scope -> unauthorized_client maps to ACCESS_NOT_GRANTED
+        let gw_unauth = ScriptedTransport::new(|_req| {
+            status_json(
+                401,
+                json!({ "error": "unauthorized_client", "error_description": "Client is unauthorized" }),
+            )
+        });
+        let gw_client_unauth =
+            GoogleWorkspaceResponseClient::new(sa_json, "admin@acme.com".to_owned(), gw_unauth);
+        let err_unauth = gw_client_unauth
+            .is_group_member("admins@acme.com", "carol@acme.com")
+            .await;
+        let Err(err_unauth) = err_unauth else {
+            return Err("expected unauthorized_client error".into());
+        };
+        assert_eq!(
+            err_unauth.code(),
+            Some(GOOGLE_WORKSPACE_ACCESS_NOT_GRANTED_CODE)
+        );
+        Ok(())
     }
 }

@@ -9,6 +9,7 @@
 use crate::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use crate::executors::support::ExecutorDeps;
 use async_trait::async_trait;
+use ou_http_kit::MeasuredRequestExt;
 use reqwest::Client;
 use serde_json::Value;
 use std::time::Duration;
@@ -93,7 +94,7 @@ impl WorkerJobHandler for MarketingEventConsumer {
             .header("x-oneuptime-event-id", event_id)
             .header("x-oneuptime-event-type", event_type)
             .body(body)
-            .send()
+            .send_measured()
             .await
             .map_err(|err| {
                 HandlerError::Failed(format!(

@@ -143,7 +143,11 @@ pub async fn router_with_session_lengths(
         identities: Arc::new(PgIdentityStore::new(pool.clone(), &identity)),
         resolver: auth.clone(),
         service: composition.database.service(),
-        executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        executor: Arc::new(SqlxPgExecutor::with_waiters(
+            pool.clone(),
+            None,
+            composition.datastores.postgres_waiters.clone(),
+        )),
     })
     .with_analytics_access(Arc::new(AnalyticsRealtimeAccessAdapter::on_postgres(
         pool.clone(),

@@ -28,14 +28,18 @@ use async_trait::async_trait;
 use cache::{LoadingCache, TtlCache};
 use http::HeaderMap;
 use ou_auth::session_length::SessionLengthSource;
+use ou_cache::generations::{
+    effective_shared_read_ttl, is_pubsub_subscribed, parse_bump_message, CACHE_GENERATIONS_CHANNEL,
+};
 use ou_cache::{CacheBackend, CacheError, PubSubBackend};
 use ou_db_pg::{
-    BillingPlanGateRegistry, DatabaseRequestType, DbError, PlanType, UserGlobalAccessPermission,
-    UserTenantAccessPermission,
+    BillingPlanGateRegistry, CancelOnTimeoutPool, DatabaseRequestType, DbError, PlanType,
+    UserGlobalAccessPermission, UserTenantAccessPermission,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::PgPool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use uuid::Uuid;
 
@@ -100,6 +104,7 @@ impl AuthClock for SystemClock {
 /// [`AuthResolver`] over Node's PostgreSQL tables (see the module).
 pub struct PgAuthResolver {
     pool: PgPool,
+    timed_pool: CancelOnTimeoutPool,
     settings: PgAuthSettings,
     /// `TokenSigningKey.get()`.
     signing_key: String,
@@ -125,9 +130,14 @@ pub struct PgAuthResolver {
     api_key_permissions: Mutex<TtlCache<Vec<ou_db_pg::UserPermission>>>,
     generations: Mutex<TtlCache<String>>,
     last_seen_generations: Mutex<TtlCache<String>>,
-    /// How long a generation read from Valkey is gone by, in milliseconds
-    /// (`CACHE_GENERATIONS_SHARED_READ_TTL_MS`).
-    shared_read_ttl_ms: i64,
+    /// Explicit per-resolver override for shared generation TTL in milliseconds,
+    /// when [`Self::with_shared_read_ttl`] was called; otherwise dynamically follows
+    /// `ou_cache::generations::effective_shared_read_ttl` (30 s while subscribed to
+    /// `oneuptime:cache-generations:bump`, 1 s otherwise, or `CACHE_GENERATIONS_SHARED_READ_TTL_MS`).
+    explicit_shared_read_ttl_ms: Option<i64>,
+    /// Whether this resolver is actively subscribed to `oneuptime:cache-generations:bump`
+    /// via [`Self::listen_for_generation_bumps`].
+    generations_pubsub_subscribed: AtomicBool,
     last_used: Mutex<TtlCache<()>>,
     presented: Mutex<TtlCache<()>>,
     keys_stored_as_written: Mutex<Option<(bool, i64)>>,
@@ -174,8 +184,10 @@ impl PgAuthResolver {
             .previous_encryption_secret
             .clone()
             .filter(|previous| !previous.is_empty() && *previous != encryption_secret);
+        let timed_pool = CancelOnTimeoutPool::from_process_default(pool.clone());
         Self {
             pool,
+            timed_pool,
             settings,
             signing_key,
             encryption_secret,
@@ -195,7 +207,8 @@ impl PgAuthResolver {
             api_key_permissions: Mutex::new(TtlCache::new(10_000)),
             generations: Mutex::new(TtlCache::new(10_000)),
             last_seen_generations: Mutex::new(TtlCache::new(10_000)),
-            shared_read_ttl_ms: duration_ms(ou_cache::generations::shared_read_ttl()),
+            explicit_shared_read_ttl_ms: None,
+            generations_pubsub_subscribed: AtomicBool::new(false),
             last_used: Mutex::new(TtlCache::new(10_000)),
             presented: Mutex::new(TtlCache::new(10_000)),
             keys_stored_as_written: Mutex::new(None),
@@ -244,8 +257,80 @@ impl PgAuthResolver {
     /// `ttl`, rather than what the server set
     /// (`CACHE_GENERATIONS_SHARED_READ_TTL_MS`).
     pub fn with_shared_read_ttl(mut self, ttl: std::time::Duration) -> Self {
-        self.shared_read_ttl_ms = duration_ms(ttl);
+        self.explicit_shared_read_ttl_ms = Some(duration_ms(ttl));
         self
+    }
+
+    /// Whether this resolver is currently hearing cache-generation bumps over Pub/Sub.
+    pub fn is_generations_pubsub_subscribed(&self) -> bool {
+        self.generations_pubsub_subscribed.load(Ordering::Acquire) || is_pubsub_subscribed()
+    }
+
+    /// Effective shared-read TTL in milliseconds for API-key permission generations
+    /// (30 s while subscribed to `oneuptime:cache-generations:bump`, 1 s otherwise,
+    /// or explicit override).
+    pub(crate) fn effective_generation_read_ttl_ms(&self) -> i64 {
+        self.explicit_shared_read_ttl_ms.unwrap_or_else(|| {
+            duration_ms(effective_shared_read_ttl(
+                self.is_generations_pubsub_subscribed(),
+            ))
+        })
+    }
+
+    /// Subscribes to `oneuptime:cache-generations:bump` (`CacheGenerations.PUBSUB_CHANNEL`)
+    /// so API-key permission generations are kept for 30 s (`CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS`)
+    /// while subscribed and immediately updated on cross-pod bumps, falling back to 1 s polling
+    /// if the subscription drops (#14065).
+    pub async fn listen_for_generation_bumps(
+        self: &Arc<Self>,
+        pubsub: &dyn PubSubBackend,
+    ) -> Result<tokio::task::JoinHandle<()>, CacheError> {
+        let mut messages = pubsub.subscribe(CACHE_GENERATIONS_CHANNEL).await?;
+        self.clear_remembered_generations();
+        self.generations_pubsub_subscribed
+            .store(true, Ordering::Release);
+        let resolver: Weak<Self> = Arc::downgrade(self);
+        Ok(tokio::spawn(async move {
+            while let Some(message) = messages.recv().await {
+                let Some(resolver) = resolver.upgrade() else {
+                    return;
+                };
+                resolver.apply_generation_bump(&message);
+            }
+            if let Some(resolver) = resolver.upgrade() {
+                resolver
+                    .generations_pubsub_subscribed
+                    .store(false, Ordering::Release);
+                resolver.clear_remembered_generations();
+            }
+        }))
+    }
+
+    /// Applies a single `[namespace, key, token]` bump message from
+    /// `oneuptime:cache-generations:bump` if it matches API key permissions and
+    /// this resolver tracks `key` (Node's `CacheGenerations.applyRemoteBump`).
+    pub fn apply_generation_bump(&self, message: &str) -> bool {
+        let Some((namespace, key, token)) = parse_bump_message(message) else {
+            return false;
+        };
+        if namespace != api_keys::GENERATION_NAMESPACE {
+            return false;
+        }
+        let now_ms = self.now_ms();
+        let ttl_ms = self.effective_generation_read_ttl_ms();
+        let mut gens = self.generations.lock();
+        let mut last_seen = self.last_seen_generations.lock();
+        let tracked = gens.get(&key, now_ms).is_some() || last_seen.get(&key, now_ms).is_some();
+        if !tracked {
+            return false;
+        }
+        gens.set(&key, token.clone(), ttl_ms, now_ms);
+        last_seen.set(&key, token, api_keys::GENERATION_TTL_MS, now_ms);
+        true
+    }
+
+    fn clear_remembered_generations(&self) {
+        *self.generations.lock() = TtlCache::new(10_000);
     }
 
     /// The token signing key in use (`TokenSigningKey.get()`).

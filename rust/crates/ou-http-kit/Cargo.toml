@@ -24,6 +24,8 @@ hex.workspace = true
 http.workspace = true
 # To tell a connection the server closed before it answered from other failures.
 hyper.workspace = true
+ou-runtime.workspace = true
+parking_lot.workspace = true
 rcgen = { workspace = true, optional = true }
 reqwest.workspace = true
 # The certificate check of a pinned request that keeps Node's words for a refusal:

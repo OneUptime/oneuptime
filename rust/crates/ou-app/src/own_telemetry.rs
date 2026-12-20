@@ -19,6 +19,7 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use ou_config::EnvSource;
+use ou_http_kit::MeasuredRequestExt;
 use ou_runtime::own_telemetry::{
     describe_serve_failure, describe_unreadable_otlp_headers, otlp_metrics_request,
     read_bounded_ms, read_otlp_headers, read_prometheus_port, read_standard_otlp_headers,
@@ -186,7 +187,7 @@ impl OwnTelemetry {
         }
         let answer = request
             .json(&self.request(delta, SystemTime::now()))
-            .send()
+            .send_measured()
             .await
             .map_err(|err| format!("OneUptime's own metrics could not be sent: {err}"))?;
         if !answer.status().is_success() {
