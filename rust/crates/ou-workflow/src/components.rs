@@ -1160,6 +1160,14 @@ fn desc(
 
 /// Returns all 44 static built-in component descriptors matching `ComponentID.ts`.
 pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
+    let mut out = Vec::with_capacity(44);
+    out.extend(trigger_and_control_flow_descriptors());
+    out.extend(api_code_and_messaging_descriptors());
+    out.extend(data_ai_and_integration_descriptors());
+    out
+}
+
+fn trigger_and_control_flow_descriptors() -> Vec<ComponentDescriptor> {
     use ComponentCategory::*;
     vec![
         // 5 Triggers
@@ -1307,6 +1315,12 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             &[],
             &[],
         ),
+    ]
+}
+
+fn api_code_and_messaging_descriptors() -> Vec<ComponentDescriptor> {
+    use ComponentCategory::*;
+    vec![
         // 6 HTTP / API
         desc(
             "api-get",
@@ -1519,6 +1533,12 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             &[],
             &[],
         ),
+    ]
+}
+
+fn data_ai_and_integration_descriptors() -> Vec<ComponentDescriptor> {
+    use ComponentCategory::*;
+    vec![
         // 12 Data, AI & Integrations
         desc(
             "json-to-text",

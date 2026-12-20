@@ -249,7 +249,7 @@ pub fn render_slo_template(
             }
             // No placeholder of a variable opens here: one may at the next brace.
             None => {
-                rendered.push('{');
+                rendered.push_str(&rest[..1]);
                 rest = &rest[1..];
             }
         }

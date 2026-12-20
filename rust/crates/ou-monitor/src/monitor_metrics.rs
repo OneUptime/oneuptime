@@ -382,432 +382,246 @@ fn collect_captured_metrics(
     }
 }
 
-/// Extracts all `oneuptime.monitor.*` (and `custom.monitor.*`) metric points for one check.
-#[allow(clippy::too_many_arguments)]
-pub fn extract_monitor_metric_points(
-    mtype: &str,
+struct MetricEmitCtx<'a> {
     project_id: Uuid,
     monitor_id: Uuid,
-    monitor_name: Option<&str>,
-    probe_id: Option<Uuid>,
-    probe_name: Option<&str>,
-    step_id: Option<&str>,
-    response: &Value,
+    base_attrs: &'a BTreeMap<String, String>,
+    step_id: Option<&'a str>,
     now: DateTime<Utc>,
     retention_days: i64,
-) -> Vec<MonitorMetricPoint> {
-    let mut out = Vec::new();
-    // Incoming Request and Incoming Email emit no MetricItemV3 rows in Node.
-    if matches!(
-        mtype,
-        crate::criteria::INCOMING_REQUEST | monitor_type::INCOMING_EMAIL
+}
+
+impl MetricEmitCtx<'_> {
+    fn push(
+        &self,
+        out: &mut Vec<MonitorMetricPoint>,
+        metric: &str,
+        point_type: &'static str,
+        value: f64,
+        extra_attrs: &[(&str, String)],
     ) {
-        return out;
+        push_point(
+            out,
+            self.project_id,
+            self.monitor_id,
+            "Monitor",
+            metric,
+            point_type,
+            self.now,
+            value,
+            self.base_attrs,
+            extra_attrs,
+            self.step_id,
+            self.retention_days,
+        );
     }
+}
 
-    let mut base_attrs = BTreeMap::new();
-    base_attrs.insert("monitorId".to_string(), monitor_id.to_string());
-    base_attrs.insert("projectId".to_string(), project_id.to_string());
-    if let Some(mn) = monitor_name.map(str::trim).filter(|s| !s.is_empty()) {
-        base_attrs.insert("monitorName".to_string(), mn.to_string());
-    }
-    if mtype != monitor_type::SERVER && mtype != monitor_type::PROBE_STATUS {
-        if let Some(pn) = probe_name.map(str::trim).filter(|s| !s.is_empty()) {
-            base_attrs.insert("probeName".to_string(), pn.to_string());
-        }
-    }
-
-    // ---- Probe Status monitor ----
-    if mtype == monitor_type::PROBE_STATUS {
-        let probe_status_obj = response.get("probeStatusResponse").unwrap_or(response);
-        for (metric, keys) in [
-            (
-                names::PROBES_CONNECTED,
-                &["connectedProbesCount", "connectedProbeCount"][..],
-            ),
-            (
-                names::PROBES_DISCONNECTED,
-                &["disconnectedProbesCount", "disconnectedProbeCount"][..],
-            ),
-            (
-                names::PROBES_BEHIND,
-                &["probesBehindCount", "behindProbeCount"][..],
-            ),
-        ] {
-            let val = keys.iter().find_map(|k| {
-                finite_f64(probe_status_obj.get(*k)).or_else(|| finite_f64(response.get(*k)))
-            });
-            if let Some(v) = val {
-                push_point(
-                    &mut out,
-                    project_id,
-                    monitor_id,
-                    "Monitor",
-                    metric,
-                    "Gauge",
-                    now,
-                    v,
-                    &base_attrs,
-                    &[],
-                    step_id,
-                    retention_days,
-                );
-            }
-        }
-        return out;
-    }
-
-    // ---- Server monitor ----
-    if mtype == monitor_type::SERVER {
-        if response.get("onlyCheckRequestReceivedAt") == Some(&Value::Bool(true))
-            && response.get("basicInfrastructureMetrics").is_none()
-        {
-            return out;
-        }
-        if let Some(online_bool) = response.get("isOnline").and_then(Value::as_bool) {
-            push_point(
-                &mut out,
-                project_id,
-                monitor_id,
-                "Monitor",
-                names::ONLINE,
-                "Sum",
-                now,
-                if online_bool { 1.0 } else { 0.0 },
-                &base_attrs,
-                &[],
-                step_id,
-                retention_days,
-            );
-        } else if let Some(received) = date_at(response.get("requestReceivedAt")) {
-            let is_online = minutes_between(received, now) <= 2;
-            push_point(
-                &mut out,
-                project_id,
-                monitor_id,
-                "Monitor",
-                names::ONLINE,
-                "Sum",
-                now,
-                if is_online { 1.0 } else { 0.0 },
-                &base_attrs,
-                &[],
-                step_id,
-                retention_days,
-            );
-        }
-
-        let Some(metrics) = response.get("basicInfrastructureMetrics") else {
-            return out;
-        };
-
-        if let Some(cpu) = metrics.get("cpuMetrics").and_then(Value::as_object) {
-            if let Some(v) = finite_f64(cpu.get("percentUsed")) {
-                push_point(
-                    &mut out,
-                    project_id,
-                    monitor_id,
-                    "Monitor",
-                    names::CPU_USAGE_PERCENT,
-                    "Sum",
-                    now,
-                    v,
-                    &base_attrs,
-                    &[],
-                    step_id,
-                    retention_days,
-                );
-            }
-            for (field, metric) in [
-                ("timeUserPercent", names::CPU_TIME_USER_PERCENT),
-                ("timeSystemPercent", names::CPU_TIME_SYSTEM_PERCENT),
-                ("timeIdlePercent", names::CPU_TIME_IDLE_PERCENT),
-                ("timeStealPercent", names::CPU_TIME_STEAL_PERCENT),
-            ] {
-                if let Some(v) = finite_f64(cpu.get(field)) {
-                    push_point(
-                        &mut out,
-                        project_id,
-                        monitor_id,
-                        "Monitor",
-                        metric,
-                        "Sum",
-                        now,
-                        v,
-                        &base_attrs,
-                        &[],
-                        step_id,
-                        retention_days,
-                    );
-                }
-            }
-            // Agent may omit timeIoWaitPercent when 0.0; emit 0.0 so over-time windows see it.
-            let iowait = finite_f64(cpu.get("timeIoWaitPercent")).unwrap_or(0.0);
-            push_point(
-                &mut out,
-                project_id,
-                monitor_id,
-                "Monitor",
-                names::CPU_TIME_IOWAIT_PERCENT,
-                "Sum",
-                now,
-                iowait,
-                &base_attrs,
-                &[],
-                step_id,
-                retention_days,
-            );
-        }
-
-        if let Some(mem) = metrics.get("memoryMetrics").and_then(Value::as_object) {
-            if let Some(v) = finite_f64(mem.get("percentUsed")) {
-                push_point(
-                    &mut out,
-                    project_id,
-                    monitor_id,
-                    "Monitor",
-                    names::MEMORY_USAGE_PERCENT,
-                    "Sum",
-                    now,
-                    v,
-                    &base_attrs,
-                    &[],
-                    step_id,
-                    retention_days,
-                );
-            }
-            let swap = finite_f64(mem.get("swapPercentUsed")).unwrap_or(0.0);
-            push_point(
-                &mut out,
-                project_id,
-                monitor_id,
-                "Monitor",
-                names::MEMORY_SWAP_USAGE_PERCENT,
-                "Sum",
-                now,
-                swap,
-                &base_attrs,
-                &[],
-                step_id,
-                retention_days,
-            );
-            if let Some(v) = finite_f64(mem.get("available")) {
-                push_point(
-                    &mut out,
-                    project_id,
-                    monitor_id,
-                    "Monitor",
-                    names::MEMORY_AVAILABLE_BYTES,
-                    "Sum",
-                    now,
-                    v,
-                    &base_attrs,
-                    &[],
-                    step_id,
-                    retention_days,
-                );
-            }
-        }
-
-        if let Some(load) = metrics.get("loadMetrics").and_then(Value::as_object) {
-            for (field, metric) in [
-                ("load1", names::LOAD_AVG_1MIN),
-                ("load5", names::LOAD_AVG_5MIN),
-                ("load15", names::LOAD_AVG_15MIN),
-            ] {
-                if let Some(v) = finite_f64(load.get(field)) {
-                    push_point(
-                        &mut out,
-                        project_id,
-                        monitor_id,
-                        "Monitor",
-                        metric,
-                        "Sum",
-                        now,
-                        v,
-                        &base_attrs,
-                        &[],
-                        step_id,
-                        retention_days,
-                    );
-                }
-            }
-        }
-
-        if let Some(disks) = metrics.get("diskMetrics").and_then(Value::as_array) {
-            for disk in disks {
-                let dpath = disk
-                    .get("diskPath")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .to_string();
-                let device = disk
-                    .get("device")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .to_string();
-                let fstype = disk
-                    .get("fstype")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .to_string();
-                if let Some(pct) = compute_disk_usage_percent(disk) {
-                    push_point(
-                        &mut out,
-                        project_id,
-                        monitor_id,
-                        "Monitor",
-                        names::DISK_USAGE_PERCENT,
-                        "Sum",
-                        now,
-                        pct,
-                        &base_attrs,
-                        &[("diskPath", dpath.clone())],
-                        step_id,
-                        retention_days,
-                    );
-                }
-                let io_attrs = [("diskPath", dpath), ("device", device), ("fstype", fstype)];
-                for (field, metric) in [
-                    ("readBytes", names::DISK_IO_READ_BYTES_TOTAL),
-                    ("writeBytes", names::DISK_IO_WRITE_BYTES_TOTAL),
-                    ("readCount", names::DISK_IO_READ_OPS_TOTAL),
-                    ("writeCount", names::DISK_IO_WRITE_OPS_TOTAL),
-                ] {
-                    if let Some(v) = finite_f64(disk.get(field)) {
-                        push_point(
-                            &mut out,
-                            project_id,
-                            monitor_id,
-                            "Monitor",
-                            metric,
-                            "Sum",
-                            now,
-                            v,
-                            &base_attrs,
-                            &io_attrs,
-                            step_id,
-                            retention_days,
-                        );
-                    }
-                }
-            }
-        }
-
-        if let Some(net) = metrics.get("networkMetrics").and_then(Value::as_object) {
-            if let Some(ifaces) = net.get("interfaces").and_then(Value::as_array) {
-                for iface in ifaces {
-                    let iname = iface
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .unwrap_or("")
-                        .to_string();
-                    let iattrs = [("interfaceName", iname)];
-                    for (field, metric) in [
-                        ("bytesReceived", names::NETWORK_BYTES_RECEIVED_TOTAL),
-                        ("bytesSent", names::NETWORK_BYTES_SENT_TOTAL),
-                        ("packetsReceived", names::NETWORK_PACKETS_RECEIVED_TOTAL),
-                        ("packetsSent", names::NETWORK_PACKETS_SENT_TOTAL),
-                        ("errorsIn", names::NETWORK_ERRORS_IN),
-                        ("errorsOut", names::NETWORK_ERRORS_OUT),
-                    ] {
-                        if let Some(v) = finite_f64(iface.get(field)) {
-                            push_point(
-                                &mut out,
-                                project_id,
-                                monitor_id,
-                                "Monitor",
-                                metric,
-                                "Sum",
-                                now,
-                                v,
-                                &base_attrs,
-                                &iattrs,
-                                step_id,
-                                retention_days,
-                            );
-                        }
-                    }
-                }
-            }
-            for (field, metric) in [
-                (
-                    "connectionsEstablished",
-                    names::NETWORK_CONNECTIONS_ESTABLISHED,
-                ),
-                ("connectionsListen", names::NETWORK_CONNECTIONS_LISTEN),
-            ] {
-                if let Some(v) = finite_f64(net.get(field)) {
-                    push_point(
-                        &mut out,
-                        project_id,
-                        monitor_id,
-                        "Monitor",
-                        metric,
-                        "Sum",
-                        now,
-                        v,
-                        &base_attrs,
-                        &[],
-                        step_id,
-                        retention_days,
-                    );
-                }
-            }
-        }
-
-        if let Some(uptime) = finite_f64(metrics.pointer("/hostMetrics/uptimeSeconds")) {
-            push_point(
-                &mut out,
-                project_id,
-                monitor_id,
-                "Monitor",
-                names::HOST_UPTIME_SECONDS,
-                "Sum",
-                now,
-                uptime,
-                &base_attrs,
-                &[],
-                step_id,
-                retention_days,
-            );
-        }
-
-        let proc_count = positive_f64(metrics.pointer("/hostMetrics/numProcesses")).or_else(|| {
-            response
-                .get("processes")
-                .and_then(Value::as_array)
-                .map(|a| a.len() as f64)
+fn emit_probe_status_metrics(
+    ctx: &MetricEmitCtx<'_>,
+    response: &Value,
+    out: &mut Vec<MonitorMetricPoint>,
+) {
+    let probe_status_obj = response.get("probeStatusResponse").unwrap_or(response);
+    for (metric, keys) in [
+        (
+            names::PROBES_CONNECTED,
+            &["connectedProbesCount", "connectedProbeCount"][..],
+        ),
+        (
+            names::PROBES_DISCONNECTED,
+            &["disconnectedProbesCount", "disconnectedProbeCount"][..],
+        ),
+        (
+            names::PROBES_BEHIND,
+            &["probesBehindCount", "behindProbeCount"][..],
+        ),
+    ] {
+        let val = keys.iter().find_map(|k| {
+            finite_f64(probe_status_obj.get(*k)).or_else(|| finite_f64(response.get(*k)))
         });
-        if let Some(pc) = proc_count {
-            push_point(
-                &mut out,
-                project_id,
-                monitor_id,
-                "Monitor",
-                names::PROCESS_COUNT_TOTAL,
-                "Sum",
-                now,
-                pc,
-                &base_attrs,
-                &[],
-                step_id,
-                retention_days,
-            );
+        if let Some(v) = val {
+            ctx.push(out, metric, "Gauge", v, &[]);
         }
+    }
+}
 
-        return out;
+fn emit_server_monitor_metrics(
+    ctx: &MetricEmitCtx<'_>,
+    response: &Value,
+    out: &mut Vec<MonitorMetricPoint>,
+) {
+    if response.get("onlyCheckRequestReceivedAt") == Some(&Value::Bool(true))
+        && response.get("basicInfrastructureMetrics").is_none()
+    {
+        return;
+    }
+    if let Some(online_bool) = response.get("isOnline").and_then(Value::as_bool) {
+        ctx.push(
+            out,
+            names::ONLINE,
+            "Sum",
+            if online_bool { 1.0 } else { 0.0 },
+            &[],
+        );
+    } else if let Some(received) = date_at(response.get("requestReceivedAt")) {
+        let is_online = minutes_between(received, ctx.now) <= 2;
+        ctx.push(
+            out,
+            names::ONLINE,
+            "Sum",
+            if is_online { 1.0 } else { 0.0 },
+            &[],
+        );
     }
 
-    // ---- Probed & Network Device monitors ----
-    let probe_attrs: Vec<(&str, String)> = probe_id
-        .map(|p| vec![("probeId", p.to_string())])
-        .unwrap_or_default();
+    let Some(metrics) = response.get("basicInfrastructureMetrics") else {
+        return;
+    };
 
+    if let Some(cpu) = metrics.get("cpuMetrics").and_then(Value::as_object) {
+        if let Some(v) = finite_f64(cpu.get("percentUsed")) {
+            ctx.push(out, names::CPU_USAGE_PERCENT, "Sum", v, &[]);
+        }
+        for (field, metric) in [
+            ("timeUserPercent", names::CPU_TIME_USER_PERCENT),
+            ("timeSystemPercent", names::CPU_TIME_SYSTEM_PERCENT),
+            ("timeIdlePercent", names::CPU_TIME_IDLE_PERCENT),
+            ("timeStealPercent", names::CPU_TIME_STEAL_PERCENT),
+        ] {
+            if let Some(v) = finite_f64(cpu.get(field)) {
+                ctx.push(out, metric, "Sum", v, &[]);
+            }
+        }
+        // Agent may omit timeIoWaitPercent when 0.0; emit 0.0 so over-time windows see it.
+        let iowait = finite_f64(cpu.get("timeIoWaitPercent")).unwrap_or(0.0);
+        ctx.push(out, names::CPU_TIME_IOWAIT_PERCENT, "Sum", iowait, &[]);
+    }
+
+    if let Some(mem) = metrics.get("memoryMetrics").and_then(Value::as_object) {
+        if let Some(v) = finite_f64(mem.get("percentUsed")) {
+            ctx.push(out, names::MEMORY_USAGE_PERCENT, "Sum", v, &[]);
+        }
+        let swap = finite_f64(mem.get("swapPercentUsed")).unwrap_or(0.0);
+        ctx.push(out, names::MEMORY_SWAP_USAGE_PERCENT, "Sum", swap, &[]);
+        if let Some(v) = finite_f64(mem.get("available")) {
+            ctx.push(out, names::MEMORY_AVAILABLE_BYTES, "Sum", v, &[]);
+        }
+    }
+
+    if let Some(load) = metrics.get("loadMetrics").and_then(Value::as_object) {
+        for (field, metric) in [
+            ("load1", names::LOAD_AVG_1MIN),
+            ("load5", names::LOAD_AVG_5MIN),
+            ("load15", names::LOAD_AVG_15MIN),
+        ] {
+            if let Some(v) = finite_f64(load.get(field)) {
+                ctx.push(out, metric, "Sum", v, &[]);
+            }
+        }
+    }
+
+    if let Some(disks) = metrics.get("diskMetrics").and_then(Value::as_array) {
+        for disk in disks {
+            let dpath = disk
+                .get("diskPath")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            let device = disk
+                .get("device")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            let fstype = disk
+                .get("fstype")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            if let Some(pct) = compute_disk_usage_percent(disk) {
+                ctx.push(
+                    out,
+                    names::DISK_USAGE_PERCENT,
+                    "Sum",
+                    pct,
+                    &[("diskPath", dpath.clone())],
+                );
+            }
+            let io_attrs = [("diskPath", dpath), ("device", device), ("fstype", fstype)];
+            for (field, metric) in [
+                ("readBytes", names::DISK_IO_READ_BYTES_TOTAL),
+                ("writeBytes", names::DISK_IO_WRITE_BYTES_TOTAL),
+                ("readCount", names::DISK_IO_READ_OPS_TOTAL),
+                ("writeCount", names::DISK_IO_WRITE_OPS_TOTAL),
+            ] {
+                if let Some(v) = finite_f64(disk.get(field)) {
+                    ctx.push(out, metric, "Sum", v, &io_attrs);
+                }
+            }
+        }
+    }
+
+    if let Some(net) = metrics.get("networkMetrics").and_then(Value::as_object) {
+        if let Some(ifaces) = net.get("interfaces").and_then(Value::as_array) {
+            for iface in ifaces {
+                let iname = iface
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string();
+                let iattrs = [("interfaceName", iname)];
+                for (field, metric) in [
+                    ("bytesReceived", names::NETWORK_BYTES_RECEIVED_TOTAL),
+                    ("bytesSent", names::NETWORK_BYTES_SENT_TOTAL),
+                    ("packetsReceived", names::NETWORK_PACKETS_RECEIVED_TOTAL),
+                    ("packetsSent", names::NETWORK_PACKETS_SENT_TOTAL),
+                    ("errorsIn", names::NETWORK_ERRORS_IN),
+                    ("errorsOut", names::NETWORK_ERRORS_OUT),
+                ] {
+                    if let Some(v) = finite_f64(iface.get(field)) {
+                        ctx.push(out, metric, "Sum", v, &iattrs);
+                    }
+                }
+            }
+        }
+        for (field, metric) in [
+            (
+                "connectionsEstablished",
+                names::NETWORK_CONNECTIONS_ESTABLISHED,
+            ),
+            ("connectionsListen", names::NETWORK_CONNECTIONS_LISTEN),
+        ] {
+            if let Some(v) = finite_f64(net.get(field)) {
+                ctx.push(out, metric, "Sum", v, &[]);
+            }
+        }
+    }
+
+    if let Some(uptime) = finite_f64(metrics.pointer("/hostMetrics/uptimeSeconds")) {
+        ctx.push(out, names::HOST_UPTIME_SECONDS, "Sum", uptime, &[]);
+    }
+
+    let proc_count = positive_f64(metrics.pointer("/hostMetrics/numProcesses")).or_else(|| {
+        response
+            .get("processes")
+            .and_then(Value::as_array)
+            .map(|a| a.len() as f64)
+    });
+    if let Some(pc) = proc_count {
+        ctx.push(out, names::PROCESS_COUNT_TOTAL, "Sum", pc, &[]);
+    }
+}
+
+fn emit_probe_network_metrics(
+    ctx: &MetricEmitCtx<'_>,
+    response: &Value,
+    probe_attrs: &[(&str, String)],
+    out: &mut Vec<MonitorMetricPoint>,
+) {
     // Online status
     let is_online = response
         .get("isOnline")
@@ -847,19 +661,12 @@ pub fn extract_monitor_metric_points(
             }
         });
     if let Some(online) = is_online {
-        push_point(
-            &mut out,
-            project_id,
-            monitor_id,
-            "Monitor",
+        ctx.push(
+            out,
             names::ONLINE,
             "Sum",
-            now,
             if online { 1.0 } else { 0.0 },
-            &base_attrs,
-            &probe_attrs,
-            step_id,
-            retention_days,
+            probe_attrs,
         );
     }
 
@@ -871,41 +678,13 @@ pub fn extract_monitor_metric_points(
         .or_else(|| positive_f64(response.pointer("/sqlQueryMonitorResponse/responseTimeInMs")))
         .or_else(|| positive_f64(response.pointer("/externalStatusPageResponse/responseTimeInMs")));
     if let Some(rt) = response_time {
-        push_point(
-            &mut out,
-            project_id,
-            monitor_id,
-            "Monitor",
-            names::RESPONSE_TIME,
-            "Sum",
-            now,
-            rt,
-            &base_attrs,
-            &probe_attrs,
-            step_id,
-            retention_days,
-        );
+        ctx.push(out, names::RESPONSE_TIME, "Sum", rt, probe_attrs);
     }
 
-    // Response status code
     if let Some(code) = positive_f64(response.get("responseCode")) {
-        push_point(
-            &mut out,
-            project_id,
-            monitor_id,
-            "Monitor",
-            names::RESPONSE_STATUS_CODE,
-            "Sum",
-            now,
-            code,
-            &base_attrs,
-            &probe_attrs,
-            step_id,
-            retention_days,
-        );
+        ctx.push(out, names::RESPONSE_STATUS_CODE, "Sum", code, probe_attrs);
     }
 
-    // HTTP phase timings
     if let Some(timings) = response.get("httpTimings").and_then(Value::as_object) {
         for (field, metric) in [
             ("dnsLookupInMs", names::HTTP_DNS_LOOKUP_TIME),
@@ -915,279 +694,115 @@ pub fn extract_monitor_metric_points(
             ("downloadInMs", names::HTTP_DOWNLOAD_TIME),
         ] {
             if let Some(v) = finite_f64(timings.get(field)) {
-                push_point(
-                    &mut out,
-                    project_id,
-                    monitor_id,
-                    "Monitor",
-                    metric,
-                    "Sum",
-                    now,
-                    v,
-                    &base_attrs,
-                    &probe_attrs,
-                    step_id,
-                    retention_days,
-                );
+                ctx.push(out, metric, "Sum", v, probe_attrs);
             }
         }
     }
 
-    // Port timings
     if let Some(timings) = response.get("portTimings").and_then(Value::as_object) {
         for (field, metric) in [
             ("dnsLookupInMs", names::PORT_DNS_LOOKUP_TIME),
             ("tcpConnectInMs", names::PORT_TCP_CONNECT_TIME),
         ] {
             if let Some(v) = finite_f64(timings.get(field)) {
-                push_point(
-                    &mut out,
-                    project_id,
-                    monitor_id,
-                    "Monitor",
-                    metric,
-                    "Sum",
-                    now,
-                    v,
-                    &base_attrs,
-                    &probe_attrs,
-                    step_id,
-                    retention_days,
-                );
+                ctx.push(out, metric, "Sum", v, probe_attrs);
             }
         }
     }
 
-    // Ping / ICMP
     if let Some(ping) = response.get("pingResponse").and_then(Value::as_object) {
         if let Some(v) = finite_f64(ping.get("packetLossPercent")) {
-            push_point(
-                &mut out,
-                project_id,
-                monitor_id,
-                "Monitor",
-                names::PING_PACKET_LOSS_PERCENT,
-                "Sum",
-                now,
-                v,
-                &base_attrs,
-                &probe_attrs,
-                step_id,
-                retention_days,
-            );
+            ctx.push(out, names::PING_PACKET_LOSS_PERCENT, "Sum", v, probe_attrs);
         }
         if let Some(v) = finite_f64(ping.get("jitterInMs")) {
-            push_point(
-                &mut out,
-                project_id,
-                monitor_id,
-                "Monitor",
-                names::PING_JITTER,
-                "Sum",
-                now,
-                v,
-                &base_attrs,
-                &probe_attrs,
-                step_id,
-                retention_days,
-            );
+            ctx.push(out, names::PING_JITTER, "Sum", v, probe_attrs);
         }
         if let Some(reachable) = ping.get("isReachable").and_then(Value::as_bool) {
-            push_point(
-                &mut out,
-                project_id,
-                monitor_id,
-                "Monitor",
+            ctx.push(
+                out,
                 names::PING_REACHABLE,
                 "Sum",
-                now,
                 if reachable { 1.0 } else { 0.0 },
-                &base_attrs,
-                &probe_attrs,
-                step_id,
-                retention_days,
+                probe_attrs,
             );
             if reachable {
                 if let Some(rtt) = finite_f64(ping.get("avgRoundTripTimeInMs")) {
-                    push_point(
-                        &mut out,
-                        project_id,
-                        monitor_id,
-                        "Monitor",
-                        names::PING_ROUND_TRIP_TIME,
-                        "Sum",
-                        now,
-                        rtt,
-                        &base_attrs,
-                        &probe_attrs,
-                        step_id,
-                        retention_days,
-                    );
+                    ctx.push(out, names::PING_ROUND_TRIP_TIME, "Sum", rtt, probe_attrs);
                 }
             }
         }
     }
 
-    // SSL certificate days until expiry
     if let Some(expires_at) = date_at(response.pointer("/sslResponse/expiresAt")) {
-        let days = ((expires_at - now).num_milliseconds() / 86_400_000) as f64;
-        push_point(
-            &mut out,
-            project_id,
-            monitor_id,
-            "Monitor",
+        let days = ((expires_at - ctx.now).num_milliseconds() / 86_400_000) as f64;
+        ctx.push(
+            out,
             names::SSL_CERT_EXPIRES_IN_DAYS,
             "Sum",
-            now,
             days,
-            &base_attrs,
-            &probe_attrs,
-            step_id,
-            retention_days,
+            probe_attrs,
         );
     }
 
-    // DNS answer fingerprint
     if let Some(dns) = response.get("dnsResponse") {
         if let Some((fp_val, answer_str)) = dns_answer_fingerprint(dns) {
-            let mut attrs = probe_attrs.clone();
+            let mut attrs = probe_attrs.to_vec();
             attrs.push(("dnsAnswer", answer_str));
-            push_point(
-                &mut out,
-                project_id,
-                monitor_id,
-                "Monitor",
-                names::DNS_ANSWER_FINGERPRINT,
-                "Gauge",
-                now,
-                fp_val,
-                &base_attrs,
-                &attrs,
-                step_id,
-                retention_days,
-            );
+            ctx.push(out, names::DNS_ANSWER_FINGERPRINT, "Gauge", fp_val, &attrs);
         }
     }
 
-    // NTP (only when online)
     if let Some(ntp) = response.get("ntpResponse").and_then(Value::as_object) {
         if ntp.get("isOnline") == Some(&Value::Bool(true)) {
             if let Some(off) = finite_f64(ntp.get("clockOffsetInMs")) {
-                push_point(
-                    &mut out,
-                    project_id,
-                    monitor_id,
-                    "Monitor",
-                    names::NTP_CLOCK_OFFSET,
-                    "Sum",
-                    now,
-                    off.abs(),
-                    &base_attrs,
-                    &probe_attrs,
-                    step_id,
-                    retention_days,
-                );
+                ctx.push(out, names::NTP_CLOCK_OFFSET, "Sum", off.abs(), probe_attrs);
             }
             if let Some(s) = finite_f64(ntp.get("stratum")) {
                 let effective = if !(1.0..=15.0).contains(&s) { 16.0 } else { s };
-                push_point(
-                    &mut out,
-                    project_id,
-                    monitor_id,
-                    "Monitor",
-                    names::NTP_STRATUM,
-                    "Sum",
-                    now,
-                    effective,
-                    &base_attrs,
-                    &probe_attrs,
-                    step_id,
-                    retention_days,
-                );
+                ctx.push(out, names::NTP_STRATUM, "Sum", effective, probe_attrs);
             }
             if let Some(sync) = ntp.get("isSynchronized").and_then(Value::as_bool) {
-                push_point(
-                    &mut out,
-                    project_id,
-                    monitor_id,
-                    "Monitor",
+                ctx.push(
+                    out,
                     names::NTP_SYNCHRONIZED,
                     "Sum",
-                    now,
                     if sync { 1.0 } else { 0.0 },
-                    &base_attrs,
-                    &probe_attrs,
-                    step_id,
-                    retention_days,
+                    probe_attrs,
                 );
             }
             if let Some(disp) = finite_f64(ntp.get("rootDispersionInMs")) {
-                push_point(
-                    &mut out,
-                    project_id,
-                    monitor_id,
-                    "Monitor",
-                    names::NTP_ROOT_DISPERSION,
-                    "Sum",
-                    now,
-                    disp,
-                    &base_attrs,
-                    &probe_attrs,
-                    step_id,
-                    retention_days,
-                );
+                ctx.push(out, names::NTP_ROOT_DISPERSION, "Sum", disp, probe_attrs);
             }
         }
     }
+}
 
-    // Database health metrics map
+fn emit_probe_app_and_snmp_metrics(
+    ctx: &MetricEmitCtx<'_>,
+    response: &Value,
+    probe_id: Option<Uuid>,
+    probe_attrs: &[(&str, String)],
+    out: &mut Vec<MonitorMetricPoint>,
+) {
     if let Some(db_metrics) = response
         .pointer("/databaseMonitorResponse/metrics")
         .and_then(Value::as_object)
     {
         for (metric_name, val) in db_metrics {
             if let Some(v) = finite_f64(Some(val)) {
-                push_point(
-                    &mut out,
-                    project_id,
-                    monitor_id,
-                    "Monitor",
-                    metric_name.as_str(),
-                    "Sum",
-                    now,
-                    v,
-                    &base_attrs,
-                    &probe_attrs,
-                    step_id,
-                    retention_days,
-                );
+                ctx.push(out, metric_name.as_str(), "Sum", v, probe_attrs);
             }
         }
     }
 
-    // SQL query execution time
     if let Some(exec_ms) = positive_f64(
         response
             .pointer("/sqlQueryMonitorResponse/executionTimeInMs")
             .or_else(|| response.pointer("/sqlQueryMonitorResponse/executionTimeInMS")),
     ) {
-        push_point(
-            &mut out,
-            project_id,
-            monitor_id,
-            "Monitor",
-            names::EXECUTION_TIME,
-            "Sum",
-            now,
-            exec_ms,
-            &base_attrs,
-            &probe_attrs,
-            step_id,
-            retention_days,
-        );
+        ctx.push(out, names::EXECUTION_TIME, "Sum", exec_ms, probe_attrs);
     }
 
-    // Custom JavaScript Code execution time
     if let Some(cc) = response
         .get("customCodeMonitorResponse")
         .and_then(Value::as_object)
@@ -1196,24 +811,10 @@ pub fn extract_monitor_metric_points(
             cc.get("executionTimeInMS")
                 .or_else(|| cc.get("executionTimeInMs")),
         ) {
-            push_point(
-                &mut out,
-                project_id,
-                monitor_id,
-                "Monitor",
-                names::EXECUTION_TIME,
-                "Sum",
-                now,
-                exec_ms,
-                &base_attrs,
-                &probe_attrs,
-                step_id,
-                retention_days,
-            );
+            ctx.push(out, names::EXECUTION_TIME, "Sum", exec_ms, probe_attrs);
         }
     }
 
-    // Synthetic monitor per-browser/screen execution times
     if let Some(synths) = response
         .get("syntheticMonitorResponse")
         .and_then(Value::as_array)
@@ -1224,49 +825,34 @@ pub fn extract_monitor_metric_points(
                     .get("executionTimeInMS")
                     .or_else(|| entry.get("executionTimeInMs")),
             ) {
-                let mut attrs = probe_attrs.clone();
+                let mut attrs = probe_attrs.to_vec();
                 if let Some(bt) = entry.get("browserType").and_then(Value::as_str) {
                     attrs.push(("browserType", bt.to_string()));
                 }
                 if let Some(ss) = entry.get("screenSizeType").and_then(Value::as_str) {
                     attrs.push(("screenSizeType", ss.to_string()));
                 }
-                push_point(
-                    &mut out,
-                    project_id,
-                    monitor_id,
-                    "Monitor",
-                    names::EXECUTION_TIME,
-                    "Sum",
-                    now,
-                    exec_ms,
-                    &base_attrs,
-                    &attrs,
-                    step_id,
-                    retention_days,
-                );
+                ctx.push(out, names::EXECUTION_TIME, "Sum", exec_ms, &attrs);
             }
         }
     }
 
-    // Custom `oneuptime.captureMetric()` metrics (Custom JS & Synthetic)
     collect_captured_metrics(
-        &mut out,
-        project_id,
-        monitor_id,
-        &base_attrs,
+        out,
+        ctx.project_id,
+        ctx.monitor_id,
+        ctx.base_attrs,
         probe_id,
-        step_id,
+        ctx.step_id,
         response,
-        now,
-        retention_days,
+        ctx.now,
+        ctx.retention_days,
     );
 
-    // SNMP / Network Device monitor metrics
     if let Some(snmp) = response.get("snmpResponse").and_then(Value::as_object) {
         if let Some(ifaces) = snmp.get("interfaces").and_then(Value::as_array) {
             for iface in ifaces.iter().take(MAX_INTERFACE_METRIC_SERIES) {
-                let mut iattrs = probe_attrs.clone();
+                let mut iattrs = probe_attrs.to_vec();
                 if let Some(n) = iface.get("name").and_then(Value::as_str) {
                     iattrs.push(("interfaceName", n.to_string()));
                 }
@@ -1274,19 +860,12 @@ pub fn extract_monitor_metric_points(
                     iattrs.push(("interfaceIndex", idx.to_string()));
                 }
                 if let Some(up) = iface.get("isOperationallyUp").and_then(Value::as_bool) {
-                    push_point(
-                        &mut out,
-                        project_id,
-                        monitor_id,
-                        "Monitor",
+                    ctx.push(
+                        out,
                         names::SNMP_INTERFACE_OPER_STATUS,
                         "Sum",
-                        now,
                         if up { 1.0 } else { 0.0 },
-                        &base_attrs,
                         &iattrs,
-                        step_id,
-                        retention_days,
                     );
                 }
                 for (field, metric) in [
@@ -1296,20 +875,7 @@ pub fn extract_monitor_metric_points(
                     ("errorsPerSecond", names::SNMP_INTERFACE_ERRORS),
                 ] {
                     if let Some(v) = finite_f64(iface.get(field)) {
-                        push_point(
-                            &mut out,
-                            project_id,
-                            monitor_id,
-                            "Monitor",
-                            metric,
-                            "Sum",
-                            now,
-                            v,
-                            &base_attrs,
-                            &iattrs,
-                            step_id,
-                            retention_days,
-                        );
+                        ctx.push(out, metric, "Sum", v, &iattrs);
                     }
                 }
             }
@@ -1330,27 +896,73 @@ pub fn extract_monitor_metric_points(
                     .filter(|s| !s.trim().is_empty())
                     .map(str::to_string)
                     .unwrap_or_else(|| oid.clone());
-                let mut oattrs = probe_attrs.clone();
+                let mut oattrs = probe_attrs.to_vec();
                 oattrs.push(("oid", oid));
                 oattrs.push(("oidName", oid_name));
-                push_point(
-                    &mut out,
-                    project_id,
-                    monitor_id,
-                    "Monitor",
-                    names::SNMP_OID_VALUE,
-                    "Sum",
-                    now,
-                    v,
-                    &base_attrs,
-                    &oattrs,
-                    step_id,
-                    retention_days,
-                );
+                ctx.push(out, names::SNMP_OID_VALUE, "Sum", v, &oattrs);
             }
         }
     }
+}
 
+/// Extracts all `oneuptime.monitor.*` (and `custom.monitor.*`) metric points for one check.
+#[allow(clippy::too_many_arguments)]
+pub fn extract_monitor_metric_points(
+    mtype: &str,
+    project_id: Uuid,
+    monitor_id: Uuid,
+    monitor_name: Option<&str>,
+    probe_id: Option<Uuid>,
+    probe_name: Option<&str>,
+    step_id: Option<&str>,
+    response: &Value,
+    now: DateTime<Utc>,
+    retention_days: i64,
+) -> Vec<MonitorMetricPoint> {
+    let mut out = Vec::new();
+    // Incoming Request and Incoming Email emit no MetricItemV3 rows in Node.
+    if matches!(
+        mtype,
+        crate::criteria::INCOMING_REQUEST | monitor_type::INCOMING_EMAIL
+    ) {
+        return out;
+    }
+
+    let mut base_attrs = BTreeMap::new();
+    base_attrs.insert("monitorId".to_string(), monitor_id.to_string());
+    base_attrs.insert("projectId".to_string(), project_id.to_string());
+    if let Some(mn) = monitor_name.map(str::trim).filter(|s| !s.is_empty()) {
+        base_attrs.insert("monitorName".to_string(), mn.to_string());
+    }
+    if mtype != monitor_type::SERVER && mtype != monitor_type::PROBE_STATUS {
+        if let Some(pn) = probe_name.map(str::trim).filter(|s| !s.is_empty()) {
+            base_attrs.insert("probeName".to_string(), pn.to_string());
+        }
+    }
+
+    let ctx = MetricEmitCtx {
+        project_id,
+        monitor_id,
+        base_attrs: &base_attrs,
+        step_id,
+        now,
+        retention_days,
+    };
+
+    if mtype == monitor_type::PROBE_STATUS {
+        emit_probe_status_metrics(&ctx, response, &mut out);
+        return out;
+    }
+    if mtype == monitor_type::SERVER {
+        emit_server_monitor_metrics(&ctx, response, &mut out);
+        return out;
+    }
+
+    let probe_attrs: Vec<(&str, String)> = probe_id
+        .map(|p| vec![("probeId", p.to_string())])
+        .unwrap_or_default();
+    emit_probe_network_metrics(&ctx, response, &probe_attrs, &mut out);
+    emit_probe_app_and_snmp_metrics(&ctx, response, probe_id, &probe_attrs, &mut out);
     out
 }
 

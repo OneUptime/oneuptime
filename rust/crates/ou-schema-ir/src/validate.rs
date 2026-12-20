@@ -4,7 +4,9 @@
 //! referential, and integrity invariant required by `ou-schema-ir`, `ou-db-pg`, `ou-db-ch`,
 //! `ou-base-api`, `ou-analytics-api`, and `ou-codegen`.
 
-use crate::document::{SchemaIrDocument, SchemaIrError, CANONICAL_SCHEMA_VERSION};
+use crate::document::{
+    SchemaIrChModel, SchemaIrDocument, SchemaIrError, SchemaIrPgModel, CANONICAL_SCHEMA_VERSION,
+};
 use crate::{
     find_pg_table, AFTER_CREATE_COLUMNS_AN_UPDATE_SETS, CH_TABLES, PG_TABLES, SCHEMA_IR_SHA256,
     SCHEMA_IR_VERSION,
@@ -233,13 +235,51 @@ pub fn validate_document(
         }
     }
 
-    // Collect Postgres table names first so relation target checks can verify every target exists.
     let pg_table_names: BTreeSet<&str> = doc
         .postgres_models
         .iter()
         .map(|m| m.table_name.as_str())
         .collect();
 
+    let (pg_columns_total, pg_relations_total, pg_indexes_total) =
+        validate_postgres_models(&doc.postgres_models, &pg_table_names, &mut issues);
+    let ch_columns_total = validate_clickhouse_models(&doc.clickhouse_models, &mut issues);
+
+    for (perm, title) in &doc.permission_titles {
+        if perm.trim().is_empty() || title.trim().is_empty() {
+            issues.push(SchemaValidationIssue::new(
+                "document",
+                format!("permissionTitles entry ({perm:?}, {title:?}) must have non-empty key and title"),
+            ));
+        }
+    }
+
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+
+    let matches_compiled_schema =
+        doc.schema_version == SCHEMA_IR_VERSION && doc.sha256 == SCHEMA_IR_SHA256;
+
+    Ok(SchemaValidationReport {
+        schema_version: doc.schema_version,
+        sha256: doc.sha256.clone(),
+        postgres_tables: doc.postgres_models.len(),
+        postgres_columns: pg_columns_total,
+        postgres_relations: pg_relations_total,
+        postgres_indexes: pg_indexes_total,
+        clickhouse_tables: doc.clickhouse_models.len(),
+        clickhouse_exported_tables: actual_ch_exported,
+        clickhouse_columns: ch_columns_total,
+        matches_compiled_schema,
+    })
+}
+
+fn validate_postgres_models(
+    models: &[SchemaIrPgModel],
+    pg_table_names: &BTreeSet<&str>,
+    issues: &mut Vec<SchemaValidationIssue>,
+) -> (usize, usize, usize) {
     let mut seen_pg_tables: BTreeSet<&str> = BTreeSet::new();
     let mut seen_pg_classes: BTreeSet<&str> = BTreeSet::new();
     let mut seen_pg_classes_lower: BTreeMap<String, &str> = BTreeMap::new();
@@ -249,7 +289,7 @@ pub fn validate_document(
     let mut pg_relations_total = 0usize;
     let mut pg_indexes_total = 0usize;
 
-    for model in &doc.postgres_models {
+    for model in models {
         let subject = format!("pg:{}", model.table_name);
         if model.table_name.trim().is_empty() {
             issues.push(SchemaValidationIssue::new(
@@ -311,235 +351,250 @@ pub fn validate_document(
             }
         }
 
-        if model.columns.is_empty() {
+        let (cols, rels, idxs) =
+            validate_postgres_model_fields(model, &subject, pg_table_names, issues);
+        pg_columns_total += cols;
+        pg_relations_total += rels;
+        pg_indexes_total += idxs;
+    }
+
+    (pg_columns_total, pg_relations_total, pg_indexes_total)
+}
+
+fn validate_postgres_model_fields(
+    model: &SchemaIrPgModel,
+    subject: &str,
+    pg_table_names: &BTreeSet<&str>,
+    issues: &mut Vec<SchemaValidationIssue>,
+) -> (usize, usize, usize) {
+    if model.columns.is_empty() {
+        issues.push(SchemaValidationIssue::new(
+            subject,
+            "Postgres model must declare at least one column",
+        ));
+    }
+
+    let mut col_names: BTreeSet<&str> = BTreeSet::new();
+    for col in &model.columns {
+        if col.name.trim().is_empty() {
             issues.push(SchemaValidationIssue::new(
-                &subject,
-                "Postgres model must declare at least one column",
+                subject,
+                "column name must not be empty",
+            ));
+        } else if !col_names.insert(col.name.as_str()) {
+            issues.push(SchemaValidationIssue::new(
+                subject,
+                format!("duplicate column {:?}", col.name),
             ));
         }
-
-        let mut col_names: BTreeSet<&str> = BTreeSet::new();
-        for col in &model.columns {
-            pg_columns_total += 1;
-            if col.name.trim().is_empty() {
-                issues.push(SchemaValidationIssue::new(
-                    &subject,
-                    "column name must not be empty",
-                ));
-            } else if !col_names.insert(col.name.as_str()) {
-                issues.push(SchemaValidationIssue::new(
-                    &subject,
-                    format!("duplicate column {:?}", col.name),
-                ));
-            }
-            if col.sql_type.trim().is_empty() {
-                issues.push(SchemaValidationIssue::new(
-                    &subject,
-                    format!("column {:?} has empty sqlType", col.name),
-                ));
-            }
-            if let Some(ref readers) = col.relation_readers {
-                if !VALID_RELATION_READERS.contains(&readers.as_str()) {
-                    issues.push(SchemaValidationIssue::new(
-                        &subject,
-                        format!(
-                            "column {:?} has invalid relationReaders {readers:?}",
-                            col.name
-                        ),
-                    ));
-                }
-            }
-            if let Some(ref owned) = col.server_owned {
-                if !VALID_SERVER_OWNED.contains(&owned.as_str()) {
-                    issues.push(SchemaValidationIssue::new(
-                        &subject,
-                        format!("column {:?} has invalid serverOwned {owned:?}", col.name),
-                    ));
-                }
-            }
-        }
-
-        for col in &model.columns {
-            if let Some(ref fk) = col.many_to_one_relation_column {
-                if !col_names.contains(fk.as_str()) {
-                    issues.push(SchemaValidationIssue::new(
-                        &subject,
-                        format!(
-                            "column {:?} references missing manyToOneRelationColumn {fk:?}",
-                            col.name
-                        ),
-                    ));
-                }
-            }
-        }
-
-        let mut rel_names: BTreeSet<&str> = BTreeSet::new();
-        for rel in &model.relations {
-            pg_relations_total += 1;
-            if rel.property_name.trim().is_empty() {
-                issues.push(SchemaValidationIssue::new(
-                    &subject,
-                    "relation propertyName must not be empty",
-                ));
-            } else if !rel_names.insert(rel.property_name.as_str()) {
-                issues.push(SchemaValidationIssue::new(
-                    &subject,
-                    format!("duplicate relation {:?}", rel.property_name),
-                ));
-            }
-            if col_names.contains(rel.property_name.as_str()) {
-                issues.push(SchemaValidationIssue::new(
-                    &subject,
-                    format!(
-                        "property {:?} is declared as both a column and a relation",
-                        rel.property_name
-                    ),
-                ));
-            }
-            if !VALID_RELATION_TYPES.contains(&rel.relation_type.as_str()) {
-                issues.push(SchemaValidationIssue::new(
-                    &subject,
-                    format!(
-                        "relation {:?} has invalid relationType {:?}",
-                        rel.property_name, rel.relation_type
-                    ),
-                ));
-            }
-            if !pg_table_names.contains(rel.target_table.as_str()) {
-                issues.push(SchemaValidationIssue::new(
-                    &subject,
-                    format!(
-                        "relation {:?} points to unknown targetTable {:?}",
-                        rel.property_name, rel.target_table
-                    ),
-                ));
-            }
-            if let Some(ref jc) = rel.join_column {
-                if !col_names.contains(jc.as_str()) {
-                    issues.push(SchemaValidationIssue::new(
-                        &subject,
-                        format!(
-                            "relation {:?} references missing joinColumn {jc:?}",
-                            rel.property_name
-                        ),
-                    ));
-                }
-            }
-        }
-
-        if model.primary_keys.is_empty() {
+        if col.sql_type.trim().is_empty() {
             issues.push(SchemaValidationIssue::new(
-                &subject,
-                "Postgres model must declare at least one primary key",
+                subject,
+                format!("column {:?} has empty sqlType", col.name),
             ));
         }
-        for pk in &model.primary_keys {
-            if !col_names.contains(pk.as_str()) {
+        if let Some(ref readers) = col.relation_readers {
+            if !VALID_RELATION_READERS.contains(&readers.as_str()) {
                 issues.push(SchemaValidationIssue::new(
-                    &subject,
-                    format!("primaryKey {pk:?} is not a column on the table"),
+                    subject,
+                    format!(
+                        "column {:?} has invalid relationReaders {readers:?}",
+                        col.name
+                    ),
                 ));
             }
         }
-
-        for (field_name, col_ref) in [
-            ("tenantColumn", model.tenant_column.as_deref()),
-            ("slugifyColumn", model.slugify_column.as_deref()),
-            ("saveSlugToColumn", model.save_slug_to_column.as_deref()),
-            ("displayNameColumn", model.display_name_column.as_deref()),
-        ] {
-            if let Some(col_name) = col_ref {
-                if !col_names.contains(col_name) {
-                    issues.push(SchemaValidationIssue::new(
-                        &subject,
-                        format!("{field_name} {col_name:?} is not a column on the table"),
-                    ));
-                }
-            }
-        }
-
-        if let Some(ref acl_col) = model.access_control_column {
-            if !col_names.contains(acl_col.as_str()) && !rel_names.contains(acl_col.as_str()) {
+        if let Some(ref owned) = col.server_owned {
+            if !VALID_SERVER_OWNED.contains(&owned.as_str()) {
                 issues.push(SchemaValidationIssue::new(
-                    &subject,
-                    format!("accessControlColumn {acl_col:?} is neither a column nor a relation"),
+                    subject,
+                    format!("column {:?} has invalid serverOwned {owned:?}", col.name),
                 ));
-            }
-        }
-
-        for idx in &model.indexes {
-            pg_indexes_total += 1;
-            if idx.columns.is_empty() {
-                issues.push(SchemaValidationIssue::new(
-                    &subject,
-                    format!("index {:?} declares no columns", idx.name),
-                ));
-            }
-            for col in &idx.columns {
-                if !col_names.contains(col.as_str()) && !rel_names.contains(col.as_str()) {
-                    issues.push(SchemaValidationIssue::new(
-                        &subject,
-                        format!(
-                            "index {:?} references missing column or relation {col:?}",
-                            idx.name
-                        ),
-                    ));
-                }
-            }
-        }
-
-        // The column a relation names as holding the related record's ID is one of the model's.
-        for rel in &model.relations {
-            if let Some(column) = &rel.many_to_one_relation_column {
-                if !col_names.contains(column.as_str()) {
-                    issues.push(SchemaValidationIssue::new(
-                        &subject,
-                        format!(
-                            "relation {:?} names {column:?} as its column, which the model does not have",
-                            rel.property_name
-                        ),
-                    ));
-                }
-            }
-        }
-
-        // The declared order, when recorded, names every column and relation once
-        // (`canonicalize` keeps it so).
-        if !model.field_order.is_empty() {
-            let mut ordered: BTreeSet<&str> = BTreeSet::new();
-            for name in &model.field_order {
-                if !col_names.contains(name.as_str()) && !rel_names.contains(name.as_str()) {
-                    issues.push(SchemaValidationIssue::new(
-                        &subject,
-                        format!(
-                            "fieldOrder names {name:?}, which is neither a column nor a relation"
-                        ),
-                    ));
-                } else if !ordered.insert(name.as_str()) {
-                    issues.push(SchemaValidationIssue::new(
-                        &subject,
-                        format!("fieldOrder names {name:?} twice"),
-                    ));
-                }
-            }
-            for name in col_names.iter().chain(rel_names.iter()) {
-                if !ordered.contains(name) {
-                    issues.push(SchemaValidationIssue::new(
-                        &subject,
-                        format!("fieldOrder leaves out {name:?}"),
-                    ));
-                }
             }
         }
     }
 
+    for col in &model.columns {
+        if let Some(ref fk) = col.many_to_one_relation_column {
+            if !col_names.contains(fk.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    subject,
+                    format!(
+                        "column {:?} references missing manyToOneRelationColumn {fk:?}",
+                        col.name
+                    ),
+                ));
+            }
+        }
+    }
+
+    let mut rel_names: BTreeSet<&str> = BTreeSet::new();
+    for rel in &model.relations {
+        if rel.property_name.trim().is_empty() {
+            issues.push(SchemaValidationIssue::new(
+                subject,
+                "relation propertyName must not be empty",
+            ));
+        } else if !rel_names.insert(rel.property_name.as_str()) {
+            issues.push(SchemaValidationIssue::new(
+                subject,
+                format!("duplicate relation {:?}", rel.property_name),
+            ));
+        }
+        if col_names.contains(rel.property_name.as_str()) {
+            issues.push(SchemaValidationIssue::new(
+                subject,
+                format!(
+                    "property {:?} is declared as both a column and a relation",
+                    rel.property_name
+                ),
+            ));
+        }
+        if !VALID_RELATION_TYPES.contains(&rel.relation_type.as_str()) {
+            issues.push(SchemaValidationIssue::new(
+                subject,
+                format!(
+                    "relation {:?} has invalid relationType {:?}",
+                    rel.property_name, rel.relation_type
+                ),
+            ));
+        }
+        if !pg_table_names.contains(rel.target_table.as_str()) {
+            issues.push(SchemaValidationIssue::new(
+                subject,
+                format!(
+                    "relation {:?} points to unknown targetTable {:?}",
+                    rel.property_name, rel.target_table
+                ),
+            ));
+        }
+        if let Some(ref jc) = rel.join_column {
+            if !col_names.contains(jc.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    subject,
+                    format!(
+                        "relation {:?} references missing joinColumn {jc:?}",
+                        rel.property_name
+                    ),
+                ));
+            }
+        }
+        if let Some(column) = &rel.many_to_one_relation_column {
+            if !col_names.contains(column.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    subject,
+                    format!(
+                        "relation {:?} names {column:?} as its column, which the model does not have",
+                        rel.property_name
+                    ),
+                ));
+            }
+        }
+    }
+
+    if model.primary_keys.is_empty() {
+        issues.push(SchemaValidationIssue::new(
+            subject,
+            "Postgres model must declare at least one primary key",
+        ));
+    }
+    for pk in &model.primary_keys {
+        if !col_names.contains(pk.as_str()) {
+            issues.push(SchemaValidationIssue::new(
+                subject,
+                format!("primaryKey {pk:?} is not a column on the table"),
+            ));
+        }
+    }
+
+    for (field_name, col_ref) in [
+        ("tenantColumn", model.tenant_column.as_deref()),
+        ("slugifyColumn", model.slugify_column.as_deref()),
+        ("saveSlugToColumn", model.save_slug_to_column.as_deref()),
+        ("displayNameColumn", model.display_name_column.as_deref()),
+    ] {
+        if let Some(col_name) = col_ref {
+            if !col_names.contains(col_name) {
+                issues.push(SchemaValidationIssue::new(
+                    subject,
+                    format!("{field_name} {col_name:?} is not a column on the table"),
+                ));
+            }
+        }
+    }
+
+    if let Some(ref acl_col) = model.access_control_column {
+        if !col_names.contains(acl_col.as_str()) && !rel_names.contains(acl_col.as_str()) {
+            issues.push(SchemaValidationIssue::new(
+                subject,
+                format!("accessControlColumn {acl_col:?} is neither a column nor a relation"),
+            ));
+        }
+    }
+
+    for idx in &model.indexes {
+        if idx.columns.is_empty() {
+            issues.push(SchemaValidationIssue::new(
+                subject,
+                format!("index {:?} declares no columns", idx.name),
+            ));
+        }
+        for col in &idx.columns {
+            if !col_names.contains(col.as_str()) && !rel_names.contains(col.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    subject,
+                    format!(
+                        "index {:?} references missing column or relation {col:?}",
+                        idx.name
+                    ),
+                ));
+            }
+        }
+    }
+
+    if !model.field_order.is_empty() {
+        let mut ordered: BTreeSet<&str> = BTreeSet::new();
+        for name in &model.field_order {
+            if !col_names.contains(name.as_str()) && !rel_names.contains(name.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    subject,
+                    format!("fieldOrder names {name:?}, which is neither a column nor a relation"),
+                ));
+            } else if !ordered.insert(name.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    subject,
+                    format!("fieldOrder names {name:?} twice"),
+                ));
+            }
+        }
+        for name in col_names.iter().chain(rel_names.iter()) {
+            if !ordered.contains(name) {
+                issues.push(SchemaValidationIssue::new(
+                    subject,
+                    format!("fieldOrder leaves out {name:?}"),
+                ));
+            }
+        }
+    }
+
+    (
+        model.columns.len(),
+        model.relations.len(),
+        model.indexes.len(),
+    )
+}
+
+fn validate_clickhouse_models(
+    models: &[SchemaIrChModel],
+    issues: &mut Vec<SchemaValidationIssue>,
+) -> usize {
     let mut seen_ch_tables: BTreeSet<&str> = BTreeSet::new();
     let mut seen_ch_classes: BTreeSet<&str> = BTreeSet::new();
     let mut seen_ch_classes_lower: BTreeMap<String, &str> = BTreeMap::new();
     let mut seen_ch_cruds: BTreeMap<&str, &str> = BTreeMap::new();
     let mut ch_columns_total = 0usize;
 
-    for model in &doc.clickhouse_models {
+    for model in models {
         let subject = format!("ch:{}", model.table_name);
         if model.table_name.trim().is_empty() {
             issues.push(SchemaValidationIssue::new(
@@ -693,34 +748,7 @@ pub fn validate_document(
         }
     }
 
-    for (perm, title) in &doc.permission_titles {
-        if perm.trim().is_empty() || title.trim().is_empty() {
-            issues.push(SchemaValidationIssue::new(
-                "document",
-                format!("permissionTitles entry ({perm:?}, {title:?}) must have non-empty key and title"),
-            ));
-        }
-    }
-
-    if !issues.is_empty() {
-        return Err(issues);
-    }
-
-    let matches_compiled_schema =
-        doc.schema_version == SCHEMA_IR_VERSION && doc.sha256 == SCHEMA_IR_SHA256;
-
-    Ok(SchemaValidationReport {
-        schema_version: doc.schema_version,
-        sha256: doc.sha256.clone(),
-        postgres_tables: doc.postgres_models.len(),
-        postgres_columns: pg_columns_total,
-        postgres_relations: pg_relations_total,
-        postgres_indexes: pg_indexes_total,
-        clickhouse_tables: doc.clickhouse_models.len(),
-        clickhouse_exported_tables: actual_ch_exported,
-        clickhouse_columns: ch_columns_total,
-        matches_compiled_schema,
-    })
+    ch_columns_total
 }
 
 /// Validates `doc` and wraps any issues into a single [`SchemaIrError::ValidationFailed`].

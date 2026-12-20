@@ -323,204 +323,27 @@ pub async fn process_network_device_poll(
     } else if is_out_of_order {
         result.skipped_out_of_order = true;
     } else {
-        let sys_info = snmp
-            .and_then(|s| s.get("systemInfo"))
-            .and_then(Value::as_object);
-        let ent_info = snmp
-            .and_then(|s| s.get("entityInfo"))
-            .and_then(Value::as_object);
-
-        let sys_field = |key: &str, max_len: usize| -> Option<String> {
-            truncate_str(
-                sys_info
-                    .and_then(|si| si.get(key))
-                    .or_else(|| snmp.and_then(|s| s.get(key)))
-                    .and_then(Value::as_str),
-                max_len,
-            )
-        };
-        let sys_descr = sys_field("sysDescr", 500);
-        let sys_name = sys_field("sysName", 100);
-        let sys_object_id = sys_field("sysObjectId", 100);
-        let sys_location = sys_field("sysLocation", 100);
-        let sys_contact = sys_field("sysContact", 100);
-        let snmp_engine_id = sys_field("snmpEngineId", 100).map(|s| s.to_ascii_uppercase());
-        let last_rebooted_at = sys_info
-            .and_then(|si| finite_f64(si.get("sysUpTimeSeconds")))
-            .or_else(|| snmp.and_then(|s| finite_f64(s.get("sysUpTimeSeconds"))))
-            .filter(|&secs| secs > 0.0)
-            .map(|secs| {
-                ou_tz::earlier(
-                    received_at,
-                    ChronoDuration::try_seconds(secs.round() as i64),
-                )
-            });
-
-        let vendor = truncate_str(
-            ent_info
-                .and_then(|e| e.get("manufacturer").or_else(|| e.get("vendor")))
-                .and_then(Value::as_str),
-            100,
-        );
-        let device_model = truncate_str(
-            ent_info
-                .and_then(|e| e.get("modelName").or_else(|| e.get("deviceModel")))
-                .and_then(Value::as_str),
-            100,
-        );
-        let serial_number = truncate_str(
-            ent_info
-                .and_then(|e| e.get("serialNumber"))
-                .and_then(Value::as_str),
-            100,
-        );
-        let firmware_version = truncate_str(
-            ent_info
-                .and_then(|e| e.get("firmwareVersion"))
-                .and_then(Value::as_str),
-            100,
-        );
-        let software_version = truncate_str(
-            ent_info
-                .and_then(|e| e.get("softwareVersion"))
-                .and_then(Value::as_str),
-            100,
-        );
-
-        let lldp_neighbors: Option<Value> = snmp
-            .and_then(|s| s.get("lldpNeighbors"))
-            .and_then(Value::as_array)
-            .map(|arr| Value::Array(arr.iter().take(MAX_NEIGHBORS).cloned().collect()));
-        let cdp_neighbors: Option<Value> = snmp
-            .and_then(|s| s.get("cdpNeighbors"))
-            .and_then(Value::as_array)
-            .map(|arr| Value::Array(arr.iter().take(MAX_NEIGHBORS).cloned().collect()));
-
-        let is_snmp_reachable: Option<bool> = if poll_mode == "ping" {
-            None
-        } else {
-            snmp_online
-        };
-        let last_seen_at: Option<DateTime<Utc>> = is_online.then_some(received_at);
-        let last_snmp_seen_at: Option<DateTime<Utc>> =
-            (is_snmp_reachable == Some(true)).then_some(received_at);
-
-        let cas = sqlx::query(
-            r#"UPDATE "NetworkDevice"
-               SET "lastPolledAt" = $3,
-                   "lastPollReceivedAt" = $3,
-                   "isReachable" = $4,
-                   "isSnmpReachable" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($6, "isSnmpReachable") END,
-                   "lastSeenAt" = COALESCE($7, "lastSeenAt"),
-                   "lastSnmpSeenAt" = COALESCE($8, "lastSnmpSeenAt"),
-                   "interfacesTotal" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($9, "interfacesTotal") END,
-                   "interfacesUp" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($10, "interfacesUp") END,
-                   "interfacesDown" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($11, "interfacesDown") END,
-                   "sysDescr" = COALESCE($12, "sysDescr"),
-                   "sysName" = COALESCE($13, "sysName"),
-                   "sysObjectId" = COALESCE($14, "sysObjectId"),
-                   "sysLocation" = COALESCE($15, "sysLocation"),
-                   "sysContact" = COALESCE($16, "sysContact"),
-                   "snmpEngineId" = COALESCE($17, "snmpEngineId"),
-                   "lastRebootedAt" = COALESCE($18, "lastRebootedAt"),
-                   "vendor" = COALESCE($19, "vendor"),
-                   "deviceModel" = COALESCE($20, "deviceModel"),
-                   "serialNumber" = COALESCE($21, "serialNumber"),
-                   "firmwareVersion" = COALESCE($22, "firmwareVersion"),
-                   "softwareVersion" = COALESCE($23, "softwareVersion"),
-                   "lldpNeighbors" = CASE WHEN $24::jsonb IS NOT NULL THEN $24 ELSE "lldpNeighbors" END,
-                   "cdpNeighbors" = CASE WHEN $25::jsonb IS NOT NULL THEN $25 ELSE "cdpNeighbors" END,
-                   "lastWalkLog" = COALESCE($26, "lastWalkLog"),
-                   "snmpTableSnapshot" = COALESCE($27, "snmpTableSnapshot"),
-                   "transceiverSnapshot" = COALESCE($28, "transceiverSnapshot"),
-                   "updatedAt" = CURRENT_TIMESTAMP
-               WHERE "_id" = $1
-                 AND "probeId" = $2
-                 AND "deletedAt" IS NULL
-                 AND ("lastPollReceivedAt" IS NULL OR "lastPollReceivedAt" <= $3)"#,
+        sync_network_device_inventory(
+            pool,
+            project_id,
+            device_id,
+            &device_name,
+            site_id,
+            probe_id,
+            received_at,
+            is_online,
+            &poll_mode,
+            snmp_online,
+            snmp,
+            (interfaces_total, interfaces_up, interfaces_down),
+            prev_lldp.as_ref(),
+            prev_cdp.as_ref(),
+            new_walk_log.as_ref(),
+            merged_table_snapshot.as_ref(),
+            merged_transceiver_snapshot.as_ref(),
+            &mut result,
         )
-        .bind(device_id)
-        .bind(probe_id)
-        .bind(received_at)
-        .bind(is_online)
-        .bind(poll_mode == "ping")
-        .bind(is_snmp_reachable)
-        .bind(last_seen_at)
-        .bind(last_snmp_seen_at)
-        .bind(interfaces_total)
-        .bind(interfaces_up)
-        .bind(interfaces_down)
-        .bind(sys_descr)
-        .bind(sys_name)
-        .bind(sys_object_id)
-        .bind(sys_location)
-        .bind(sys_contact)
-        .bind(snmp_engine_id)
-        .bind(last_rebooted_at)
-        .bind(vendor)
-        .bind(device_model)
-        .bind(serial_number)
-        .bind(firmware_version)
-        .bind(software_version)
-        .bind(&lldp_neighbors)
-        .bind(&cdp_neighbors)
-        .bind(&new_walk_log)
-        .bind(&merged_table_snapshot)
-        .bind(&merged_transceiver_snapshot)
-        .execute(pool)
         .await?;
-
-        if cas.rows_affected() > 0 {
-            result.inventory_updated = true;
-            // What the device answered is what its maker is worked out of.
-            if last_snmp_seen_at.is_some() {
-                if let Err(err) = refresh_manufacturer(pool, &[device_id]).await {
-                    tracing::error!(
-                        "The maker of network device {device_id} was not worked out again after its poll: {err}"
-                    );
-                }
-            }
-
-            // 5. What is plugged into the device, and the MACs its ARP table teaches: only when
-            // the walk read either table. A protocol whose neighbours it could not read has
-            // the stored ones stand in.
-            let walked_endpoints = snmp.filter(|snmp| {
-                snmp.get("fdbEntries").is_some_and(Value::is_array)
-                    || snmp.get("arpEntries").is_some_and(Value::is_array)
-            });
-            if let Some(snmp_ref) = walked_endpoints {
-                let seen = read_walk(Walk {
-                    snmp: snmp_ref,
-                    lldp: lldp_neighbors.as_ref().or(prev_lldp.as_ref()),
-                    cdp: cdp_neighbors.as_ref().or(prev_cdp.as_ref()),
-                });
-                match write_walk(pool, project_id, device_id, site_id, &seen, received_at).await {
-                    Ok(counts) => result.endpoints_upserted = counts.written,
-                    Err(err) => tracing::error!(
-                        "Failed to update the discovered devices from the walk of network device {device_id}: {err}"
-                    ),
-                }
-                let bindings: Vec<(String, String)> = seen
-                    .addresses
-                    .iter()
-                    .map(|(mac, seen)| (mac.clone(), seen.address.clone()))
-                    .collect();
-                let reader = Reader::NetworkDevice {
-                    id: device_id,
-                    name: device_name.clone(),
-                };
-                if let Err(err) =
-                    learn_from_bindings(pool, project_id, site_id, &bindings, &reader, received_at)
-                        .await
-                {
-                    tracing::error!(
-                        "Failed to learn device MAC addresses from the ARP table of network device {device_id}: {err}"
-                    );
-                }
-            }
-        } else {
-            result.skipped_out_of_order = true;
-        }
     }
 
     // 6. Prune unmonitored interfaces/transceivers BEFORE ClickHouse metrics & criteria evaluation.
@@ -587,6 +410,258 @@ pub async fn process_network_device_poll(
     }
 
     // 8. Monitor fan-out with top-level `isOnline`, `responseTimeInMs` (SNMP only), `isTimeout`.
+    fan_out_network_device_monitors(
+        pool,
+        evaluator,
+        project_id,
+        device_id,
+        probe_id,
+        is_online,
+        snmp_response_time_ms,
+        snmp_is_timeout,
+        &report,
+        received_at,
+        &mut result,
+    )
+    .await?;
+
+    Ok(result)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn sync_network_device_inventory(
+    pool: &PgPool,
+    project_id: Uuid,
+    device_id: Uuid,
+    device_name: &str,
+    site_id: Option<Uuid>,
+    probe_id: Uuid,
+    received_at: DateTime<Utc>,
+    is_online: bool,
+    poll_mode: &str,
+    snmp_online: Option<bool>,
+    snmp: Option<&Value>,
+    iface_counts: (Option<i32>, Option<i32>, Option<i32>),
+    prev_lldp: Option<&Value>,
+    prev_cdp: Option<&Value>,
+    new_walk_log: Option<&Value>,
+    merged_table_snapshot: Option<&Value>,
+    merged_transceiver_snapshot: Option<&Value>,
+    result: &mut NetworkDevicePollResult,
+) -> Result<(), EvaluationError> {
+    let (interfaces_total, interfaces_up, interfaces_down) = iface_counts;
+    let sys_info = snmp
+        .and_then(|s| s.get("systemInfo"))
+        .and_then(Value::as_object);
+    let ent_info = snmp
+        .and_then(|s| s.get("entityInfo"))
+        .and_then(Value::as_object);
+
+    let sys_field = |key: &str, max_len: usize| -> Option<String> {
+        truncate_str(
+            sys_info
+                .and_then(|si| si.get(key))
+                .or_else(|| snmp.and_then(|s| s.get(key)))
+                .and_then(Value::as_str),
+            max_len,
+        )
+    };
+    let sys_descr = sys_field("sysDescr", 500);
+    let sys_name = sys_field("sysName", 100);
+    let sys_object_id = sys_field("sysObjectId", 100);
+    let sys_location = sys_field("sysLocation", 100);
+    let sys_contact = sys_field("sysContact", 100);
+    let snmp_engine_id = sys_field("snmpEngineId", 100).map(|s| s.to_ascii_uppercase());
+    let last_rebooted_at = sys_info
+        .and_then(|si| finite_f64(si.get("sysUpTimeSeconds")))
+        .or_else(|| snmp.and_then(|s| finite_f64(s.get("sysUpTimeSeconds"))))
+        .filter(|&secs| secs > 0.0)
+        .map(|secs| {
+            ou_tz::earlier(
+                received_at,
+                ChronoDuration::try_seconds(secs.round() as i64),
+            )
+        });
+
+    let vendor = truncate_str(
+        ent_info
+            .and_then(|e| e.get("manufacturer").or_else(|| e.get("vendor")))
+            .and_then(Value::as_str),
+        100,
+    );
+    let device_model = truncate_str(
+        ent_info
+            .and_then(|e| e.get("modelName").or_else(|| e.get("deviceModel")))
+            .and_then(Value::as_str),
+        100,
+    );
+    let serial_number = truncate_str(
+        ent_info
+            .and_then(|e| e.get("serialNumber"))
+            .and_then(Value::as_str),
+        100,
+    );
+    let firmware_version = truncate_str(
+        ent_info
+            .and_then(|e| e.get("firmwareVersion"))
+            .and_then(Value::as_str),
+        100,
+    );
+    let software_version = truncate_str(
+        ent_info
+            .and_then(|e| e.get("softwareVersion"))
+            .and_then(Value::as_str),
+        100,
+    );
+
+    let lldp_neighbors: Option<Value> = snmp
+        .and_then(|s| s.get("lldpNeighbors"))
+        .and_then(Value::as_array)
+        .map(|arr| Value::Array(arr.iter().take(MAX_NEIGHBORS).cloned().collect()));
+    let cdp_neighbors: Option<Value> = snmp
+        .and_then(|s| s.get("cdpNeighbors"))
+        .and_then(Value::as_array)
+        .map(|arr| Value::Array(arr.iter().take(MAX_NEIGHBORS).cloned().collect()));
+
+    let is_snmp_reachable: Option<bool> = if poll_mode == "ping" {
+        None
+    } else {
+        snmp_online
+    };
+    let last_seen_at: Option<DateTime<Utc>> = is_online.then_some(received_at);
+    let last_snmp_seen_at: Option<DateTime<Utc>> =
+        (is_snmp_reachable == Some(true)).then_some(received_at);
+
+    let cas = sqlx::query(
+        r#"UPDATE "NetworkDevice"
+           SET "lastPolledAt" = $3,
+               "lastPollReceivedAt" = $3,
+               "isReachable" = $4,
+               "isSnmpReachable" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($6, "isSnmpReachable") END,
+               "lastSeenAt" = COALESCE($7, "lastSeenAt"),
+               "lastSnmpSeenAt" = COALESCE($8, "lastSnmpSeenAt"),
+               "interfacesTotal" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($9, "interfacesTotal") END,
+               "interfacesUp" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($10, "interfacesUp") END,
+               "interfacesDown" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($11, "interfacesDown") END,
+               "sysDescr" = COALESCE($12, "sysDescr"),
+               "sysName" = COALESCE($13, "sysName"),
+               "sysObjectId" = COALESCE($14, "sysObjectId"),
+               "sysLocation" = COALESCE($15, "sysLocation"),
+               "sysContact" = COALESCE($16, "sysContact"),
+               "snmpEngineId" = COALESCE($17, "snmpEngineId"),
+               "lastRebootedAt" = COALESCE($18, "lastRebootedAt"),
+               "vendor" = COALESCE($19, "vendor"),
+               "deviceModel" = COALESCE($20, "deviceModel"),
+               "serialNumber" = COALESCE($21, "serialNumber"),
+               "firmwareVersion" = COALESCE($22, "firmwareVersion"),
+               "softwareVersion" = COALESCE($23, "softwareVersion"),
+               "lldpNeighbors" = CASE WHEN $24::jsonb IS NOT NULL THEN $24 ELSE "lldpNeighbors" END,
+               "cdpNeighbors" = CASE WHEN $25::jsonb IS NOT NULL THEN $25 ELSE "cdpNeighbors" END,
+               "lastWalkLog" = COALESCE($26, "lastWalkLog"),
+               "snmpTableSnapshot" = COALESCE($27, "snmpTableSnapshot"),
+               "transceiverSnapshot" = COALESCE($28, "transceiverSnapshot"),
+               "updatedAt" = CURRENT_TIMESTAMP
+           WHERE "_id" = $1
+             AND "probeId" = $2
+             AND "deletedAt" IS NULL
+             AND ("lastPollReceivedAt" IS NULL OR "lastPollReceivedAt" <= $3)"#,
+    )
+    .bind(device_id)
+    .bind(probe_id)
+    .bind(received_at)
+    .bind(is_online)
+    .bind(poll_mode == "ping")
+    .bind(is_snmp_reachable)
+    .bind(last_seen_at)
+    .bind(last_snmp_seen_at)
+    .bind(interfaces_total)
+    .bind(interfaces_up)
+    .bind(interfaces_down)
+    .bind(sys_descr)
+    .bind(sys_name)
+    .bind(sys_object_id)
+    .bind(sys_location)
+    .bind(sys_contact)
+    .bind(snmp_engine_id)
+    .bind(last_rebooted_at)
+    .bind(vendor)
+    .bind(device_model)
+    .bind(serial_number)
+    .bind(firmware_version)
+    .bind(software_version)
+    .bind(&lldp_neighbors)
+    .bind(&cdp_neighbors)
+    .bind(new_walk_log)
+    .bind(merged_table_snapshot)
+    .bind(merged_transceiver_snapshot)
+    .execute(pool)
+    .await?;
+
+    if cas.rows_affected() > 0 {
+        result.inventory_updated = true;
+        if last_snmp_seen_at.is_some() {
+            if let Err(err) = refresh_manufacturer(pool, &[device_id]).await {
+                tracing::error!(
+                    "The maker of network device {device_id} was not worked out again after its poll: {err}"
+                );
+            }
+        }
+
+        // 5. What is plugged into the device, and the MACs its ARP table teaches.
+        let walked_endpoints = snmp.filter(|snmp| {
+            snmp.get("fdbEntries").is_some_and(Value::is_array)
+                || snmp.get("arpEntries").is_some_and(Value::is_array)
+        });
+        if let Some(snmp_ref) = walked_endpoints {
+            let seen = read_walk(Walk {
+                snmp: snmp_ref,
+                lldp: lldp_neighbors.as_ref().or(prev_lldp),
+                cdp: cdp_neighbors.as_ref().or(prev_cdp),
+            });
+            match write_walk(pool, project_id, device_id, site_id, &seen, received_at).await {
+                Ok(counts) => result.endpoints_upserted = counts.written,
+                Err(err) => tracing::error!(
+                    "Failed to update the discovered devices from the walk of network device {device_id}: {err}"
+                ),
+            }
+            let bindings: Vec<(String, String)> = seen
+                .addresses
+                .iter()
+                .map(|(mac, seen)| (mac.clone(), seen.address.clone()))
+                .collect();
+            let reader = Reader::NetworkDevice {
+                id: device_id,
+                name: device_name.to_string(),
+            };
+            if let Err(err) =
+                learn_from_bindings(pool, project_id, site_id, &bindings, &reader, received_at)
+                    .await
+            {
+                tracing::error!(
+                    "Failed to learn device MAC addresses from the ARP table of network device {device_id}: {err}"
+                );
+            }
+        }
+    } else {
+        result.skipped_out_of_order = true;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fan_out_network_device_monitors(
+    pool: &PgPool,
+    evaluator: &PgMonitorEvaluator,
+    project_id: Uuid,
+    device_id: Uuid,
+    probe_id: Uuid,
+    is_online: bool,
+    snmp_response_time_ms: Option<f64>,
+    snmp_is_timeout: Option<bool>,
+    report: &Value,
+    received_at: DateTime<Utc>,
+    result: &mut NetworkDevicePollResult,
+) -> Result<(), EvaluationError> {
     let monitor_ids = find_monitors_for_network_device(pool, project_id, device_id).await?;
     for monitor_id in monitor_ids {
         let mut eval_payload = json!({
@@ -630,8 +705,7 @@ pub async fn process_network_device_poll(
             }
         }
     }
-
-    Ok(result)
+    Ok(())
 }
 
 async fn upsert_network_interfaces(
