@@ -304,7 +304,7 @@ pub fn extract_error_reason(body_text: &str) -> String {
 
 impl SecOpsClient {
     /// A client of the instance named `instance` in `region`.
-    pub fn new(
+    pub(super) fn new(
         region: &str,
         instance: &str,
         account: ServiceAccount,
@@ -349,7 +349,7 @@ impl SecOpsClient {
     /// # Errors
     ///
     /// When Google refuses the key, answers with no token, or cannot be asked.
-    pub async fn token(&self) -> Result<String, ConnectorError> {
+    pub(super) async fn token(&self) -> Result<String, ConnectorError> {
         let held = self.token.lock().clone();
         if let Some((token, until)) = held {
             if Instant::now() < until {
@@ -498,7 +498,7 @@ impl SecOpsClient {
     /// # Errors
     ///
     /// When Google refuses it, or cannot be asked.
-    pub async fn search(
+    pub(super) async fn search(
         &self,
         window: FetchWindow,
         basis: Basis,
@@ -569,7 +569,7 @@ impl SecOpsClient {
     /// # Errors
     ///
     /// When Google refuses it, or cannot be asked.
-    pub async fn curated_counts(
+    pub(super) async fn curated_counts(
         &self,
         window: FetchWindow,
     ) -> Result<Vec<CuratedRule>, ConnectorError> {
@@ -608,7 +608,7 @@ impl SecOpsClient {
     /// # Errors
     ///
     /// When Google refuses it, or cannot be asked.
-    pub async fn alerts_view(
+    pub(super) async fn alerts_view(
         &self,
         window: FetchWindow,
         most: usize,

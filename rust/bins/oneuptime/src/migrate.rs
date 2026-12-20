@@ -69,20 +69,20 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 /// Where the upgrade guide is.
-pub const UPGRADING_DOCS_URL: &str = "https://oneuptime.com/docs/installation/upgrading";
+pub(crate) const UPGRADING_DOCS_URL: &str = "https://oneuptime.com/docs/installation/upgrading";
 
 /// Default wait for pending PostgreSQL schema migrations when
 /// `RUN_DATABASE_MIGRATIONS_ON_BOOT=false` (15 minutes, matching Node's
 /// `PostgresMigrationWaitTimeoutMs`).
-pub const DEFAULT_DATABASE_MIGRATION_WAIT_TIMEOUT_MS: u64 = 15 * 60 * 1000;
+pub(crate) const DEFAULT_DATABASE_MIGRATION_WAIT_TIMEOUT_MS: u64 = 15 * 60 * 1000;
 
 /// How often a non-migrating server checks PostgreSQL for pending schema
 /// migrations (`SchemaMigrationWait.ts`: 5 s).
-pub const SCHEMA_WAIT_POLL_INTERVAL: Duration = Duration::from_secs(5);
+pub(crate) const SCHEMA_WAIT_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// How often a non-migrating server repeats its waiting log line
 /// (`SchemaMigrationWait.ts`: 60 s).
-pub const SCHEMA_WAIT_LOG_INTERVAL: Duration = Duration::from_secs(60);
+pub(crate) const SCHEMA_WAIT_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 /// How many pending migrations a wait message names at most (`MIGRATIONS_NAMED`).
 const WAIT_MIGRATIONS_NAMED: usize = 5;
@@ -94,7 +94,7 @@ const UNFINISHED_DISTRIBUTED_DDL: &str = "SELECT entry, host, status FROM system
 /// Timing policy for [`wait_for_schema_readiness_with`] (matching Node's
 /// `SchemaMigrationWaitPolicy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SchemaWaitPolicy {
+pub(crate) struct SchemaWaitPolicy {
     /// Total time to wait before giving up (`Duration::ZERO` skips waiting).
     pub timeout: Duration,
     /// Pause between consecutive PostgreSQL schema checks.
@@ -105,7 +105,7 @@ pub struct SchemaWaitPolicy {
 
 /// Why waiting for schema readiness on a non-migrating pod stopped (`#14395`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SchemaWaitError {
+pub(crate) enum SchemaWaitError {
     /// `DATABASE_MIGRATION_WAIT_TIMEOUT_MS` elapsed before the schema reached head.
     TimedOut(String),
     /// Shutdown arrived while waiting.
@@ -114,7 +114,7 @@ pub enum SchemaWaitError {
 
 /// Why `ENCRYPTION_SECRET` verification at boot failed (`#14395`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KeyCheckBootError {
+pub(crate) enum KeyCheckBootError {
     /// PostgreSQL could not be reached yet; retryable.
     Transient(String),
     /// Stored key check does not match `ENCRYPTION_SECRET`; fail fast.
@@ -123,7 +123,7 @@ pub enum KeyCheckBootError {
 
 /// Reads `DATABASE_MIGRATION_WAIT_TIMEOUT_MS` as Node's
 /// `PostgresMigrationWaitTimeoutMs` reads it (`0` = start without waiting).
-pub fn database_migration_wait_timeout(env: &EnvSource) -> Duration {
+pub(crate) fn database_migration_wait_timeout(env: &EnvSource) -> Duration {
     let mut warnings = Vec::new();
     let ms = env.parse_int(
         "DATABASE_MIGRATION_WAIT_TIMEOUT_MS",
@@ -140,7 +140,7 @@ pub fn database_migration_wait_timeout(env: &EnvSource) -> Duration {
 
 /// How `oneuptime migrate` was asked to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MigrateOptions {
+pub(crate) struct MigrateOptions {
     /// Look, and change nothing.
     pub dry_run: bool,
     /// Let an upgrade skip a major version (`--allow-major-skip`, or
@@ -172,7 +172,10 @@ struct Run<'a> {
 }
 
 /// Runs `oneuptime migrate` with the settings in `env`; the report, as JSON.
-pub async fn run_migrate(env: &EnvSource, options: MigrateOptions) -> Result<String, String> {
+pub(crate) async fn run_migrate(
+    env: &EnvSource,
+    options: MigrateOptions,
+) -> Result<String, String> {
     let migrations = rust_schema_migrations();
     run_migrate_with(env, options, &migrations).await
 }
@@ -251,7 +254,7 @@ async fn run_migrate_with(
 
 /// The connection options of the PostgreSQL in `settings`, with the TLS the
 /// Node release would use.
-pub fn postgres_options(settings: &PostgresSettings) -> PgConnectOptions {
+pub(crate) fn postgres_options(settings: &PostgresSettings) -> PgConnectOptions {
     let options = PgConnectOptions::new()
         .host(&settings.host)
         .port(settings.port)
@@ -284,7 +287,7 @@ pub fn postgres_options(settings: &PostgresSettings) -> PgConnectOptions {
 }
 
 /// A client of the ClickHouse in `settings`, patient enough for `ON CLUSTER` DDL.
-pub fn clickhouse_client(settings: &ClickHouseSettings) -> Result<ClickHouseClient, String> {
+pub(crate) fn clickhouse_client(settings: &ClickHouseSettings) -> Result<ClickHouseClient, String> {
     migration_clickhouse_client(settings, None)
 }
 
@@ -297,7 +300,7 @@ const DISTRIBUTED_DDL_TASK_TIMEOUT_KEY: &str = "CLICKHOUSE_DISTRIBUTED_DDL_TASK_
 /// read it: 0 queues the task and answers at once, a negative one sets no
 /// server-side limit. Unset, none is sent and ClickHouse's own 180 seconds
 /// hold, as before; a value that is no whole number is a warning, and unset.
-pub fn distributed_ddl_task_timeout(env: &EnvSource) -> Option<i64> {
+pub(crate) fn distributed_ddl_task_timeout(env: &EnvSource) -> Option<i64> {
     env.get_non_empty(DISTRIBUTED_DDL_TASK_TIMEOUT_KEY)?;
     let mut warnings = Vec::new();
     let seconds = env.parse_int(
@@ -317,7 +320,7 @@ pub fn distributed_ddl_task_timeout(env: &EnvSource) -> Option<i64> {
 /// a DDL wait of `ddl_task_timeout` seconds set, at least 30 minutes and that
 /// wait with two minutes to spare, as Node's migration pool waited (an
 /// `ON CLUSTER` statement sends nothing while it waits).
-pub fn migration_request_timeout(ddl_task_timeout: Option<i64>) -> Duration {
+pub(crate) fn migration_request_timeout(ddl_task_timeout: Option<i64>) -> Duration {
     match ddl_task_timeout {
         None => Duration::from_secs(600),
         Some(seconds) => {
@@ -330,7 +333,7 @@ pub fn migration_request_timeout(ddl_task_timeout: Option<i64>) -> Duration {
 /// [`clickhouse_client`], sending `distributed_ddl_task_timeout` with every
 /// statement when `ddl_task_timeout` is set, and waiting for its answers as
 /// long as [`migration_request_timeout`] says.
-pub fn migration_clickhouse_client(
+pub(crate) fn migration_clickhouse_client(
     settings: &ClickHouseSettings,
     ddl_task_timeout: Option<i64>,
 ) -> Result<ClickHouseClient, String> {
@@ -649,7 +652,7 @@ fn schema_migrations_that_ran(
 /// long a migration that ran out is tried again, as the Node release's
 /// `SchemaMigrationRunner` held them ([`MigrationLockSettings`]): unset,
 /// Node's 2 s and ten minutes (#14725).
-pub fn migration_statement_lock_policy(env: &EnvSource) -> StatementLockPolicy {
+pub(crate) fn migration_statement_lock_policy(env: &EnvSource) -> StatementLockPolicy {
     let mut warnings = Vec::new();
     let settings = MigrationLockSettings::from_env(env, &mut warnings);
     for warning in &warnings {
@@ -876,7 +879,7 @@ async fn check_schema_readiness_once(
 /// `rust_schema_migrations()` (for non-migrating pods with
 /// `RUN_DATABASE_MIGRATIONS_ON_BOOT=false`), bounded by
 /// `DATABASE_MIGRATION_WAIT_TIMEOUT_MS` (`#14395`).
-pub async fn wait_for_schema_readiness(
+pub(crate) async fn wait_for_schema_readiness(
     env: &EnvSource,
     shutdown: ShutdownSignal,
 ) -> Result<String, SchemaWaitError> {
@@ -908,7 +911,7 @@ pub async fn wait_for_schema_readiness(
 }
 
 /// [`wait_for_schema_readiness`] with caller-supplied pool, migrations, and timings.
-pub async fn wait_for_schema_readiness_with(
+pub(crate) async fn wait_for_schema_readiness_with(
     pool: &PgPool,
     baseline: &Baseline,
     rust_migrations: &[SqlMigration],
@@ -974,7 +977,9 @@ pub async fn wait_for_schema_readiness_with(
 /// Checks `ENCRYPTION_SECRET` against `InstanceEncryptionKeyCheck` during
 /// server boot (including on non-migrating Helm pods where `oneuptime migrate`
 /// does not run, `#14395`).
-pub async fn check_encryption_key_at_boot(env: &EnvSource) -> Result<String, KeyCheckBootError> {
+pub(crate) async fn check_encryption_key_at_boot(
+    env: &EnvSource,
+) -> Result<String, KeyCheckBootError> {
     let config = DatastoreConfig::from_env(env);
     let setup = SetupConfig::from_env(env);
     let pool = PgPoolOptions::new()
@@ -1011,7 +1016,7 @@ pub async fn check_encryption_key_at_boot(env: &EnvSource) -> Result<String, Key
 /// long as it waits, so replicas run them one at a time and each finds the
 /// work done. A migration that fails is recorded for OneUptime Health, and the
 /// others still run; what it did, as JSON.
-pub async fn run_startup_migrations_at_boot(env: &EnvSource) -> Result<String, String> {
+pub(crate) async fn run_startup_migrations_at_boot(env: &EnvSource) -> Result<String, String> {
     let config = DatastoreConfig::from_env(env);
     let setup = SetupConfig::from_env(env);
     let version = env.app_version();
@@ -1142,7 +1147,7 @@ fn unfinished_distributed_ddl(rows: &[Value]) -> Option<String> {
 }
 
 /// `ONEUPTIME_ALLOW_MAJOR_SKIP`, as the Node release reads it.
-pub fn is_major_skip_allowed(value: Option<&str>) -> bool {
+pub(crate) fn is_major_skip_allowed(value: Option<&str>) -> bool {
     matches!(
         value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
         Some("true" | "1" | "yes")
@@ -1152,7 +1157,7 @@ pub fn is_major_skip_allowed(value: Option<&str>) -> bool {
 /// Whether this runs in a Kubernetes pod, as Node's `isRunningInKubernetes`
 /// reads it: the chart's POD_NAME, or the API server's address every pod
 /// is handed.
-pub fn is_running_in_kubernetes(env: &EnvSource) -> bool {
+pub(crate) fn is_running_in_kubernetes(env: &EnvSource) -> bool {
     ["POD_NAME", "KUBERNETES_SERVICE_HOST"]
         .iter()
         .any(|key| env.get_non_empty(key).is_some())
@@ -1163,7 +1168,7 @@ pub fn is_running_in_kubernetes(env: &EnvSource) -> bool {
 /// What it says to run is the Helm chart's in a Kubernetes pod
 /// (`on_kubernetes`), and npm run upgrade's anywhere else, in the words of
 /// Node's `MigratedVersion.checkMajorVersionJump`.
-pub fn check_major_version_jump(
+pub(crate) fn check_major_version_jump(
     migrated: Option<&str>,
     target: &str,
     allowed: bool,

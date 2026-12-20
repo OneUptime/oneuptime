@@ -7,15 +7,15 @@ use super::*;
 // Lifecycle Check (`OpenStackLifecycleCheck.ts`)
 // =========================================================================
 
-pub const SERVER_ACTIVE_TIMEOUT_IN_MS: i64 = 10 * 60_000;
-pub const PING_TIMEOUT_IN_MS: i64 = 5 * 60_000;
-pub const VOLUME_AVAILABLE_TIMEOUT_IN_MS: i64 = 5 * 60_000;
-pub const VOLUME_ATTACH_TIMEOUT_IN_MS: i64 = 5 * 60_000;
-pub const VOLUME_DETACH_TIMEOUT_IN_MS: i64 = 3 * 60_000;
-pub const VOLUME_DELETE_TIMEOUT_IN_MS: i64 = 3 * 60_000;
-pub const SERVER_DELETE_TIMEOUT_IN_MS: i64 = 5 * 60_000;
-pub const SECURITY_GROUP_DELETE_TIMEOUT_IN_MS: i64 = 2 * 60_000;
-pub const CLEANUP_RESERVE_IN_MS: i64 = 5 * 60_000;
+pub(super) const SERVER_ACTIVE_TIMEOUT_IN_MS: i64 = 10 * 60_000;
+pub(super) const PING_TIMEOUT_IN_MS: i64 = 5 * 60_000;
+pub(super) const VOLUME_AVAILABLE_TIMEOUT_IN_MS: i64 = 5 * 60_000;
+pub(super) const VOLUME_ATTACH_TIMEOUT_IN_MS: i64 = 5 * 60_000;
+pub(super) const VOLUME_DETACH_TIMEOUT_IN_MS: i64 = 3 * 60_000;
+pub(super) const VOLUME_DELETE_TIMEOUT_IN_MS: i64 = 3 * 60_000;
+pub(super) const SERVER_DELETE_TIMEOUT_IN_MS: i64 = 5 * 60_000;
+pub(super) const SECURITY_GROUP_DELETE_TIMEOUT_IN_MS: i64 = 2 * 60_000;
+pub(super) const CLEANUP_RESERVE_IN_MS: i64 = 5 * 60_000;
 pub(super) const MINIMUM_CLEANUP_WAIT_IN_MS: i64 = 60_000;
 pub(super) const PING_ATTEMPT_TIMEOUT_IN_MS: u64 = 3_000;
 pub(super) const PING_RETRY_DELAY_IN_MS: u64 = 5_000;

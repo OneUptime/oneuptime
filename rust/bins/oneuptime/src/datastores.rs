@@ -26,7 +26,7 @@ use crate::migrate::{clickhouse_client, postgres_options};
 const ATTEMPT_WAIT: Duration = Duration::from_secs(5);
 
 /// Where the server hears of a boot that cannot go on.
-pub type Fatal = Option<watch::Sender<Option<String>>>;
+pub(crate) type Fatal = Option<watch::Sender<Option<String>>>;
 
 /// Whether this process waits for ClickHouse as it starts: every role but
 /// those that keep working without it - ingest, which buffers what it takes
@@ -34,7 +34,7 @@ pub type Fatal = Option<watch::Sender<Option<String>>>;
 /// true (Node's `AppRole.isClickhouseConnectNonFatal`). One that applies the
 /// migrations as it starts waits for it all the same: they bring ClickHouse's
 /// tables to this release's too.
-pub fn waits_for_clickhouse(config: &AppConfig, env: &EnvSource) -> bool {
+pub(crate) fn waits_for_clickhouse(config: &AppConfig, env: &EnvSource) -> bool {
     if config.run_database_migrations_on_boot {
         return true;
     }
@@ -44,7 +44,7 @@ pub fn waits_for_clickhouse(config: &AppConfig, env: &EnvSource) -> bool {
 }
 
 /// The boot step that waits for PostgreSQL.
-pub fn postgres_step(env: &EnvSource, wait: DatastoreWait, fatal: Fatal) -> BootStep {
+pub(crate) fn postgres_step(env: &EnvSource, wait: DatastoreWait, fatal: Fatal) -> BootStep {
     let settings = DatastoreConfig::from_env(env).postgres;
     let target = format!("{}:{}", settings.host, settings.port);
     let limit = Duration::from_millis(settings.connect_timeout_ms.max(1));
@@ -55,7 +55,7 @@ pub fn postgres_step(env: &EnvSource, wait: DatastoreWait, fatal: Fatal) -> Boot
 }
 
 /// The boot step that waits for ClickHouse.
-pub fn clickhouse_step(env: &EnvSource, wait: DatastoreWait, fatal: Fatal) -> BootStep {
+pub(crate) fn clickhouse_step(env: &EnvSource, wait: DatastoreWait, fatal: Fatal) -> BootStep {
     let settings = DatastoreConfig::from_env(env).clickhouse;
     let target = valkey_endpoint_label(&settings.url);
     step(Datastore::ClickHouse, target, wait, fatal, move || {
@@ -76,7 +76,7 @@ pub fn clickhouse_step(env: &EnvSource, wait: DatastoreWait, fatal: Fatal) -> Bo
 }
 
 /// Waits for the Valkey at `url`, which `gate` names meanwhile.
-pub async fn wait_for_valkey(
+pub(crate) async fn wait_for_valkey(
     url: &str,
     tls: &ValkeyTls,
     wait: DatastoreWait,

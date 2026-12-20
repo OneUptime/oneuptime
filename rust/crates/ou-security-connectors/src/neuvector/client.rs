@@ -72,7 +72,7 @@ impl fmt::Debug for Token {
 }
 
 impl ControllerClient {
-    pub fn new(controller: Controller, transport: Arc<dyn ConnectorTransport>) -> Self {
+    pub(super) fn new(controller: Controller, transport: Arc<dyn ConnectorTransport>) -> Self {
         Self {
             controller,
             transport,
@@ -192,7 +192,7 @@ impl ControllerClient {
         self.taken(step, response, hint)
     }
 
-    pub async fn summary(&self) -> Result<Summary, ConnectorError> {
+    pub(super) async fn summary(&self) -> Result<Summary, ConnectorError> {
         let response = self
             .read("NeuVector system summary", "/v1/system/summary")
             .await?;
@@ -220,7 +220,7 @@ impl ControllerClient {
     }
 
     /// Whether the controller lists a running pod.
-    pub async fn lists_a_pod(&self) -> Result<bool, ConnectorError> {
+    pub(super) async fn lists_a_pod(&self) -> Result<bool, ConnectorError> {
         let response = self
             .read(
                 "NeuVector workload list",
@@ -240,7 +240,7 @@ impl ControllerClient {
     }
 
     /// Ends a user's session, so the controller is left with none of OneUptime's.
-    pub async fn close(&self) {
+    pub(super) async fn close(&self) {
         let token = std::mem::take(&mut self.session.lock().0);
         if token.is_empty() {
             return;

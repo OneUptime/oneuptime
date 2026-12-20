@@ -77,7 +77,7 @@ fn span_in_words(span: StdDuration) -> String {
 }
 
 impl<'a> Read<'a> {
-    pub fn new(
+    pub(super) fn new(
         client: &'a CloudflareClient,
         settings: &'a Settings,
         window: FetchWindow,
@@ -106,7 +106,7 @@ impl<'a> Read<'a> {
     /// # Errors
     ///
     /// When Cloudflare could not be read, with what had been read by then.
-    pub async fn run(mut self) -> Result<FetchResult, ConnectorError> {
+    pub(super) async fn run(mut self) -> Result<FetchResult, ConnectorError> {
         match self.read().await {
             Ok(details) => {
                 self.result.request_count = self.client.request_count();

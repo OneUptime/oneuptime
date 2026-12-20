@@ -99,7 +99,7 @@ pub(super) struct Reads {
 
 impl Reads {
     /// The logs of Graph's, in order.
-    pub fn logs(self) -> Vec<GraphLog> {
+    pub(super) fn logs(self) -> Vec<GraphLog> {
         let mut logs = vec![
             GraphLog::DirectoryAudits,
             GraphLog::SignIns,
@@ -112,7 +112,7 @@ impl Reads {
     }
 
     /// The requests and the records its passes take at most, all together.
-    pub fn bounds(self) -> (u64, usize) {
+    pub(super) fn bounds(self) -> (u64, usize) {
         let pages: u64 = self.logs().into_iter().map(pages_of).sum();
         let records = usize::try_from(pages).unwrap_or(0) * PAGE_SIZE;
         if self.microsoft_365 {

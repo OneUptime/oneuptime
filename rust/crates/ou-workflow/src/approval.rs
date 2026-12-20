@@ -51,13 +51,13 @@ const GONE_ON_RESUME_REASON: &str =
 
 /// How long a request is kept after it can no longer be decided, so a late
 /// resume still finds its verdict (`WORKFLOW_APPROVAL_RETENTION_GRACE_SECONDS`).
-pub const RETENTION_GRACE_SECONDS: u64 = 24 * 60 * 60;
+pub(crate) const RETENTION_GRACE_SECONDS: u64 = 24 * 60 * 60;
 /// How long a project's list of pending requests is kept after it last
 /// changed (`WORKFLOW_APPROVAL_INDEX_TTL_SECONDS`).
-pub const INDEX_TTL_SECONDS: u64 = 31 * 24 * 60 * 60;
+pub(crate) const INDEX_TTL_SECONDS: u64 = 31 * 24 * 60 * 60;
 /// The most pending requests a project's list keeps
 /// (`MAX_PENDING_WORKFLOW_APPROVALS_PER_PROJECT`).
-pub const MAX_PENDING_PER_PROJECT: usize = 500;
+pub(crate) const MAX_PENDING_PER_PROJECT: usize = 500;
 /// How often a change is tried against a request that keeps changing under it
 /// (`MAX_CAS_ATTEMPTS`).
 const MAX_CAS_ATTEMPTS: usize = 5;
