@@ -340,6 +340,12 @@ pub fn entity_as_actionable(entity: &SecurityEntity) -> Option<SecurityEntity> {
     Some(SecurityEntity::new(&entity.entity_type, value))
 }
 
+/// Whether a response may act on `entity` as an entity of its kind: what
+/// [`entity_as_actionable`] keeps of that kind (`canActOnSecurityEntity`).
+pub fn can_act_on_security_entity(entity: &SecurityEntity) -> bool {
+    entity_as_actionable(entity).is_some_and(|kept| kept.entity_type == entity.entity_type)
+}
+
 /// Every entity of `lists`, each once by its value, case aside; a typed one wins over `Other`;
 /// at most [`SECURITY_ENTITY_LIMIT`] (`mergeSecurityEntities`).
 pub fn merge_security_entities(lists: &[&[SecurityEntity]]) -> Vec<SecurityEntity> {

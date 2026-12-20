@@ -4630,6 +4630,10 @@ pub struct PlatformDomainState {
     /// What runs and tests the project's connections to security products; `None` where no server
     /// composed it, whose routes then refuse.
     pub security_connections: Option<Arc<SecurityConnections>>,
+    /// Starts a person's one-step `Block Address` playbook run from a case
+    /// (`ou_domain_security::playbook::run_hooks::start_one_step_run`).
+    pub one_step_block_run_starter:
+        Option<Arc<dyn crate::security_playbook_one_step::OneStepBlockRunStarter>>,
     /// The way out to the BI tools Read Now reads; `None` for the server's own, over the egress
     /// guard (`crate::data_observability::bi::server_bi_transport`).
     pub bi_transport: Option<Arc<dyn ou_security_connectors::ConnectorTransport>>,
@@ -4746,6 +4750,7 @@ impl PlatformDomainState {
             rule_runs: None,
             external_calendar_reader: None,
             security_connections: None,
+            one_step_block_run_starter: None,
             bi_transport: None,
             workspace_messaging: None,
             receiving_coverage,
@@ -4942,6 +4947,15 @@ impl PlatformDomainState {
     /// Runs and tests the project's connections to security products through `connections`.
     pub fn with_security_connections(mut self, connections: SecurityConnections) -> Self {
         self.security_connections = Some(Arc::new(connections));
+        self
+    }
+
+    /// Starts one-step block runs from a case through `starter`.
+    pub fn with_one_step_block_run_starter(
+        mut self,
+        starter: Arc<dyn crate::security_playbook_one_step::OneStepBlockRunStarter>,
+    ) -> Self {
+        self.one_step_block_run_starter = Some(starter);
         self
     }
 

@@ -2774,6 +2774,7 @@ dependencies = [
  "ou-markdown",
  "ou-model-hooks",
  "ou-notifications",
+ "ou-security",
  "ou-workers",
  "reqwest",
  "serde_json",

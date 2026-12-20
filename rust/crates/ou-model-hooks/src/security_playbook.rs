@@ -233,7 +233,7 @@ fn stored_steps(value: Option<&Value>) -> Vec<PlaybookStep> {
 
 /// `mayTurnOffContainmentApproval`: OneUptime, a master admin, or a caller holding one of
 /// [`TURN_OFF_CONTAINMENT_APPROVAL_PERMISSIONS`] with no block on any.
-fn may_turn_off_containment_approval(props: &InteractionProps) -> bool {
+pub fn may_turn_off_containment_approval(props: &InteractionProps) -> bool {
     if props.is_root || props.is_master_admin {
         return true;
     }

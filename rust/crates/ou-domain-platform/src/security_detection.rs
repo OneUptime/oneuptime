@@ -29,7 +29,7 @@ use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use chrono::{DateTime, Duration, Utc};
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
-use ou_http_kit::ssrf::SsrfPolicy;
+use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_security_connectors::redaction::short_error_text;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -289,7 +289,8 @@ pub(crate) async fn http_get_text(
     Ok(String::from_utf8_lossy(&resp.body).into_owned())
 }
 
-pub(crate) fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
+/// Builds the default SSRF policy for worker outbound HTTP calls.
+pub fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
     let mut warnings = Vec::new();
     let block_private = deps.env.parse_switch(
         "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
@@ -297,8 +298,18 @@ pub(crate) fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
         false,
         &mut warnings,
     );
+    let allowlist = deps
+        .env
+        .get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
+        .map(|raw| {
+            raw.split([',', '\n', ';'])
+                .filter_map(AllowlistEntry::parse)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     SsrfPolicy {
         allow_private_networks: !block_private,
+        allowlist,
         ..SsrfPolicy::default()
     }
 }

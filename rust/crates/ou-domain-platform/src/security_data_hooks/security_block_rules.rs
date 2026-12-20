@@ -222,6 +222,148 @@ const DAY_IN_MS: i64 = 24 * HOUR_IN_MS;
 /// The length a block gets when nobody says: a day (`SECURITY_BLOCK_DURATION_IN_MS.OneDay`).
 pub const DEFAULT_DURATION_IN_MS: i64 = DAY_IN_MS;
 
+/// The lengths a block is made for (`SecurityBlockDuration`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockDuration {
+    /// 1 hour.
+    OneHour,
+    /// 24 hours.
+    OneDay,
+    /// 7 days.
+    SevenDays,
+    /// 30 days.
+    ThirtyDays,
+    /// Until someone lifts it (`expiresAt = null`).
+    UntilLifted,
+}
+
+impl BlockDuration {
+    /// The default length when nobody says (`SECURITY_BLOCK_DEFAULT_DURATION`).
+    pub const DEFAULT: Self = Self::OneDay;
+
+    /// The duration as a block or step stores it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OneHour => "OneHour",
+            Self::OneDay => "OneDay",
+            Self::SevenDays => "SevenDays",
+            Self::ThirtyDays => "ThirtyDays",
+            Self::UntilLifted => "UntilLifted",
+        }
+    }
+
+    /// Parses a stored duration name (`isSecurityBlockDuration`).
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "OneHour" => Some(Self::OneHour),
+            "OneDay" => Some(Self::OneDay),
+            "SevenDays" => Some(Self::SevenDays),
+            "ThirtyDays" => Some(Self::ThirtyDays),
+            "UntilLifted" => Some(Self::UntilLifted),
+            _ => None,
+        }
+    }
+
+    /// When a block made at `from` for this duration ends: `None` when it stays until lifted
+    /// (`getSecurityBlockExpiry`).
+    pub fn expiry_from(self, from: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let ms = match self {
+            Self::OneHour => HOUR_IN_MS,
+            Self::OneDay => DAY_IN_MS,
+            Self::SevenDays => 7 * DAY_IN_MS,
+            Self::ThirtyDays => 30 * DAY_IN_MS,
+            Self::UntilLifted => return None,
+        };
+        Some(from + Duration::milliseconds(ms))
+    }
+}
+
+/// Refusal when a value is neither an IPv4/IPv6 address nor a CIDR range
+/// (`SECURITY_BLOCK_MESSAGES.notAnAddress`).
+pub const NOT_AN_ADDRESS_MESSAGE: &str = "Enter an IPv4 or IPv6 address, such as 203.0.113.7, or a range written as an address and a length, such as 203.0.113.0/24.";
+
+/// How long a destination confirmation holds (`SECURITY_BLOCK_CONFIRMATION_MAX_AGE_IN_MS`).
+pub const CONFIRMATION_MAX_AGE_IN_MS: i64 = 10 * 60 * 1000;
+
+/// An enforcement row as the summaries read it (`SecurityBlockEnforcementShape`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnforcementShape {
+    /// `Pending`, `Applied`, `Failed`, `Removing`, `Removed`.
+    pub state: Option<String>,
+    /// Destination name as people read it.
+    pub destination_name: Option<String>,
+    /// When it was last confirmed holding.
+    pub last_confirmed_at: Option<DateTime<Utc>>,
+    /// Error reason when not applied.
+    pub error: Option<String>,
+}
+
+/// One destination where a block is not currently held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotEnforcedAt {
+    /// Destination name.
+    pub name: String,
+    /// Why, when known.
+    pub reason: Option<String>,
+}
+
+/// A block's enforcement in one line's worth (`SecurityBlockEnforcementSummary`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnforcementSummary {
+    /// Whether at least one destination holds it now.
+    pub is_enforced: bool,
+    /// The destinations that hold it now, by name.
+    pub enforced_at: Vec<String>,
+    /// The destinations asked to hold it that do not, by name, with why when known.
+    pub not_enforced_at: Vec<NotEnforcedAt>,
+}
+
+/// Whether one destination holds the block now (`isSecurityBlockEnforcementHolding`): `Applied`
+/// and confirmed within [`CONFIRMATION_MAX_AGE_IN_MS`].
+pub fn is_enforcement_holding(enforcement: &EnforcementShape, now: DateTime<Utc>) -> bool {
+    if enforcement.state.as_deref() != Some("Applied") {
+        return false;
+    }
+    enforcement
+        .last_confirmed_at
+        .is_some_and(|at| (now - at).num_milliseconds() <= CONFIRMATION_MAX_AGE_IN_MS)
+}
+
+/// Summarizes where a block holds and where it does not (`getSecurityBlockEnforcementSummary`).
+pub fn enforcement_summary(
+    enforcements: &[EnforcementShape],
+    now: DateTime<Utc>,
+) -> EnforcementSummary {
+    let mut enforced_at = Vec::new();
+    let mut not_enforced_at = Vec::new();
+    for enforcement in enforcements {
+        if matches!(enforcement.state.as_deref(), Some("Removed" | "Removing")) {
+            continue;
+        }
+        let name = enforcement
+            .destination_name
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if is_enforcement_holding(enforcement, now) {
+            enforced_at.push(name);
+            continue;
+        }
+        let reason = enforcement
+            .error
+            .as_deref()
+            .filter(|err| !err.is_empty())
+            .map(String::from);
+        not_enforced_at.push(NotEnforcedAt { name, reason });
+    }
+    EnforcementSummary {
+        is_enforced: !enforced_at.is_empty(),
+        enforced_at,
+        not_enforced_at,
+    }
+}
+
 /// The longest a block that expires may be made or extended for, from now: a year
 /// (`SECURITY_BLOCK_LONGEST_EXPIRY_IN_MS`).
 pub const LONGEST_EXPIRY_IN_MS: i64 = 366 * DAY_IN_MS;

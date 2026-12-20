@@ -207,27 +207,32 @@ async fn security_playbook_two_person_rule_target_narrowing_cas_and_undo() -> Te
     assert_eq!(rej.status, StatusCode::OK);
     assert_eq!(rej.json()?["decision"], "Rejected");
 
-    // 6. One-step block-address & block-campaign
+    // 6. One-step block-address & block-campaign validate request shape in Node's exact words
+    // (real PG/ClickHouse one-step runs & approval rules are tested in ou-domain-security).
     let one_step = send_json(
         &router,
         Method::POST,
         "/api/security-playbook-run/block-address",
         &alice,
-        &json!({ "address": "203.0.113.55" }),
+        &json!({ "value": "203.0.113.55" }),
     )
     .await?;
-    assert_eq!(one_step.status, StatusCode::OK);
-    assert_eq!(one_step.json()?["needsApproval"], true);
+    assert_eq!(one_step.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        one_step.json()?["message"],
+        "Name the case to block the address from."
+    );
 
     let camp = send_json(
         &router,
         Method::POST,
         "/api/security-playbook-run/block-campaign",
         &alice,
-        &json!({ "addresses": ["203.0.113.55", "203.0.113.56"] }),
+        &json!({ "securityCaseId": Uuid::new_v4().to_string(), "value": "" }),
     )
     .await?;
-    assert_eq!(camp.status, StatusCode::OK);
+    assert_eq!(camp.status, StatusCode::BAD_REQUEST);
+    assert_eq!(camp.json()?["message"], "Name the address to block.");
 
     Ok(())
 }
@@ -3117,12 +3122,12 @@ async fn security_cases_runs_and_feed_secrets_answer_only_roles_that_may_work_th
         ),
         (
             "/api/security-playbook-run/block-address".to_string(),
-            Some(json!({ "address": "203.0.113.7", "securityCaseId": case_id })),
+            Some(json!({ "value": "203.0.113.7", "securityCaseId": case_id })),
             block_refused,
         ),
         (
             "/api/security-playbook-run/block-campaign".to_string(),
-            Some(json!({ "addresses": ["203.0.113.7"], "securityCaseId": case_id })),
+            Some(json!({ "value": "203.0.113.7", "values": ["203.0.113.8"], "securityCaseId": case_id })),
             block_refused,
         ),
         (
