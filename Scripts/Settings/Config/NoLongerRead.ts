@@ -160,11 +160,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "OPENTELEMETRY_TRACE_PROPAGATION_HOSTS",
-      why: "OneUptime's server sends no traces of its own, so there are no trace headers to propagate.",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS",
       why: "OneUptime does not time the requests probes send yet, so it logs no slow ones (#14693).",
       lastShippedIn: "18.7.0",
