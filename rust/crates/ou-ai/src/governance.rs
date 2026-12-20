@@ -784,7 +784,7 @@ impl AIRunLane {
 
 /// What a project set for its runs, as stored; each may be unset (the settings Node's
 /// `AIAgentRunLimitsHelper.fromSettings` reads).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct AiRunLimitSettings {
     /// Max Model Calls per Run.
     pub max_model_calls: Option<f64>,
@@ -794,6 +794,8 @@ pub struct AiRunLimitSettings {
     pub max_tokens: Option<f64>,
     /// Time Limit per Run, in minutes.
     pub time_limit_in_minutes: Option<f64>,
+    /// Time Limit per Command of a code task, in minutes.
+    pub command_time_limit_in_minutes: Option<f64>,
     /// The incident lane's investigation time limit, in minutes.
     pub incident_investigation_time_limit_in_minutes: Option<f64>,
     /// The alert lane's investigation time limit, in minutes.
@@ -927,6 +929,12 @@ impl AIAgentRunLimits {
     pub fn normalize_cap(value: Option<f64>) -> Option<u64> {
         let cap = value.filter(|cap| cap.is_finite() && *cap >= 1.0)?;
         Some(cap.floor() as u64)
+    }
+
+    /// A Time Limit per Command as stored (`normalizeCommandTimeLimitInMinutes`): whole
+    /// minutes between `1` and `120` (2 hours), or `None` for the default (`10` minutes).
+    pub fn normalize_command_time_limit_in_minutes(value: Option<f64>) -> Option<u64> {
+        Self::normalize_cap(value).map(|minutes| minutes.clamp(1, 120))
     }
 
     /// A run's limits from what its project set (`fromSettings`): its caps, and the most
@@ -1228,28 +1236,16 @@ impl AIAgentRunLimits {
         max_tokens: Option<i64>,
         time_limit_in_minutes: Option<i64>,
     ) -> Self {
-        // `normalizeTimeLimitInMinutes`: a whole number of minutes above 0, at most a day.
-        let minutes = time_limit_in_minutes
-            .and_then(|minutes| u64::try_from(minutes).ok())
-            .filter(|minutes| *minutes > 0)
-            .map(|minutes| {
-                minutes.clamp(
-                    MIN_AI_RUN_TIME_LIMIT_IN_MINUTES,
-                    MAX_AI_RUN_TIME_LIMIT_IN_MINUTES,
-                )
-            });
-        Self {
-            max_llm_calls: normalize_cap(max_model_calls),
-            max_tool_calls: normalize_cap(max_tool_calls),
-            max_tokens: normalize_cap(max_tokens),
-            max_wall_clock_ms: minutes.unwrap_or(DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES)
-                * MILLISECONDS_IN_A_MINUTE,
-            time_limit_source: if minutes.is_some() {
-                AIRunTimeLimitSource::Project
-            } else {
-                AIRunTimeLimitSource::Default
+        Self::from_settings(
+            &AiRunLimitSettings {
+                max_model_calls: max_model_calls.map(|v| v as f64),
+                max_tool_calls: max_tool_calls.map(|v| v as f64),
+                max_tokens: max_tokens.map(|v| v as f64),
+                time_limit_in_minutes: time_limit_in_minutes.map(|v| v as f64),
+                ..AiRunLimitSettings::default()
             },
-        }
+            None,
+        )
     }
 }
 

@@ -102,6 +102,7 @@ type LimitColumns = (
     Option<f64>,
     Option<f64>,
     Option<f64>,
+    Option<f64>,
 );
 
 impl PgAiRunLimitsReader {
@@ -130,6 +131,7 @@ impl PgAiRunLimitsReader {
                       "aiRunMaxToolCalls"::float8,
                       "aiRunMaxTokens"::float8,
                       "aiRunTimeLimitInMinutes"::float8,
+                      "aiRunCommandTimeLimitInMinutes"::float8,
                       "incidentAiInvestigationTimeLimitInMinutes"::float8,
                       "alertAiInvestigationTimeLimitInMinutes"::float8
                  FROM "Project"
@@ -144,6 +146,7 @@ impl PgAiRunLimitsReader {
                 max_tool_calls,
                 max_tokens,
                 time_limit_in_minutes,
+                command_time_limit_in_minutes,
                 incident_investigation_time_limit_in_minutes,
                 alert_investigation_time_limit_in_minutes,
             )| AiRunLimitSettings {
@@ -151,6 +154,7 @@ impl PgAiRunLimitsReader {
                 max_tool_calls,
                 max_tokens,
                 time_limit_in_minutes,
+                command_time_limit_in_minutes,
                 incident_investigation_time_limit_in_minutes,
                 alert_investigation_time_limit_in_minutes,
             },
