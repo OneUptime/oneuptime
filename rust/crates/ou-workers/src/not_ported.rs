@@ -99,11 +99,6 @@ pub const fn partial(job: &'static str, issue: u32, missing: &'static str) -> No
 /// The jobs this server does less of than Node did, sorted by name.
 pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
-        "AutoRemediation:VerifyRemediations",
-        14507,
-        "Starts no follow-up round on a cluster or a resource after a fix of commands that did not help.",
-    ),
-    partial(
         "DataSecurity:AiEvaluateIssue",
         14516,
         "Analyzes each new or reopened issue, proposes owners for a store with none and records what each kind of work did, but proposes no scrub rules for a telemetry issue, weighs no code owners of the file that declares a store when it proposes its owners, and the analysis names no code that declares the store, all of which Node did.",

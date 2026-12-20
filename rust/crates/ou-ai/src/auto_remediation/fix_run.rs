@@ -172,16 +172,28 @@ where
             .await;
     }
 
+    let run_tool_names: HashSet<String> = run
+        .run_tools
+        .iter()
+        .map(|tool| tool.definition().name)
+        .collect();
     let mut offered = offered_tools(services.clickhouse.is_some(), false);
+    offered.retain(|name| !run_tool_names.contains(name));
     if run.mcp.is_some() {
         offered.push(LIST_MCP_TOOLS.to_string());
         if run.mcp_call_tool.is_none() {
             offered.push(CALL_MCP_TOOL.to_string());
         }
     }
+    let mut prompt_offered = offered.clone();
+    for name in &run_tool_names {
+        if !prompt_offered.contains(name) {
+            prompt_offered.push(name.clone());
+        }
+    }
     let mut system = format!(
         "{}\n\n{}",
-        build_run_system_prompt(Utc::now(), &offered),
+        build_run_system_prompt(Utc::now(), &prompt_offered),
         run.persona
     );
     for instructions in &run.additional_instructions {
