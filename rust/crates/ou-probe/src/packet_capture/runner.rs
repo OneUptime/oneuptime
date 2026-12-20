@@ -291,11 +291,107 @@ pub fn summarize_tool_output(stderr: &str) -> String {
     ou_config::js::substring(&said, 300)
 }
 
+/// Linux `CAP_NET_RAW` capability bit (`<linux/capability.h>`).
+const CAP_NET_RAW_BIT: u32 = 13;
+
+/// Effective UID and capability bitmasks parsed from Linux `/proc/self/status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProcessPrivilegeInfo {
+    /// Effective user ID (`Uid:` second field). `0` is root.
+    pub effective_uid: u32,
+    /// Effective capability mask (`CapEff:`), if present.
+    pub cap_eff: Option<u64>,
+    /// Bounding capability mask (`CapBnd:`), if present.
+    pub cap_bnd: Option<u64>,
+}
+
+impl ProcessPrivilegeInfo {
+    /// True when the process runs as a non-root user without effective `CAP_NET_RAW`.
+    pub(crate) fn is_non_root_without_effective_net_raw(self) -> bool {
+        self.effective_uid != 0 && !self.has_effective_net_raw()
+    }
+
+    /// True when `CAP_NET_RAW` is set in `CapEff`.
+    pub(crate) fn has_effective_net_raw(self) -> bool {
+        self.cap_eff
+            .is_some_and(|mask| (mask & (1_u64 << CAP_NET_RAW_BIT)) != 0)
+    }
+
+    /// True when `CAP_NET_RAW` is set in `CapBnd`.
+    #[cfg(test)]
+    pub(crate) fn has_bounding_net_raw(self) -> bool {
+        self.cap_bnd
+            .is_some_and(|mask| (mask & (1_u64 << CAP_NET_RAW_BIT)) != 0)
+    }
+}
+
+/// Parses `Uid:`, `CapEff:`, and `CapBnd:` from Linux `/proc/self/status` text without `unsafe`.
+pub(crate) fn parse_proc_status_privileges(status: &str) -> Option<ProcessPrivilegeInfo> {
+    let mut effective_uid: Option<u32> = None;
+    let mut cap_eff: Option<u64> = None;
+    let mut cap_bnd: Option<u64> = None;
+
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            // Format: real effective saved fs
+            effective_uid = rest
+                .split_whitespace()
+                .nth(1)
+                .and_then(|field| field.parse::<u32>().ok());
+        } else if let Some(rest) = line.strip_prefix("CapEff:") {
+            cap_eff = rest
+                .split_whitespace()
+                .next()
+                .and_then(|hex| u64::from_str_radix(hex, 16).ok());
+        } else if let Some(rest) = line.strip_prefix("CapBnd:") {
+            cap_bnd = rest
+                .split_whitespace()
+                .next()
+                .and_then(|hex| u64::from_str_radix(hex, 16).ok());
+        }
+    }
+
+    Some(ProcessPrivilegeInfo {
+        effective_uid: effective_uid?,
+        cap_eff,
+        cap_bnd,
+    })
+}
+
+/// Reads the current process's effective UID and capabilities on Linux (`/proc/self/status`).
+pub(crate) fn current_process_privileges() -> Option<ProcessPrivilegeInfo> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        parse_proc_status_privileges(&status)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 /// Why a capture produced nothing, in words someone can act on (`describeCaptureToolFailure`).
 pub fn describe_capture_tool_failure(
     stderr: &str,
     exit_code: Option<i32>,
     interface_name: &str,
+) -> String {
+    describe_capture_tool_failure_for_privileges(
+        stderr,
+        exit_code,
+        interface_name,
+        current_process_privileges(),
+    )
+}
+
+/// Pure formatting helper for [`describe_capture_tool_failure`], parameterized by process
+/// privileges so tests do not depend on the test runner's UID.
+pub(crate) fn describe_capture_tool_failure_for_privileges(
+    stderr: &str,
+    exit_code: Option<i32>,
+    interface_name: &str,
+    privileges: Option<ProcessPrivilegeInfo>,
 ) -> String {
     let said = summarize_tool_output(stderr);
     let quoted = if said.is_empty() {
@@ -312,6 +408,11 @@ pub fn describe_capture_tool_failure(
         "you don't have",
         "operation not permitted",
     ]) {
+        if privileges.is_some_and(ProcessPrivilegeInfo::is_non_root_without_effective_net_raw) {
+            return format!(
+                "The probe is not allowed to capture packets on {interface_name}. Run it with the NET_RAW capability and as root (--user root with Docker, user: root with Docker Compose, or securityContext.runAsUser: 0 with Kubernetes), as the packet capture docs show.{quoted}"
+            );
+        }
         return format!(
             "The probe is not allowed to capture packets on {interface_name}. Run it with the NET_RAW capability, as the packet capture docs show.{quoted}"
         );
