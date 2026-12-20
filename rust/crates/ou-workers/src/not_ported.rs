@@ -173,11 +173,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Checked one case's response steps right away; nothing here checks a step.",
     ),
-    partial(
-        "SecurityCases:ReviewAiHolds",
-        14511,
-        "Ends timed-out AI holds, but pages nobody and leaves the playbook runs waiting on the AI as they were.",
-    ),
     not_run(
         "SecurityCases:SendAiWeeklyDigest",
         14511,
@@ -211,7 +206,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityPlaybooks:RunPlaybook",
         14511,
-        "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, page on-call and declare an incident (the alert or incident not yet linked to the hosts, clusters and services the case names), post a status page announcement, email people, post to Slack or Microsoft Teams, block or lift an address on the blocklist, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but not OneUptime AI's hold of a page, and fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, data store owners, runbooks, evidence and Fix with AI.",
+        "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, page on-call (including OneUptime AI's hold of a page) and declare an incident (linked to the hosts, clusters, cloud resources, devices and services the case names), post a status page announcement, run a runbook, preserve evidence, fix with AI, email people, notify data store owners, post to Slack or Microsoft Teams, block or lift an address on the blocklist, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, and fails only external containment and undo steps saying it does not take them yet: Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores.",
     ),
 ];
 

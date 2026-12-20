@@ -167,6 +167,19 @@ pub(crate) fn read_target_minutes(value: Option<i64>) -> Option<i64> {
     value.filter(|minutes| (1..=MAX_TARGET_IN_MINUTES).contains(minutes))
 }
 
+/// What moving a case from one status to another records on it (`SecurityCaseStatusChange`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StatusChange {
+    /// The new status counts as acknowledged or further (including closing straight from New).
+    pub acknowledges: bool,
+    /// The new status counts as contained (closing is NOT containing).
+    pub contains: bool,
+    /// The case moves from open to closed.
+    pub closes: bool,
+    /// The case moves from closed to open.
+    pub reopens: bool,
+}
+
 impl CaseValues {
     /// The project's priorities and statuses, as `getProjectPriorities` and
     /// `getProjectStatuses` read them.
@@ -431,6 +444,83 @@ impl CaseValues {
             .filter(|row| self.stage_of(row, &built_in) != CLOSED_STATUS)
             .map(|row| row.id)
             .collect()
+    }
+
+    /// What moving a case from `from` to `to` records on it (`SecurityCaseStatuses.getStatusChange`).
+    pub fn status_change(&self, from: Option<Uuid>, to: Option<Uuid>) -> StatusChange {
+        let from_stage = self.status_stage(from);
+        let Some(to_stage) = self.status_stage(to) else {
+            return StatusChange::default();
+        };
+        let stage_rank = |stage: Option<&'static str>| -> isize {
+            match stage {
+                Some(NEW_STATUS) => 0,
+                Some(ACKNOWLEDGED_STATUS) => 1,
+                Some(CONTAINED_STATUS) => 2,
+                Some(CLOSED_STATUS) => 3,
+                _ => -1,
+            }
+        };
+        StatusChange {
+            acknowledges: stage_rank(Some(to_stage)) >= 1,
+            contains: to_stage == CONTAINED_STATUS,
+            closes: to_stage == CLOSED_STATUS && from_stage != Some(CLOSED_STATUS),
+            reopens: from_stage == Some(CLOSED_STATUS) && to_stage != CLOSED_STATUS,
+        }
+    }
+
+    /// What a new case created in status `to` records on it (`getCreatedStatusChange`).
+    pub fn created_status_change(&self, to: Option<Uuid>) -> StatusChange {
+        self.status_change(None, to)
+    }
+
+    // ---------- AI hold threshold priorities (`SecurityCaseAiHoldPriorities`) ----------
+
+    /// The priority cases are held below: `picked_priority_id` while it is one of the project's
+    /// non-archived priorities, else the built-in High priority (`getSecurityCaseAiHoldThreshold`).
+    pub fn ai_hold_threshold(&self, picked_priority_id: Option<Uuid>) -> Option<StateRow> {
+        if let Some(picked) = self.priority(picked_priority_id) {
+            if !picked.is_archived {
+                return Some(picked.clone());
+            }
+        }
+        self.priority_of_level(HIGH_PRIORITY)
+    }
+
+    /// The project's most urgent non-archived priority (`getSecurityCaseHighestPriority`).
+    pub fn highest_priority(&self) -> Option<StateRow> {
+        sorted(&self.priorities)
+            .into_iter()
+            .find(|priority| !priority.is_archived)
+    }
+
+    /// Whether `priority_id` is the project's most urgent non-archived priority
+    /// (`isSecurityCaseAtHighestPriority`).
+    pub fn is_at_highest_priority(&self, priority_id: Option<Uuid>) -> bool {
+        let Some(priority_id) = priority_id else {
+            return false;
+        };
+        self.highest_priority()
+            .is_some_and(|highest| highest.id == priority_id)
+    }
+
+    /// Whether a case at `priority_id` is below the AI hold threshold and not at the highest
+    /// priority (`isSecurityCaseBelowAiHoldThreshold`).
+    pub fn is_below_ai_hold_threshold(
+        &self,
+        priority_id: Option<Uuid>,
+        picked_priority_id: Option<Uuid>,
+    ) -> bool {
+        let Some(threshold) = self.ai_hold_threshold(picked_priority_id) else {
+            return false;
+        };
+        if self.priority_rank(priority_id).is_none() {
+            return false;
+        }
+        if self.is_at_highest_priority(priority_id) {
+            return false;
+        }
+        !self.is_at_least(priority_id, Some(threshold.id))
     }
 }
 

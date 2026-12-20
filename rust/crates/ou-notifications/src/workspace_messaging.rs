@@ -9,7 +9,7 @@
 //!   [`crate::workspace_bot_posts`], and reactions become notes in
 //!   [`crate::microsoft_teams_reaction_notes`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,8 +33,11 @@ use uuid::Uuid;
 
 use crate::handlebars::is_js_space;
 use crate::playbook_approval::{
-    decision_buttons, read_run_approval, ApprovalSigningKey, Progress, Standing, StoredRun,
-    APPROVE, BUTTON_OPEN_CASE, OPEN_CASE,
+    acts_on_entities, decision_buttons, read_run_approval, undo_action_of, word_action_markdown,
+    word_evidence_markdown, word_source_markdown, word_target_markdown, word_undo_markdown,
+    ApprovalEvidence, ApprovalSigningKey, ApprovalSource, ApprovalTargetView,
+    PlaybookApprovalEvidenceReader, Progress, Standing, StoredRun, APPROVE, BUTTON_OPEN_CASE,
+    OPEN_CASE,
 };
 use crate::record_channels::live::find;
 use crate::record_channels::record::channels_of;
@@ -102,6 +105,8 @@ pub struct LiveWorkspaceMessaging {
     /// The installation's token signing key, which a playbook step's approval buttons are signed
     /// under: until it is known an approval's message carries Open Case only.
     approval_signing_key: ApprovalSigningKey,
+    /// Optional security-domain evidence reader for threat intel and not-own-address lines.
+    approval_evidence: Option<Arc<dyn PlaybookApprovalEvidenceReader>>,
     /// Tracks coalesced background refreshes of `OnCallDutyPolicyExecutionLog` live messages:
     /// value is `true` when another refresh was requested while one was in flight.
     on_call_refresh_state: Arc<Mutex<HashMap<String, bool>>>,
@@ -122,6 +127,7 @@ impl LiveWorkspaceMessaging {
         Self {
             records: RecordChannels::new(pool, service, posts, public_base_url),
             approval_signing_key: ApprovalSigningKey::default(),
+            approval_evidence: None,
             on_call_refresh_state: Arc::default(),
         }
     }
@@ -131,6 +137,16 @@ impl LiveWorkspaceMessaging {
     #[must_use]
     pub fn with_approval_signing_key(mut self, key: ApprovalSigningKey) -> Self {
         self.approval_signing_key = key;
+        self
+    }
+
+    /// Reads threat-intel and not-own-address evidence for playbook approval messages.
+    #[must_use]
+    pub fn with_playbook_approval_evidence(
+        mut self,
+        evidence: Arc<dyn PlaybookApprovalEvidenceReader>,
+    ) -> Self {
+        self.approval_evidence = Some(evidence);
         self
     }
 
@@ -145,8 +161,12 @@ impl LiveWorkspaceMessaging {
         run_id: Uuid,
         step_index: u32,
     ) -> Option<PlaybookApprovalMessage> {
+        const EVIDENCE_DETECTIONS_LIMIT: i64 = 100;
+        const EVIDENCE_VALUES_LIMIT: usize = 10;
+
         let row = sqlx::query(
-            r#"SELECT "securityCaseId", "status", "steps", "stepResults", "triggeredByUserId",
+            r#"SELECT "securityCaseId", "securityPlaybookId", "securityAutomaticResponsePolicyId",
+                      "trigger", "status", "steps", "stepResults", "triggeredByUserId",
                       "playbookName"
                FROM "SecurityPlaybookRun"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
@@ -158,6 +178,11 @@ impl LiveWorkspaceMessaging {
         .ok()??;
         let status: String = row
             .try_get::<Option<String>, _>("status")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let trigger: String = row
+            .try_get::<Option<String>, _>("trigger")
             .ok()
             .flatten()
             .unwrap_or_default();
@@ -184,6 +209,15 @@ impl LiveWorkspaceMessaging {
                     .try_get::<Option<Uuid>, _>("securityCaseId")
                     .ok()
                     .flatten(),
+                security_playbook_id: row
+                    .try_get::<Option<Uuid>, _>("securityPlaybookId")
+                    .ok()
+                    .flatten(),
+                automatic_response_policy_id: row
+                    .try_get::<Option<Uuid>, _>("securityAutomaticResponsePolicyId")
+                    .ok()
+                    .flatten(),
+                trigger: &trigger,
                 status: &status,
                 steps: &steps,
                 step_results: &results,
@@ -196,7 +230,7 @@ impl LiveWorkspaceMessaging {
             step_index,
         )?;
         let case = sqlx::query(
-            r#"SELECT "caseNumberWithPrefix", "title" FROM "SecurityCase"
+            r#"SELECT "caseNumberWithPrefix", "title", "entities" FROM "SecurityCase"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
         .bind(approval.round.security_case_id)
@@ -215,6 +249,13 @@ impl LiveWorkspaceMessaging {
             .ok()
             .flatten()
             .unwrap_or_default();
+        let case_entities: Option<Value> = case.try_get("entities").ok().flatten();
+
+        let base = self.records.public_base_url.trim_end_matches('/');
+        let case_url = format!(
+            "{base}/dashboard/{project_id}/security-events/cases/{}/playbook-runs",
+            approval.round.security_case_id
+        );
 
         let decided = |kind: &str, decided_by: Option<Uuid>, decided_at: Option<DateTime<Utc>>| {
             (
@@ -254,14 +295,17 @@ impl LiveWorkspaceMessaging {
             }
         };
         let headline = match &approval.standing {
-            Standing::Waiting => FeedMarkdown::builder()
-                .lit("⏸️ **Approval needed on ")
-                .text(&case_number)
-                .lit(": ")
-                .text(&case_title)
-                .lit("**")
-                .build()
-                .to_string(),
+            Standing::Waiting => {
+                let case_link = FeedMarkdown::link(MarkdownArg::Text(&case_number), &case_url);
+                FeedMarkdown::builder()
+                    .lit("⏸️ **Approval needed on ")
+                    .markdown(&case_link)
+                    .lit(": ")
+                    .text(&case_title)
+                    .lit("**")
+                    .build()
+                    .to_string()
+            }
             Standing::Approved { progress, .. } => {
                 let at = decision.as_ref().map_or_else(Utc::now, |(_, _, at)| *at);
                 let progress = match progress {
@@ -299,53 +343,280 @@ impl LiveWorkspaceMessaging {
             Standing::NoLongerWaiting { .. } => "⏹️ **No longer waiting for approval.**".to_owned(),
         };
 
-        let step_number = (approval.round.step_index + 1).to_string();
-        let playbook = if approval.playbook_name.is_empty() {
-            "Playbook"
-        } else {
-            approval.playbook_name.as_str()
+        // Connection name, when the step acts through a connection.
+        let connection_name: Option<String> = match approval.connection_id {
+            Some(conn_id) => sqlx::query_scalar::<_, Option<String>>(
+                r#"SELECT "name" FROM "SecurityEventConnection"
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(conn_id)
+            .bind(project_id)
+            .fetch_optional(&self.records.pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten()
+            .filter(|n| !n.trim().is_empty()),
+            None => None,
         };
-        let mut lines = vec![
-            headline,
-            String::new(),
-            FeedMarkdown::builder()
-                .lit("Step ")
-                .text(&step_number)
-                .lit(" of playbook **")
-                .text(playbook)
-                .lit("**: **")
-                .text(&approval.action)
-                .lit("**")
-                .build()
-                .to_string(),
-        ];
-        let proposed = approval.proposed();
-        for target in &proposed {
-            lines.push(format!("• {}", FeedMarkdown::code(target)));
+
+        // Target lines (every target, with reason / state / protectedBy / detail / undoneBy).
+        let mut target_lines = Vec::with_capacity(approval.targets.len());
+        for raw_target in &approval.targets {
+            let text_field = |key: &str| {
+                raw_target
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            let opt_field = |key: &str| {
+                raw_target
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            };
+            let state = text_field("state");
+            let undone_by_name = if state == "Undone" {
+                match raw_target
+                    .get("undoneByUserId")
+                    .and_then(Value::as_str)
+                    .and_then(|id| Uuid::try_parse(id).ok())
+                {
+                    Some(uid) => {
+                        let name = self.person_name(uid).await;
+                        (!name.is_empty()).then_some(name)
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let undone_at = raw_target
+                .get("undoneAt")
+                .and_then(Value::as_str)
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.with_timezone(&Utc));
+            let view = ApprovalTargetView {
+                value: text_field("value"),
+                reason: text_field("reason"),
+                state,
+                detail: opt_field("detail"),
+                protected_by: opt_field("protectedBy"),
+                undone_by_name,
+                undone_at,
+            };
+            if view.value.is_empty() {
+                continue;
+            }
+            let formatted =
+                word_target_markdown(&view, &|at| workspace_message_time::time(at).to_string());
+            target_lines.push(format!("• {formatted}"));
         }
+
+        let action_line = word_action_markdown(&approval.action, connection_name.as_deref());
+        let action_section = if target_lines.is_empty() {
+            action_line
+        } else {
+            format!("{action_line}\n{}", target_lines.join("\n"))
+        };
+
+        // Source sentence (`SecurityPlaybookApprovalReader.getSource`).
+        let source = if approval.trigger == "OneUptime AI" {
+            ApprovalSource::OneUptimeAi
+        } else if let Some(policy_id) = approval.automatic_response_policy_id {
+            let policy_name = sqlx::query_scalar::<_, Option<String>>(
+                r#"SELECT "name" FROM "SecurityAutomaticResponsePolicy"
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(policy_id)
+            .bind(project_id)
+            .fetch_optional(&self.records.pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten()
+            .unwrap_or_else(|| approval.playbook_name.clone());
+            ApprovalSource::AutomaticResponse { policy_name }
+        } else if let Some(started_by) = approval.started_by {
+            let starter_name = self.person_name(started_by).await;
+            if !starter_name.is_empty() {
+                ApprovalSource::Person {
+                    person_name: starter_name,
+                    playbook_name: if approval.is_one_step_run {
+                        String::new()
+                    } else {
+                        approval.playbook_name.clone()
+                    },
+                }
+            } else {
+                ApprovalSource::Playbook {
+                    playbook_name: approval.playbook_name.clone(),
+                    trigger: "Manual".to_owned(),
+                }
+            }
+        } else {
+            ApprovalSource::Playbook {
+                playbook_name: approval.playbook_name.clone(),
+                trigger: approval.trigger.clone(),
+            }
+        };
+        let source_section = word_source_markdown(&source);
+
+        // Evidence lines (`SecurityPlaybookApprovalReader.getEvidence`).
+        let mut evidence = Vec::new();
+        if let Ok(det_rows) = sqlx::query_scalar::<_, Option<Value>>(
+            r#"SELECT "matchedEvents" FROM "SecurityDetection"
+               WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "deletedAt" IS NULL
+               LIMIT $3"#,
+        )
+        .bind(project_id)
+        .bind(approval.round.security_case_id)
+        .bind(EVIDENCE_DETECTIONS_LIMIT)
+        .fetch_all(&self.records.pool)
+        .await
+        {
+            let (mut rejected, mut reached_app, mut errored, mut reached_database) =
+                (0_u64, 0_u64, 0_u64, 0_u64);
+            for matched in det_rows.into_iter().flatten() {
+                if let Some(outcomes) = matched.get("outcomes").and_then(Value::as_object) {
+                    let count_of = |key: &str| {
+                        outcomes
+                            .get(key)
+                            .and_then(|v| {
+                                v.as_u64()
+                                    .or_else(|| {
+                                        v.as_i64().map(|n| u64::try_from(n.max(0)).unwrap_or(0))
+                                    })
+                                    .or_else(|| {
+                                        v.as_f64().map(|f| {
+                                            #[allow(
+                                                clippy::cast_possible_truncation,
+                                                clippy::cast_sign_loss
+                                            )]
+                                            {
+                                                if f.is_finite() && f > 0.0 {
+                                                    f.trunc() as u64
+                                                } else {
+                                                    0
+                                                }
+                                            }
+                                        })
+                                    })
+                            })
+                            .unwrap_or(0)
+                    };
+                    rejected += count_of("Rejected");
+                    reached_app += count_of("ReachedApp");
+                    errored += count_of("Errored");
+                    reached_database += count_of("ReachedDatabase");
+                }
+            }
+            if rejected + reached_app + errored + reached_database > 0 {
+                evidence.push(ApprovalEvidence::Requests {
+                    rejected,
+                    reached_app,
+                    errored,
+                    reached_database,
+                });
+            }
+        }
+
+        if let Some(ref reader) = self.approval_evidence {
+            let known_targets: HashSet<String> = approval
+                .targets
+                .iter()
+                .filter(|t| t.get("reason").and_then(Value::as_str) == Some("Threat Intel"))
+                .filter_map(|t| t.get("value").and_then(Value::as_str))
+                .map(|v| v.trim().to_lowercase())
+                .collect();
+            let mut entity_values = Vec::new();
+            let mut seen_entities = HashSet::new();
+            if let Some(items) = case_entities.as_ref().and_then(Value::as_array) {
+                for item in items {
+                    if let Some(val) = item.get("value").and_then(Value::as_str) {
+                        let trimmed = val.trim();
+                        let lower = trimmed.to_lowercase();
+                        if !trimmed.is_empty()
+                            && !known_targets.contains(&lower)
+                            && seen_entities.insert(lower)
+                        {
+                            entity_values.push(trimmed.to_owned());
+                        }
+                    }
+                }
+            }
+            if !entity_values.is_empty() {
+                let matched_ti = reader
+                    .threat_intel_values(project_id, &entity_values, EVIDENCE_VALUES_LIMIT)
+                    .await;
+                if !matched_ti.is_empty() {
+                    evidence.push(ApprovalEvidence::ThreatIntel(matched_ti));
+                }
+            }
+        }
+
+        let acts_on = acts_on_entities(&approval.action);
+        let acts_on_some = approval
+            .targets
+            .iter()
+            .any(|t| t.get("state").and_then(Value::as_str) != Some("Protected"));
+        if acts_on && acts_on_some {
+            evidence.push(ApprovalEvidence::NotProtected);
+        }
+
+        if approval.action == "Block Address" {
+            if let Some(ref reader) = self.approval_evidence {
+                let proposed_vals: Vec<String> =
+                    approval.proposed().into_iter().map(str::to_owned).collect();
+                if !proposed_vals.is_empty() {
+                    let not_own = reader
+                        .not_own_addresses(project_id, &proposed_vals, EVIDENCE_VALUES_LIMIT)
+                        .await;
+                    if !not_own.is_empty() {
+                        evidence.push(ApprovalEvidence::NotOwnAddress(not_own));
+                    }
+                }
+            }
+        }
+
+        let evidence_lines = word_evidence_markdown(&evidence);
+        let undo_action = acts_on.then(|| undo_action_of(&approval.action)).flatten();
+        let undo_section = word_undo_markdown(undo_action);
+
+        let mut sections = vec![headline, action_section, source_section];
+        if !evidence_lines.is_empty() {
+            sections.push(
+                evidence_lines
+                    .into_iter()
+                    .map(|line| format!("• {line}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+        }
+        sections.push(undo_section);
+
+        let proposed_count = approval.proposed().len();
         let is_waiting = approval.standing == Standing::Waiting;
         let decisions = match (self.approval_signing_key.get(), is_waiting) {
-            (Some(key), true) => decision_buttons(&approval.round, proposed.len(), key),
+            (Some(key), true) => decision_buttons(&approval.round, proposed_count, key),
             _ => Vec::new(),
         };
-        if !decisions.is_empty() {
-            lines.push(String::new());
-            lines.push(if proposed.len() > 1 {
+        let note = (!decisions.is_empty()).then(|| {
+            if proposed_count > 1 {
                 "Approve runs this step now, as you. Approve Some lets you leave some out. Reject ends the run.".to_owned()
             } else {
                 "Approve runs this step now, as you. Reject ends the run.".to_owned()
-            });
-        }
-        let base = self.records.public_base_url.trim_end_matches('/');
+            }
+        });
         Some(PlaybookApprovalMessage {
-            markdown: lines.join("\n"),
+            sections,
+            note,
             is_waiting,
             decisions,
             case_id: approval.round.security_case_id,
-            case_url: format!(
-                "{base}/dashboard/{project_id}/security-events/cases/{}/playbook-runs",
-                approval.round.security_case_id
-            ),
+            case_url,
         })
     }
 
@@ -937,7 +1208,9 @@ fn playbook_approvals_key(run_id: &str) -> String {
 /// A playbook step's approval message, as [`LiveWorkspaceMessaging::playbook_approval_message`]
 /// draws it.
 struct PlaybookApprovalMessage {
-    markdown: String,
+    sections: Vec<String>,
+    /// Context note below the buttons while the step still waits.
+    note: Option<String>,
     /// Whether the step still waits: only then are there decision buttons.
     is_waiting: bool,
     /// Approve, Approve Some… and Reject, signed: `(title, action id, value)`.
@@ -949,8 +1222,13 @@ struct PlaybookApprovalMessage {
 }
 
 impl PlaybookApprovalMessage {
-    /// What the message says, then its buttons: the decisions, then Open Case.
+    /// What the message says, then its buttons (decisions + Open Case), then its context note.
     fn blocks(&self) -> Vec<PostBlock> {
+        let mut out: Vec<PostBlock> = self
+            .sections
+            .iter()
+            .map(|section| PostBlock::Markdown(section.clone()))
+            .collect();
         let mut buttons: Vec<PostButton> = self
             .decisions
             .iter()
@@ -969,10 +1247,11 @@ impl PlaybookApprovalMessage {
             url: Some(self.case_url.clone()),
             is_primary: false,
         });
-        vec![
-            PostBlock::Markdown(self.markdown.clone()),
-            PostBlock::Buttons(buttons),
-        ]
+        out.push(PostBlock::Buttons(buttons));
+        if let Some(ref note) = self.note {
+            out.push(PostBlock::Context(note.clone()));
+        }
+        out
     }
 }
 
