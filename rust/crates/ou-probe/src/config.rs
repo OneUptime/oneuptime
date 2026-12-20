@@ -318,6 +318,615 @@ pub struct ProbeConfig {
     pub warnings: Vec<ConfigWarning>,
 }
 
+struct MonitoringSettings {
+    monitoring_workers: usize,
+    monitor_fetch_limit: usize,
+    ingest_batch_size: usize,
+    ingest_flush_interval_ms: u64,
+    ingest_max_queue_size: usize,
+    network_device_poll_concurrency: usize,
+    synthetic_max_concurrency: usize,
+    synthetic_max_queue_size: usize,
+    synthetic_script_timeout_ms: u64,
+    synthetic_max_screenshot_bytes_per_check: u64,
+    custom_code_script_timeout_ms: u64,
+    api_request_timeout_ms: u64,
+    api_slow_request_threshold_ms: u64,
+    send_recent_logs: bool,
+    certificate_revocation_check_enabled: bool,
+    crl_cache_max_mb: u64,
+    host_ip_addresses: Vec<String>,
+    config_env_prefix: Option<String>,
+    helm_deployment: Option<ProbeHelmDeployment>,
+}
+
+fn parse_monitoring_settings(
+    env: &EnvSource,
+    warnings: &mut Vec<ConfigWarning>,
+) -> MonitoringSettings {
+    let monitoring_workers =
+        usize::try_from(env.parse_int("PROBE_MONITORING_WORKERS", 10, Some(1), None, warnings))
+            .unwrap_or(10);
+
+    let monitor_fetch_limit =
+        usize::try_from(env.parse_int("PROBE_MONITOR_FETCH_LIMIT", 50, Some(1), None, warnings))
+            .unwrap_or(50);
+
+    let ingest_batch_size =
+        usize::try_from(env.parse_int("PROBE_INGEST_BATCH_SIZE", 50, Some(1), Some(200), warnings))
+            .unwrap_or(50);
+
+    let ingest_flush_interval_ms = u64::try_from(env.parse_int(
+        "PROBE_INGEST_FLUSH_INTERVAL_MS",
+        300,
+        Some(0),
+        Some(10_000),
+        warnings,
+    ))
+    .unwrap_or(300);
+
+    let ingest_max_queue_size = usize::try_from(env.parse_int(
+        "PROBE_INGEST_MAX_QUEUE_SIZE",
+        2000,
+        Some(1),
+        Some(50_000),
+        warnings,
+    ))
+    .unwrap_or(2000);
+
+    let network_device_poll_concurrency = usize::try_from(env.parse_int(
+        "PROBE_NETWORK_DEVICE_POLL_CONCURRENCY",
+        25,
+        Some(1),
+        None,
+        warnings,
+    ))
+    .unwrap_or(25);
+
+    let synthetic_max_concurrency = usize::try_from(env.parse_int(
+        "PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
+        4,
+        Some(1),
+        None,
+        warnings,
+    ))
+    .unwrap_or(4);
+
+    let default_synthetic_queue = i64::try_from(synthetic_max_concurrency.saturating_mul(4))
+        .unwrap_or(16)
+        .max(4);
+    let synthetic_max_queue_size = usize::try_from(env.parse_int(
+        "PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE",
+        default_synthetic_queue,
+        Some(1),
+        None,
+        warnings,
+    ))
+    .unwrap_or(16);
+
+    // At most what a timer holds less the worker's time to start, as the TS probe's
+    // MAX_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS has it.
+    let synthetic_script_timeout_ms = u64::try_from(env.parse_int(
+        "PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS",
+        60_000,
+        Some(1),
+        Some(MAX_SYNTHETIC_SCRIPT_TIMEOUT_MS),
+        warnings,
+    ))
+    .unwrap_or(60_000);
+
+    let synthetic_max_screenshot_bytes_per_check = u64::try_from(env.parse_int(
+        "PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK",
+        8 * 1024 * 1024,
+        Some(0),
+        Some(24 * 1024 * 1024),
+        warnings,
+    ))
+    .unwrap_or(8 * 1024 * 1024);
+
+    let custom_code_script_timeout_ms = u64::try_from(env.parse_int(
+        "PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS",
+        60_000,
+        Some(1),
+        None,
+        warnings,
+    ))
+    .unwrap_or(60_000);
+
+    let api_request_timeout_ms = u64::try_from(env.parse_int(
+        "PROBE_API_REQUEST_TIMEOUT_IN_MS",
+        45_000,
+        Some(1_000),
+        None,
+        warnings,
+    ))
+    .unwrap_or(45_000);
+
+    let api_slow_request_threshold_ms = u64::try_from(env.parse_int(
+        "PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS",
+        10_000,
+        Some(100),
+        None,
+        warnings,
+    ))
+    .unwrap_or(10_000);
+
+    let send_recent_logs = env.parse_bool("PROBE_SEND_RECENT_LOGS", true, false, warnings);
+    let certificate_revocation_check_enabled = env.parse_bool(
+        "PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED",
+        true,
+        false,
+        warnings,
+    );
+    let crl_cache_max_mb =
+        u64::try_from(env.parse_int("PROBE_CRL_CACHE_MAX_MB", 64, Some(1), None, warnings))
+            .unwrap_or(crate::monitors::revocation::cache::DEFAULT_CRL_CACHE_MAX_MB);
+
+    let parsed_host_ips =
+        read_host_addresses_setting(env.get_non_empty("PROBE_HOST_IP_ADDRESSES").as_deref());
+    if !parsed_host_ips.invalid.is_empty() {
+        warnings.push(ConfigWarning {
+            key: "PROBE_HOST_IP_ADDRESSES".to_string(),
+            message: format!(
+                "ignored invalid or local host IP entries: {}",
+                parsed_host_ips.invalid.join(", ")
+            ),
+        });
+    }
+    let host_ip_addresses = parsed_host_ips.addresses;
+
+    // Settings Node's probe read that this probe does not: said once at start, so an
+    // operator who set one knows it has no effect (#14472, finding 13).
+    for (key, message) in SETTINGS_THIS_PROBE_IGNORES {
+        if env.get_non_empty(key).is_some() {
+            warnings.push(ConfigWarning {
+                key: (*key).to_string(),
+                message: (*message).to_string(),
+            });
+        }
+    }
+
+    let config_env_prefix = env
+        .get_non_empty("PROBE_CONFIG_ENV_PREFIX")
+        .filter(|prefix| is_valid_config_env_prefix(prefix));
+    let helm_deployment = parse_helm_deployment(env);
+
+    MonitoringSettings {
+        monitoring_workers,
+        monitor_fetch_limit,
+        ingest_batch_size,
+        ingest_flush_interval_ms,
+        ingest_max_queue_size,
+        network_device_poll_concurrency,
+        synthetic_max_concurrency,
+        synthetic_max_queue_size,
+        synthetic_script_timeout_ms,
+        synthetic_max_screenshot_bytes_per_check,
+        custom_code_script_timeout_ms,
+        api_request_timeout_ms,
+        api_slow_request_threshold_ms,
+        send_recent_logs,
+        certificate_revocation_check_enabled,
+        crl_cache_max_mb,
+        host_ip_addresses,
+        config_env_prefix,
+        helm_deployment,
+    }
+}
+
+struct DiscoveryAndNetworkBatchSettings {
+    network_device_ingest_batch_size: usize,
+    network_device_ingest_flush_interval_ms: u64,
+    network_device_ingest_max_queue_size: usize,
+    discovery_scan_timeout_ms: u64,
+    discovery_max_concurrent_scans: usize,
+    discovery_progress_interval_ms: u64,
+    discovery_scan_concurrency: usize,
+    discovery_reverse_dns_budget_ms: u64,
+    discovery_netbios_max_hosts: usize,
+}
+
+fn parse_discovery_and_network_batch_settings(
+    env: &EnvSource,
+    warnings: &mut Vec<ConfigWarning>,
+) -> DiscoveryAndNetworkBatchSettings {
+    let network_device_ingest_batch_size = usize::try_from(env.parse_int(
+        "PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE",
+        25,
+        Some(1),
+        Some(100),
+        warnings,
+    ))
+    .unwrap_or(25);
+
+    let network_device_ingest_flush_interval_ms = u64::try_from(env.parse_int(
+        "PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS",
+        500,
+        Some(0),
+        Some(10_000),
+        warnings,
+    ))
+    .unwrap_or(500);
+
+    let network_device_ingest_max_queue_size = usize::try_from(env.parse_int(
+        "PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE",
+        1000,
+        Some(1),
+        Some(50_000),
+        warnings,
+    ))
+    .unwrap_or(1000);
+
+    let discovery_scan_timeout_ms = u64::try_from(env.parse_int(
+        "PROBE_DISCOVERY_SCAN_TIMEOUT_IN_MS",
+        90 * 60 * 1_000,
+        Some(1_000),
+        Some(i64::try_from(MAX_TIMER_DELAY_MS).unwrap_or(i64::MAX)),
+        warnings,
+    ))
+    .unwrap_or(90 * 60 * 1_000);
+
+    let discovery_max_concurrent_scans = usize::try_from(env.parse_int(
+        "PROBE_DISCOVERY_MAX_CONCURRENT_SCANS",
+        4,
+        Some(1),
+        Some(16),
+        warnings,
+    ))
+    .unwrap_or(4);
+
+    let discovery_progress_interval_ms = u64::try_from(env.parse_int(
+        "PROBE_DISCOVERY_PROGRESS_INTERVAL_IN_MS",
+        30_000,
+        Some(5_000),
+        Some(i64::try_from(MAX_TIMER_DELAY_MS).unwrap_or(i64::MAX)),
+        warnings,
+    ))
+    .unwrap_or(30_000);
+
+    let discovery_scan_concurrency = usize::try_from(env.parse_int(
+        "PROBE_DISCOVERY_SCAN_CONCURRENCY",
+        0,
+        Some(0),
+        Some(1_024),
+        warnings,
+    ))
+    .unwrap_or(0);
+
+    let discovery_reverse_dns_budget_ms = u64::try_from(env.parse_int(
+        "PROBE_DISCOVERY_REVERSE_DNS_BUDGET_IN_MS",
+        0,
+        Some(1_000),
+        Some(20 * 60 * 1_000),
+        warnings,
+    ))
+    .unwrap_or(0);
+
+    let discovery_netbios_max_hosts = usize::try_from(env.parse_int(
+        "PROBE_DISCOVERY_NETBIOS_MAX_HOSTS",
+        0,
+        Some(1),
+        Some(4_000),
+        warnings,
+    ))
+    .unwrap_or(0);
+
+    DiscoveryAndNetworkBatchSettings {
+        network_device_ingest_batch_size,
+        network_device_ingest_flush_interval_ms,
+        network_device_ingest_max_queue_size,
+        discovery_scan_timeout_ms,
+        discovery_max_concurrent_scans,
+        discovery_progress_interval_ms,
+        discovery_scan_concurrency,
+        discovery_reverse_dns_budget_ms,
+        discovery_netbios_max_hosts,
+    }
+}
+
+struct PassiveReceiverSettings {
+    snmp_trap_receiver_enabled: bool,
+    snmp_trap_receiver_port: u16,
+    snmp_trap_rate_limit_per_minute: u32,
+    syslog_receiver_enabled: bool,
+    syslog_receiver_port: u16,
+    syslog_rate_limit_per_minute: u32,
+    netflow_receiver_enabled: bool,
+    netflow_receiver_port: u16,
+    ipfix_receiver_port: u16,
+    sflow_receiver_port: u16,
+    netflow_rate_limit_per_minute: u32,
+    flow_names: FlowNameSettings,
+    snmp_get_chunk_size: usize,
+}
+
+fn parse_passive_receiver_settings(
+    env: &EnvSource,
+    is_hosted_global_probe: bool,
+    warnings: &mut Vec<ConfigWarning>,
+) -> PassiveReceiverSettings {
+    let snmp_trap_receiver_enabled =
+        env.parse_bool("PROBE_SNMP_TRAP_RECEIVER_ENABLED", true, false, warnings);
+    let snmp_trap_receiver_port = env.parse_port("PROBE_SNMP_TRAP_RECEIVER_PORT", 162, warnings);
+    let snmp_trap_rate_limit_per_minute = u32::try_from(env.parse_int(
+        "PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE",
+        300,
+        Some(1),
+        None,
+        warnings,
+    ))
+    .unwrap_or(300);
+
+    let syslog_receiver_enabled =
+        env.parse_bool("PROBE_SYSLOG_RECEIVER_ENABLED", true, false, warnings);
+    let syslog_receiver_port = env.parse_port("PROBE_SYSLOG_RECEIVER_PORT", 5140, warnings);
+    let syslog_rate_limit_per_minute = u32::try_from(env.parse_int(
+        "PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE",
+        600,
+        Some(1),
+        None,
+        warnings,
+    ))
+    .unwrap_or(600);
+
+    let netflow_receiver_enabled =
+        env.parse_bool("PROBE_NETFLOW_RECEIVER_ENABLED", true, false, warnings);
+    let netflow_receiver_port = u16::try_from(env.parse_int(
+        "PROBE_NETFLOW_RECEIVER_PORT",
+        2055,
+        Some(0),
+        Some(65535),
+        warnings,
+    ))
+    .unwrap_or(2055);
+    let ipfix_receiver_port = u16::try_from(env.parse_int(
+        "PROBE_IPFIX_RECEIVER_PORT",
+        4739,
+        Some(0),
+        Some(65535),
+        warnings,
+    ))
+    .unwrap_or(4739);
+    let sflow_receiver_port = u16::try_from(env.parse_int(
+        "PROBE_SFLOW_RECEIVER_PORT",
+        6343,
+        Some(0),
+        Some(65535),
+        warnings,
+    ))
+    .unwrap_or(6343);
+    let netflow_rate_limit_per_minute = u32::try_from(env.parse_int(
+        "PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE",
+        6000,
+        Some(1),
+        None,
+        warnings,
+    ))
+    .unwrap_or(6000);
+
+    let lookups_per_minute = u32::try_from(env.parse_int(
+        "PROBE_FLOW_NAME_LOOKUPS_PER_MINUTE",
+        i64::from(DEFAULT_LOOKUPS_PER_MINUTE),
+        Some(0),
+        Some(i64::from(MAX_LOOKUPS_PER_MINUTE)),
+        warnings,
+    ))
+    .unwrap_or(DEFAULT_LOOKUPS_PER_MINUTE);
+    let (servers, not_servers) = env
+        .get_non_empty("PROBE_FLOW_NAME_DNS_SERVERS")
+        .map(|servers| parse_dns_servers(&servers))
+        .unwrap_or_default();
+    if !not_servers.is_empty() {
+        warnings.push(ConfigWarning {
+            key: "PROBE_FLOW_NAME_DNS_SERVERS".to_string(),
+            message: format!(
+                "PROBE_FLOW_NAME_DNS_SERVERS: not a DNS server address, left out: {}. Write each as an IP address, with a port if it is not 53 (10.0.0.53:5353, [fd00::53]:53).",
+                not_servers.join(", ")
+            ),
+        });
+    }
+    let flow_names = FlowNameSettings {
+        is_enabled: env.parse_bool("PROBE_FLOW_NAME_LOOKUP_ENABLED", true, false, warnings),
+        // A global probe of a hosted instance, which every sign-up shares, asks about
+        // public addresses only. A self-hosted instance's own runs in its operator's
+        // network, and asks like a project's probe.
+        looks_up_private_addresses: !is_hosted_global_probe,
+        lookups_per_minute,
+        servers,
+    };
+
+    let snmp_get_chunk_size = usize::try_from(env.parse_int(
+        "PROBE_SNMP_GET_CHUNK_SIZE",
+        DEFAULT_SNMP_GET_CHUNK_SIZE as i64,
+        Some(1),
+        None,
+        warnings,
+    ))
+    .unwrap_or(DEFAULT_SNMP_GET_CHUNK_SIZE);
+
+    PassiveReceiverSettings {
+        snmp_trap_receiver_enabled,
+        snmp_trap_receiver_port,
+        snmp_trap_rate_limit_per_minute,
+        syslog_receiver_enabled,
+        syslog_receiver_port,
+        syslog_rate_limit_per_minute,
+        netflow_receiver_enabled,
+        netflow_receiver_port,
+        ipfix_receiver_port,
+        sflow_receiver_port,
+        netflow_rate_limit_per_minute,
+        flow_names,
+        snmp_get_chunk_size,
+    }
+}
+
+struct SelfTelemetrySettings {
+    disable_telemetry: bool,
+    enable_profiling: bool,
+    otlp_endpoint: Option<String>,
+    otlp_headers: BTreeMap<String, String>,
+    otlp_traces_headers: BTreeMap<String, String>,
+    otlp_metrics_headers: BTreeMap<String, String>,
+    otlp_logs_headers: BTreeMap<String, String>,
+    otlp_without_headers: bool,
+    otlp_metric_export_interval_ms: u64,
+    otlp_metric_export_timeout_ms: u64,
+    otlp_metrics_temporality: Option<String>,
+    otlp_traces_sample_ratio: Option<f64>,
+    otlp_ingest_traces_sample_ratio: Option<f64>,
+    prometheus_port: Option<u16>,
+    prometheus_host: String,
+    telemetry_resource: Vec<OtlpResourceAttribute>,
+    profiling: ProfilingConfig,
+}
+
+fn parse_self_telemetry_settings(
+    env: &EnvSource,
+    hostname: &str,
+    bind_host: &str,
+    probe_version: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> SelfTelemetrySettings {
+    let disable_telemetry = env.parse_bool("DISABLE_TELEMETRY", false, false, warnings);
+    let enable_profiling = env.parse_bool("ENABLE_PROFILING", false, false, warnings);
+    let otlp_endpoint = env
+        .get_non_empty(OTLP_ENDPOINT_SETTING)
+        .map(|s| s.trim_end_matches('/').to_string());
+    let headers_read = read_otlp_headers(env.get(OTLP_HEADERS_SETTING));
+    let standard_common = env.get("OTEL_EXPORTER_OTLP_HEADERS");
+    let otlp_traces_headers = resolve_otlp_signal_headers(
+        &headers_read,
+        standard_common,
+        env.get(OtlpSignal::Traces.standard_headers_setting()),
+    );
+    let otlp_metrics_headers = resolve_otlp_signal_headers(
+        &headers_read,
+        standard_common,
+        env.get(OtlpSignal::Metrics.standard_headers_setting()),
+    );
+    let otlp_logs_headers = resolve_otlp_signal_headers(
+        &headers_read,
+        standard_common,
+        env.get(OtlpSignal::Logs.standard_headers_setting()),
+    );
+    let otlp_without_headers = headers_read.without_headers;
+    if !disable_telemetry {
+        if let Some(problem) = describe_unreadable_otlp_headers(&headers_read) {
+            warnings.push(ConfigWarning {
+                key: OTLP_HEADERS_SETTING.to_string(),
+                message: problem,
+            });
+        }
+        if otlp_endpoint.is_some() {
+            let unexported: Vec<OtlpSignal> = OTLP_SIGNALS
+                .into_iter()
+                .filter(|signal| {
+                    let resolved = match signal {
+                        OtlpSignal::Traces => &otlp_traces_headers,
+                        OtlpSignal::Metrics => &otlp_metrics_headers,
+                        OtlpSignal::Logs => &otlp_logs_headers,
+                    };
+                    !exports_otlp_signal(&headers_read, resolved)
+                })
+                .collect();
+            if let Some(problem) = describe_signals_exported_without_a_header(&unexported) {
+                warnings.push(ConfigWarning {
+                    key: OTLP_HEADERS_SETTING.to_string(),
+                    message: problem,
+                });
+            }
+        }
+    }
+    let otlp_headers = headers_read.headers;
+    let otlp_metric_export_interval = read_bounded_ms(
+        env.get("OTEL_METRIC_EXPORT_INTERVAL"),
+        60_000,
+        1_000,
+        600_000,
+    );
+    let otlp_metric_export_timeout = read_bounded_ms(
+        env.get("OTEL_METRIC_EXPORT_TIMEOUT"),
+        30_000,
+        1_000,
+        300_000,
+    )
+    .min(otlp_metric_export_interval);
+    let otlp_metrics_temporality =
+        env.get_non_empty("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE");
+    let otlp_traces_sample_ratio =
+        parse_optional_ratio(env, "OPENTELEMETRY_TRACES_SAMPLE_RATIO", warnings);
+    let otlp_ingest_traces_sample_ratio =
+        parse_optional_ratio(env, "OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO", warnings);
+    let prometheus_port = match read_prometheus_port(env.get(PROMETHEUS_PORT_SETTING)) {
+        Ok(Some(port)) => {
+            if disable_telemetry {
+                warnings.push(ConfigWarning {
+                    key: PROMETHEUS_PORT_SETTING.to_string(),
+                    message: NOT_SERVED_WITH_TELEMETRY_OFF.to_string(),
+                });
+            }
+            Some(port)
+        }
+        Ok(None) => None,
+        Err(problem) => {
+            warnings.push(ConfigWarning {
+                key: PROMETHEUS_PORT_SETTING.to_string(),
+                message: problem,
+            });
+            None
+        }
+    };
+    let prometheus_host = env
+        .get_non_empty("OTEL_EXPORTER_PROMETHEUS_HOST")
+        .unwrap_or_else(|| bind_host.to_string());
+    let deployment_env = env
+        .get_non_empty("NODE_ENV")
+        .or_else(|| env.get_non_empty("ENVIRONMENT"));
+    let telemetry_resource = service_resource_attributes(
+        crate::self_telemetry::PROBE_TELEMETRY_SERVICE_NAME,
+        probe_version,
+        deployment_env.as_deref(),
+        hostname,
+        &|key| env.get(key).map(ToString::to_string),
+        &read_k8s_service_account_namespace,
+    );
+    let profiling = ProfilingConfig::build(
+        enable_profiling,
+        otlp_endpoint.as_deref(),
+        &otlp_headers,
+        &read_standard_otlp_headers(standard_common),
+    );
+    if profiling.enabled && profiling.server_address.is_none() {
+        warnings.push(ConfigWarning {
+            key: "ENABLE_PROFILING".to_string(),
+            message: PROFILING_MISSING_ENDPOINT_WARNING.to_string(),
+        });
+    }
+
+    SelfTelemetrySettings {
+        disable_telemetry,
+        enable_profiling,
+        otlp_endpoint,
+        otlp_headers,
+        otlp_traces_headers,
+        otlp_metrics_headers,
+        otlp_logs_headers,
+        otlp_without_headers,
+        otlp_metric_export_interval_ms: u64::try_from(otlp_metric_export_interval.as_millis())
+            .unwrap_or(60_000),
+        otlp_metric_export_timeout_ms: u64::try_from(otlp_metric_export_timeout.as_millis())
+            .unwrap_or(30_000),
+        otlp_metrics_temporality,
+        otlp_traces_sample_ratio,
+        otlp_ingest_traces_sample_ratio,
+        prometheus_port,
+        prometheus_host,
+        telemetry_resource,
+        profiling,
+    }
+}
+
 impl ProbeConfig {
     /// Parses `ProbeConfig` from `env` with an optional CLI `--port` override.
     pub fn from_env(env: &EnvSource, port_override: Option<u16>) -> Result<Self, ConfigError> {
@@ -372,259 +981,13 @@ impl ProbeConfig {
             None => None,
         };
 
-        let monitoring_workers = usize::try_from(env.parse_int(
-            "PROBE_MONITORING_WORKERS",
-            10,
-            Some(1),
-            None,
-            &mut warnings,
-        ))
-        .unwrap_or(10);
-
-        let monitor_fetch_limit = usize::try_from(env.parse_int(
-            "PROBE_MONITOR_FETCH_LIMIT",
-            50,
-            Some(1),
-            None,
-            &mut warnings,
-        ))
-        .unwrap_or(50);
-
-        let ingest_batch_size = usize::try_from(env.parse_int(
-            "PROBE_INGEST_BATCH_SIZE",
-            50,
-            Some(1),
-            Some(200),
-            &mut warnings,
-        ))
-        .unwrap_or(50);
-
-        let ingest_flush_interval_ms = u64::try_from(env.parse_int(
-            "PROBE_INGEST_FLUSH_INTERVAL_MS",
-            300,
-            Some(0),
-            Some(10_000),
-            &mut warnings,
-        ))
-        .unwrap_or(300);
-
-        let ingest_max_queue_size = usize::try_from(env.parse_int(
-            "PROBE_INGEST_MAX_QUEUE_SIZE",
-            2000,
-            Some(1),
-            Some(50_000),
-            &mut warnings,
-        ))
-        .unwrap_or(2000);
-
-        let network_device_poll_concurrency = usize::try_from(env.parse_int(
-            "PROBE_NETWORK_DEVICE_POLL_CONCURRENCY",
-            25,
-            Some(1),
-            None,
-            &mut warnings,
-        ))
-        .unwrap_or(25);
-
-        let synthetic_max_concurrency = usize::try_from(env.parse_int(
-            "PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
-            4,
-            Some(1),
-            None,
-            &mut warnings,
-        ))
-        .unwrap_or(4);
-
-        let default_synthetic_queue = i64::try_from(synthetic_max_concurrency.saturating_mul(4))
-            .unwrap_or(16)
-            .max(4);
-        let synthetic_max_queue_size = usize::try_from(env.parse_int(
-            "PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE",
-            default_synthetic_queue,
-            Some(1),
-            None,
-            &mut warnings,
-        ))
-        .unwrap_or(16);
-
-        // At most what a timer holds less the worker's time to start, as the TS probe's
-        // MAX_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS has it.
-        let synthetic_script_timeout_ms = u64::try_from(env.parse_int(
-            "PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS",
-            60_000,
-            Some(1),
-            Some(MAX_SYNTHETIC_SCRIPT_TIMEOUT_MS),
-            &mut warnings,
-        ))
-        .unwrap_or(60_000);
-
-        let synthetic_max_screenshot_bytes_per_check = u64::try_from(env.parse_int(
-            "PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK",
-            8 * 1024 * 1024,
-            Some(0),
-            Some(24 * 1024 * 1024),
-            &mut warnings,
-        ))
-        .unwrap_or(8 * 1024 * 1024);
-
-        let custom_code_script_timeout_ms = u64::try_from(env.parse_int(
-            "PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS",
-            60_000,
-            Some(1),
-            None,
-            &mut warnings,
-        ))
-        .unwrap_or(60_000);
-
-        let api_request_timeout_ms = u64::try_from(env.parse_int(
-            "PROBE_API_REQUEST_TIMEOUT_IN_MS",
-            45_000,
-            Some(1_000),
-            None,
-            &mut warnings,
-        ))
-        .unwrap_or(45_000);
-
-        let api_slow_request_threshold_ms = u64::try_from(env.parse_int(
-            "PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS",
-            10_000,
-            Some(100),
-            None,
-            &mut warnings,
-        ))
-        .unwrap_or(10_000);
-
-        let send_recent_logs = env.parse_bool("PROBE_SEND_RECENT_LOGS", true, false, &mut warnings);
-        let certificate_revocation_check_enabled = env.parse_bool(
-            "PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED",
-            true,
-            false,
-            &mut warnings,
-        );
-        let crl_cache_max_mb = u64::try_from(env.parse_int(
-            "PROBE_CRL_CACHE_MAX_MB",
-            64,
-            Some(1),
-            None,
-            &mut warnings,
-        ))
-        .unwrap_or(crate::monitors::revocation::cache::DEFAULT_CRL_CACHE_MAX_MB);
-
-        let parsed_host_ips =
-            read_host_addresses_setting(env.get_non_empty("PROBE_HOST_IP_ADDRESSES").as_deref());
-        if !parsed_host_ips.invalid.is_empty() {
-            warnings.push(ConfigWarning {
-                key: "PROBE_HOST_IP_ADDRESSES".to_string(),
-                message: format!(
-                    "ignored invalid or local host IP entries: {}",
-                    parsed_host_ips.invalid.join(", ")
-                ),
-            });
-        }
-        let host_ip_addresses = parsed_host_ips.addresses;
-
-        // Settings Node's probe read that this probe does not: said once at start, so an
-        // operator who set one knows it has no effect (#14472, finding 13).
-        for (key, message) in SETTINGS_THIS_PROBE_IGNORES {
-            if env.get_non_empty(key).is_some() {
-                warnings.push(ConfigWarning {
-                    key: (*key).to_string(),
-                    message: (*message).to_string(),
-                });
-            }
-        }
-
-        let config_env_prefix = env
-            .get_non_empty("PROBE_CONFIG_ENV_PREFIX")
-            .filter(|prefix| is_valid_config_env_prefix(prefix));
-        let helm_deployment = parse_helm_deployment(env);
-
-        let network_device_ingest_batch_size = usize::try_from(env.parse_int(
-            "PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE",
-            25,
-            Some(1),
-            Some(100),
-            &mut warnings,
-        ))
-        .unwrap_or(25);
-
-        let network_device_ingest_flush_interval_ms = u64::try_from(env.parse_int(
-            "PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS",
-            500,
-            Some(0),
-            Some(10_000),
-            &mut warnings,
-        ))
-        .unwrap_or(500);
-
-        let network_device_ingest_max_queue_size = usize::try_from(env.parse_int(
-            "PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE",
-            1000,
-            Some(1),
-            Some(50_000),
-            &mut warnings,
-        ))
-        .unwrap_or(1000);
-
-        let discovery_scan_timeout_ms = u64::try_from(env.parse_int(
-            "PROBE_DISCOVERY_SCAN_TIMEOUT_IN_MS",
-            90 * 60 * 1_000,
-            Some(1_000),
-            Some(i64::try_from(MAX_TIMER_DELAY_MS).unwrap_or(i64::MAX)),
-            &mut warnings,
-        ))
-        .unwrap_or(90 * 60 * 1_000);
-
-        let discovery_max_concurrent_scans = usize::try_from(env.parse_int(
-            "PROBE_DISCOVERY_MAX_CONCURRENT_SCANS",
-            4,
-            Some(1),
-            Some(16),
-            &mut warnings,
-        ))
-        .unwrap_or(4);
-
-        let discovery_progress_interval_ms = u64::try_from(env.parse_int(
-            "PROBE_DISCOVERY_PROGRESS_INTERVAL_IN_MS",
-            30_000,
-            Some(5_000),
-            Some(i64::try_from(MAX_TIMER_DELAY_MS).unwrap_or(i64::MAX)),
-            &mut warnings,
-        ))
-        .unwrap_or(30_000);
-
-        let discovery_scan_concurrency = usize::try_from(env.parse_int(
-            "PROBE_DISCOVERY_SCAN_CONCURRENCY",
-            0,
-            Some(0),
-            Some(1_024),
-            &mut warnings,
-        ))
-        .unwrap_or(0);
-
-        let discovery_reverse_dns_budget_ms = u64::try_from(env.parse_int(
-            "PROBE_DISCOVERY_REVERSE_DNS_BUDGET_IN_MS",
-            0,
-            Some(1_000),
-            Some(20 * 60 * 1_000),
-            &mut warnings,
-        ))
-        .unwrap_or(0);
-
-        let discovery_netbios_max_hosts = usize::try_from(env.parse_int(
-            "PROBE_DISCOVERY_NETBIOS_MAX_HOSTS",
-            0,
-            Some(1),
-            Some(4_000),
-            &mut warnings,
-        ))
-        .unwrap_or(0);
-
+        let monitoring = parse_monitoring_settings(env, &mut warnings);
+        let discovery = parse_discovery_and_network_batch_settings(env, &mut warnings);
         let packet_capture = read_packet_capture_settings(env);
 
-        let default_check_timeout_ms = (synthetic_script_timeout_ms
+        let default_check_timeout_ms = (monitoring.synthetic_script_timeout_ms
             + SYNTHETIC_WORKER_STARTUP_ALLOWANCE_MS)
-            .saturating_add(api_request_timeout_ms)
+            .saturating_add(monitoring.api_request_timeout_ms)
             .clamp(MONITOR_CHECK_TIMEOUT_BASELINE_MS, MAX_TIMER_DELAY_MS);
         let monitor_check_timeout_ms = u64::try_from(env.parse_int(
             "PROBE_MONITOR_CHECK_TIMEOUT_IN_MS",
@@ -657,17 +1020,17 @@ impl ProbeConfig {
             false,
             &mut warnings,
         );
-        let allow_private_network_monitors =
-            if requested_private && register_probe_key.is_some() && billing_enabled {
-                warnings.push(ConfigWarning {
-                    key: "PROBE_ALLOW_PRIVATE_NETWORK_MONITORS".to_string(),
-                    message: "ignoring private-network monitoring on a multi-tenant global probe"
-                        .to_string(),
-                });
-                false
-            } else {
-                requested_private
-            };
+        let is_hosted_global_probe = register_probe_key.is_some() && billing_enabled;
+        let allow_private_network_monitors = if requested_private && is_hosted_global_probe {
+            warnings.push(ConfigWarning {
+                key: "PROBE_ALLOW_PRIVATE_NETWORK_MONITORS".to_string(),
+                message: "ignoring private-network monitoring on a multi-tenant global probe"
+                    .to_string(),
+            });
+            false
+        } else {
+            requested_private
+        };
 
         let max_concurrent_traceroutes = usize::try_from(env.parse_int(
             "PROBE_MAX_CONCURRENT_TRACEROUTES",
@@ -696,115 +1059,7 @@ impl ProbeConfig {
         ))
         .unwrap_or(3);
 
-        let snmp_trap_receiver_enabled = env.parse_bool(
-            "PROBE_SNMP_TRAP_RECEIVER_ENABLED",
-            true,
-            false,
-            &mut warnings,
-        );
-        let snmp_trap_receiver_port =
-            env.parse_port("PROBE_SNMP_TRAP_RECEIVER_PORT", 162, &mut warnings);
-        let snmp_trap_rate_limit_per_minute = u32::try_from(env.parse_int(
-            "PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE",
-            300,
-            Some(1),
-            None,
-            &mut warnings,
-        ))
-        .unwrap_or(300);
-
-        let syslog_receiver_enabled =
-            env.parse_bool("PROBE_SYSLOG_RECEIVER_ENABLED", true, false, &mut warnings);
-        let syslog_receiver_port =
-            env.parse_port("PROBE_SYSLOG_RECEIVER_PORT", 5140, &mut warnings);
-        let syslog_rate_limit_per_minute = u32::try_from(env.parse_int(
-            "PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE",
-            600,
-            Some(1),
-            None,
-            &mut warnings,
-        ))
-        .unwrap_or(600);
-
-        let netflow_receiver_enabled =
-            env.parse_bool("PROBE_NETFLOW_RECEIVER_ENABLED", true, false, &mut warnings);
-        let netflow_receiver_port = u16::try_from(env.parse_int(
-            "PROBE_NETFLOW_RECEIVER_PORT",
-            2055,
-            Some(0),
-            Some(65535),
-            &mut warnings,
-        ))
-        .unwrap_or(2055);
-        let ipfix_receiver_port = u16::try_from(env.parse_int(
-            "PROBE_IPFIX_RECEIVER_PORT",
-            4739,
-            Some(0),
-            Some(65535),
-            &mut warnings,
-        ))
-        .unwrap_or(4739);
-        let sflow_receiver_port = u16::try_from(env.parse_int(
-            "PROBE_SFLOW_RECEIVER_PORT",
-            6343,
-            Some(0),
-            Some(65535),
-            &mut warnings,
-        ))
-        .unwrap_or(6343);
-        let netflow_rate_limit_per_minute = u32::try_from(env.parse_int(
-            "PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE",
-            6000,
-            Some(1),
-            None,
-            &mut warnings,
-        ))
-        .unwrap_or(6000);
-
-        let lookups_per_minute = u32::try_from(env.parse_int(
-            "PROBE_FLOW_NAME_LOOKUPS_PER_MINUTE",
-            i64::from(DEFAULT_LOOKUPS_PER_MINUTE),
-            Some(0),
-            Some(i64::from(MAX_LOOKUPS_PER_MINUTE)),
-            &mut warnings,
-        ))
-        .unwrap_or(DEFAULT_LOOKUPS_PER_MINUTE);
-        let (servers, not_servers) = env
-            .get_non_empty("PROBE_FLOW_NAME_DNS_SERVERS")
-            .map(|servers| parse_dns_servers(&servers))
-            .unwrap_or_default();
-        if !not_servers.is_empty() {
-            warnings.push(ConfigWarning {
-                key: "PROBE_FLOW_NAME_DNS_SERVERS".to_string(),
-                message: format!(
-                    "PROBE_FLOW_NAME_DNS_SERVERS: not a DNS server address, left out: {}. Write each as an IP address, with a port if it is not 53 (10.0.0.53:5353, [fd00::53]:53).",
-                    not_servers.join(", ")
-                ),
-            });
-        }
-        let flow_names = FlowNameSettings {
-            is_enabled: env.parse_bool(
-                "PROBE_FLOW_NAME_LOOKUP_ENABLED",
-                true,
-                false,
-                &mut warnings,
-            ),
-            // A global probe of a hosted instance, which every sign-up shares, asks about
-            // public addresses only. A self-hosted instance's own runs in its operator's
-            // network, and asks like a project's probe.
-            looks_up_private_addresses: !(register_probe_key.is_some() && billing_enabled),
-            lookups_per_minute,
-            servers,
-        };
-
-        let snmp_get_chunk_size = usize::try_from(env.parse_int(
-            "PROBE_SNMP_GET_CHUNK_SIZE",
-            DEFAULT_SNMP_GET_CHUNK_SIZE as i64,
-            Some(1),
-            None,
-            &mut warnings,
-        ))
-        .unwrap_or(DEFAULT_SNMP_GET_CHUNK_SIZE);
+        let passive = parse_passive_receiver_settings(env, is_hosted_global_probe, &mut warnings);
 
         let hostname = env
             .get_non_empty("HOSTNAME")
@@ -816,124 +1071,13 @@ impl ProbeConfig {
             .get_non_empty("APP_VERSION")
             .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
 
-        let disable_telemetry = env.parse_bool("DISABLE_TELEMETRY", false, false, &mut warnings);
-        let enable_profiling = env.parse_bool("ENABLE_PROFILING", false, false, &mut warnings);
-        let otlp_endpoint = env
-            .get_non_empty(OTLP_ENDPOINT_SETTING)
-            .map(|s| s.trim_end_matches('/').to_string());
-        let headers_read = read_otlp_headers(env.get(OTLP_HEADERS_SETTING));
-        let standard_common = env.get("OTEL_EXPORTER_OTLP_HEADERS");
-        let otlp_traces_headers = resolve_otlp_signal_headers(
-            &headers_read,
-            standard_common,
-            env.get(OtlpSignal::Traces.standard_headers_setting()),
-        );
-        let otlp_metrics_headers = resolve_otlp_signal_headers(
-            &headers_read,
-            standard_common,
-            env.get(OtlpSignal::Metrics.standard_headers_setting()),
-        );
-        let otlp_logs_headers = resolve_otlp_signal_headers(
-            &headers_read,
-            standard_common,
-            env.get(OtlpSignal::Logs.standard_headers_setting()),
-        );
-        let otlp_without_headers = headers_read.without_headers;
-        if !disable_telemetry {
-            if let Some(problem) = describe_unreadable_otlp_headers(&headers_read) {
-                warnings.push(ConfigWarning {
-                    key: OTLP_HEADERS_SETTING.to_string(),
-                    message: problem,
-                });
-            }
-            if otlp_endpoint.is_some() {
-                let unexported: Vec<OtlpSignal> = OTLP_SIGNALS
-                    .into_iter()
-                    .filter(|signal| {
-                        let resolved = match signal {
-                            OtlpSignal::Traces => &otlp_traces_headers,
-                            OtlpSignal::Metrics => &otlp_metrics_headers,
-                            OtlpSignal::Logs => &otlp_logs_headers,
-                        };
-                        !exports_otlp_signal(&headers_read, resolved)
-                    })
-                    .collect();
-                if let Some(problem) = describe_signals_exported_without_a_header(&unexported) {
-                    warnings.push(ConfigWarning {
-                        key: OTLP_HEADERS_SETTING.to_string(),
-                        message: problem,
-                    });
-                }
-            }
-        }
-        let otlp_headers = headers_read.headers;
-        let otlp_metric_export_interval = read_bounded_ms(
-            env.get("OTEL_METRIC_EXPORT_INTERVAL"),
-            60_000,
-            1_000,
-            600_000,
-        );
-        let otlp_metric_export_timeout = read_bounded_ms(
-            env.get("OTEL_METRIC_EXPORT_TIMEOUT"),
-            30_000,
-            1_000,
-            300_000,
-        )
-        .min(otlp_metric_export_interval);
-        let otlp_metrics_temporality =
-            env.get_non_empty("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE");
-        let otlp_traces_sample_ratio =
-            parse_optional_ratio(env, "OPENTELEMETRY_TRACES_SAMPLE_RATIO", &mut warnings);
-        let otlp_ingest_traces_sample_ratio = parse_optional_ratio(
+        let telemetry = parse_self_telemetry_settings(
             env,
-            "OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO",
+            &hostname,
+            &bind_host,
+            &probe_version,
             &mut warnings,
         );
-        let prometheus_port = match read_prometheus_port(env.get(PROMETHEUS_PORT_SETTING)) {
-            Ok(Some(port)) => {
-                if disable_telemetry {
-                    warnings.push(ConfigWarning {
-                        key: PROMETHEUS_PORT_SETTING.to_string(),
-                        message: NOT_SERVED_WITH_TELEMETRY_OFF.to_string(),
-                    });
-                }
-                Some(port)
-            }
-            Ok(None) => None,
-            Err(problem) => {
-                warnings.push(ConfigWarning {
-                    key: PROMETHEUS_PORT_SETTING.to_string(),
-                    message: problem,
-                });
-                None
-            }
-        };
-        let prometheus_host = env
-            .get_non_empty("OTEL_EXPORTER_PROMETHEUS_HOST")
-            .unwrap_or_else(|| bind_host.clone());
-        let deployment_env = env
-            .get_non_empty("NODE_ENV")
-            .or_else(|| env.get_non_empty("ENVIRONMENT"));
-        let telemetry_resource = service_resource_attributes(
-            crate::self_telemetry::PROBE_TELEMETRY_SERVICE_NAME,
-            &probe_version,
-            deployment_env.as_deref(),
-            &hostname,
-            &|key| env.get(key).map(ToString::to_string),
-            &read_k8s_service_account_namespace,
-        );
-        let profiling = ProfilingConfig::build(
-            enable_profiling,
-            otlp_endpoint.as_deref(),
-            &otlp_headers,
-            &read_standard_otlp_headers(standard_common),
-        );
-        if profiling.enabled && profiling.server_address.is_none() {
-            warnings.push(ConfigWarning {
-                key: "ENABLE_PROFILING".to_string(),
-                message: PROFILING_MISSING_ENDPOINT_WARNING.to_string(),
-            });
-        }
 
         let log_format = env.parse_enum("LOG_FORMAT", &["text", "json"], "text", &mut warnings);
         let trusted_cas = TrustedCas::from_env(env, &mut warnings);
@@ -951,34 +1095,36 @@ impl ProbeConfig {
             bind_host,
             port,
             ingress_port,
-            monitoring_workers,
-            monitor_fetch_limit,
-            ingest_batch_size,
-            ingest_flush_interval_ms,
-            ingest_max_queue_size,
-            network_device_poll_concurrency,
-            synthetic_max_concurrency,
-            synthetic_max_queue_size,
-            synthetic_script_timeout_ms,
-            synthetic_max_screenshot_bytes_per_check,
-            custom_code_script_timeout_ms,
-            api_request_timeout_ms,
-            api_slow_request_threshold_ms,
-            send_recent_logs,
-            certificate_revocation_check_enabled,
-            crl_cache_max_mb,
-            host_ip_addresses,
-            config_env_prefix,
-            helm_deployment,
-            network_device_ingest_batch_size,
-            network_device_ingest_flush_interval_ms,
-            network_device_ingest_max_queue_size,
-            discovery_scan_timeout_ms,
-            discovery_max_concurrent_scans,
-            discovery_progress_interval_ms,
-            discovery_scan_concurrency,
-            discovery_reverse_dns_budget_ms,
-            discovery_netbios_max_hosts,
+            monitoring_workers: monitoring.monitoring_workers,
+            monitor_fetch_limit: monitoring.monitor_fetch_limit,
+            ingest_batch_size: monitoring.ingest_batch_size,
+            ingest_flush_interval_ms: monitoring.ingest_flush_interval_ms,
+            ingest_max_queue_size: monitoring.ingest_max_queue_size,
+            network_device_poll_concurrency: monitoring.network_device_poll_concurrency,
+            synthetic_max_concurrency: monitoring.synthetic_max_concurrency,
+            synthetic_max_queue_size: monitoring.synthetic_max_queue_size,
+            synthetic_script_timeout_ms: monitoring.synthetic_script_timeout_ms,
+            synthetic_max_screenshot_bytes_per_check: monitoring
+                .synthetic_max_screenshot_bytes_per_check,
+            custom_code_script_timeout_ms: monitoring.custom_code_script_timeout_ms,
+            api_request_timeout_ms: monitoring.api_request_timeout_ms,
+            api_slow_request_threshold_ms: monitoring.api_slow_request_threshold_ms,
+            send_recent_logs: monitoring.send_recent_logs,
+            certificate_revocation_check_enabled: monitoring.certificate_revocation_check_enabled,
+            crl_cache_max_mb: monitoring.crl_cache_max_mb,
+            host_ip_addresses: monitoring.host_ip_addresses,
+            config_env_prefix: monitoring.config_env_prefix,
+            helm_deployment: monitoring.helm_deployment,
+            network_device_ingest_batch_size: discovery.network_device_ingest_batch_size,
+            network_device_ingest_flush_interval_ms: discovery
+                .network_device_ingest_flush_interval_ms,
+            network_device_ingest_max_queue_size: discovery.network_device_ingest_max_queue_size,
+            discovery_scan_timeout_ms: discovery.discovery_scan_timeout_ms,
+            discovery_max_concurrent_scans: discovery.discovery_max_concurrent_scans,
+            discovery_progress_interval_ms: discovery.discovery_progress_interval_ms,
+            discovery_scan_concurrency: discovery.discovery_scan_concurrency,
+            discovery_reverse_dns_budget_ms: discovery.discovery_reverse_dns_budget_ms,
+            discovery_netbios_max_hosts: discovery.discovery_netbios_max_hosts,
             packet_capture,
             monitor_check_timeout_ms,
             monitor_retry_limit,
@@ -988,44 +1134,42 @@ impl ProbeConfig {
             max_concurrent_traceroutes,
             ingress_forward_timeout_ms,
             ingress_forward_retry_limit,
-            snmp_trap_receiver_enabled,
-            snmp_get_chunk_size,
-            snmp_trap_receiver_port,
-            snmp_trap_rate_limit_per_minute,
+            snmp_trap_receiver_enabled: passive.snmp_trap_receiver_enabled,
+            snmp_get_chunk_size: passive.snmp_get_chunk_size,
+            snmp_trap_receiver_port: passive.snmp_trap_receiver_port,
+            snmp_trap_rate_limit_per_minute: passive.snmp_trap_rate_limit_per_minute,
             snmp_engine_id: env.get_non_empty("PROBE_SNMP_ENGINE_ID"),
-            syslog_receiver_enabled,
-            syslog_receiver_port,
-            syslog_rate_limit_per_minute,
-            netflow_receiver_enabled,
-            netflow_receiver_port,
-            ipfix_receiver_port,
-            sflow_receiver_port,
-            netflow_rate_limit_per_minute,
-            flow_names,
+            syslog_receiver_enabled: passive.syslog_receiver_enabled,
+            syslog_receiver_port: passive.syslog_receiver_port,
+            syslog_rate_limit_per_minute: passive.syslog_rate_limit_per_minute,
+            netflow_receiver_enabled: passive.netflow_receiver_enabled,
+            netflow_receiver_port: passive.netflow_receiver_port,
+            ipfix_receiver_port: passive.ipfix_receiver_port,
+            sflow_receiver_port: passive.sflow_receiver_port,
+            netflow_rate_limit_per_minute: passive.netflow_rate_limit_per_minute,
+            flow_names: passive.flow_names,
             browser_runner_url: env.get_non_empty("PROBE_BROWSER_RUNNER_URL"),
             browser_runner_key: env.get_non_empty("PROBE_BROWSER_RUNNER_KEY"),
             browser_runner_key_file: env.get_non_empty("PROBE_BROWSER_RUNNER_KEY_FILE"),
             probe_version,
             json_logs: log_format == "json",
-            disable_telemetry,
-            enable_profiling,
-            otlp_endpoint,
-            otlp_headers,
-            otlp_traces_headers,
-            otlp_metrics_headers,
-            otlp_logs_headers,
-            otlp_without_headers,
-            otlp_metric_export_interval_ms: u64::try_from(otlp_metric_export_interval.as_millis())
-                .unwrap_or(60_000),
-            otlp_metric_export_timeout_ms: u64::try_from(otlp_metric_export_timeout.as_millis())
-                .unwrap_or(30_000),
-            otlp_metrics_temporality,
-            otlp_traces_sample_ratio,
-            otlp_ingest_traces_sample_ratio,
-            prometheus_port,
-            prometheus_host,
-            telemetry_resource,
-            profiling,
+            disable_telemetry: telemetry.disable_telemetry,
+            enable_profiling: telemetry.enable_profiling,
+            otlp_endpoint: telemetry.otlp_endpoint,
+            otlp_headers: telemetry.otlp_headers,
+            otlp_traces_headers: telemetry.otlp_traces_headers,
+            otlp_metrics_headers: telemetry.otlp_metrics_headers,
+            otlp_logs_headers: telemetry.otlp_logs_headers,
+            otlp_without_headers: telemetry.otlp_without_headers,
+            otlp_metric_export_interval_ms: telemetry.otlp_metric_export_interval_ms,
+            otlp_metric_export_timeout_ms: telemetry.otlp_metric_export_timeout_ms,
+            otlp_metrics_temporality: telemetry.otlp_metrics_temporality,
+            otlp_traces_sample_ratio: telemetry.otlp_traces_sample_ratio,
+            otlp_ingest_traces_sample_ratio: telemetry.otlp_ingest_traces_sample_ratio,
+            prometheus_port: telemetry.prometheus_port,
+            prometheus_host: telemetry.prometheus_host,
+            telemetry_resource: telemetry.telemetry_resource,
+            profiling: telemetry.profiling,
             trusted_cas,
             proxy,
             warnings,

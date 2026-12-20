@@ -505,229 +505,238 @@ async fn run_read(
             ))
         }
         "replication" => run_replication(connection, run).await?,
-        "connections" => {
-            let status = admin_command(
-                connection,
-                command_of(vec![
-                    ("serverStatus", Val::Num(1.0)),
-                    ("maxTimeMS", max_time(Some(run))),
-                ]),
-            )
-            .await?;
-            let groups = first_batch(
-                &admin_command(
-                    connection,
-                    command_of(vec![
-                        ("aggregate", Val::Num(1.0)),
-                        (
-                            "pipeline",
-                            Val::Arr(vec![
-                                obj(vec![(
-                                    "$currentOp",
-                                    obj(vec![
-                                        ("allUsers", Val::Bool(true)),
-                                        ("idleConnections", Val::Bool(true)),
-                                    ]),
-                                )]),
-                                obj(vec![(
-                                    "$match",
-                                    obj(vec![(
-                                        "connectionId",
-                                        obj(vec![("$exists", Val::Bool(true))]),
-                                    )]),
-                                )]),
-                                obj(vec![(
-                                    "$group",
-                                    obj(vec![
-                                        (
-                                            "_id",
-                                            obj(vec![
-                                                (
-                                                    "app",
-                                                    obj(vec![(
-                                                        "$ifNull",
-                                                        Val::Arr(vec![
-                                                            Val::Str("$appName".into()),
-                                                            Val::Str(String::new()),
-                                                        ]),
-                                                    )]),
-                                                ),
-                                                (
-                                                    "user",
-                                                    obj(vec![(
-                                                        "$ifNull",
-                                                        Val::Arr(vec![
-                                                            obj(vec![(
-                                                                "$arrayElemAt",
-                                                                Val::Arr(vec![
-                                                                    Val::Str(
-                                                                        "$effectiveUsers.user"
-                                                                            .into(),
-                                                                    ),
-                                                                    Val::Num(0.0),
-                                                                ]),
-                                                            )]),
-                                                            Val::Str(String::new()),
-                                                        ]),
-                                                    )]),
-                                                ),
-                                            ]),
-                                        ),
-                                        (
-                                            "connectionIds",
-                                            obj(vec![(
-                                                "$addToSet",
-                                                Val::Str("$connectionId".into()),
-                                            )]),
-                                        ),
-                                        (
-                                            "active",
-                                            obj(vec![(
-                                                "$sum",
-                                                obj(vec![(
-                                                    "$cond",
-                                                    Val::Arr(vec![
-                                                        Val::Str("$active".into()),
-                                                        Val::Num(1.0),
-                                                        Val::Num(0.0),
-                                                    ]),
-                                                )]),
-                                            )]),
-                                        ),
-                                    ]),
-                                )]),
-                                obj(vec![(
-                                    "$project",
-                                    obj(vec![
-                                        ("_id", Val::Num(0.0)),
-                                        ("app", Val::Str("$_id.app".into())),
-                                        ("user", Val::Str("$_id.user".into())),
-                                        (
-                                            "connections",
-                                            obj(vec![("$size", Val::Str("$connectionIds".into()))]),
-                                        ),
-                                        ("active", Val::Num(1.0)),
-                                    ]),
-                                )]),
-                                obj(vec![(
-                                    "$sort",
-                                    obj(vec![
-                                        ("connections", Val::Num(-1.0)),
-                                        ("app", Val::Num(1.0)),
-                                    ]),
-                                )]),
-                                obj(vec![("$limit", num(DATABASE_MAX_ROW_LIMIT))]),
-                            ]),
-                        ),
-                        (
-                            "cursor",
-                            obj(vec![("batchSize", num(DATABASE_MAX_ROW_LIMIT))]),
-                        ),
-                        ("maxTimeMS", max_time(Some(run))),
-                    ]),
-                )
-                .await?,
-            );
-            let connections = object_at(&status, "connections");
-            DiagnosticOutcome::Ok(vec![
-                fields(fields_of(&connections)),
-                titled_table(
-                    "Connections by application and user ($currentOp)",
-                    vec![col("app"), col("user"), col("connections"), col("active")],
-                    groups,
-                    None,
-                ),
-            ])
-        }
-        "database-sizes" => {
-            let reply = admin_command(
-                connection,
-                command_of(vec![
-                    ("listDatabases", Val::Num(1.0)),
-                    ("maxTimeMS", max_time(Some(run))),
-                ]),
-            )
-            .await?;
-            let mut databases: Vec<Obj> = reply
-                .get("databases")
-                .and_then(Val::as_array)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|entry| entry.as_object().cloned())
-                .collect();
-            let size = |row: &Obj| to_number(&row.at("sizeOnDisk")).unwrap_or(0.0);
-            databases.sort_by(|a, b| {
-                (size(b) - size(a))
-                    .partial_cmp(&0.0)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            let (rows, more_note) = limit_rows(databases, DATABASE_MAX_ROW_LIMIT, "");
-            let rows = rows
-                .into_iter()
-                .map(|row| {
-                    let shown = format_bytes(&row.at("sizeOnDisk"));
-                    row.with("size", Val::Str(shown))
-                })
-                .collect();
-            let total = format_bytes(&reply.at("totalSize"));
-            let mut sections = with_note(
-                vec![table(
-                    vec![
-                        col_as("name", "database"),
-                        col("size"),
-                        col_as("sizeOnDisk", "size_bytes"),
-                        col("empty"),
-                    ],
-                    rows,
-                    None,
-                )],
-                more_note,
-            );
-            sections.push(note(format!(
-                "Total size on disk: {}.",
-                if total.is_empty() { "unknown" } else { &total }
-            )));
-            DiagnosticOutcome::Ok(sections)
-        }
+        "connections" => run_connections(connection, run).await?,
+        "database-sizes" => run_database_sizes(connection, run).await?,
         "table-sizes" => run_collection_sizes(connection, run, limit).await?,
         "settings" => run_settings(connection, argument_string(command)).await?,
         "info" => run_info(connection, run, argument_string(command)).await?,
-        "memory" => {
-            let status = admin_command(
-                connection,
-                command_of(vec![
-                    ("serverStatus", Val::Num(1.0)),
-                    ("maxTimeMS", max_time(Some(run))),
-                ]),
-            )
-            .await?;
-            let mem = object_at(&status, "mem");
-            let cache = object_at(&object_at(&status, "wiredTiger"), "cache");
-            let tcmalloc = object_at(&object_at(&status, "tcmalloc"), "generic");
-            let cache_fields = [
-                "maximum bytes configured",
-                "bytes currently in the cache",
-                "tracked dirty bytes in the cache",
-                "bytes read into cache",
-                "bytes written from cache",
-                "pages evicted by application threads",
-                "pages read into cache",
-                "pages written from cache",
-            ];
-            DiagnosticOutcome::Ok(vec![
-                titled_fields("Process memory (MiB)", fields_of(&mem)),
-                titled_fields(
-                    "WiredTiger cache",
-                    cache_fields
-                        .iter()
-                        .filter_map(|name| cache.get(name).map(|value| field(name, value.clone())))
-                        .collect(),
-                ),
-                titled_fields("Allocator", fields_of(&tcmalloc)),
-            ])
-        }
+        "memory" => run_memory(connection, run).await?,
         other => failed(format!("db {other} is not available on MongoDB.")),
     })
+}
+
+async fn run_connections(
+    connection: &mut dyn MongoConnection,
+    run: &DiagnosticRun<'_>,
+) -> Result<DiagnosticOutcome, DbError> {
+    let status = admin_command(
+        connection,
+        command_of(vec![
+            ("serverStatus", Val::Num(1.0)),
+            ("maxTimeMS", max_time(Some(run))),
+        ]),
+    )
+    .await?;
+    let groups = first_batch(
+        &admin_command(
+            connection,
+            command_of(vec![
+                ("aggregate", Val::Num(1.0)),
+                (
+                    "pipeline",
+                    Val::Arr(vec![
+                        obj(vec![(
+                            "$currentOp",
+                            obj(vec![
+                                ("allUsers", Val::Bool(true)),
+                                ("idleConnections", Val::Bool(true)),
+                            ]),
+                        )]),
+                        obj(vec![(
+                            "$match",
+                            obj(vec![(
+                                "connectionId",
+                                obj(vec![("$exists", Val::Bool(true))]),
+                            )]),
+                        )]),
+                        obj(vec![(
+                            "$group",
+                            obj(vec![
+                                (
+                                    "_id",
+                                    obj(vec![
+                                        (
+                                            "app",
+                                            obj(vec![(
+                                                "$ifNull",
+                                                Val::Arr(vec![
+                                                    Val::Str("$appName".into()),
+                                                    Val::Str(String::new()),
+                                                ]),
+                                            )]),
+                                        ),
+                                        (
+                                            "user",
+                                            obj(vec![(
+                                                "$ifNull",
+                                                Val::Arr(vec![
+                                                    obj(vec![(
+                                                        "$arrayElemAt",
+                                                        Val::Arr(vec![
+                                                            Val::Str("$effectiveUsers.user".into()),
+                                                            Val::Num(0.0),
+                                                        ]),
+                                                    )]),
+                                                    Val::Str(String::new()),
+                                                ]),
+                                            )]),
+                                        ),
+                                    ]),
+                                ),
+                                (
+                                    "connectionIds",
+                                    obj(vec![("$addToSet", Val::Str("$connectionId".into()))]),
+                                ),
+                                (
+                                    "active",
+                                    obj(vec![(
+                                        "$sum",
+                                        obj(vec![(
+                                            "$cond",
+                                            Val::Arr(vec![
+                                                Val::Str("$active".into()),
+                                                Val::Num(1.0),
+                                                Val::Num(0.0),
+                                            ]),
+                                        )]),
+                                    )]),
+                                ),
+                            ]),
+                        )]),
+                        obj(vec![(
+                            "$project",
+                            obj(vec![
+                                ("_id", Val::Num(0.0)),
+                                ("app", Val::Str("$_id.app".into())),
+                                ("user", Val::Str("$_id.user".into())),
+                                (
+                                    "connections",
+                                    obj(vec![("$size", Val::Str("$connectionIds".into()))]),
+                                ),
+                                ("active", Val::Num(1.0)),
+                            ]),
+                        )]),
+                        obj(vec![(
+                            "$sort",
+                            obj(vec![
+                                ("connections", Val::Num(-1.0)),
+                                ("app", Val::Num(1.0)),
+                            ]),
+                        )]),
+                        obj(vec![("$limit", num(DATABASE_MAX_ROW_LIMIT))]),
+                    ]),
+                ),
+                (
+                    "cursor",
+                    obj(vec![("batchSize", num(DATABASE_MAX_ROW_LIMIT))]),
+                ),
+                ("maxTimeMS", max_time(Some(run))),
+            ]),
+        )
+        .await?,
+    );
+    let connections = object_at(&status, "connections");
+    Ok(DiagnosticOutcome::Ok(vec![
+        fields(fields_of(&connections)),
+        titled_table(
+            "Connections by application and user ($currentOp)",
+            vec![col("app"), col("user"), col("connections"), col("active")],
+            groups,
+            None,
+        ),
+    ]))
+}
+
+async fn run_database_sizes(
+    connection: &mut dyn MongoConnection,
+    run: &DiagnosticRun<'_>,
+) -> Result<DiagnosticOutcome, DbError> {
+    let reply = admin_command(
+        connection,
+        command_of(vec![
+            ("listDatabases", Val::Num(1.0)),
+            ("maxTimeMS", max_time(Some(run))),
+        ]),
+    )
+    .await?;
+    let mut databases: Vec<Obj> = reply
+        .get("databases")
+        .and_then(Val::as_array)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|entry| entry.as_object().cloned())
+        .collect();
+    let size = |row: &Obj| to_number(&row.at("sizeOnDisk")).unwrap_or(0.0);
+    databases.sort_by(|a, b| {
+        (size(b) - size(a))
+            .partial_cmp(&0.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let (rows, more_note) = limit_rows(databases, DATABASE_MAX_ROW_LIMIT, "");
+    let rows = rows
+        .into_iter()
+        .map(|row| {
+            let shown = format_bytes(&row.at("sizeOnDisk"));
+            row.with("size", Val::Str(shown))
+        })
+        .collect();
+    let total = format_bytes(&reply.at("totalSize"));
+    let mut sections = with_note(
+        vec![table(
+            vec![
+                col_as("name", "database"),
+                col("size"),
+                col_as("sizeOnDisk", "size_bytes"),
+                col("empty"),
+            ],
+            rows,
+            None,
+        )],
+        more_note,
+    );
+    sections.push(note(format!(
+        "Total size on disk: {}.",
+        if total.is_empty() { "unknown" } else { &total }
+    )));
+    Ok(DiagnosticOutcome::Ok(sections))
+}
+
+async fn run_memory(
+    connection: &mut dyn MongoConnection,
+    run: &DiagnosticRun<'_>,
+) -> Result<DiagnosticOutcome, DbError> {
+    let status = admin_command(
+        connection,
+        command_of(vec![
+            ("serverStatus", Val::Num(1.0)),
+            ("maxTimeMS", max_time(Some(run))),
+        ]),
+    )
+    .await?;
+    let mem = object_at(&status, "mem");
+    let cache = object_at(&object_at(&status, "wiredTiger"), "cache");
+    let tcmalloc = object_at(&object_at(&status, "tcmalloc"), "generic");
+    let cache_fields = [
+        "maximum bytes configured",
+        "bytes currently in the cache",
+        "tracked dirty bytes in the cache",
+        "bytes read into cache",
+        "bytes written from cache",
+        "pages evicted by application threads",
+        "pages read into cache",
+        "pages written from cache",
+    ];
+    Ok(DiagnosticOutcome::Ok(vec![
+        titled_fields("Process memory (MiB)", fields_of(&mem)),
+        titled_fields(
+            "WiredTiger cache",
+            cache_fields
+                .iter()
+                .filter_map(|name| cache.get(name).map(|value| field(name, value.clone())))
+                .collect(),
+        ),
+        titled_fields("Allocator", fields_of(&tcmalloc)),
+    ]))
 }
 
 async fn run_replication(

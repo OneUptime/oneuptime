@@ -475,7 +475,99 @@ pub fn build_winrm_host_snapshot(
         });
 
     let cpu_cores = read_num(comp_row, "NumberOfLogicalProcessors");
+    let (cpu_utilization, memory, swap) = extract_winrm_cpu_and_memory(os_row, cpu_row);
 
+    // Uptime
+    let boot_ms = parse_wmi_datetime_to_ms(
+        os_row
+            .and_then(|r| r.get("LastBootUpTime"))
+            .map(String::as_str),
+    );
+    let local_ms = parse_wmi_datetime_to_ms(
+        os_row
+            .and_then(|r| r.get("LocalDateTime"))
+            .map(String::as_str),
+    );
+    let uptime_seconds = boot_ms.and_then(|b| {
+        let ref_ms = local_ms.unwrap_or(collected_at_ms);
+        (ref_ms >= b).then(|| ((ref_ms - b) / 1000) as f64)
+    });
+
+    let filesystems = extract_winrm_filesystems(&data.logical_disk_rows, options);
+    let (network_interfaces, disks) = extract_winrm_network_and_disks(data, collected_at_ms);
+
+    // Process count
+    let mut process_counts_by_status = BTreeMap::new();
+    if let Some(n) = read_num(os_row, "NumberOfProcesses").filter(|n| *n > 0.0) {
+        process_counts_by_status.insert("running".to_string(), n.round() as u64);
+    }
+
+    let (windows_services, processes) =
+        extract_winrm_services_and_processes(data, cpu_cores, options);
+
+    let cpu_percent = cpu_utilization
+        .as_ref()
+        .map(|c| ((c.user + c.system) * 1000.0).round() / 10.0);
+    let (total_memory_bytes, memory_percent) = match &memory {
+        Some(m) if m.total_bytes > 0.0 => (
+            Some(m.total_bytes.round() as u64),
+            Some(((m.used_bytes / m.total_bytes) * 1000.0).round() / 10.0),
+        ),
+        _ => (None, None),
+    };
+
+    let summary = HostCollectionSummary {
+        hostname,
+        os_type: Some("windows".to_string()),
+        os_description: os_description.clone(),
+        os_version: os_version.clone(),
+        arch: arch.clone(),
+        cpu_cores: cpu_cores.map(|c| c.round().max(0.0) as u64),
+        cpu_percent,
+        memory_percent,
+        total_memory_bytes,
+        filesystem_count: Some(filesystems.len()),
+        service_count: Some(windows_services.len()),
+        ..HostCollectionSummary::default()
+    };
+
+    let snapshot = HostMetricsSnapshot {
+        host_identifier: host_identifier.to_string(),
+        collected_at_ms,
+        protocol: HostCollectionProtocol::WinRm,
+        os_type: Some("windows".to_string()),
+        os_description,
+        os_version,
+        arch,
+        ip_addresses: Vec::new(),
+        cpu_cores,
+        cpu_utilization,
+        memory,
+        swap,
+        load_average: None,
+        uptime_seconds,
+        filesystems,
+        network_interfaces,
+        disks,
+        process_counts_by_status,
+        processes,
+        systemd_units: Vec::new(),
+        windows_services,
+        hardware_metrics: Vec::new(),
+        extra_resource_attributes: BTreeMap::new(),
+    };
+
+    (snapshot, summary)
+}
+
+fn extract_winrm_cpu_and_memory(
+    os_row: Option<&WmiRow>,
+    cpu_row: Option<&WmiRow>,
+) -> (
+    Option<HostCpuUtilizationSnapshot>,
+    Option<HostMemorySnapshot>,
+    Option<HostSwapSnapshot>,
+) {
     let cpu_utilization = cpu_row.and_then(|row| {
         let user_pct = read_num(Some(row), "PercentUserTime");
         let priv_pct = read_num(Some(row), "PercentPrivilegedTime");
@@ -540,23 +632,13 @@ pub fn build_winrm_host_snapshot(
         _ => None,
     };
 
-    // Uptime
-    let boot_ms = parse_wmi_datetime_to_ms(
-        os_row
-            .and_then(|r| r.get("LastBootUpTime"))
-            .map(String::as_str),
-    );
-    let local_ms = parse_wmi_datetime_to_ms(
-        os_row
-            .and_then(|r| r.get("LocalDateTime"))
-            .map(String::as_str),
-    );
-    let uptime_seconds = boot_ms.and_then(|b| {
-        let ref_ms = local_ms.unwrap_or(collected_at_ms);
-        (ref_ms >= b).then(|| ((ref_ms - b) / 1000) as f64)
-    });
+    (cpu_utilization, memory, swap)
+}
 
-    // Logical fixed disks -> filesystems
+fn extract_winrm_filesystems(
+    logical_disk_rows: &[WmiRow],
+    options: &HostCollectionOptions,
+) -> Vec<HostFilesystemSnapshot> {
     let include_set: Option<HashSet<&str>> = options
         .include_mountpoints
         .as_ref()
@@ -569,7 +651,7 @@ pub fn build_winrm_host_snapshot(
         .unwrap_or_default();
 
     let mut filesystems = Vec::new();
-    for row in &data.logical_disk_rows {
+    for row in logical_disk_rows {
         let drive_id = row.get("DeviceID").map(|s| s.trim()).unwrap_or("");
         let Some(total_bytes) = read_num(Some(row), "Size").filter(|s| *s > 0.0) else {
             continue;
@@ -598,8 +680,13 @@ pub fn build_winrm_host_snapshot(
             inodes_free: None,
         });
     }
+    filesystems
+}
 
-    // Network interfaces
+fn extract_winrm_network_and_disks(
+    data: &WinRmCollectedWmiData,
+    collected_at_ms: i64,
+) -> (Vec<HostNetworkInterfaceSnapshot>, Vec<HostDiskSnapshot>) {
     let mut network_interfaces = Vec::new();
     for row in &data.network_rows {
         let name = row.get("Name").map(|s| s.trim()).unwrap_or("");
@@ -620,7 +707,6 @@ pub fn build_winrm_host_snapshot(
         });
     }
 
-    // Disk I/O
     let mut disks = Vec::new();
     for row in &data.disk_io_rows {
         let name = row.get("Name").map(|s| s.trim()).unwrap_or("");
@@ -641,13 +727,14 @@ pub fn build_winrm_host_snapshot(
         });
     }
 
-    // Process count
-    let mut process_counts_by_status = BTreeMap::new();
-    if let Some(n) = read_num(os_row, "NumberOfProcesses").filter(|n| *n > 0.0) {
-        process_counts_by_status.insert("running".to_string(), n.round() as u64);
-    }
+    (network_interfaces, disks)
+}
 
-    // Windows services
+fn extract_winrm_services_and_processes(
+    data: &WinRmCollectedWmiData,
+    cpu_cores: Option<f64>,
+    options: &HostCollectionOptions,
+) -> (Vec<HostWindowsServiceSnapshot>, Vec<HostProcessSnapshot>) {
     let mut windows_services = Vec::new();
     for row in &data.service_rows {
         let name = row.get("Name").map(|s| s.trim()).unwrap_or("");
@@ -661,7 +748,6 @@ pub fn build_winrm_host_snapshot(
         });
     }
 
-    // Optional top processes
     let effective_cores = cpu_cores.unwrap_or(1.0).max(1.0);
     let max_procs = options
         .max_processes
@@ -699,59 +785,7 @@ pub fn build_winrm_host_snapshot(
     });
     processes.truncate(max_procs);
 
-    let cpu_percent = cpu_utilization
-        .as_ref()
-        .map(|c| ((c.user + c.system) * 1000.0).round() / 10.0);
-    let (total_memory_bytes, memory_percent) = match &memory {
-        Some(m) if m.total_bytes > 0.0 => (
-            Some(m.total_bytes.round() as u64),
-            Some(((m.used_bytes / m.total_bytes) * 1000.0).round() / 10.0),
-        ),
-        _ => (None, None),
-    };
-
-    let summary = HostCollectionSummary {
-        hostname,
-        os_type: Some("windows".to_string()),
-        os_description: os_description.clone(),
-        os_version: os_version.clone(),
-        arch: arch.clone(),
-        cpu_cores: cpu_cores.map(|c| c.round().max(0.0) as u64),
-        cpu_percent,
-        memory_percent,
-        total_memory_bytes,
-        filesystem_count: Some(filesystems.len()),
-        service_count: Some(windows_services.len()),
-        ..HostCollectionSummary::default()
-    };
-
-    let snapshot = HostMetricsSnapshot {
-        host_identifier: host_identifier.to_string(),
-        collected_at_ms,
-        protocol: HostCollectionProtocol::WinRm,
-        os_type: Some("windows".to_string()),
-        os_description,
-        os_version,
-        arch,
-        ip_addresses: Vec::new(),
-        cpu_cores,
-        cpu_utilization,
-        memory,
-        swap,
-        load_average: None,
-        uptime_seconds,
-        filesystems,
-        network_interfaces,
-        disks,
-        process_counts_by_status,
-        processes,
-        systemd_units: Vec::new(),
-        windows_services,
-        hardware_metrics: Vec::new(),
-        extra_resource_attributes: BTreeMap::new(),
-    };
-
-    (snapshot, summary)
+    (windows_services, processes)
 }
 
 struct WinRmSession<'a> {

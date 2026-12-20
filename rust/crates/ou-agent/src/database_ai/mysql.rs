@@ -552,147 +552,9 @@ async fn run_read(
             ))
         }
         "replication" => run_replication(connection, server).await?,
-        "connections" => {
-            let status = connection.query(CONNECTION_STATUS, &[]).await?;
-            let limits = first(&connection.query(CONNECTION_LIMITS, &[]).await?);
-            let groups = connection
-                .query(CONNECTION_GROUPS, &[int(DATABASE_MAX_ROW_LIMIT + 1)])
-                .await?;
-            let (groups, more_note) = limit_rows(groups, DATABASE_MAX_ROW_LIMIT, "");
-            let connected = status
-                .iter()
-                .find(|row| row.at("Variable_name").as_str() == Some("Threads_connected"))
-                .and_then(|row| to_number_of(row.get("Value")));
-            let max = to_number_of(limits.get("max_connections"));
-            let mut shown: Vec<OutputField> = status
-                .iter()
-                .map(|row| field(&row.at("Variable_name").js_string(), row.at("Value")))
-                .collect();
-            shown.push(field("max_connections", limits.at("max_connections")));
-            shown.push(field(
-                "max_user_connections",
-                limits.at("max_user_connections"),
-            ));
-            shown.push(field(
-                "used_percent",
-                match (connected, max) {
-                    (Some(connected), Some(max)) if max != 0.0 => Val::Str(format!(
-                        "{}%",
-                        js_number_text(js_round(connected / max * 100.0))
-                    )),
-                    _ => Val::Null,
-                },
-            ));
-            DiagnosticOutcome::Ok(with_note(
-                vec![
-                    fields(shown),
-                    titled_table(
-                        "Connections by user, database and command",
-                        vec![
-                            col_as("user_name", "user"),
-                            col_as("database_name", "db"),
-                            col("command"),
-                            col("connections"),
-                        ],
-                        groups,
-                        None,
-                    ),
-                ],
-                more_note,
-            ))
-        }
-        "database-sizes" => {
-            let rows = connection
-                .query(DATABASE_SIZES, &[int(DATABASE_MAX_ROW_LIMIT + 1)])
-                .await?;
-            let (rows, more_note) = limit_rows(rows, DATABASE_MAX_ROW_LIMIT, "");
-            let rows = rows
-                .into_iter()
-                .map(|row| {
-                    let size = format_bytes(&row.at("size_bytes"));
-                    let data = format_bytes(&row.at("data_bytes"));
-                    let indexes = format_bytes(&row.at("index_bytes"));
-                    row.with("size", Val::Str(size))
-                        .with("data", Val::Str(data))
-                        .with("indexes", Val::Str(indexes))
-                })
-                .collect();
-            let mut sections = with_note(
-                vec![table(
-                    vec![
-                        col_as("database_name", "database"),
-                        col("size"),
-                        col("data"),
-                        col("indexes"),
-                        col("tables"),
-                        col("size_bytes"),
-                    ],
-                    rows,
-                    Some("No schema is visible to this login (information_schema lists only the schemas it has a privilege on)."),
-                )],
-                more_note,
-            );
-            sections.extend(cached_statistics_note(server));
-            DiagnosticOutcome::Ok(sections)
-        }
-        "table-sizes" => {
-            let database = flag_string(command, "database");
-            let rows = connection
-                .query(
-                    TABLE_SIZES,
-                    &[
-                        text(database.clone()),
-                        text(database.clone()),
-                        text(database.clone()),
-                        int(limit + 1),
-                    ],
-                )
-                .await?;
-            let (rows, more_note) = limit_rows(rows, limit, &more);
-            let rows = rows
-                .into_iter()
-                .map(|row| {
-                    let total = format_bytes(&row.at("total_bytes"));
-                    let data = format_bytes(&row.at("data_bytes"));
-                    let indexes = format_bytes(&row.at("index_bytes"));
-                    let free = format_bytes(&row.at("free_bytes"));
-                    row.with("total", Val::Str(total))
-                        .with("data", Val::Str(data))
-                        .with("indexes", Val::Str(indexes))
-                        .with("free", Val::Str(free))
-                })
-                .collect();
-            let title = match &database {
-                Some(database) => format!("Largest tables in {database}"),
-                None => "Largest tables".to_string(),
-            };
-            let empty = match &database {
-                Some(database) => {
-                    format!("No table in schema {database} is visible to this login.")
-                }
-                None => "No table is visible to this login.".to_string(),
-            };
-            let mut sections = with_note(
-                vec![titled_table(
-                    &title,
-                    vec![
-                        col_as("schema_name", "schema"),
-                        col_as("table_name", "table"),
-                        col("engine"),
-                        col("total"),
-                        col("data"),
-                        col("indexes"),
-                        col("free"),
-                        col("estimated_rows"),
-                    ],
-                    rows,
-                    Some(&empty),
-                )],
-                more_note,
-            );
-            sections.extend(cached_statistics_note(server));
-            DiagnosticOutcome::Ok(sections)
-        }
+        "connections" => run_connections(connection).await?,
+        "database-sizes" => run_database_sizes(connection, server).await?,
+        "table-sizes" => run_table_sizes(connection, server, run, limit, &more).await?,
         "top-statements" => {
             let enabled = first(&connection.query(PERFORMANCE_SCHEMA_ENABLED, &[]).await?);
             if to_number_of(enabled.get("enabled")) != Some(1.0) {
@@ -737,6 +599,158 @@ async fn run_read(
             describe_mysql_server(server)
         )),
     })
+}
+
+async fn run_connections(connection: &mut dyn SqlConnection) -> Result<DiagnosticOutcome, DbError> {
+    let status = connection.query(CONNECTION_STATUS, &[]).await?;
+    let limits = first(&connection.query(CONNECTION_LIMITS, &[]).await?);
+    let groups = connection
+        .query(CONNECTION_GROUPS, &[int(DATABASE_MAX_ROW_LIMIT + 1)])
+        .await?;
+    let (groups, more_note) = limit_rows(groups, DATABASE_MAX_ROW_LIMIT, "");
+    let connected = status
+        .iter()
+        .find(|row| row.at("Variable_name").as_str() == Some("Threads_connected"))
+        .and_then(|row| to_number_of(row.get("Value")));
+    let max = to_number_of(limits.get("max_connections"));
+    let mut shown: Vec<OutputField> = status
+        .iter()
+        .map(|row| field(&row.at("Variable_name").js_string(), row.at("Value")))
+        .collect();
+    shown.push(field("max_connections", limits.at("max_connections")));
+    shown.push(field(
+        "max_user_connections",
+        limits.at("max_user_connections"),
+    ));
+    shown.push(field(
+        "used_percent",
+        match (connected, max) {
+            (Some(connected), Some(max)) if max != 0.0 => Val::Str(format!(
+                "{}%",
+                js_number_text(js_round(connected / max * 100.0))
+            )),
+            _ => Val::Null,
+        },
+    ));
+    Ok(DiagnosticOutcome::Ok(with_note(
+        vec![
+            fields(shown),
+            titled_table(
+                "Connections by user, database and command",
+                vec![
+                    col_as("user_name", "user"),
+                    col_as("database_name", "db"),
+                    col("command"),
+                    col("connections"),
+                ],
+                groups,
+                None,
+            ),
+        ],
+        more_note,
+    )))
+}
+
+async fn run_database_sizes(
+    connection: &mut dyn SqlConnection,
+    server: &MySqlServer,
+) -> Result<DiagnosticOutcome, DbError> {
+    let rows = connection
+        .query(DATABASE_SIZES, &[int(DATABASE_MAX_ROW_LIMIT + 1)])
+        .await?;
+    let (rows, more_note) = limit_rows(rows, DATABASE_MAX_ROW_LIMIT, "");
+    let rows = rows
+        .into_iter()
+        .map(|row| {
+            let size = format_bytes(&row.at("size_bytes"));
+            let data = format_bytes(&row.at("data_bytes"));
+            let indexes = format_bytes(&row.at("index_bytes"));
+            row.with("size", Val::Str(size))
+                .with("data", Val::Str(data))
+                .with("indexes", Val::Str(indexes))
+        })
+        .collect();
+    let mut sections = with_note(
+        vec![table(
+            vec![
+                col_as("database_name", "database"),
+                col("size"),
+                col("data"),
+                col("indexes"),
+                col("tables"),
+                col("size_bytes"),
+            ],
+            rows,
+            Some("No schema is visible to this login (information_schema lists only the schemas it has a privilege on)."),
+        )],
+        more_note,
+    );
+    sections.extend(cached_statistics_note(server));
+    Ok(DiagnosticOutcome::Ok(sections))
+}
+
+async fn run_table_sizes(
+    connection: &mut dyn SqlConnection,
+    server: &MySqlServer,
+    run: &DiagnosticRun<'_>,
+    limit: u64,
+    more: &str,
+) -> Result<DiagnosticOutcome, DbError> {
+    let command = run.command;
+    let database = flag_string(command, "database");
+    let rows = connection
+        .query(
+            TABLE_SIZES,
+            &[
+                text(database.clone()),
+                text(database.clone()),
+                text(database.clone()),
+                int(limit + 1),
+            ],
+        )
+        .await?;
+    let (rows, more_note) = limit_rows(rows, limit, more);
+    let rows = rows
+        .into_iter()
+        .map(|row| {
+            let total = format_bytes(&row.at("total_bytes"));
+            let data = format_bytes(&row.at("data_bytes"));
+            let indexes = format_bytes(&row.at("index_bytes"));
+            let free = format_bytes(&row.at("free_bytes"));
+            row.with("total", Val::Str(total))
+                .with("data", Val::Str(data))
+                .with("indexes", Val::Str(indexes))
+                .with("free", Val::Str(free))
+        })
+        .collect();
+    let title = match &database {
+        Some(database) => format!("Largest tables in {database}"),
+        None => "Largest tables".to_string(),
+    };
+    let empty = match &database {
+        Some(database) => format!("No table in schema {database} is visible to this login."),
+        None => "No table is visible to this login.".to_string(),
+    };
+    let mut sections = with_note(
+        vec![titled_table(
+            &title,
+            vec![
+                col_as("schema_name", "schema"),
+                col_as("table_name", "table"),
+                col("engine"),
+                col("total"),
+                col("data"),
+                col("indexes"),
+                col("free"),
+                col("estimated_rows"),
+            ],
+            rows,
+            Some(&empty),
+        )],
+        more_note,
+    );
+    sections.extend(cached_statistics_note(server));
+    Ok(DiagnosticOutcome::Ok(sections))
 }
 
 /// Whether a line of the InnoDB monitor's report is the monitor's own text.

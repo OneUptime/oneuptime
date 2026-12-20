@@ -80,6 +80,12 @@ fn q_list(k: &str, vals: &[&str]) -> (String, OpenStackQueryValue) {
 
 /// All 36 access reads checked during a connection test (`OPENSTACK_ACCESS_READS`).
 pub fn openstack_access_reads() -> Vec<OpenStackAccessReadDef> {
+    let mut reads = core_openstack_access_reads();
+    reads.extend(extended_openstack_access_reads());
+    reads
+}
+
+fn core_openstack_access_reads() -> Vec<OpenStackAccessReadDef> {
     vec![
         OpenStackAccessReadDef {
             service: OpenStackServiceType::Identity,
@@ -351,6 +357,11 @@ pub fn openstack_access_reads() -> Vec<OpenStackAccessReadDef> {
             fix: in_code_fix("Cinder"),
             tells: None,
         },
+    ]
+}
+
+fn extended_openstack_access_reads() -> Vec<OpenStackAccessReadDef> {
+    vec![
         OpenStackAccessReadDef {
             service: OpenStackServiceType::Image,
             read: "images",

@@ -472,11 +472,91 @@ pub fn build_snmp_host_snapshot(
         .collect();
     let cpu_cores = (!processor_loads.is_empty()).then_some(processor_loads.len() as f64);
 
+    let (cpu_utilization, raw_cpu_counters) =
+        extract_snmp_cpu_utilization(raw, &processor_loads, previous_cpu_counters);
+    let (memory, swap, filesystems) = extract_snmp_memory_swap_and_filesystems(raw, options);
+
+    // Load average (UCD-SNMP)
+    let load_average = varbind_to_f64(raw.scalars.get(OID_UCD_LOAD_1M))
+        .filter(|v| *v >= 0.0)
+        .map(|m1| HostLoadAverageSnapshot {
+            m1,
+            m5: varbind_to_f64(raw.scalars.get(OID_UCD_LOAD_5M)).filter(|v| *v >= 0.0),
+            m15: varbind_to_f64(raw.scalars.get(OID_UCD_LOAD_15M)).filter(|v| *v >= 0.0),
+        });
+
+    // Process count (HOST-RESOURCES-MIB)
+    let mut process_counts_by_status = BTreeMap::new();
+    if let Some(procs) =
+        varbind_to_f64(raw.scalars.get(OID_HR_SYSTEM_PROCESSES)).filter(|v| *v > 0.0)
+    {
+        process_counts_by_status.insert("running".to_string(), procs.round() as u64);
+    }
+
+    let network_interfaces = extract_snmp_network_interfaces(raw, start_time_ms);
+
+    let cpu_percent = cpu_utilization
+        .as_ref()
+        .map(|c| ((c.user + c.system) * 1000.0).round() / 10.0);
+    let (total_memory_bytes, memory_percent) = match &memory {
+        Some(m) if m.total_bytes > 0.0 => (
+            Some(m.total_bytes.round() as u64),
+            Some(((m.used_bytes / m.total_bytes) * 1000.0).round() / 10.0),
+        ),
+        _ => (None, None),
+    };
+
+    let summary = HostCollectionSummary {
+        hostname: sys_name,
+        os_type: Some(os_type.clone()),
+        os_description: sys_descr.clone(),
+        arch: arch.clone(),
+        cpu_cores: cpu_cores.map(|c| c as u64),
+        cpu_percent,
+        memory_percent,
+        total_memory_bytes,
+        filesystem_count: Some(filesystems.len()),
+        ..HostCollectionSummary::default()
+    };
+
+    let snapshot = HostMetricsSnapshot {
+        host_identifier: host_identifier.to_string(),
+        collected_at_ms,
+        protocol: HostCollectionProtocol::Snmp,
+        os_type: Some(os_type),
+        os_description: sys_descr,
+        os_version: None,
+        arch,
+        ip_addresses: Vec::new(),
+        cpu_cores,
+        cpu_utilization,
+        memory,
+        swap,
+        load_average,
+        uptime_seconds,
+        filesystems,
+        network_interfaces,
+        disks: Vec::new(),
+        process_counts_by_status,
+        processes: Vec::new(),
+        systemd_units: Vec::new(),
+        windows_services: Vec::new(),
+        hardware_metrics: Vec::new(),
+        extra_resource_attributes: BTreeMap::new(),
+    };
+
+    (snapshot, summary, raw_cpu_counters)
+}
+
+fn extract_snmp_cpu_utilization(
+    raw: &SnmpRawPollData,
+    processor_loads: &[f64],
+    previous_cpu_counters: Option<RawCpuCounters>,
+) -> (Option<HostCpuUtilizationSnapshot>, Option<RawCpuCounters>) {
     // CPU utilization: prefer UCD-SNMP raw ticks, fallback to hrProcessorLoad average.
     let ucd_user = varbind_to_f64(raw.scalars.get(OID_UCD_CPU_RAW_USER));
     let ucd_idle = varbind_to_f64(raw.scalars.get(OID_UCD_CPU_RAW_IDLE));
-    let mut raw_cpu_counters = None;
-    let cpu_utilization = if let (Some(user), Some(idle)) = (ucd_user, ucd_idle) {
+    if let (Some(user), Some(idle)) = (ucd_user, ucd_idle) {
         let counters = RawCpuCounters {
             user,
             nice: varbind_to_f64(raw.scalars.get(OID_UCD_CPU_RAW_NICE)).unwrap_or(0.0),
@@ -487,24 +567,38 @@ pub fn build_snmp_host_snapshot(
             softirq: varbind_to_f64(raw.scalars.get(OID_UCD_CPU_RAW_SOFTIRQ)).unwrap_or(0.0),
             steal: varbind_to_f64(raw.scalars.get(OID_UCD_CPU_RAW_STEAL)).unwrap_or(0.0),
         };
-        raw_cpu_counters = Some(counters);
-        compute_cpu_utilization_from_counters(counters, previous_cpu_counters)
+        (
+            compute_cpu_utilization_from_counters(counters, previous_cpu_counters),
+            Some(counters),
+        )
     } else if !processor_loads.is_empty() {
         let avg_pct = processor_loads.iter().sum::<f64>() / processor_loads.len() as f64;
         let busy = (avg_pct / 100.0).clamp(0.0, 1.0);
-        Some(HostCpuUtilizationSnapshot {
-            user: busy,
-            system: 0.0,
-            idle: (1.0 - busy).max(0.0),
-            wait: None,
-            nice: None,
-            steal: None,
-            interrupt: None,
-        })
+        (
+            Some(HostCpuUtilizationSnapshot {
+                user: busy,
+                system: 0.0,
+                idle: (1.0 - busy).max(0.0),
+                wait: None,
+                nice: None,
+                steal: None,
+                interrupt: None,
+            }),
+            None,
+        )
     } else {
-        None
-    };
+        (None, None)
+    }
+}
 
+fn extract_snmp_memory_swap_and_filesystems(
+    raw: &SnmpRawPollData,
+    options: &HostCollectionOptions,
+) -> (
+    Option<HostMemorySnapshot>,
+    Option<HostSwapSnapshot>,
+    Vec<HostFilesystemSnapshot>,
+) {
     // Parse hrStorageTable (RAM, Swap, FixedDisks)
     #[derive(Default)]
     struct StorageRow {
@@ -669,23 +763,13 @@ pub fn build_snmp_host_snapshot(
         }
     }
 
-    // Load average (UCD-SNMP)
-    let load_average = varbind_to_f64(raw.scalars.get(OID_UCD_LOAD_1M))
-        .filter(|v| *v >= 0.0)
-        .map(|m1| HostLoadAverageSnapshot {
-            m1,
-            m5: varbind_to_f64(raw.scalars.get(OID_UCD_LOAD_5M)).filter(|v| *v >= 0.0),
-            m15: varbind_to_f64(raw.scalars.get(OID_UCD_LOAD_15M)).filter(|v| *v >= 0.0),
-        });
+    (memory, swap, filesystems)
+}
 
-    // Process count (HOST-RESOURCES-MIB)
-    let mut process_counts_by_status = BTreeMap::new();
-    if let Some(procs) =
-        varbind_to_f64(raw.scalars.get(OID_HR_SYSTEM_PROCESSES)).filter(|v| *v > 0.0)
-    {
-        process_counts_by_status.insert("running".to_string(), procs.round() as u64);
-    }
-
+fn extract_snmp_network_interfaces(
+    raw: &SnmpRawPollData,
+    start_time_ms: i64,
+) -> Vec<HostNetworkInterfaceSnapshot> {
     // Network interfaces (IF-MIB, preferring 64-bit HC counters)
     let descr_by_idx = index_by_suffix(&raw.if_descr, OID_IF_DESCR);
     let type_by_idx = index_by_suffix(&raw.if_type, OID_IF_TYPE);
@@ -728,58 +812,7 @@ pub fn build_snmp_host_snapshot(
             start_time_ms: Some(start_time_ms),
         });
     }
-
-    let cpu_percent = cpu_utilization
-        .as_ref()
-        .map(|c| ((c.user + c.system) * 1000.0).round() / 10.0);
-    let (total_memory_bytes, memory_percent) = match &memory {
-        Some(m) if m.total_bytes > 0.0 => (
-            Some(m.total_bytes.round() as u64),
-            Some(((m.used_bytes / m.total_bytes) * 1000.0).round() / 10.0),
-        ),
-        _ => (None, None),
-    };
-
-    let summary = HostCollectionSummary {
-        hostname: sys_name,
-        os_type: Some(os_type.clone()),
-        os_description: sys_descr.clone(),
-        arch: arch.clone(),
-        cpu_cores: cpu_cores.map(|c| c as u64),
-        cpu_percent,
-        memory_percent,
-        total_memory_bytes,
-        filesystem_count: Some(filesystems.len()),
-        ..HostCollectionSummary::default()
-    };
-
-    let snapshot = HostMetricsSnapshot {
-        host_identifier: host_identifier.to_string(),
-        collected_at_ms,
-        protocol: HostCollectionProtocol::Snmp,
-        os_type: Some(os_type),
-        os_description: sys_descr,
-        os_version: None,
-        arch,
-        ip_addresses: Vec::new(),
-        cpu_cores,
-        cpu_utilization,
-        memory,
-        swap,
-        load_average,
-        uptime_seconds,
-        filesystems,
-        network_interfaces,
-        disks: Vec::new(),
-        process_counts_by_status,
-        processes: Vec::new(),
-        systemd_units: Vec::new(),
-        windows_services: Vec::new(),
-        hardware_metrics: Vec::new(),
-        extra_resource_attributes: BTreeMap::new(),
-    };
-
-    (snapshot, summary, raw_cpu_counters)
+    network_interfaces
 }
 
 async fn safe_walk(client: &dyn SnmpHostClient, root_oid: &str) -> Vec<SnmpVarbind> {

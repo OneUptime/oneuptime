@@ -430,30 +430,90 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
     let mut host_metrics: Vec<Value> = Vec::new();
     let mut datapoint_count: usize = 0;
 
-    let mut push_metric = |metric: Option<Value>| {
-        let Some(m) = metric else {
-            return;
-        };
-        let pts = m
-            .get("gauge")
-            .or_else(|| m.get("sum"))
-            .and_then(|c| c.get("dataPoints"))
-            .and_then(Value::as_array)
-            .map(Vec::len)
-            .unwrap_or(0);
-        datapoint_count += pts;
-        host_metrics.push(m);
-    };
+    append_host_compute_metrics(
+        snapshot,
+        &time_unix_nano,
+        &mut host_metrics,
+        &mut datapoint_count,
+    );
+    append_host_io_and_service_metrics(
+        snapshot,
+        &time_unix_nano,
+        &mut host_metrics,
+        &mut datapoint_count,
+    );
 
+    let mut resource_metrics: Vec<Value> = Vec::new();
+    let base_host_attrs = build_host_resource_attributes(snapshot);
+
+    if !host_metrics.is_empty() {
+        resource_metrics.push(json!({
+            "resource": {
+                "attributes": base_host_attrs,
+            },
+            "scopeMetrics": [{
+                "scope": {
+                    "name": HOST_PROBE_SCOPE_NAME,
+                    "version": HOST_PROBE_SCOPE_VERSION,
+                },
+                "metrics": host_metrics,
+            }],
+        }));
+    }
+
+    append_process_and_systemd_resources(
+        snapshot,
+        &time_unix_nano,
+        &mut resource_metrics,
+        &mut datapoint_count,
+    );
+
+    let resource_count = resource_metrics.len();
+    HostOtlpBuildResult {
+        resource_metrics,
+        resource_count,
+        datapoint_count,
+    }
+}
+
+fn push_otlp_metric(
+    host_metrics: &mut Vec<Value>,
+    datapoint_count: &mut usize,
+    metric: Option<Value>,
+) {
+    let Some(m) = metric else {
+        return;
+    };
+    let pts = m
+        .get("gauge")
+        .or_else(|| m.get("sum"))
+        .and_then(|c| c.get("dataPoints"))
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    *datapoint_count += pts;
+    host_metrics.push(m);
+}
+
+fn append_host_compute_metrics(
+    snapshot: &HostMetricsSnapshot,
+    time_unix_nano: &str,
+    host_metrics: &mut Vec<Value>,
+    datapoint_count: &mut usize,
+) {
     // 1. CPU logical core count
     if let Some(cores) = snapshot.cpu_cores.filter(|c| c.is_finite() && *c > 0.0) {
-        if let Some(dp) = make_gauge_datapoint(&time_unix_nano, cores.round(), &BTreeMap::new()) {
-            push_metric(make_gauge_metric(
-                "system.cpu.logical.count",
-                Some("{cpu}"),
-                Some("Number of logical CPUs available to the host."),
-                vec![dp],
-            ));
+        if let Some(dp) = make_gauge_datapoint(time_unix_nano, cores.round(), &BTreeMap::new()) {
+            push_otlp_metric(
+                host_metrics,
+                datapoint_count,
+                make_gauge_metric(
+                    "system.cpu.logical.count",
+                    Some("{cpu}"),
+                    Some("Number of logical CPUs available to the host."),
+                    vec![dp],
+                ),
+            );
         }
     }
 
@@ -474,16 +534,20 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
                 continue;
             };
             let attrs = BTreeMap::from([("state".to_string(), state.to_string())]);
-            if let Some(dp) = make_gauge_datapoint(&time_unix_nano, clamp_ratio(v), &attrs) {
+            if let Some(dp) = make_gauge_datapoint(time_unix_nano, clamp_ratio(v), &attrs) {
                 cpu_points.push(dp);
             }
         }
-        push_metric(make_gauge_metric(
-            "system.cpu.utilization",
-            Some("1"),
-            Some("Percentage of CPU time broken down by state."),
-            cpu_points,
-        ));
+        push_otlp_metric(
+            host_metrics,
+            datapoint_count,
+            make_gauge_metric(
+                "system.cpu.utilization",
+                Some("1"),
+                Some("Percentage of CPU time broken down by state."),
+                cpu_points,
+            ),
+        );
     }
 
     // 3. Memory usage (bytes, disjoint states summing to totalBytes) + utilization ratios
@@ -509,27 +573,35 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
             };
             let bytes = raw.round();
             let attrs = BTreeMap::from([("state".to_string(), state.to_string())]);
-            if let Some(dp) = make_gauge_datapoint(&time_unix_nano, bytes, &attrs) {
+            if let Some(dp) = make_gauge_datapoint(time_unix_nano, bytes, &attrs) {
                 usage_points.push(dp);
             }
             if let Some(dp) =
-                make_gauge_datapoint(&time_unix_nano, clamp_ratio(bytes / total), &attrs)
+                make_gauge_datapoint(time_unix_nano, clamp_ratio(bytes / total), &attrs)
             {
                 util_points.push(dp);
             }
         }
-        push_metric(make_gauge_metric(
-            "system.memory.usage",
-            Some("By"),
-            Some("Bytes of memory in use by state."),
-            usage_points,
-        ));
-        push_metric(make_gauge_metric(
-            "system.memory.utilization",
-            Some("1"),
-            Some("Fraction of physical memory in use by state."),
-            util_points,
-        ));
+        push_otlp_metric(
+            host_metrics,
+            datapoint_count,
+            make_gauge_metric(
+                "system.memory.usage",
+                Some("By"),
+                Some("Bytes of memory in use by state."),
+                usage_points,
+            ),
+        );
+        push_otlp_metric(
+            host_metrics,
+            datapoint_count,
+            make_gauge_metric(
+                "system.memory.utilization",
+                Some("1"),
+                Some("Fraction of physical memory in use by state."),
+                util_points,
+            ),
+        );
     }
 
     // 4. Swap / paging usage
@@ -545,7 +617,7 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
             ("state".to_string(), "used".to_string()),
         ]);
         if let Some(dp) = make_gauge_datapoint(
-            &time_unix_nano,
+            time_unix_nano,
             swap.used_bytes.round().max(0.0),
             &used_attrs,
         ) {
@@ -556,18 +628,22 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
             ("state".to_string(), "free".to_string()),
         ]);
         if let Some(dp) = make_gauge_datapoint(
-            &time_unix_nano,
+            time_unix_nano,
             swap.free_bytes.round().max(0.0),
             &free_attrs,
         ) {
             swap_points.push(dp);
         }
-        push_metric(make_gauge_metric(
-            "system.paging.usage",
-            Some("By"),
-            Some("Swap space usage in bytes."),
-            swap_points,
-        ));
+        push_otlp_metric(
+            host_metrics,
+            datapoint_count,
+            make_gauge_metric(
+                "system.paging.usage",
+                Some("By"),
+                Some("Swap space usage in bytes."),
+                swap_points,
+            ),
+        );
     }
 
     // 5. Load averages (1m, 5m, 15m)
@@ -581,8 +657,12 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
             let Some(v) = val.filter(|x| x.is_finite() && *x >= 0.0) else {
                 continue;
             };
-            if let Some(dp) = make_gauge_datapoint(&time_unix_nano, v, &BTreeMap::new()) {
-                push_metric(make_gauge_metric(name, Some("1"), None, vec![dp]));
+            if let Some(dp) = make_gauge_datapoint(time_unix_nano, v, &BTreeMap::new()) {
+                push_otlp_metric(
+                    host_metrics,
+                    datapoint_count,
+                    make_gauge_metric(name, Some("1"), None, vec![dp]),
+                );
             }
         }
     }
@@ -592,16 +672,27 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
         .uptime_seconds
         .filter(|u| u.is_finite() && *u >= 0.0)
     {
-        if let Some(dp) = make_gauge_datapoint(&time_unix_nano, uptime, &BTreeMap::new()) {
-            push_metric(make_gauge_metric(
-                "system.uptime",
-                Some("s"),
-                Some("The time the operating system has been running."),
-                vec![dp],
-            ));
+        if let Some(dp) = make_gauge_datapoint(time_unix_nano, uptime, &BTreeMap::new()) {
+            push_otlp_metric(
+                host_metrics,
+                datapoint_count,
+                make_gauge_metric(
+                    "system.uptime",
+                    Some("s"),
+                    Some("The time the operating system has been running."),
+                    vec![dp],
+                ),
+            );
         }
     }
+}
 
+fn append_host_io_and_service_metrics(
+    snapshot: &HostMetricsSnapshot,
+    time_unix_nano: &str,
+    host_metrics: &mut Vec<Value>,
+    datapoint_count: &mut usize,
+) {
     // 7. Filesystems (utilization, bytes used/free, inodes used/free)
     if !snapshot.filesystems.is_empty() {
         let mut fs_util_points = Vec::new();
@@ -623,7 +714,7 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
             };
             if effective_total > 0.0 {
                 if let Some(dp) = make_gauge_datapoint(
-                    &time_unix_nano,
+                    time_unix_nano,
                     clamp_ratio(fs.used_bytes / effective_total),
                     &base_attrs,
                 ) {
@@ -634,14 +725,14 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
             let mut used_attrs = base_attrs.clone();
             used_attrs.insert("state".to_string(), "used".to_string());
             if let Some(dp) =
-                make_gauge_datapoint(&time_unix_nano, fs.used_bytes.round().max(0.0), &used_attrs)
+                make_gauge_datapoint(time_unix_nano, fs.used_bytes.round().max(0.0), &used_attrs)
             {
                 fs_usage_points.push(dp);
             }
             let mut free_attrs = base_attrs.clone();
             free_attrs.insert("state".to_string(), "free".to_string());
             if let Some(dp) =
-                make_gauge_datapoint(&time_unix_nano, fs.free_bytes.round().max(0.0), &free_attrs)
+                make_gauge_datapoint(time_unix_nano, fs.free_bytes.round().max(0.0), &free_attrs)
             {
                 fs_usage_points.push(dp);
             }
@@ -649,12 +740,12 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
             if let (Some(i_used), Some(i_free)) = (fs.inodes_used, fs.inodes_free) {
                 if i_used + i_free > 0.0 {
                     if let Some(dp) =
-                        make_gauge_datapoint(&time_unix_nano, i_used.round().max(0.0), &used_attrs)
+                        make_gauge_datapoint(time_unix_nano, i_used.round().max(0.0), &used_attrs)
                     {
                         fs_inode_points.push(dp);
                     }
                     if let Some(dp) =
-                        make_gauge_datapoint(&time_unix_nano, i_free.round().max(0.0), &free_attrs)
+                        make_gauge_datapoint(time_unix_nano, i_free.round().max(0.0), &free_attrs)
                     {
                         fs_inode_points.push(dp);
                     }
@@ -662,24 +753,36 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
             }
         }
 
-        push_metric(make_gauge_metric(
-            "system.filesystem.utilization",
-            Some("1"),
-            Some("Fraction of filesystem space used."),
-            fs_util_points,
-        ));
-        push_metric(make_gauge_metric(
-            "system.filesystem.usage",
-            Some("By"),
-            Some("Filesystem bytes used and free."),
-            fs_usage_points,
-        ));
-        push_metric(make_gauge_metric(
-            "system.filesystem.inodes.usage",
-            Some("{inodes}"),
-            Some("Filesystem inodes used and free."),
-            fs_inode_points,
-        ));
+        push_otlp_metric(
+            host_metrics,
+            datapoint_count,
+            make_gauge_metric(
+                "system.filesystem.utilization",
+                Some("1"),
+                Some("Fraction of filesystem space used."),
+                fs_util_points,
+            ),
+        );
+        push_otlp_metric(
+            host_metrics,
+            datapoint_count,
+            make_gauge_metric(
+                "system.filesystem.usage",
+                Some("By"),
+                Some("Filesystem bytes used and free."),
+                fs_usage_points,
+            ),
+        );
+        push_otlp_metric(
+            host_metrics,
+            datapoint_count,
+            make_gauge_metric(
+                "system.filesystem.inodes.usage",
+                Some("{inodes}"),
+                Some("Filesystem inodes used and free."),
+                fs_inode_points,
+            ),
+        );
     }
 
     // 8. Network I/O (cumulative monotonic bytes per device & direction)
@@ -693,7 +796,7 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
                 ("direction".to_string(), "receive".to_string()),
             ]);
             if let Some(dp) = make_cumulative_sum_datapoint(
-                &time_unix_nano,
+                time_unix_nano,
                 &start_nano,
                 iface.receive_bytes,
                 &rx_attrs,
@@ -705,7 +808,7 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
                 ("direction".to_string(), "transmit".to_string()),
             ]);
             if let Some(dp) = make_cumulative_sum_datapoint(
-                &time_unix_nano,
+                time_unix_nano,
                 &start_nano,
                 iface.transmit_bytes,
                 &tx_attrs,
@@ -713,12 +816,16 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
                 net_points.push(dp);
             }
         }
-        push_metric(make_cumulative_sum_metric(
-            "system.network.io",
-            Some("By"),
-            Some("Network bytes received and transmitted."),
-            net_points,
-        ));
+        push_otlp_metric(
+            host_metrics,
+            datapoint_count,
+            make_cumulative_sum_metric(
+                "system.network.io",
+                Some("By"),
+                Some("Network bytes received and transmitted."),
+                net_points,
+            ),
+        );
     }
 
     // 9. Disk I/O (cumulative monotonic bytes per device & direction)
@@ -732,7 +839,7 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
                 ("direction".to_string(), "read".to_string()),
             ]);
             if let Some(dp) = make_cumulative_sum_datapoint(
-                &time_unix_nano,
+                time_unix_nano,
                 &start_nano,
                 disk.read_bytes,
                 &read_attrs,
@@ -744,7 +851,7 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
                 ("direction".to_string(), "write".to_string()),
             ]);
             if let Some(dp) = make_cumulative_sum_datapoint(
-                &time_unix_nano,
+                time_unix_nano,
                 &start_nano,
                 disk.write_bytes,
                 &write_attrs,
@@ -752,12 +859,16 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
                 disk_points.push(dp);
             }
         }
-        push_metric(make_cumulative_sum_metric(
-            "system.disk.io",
-            Some("By"),
-            Some("Disk bytes read and written."),
-            disk_points,
-        ));
+        push_otlp_metric(
+            host_metrics,
+            datapoint_count,
+            make_cumulative_sum_metric(
+                "system.disk.io",
+                Some("By"),
+                Some("Disk bytes read and written."),
+                disk_points,
+            ),
+        );
     }
 
     // 10. Process counts by status
@@ -765,16 +876,20 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
         let mut count_points = Vec::new();
         for (status, count) in &snapshot.process_counts_by_status {
             let attrs = BTreeMap::from([("status".to_string(), status.clone())]);
-            if let Some(dp) = make_gauge_datapoint(&time_unix_nano, *count as f64, &attrs) {
+            if let Some(dp) = make_gauge_datapoint(time_unix_nano, *count as f64, &attrs) {
                 count_points.push(dp);
             }
         }
-        push_metric(make_gauge_metric(
-            "system.processes.count",
-            Some("{processes}"),
-            Some("Number of processes in each status."),
-            count_points,
-        ));
+        push_otlp_metric(
+            host_metrics,
+            datapoint_count,
+            make_gauge_metric(
+                "system.processes.count",
+                Some("{processes}"),
+                Some("Number of processes in each status."),
+                count_points,
+            ),
+        );
     }
 
     // 11. Windows Services (live on the host resource, matching windowsservicereceiver)
@@ -786,17 +901,21 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
                 attrs.insert("startup_mode".to_string(), mode.to_string());
             }
             if let Some(dp) =
-                make_gauge_datapoint(&time_unix_nano, f64::from(svc.status_code), &attrs)
+                make_gauge_datapoint(time_unix_nano, f64::from(svc.status_code), &attrs)
             {
                 svc_points.push(dp);
             }
         }
-        push_metric(make_gauge_metric(
-            "windows.service.status",
-            Some("1"),
-            Some("Win32 Service Control Manager current state (1-7)."),
-            svc_points,
-        ));
+        push_otlp_metric(
+            host_metrics,
+            datapoint_count,
+            make_gauge_metric(
+                "windows.service.status",
+                Some("1"),
+                Some("Win32 Service Control Manager current state (1-7)."),
+                svc_points,
+            ),
+        );
     }
 
     // 12. Hardware metrics (Redfish BMC: hw.*)
@@ -808,7 +927,7 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
         }
         let mut by_name: BTreeMap<String, HwBucket> = BTreeMap::new();
         for hw in &snapshot.hardware_metrics {
-            let Some(dp) = make_gauge_datapoint(&time_unix_nano, hw.value, &hw.attributes) else {
+            let Some(dp) = make_gauge_datapoint(time_unix_nano, hw.value, &hw.attributes) else {
                 continue;
             };
             let bucket = by_name.entry(hw.name.clone()).or_insert_with(|| HwBucket {
@@ -819,54 +938,47 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
             bucket.data_points.push(dp);
         }
         for (name, bucket) in by_name {
-            push_metric(make_gauge_metric(
-                &name,
-                bucket.unit.as_deref(),
-                bucket.description.as_deref(),
-                bucket.data_points,
-            ));
+            push_otlp_metric(
+                host_metrics,
+                datapoint_count,
+                make_gauge_metric(
+                    &name,
+                    bucket.unit.as_deref(),
+                    bucket.description.as_deref(),
+                    bucket.data_points,
+                ),
+            );
         }
     }
+}
 
-    let mut resource_metrics: Vec<Value> = Vec::new();
-    let base_host_attrs = build_host_resource_attributes(snapshot);
-
-    if !host_metrics.is_empty() {
-        resource_metrics.push(json!({
-            "resource": {
-                "attributes": base_host_attrs,
-            },
-            "scopeMetrics": [{
-                "scope": {
-                    "name": HOST_PROBE_SCOPE_NAME,
-                    "version": HOST_PROBE_SCOPE_VERSION,
-                },
-                "metrics": host_metrics,
-            }],
-        }));
-    }
-
+fn append_process_and_systemd_resources(
+    snapshot: &HostMetricsSnapshot,
+    time_unix_nano: &str,
+    resource_metrics: &mut Vec<Value>,
+    datapoint_count: &mut usize,
+) {
     // 13. Per-process OTLP resources (matching OTel hostmetrics process scraper)
     for proc in &snapshot.processes {
         let mut proc_metrics: Vec<Value> = Vec::new();
         if let Some(cpu_util) = proc.cpu_utilization.filter(|v| v.is_finite() && *v >= 0.0) {
             let attrs = BTreeMap::from([("state".to_string(), "user".to_string())]);
-            if let Some(dp) = make_gauge_datapoint(&time_unix_nano, clamp_ratio(cpu_util), &attrs) {
+            if let Some(dp) = make_gauge_datapoint(time_unix_nano, clamp_ratio(cpu_util), &attrs) {
                 if let Some(m) =
                     make_gauge_metric("process.cpu.utilization", Some("1"), None, vec![dp])
                 {
                     proc_metrics.push(m);
-                    datapoint_count += 1;
+                    *datapoint_count += 1;
                 }
             }
         }
         if let Some(rss) = proc.memory_rss_bytes.filter(|v| v.is_finite() && *v >= 0.0) {
-            if let Some(dp) = make_gauge_datapoint(&time_unix_nano, rss.round(), &BTreeMap::new()) {
+            if let Some(dp) = make_gauge_datapoint(time_unix_nano, rss.round(), &BTreeMap::new()) {
                 if let Some(m) =
                     make_gauge_metric("process.memory.usage", Some("By"), None, vec![dp])
                 {
                     proc_metrics.push(m);
-                    datapoint_count += 1;
+                    *datapoint_count += 1;
                 }
             }
         }
@@ -912,7 +1024,7 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
             "systemd.unit.active_state".to_string(),
             active_state.clone(),
         )]);
-        if let Some(dp) = make_gauge_datapoint(&time_unix_nano, 1.0, &active_attrs) {
+        if let Some(dp) = make_gauge_datapoint(time_unix_nano, 1.0, &active_attrs) {
             unit_points.push(dp);
         }
         // Emit 0 for "failed" whenever the unit is NOT failed so the "Systemd Unit Failed"
@@ -922,7 +1034,7 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
                 "systemd.unit.active_state".to_string(),
                 "failed".to_string(),
             )]);
-            if let Some(dp) = make_gauge_datapoint(&time_unix_nano, 0.0, &not_failed_attrs) {
+            if let Some(dp) = make_gauge_datapoint(time_unix_nano, 0.0, &not_failed_attrs) {
                 unit_points.push(dp);
             }
         }
@@ -932,7 +1044,7 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
         else {
             continue;
         };
-        datapoint_count += pts_len;
+        *datapoint_count += pts_len;
         let os_type = snapshot
             .os_type
             .as_deref()
@@ -955,13 +1067,6 @@ pub fn build_host_otlp_metrics(snapshot: &HostMetricsSnapshot) -> HostOtlpBuildR
                 "metrics": [unit_metric],
             }],
         }));
-    }
-
-    let resource_count = resource_metrics.len();
-    HostOtlpBuildResult {
-        resource_metrics,
-        resource_count,
-        datapoint_count,
     }
 }
 
