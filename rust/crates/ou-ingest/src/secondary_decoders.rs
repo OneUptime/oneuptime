@@ -17,13 +17,12 @@ use ou_db_ch::generate_time_ordered_id;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_telemetry::otlp_codec::{
-    canonical_severity_text_for_number, decode_metrics_protobuf, log_severity_number_from_text,
-    AnyValue, InstrumentationScope, KeyValue, NumberDataPoint, NumberValue, OtlpLogRecord,
-    OtlpLogsRequest, OtlpMetric, OtlpMetricData, OtlpMetricsRequest, OtlpProfile,
-    OtlpProfileSample, OtlpProfilesRequest, OtlpResource, ProfileFunction, ProfileKeyValueAndUnit,
-    ProfileLine, ProfileLocation, ProfileMapping, ProfileStack, ProfileValueType,
-    ProfilesDictionary, ResourceLogs, ResourceMetrics, ResourceProfiles, ScopeLogs, ScopeMetrics,
-    ScopeProfiles,
+    canonical_severity_text_for_number, log_severity_number_from_text, AnyValue,
+    InstrumentationScope, KeyValue, NumberDataPoint, NumberValue, OtlpLogRecord, OtlpLogsRequest,
+    OtlpMetric, OtlpMetricData, OtlpMetricsRequest, OtlpProfile, OtlpProfileSample,
+    OtlpProfilesRequest, OtlpResource, ProfileFunction, ProfileKeyValueAndUnit, ProfileLine,
+    ProfileLocation, ProfileMapping, ProfileStack, ProfileValueType, ProfilesDictionary,
+    ResourceLogs, ResourceMetrics, ResourceProfiles, ScopeLogs, ScopeMetrics, ScopeProfiles,
 };
 use ou_telemetry::otlp_http::ProjectPipelineConfig;
 use ou_telemetry::retention_edition::RetentionOverrides;
@@ -829,177 +828,8 @@ fn json_to_finite_f64(v: &Value) -> Option<f64> {
 }
 
 // ============================================================================
-// 3. AWS Firehose OTLP 1.0 Length-Delimited Metric Streams & CloudWatch Logs
+// 3. AWS Firehose CloudWatch Logs
 // ============================================================================
-
-/// Attempts to decode an AWS CloudWatch Metric Streams `opentelemetry1.0` binary record
-/// (sequence of varint-length-delimited `ExportMetricsServiceRequest` protobuf frames).
-pub fn try_decode_firehose_otlp10_metrics(
-    raw: &[u8],
-) -> Option<(OtlpMetricsRequest, Vec<String>, String)> {
-    if raw.is_empty()
-        || matches!(
-            raw.first(),
-            Some(b'{' | b'[' | b' ' | b'\n' | b'\r' | b'\t')
-        )
-    {
-        return None;
-    }
-    let mut pos = 0usize;
-    let mut all_resource_metrics = Vec::new();
-    let mut namespaces = Vec::new();
-    let mut account_id = String::new();
-
-    while pos < raw.len() {
-        let mut r = ProtoReader::new(&raw[pos..]);
-        let len_u64 = r.read_varint().ok()?;
-        let len = usize::try_from(len_u64).ok()?;
-        let header_bytes = raw.len() - pos;
-        let remaining_after_varint = if r.has_remaining() {
-            // Compute consumed varint length cleanly
-            let mut shift_pos = pos;
-            while shift_pos < raw.len() && (raw[shift_pos] & 0x80) != 0 {
-                shift_pos += 1;
-            }
-            shift_pos + 1 - pos
-        } else {
-            header_bytes
-        };
-        pos = pos.checked_add(remaining_after_varint)?;
-        let end = pos.checked_add(len)?;
-        if end > raw.len() || len == 0 {
-            return None;
-        }
-        let frame = &raw[pos..end];
-        pos = end;
-
-        let req = decode_metrics_protobuf(frame).ok()?;
-        for rm in &req.resource_metrics {
-            if let Some(ref res) = rm.resource {
-                for kv in &res.attributes {
-                    if kv.key == "cloud.account.id" && account_id.is_empty() {
-                        account_id = kv.value.to_attr_string();
-                    } else if kv.key == "aws.cloudwatch.namespace" {
-                        let ns = kv.value.to_attr_string();
-                        if !ns.is_empty() && !namespaces.iter().any(|n| n == &ns) {
-                            namespaces.push(ns);
-                        }
-                    }
-                }
-            }
-        }
-        all_resource_metrics.extend(req.resource_metrics);
-    }
-
-    if all_resource_metrics.is_empty() {
-        return None;
-    }
-    Some((
-        OtlpMetricsRequest {
-            resource_metrics: all_resource_metrics,
-        },
-        namespaces,
-        account_id,
-    ))
-}
-
-/// Translates a CloudWatch Metric Streams JSON line into an `OtlpMetric` preserving
-/// `dimensions`, `value.{min,max,sum,count}`, `timestamp`, `namespace`, `account_id`, `region`, `unit`.
-pub fn cloudwatch_json_metric_to_otlp(
-    val: &Value,
-    default_account_id: &str,
-    default_region: &str,
-    now_ns: u64,
-) -> Option<OtlpMetric> {
-    let obj = val.as_object()?;
-    let name = obj
-        .get("metric_name")
-        .or_else(|| obj.get("name"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    let val_obj = obj.get("value");
-    let numeric = val_obj
-        .and_then(|v| {
-            v.as_f64()
-                .or_else(|| {
-                    let count = v.get("count").and_then(Value::as_f64).unwrap_or(0.0);
-                    let sum = v.get("sum").and_then(Value::as_f64)?;
-                    if count > 0.0 {
-                        Some(sum / count)
-                    } else {
-                        Some(sum)
-                    }
-                })
-                .or_else(|| v.get("max").and_then(Value::as_f64))
-                .or_else(|| v.get("min").and_then(Value::as_f64))
-        })
-        .unwrap_or(0.0);
-    if !numeric.is_finite() {
-        return None;
-    }
-    let time_ns = obj
-        .get("timestamp")
-        .and_then(Value::as_f64)
-        .and_then(mqtt_epoch_to_ns)
-        .unwrap_or(now_ns);
-    let mut attrs = vec![kv_str("cloud.provider", "aws")];
-    if let Some(ns) = obj
-        .get("namespace")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        attrs.push(kv_str("aws.cloudwatch.namespace", ns));
-    }
-    let acct = obj
-        .get("account_id")
-        .and_then(Value::as_str)
-        .unwrap_or(default_account_id);
-    if !acct.is_empty() {
-        attrs.push(kv_str("cloud.account.id", acct));
-    }
-    let region = obj
-        .get("region")
-        .and_then(Value::as_str)
-        .unwrap_or(default_region);
-    if !region.is_empty() {
-        attrs.push(kv_str("cloud.region", region));
-    }
-    if let Some(dims) = obj.get("dimensions").and_then(Value::as_object) {
-        for (k, v) in dims {
-            if let Some(s) = v.as_str() {
-                attrs.push(kv_str(k, s));
-            } else if !v.is_null() {
-                attrs.push(kv_str(k, v.to_string()));
-            }
-        }
-    }
-    if let Some(vo) = val_obj.and_then(Value::as_object) {
-        for stat in ["min", "max", "sum", "count"] {
-            if let Some(n) = vo.get(stat).and_then(Value::as_f64) {
-                attrs.push(kv_str(format!("aws.cloudwatch.{stat}"), n.to_string()));
-            }
-        }
-    }
-    let unit = obj
-        .get("unit")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    Some(OtlpMetric {
-        name: name.to_string(),
-        description: String::new(),
-        unit,
-        data: OtlpMetricData::Gauge(vec![NumberDataPoint {
-            attributes: attrs,
-            start_time_unix_nano: 0,
-            time_unix_nano: time_ns,
-            value: Some(NumberValue::Double(numeric)),
-            exemplars: Vec::new(),
-            flags: 0,
-        }]),
-    })
-}
 
 /// Builds an `OtlpLogRecord` from a CloudWatch Logs subscription `logEvent`.
 pub fn cloudwatch_log_event_to_otlp(
