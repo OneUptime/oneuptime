@@ -6,6 +6,7 @@ use super::*;
 use crate::execution::JobDeadline;
 use crate::executors::incident_custom_fields::IncidentCustomField;
 use crate::executors::support::ExecutorDeps;
+use crate::user_notifications::ChannelDispatcher;
 use chrono::{Datelike, Duration as ChronoDuration, TimeZone, Timelike};
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_i18n::ServerTranslator;

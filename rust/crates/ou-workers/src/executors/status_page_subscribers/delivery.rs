@@ -1251,11 +1251,11 @@ async fn deliver_event_to_page(
             | SubscriberNotificationJobKind::AnnouncementUpdated
     ) && affected_res_ids.is_empty();
 
-    let category_ids: HashSet<Uuid> = if let Some(incident_id) = payload.incident_id {
+    let category_ids: HashSet<Uuid> = if let Some(incident_id) = shared.payload.incident_id {
         sqlx::query_scalar::<_, Uuid>(r#"SELECT c."_id" FROM "StatusPageIncidentCategory" c
                 JOIN "IncidentLabel" il ON il."labelId" = c."labelId"
                 WHERE il."incidentId" = $1 AND c."statusPageId" = $2 AND c."projectId" = $3 AND c."deletedAt" IS NULL"#)
-                .bind(incident_id).bind(page.id).bind(payload.project_id).fetch_all(&deps.pool).await
+                .bind(incident_id).bind(page.id).bind(shared.payload.project_id).fetch_all(&shared.deps.pool).await
                 .map_err(|error| format!("failed to resolve incident categories: {error}"))?.into_iter().collect()
     } else {
         HashSet::new()
