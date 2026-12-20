@@ -96,36 +96,7 @@ pub struct NotPortedHook {
 
 /// The refusals routes answer instead of doing what Node did, sorted by
 /// answer; each entry's routes sorted.
-pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
-    NotPortedRoute {
-        answer: "Approving OneUptime AI case actions is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/:caseId/ai-response/actions/:actionId/approve",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Declining OneUptime AI case actions is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/:caseId/ai-response/actions/:actionId/decline",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Responding to a security case with OneUptime AI is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/:caseId/ai-response/start",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/:caseId/ai-triage/start",
-        ],
-        issue: 14511,
-    },
-];
+pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[];
 
 /// The tables whose Node service did something on a create, update, delete
 /// or read that this server does not do, wholly or in part, sorted by table.

@@ -19,6 +19,11 @@ use std::fmt::Debug;
 /// channel (`CustomChannelEdition.isActive`).
 pub const CUSTOM_NOTIFICATION_CHANNELS_FEATURE: &str = "custom-notification-channels";
 
+/// Help and Support customisation (Node's `EnterpriseFeature.HelpAndSupport`,
+/// as a license names it): while it is not active, every reader of
+/// `GlobalConfig.helpAndSupport` answers OneUptime's defaults (`#14825`).
+pub const HELP_AND_SUPPORT_FEATURE: &str = "help-and-support";
+
 /// What an Enterprise Edition feature answers on the Community Edition when
 /// it is asked to be used (Node's `EnterpriseEdition.COMMUNITY_EDITION_MESSAGE`).
 pub const COMMUNITY_EDITION_MESSAGE: &str = "This is a OneUptime Enterprise Edition feature and is not available in the Community Edition. Run the OneUptime Enterprise Edition image to use it. See https://oneuptime.com/enterprise/overview for details.";
@@ -98,6 +103,13 @@ impl EnterpriseFeatures for CommunityEditionFeatures {
 /// `CustomChannelEdition.isActive`).
 pub fn custom_channels_are_active(features: &dyn EnterpriseFeatures) -> bool {
     features.is_feature_active(CUSTOM_NOTIFICATION_CHANNELS_FEATURE)
+}
+
+/// Whether the installation's custom Help and Support choices apply now
+/// (Node's `EnterpriseEdition.isFeatureActive(EnterpriseFeature.HelpAndSupport)`, `#14825`):
+/// false on the Community Edition or after an Enterprise license lapses past grace.
+pub fn help_and_support_is_active(features: &dyn EnterpriseFeatures) -> bool {
+    features.is_feature_active(HELP_AND_SUPPORT_FEATURE)
 }
 
 /// Whether a custom channel may be tried from a screen now (Node's

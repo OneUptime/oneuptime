@@ -238,6 +238,9 @@ pub struct NotificationRouterState {
     /// Dashboard the email links to, at the server's `HOST` by default, and the mail service it
     /// is sent with - [`Self::mail_service`] when it names none.
     pub broken_notice: BrokenNotice,
+    /// Incoming Slack webhook URL told of 👍/👎 feedback on OneUptime AI answers in Microsoft Teams
+    /// (`NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK`, #14691).
+    pub notification_slack_webhook_on_ai_feedback: Option<String>,
     pub teams_client: Option<Arc<MicrosoftTeamsClient>>,
     /// Server-side Microsoft Teams bot token fallback used when no per-project
     /// `WorkspaceProjectAuthToken` is loaded from `data_store` (`#13926`).
@@ -255,6 +258,10 @@ pub struct NotificationRouterState {
     /// product's own decision, as the member who pressed. Without it a press is answered that it
     /// could not be checked.
     pub playbook_approvals: Option<Arc<dyn crate::playbook_approval::PlaybookApprovalPresses>>,
+    /// What decides a press of a proposed AI fix's Review and approve, Approve and run, or
+    /// Dismiss in Slack and Microsoft Teams (`WorkspaceRemediationActions`, `#15545`).
+    pub remediation_approvals:
+        Option<Arc<dyn crate::remediation_approval::RemediationApprovalPresses>>,
     pub email_event_secrets: EmailEventSecrets,
     pub webhook_ssrf_policy: SsrfPolicy,
     pub webhook_retry_delays: [Duration; 2],
@@ -298,6 +305,10 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("teams_app", &self.teams_app)
             .field("has_token_signing_key", &self.token_signing_key.is_some())
             .field("has_playbook_approvals", &self.playbook_approvals.is_some())
+            .field(
+                "has_remediation_approvals",
+                &self.remediation_approvals.is_some(),
+            )
             .field("has_project_sends", &self.project_sends.is_some())
             .finish()
     }
@@ -373,12 +384,14 @@ impl Default for NotificationRouterState {
             slack_replay_store: Arc::new(InMemoryRateLimitStore::new()),
             slack_bot_token: None,
             broken_notice: BrokenNotice::from_settings(|name| std::env::var(name).ok()),
+            notification_slack_webhook_on_ai_feedback: None,
             teams_client: None,
             teams_bot_token: None,
             teams_app: TeamsAppCredentials::default(),
             bot_verifier: None,
             token_signing_key: None,
             playbook_approvals: None,
+            remediation_approvals: None,
             email_event_secrets: EmailEventSecrets::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
             webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],

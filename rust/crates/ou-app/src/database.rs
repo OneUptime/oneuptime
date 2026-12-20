@@ -31,6 +31,7 @@ use chrono::{DateTime, Utc};
 use ou_ai::code_fix::fix_production::verifier::FixProductionVerifier;
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::{ProjectLlm, ProjectLlmRelay};
+use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_billing::{
     BillingError, BillingProvider, BillingService, BillingSettings, BillingSubscription, Invoice,
@@ -43,6 +44,7 @@ use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_code_host::hosts::http::GuardedTransport;
 use ou_code_host::linked_pull_requests::{LinkedPullRequestReader, LinkedPullRequestsRelay};
 use ou_config::EnvSource;
+use ou_db_pg::milestones::{MilestoneAnalyticsSink, ProjectMilestones};
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{
@@ -56,6 +58,7 @@ use ou_domain_core::hooks::ProjectBillingConfig;
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
 use ou_domain_core::network_alert_policy_engine::{ActiveMonitorLimitGuard, MonitorPlanCheck};
 use ou_domain_core::network_parity::register_network_hooks_with_plans;
+use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_domain_incidents::call_transcripts::{CallTranscripts, CallTranscriptsRelay};
 use ou_domain_incidents::policy_runs::schedule_roster::{
     ScheduleChangeTeller, ScheduleChangeTellerRelay,
@@ -72,9 +75,11 @@ use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploysR
 use ou_model_hooks::{
     DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay, StatusPageSubscriberMessagesRelay,
 };
+use ou_notifications::operator_slack::OperatorSlackWebhooks;
 use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
+use ou_security::{CacheRateLimitStore, ClientIpResolver};
 use ou_telemetry::team_label_budget::TeamLabelBudgetHooks;
 use ou_telemetry::validation::{
     validate_drop_filter, validate_log_pipeline_processor, validate_log_scrub_rule,
@@ -1452,6 +1457,8 @@ struct HookRelays {
     /// OneUptime's own host (`HOST`) and the host status pages point their DNS at
     /// (`STATUS_PAGE_CNAME_RECORD`), which no block of a domain may touch.
     oneuptime_hosts: (String, String),
+    /// Public & team message rate limits for `TeamMember` invitations.
+    message_limits: Option<Arc<MessageLimits>>,
 }
 
 fn register_model_hooks_inner(
@@ -1482,11 +1489,12 @@ fn register_model_hooks_inner(
     ou_domain_incidents::hooks::register_model_hooks(registry, &incidents)?;
     ou_ai::hooks::register_model_hooks(registry, &deps.server_products)?;
     ou_notifications::model_hooks::register_model_hooks(registry)?;
-    ou_domain_core::hooks::register_model_hooks_with_billing(
+    ou_domain_core::hooks::register_model_hooks_with_billing_and_limits(
         registry,
         deps.permissions.clone(),
         deps.access_changes.clone(),
         project_billing,
+        relays.message_limits.clone(),
     )?;
     // A network alert policy's monitors are held to the project's plan, as Node's engine holds them.
     register_network_hooks_with_plans(registry, Arc::new(monitor_plans))?;
@@ -1757,9 +1765,11 @@ pub struct AppDatabase {
     service: Arc<PgService>,
     emitters: ModelEventEmitters,
     realtime_bus: Option<RealtimeBus>,
+    realtime_model_emitter: Option<Arc<RealtimeModelEventEmitter>>,
     access_changes: AccessChangeRelay,
     permissions: PermissionRefreshRelay,
     licensing: LicensingRelay,
+    enterprise_features: Arc<dyn ou_db_pg::enterprise_features::EnterpriseFeatures>,
     billing_provider: BillingProviderRelay,
     workspace_messaging: WorkspaceMessagingRelay,
     /// What counts and sends a new private user's invitation: filled once the identity routes,
@@ -1775,6 +1785,11 @@ pub struct AppDatabase {
     trial_gate: Arc<dyn TrialFeatureGate>,
     /// Pay-as-you-go billing's admission of a project, where billing is on.
     payg_admission: Option<Arc<PgBillingProjectAdmission>>,
+    /// Server-side product analytics (PostHog), outbound marketing events, and GA4 Measurement Protocol (`#14695`, `#15568`).
+    saas_analytics: Arc<SaasAnalytics>,
+    /// Per-project activation milestone recorder shared across PG hooks, ClickHouse ingest,
+    /// identity invitations, on-call execution, and subscribers (`#14805`).
+    milestones: Arc<ProjectMilestones>,
 }
 
 impl AppDatabase {
@@ -1826,17 +1841,26 @@ impl AppDatabase {
         );
         let subscription_plans = subscription_plans_from_env(env, env_names);
         let billing_provider: Arc<dyn BillingProvider> = Arc::new(billing_relay.clone());
+        let saas_analytics = Arc::new(SaasAnalytics::from_env(env, module.is_some()));
         let project_billing = ProjectBillingConfig {
             billing_enabled,
             billing_settings: billing_settings.clone(),
             subscription_plans: subscription_plans.clone(),
             billing_provider: Some(Arc::clone(&billing_provider)),
             cache: Some(datastores.cache_backend()),
+            pool: Some(datastores.postgres.clone()),
+            saas_analytics: Arc::clone(&saas_analytics),
+            operator_slack: OperatorSlackWebhooks::from_lookup(|name| env.get_non_empty(name)),
         };
         let encryption_secret = keys::encryption_secret(env);
         let previous_encryption_secret = env.previous_encryption_secret();
         let mut hooks = PgHookRegistry::new();
         let workflow = workflow_hook_deps(env, &datastores.postgres);
+        let message_limits = Arc::new(MessageLimits::new(
+            Arc::new(CacheRateLimitStore::new(datastores.app_cache())),
+            MessageLimitConfig::from_env(env),
+            ClientIpResolver::from_env(env),
+        ));
         let relays = HookRelays {
             ip_whitelist: env.get_non_empty("IP_WHITELIST").unwrap_or_default(),
             oneuptime_hosts: (
@@ -1844,6 +1868,7 @@ impl AppDatabase {
                 env.get_non_empty("STATUS_PAGE_CNAME_RECORD")
                     .unwrap_or_default(),
             ),
+            message_limits: Some(message_limits),
             ..HookRelays::default()
         };
         let monitor_plans = MonitorPlanCheck::from_env(env, billing_enabled);
@@ -1887,10 +1912,13 @@ impl AppDatabase {
         }
         enterprise::register_model_hooks(module, &mut hooks)?;
         let bus = RealtimeBus::with_pubsub(datastores.pubsub_backend());
+        let realtime_model_emitter = Arc::new(RealtimeModelEventEmitter::new(&bus));
         let realtime_emitter: Arc<dyn RealtimeEventEmitter> =
-            Arc::new(RealtimeModelEventEmitter::new(&bus));
+            Arc::clone(&realtime_model_emitter) as Arc<dyn RealtimeEventEmitter>;
         let realtime_bus = Some(bus);
         let licensing = LicensingRelay::new();
+        let enterprise_features =
+            crate::licensing::server_features(module.is_some(), billing_enabled, licensing.clone());
         let edition_gate = Arc::new(AppEditionWriteGate::new(
             module.is_some(),
             licensing.clone(),
@@ -1912,12 +1940,33 @@ impl AppDatabase {
             datastores.postgres.clone(),
             datastores.read_replica.clone(),
         ));
+        let analytics: Option<Arc<dyn MilestoneAnalyticsSink>> =
+            crate::milestones::PostHogMilestoneAnalytics::from_env(
+                env,
+                billing_enabled,
+                module.is_some(),
+            )
+            .map(|sink| Arc::new(sink) as Arc<dyn MilestoneAnalyticsSink>);
+        let milestones = Arc::new(ProjectMilestones::new(
+            datastores.postgres.clone(),
+            deps.access_changes.clone(),
+            analytics,
+        ));
+        {
+            let ch_milestones = Arc::clone(&milestones);
+            datastores.clickhouse.set_insert_observer(Arc::new(
+                move |table: &str, bytes: &[u8]| {
+                    ch_milestones.note_clickhouse_insert(table, bytes);
+                },
+            ));
+        }
         // WorkflowLog rows are written through a service whose writes start no
         // workflow (preventing any circular reference while keeping hooks and
         // emitters consistent).
         let runs_service = Arc::new(
             PgService::new(Arc::clone(&executor), base_config.clone())
-                .with_access_changes(deps.access_changes.clone()),
+                .with_access_changes(deps.access_changes.clone())
+                .with_milestones(Arc::clone(&milestones)),
         );
         let standing_settings = PgAuthSettings {
             encryption_secret: Some(encryption_secret),
@@ -1958,7 +2007,8 @@ impl AppDatabase {
         };
         let service = Arc::new(
             PgService::new(executor, config.clone())
-                .with_access_changes(deps.access_changes.clone()),
+                .with_access_changes(deps.access_changes.clone())
+                .with_milestones(Arc::clone(&milestones)),
         );
         let http_protocol = env
             .get_non_empty("HTTP_PROTOCOL")
@@ -2013,9 +2063,11 @@ impl AppDatabase {
             service,
             emitters,
             realtime_bus,
+            realtime_model_emitter: Some(realtime_model_emitter),
             access_changes: deps.access_changes,
             permissions: deps.permissions,
             licensing,
+            enterprise_features,
             billing_provider: billing_relay,
             workspace_messaging,
             private_user_invitations,
@@ -2024,7 +2076,21 @@ impl AppDatabase {
             approval_signing_key,
             trial_gate,
             payg_admission,
+            saas_analytics,
+            milestones,
         })
+    }
+
+    /// Shared server-side product analytics, outbound marketing event dispatcher, and
+    /// Google Analytics Measurement Protocol client (`#14695`, `#15568`).
+    pub fn saas_analytics(&self) -> Arc<SaasAnalytics> {
+        Arc::clone(&self.saas_analytics)
+    }
+
+    /// The shared [`ProjectMilestones`] recorder wired to Postgres, `AccessChangeRelay`,
+    /// ClickHouse ingest, and optional PostHog analytics (`#14805`).
+    pub fn milestones(&self) -> Arc<ProjectMilestones> {
+        Arc::clone(&self.milestones)
     }
 
     /// The admission every ingest path holds a project to (`ProjectAdmission`): a project a
@@ -2089,6 +2155,12 @@ impl AppDatabase {
         self.realtime_bus.clone()
     }
 
+    /// The shared realtime model-event emitter on [`Self::realtime_bus`], also used for
+    /// ClickHouse analytics model creates (`ExceptionItemV3`, #14120).
+    pub fn realtime_model_emitter(&self) -> Option<Arc<RealtimeModelEventEmitter>> {
+        self.realtime_model_emitter.clone()
+    }
+
     /// The relay the model hooks announce the access changes they make
     /// through (Node's `RealtimeAccessChanges`): the composition fills it
     /// with its session checks' resolver once that is built, which tells this
@@ -2116,6 +2188,15 @@ impl AppDatabase {
     /// ([`crate::licensing::LicensedFeatures`]).
     pub fn licensing(&self) -> LicensingRelay {
         self.licensing.clone()
+    }
+
+    /// Which Enterprise Edition features are currently active on this server
+    /// (`CommunityEditionFeatures` on Community Edition, [`crate::licensing::LicensedFeatures`]
+    /// reading the live license relay on Enterprise Edition, `#14825`).
+    pub fn enterprise_features(
+        &self,
+    ) -> Arc<dyn ou_db_pg::enterprise_features::EnterpriseFeatures> {
+        Arc::clone(&self.enterprise_features)
     }
 
     /// Installs the server's shared [`BillingProvider`] into the live billing

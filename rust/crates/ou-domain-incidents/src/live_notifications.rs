@@ -30,6 +30,7 @@ use ou_config::EnvSource;
 use ou_db_pg::enterprise_features::{
     custom_channels_are_active, CommunityEditionFeatures, EnterpriseFeatures,
 };
+use ou_db_pg::milestones::ProjectMilestones;
 use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessaging, WorkspaceRecord,
 };
@@ -369,6 +370,7 @@ pub struct LiveNotificationDispatcher {
     /// What adds the person a page reaches to the channels of the record it pages for; none,
     /// and nobody is added.
     workspace_messaging: Option<Arc<dyn WorkspaceMessaging>>,
+    milestones: Option<Arc<ProjectMilestones>>,
 }
 
 /// Tells the feed of a run's pages of each send result a [`ChannelDispatcher`] writes.
@@ -443,7 +445,15 @@ impl LiveNotificationDispatcher {
             paging_feed: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             workspace_messaging: None,
+            milestones: None,
         }
+    }
+
+    /// Wires a shared [`ProjectMilestones`] recorder to its `ChannelDispatcher` (`#14805`).
+    #[must_use]
+    pub fn with_milestones(mut self, milestones: Arc<ProjectMilestones>) -> Self {
+        self.milestones = Some(milestones);
+        self
     }
 
     /// Asks `features` which Enterprise features work now: a page goes to a custom channel only
@@ -592,6 +602,9 @@ impl LiveNotificationDispatcher {
         }
         if let Some(ref cache) = self.cache {
             dispatcher = dispatcher.with_cache(Arc::clone(cache));
+        }
+        if let Some(ref milestones) = self.milestones {
+            dispatcher = dispatcher.with_milestones(Arc::clone(milestones));
         }
         if let Some(ref base) = self.twilio_base_url {
             dispatcher = dispatcher.with_twilio_base_url(base.clone());
@@ -2213,6 +2226,19 @@ impl LiveNotificationDispatcher {
                     .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_owned());
                 let webhook_ssrf_policy = self.effective_webhook_ssrf_policy(&env);
                 let enforce_web_push_allowlist = !webhook_ssrf_policy.allow_private_networks;
+                let push_tag = if page.is_test_page {
+                    "oneuptime-test-page"
+                } else if page.incident_id.is_some() {
+                    "incident-created"
+                } else if page.alert_id.is_some() {
+                    "alert-created"
+                } else if page.incident_episode_id.is_some() {
+                    "incident-episode-created"
+                } else if page.alert_episode_id.is_some() {
+                    "alert-episode-created"
+                } else {
+                    "oneuptime-notification"
+                };
                 let msg = DevicePushMessage {
                     device_token: &target.destination,
                     device_type: Some(device_type),
@@ -2234,6 +2260,10 @@ impl LiveNotificationDispatcher {
                     },
                     category_id: Some(category_id),
                     data,
+                    tag: Some(push_tag),
+                    icon: None,
+                    badge: None,
+                    require_interaction: !page.is_test_page,
                 };
                 // The page's push, sent here rather than by the channel dispatcher, counted for
                 // OneUptime Health > Delivery as the Node release's push sender counted it, and

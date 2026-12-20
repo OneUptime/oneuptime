@@ -152,22 +152,32 @@ pub const REALTIME_EVENT_MODELS: &[(&str, RealtimeEventsOn)] = &[
     ("ServiceLevelObjective", UPDATE),
 ];
 
-/// The writes `table_name` tells, if it tells any.
+/// The analytics (ClickHouse) models that tell their writes, by table, as Node's analytics
+/// models declare it (`enableRealtimeEventsOn`); a model not here tells none.
+pub const ANALYTICS_REALTIME_EVENT_MODELS: &[(&str, RealtimeEventsOn)] =
+    &[("ExceptionItemV3", CREATE)];
+
+/// The writes `table_name` tells, if it tells any (checking both PostgreSQL and analytics models).
 pub fn realtime_events_on(table_name: &str) -> Option<RealtimeEventsOn> {
     REALTIME_EVENT_MODELS
         .iter()
+        .chain(ANALYTICS_REALTIME_EVENT_MODELS.iter())
         .find(|(name, _)| *name == table_name)
         .map(|(_, on)| *on)
 }
 
 /// Whether a write of `event_type` to `table_name` is told (`onTriggerRealtime`): the model
-/// tells that kind, and an update only where the model's update workflow trigger is on, as
-/// `_updateBy` tells its updates alongside it (`sendsRealtimeUpdateEvents`).
+/// tells that kind, and an update on a PostgreSQL model only where the model's update workflow
+/// trigger is on too, as `_updateBy` tells its updates alongside it (`sendsRealtimeUpdateEvents`).
 pub fn sends_realtime_event(table_name: &str, event_type: ModelEventType) -> bool {
     realtime_events_on(table_name).is_some_and(|on| match event_type {
         ModelEventType::Create => on.create,
         ModelEventType::Update => {
-            on.update && find_table(table_name).is_some_and(|table| table.workflow_update)
+            on.update
+                && (find_table(table_name).is_some_and(|table| table.workflow_update)
+                    || ANALYTICS_REALTIME_EVENT_MODELS
+                        .iter()
+                        .any(|(name, _)| *name == table_name))
         }
         ModelEventType::Delete => on.delete,
     })
@@ -332,6 +342,77 @@ impl RealtimeModelEventEmitter {
             .cloned()
     }
 
+    /// Tells an analytics (ClickHouse) row create event, carrying its optional owner resource ID
+    /// (e.g. `serviceId` for `ExceptionItemV3`) so servers authorize delivery without querying ClickHouse.
+    pub fn emit_analytics_create(
+        &self,
+        table_name: &str,
+        tenant_id: &str,
+        record_id: &str,
+        owner_id: Option<&str>,
+    ) {
+        let tenant = tenant_id.trim().to_ascii_lowercase();
+        let record = record_id.trim();
+        if tenant.is_empty()
+            || record.is_empty()
+            || !sends_realtime_event(table_name, ModelEventType::Create)
+        {
+            return;
+        }
+        let key = BatchKey {
+            tenant_id: tenant,
+            model_name: table_name.to_string(),
+            event_type: ModelEventType::Create,
+            readers_before: None,
+        };
+        if !self.batcher.enqueue_with_owner(
+            key.clone(),
+            record.to_string(),
+            owner_id.map(str::to_string),
+        ) {
+            return;
+        }
+        if self.flushing.lock().insert(key.clone()) {
+            tokio::spawn(Self::flush(
+                self.bus.clone(),
+                self.batcher.clone(),
+                self.flushing.clone(),
+                key,
+            ));
+        }
+    }
+
+    /// Parses a newline-delimited JSON batch written to `table_name` in ClickHouse and emits
+    /// create events for every row if `table_name` enables realtime create events (such as
+    /// `ExceptionItemV3`). A no-op for tables that do not emit realtime events.
+    pub fn emit_analytics_creates_from_ndjson(&self, table_name: &str, ndjson: &[u8]) {
+        if !sends_realtime_event(table_name, ModelEventType::Create) || ndjson.is_empty() {
+            return;
+        }
+        let Ok(text) = std::str::from_utf8(ndjson) else {
+            return;
+        };
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            let Some(tenant_id) = map.get("projectId").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(record_id) = map.get("_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let owner_id = analytics_owner_column(table_name)
+                .and_then(|col| map.get(col))
+                .and_then(Value::as_str);
+            self.emit_analytics_create(table_name, tenant_id, record_id, owner_id);
+        }
+    }
+
     /// Tells `event`, with the question asked before its write, if any.
     fn tell(&self, event: RealtimeEvent, readers_before: Option<String>) {
         let Some(mut key) = Self::key_of(&event) else {
@@ -381,13 +462,13 @@ impl RealtimeModelEventEmitter {
         loop {
             // Taken with the key held: an event queued after the queue is found empty starts
             // a flush of its own.
-            let batch = {
+            let (batch, owner_ids) = {
                 let mut keys = flushing.lock();
-                let batch = batcher.drain_next(&key);
+                let (batch, owner_ids) = batcher.drain_next_with_owners(&key);
                 if batch.is_empty() {
                     keys.remove(&key);
                 }
-                batch
+                (batch, owner_ids)
             };
             if batch.is_empty() {
                 return;
@@ -398,12 +479,21 @@ impl RealtimeModelEventEmitter {
                 model_name: key.model_name.clone(),
                 event_type: key.event_type,
                 model_ids: batch,
+                owner_ids,
                 readers_before: key.readers_before.clone(),
             };
             // A delivery the bus cannot take is lost, as Node's is: pages read again when
             // they next load.
             let _ = bus.publish_cluster(&message).await;
         }
+    }
+}
+
+/// The owner resource column (`@OwnedThrough`) for an analytics table that emits realtime events.
+fn analytics_owner_column(table_name: &str) -> Option<&'static str> {
+    match table_name {
+        "ExceptionItemV3" => Some("serviceId"),
+        _ => None,
     }
 }
 

@@ -18,7 +18,7 @@ use crate::executors::owner_notifications::{
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::monitor_destination::monitor_destination_info;
 use crate::owner_dispatch::OwnerNotificationKind;
-use crate::owner_words::{call, sms, OwnerPush};
+use crate::owner_words::{call, owner_added_push_tag, sms, OwnerPush};
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService, UserWhatsAppPayload, EVENT_AI_AGENT_OWNER_ADDED,
@@ -238,7 +238,7 @@ struct Told {
 }
 
 /// `buildOwnerAddedMessages(added)`: the subject is the sentence, the SMS and the call say it,
-/// and a generic push says the noun and name apart ("{noun}: {name}").
+/// and a generic push says the noun and name apart ("{noun}: {name}"), tagged with `push_tag`.
 fn owner_added_messages(
     noun: &str,
     name: &str,
@@ -246,6 +246,7 @@ fn owner_added_messages(
     template: &'static str,
     vars: Map<String, Value>,
     push_title: String,
+    push_tag: String,
 ) -> Told {
     let sentence = owner_added_sentence(noun, name);
     Told {
@@ -260,7 +261,8 @@ fn owner_added_messages(
                 "You have been added as an owner of the {noun}: {name}. Click to view details."
             ),
             Some(link),
-        ),
+        )
+        .with_tag(push_tag),
         whatsapp: None,
     }
 }
@@ -425,6 +427,7 @@ pub(crate) async fn owner_added_request(
                 "DataAssetOwnerAdded.hbs",
                 vars,
                 "Added as Table Owner".to_string(),
+                "data-asset-owner-added".to_string(),
             )
         }
         OwnerAddedWords::DataPipeline => {
@@ -462,6 +465,7 @@ pub(crate) async fn owner_added_request(
                 "DataPipelineOwnerAdded.hbs",
                 vars,
                 "Added as Pipeline Owner".to_string(),
+                "data-pipeline-owner-added".to_string(),
             )
         }
         OwnerAddedWords::DataStore => {
@@ -507,6 +511,7 @@ pub(crate) async fn owner_added_request(
                 "DataStoreOwnerAdded.hbs",
                 vars,
                 "Added as Data Store Owner".to_string(),
+                "data-store-owner-added".to_string(),
             )
         }
         OwnerAddedWords::AiAgent => {
@@ -546,7 +551,8 @@ pub(crate) async fn owner_added_request(
                     "Added as AI Agent Owner",
                     format!("{sentence} Click to view details."),
                     Some(&link),
-                ),
+                )
+                .with_tag("ai-agent-owner-added"),
                 whatsapp: Some(build_whatsapp_payload(
                     WhatsAppTemplateId::AIAgentOwnerAddedNotification,
                     &[
@@ -596,7 +602,8 @@ pub(crate) async fn owner_added_request(
                     "Added as Probe Owner",
                     format!("{sentence} Click to view details."),
                     Some(&link),
-                ),
+                )
+                .with_tag("probe-owner-added"),
                 whatsapp: Some(build_whatsapp_payload(
                     WhatsAppTemplateId::ProbeOwnerAddedNotification,
                     &[("probe_name", name.clone()), ("probe_link", link.clone())],
@@ -643,7 +650,8 @@ pub(crate) async fn owner_added_request(
                         "You have been added as the owner of the status page: {name}. Click to view details."
                     ),
                     Some(&link),
-                ),
+                )
+                .with_tag("status-page-owner-added"),
                 whatsapp: Some(build_whatsapp_payload(
                     WhatsAppTemplateId::StatusPageOwnerAddedNotification,
                     &[
@@ -717,7 +725,8 @@ pub(crate) async fn owner_added_request(
                         "You have been added as the owner of the service level objective: {slo_name}. Click to view details."
                     ),
                     Some(&link),
-                ),
+                )
+                .with_tag("slo-owner-added"),
                 whatsapp: None,
             }
         }
@@ -797,7 +806,8 @@ pub(crate) async fn owner_added_request(
                     format!("Added as Incident {incident_number} Owner"),
                     format!("{sentence} Click to view details."),
                     Some(&link),
-                ),
+                )
+                .with_tag("incident-owner-added"),
                 whatsapp: Some(build_whatsapp_payload(
                     WhatsAppTemplateId::IncidentOwnerAddedNotification,
                     &[
@@ -890,7 +900,8 @@ pub(crate) async fn owner_added_request(
                     "Added as Alert Owner",
                     format!("{sentence} Click to view details."),
                     Some(&link),
-                ),
+                )
+                .with_tag("alert-owner-added"),
                 whatsapp: Some(build_whatsapp_payload(
                     WhatsAppTemplateId::AlertOwnerAddedNotification,
                     &[
@@ -1013,7 +1024,12 @@ pub(crate) async fn owner_added_request(
                     format!("Added as {kind_title} {episode_number} Owner"),
                     format!("{sentence} Click to view details."),
                     Some(&link),
-                ),
+                )
+                .with_tag(if is_incident {
+                    "incident-episode-owner-added"
+                } else {
+                    "alert-episode-owner-added"
+                }),
                 whatsapp: Some(build_whatsapp_payload(
                     whatsapp_id,
                     &[
@@ -1100,7 +1116,8 @@ pub(crate) async fn owner_added_request(
                         "You have been added as the owner of the maintenance event: {identifier}. Click to view details."
                     ),
                     Some(&link),
-                ),
+                )
+                .with_tag("scheduled-maintenance-owner-added"),
                 whatsapp: Some(build_whatsapp_payload(
                     WhatsAppTemplateId::ScheduledMaintenanceOwnerAddedNotification,
                     &[
@@ -1171,7 +1188,8 @@ pub(crate) async fn owner_added_request(
                         "You have been added as the owner of the monitor: {name}. Click to view details."
                     ),
                     Some(&link),
-                ),
+                )
+                .with_tag("monitor-owner-added"),
                 whatsapp: Some(build_whatsapp_payload(
                     WhatsAppTemplateId::MonitorOwnerAddedNotification,
                     &[("monitor_name", name.clone()), ("monitor_link", link.clone())],
@@ -1246,6 +1264,7 @@ fn resource_told(
         "ResourceOwnerAdded.hbs",
         vars,
         format!("Added as {title} Owner"),
+        owner_added_push_tag(noun),
     )
 }
 

@@ -97,23 +97,7 @@ pub const fn partial(job: &'static str, issue: u32, missing: &'static str) -> No
 }
 
 /// The jobs this server does less of than Node did, sorted by name.
-pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
-    not_run(
-        "SecurityCases:SendAiWeeklyDigest",
-        14511,
-        "Emailed each project a weekly digest of the AI's case work; nothing here sends it.",
-    ),
-    partial(
-        "SecurityCases:SendNotification",
-        14511,
-        "Tells people of a case at their priority, an assignment, a playbook step awaiting approval, a response target about to be missed or missed, a task and an AI hand-off, but not of a Response Plan step that stopped holding or the end of OneUptime AI's hold; an approval's Slack and Microsoft Teams messages to a person carry no Approve or Reject buttons and its email no evidence, and its browser pushes neither stay on screen for a critical case nor replace the case's earlier one.",
-    ),
-    not_run(
-        "SecurityCases:WorkCasesWithAi",
-        14511,
-        "Handed due cases to the AI agent; nothing here does.",
-    ),
-];
+pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[];
 
 /// `job`'s entry in [`NOT_PORTED_JOBS`], if it has one.
 pub fn not_ported_job(job: &str) -> Option<&'static NotPortedJob> {

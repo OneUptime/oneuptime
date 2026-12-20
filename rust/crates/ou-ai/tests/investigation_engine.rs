@@ -273,6 +273,7 @@ impl Fixture {
             external_mcp: None,
             model_service: None,
             remediation: None,
+            recording_sample_percent: 0,
         };
         execute_queued_ai_run(&services, Some(self.run), None, Some(self.project))
             .await
@@ -566,6 +567,7 @@ impl Fixture {
             external_mcp: None,
             model_service: Some(model_service),
             remediation: None,
+            recording_sample_percent: 0,
         };
         execute_queued_ai_run(&services, Some(self.run), None, Some(self.project))
             .await

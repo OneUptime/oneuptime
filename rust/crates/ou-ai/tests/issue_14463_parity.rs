@@ -564,6 +564,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
             run_limits: Arc::new(ou_ai::PgAiRunLimitsReader::new(pool.clone())),
             external_mcp: None,
             model_service: None,
+            recording_sample_percent: 0,
         },
         ou_ai::InvestigationToRun {
             run_id: inv_run_id,
@@ -631,6 +632,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
         external_mcp: None,
         model_service: None,
         remediation: None,
+        recording_sample_percent: 0,
     };
     let err_res = execute_queued_ai_run(&services, Some(no_prov_run), None, None).await;
     let err_message = err_res.err().ok_or("a run with no provider must fail")?;

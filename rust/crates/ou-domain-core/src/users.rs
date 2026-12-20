@@ -60,6 +60,7 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::messaging_push::PushDeliveryLevel;
+use ou_notifications::operator_slack::UserCreatedNotice;
 use ou_notifications::push_support::{
     build_expo_push_client, deactivate_gone_push_device, hash_push_device_token,
     is_valid_critical_alert_sound, load_or_create_vapid_keys_with_pool, send_push_to_device,
@@ -764,7 +765,10 @@ fn build_live_mail_service(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         pg_cfg,
     ));
-    let store = Arc::new(PgEmailStore::new(pg_service));
+    let store = Arc::new(
+        PgEmailStore::new(pg_service)
+            .with_enterprise_features(Arc::clone(&state.enterprise_features)),
+    );
     let transports = Arc::new(ProviderMailTransports::new(
         Arc::new(LocalCacheBackend::new(16)),
         EgressPolicy::new(block_private),
@@ -1755,7 +1759,18 @@ async fn bulk_update_profiles(
                 .execute(pool)
                 .await;
                 match res {
-                    Ok(_) => created_count += 1,
+                    Ok(_) => {
+                        created_count += 1;
+                        state.config.operator_slack.notify_user_created(
+                            &UserCreatedNotice {
+                                email: Some(email_lower.clone()),
+                                name: row.name.clone(),
+                                company_phone_number: row.phone.clone(),
+                                ..UserCreatedNotice::default()
+                            },
+                            Some(&new_id.to_string()),
+                        );
+                    }
                     Err(err) => failed.push(json!({
                         "rowNumber": row.row_number,
                         "email": row.email,
@@ -4459,12 +4474,16 @@ async fn push_test_notification(
             device_type: Some(&device.platform),
             title: "OneUptime Test Notification",
             body: "If you can see this, push notifications are working on this device.",
-            url: None,
+            url: Some("/dashboard"),
             level,
             sound_name: sound.as_deref(),
             volume,
             category_id: None,
             data,
+            tag: Some("test-notification"),
+            icon: None,
+            badge: None,
+            require_interaction: false,
         };
         let ssrf_policy = SsrfPolicy::default();
         let outcome = send_push_to_device(

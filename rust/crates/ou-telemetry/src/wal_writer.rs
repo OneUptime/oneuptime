@@ -285,8 +285,17 @@ pub struct WalBatchWriter {
     drain_failures_total: AtomicU64,
     backpressure_rejections_total: AtomicU64,
     loss_sink: RwLock<Option<Arc<dyn IngestLossSink>>>,
+    flush_observer: RwLock<Option<Arc<dyn WalFlushObserver>>>,
     handoff: RwLock<Option<Arc<dyn WalHandoff>>>,
     handoff_id: String,
+}
+
+/// Observes NDJSON chunks acknowledged by ClickHouse during a WAL drain (used to emit
+/// analytics realtime events such as `ExceptionItemV3` creates without coupling `ou-telemetry`
+/// to `ou-realtime`).
+pub trait WalFlushObserver: Send + Sync {
+    /// Called right after ClickHouse accepts `ndjson_chunk` for `table`.
+    fn on_flushed(&self, table: &str, ndjson_chunk: &[u8]);
 }
 
 /// Where a writer hands what its log still holds as its process stops and ClickHouse did not
@@ -393,6 +402,7 @@ impl WalBatchWriter {
             drain_failures_total: AtomicU64::new(0),
             backpressure_rejections_total: AtomicU64::new(0),
             loss_sink: RwLock::new(None),
+            flush_observer: RwLock::new(None),
             handoff: RwLock::new(None),
             handoff_id: uuid::Uuid::new_v4().to_string(),
         })
@@ -461,6 +471,11 @@ impl WalBatchWriter {
     /// Records the telemetry ClickHouse refuses for good as lost in `sink` from now on.
     pub fn set_loss_sink(&self, sink: Arc<dyn IngestLossSink>) {
         *self.loss_sink.write() = Some(sink);
+    }
+
+    /// Notifies `observer` whenever a WAL NDJSON chunk is accepted by ClickHouse.
+    pub fn set_flush_observer(&self, observer: Arc<dyn WalFlushObserver>) {
+        *self.flush_observer.write() = Some(observer);
     }
 
     /// Hands what the log still holds to `handoff` as the process stops, when ClickHouse did
@@ -1046,7 +1061,18 @@ impl WalBatchWriter {
         &self,
         client: &ClickHouseClient,
     ) -> Result<usize, WalWriterError> {
-        match client.flush_wal_detailed(&self.wal).await {
+        let observer = self.flush_observer.read().clone();
+        let flushed = match observer {
+            Some(obs) => {
+                client
+                    .flush_wal_with_observer(&self.wal, &|table, chunk| {
+                        obs.on_flushed(table, chunk);
+                    })
+                    .await
+            }
+            None => client.flush_wal_detailed(&self.wal).await,
+        };
+        match flushed {
             Ok(report) => {
                 self.consecutive_drain_failures.store(0, Ordering::Relaxed);
                 self.flushed_records_total.fetch_add(

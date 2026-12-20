@@ -321,6 +321,7 @@ impl Parts {
             email_event_secrets: Default::default(),
             log_levels: &self.log_levels,
             migrations: None,
+            incoming_request_stores: None,
         }
     }
 

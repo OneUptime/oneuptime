@@ -18,6 +18,7 @@ use crate::welcome_checklist::apply_welcome_checklist_mutation;
 use crate::DomainError;
 use async_trait::async_trait;
 use ou_auth::account_mail::{AccountMailer, InMemoryAccountMailer, UndeliveredAccountMailer};
+use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore, InMemoryChallengeStore};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
@@ -108,6 +109,11 @@ pub struct CoreDomainConfig {
     /// `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` (#11462), by the
     /// variable's name: the setup checklist says each beside SMS and calls.
     pub call_voice_problems: Vec<String>,
+    /// Webhook URL invoked when a self-hosted OneUptime install registers
+    /// (`OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL`, `#14695`).
+    pub open_source_deployment_webhook_url: Option<String>,
+    /// Operator Slack incoming webhooks (`NOTIFICATION_SLACK_WEBHOOK_ON_*`, #14691).
+    pub operator_slack: ou_notifications::operator_slack::OperatorSlackWebhooks,
 }
 
 /// What `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` hold (Node's
@@ -194,6 +200,14 @@ impl std::fmt::Debug for CoreDomainConfig {
             .field("browser_push_keys", &self.browser_push_keys)
             .field("tls_certificates", &self.tls_certificates)
             .field("call_voice_problems", &self.call_voice_problems)
+            .field(
+                "open_source_deployment_webhook_url",
+                &self
+                    .open_source_deployment_webhook_url
+                    .as_ref()
+                    .map(|_| REDACTED),
+            )
+            .field("operator_slack", &self.operator_slack)
             .finish()
     }
 }
@@ -225,6 +239,8 @@ impl Default for CoreDomainConfig {
             browser_push_keys: BrowserPushKeys::Neither,
             tls_certificates: ou_admin::tls_certificates::TlsCertificateSettings::default(),
             call_voice_problems: Vec::new(),
+            open_source_deployment_webhook_url: None,
+            operator_slack: ou_notifications::operator_slack::OperatorSlackWebhooks::default(),
         }
     }
 }
@@ -6746,7 +6762,7 @@ impl GitHubAppConfig {
 /// The Enterprise Edition feature where a master admin points Help's items -
 /// Give feedback among them - at the server's own team (Node's
 /// `EnterpriseFeature.HelpAndSupport`, as a license names it).
-pub const HELP_AND_SUPPORT_FEATURE: &str = "help-and-support";
+pub use ou_db_pg::enterprise_features::HELP_AND_SUPPORT_FEATURE;
 
 /// Shared runtime state injected into all Wave 1 & Wave 2 Axum handlers.
 pub struct CoreDomainState {
@@ -6824,6 +6840,9 @@ pub struct CoreDomainState {
     /// How many codes a person may try, and ask for, for their notification methods
     /// (Node's `VerificationCodeRateLimit`): per method, per person and per client address.
     pub verification_rate_limit: Arc<VerificationCodeRateLimit>,
+    /// Public & team message rate limits (Node's `PublicMessageRateLimit`), including
+    /// per-project and global team invitation caps (`assert_project_may_invite`).
+    pub message_limits: Arc<MessageLimits>,
     /// How a request's client address is read (`TRUSTED_PROXY_HOPS`).
     pub client_ip: ClientIpResolver,
     /// The clouds a savings change is made in, and this OneUptime's own AWS identity
@@ -6850,6 +6869,9 @@ pub struct CoreDomainState {
     /// What the product feedback routes count in this process: each person's
     /// answers an hour, and how much Give feedback is emailed.
     pub product_feedback_limits: Arc<crate::product_feedback::ProductFeedbackLimits>,
+    /// Server-side PostHog analytics, `MarketingEvent` queue dispatch, and
+    /// Google Analytics Measurement Protocol (`#14695`, `#15568`).
+    pub saas_analytics: Arc<crate::saas_analytics::SaasAnalytics>,
 }
 
 impl std::fmt::Debug for CoreDomainState {
@@ -6902,6 +6924,11 @@ impl CoreDomainState {
                 Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
                 VerificationCodeRateLimitConfig::default(),
             )),
+            message_limits: Arc::new(MessageLimits::new(
+                Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
+                MessageLimitConfig::default(),
+                ClientIpResolver::default(),
+            )),
             client_ip: ClientIpResolver::default(),
             clouds: None,
             savings_mail: None,
@@ -6910,6 +6937,7 @@ impl CoreDomainState {
             mail: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             product_feedback_limits: Arc::default(),
+            saas_analytics: Arc::default(),
             clock,
             domain_verifier: Arc::new(InMemoryDomainVerifier::default()),
             custom_domains: None,
@@ -7068,6 +7096,11 @@ impl CoreDomainState {
                 Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
                 VerificationCodeRateLimitConfig::from_env(env),
             )),
+            message_limits: Arc::new(MessageLimits::new(
+                Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
+                MessageLimitConfig::from_env(env),
+                ClientIpResolver::from_env(env),
+            )),
             client_ip: ClientIpResolver::from_env(env),
             monitor_locks: cache,
             clouds,
@@ -7077,6 +7110,7 @@ impl CoreDomainState {
             mail: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             product_feedback_limits: Arc::default(),
+            saas_analytics: Arc::new(crate::saas_analytics::SaasAnalytics::from_env(env, false)),
         }
     }
 

@@ -37,6 +37,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::daily_limits::ProjectAiDailyLimit;
+use crate::governance::AiRunLimitSettings;
 use crate::tokens::AiTokenUsageSum;
 
 /// The AI columns of a project's row, as `AIService` and `AIBillingService` read them.
@@ -90,23 +91,6 @@ impl Default for ProjectAiRow {
     }
 }
 
-/// What a project set for each of its AI runs, as stored (Project's `aiRunMaxModelCalls`,
-/// `aiRunMaxToolCalls`, `aiRunMaxTokens`, `aiRunTimeLimitInMinutes` and
-/// `aiRunCommandTimeLimitInMinutes`): none set is none.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ProjectRunLimitSettings {
-    /// Its model calls per run.
-    pub max_model_calls: Option<i64>,
-    /// Its tool calls per run.
-    pub max_tool_calls: Option<i64>,
-    /// Its tokens per run.
-    pub max_tokens: Option<i64>,
-    /// Its Time Limit per Run, in minutes.
-    pub time_limit_in_minutes: Option<i64>,
-    /// Its Time Limit per Command of a code task, in minutes.
-    pub command_time_limit_in_minutes: Option<i64>,
-}
-
 /// A project owner user who receives billing and AI limit emails (`ProjectService.getOwners`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectOwnerRecipient {
@@ -150,7 +134,7 @@ pub trait ProjectAiStore: Send + Sync + fmt::Debug {
     async fn project_run_limit_settings(
         &self,
         _project_id: Uuid,
-    ) -> Result<Option<ProjectRunLimitSettings>, DbError> {
+    ) -> Result<Option<AiRunLimitSettings>, DbError> {
         Ok(None)
     }
 

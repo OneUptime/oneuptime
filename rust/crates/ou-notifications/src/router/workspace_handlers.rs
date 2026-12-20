@@ -36,10 +36,19 @@ use crate::chat_members::{
     member_in_project, member_in_workspace, read_as_member, ChatMember, ChatRecordKind,
     ChatRefusal, ChatWorkspace, TRY_AGAIN_MESSAGE,
 };
+use crate::operator_slack::{
+    ai_answer_feedback_text, is_teams_ai_feedback, post_operator_slack, read_teams_ai_feedback,
+    AiAnswerFeedbackNotice,
+};
 use crate::playbook_approval::{
     approve_some_card, approve_some_modal, is_approval_action, read_press_value,
     slack_ticked_fields, target_field, teams_ticked_fields, ApprovalAnswer, ApprovalPress,
     ApproveSomeForm, PressOutcome, PressedIn, SUBMIT_APPROVE_SOME,
+};
+use crate::remediation_approval::{
+    build_remediation_approval_card, build_remediation_approval_modal, decode_slack_modal_metadata,
+    is_remediation_action, parse_remediation_suggestion_id, RemediationApprovalDialog,
+    RemediationPress, RemediationPressOutcome, SUBMIT_APPROVE_REMEDIATION,
 };
 use crate::router::{answers, header_str, json_error, parse_form_params, NotificationRouterState};
 use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
@@ -312,6 +321,238 @@ async fn approve_some_submitted(
             (StatusCode::OK, Json(json!({ "response_action": "clear" }))).into_response()
         }
     }
+}
+
+/// What a press on an AI remediation fix's button came to, for Slack or Microsoft Teams to show.
+enum RemediationPressed {
+    Answer {
+        markdown: String,
+        project_id: Option<Uuid>,
+        user_id: Option<Uuid>,
+        log_button_action: Option<&'static str>,
+        incident_id: Option<Uuid>,
+        alert_id: Option<Uuid>,
+    },
+    Dialog {
+        project_id: Uuid,
+        dialog: RemediationApprovalDialog,
+    },
+}
+
+/// Logs a Slack button press on a remediation fix into `"WorkspaceNotificationLog"`
+/// (`SlackRemediationActions.logPress`).
+#[allow(clippy::too_many_arguments)]
+async fn log_remediation_button_press(
+    pool: &PgPool,
+    project_id: Uuid,
+    user_id: Uuid,
+    workspace_type: WorkspaceType,
+    channel_id: Option<&str>,
+    button_action: &str,
+    incident_id: Option<Uuid>,
+    alert_id: Option<Uuid>,
+) {
+    let now = Utc::now();
+    let _ = sqlx::query(
+        r#"INSERT INTO "WorkspaceNotificationLog"
+               ("_id", "createdAt", "updatedAt", "version", "projectId", "workspaceType",
+                "channelId", "userId", "actionType", "actionSummary", "status",
+                "incidentId", "alertId")
+           VALUES ($1, $2, $2, 1, $3, $4, $5, $6, 'ButtonPressed', $7, 'Success', $8, $9)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(now)
+    .bind(project_id)
+    .bind(workspace_type.as_str())
+    .bind(channel_id)
+    .bind(user_id)
+    .bind(button_action)
+    .bind(incident_id)
+    .bind(alert_id)
+    .execute(pool)
+    .await;
+}
+
+/// Handles a press of `ViewApproveRemediation`, `SubmitApproveRemediation`, or
+/// `DismissRemediation` from Slack or Microsoft Teams, verifying that the suggestion belongs to
+/// a project connected to `workspace` and resolving the acting OneUptime member.
+async fn press_remediation_approval(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    workspace: ChatWorkspace<'_>,
+    chat_user_id: &str,
+    action_id: &str,
+    value: &str,
+) -> RemediationPressed {
+    let answer_only = |markdown: String| RemediationPressed::Answer {
+        markdown,
+        project_id: None,
+        user_id: None,
+        log_button_action: None,
+        incident_id: None,
+        alert_id: None,
+    };
+
+    let Some(suggestion_id) = parse_remediation_suggestion_id(value) else {
+        return answer_only(
+            "This button does not name a fix OneUptime knows. Open the incident or alert in OneUptime instead.".to_owned(),
+        );
+    };
+
+    let projects = match connected_projects(pool, workspace).await {
+        Ok(projects) => projects,
+        Err(refusal) => return answer_only(refusal.text(workspace)),
+    };
+    if projects.is_empty() {
+        return answer_only(ChatRefusal::NotConnected.text(workspace));
+    }
+
+    let project_id: Option<Uuid> = match sqlx::query_scalar(
+        r#"SELECT "projectId" FROM "AutoRemediationSuggestion"
+           WHERE "_id" = $1 AND "projectId" = ANY($2) AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(suggestion_id)
+    .bind(&projects)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(found) => found,
+        Err(error) => {
+            tracing::warn!(%error, "Could not read remediation fix for chat press.");
+            return answer_only(TRY_AGAIN_MESSAGE.to_owned());
+        }
+    };
+
+    let Some(project_id) = project_id else {
+        // Still ask an unconnected chat user to connect rather than leaking fix existence.
+        if member_in_workspace(
+            pool,
+            state.auth_resolver.as_deref(),
+            workspace,
+            chat_user_id,
+        )
+        .await
+        .is_err()
+        {
+            return answer_only(ChatRefusal::NotConnected.text(workspace));
+        }
+        return answer_only(
+            "This fix is no longer in OneUptime. It may have been deleted.".to_owned(),
+        );
+    };
+
+    let member = match member_in_project(
+        pool,
+        state.auth_resolver.as_deref(),
+        workspace,
+        project_id,
+        chat_user_id,
+    )
+    .await
+    {
+        Ok(member) => member,
+        Err(refusal) => return answer_only(refusal.text(workspace)),
+    };
+
+    let Some(presses) = state.remediation_approvals.as_deref() else {
+        return answer_only(TRY_AGAIN_MESSAGE.to_owned());
+    };
+
+    let workspace_type = match workspace {
+        ChatWorkspace::Slack(_) => WorkspaceType::Slack,
+        ChatWorkspace::MicrosoftTeams(_) => WorkspaceType::MicrosoftTeams,
+    };
+
+    match presses
+        .press(RemediationPress {
+            member: &member,
+            action_id,
+            value,
+            workspace_type,
+        })
+        .await
+    {
+        RemediationPressOutcome::Dialog(dialog) => {
+            RemediationPressed::Dialog { project_id, dialog }
+        }
+        RemediationPressOutcome::Answer {
+            markdown,
+            log_button_action,
+            incident_id,
+            alert_id,
+            ..
+        } => RemediationPressed::Answer {
+            markdown,
+            project_id: Some(project_id),
+            user_id: Some(member.user_id),
+            log_button_action,
+            incident_id,
+            alert_id,
+        },
+    }
+}
+
+/// Handles a submitted Slack remediation approval modal (`SubmitApproveRemediation`).
+async fn remediation_approval_submitted(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    workspace: ChatWorkspace<'_>,
+    slack_user_id: &str,
+    payload: &Value,
+    slack: &SlackClient,
+) -> Response {
+    let raw_metadata = payload
+        .pointer("/view/private_metadata")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let meta = decode_slack_modal_metadata(raw_metadata);
+    let pressed = press_remediation_approval(
+        state,
+        pool,
+        workspace,
+        slack_user_id,
+        SUBMIT_APPROVE_REMEDIATION,
+        &meta.action_value,
+    )
+    .await;
+
+    if let RemediationPressed::Answer {
+        markdown,
+        project_id,
+        user_id,
+        log_button_action,
+        incident_id,
+        alert_id,
+    } = pressed
+    {
+        if let (Some(pid), Some(uid), Some(action)) = (project_id, user_id, log_button_action) {
+            log_remediation_button_press(
+                pool,
+                pid,
+                uid,
+                WorkspaceType::Slack,
+                meta.channel_id.as_deref(),
+                action,
+                incident_id,
+                alert_id,
+            )
+            .await;
+        }
+        if let Some(channel_id) = meta.channel_id.as_deref() {
+            let bot_token = match project_id {
+                Some(pid) => bot_token_of(state, pid, "Slack").await,
+                None => slack_bot_token_for_team(pool, state, workspace.id()).await,
+            };
+            if let Some(token) = bot_token {
+                let _ = slack
+                    .chat_post_ephemeral(&token, channel_id, slack_user_id, &markdown, None)
+                    .await;
+            }
+        }
+    }
+
+    (StatusCode::OK, Json(json!({ "response_action": "clear" }))).into_response()
 }
 
 /// Moves the record `record_id` as `mv` asks, as `member`: the state timeline row the
@@ -945,9 +1186,20 @@ pub(crate) async fn handle_slack_actions(
     let slack = slack_client_for_state(&state);
 
     if payload_type == "view_submission" {
-        if payload.pointer("/view/callback_id").and_then(Value::as_str) == Some(SUBMIT_APPROVE_SOME)
-        {
+        let callback_id = payload.pointer("/view/callback_id").and_then(Value::as_str);
+        if callback_id == Some(SUBMIT_APPROVE_SOME) {
             return approve_some_submitted(&state, pool, workspace, slack_user_id, &payload).await;
+        }
+        if callback_id == Some(SUBMIT_APPROVE_REMEDIATION) {
+            return remediation_approval_submitted(
+                &state,
+                pool,
+                workspace,
+                slack_user_id,
+                &payload,
+                &slack,
+            )
+            .await;
         }
         return note_form_submitted(&state, pool, service, workspace, slack_user_id, &payload)
             .await;
@@ -994,6 +1246,58 @@ pub(crate) async fn handle_slack_actions(
             .await
             {
                 message = Some(answer);
+                continue;
+            }
+            if is_remediation_action(action_id) {
+                let channel_id = payload.pointer("/channel/id").and_then(Value::as_str);
+                let thread_ts = payload
+                    .pointer("/message/thread_ts")
+                    .and_then(Value::as_str);
+                let pressed = press_remediation_approval(
+                    &state,
+                    pool,
+                    workspace,
+                    slack_user_id,
+                    action_id,
+                    action_val,
+                )
+                .await;
+                match pressed {
+                    RemediationPressed::Answer {
+                        markdown,
+                        project_id,
+                        user_id,
+                        log_button_action,
+                        incident_id,
+                        alert_id,
+                    } => {
+                        if let (Some(pid), Some(uid), Some(action)) =
+                            (project_id, user_id, log_button_action)
+                        {
+                            log_remediation_button_press(
+                                pool,
+                                pid,
+                                uid,
+                                WorkspaceType::Slack,
+                                channel_id,
+                                action,
+                                incident_id,
+                                alert_id,
+                            )
+                            .await;
+                        }
+                        message = Some(markdown);
+                    }
+                    RemediationPressed::Dialog { project_id, dialog } => {
+                        if let (Some(trigger), Some(bot_token)) =
+                            (trigger_id, bot_token_of(&state, project_id, "Slack").await)
+                        {
+                            let view =
+                                build_remediation_approval_modal(&dialog, channel_id, thread_ts);
+                            let _ = slack.views_open(&bot_token, trigger, &view).await;
+                        }
+                    }
+                }
                 continue;
             }
             if is_approval_action(action_id) {
@@ -1649,6 +1953,21 @@ async fn answer_teams_press(
         .or_else(|| press.get("value"))
         .and_then(Value::as_str)
         .unwrap_or("");
+    if is_remediation_action(action_id) {
+        let pressed = press_remediation_approval(
+            state,
+            pool,
+            workspace,
+            teams_user_id,
+            action_id,
+            action_val,
+        )
+        .await;
+        return match pressed {
+            RemediationPressed::Answer { markdown, .. } => teams_text_card(&markdown),
+            RemediationPressed::Dialog { dialog, .. } => build_remediation_approval_card(&dialog),
+        };
+    }
     if is_approval_action(action_id) {
         let pressed = press_playbook_approval(
             state,
@@ -1840,6 +2159,11 @@ pub(crate) async fn handle_microsoft_bot_messages(
         }
     };
 
+    if is_teams_ai_feedback(&activity) {
+        handle_teams_ai_feedback(&state, &activity).await;
+        return (StatusCode::OK, Json(json!({}))).into_response();
+    }
+
     let Some((pool, service)) = database_of(&state) else {
         return (
             StatusCode::OK,
@@ -1945,10 +2269,30 @@ pub(crate) async fn handle_microsoft_bot_messages(
             // An Adaptive Card's Action.Submit: a press of the card's button, answered in the
             // conversation, as Node routed it to the invoke handler.
             if let Some(press) = teams_press_of(&activity) {
+                let action_id = teams_action_of(press).unwrap_or("");
                 let card =
                     answer_teams_press(&state, pool, service, workspace, teams_user_id, press)
                         .await;
                 reply_in_teams(&state, service_url, conversation_id, &card).await;
+                // Remove submitted remediation approval card best-effort so nobody presses it again.
+                if action_id == SUBMIT_APPROVE_REMEDIATION {
+                    if let (Some(reply_to_id), Some(teams)) = (
+                        activity
+                            .get("replyToId")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty()),
+                        state.teams_client.as_deref(),
+                    ) {
+                        if let (Ok(surl), Some(token)) = (
+                            teams.service_url_of(service_url),
+                            teams_reply_token(&state, teams).await,
+                        ) {
+                            let _ = teams
+                                .delete_activity(&surl, conversation_id, reply_to_id, &token)
+                                .await;
+                        }
+                    }
+                }
             }
         }
         "message" => {
@@ -2030,6 +2374,71 @@ pub(crate) async fn handle_microsoft_bot_messages(
         Json(json!({ "ok": true, "service_url": claims.service_url })),
     )
         .into_response()
+}
+
+/// Reports Microsoft Teams 👍/👎 AI answer feedback to `NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK`
+/// (`MicrosoftTeamsAiAnswer.handleFeedback`, #14691). Never fails the invoke.
+async fn handle_teams_ai_feedback(state: &NotificationRouterState, activity: &Value) {
+    let Some(feedback) = read_teams_ai_feedback(activity) else {
+        tracing::debug!("A Microsoft Teams feedback invoke named no reaction; nothing to report.");
+        return;
+    };
+    let Some(webhook_url) = state
+        .notification_slack_webhook_on_ai_feedback
+        .as_deref()
+        .filter(|url| !url.trim().is_empty())
+    else {
+        tracing::debug!(
+            "Feedback on a OneUptime AI answer in Microsoft Teams: NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK is not set, so the operator is not told."
+        );
+        return;
+    };
+
+    let mut project_id: Option<String> = None;
+    let mut project_name: Option<String> = None;
+    if !feedback.tenant_id.is_empty() {
+        if let Some((pool, _)) = database_of(state) {
+            let workspace = ChatWorkspace::MicrosoftTeams(&feedback.tenant_id);
+            if let Some(pid) = connected_projects(pool, workspace)
+                .await
+                .ok()
+                .and_then(|projects| projects.first().copied())
+            {
+                project_id = Some(pid.to_string());
+                project_name = sqlx::query_scalar(
+                    r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(pid)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten();
+            }
+        }
+    }
+
+    let text = ai_answer_feedback_text(&AiAnswerFeedbackNotice {
+        chat: "Microsoft Teams".to_owned(),
+        reaction: feedback.reaction,
+        feedback: feedback.text,
+        project_id: project_id.clone(),
+        project_name,
+        conversation_type: (!feedback.conversation_type.is_empty())
+            .then_some(feedback.conversation_type),
+        user_name: (!feedback.user_name.is_empty()).then_some(feedback.user_name),
+        message_id: (!feedback.message_id.is_empty()).then_some(feedback.message_id),
+    });
+
+    let client = state.slack_client.as_deref().cloned().unwrap_or_default();
+    post_operator_slack(
+        &client,
+        webhook_url,
+        &text,
+        "feedback on an AI answer",
+        project_id.as_deref(),
+        None,
+    )
+    .await;
 }
 
 #[cfg(test)]

@@ -14,6 +14,8 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
+use ou_auth::message_limits::{MessageKind, MessageLimitConfig, MessageLimits};
+use ou_base_api::session_token::is_valid_email;
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_config::EnvSource;
 use ou_security::{
@@ -2199,6 +2201,7 @@ pub struct LicenseServerRateLimiter {
     store: Arc<dyn RateLimitStore>,
     configs: [LicenseServerRateLimitConfig; 3],
     client_ip: ClientIpResolver,
+    message_limits: MessageLimits,
 }
 
 impl fmt::Debug for LicenseServerRateLimiter {
@@ -2229,14 +2232,22 @@ impl LicenseServerRateLimiter {
         B: CacheBackend + DistributedLock + 'static,
     {
         let config = |bucket| LicenseServerRateLimitConfig::from_env(bucket, env);
+        let store: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(backend));
+        let client_ip = ClientIpResolver::from_env(env);
+        let message_limits = MessageLimits::new(
+            Arc::clone(&store),
+            MessageLimitConfig::from_env(env),
+            ClientIpResolver::from_env(env),
+        );
         Self {
-            store: Arc::new(CacheRateLimitStore::new(backend)),
+            store,
             configs: [
                 config(LicenseServerRateLimitBucket::Validate),
                 config(LicenseServerRateLimitBucket::ReportUserCount),
                 config(LicenseServerRateLimitBucket::LicensePage),
             ],
-            client_ip: ClientIpResolver::from_env(env),
+            client_ip,
+            message_limits,
         }
     }
 
@@ -2247,6 +2258,11 @@ impl LicenseServerRateLimiter {
             window_seconds: window_secs.max(1),
             ..bucket.default_config()
         };
+        let message_limits = MessageLimits::new(
+            Arc::clone(&store),
+            MessageLimitConfig::default(),
+            ClientIpResolver::default(),
+        );
         Self {
             store,
             configs: [
@@ -2255,6 +2271,7 @@ impl LicenseServerRateLimiter {
                 config(LicenseServerRateLimitBucket::LicensePage),
             ],
             client_ip: ClientIpResolver::default(),
+            message_limits,
         }
     }
 
@@ -2346,6 +2363,34 @@ impl LicenseServerRateLimiter {
             }
             Err(_) => RateLimitDecision::CounterUnavailable,
         }
+    }
+
+    /// Counts a request to email a fresh Enterprise license page link to `email`
+    /// under Node's `PublicMessageRateLimit` (`EnterpriseLicensePageLink`: 20 per IP
+    /// per 15 min, 5 per email address per hour), returning Node's 429 + `Retry-After`
+    /// response when over either limit.
+    pub(crate) async fn license_page_link_email_refusal(
+        &self,
+        headers: &HeaderMap,
+        peer: Option<IpAddr>,
+        email: &str,
+    ) -> Option<Response> {
+        let client = self.client_ip.resolve(headers, peer).map_or_else(
+            || "unknown".to_string(),
+            |ip| sanitize_key_segment(&ip, false),
+        );
+        let Err(error) = self
+            .message_limits
+            .assert_may_send(&client, MessageKind::EnterpriseLicensePageLink, email)
+            .await
+        else {
+            return None;
+        };
+        let mut response = error.into_response();
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        Some(response)
     }
 }
 
@@ -3145,7 +3190,6 @@ async fn license_page_offline_token(
 
 #[derive(Debug, Deserialize)]
 struct RequestLinkBody {
-    #[allow(dead_code)]
     email: String,
 }
 
@@ -3153,7 +3197,7 @@ async fn license_page_request_link(
     State(state): State<Arc<LicenseApiState>>,
     headers: HeaderMap,
     ClientPeer(peer): ClientPeer,
-    Json(_body): Json<RequestLinkBody>,
+    Json(body): Json<RequestLinkBody>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
@@ -3168,6 +3212,16 @@ async fn license_page_request_link(
     .await
     {
         return refusal;
+    }
+    let email = body.email.trim().to_ascii_lowercase();
+    if is_valid_email(&email) {
+        if let Some(refusal) = state
+            .rate_limiter
+            .license_page_link_email_refusal(&headers, peer, &email)
+            .await
+        {
+            return refusal;
+        }
     }
     // Always respond identically regardless of email presence (anti-enumeration).
     no_store_json(

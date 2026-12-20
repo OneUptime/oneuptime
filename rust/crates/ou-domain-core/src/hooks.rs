@@ -17,6 +17,9 @@ use crate::monitors_probes::{
     KEPT_STATUS_HISTORY_DAYS, MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE,
     MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
 };
+use crate::saas_analytics::{
+    register_product_analytics_hooks, AttributionRow, SaasAnalytics, SubscriptionStartedInput,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_auth::crypto_tokens::TokenSigningKey;
@@ -24,6 +27,8 @@ use ou_auth::default_notification_settings::seed_default_notification_settings_v
 use ou_auth::invitation_sso_sign_in::{
     sign_expiring_invitation_token, INVITATION_SSO_SIGN_IN_EXPIRY_DAYS,
 };
+use ou_auth::message_limits::{InvitationPermit, MessageLimits};
+use ou_auth::AuthError;
 use ou_billing::{
     BillingError, BillingProvider, BillingService, BillingSettings, MeteredPlanPrice,
     MeteredPlanReportOptions, NewCustomer, ProductType, ServerMeteredPlan, SubscribeToPlan,
@@ -36,9 +41,9 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::relation_id;
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CarryForward, CreateBy, DbError,
-    DeleteBy, FindBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate,
-    OnDelete, OnFind, OnUpdate, PermissionRefreshRelay, PermissionRefresher, PgHookRegistry, PgRow,
-    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
+    DeleteBy, FailedStatement, FindBy, HookContext, HookRegistryError, InteractionProps,
+    ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PermissionRefreshRelay, PermissionRefresher,
+    PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
 };
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_senders::{send_team_member_invitation, TeamInvitationEmail};
@@ -48,6 +53,9 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::operator_slack::{
+    OperatorSlackWebhooks, ProjectCreatedNotice, ProjectDeletedNotice,
+};
 use ou_notifications::smtp_egress::EgressPolicy;
 use ou_security::malware_scan::MalwareScanner;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
@@ -180,6 +188,12 @@ pub struct ProjectBillingConfig {
     pub billing_provider: Option<Arc<dyn BillingProvider>>,
     /// Shared cache backend (Valkey or single-node local cache).
     pub cache: Option<Arc<dyn CacheBackend>>,
+    /// Optional PostgreSQL pool for background analytics / marketing event enqueueing.
+    pub pool: Option<PgPool>,
+    /// Server-side product analytics & outbound marketing event facade (`#14695`, `#15568`).
+    pub saas_analytics: Arc<SaasAnalytics>,
+    /// Operator Slack incoming webhooks (`NOTIFICATION_SLACK_WEBHOOK_ON_*`, #14691).
+    pub operator_slack: OperatorSlackWebhooks,
 }
 
 impl std::fmt::Debug for ProjectBillingConfig {
@@ -190,6 +204,8 @@ impl std::fmt::Debug for ProjectBillingConfig {
             .field("plans_count", &self.subscription_plans.plans().len())
             .field("has_billing_provider", &self.billing_provider.is_some())
             .field("has_cache", &self.cache.is_some())
+            .field("has_pool", &self.pool.is_some())
+            .field("operator_slack", &self.operator_slack)
             .finish()
     }
 }
@@ -220,6 +236,28 @@ pub fn register_model_hooks_with_billing(
     access_changes: AccessChangeRelay,
     billing: ProjectBillingConfig,
 ) -> Result<(), HookRegistryError> {
+    register_model_hooks_with_billing_and_limits(
+        registry,
+        permissions,
+        access_changes,
+        billing,
+        None,
+    )
+}
+
+/// Same as [`register_model_hooks_with_billing`], also wiring `message_limits`
+/// so `TeamMember` creates enforce Node's per-project and global invitation
+/// rate limits (`PublicMessageRateLimit.assertTeamMaySend`).
+pub fn register_model_hooks_with_billing_and_limits(
+    registry: &mut PgHookRegistry,
+    permissions: PermissionRefreshRelay,
+    access_changes: AccessChangeRelay,
+    billing: ProjectBillingConfig,
+    message_limits: Option<Arc<MessageLimits>>,
+) -> Result<(), HookRegistryError> {
+    let analytics_pool = billing.pool.clone();
+    let saas_analytics = Arc::clone(&billing.saas_analytics);
+    let operator_slack = billing.operator_slack.clone();
     registry.register("File", Arc::new(FileHooks::from_process_env()))?;
     registry.register(
         "Project",
@@ -235,11 +273,15 @@ pub fn register_model_hooks_with_billing(
         Arc::new(MonitorStatusTimelineHooks),
     )?;
     registry.register_additional("MonitorTemplate", Arc::new(MonitorTemplateHooks))?;
-    registry.register_additional("User", Arc::new(AccountEmailHooks::default()))?;
-    registry.register(
-        "TeamMember",
-        Arc::new(TeamMemberHooks::default().with_permissions(permissions.clone())),
+    registry.register_additional(
+        "User",
+        Arc::new(AccountEmailHooks::default().with_operator_slack(operator_slack)),
     )?;
+    let mut team_member_hooks = TeamMemberHooks::default().with_permissions(permissions.clone());
+    if let Some(limits) = message_limits {
+        team_member_hooks = team_member_hooks.with_message_limits(limits);
+    }
+    registry.register("TeamMember", Arc::new(team_member_hooks))?;
     registry.register(
         "TeamPermission",
         Arc::new(TeamPermissionHooks::new(permissions)),
@@ -263,6 +305,7 @@ pub fn register_model_hooks_with_billing(
     // delete-guard, cascade, and icon-publishing hooks on top via `register_additional`.
     crate::cloud_parity::register_connection_and_credential_hooks(registry)?;
     register_delete_and_media_hooks(registry)?;
+    register_product_analytics_hooks(registry, analytics_pool, saas_analytics)?;
     Ok(())
 }
 
@@ -399,8 +442,11 @@ pub struct ProjectHooks {
     subscription_plans: SubscriptionPlans,
     billing_provider: Option<Arc<dyn BillingProvider>>,
     cache: Option<Arc<dyn CacheBackend>>,
+    pool: Option<PgPool>,
+    saas_analytics: Arc<SaasAnalytics>,
     permissions: PermissionRefreshRelay,
     access_changes: AccessChangeRelay,
+    operator_slack: OperatorSlackWebhooks,
 }
 
 impl std::fmt::Debug for ProjectHooks {
@@ -411,6 +457,7 @@ impl std::fmt::Debug for ProjectHooks {
             .field("plans_count", &self.subscription_plans.plans().len())
             .field("has_billing_provider", &self.billing_provider.is_some())
             .field("has_cache", &self.cache.is_some())
+            .field("operator_slack", &self.operator_slack)
             .finish()
     }
 }
@@ -433,6 +480,9 @@ impl ProjectHooks {
             subscription_plans: SubscriptionPlans::default(),
             billing_provider,
             cache,
+            pool: None,
+            saas_analytics: Arc::new(SaasAnalytics::default()),
+            operator_slack: OperatorSlackWebhooks::default(),
         })
     }
 
@@ -445,9 +495,19 @@ impl ProjectHooks {
             subscription_plans: config.subscription_plans,
             billing_provider: config.billing_provider,
             cache: config.cache,
+            pool: config.pool,
+            saas_analytics: config.saas_analytics,
             permissions: PermissionRefreshRelay::new(),
             access_changes: AccessChangeRelay::new(),
+            operator_slack: config.operator_slack,
         }
+    }
+
+    /// Wires operator Slack webhooks (`NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT`,
+    /// `NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT`, #14691).
+    pub fn with_operator_slack(mut self, operator_slack: OperatorSlackWebhooks) -> Self {
+        self.operator_slack = operator_slack;
+        self
     }
 
     /// Attaches a `PermissionRefreshRelay` so new project creators immediately see
@@ -470,14 +530,10 @@ impl ProjectHooks {
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) {
-        if !self.billing_enabled {
-            return;
-        }
-        let Some(provider) = self.billing_provider.as_ref() else {
-            return;
-        };
-        let Some(DeletedProjectBillingCarry(snapshots)) =
-            on_delete.carry_forward.take::<DeletedProjectBillingCarry>()
+        let Some(DeletedProjectBillingCarry {
+            snapshots,
+            deletion_reason,
+        }) = on_delete.carry_forward.take::<DeletedProjectBillingCarry>()
         else {
             return;
         };
@@ -485,10 +541,54 @@ impl ProjectHooks {
             .iter()
             .map(|id| id.to_string().to_ascii_lowercase())
             .collect();
+        let notify_slack = self.operator_slack.on_deleted_project.is_some();
+        let provider = self
+            .billing_enabled
+            .then_some(self.billing_provider.as_ref())
+            .flatten();
+
         for snapshot in snapshots {
             if !deleted_set.contains(&snapshot.id.to_ascii_lowercase()) {
                 continue;
             }
+            if notify_slack {
+                // Read subscription status BEFORE cancelling so Slack sees what the customer was
+                // paying for (`ProjectService.sendProjectDeletedSlackNotification`, #14691).
+                let mut subscription_status = snapshot.subscription_status.clone();
+                if let (Some(provider), Some(sub_id)) =
+                    (provider, snapshot.subscription_id.as_deref())
+                {
+                    match provider.get_subscription_status(sub_id).await {
+                        Ok(status) => {
+                            let s = status.as_str();
+                            if !s.is_empty() {
+                                subscription_status = Some(s.to_owned());
+                            }
+                        }
+                        Err(err) => {
+                            warn!(
+                                project_id = %snapshot.id,
+                                error = %err,
+                                "Could not read the subscription status of deleted project for its Slack message"
+                            );
+                        }
+                    }
+                }
+                self.operator_slack
+                    .notify_project_deleted(&ProjectDeletedNotice {
+                        project_id: Some(snapshot.id.clone()),
+                        project_name: snapshot.name.clone(),
+                        created_at: snapshot.created_at,
+                        plan_name: snapshot.plan_name.clone(),
+                        subscription_status,
+                        created_by_name: snapshot.created_by_name.clone(),
+                        created_by_email: snapshot.created_by_email.clone(),
+                        deletion_reason: deletion_reason.clone(),
+                    });
+            }
+            let Some(provider) = provider else {
+                continue;
+            };
             if let Some(sub_id) = snapshot.subscription_id.as_deref() {
                 if let Err(err) = provider.cancel_subscription(sub_id).await {
                     warn!(
@@ -539,12 +639,21 @@ impl ServerMeteredPlan for InitialMeteredPlan {
 #[derive(Debug, Clone)]
 struct DeletedProjectBillingSnapshot {
     id: String,
+    name: Option<String>,
+    created_at: Option<DateTime<Utc>>,
+    plan_name: Option<String>,
     subscription_id: Option<String>,
     metered_subscription_id: Option<String>,
+    subscription_status: Option<String>,
+    created_by_name: Option<String>,
+    created_by_email: Option<String>,
 }
 
 #[derive(Debug)]
-struct DeletedProjectBillingCarry(Vec<DeletedProjectBillingSnapshot>);
+struct DeletedProjectBillingCarry {
+    snapshots: Vec<DeletedProjectBillingSnapshot>,
+    deletion_reason: Option<String>,
+}
 
 fn billing_error_to_db_error(err: BillingError) -> DbError {
     match err {
@@ -1442,11 +1551,32 @@ impl ModelHooks for ProjectHooks {
                     "planName".to_string(),
                     Value::String(plan.name().to_string()),
                 );
-                if let Some(email) = owner_email {
+                if let Some(email) = owner_email.clone() {
                     created.insert("createdOwnerEmail".to_string(), Value::String(email));
                 }
                 if let Some(name) = owner_name {
                     created.insert("createdOwnerName".to_string(), Value::String(name));
+                }
+
+                if let Some(email) = owner_email.as_deref() {
+                    let created_at = read_text_field(&created, "createdAt")
+                        .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                        .map(|dt| dt.with_timezone(&Utc))
+                        .unwrap_or_else(Utc::now);
+                    let attribution = AttributionRow::from_pg_row(&created);
+                    self.saas_analytics.on_subscription_started(
+                        self.pool.as_ref().or(ctx.service.primary_pool()),
+                        SubscriptionStartedInput {
+                            project_id: project_id_str,
+                            owner_email: email,
+                            plan,
+                            plan_id: plan_id_str,
+                            seats: 1,
+                            trial_ends_at: subscription.trial_ends_at,
+                            created_at,
+                            attribution: &attribution,
+                        },
+                    );
                 }
             }
         }
@@ -1476,13 +1606,10 @@ impl ModelHooks for ProjectHooks {
                 created.insert(k, v);
             }
         }
-        if let (Some(project_id), Some(creator_id)) = (project_id, creator_id) {
-            if let Err(err) = seed_default_notification_settings_via_service(
-                ctx.service,
-                &project_id,
-                &creator_id,
-            )
-            .await
+        if let (Some(ref project_id), Some(ref creator_id)) = (&project_id, &creator_id) {
+            if let Err(err) =
+                seed_default_notification_settings_via_service(ctx.service, project_id, creator_id)
+                    .await
             {
                 warn!(
                     project_id = %project_id,
@@ -1492,22 +1619,84 @@ impl ModelHooks for ProjectHooks {
                 );
             }
         }
+        if let (Some(project_id_str), Some(owner_email)) = (
+            project_id.as_deref(),
+            read_text_field(&created, "createdOwnerEmail"),
+        ) {
+            let plan_name = read_text_field(&created, "planName").unwrap_or_default();
+            let attribution = AttributionRow::from_pg_row(&created);
+            self.saas_analytics.on_project_created(
+                project_id_str,
+                &owner_email,
+                &plan_name,
+                &attribution,
+            );
+        }
+        if self.operator_slack.on_created_project.is_some() {
+            let mut owner_name = read_text_field(&created, "createdOwnerName");
+            let mut owner_email = read_text_field(&created, "createdOwnerEmail");
+            let owner_user_id =
+                creator_id
+                    .as_deref()
+                    .or(on_create.create_by.props.user_id.as_deref());
+            if let (true, Some(uid), Some(user_table)) = (
+                owner_name.is_none() || owner_email.is_none(),
+                owner_user_id,
+                find_table("User"),
+            ) {
+                if let Ok(user_uuid) = Uuid::parse_str(uid) {
+                    let mut uselect = Map::new();
+                    uselect.insert("email".to_string(), Value::Bool(true));
+                    uselect.insert("name".to_string(), Value::Bool(true));
+                    if let Ok(Some(user_row)) = ctx
+                        .service
+                        .find_one_by_id(user_table, user_uuid, Some(&uselect), &root_no_hooks())
+                        .await
+                    {
+                        if owner_name.is_none() {
+                            owner_name = read_text_field(&user_row, "name");
+                        }
+                        if owner_email.is_none() {
+                            owner_email = read_text_field(&user_row, "email");
+                        }
+                    }
+                }
+            }
+            self.operator_slack
+                .notify_project_created(&ProjectCreatedNotice {
+                    project_id: project_id.clone(),
+                    project_name: read_text_field(&created, "name"),
+                    created_owner_name: owner_name,
+                    created_owner_email: owner_email,
+                    plan_name: read_text_field(&created, "planName"),
+                    subscription_status: read_text_field(
+                        &created,
+                        "paymentProviderSubscriptionStatus",
+                    ),
+                    is_billing_enabled: self.billing_enabled,
+                });
+        }
         Ok(created)
     }
 
-    /// Snapshots subscription IDs on projects about to be deleted so
-    /// [`Self::on_delete_success`] can cancel their Stripe subscriptions
+    /// Snapshots subscription IDs and project metadata on projects about to be deleted so
+    /// [`Self::on_delete_success`] can notify Slack and cancel their Stripe subscriptions
     /// (`ProjectService.onBeforeDelete`).
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
         mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        if !self.billing_enabled || self.billing_provider.is_none() {
+        let needs_billing = self.billing_enabled && self.billing_provider.is_some();
+        let needs_slack = self.operator_slack.on_deleted_project.is_some();
+        if !needs_billing && !needs_slack {
             return Ok(OnDelete::new(delete_by));
         }
         let select: Map<String, Value> = [
             ("_id".to_string(), Value::Bool(true)),
+            ("name".to_string(), Value::Bool(true)),
+            ("createdAt".to_string(), Value::Bool(true)),
+            ("planName".to_string(), Value::Bool(true)),
             (
                 "paymentProviderSubscriptionId".to_string(),
                 Value::Bool(true),
@@ -1516,6 +1705,13 @@ impl ModelHooks for ProjectHooks {
                 "paymentProviderMeteredSubscriptionId".to_string(),
                 Value::Bool(true),
             ),
+            (
+                "paymentProviderSubscriptionStatus".to_string(),
+                Value::Bool(true),
+            ),
+            ("createdByUserId".to_string(), Value::Bool(true)),
+            ("createdOwnerName".to_string(), Value::Bool(true)),
+            ("createdOwnerEmail".to_string(), Value::Bool(true)),
         ]
         .into_iter()
         .collect();
@@ -1523,29 +1719,83 @@ impl ModelHooks for ProjectHooks {
             .service
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
-        let snapshots: Vec<DeletedProjectBillingSnapshot> = rows
-            .into_iter()
-            .filter_map(|row| {
-                let id = row.get("_id").and_then(ou_db_pg::relation_id::read)?;
-                let subscription_id = read_text_field(&row, "paymentProviderSubscriptionId");
-                let metered_subscription_id =
-                    read_text_field(&row, "paymentProviderMeteredSubscriptionId");
-                if subscription_id.is_none() && metered_subscription_id.is_none() {
-                    return None;
-                }
-                Some(DeletedProjectBillingSnapshot {
-                    id,
-                    subscription_id,
-                    metered_subscription_id,
-                })
+        let deletion_reason: Option<String> = delete_by
+            .misc_data_props
+            .get("deletionReason")
+            .and_then(Value::as_str)
+            .map(|s| {
+                s.replace('\0', "")
+                    .trim()
+                    .chars()
+                    .take(5_000)
+                    .collect::<String>()
             })
-            .collect();
+            .filter(|s| !s.is_empty());
+        let user_table = find_table("User");
+        let mut snapshots = Vec::new();
+        for row in rows {
+            let Some(id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
+                continue;
+            };
+            let subscription_id = read_text_field(&row, "paymentProviderSubscriptionId");
+            let metered_subscription_id =
+                read_text_field(&row, "paymentProviderMeteredSubscriptionId");
+            if !needs_slack && subscription_id.is_none() && metered_subscription_id.is_none() {
+                continue;
+            }
+            let created_at = row
+                .get("createdAt")
+                .and_then(Value::as_str)
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.with_timezone(&Utc));
+            let mut created_by_name = read_text_field(&row, "createdOwnerName");
+            let mut created_by_email = read_text_field(&row, "createdOwnerEmail");
+            if needs_slack {
+                if let (Some(uid), Some(user_table)) = (
+                    row.get("createdByUserId")
+                        .and_then(ou_db_pg::relation_id::read),
+                    user_table,
+                ) {
+                    if let Ok(user_uuid) = Uuid::parse_str(&uid) {
+                        let mut uselect = Map::new();
+                        uselect.insert("name".to_string(), Value::Bool(true));
+                        uselect.insert("email".to_string(), Value::Bool(true));
+                        if let Ok(Some(user_row)) = ctx
+                            .service
+                            .find_one_by_id(user_table, user_uuid, Some(&uselect), &root_no_hooks())
+                            .await
+                        {
+                            if let Some(name) = read_text_field(&user_row, "name") {
+                                created_by_name = Some(name);
+                            }
+                            if let Some(email) = read_text_field(&user_row, "email") {
+                                created_by_email = Some(email);
+                            }
+                        }
+                    }
+                }
+            }
+            snapshots.push(DeletedProjectBillingSnapshot {
+                id,
+                name: read_text_field(&row, "name"),
+                created_at,
+                plan_name: read_text_field(&row, "planName"),
+                subscription_id,
+                metered_subscription_id,
+                subscription_status: read_text_field(&row, "paymentProviderSubscriptionStatus"),
+                created_by_name,
+                created_by_email,
+            });
+        }
         if snapshots.is_empty() {
             Ok(OnDelete::new(delete_by))
         } else {
             Ok(OnDelete::with_carry_forward(
                 delete_by,
-                CarryForward::new(DeletedProjectBillingCarry(snapshots)),
+                CarryForward::new(DeletedProjectBillingCarry {
+                    snapshots,
+                    deletion_reason,
+                }),
             ))
         }
     }
@@ -2138,6 +2388,7 @@ pub struct TeamMemberHooks {
     billing_enabled: Option<bool>,
     permissions: PermissionRefreshRelay,
     mail_service: Option<Arc<MailService>>,
+    message_limits: Option<Arc<MessageLimits>>,
 }
 
 impl TeamMemberHooks {
@@ -2147,6 +2398,7 @@ impl TeamMemberHooks {
             billing_enabled: Some(billing_enabled),
             permissions: PermissionRefreshRelay::new(),
             mail_service: None,
+            message_limits: None,
         }
     }
 
@@ -2162,6 +2414,26 @@ impl TeamMemberHooks {
     pub fn with_mail_service(mut self, mail_service: Arc<MailService>) -> Self {
         self.mail_service = Some(mail_service);
         self
+    }
+
+    /// Enforces Node's per-project and global invitation limits (`assertTeamMaySend`)
+    /// before creating a pending membership that will email an invitee.
+    pub fn with_message_limits(mut self, message_limits: Arc<MessageLimits>) -> Self {
+        self.message_limits = Some(message_limits);
+        self
+    }
+}
+
+struct TeamMemberCreateCarry {
+    permit: Option<InvitationPermit>,
+}
+
+fn invitation_limit_refusal(error: AuthError) -> DbError {
+    match error {
+        AuthError::Thrown { error, .. } => invitation_limit_refusal(*error),
+        AuthError::TooManyRequests(message) => DbError::TooManyRequests(message),
+        AuthError::ServiceUnavailable(message) => DbError::ServiceUnavailable(message),
+        other => DbError::BadData(other.to_string()),
     }
 }
 
@@ -2477,6 +2749,7 @@ impl ModelHooks for TeamMemberHooks {
 
         // Look up existing user by email BEFORE seat-limit checks (so refused invites
         // never leave an orphan User row behind, matching `TeamMemberService.onBeforeCreate`).
+        let mut invitation_address = invited_email.clone();
         if target_user_id.is_none() {
             if let Some(ref email) = invited_email {
                 if let Some(user_table) = find_table("User") {
@@ -2502,6 +2775,24 @@ impl ModelHooks for TeamMemberHooks {
                         .next()
                     {
                         target_user_id = user_row.get("_id").and_then(ou_db_pg::relation_id::read);
+                    }
+                }
+            }
+        } else if invitation_address.is_none() {
+            // A person picked by id is counted by their account's address, the same way.
+            if let (Some(uid_str), Some(user_table)) =
+                (target_user_id.as_deref(), find_table("User"))
+            {
+                if let Ok(uid) = Uuid::parse_str(uid_str) {
+                    let mut uselect = Map::new();
+                    uselect.insert("email".to_string(), Value::Bool(true));
+                    if let Ok(Some(user_row)) = ctx
+                        .service
+                        .find_one_by_id(user_table, uid, Some(&uselect), &InteractionProps::root())
+                        .await
+                    {
+                        invitation_address = extract_wrapped_text(user_row.get("email"))
+                            .map(|e| e.to_ascii_lowercase());
                     }
                 }
             }
@@ -2607,61 +2898,7 @@ impl ModelHooks for TeamMemberHooks {
             }
         }
 
-        // Create a placeholder User account if invited by email and no account exists yet.
-        if target_user_id.is_none() {
-            if let Some(ref email) = invited_email {
-                if let Some(user_table) = find_table("User") {
-                    let mut user_data = Map::new();
-                    user_data.insert("email".to_string(), Value::String(email.clone()));
-                    user_data.insert("isEmailVerified".to_string(), Value::Bool(false));
-                    user_data.insert("isMasterAdmin".to_string(), Value::Bool(false));
-                    if let Some(ref name) = invited_name {
-                        user_data.insert("name".to_string(), Value::String(name.clone()));
-                    }
-                    let slug_base: String = invited_name
-                        .as_deref()
-                        .unwrap_or_else(|| email.split('@').next().unwrap_or("user"))
-                        .chars()
-                        .map(|c| {
-                            if c.is_ascii_alphanumeric() {
-                                c.to_ascii_lowercase()
-                            } else {
-                                '-'
-                            }
-                        })
-                        .collect::<String>()
-                        .trim_matches('-')
-                        .to_string();
-                    let rand_suffix = Uuid::new_v4().simple().to_string();
-                    let slug = if slug_base.is_empty() {
-                        format!("user-{}", &rand_suffix[..10])
-                    } else {
-                        format!("{slug_base}-{}", &rand_suffix[..10])
-                    };
-                    user_data.insert("slug".to_string(), Value::String(slug));
-                    let created_user = ctx
-                        .service
-                        .create_with(
-                            user_table,
-                            CreateBy::new(user_data, InteractionProps::root()),
-                        )
-                        .await?
-                        .record;
-                    target_user_id = created_user
-                        .get("_id")
-                        .and_then(ou_db_pg::relation_id::read);
-                }
-            }
-        }
-
-        if let Some(ref uid) = target_user_id {
-            create_by
-                .data
-                .insert("userId".to_string(), Value::String(uid.clone()));
-            create_by.data.remove("user");
-        }
-
-        // Reject duplicate (userId, teamId) membership.
+        // Reject duplicate (userId, teamId) membership BEFORE counting or creating a user.
         if let (Some(ref uid), Some(ref tid)) = (&target_user_id, &team_id) {
             let mut dup_q = Map::new();
             dup_q.insert("userId".to_string(), Value::String(uid.clone()));
@@ -2726,6 +2963,91 @@ impl ModelHooks for TeamMemberHooks {
             }
         }
 
+        // Count the invitation BEFORE creating a placeholder User row, so a refused
+        // invitation leaves no orphan account behind (`TeamMemberService.onBeforeCreate`).
+        let will_be_accepted =
+            create_by.data.get("hasAcceptedInvitation") == Some(&Value::Bool(true));
+        let invitation_permit = if !will_be_accepted && may_send_invitation_email(&create_by) {
+            if let (Some(ref limits), Some(ref pid), Some(ref addr)) =
+                (&self.message_limits, &project_id, &invitation_address)
+            {
+                Some(
+                    limits
+                        .assert_project_may_invite(pid, addr)
+                        .await
+                        .map_err(invitation_limit_refusal)?,
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        // Create a placeholder User account if invited by email and no account exists yet.
+        if target_user_id.is_none() {
+            if let Some(ref email) = invited_email {
+                if let Some(user_table) = find_table("User") {
+                    let mut user_data = Map::new();
+                    user_data.insert("email".to_string(), Value::String(email.clone()));
+                    user_data.insert("isEmailVerified".to_string(), Value::Bool(false));
+                    user_data.insert("isMasterAdmin".to_string(), Value::Bool(false));
+                    if let Some(ref name) = invited_name {
+                        user_data.insert("name".to_string(), Value::String(name.clone()));
+                    }
+                    let slug_base: String = invited_name
+                        .as_deref()
+                        .unwrap_or_else(|| email.split('@').next().unwrap_or("user"))
+                        .chars()
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() {
+                                c.to_ascii_lowercase()
+                            } else {
+                                '-'
+                            }
+                        })
+                        .collect::<String>()
+                        .trim_matches('-')
+                        .to_string();
+                    let rand_suffix = Uuid::new_v4().simple().to_string();
+                    let slug = if slug_base.is_empty() {
+                        format!("user-{}", &rand_suffix[..10])
+                    } else {
+                        format!("{slug_base}-{}", &rand_suffix[..10])
+                    };
+                    user_data.insert("slug".to_string(), Value::String(slug));
+                    let created_user = match ctx
+                        .service
+                        .create_with(
+                            user_table,
+                            CreateBy::new(user_data, InteractionProps::root()),
+                        )
+                        .await
+                    {
+                        Ok(result) => result.record,
+                        Err(err) => {
+                            if let (Some(ref limits), Some(permit)) =
+                                (&self.message_limits, invitation_permit)
+                            {
+                                limits.give_back_invitation(permit).await;
+                            }
+                            return Err(err);
+                        }
+                    };
+                    target_user_id = created_user
+                        .get("_id")
+                        .and_then(ou_db_pg::relation_id::read);
+                }
+            }
+        }
+
+        if let Some(ref uid) = target_user_id {
+            create_by
+                .data
+                .insert("userId".to_string(), Value::String(uid.clone()));
+            create_by.data.remove("user");
+        }
+
         if create_by.data.get("hasAcceptedInvitation") == Some(&Value::Bool(true))
             && create_by
                 .data
@@ -2753,7 +3075,32 @@ impl ModelHooks for TeamMemberHooks {
             create_by.data.remove("inviteeEmail");
         }
 
-        Ok(OnCreate::new(create_by))
+        match invitation_permit {
+            Some(permit) => Ok(OnCreate::with_carry_forward(
+                create_by,
+                CarryForward::new(TeamMemberCreateCarry {
+                    permit: Some(permit),
+                }),
+            )),
+            None => Ok(OnCreate::new(create_by)),
+        }
+    }
+
+    async fn on_create_error(
+        &self,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        on_create: Option<&mut OnCreate>,
+        _statement: FailedStatement,
+    ) {
+        if let Some(ref limits) = self.message_limits {
+            if let Some(permit) = on_create
+                .and_then(|c| c.carry_forward.take::<TeamMemberCreateCarry>())
+                .and_then(|carry| carry.permit)
+            {
+                limits.give_back_invitation(permit).await;
+            }
+        }
     }
 
     async fn on_create_success(
@@ -2762,11 +3109,23 @@ impl ModelHooks for TeamMemberHooks {
         on_create: &mut OnCreate,
         mut created: PgRow,
     ) -> Result<PgRow, DbError> {
+        let invitation_permit = on_create
+            .carry_forward
+            .take::<TeamMemberCreateCarry>()
+            .and_then(|carry| carry.permit);
         let project_id = created
             .get("projectId")
             .and_then(ou_db_pg::relation_id::read);
         let user_id = created.get("userId").and_then(ou_db_pg::relation_id::read);
         let is_accepted = created.get("hasAcceptedInvitation") == Some(&Value::Bool(true));
+
+        if (is_accepted || !may_send_invitation_email(&on_create.create_by))
+            && self.message_limits.is_some()
+        {
+            if let (Some(ref limits), Some(permit)) = (&self.message_limits, invitation_permit) {
+                limits.give_back_invitation(permit).await;
+            }
+        }
 
         if let (Some(ref project_id), Some(ref user_id)) = (&project_id, &user_id) {
             if let Err(err) = self

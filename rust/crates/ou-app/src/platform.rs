@@ -94,6 +94,7 @@ where
     // A blocklist feed holds its entries to everything the project protects, OneUptime Cloud's
     // probes (`IP_WHITELIST`) among it.
     let store = PgPlatformStore::new(context.datastores.postgres.clone(), &config)
+        .with_milestones(context.database.milestones())
         .with_protected_addresses(Arc::new(
             ou_domain_platform::security_protected_addresses::ProtectedAddresses::new(
                 context.datastores.postgres.clone(),

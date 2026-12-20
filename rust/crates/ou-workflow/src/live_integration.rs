@@ -50,7 +50,7 @@ use crate::domain_steps::{
 };
 use crate::from_another_tool::{run_from_another_tool, FromAnotherToolKind};
 use crate::irc::{run_irc_send_message, IrcTlsConnector};
-use crate::openstack_fix::run_openstack_propose_fix;
+use crate::openstack_fix::{run_openstack_propose_fix, OpenStackFixProposer};
 use crate::production_verify::{run_verify_production_health, ProductionHealthReader};
 use crate::record_files::{run_get_attachments_from_record, run_get_files_from_markdown};
 use crate::types::WorkflowError;
@@ -238,6 +238,8 @@ pub struct LiveIntegrationBackend {
     runbook_backend: Option<Arc<dyn RunbookStartBackend>>,
     /// Optional live backend for `ai-generate-text`.
     ai_backend: Option<Arc<dyn AiTextBackend>>,
+    /// Optional live backend for `openstack-propose-fix` (`#14835`, `#14886`).
+    openstack_fix_proposer: Option<Arc<dyn OpenStackFixProposer>>,
     /// Optional live telemetry reader for `verify-production-health`.
     production_health_reader: Option<Arc<dyn ProductionHealthReader>>,
     /// Optional TLS connector for `irc-send-message-to-channel` when `disable-tls` is `false`.
@@ -279,6 +281,10 @@ impl fmt::Debug for LiveIntegrationBackend {
             .field("has_runbook_backend", &self.runbook_backend.is_some())
             .field("has_ai_backend", &self.ai_backend.is_some())
             .field(
+                "has_openstack_fix_proposer",
+                &self.openstack_fix_proposer.is_some(),
+            )
+            .field(
                 "has_production_health_reader",
                 &self.production_health_reader.is_some(),
             )
@@ -313,6 +319,7 @@ impl LiveIntegrationBackend {
             on_call_page_backend: None,
             runbook_backend: None,
             ai_backend: None,
+            openstack_fix_proposer: None,
             production_health_reader: None,
             irc_tls_connector: None,
             ssrf_policy: webhook_ssrf_policy_from_process_env(),
@@ -504,6 +511,13 @@ impl LiveIntegrationBackend {
     /// Configures a Telegram Bot API client.
     pub fn with_telegram_client(mut self, client: Arc<TelegramClient>) -> Self {
         self.telegram_client = Some(client);
+        self
+    }
+
+    /// Configures a live [`OpenStackFixProposer`] for `openstack-propose-fix` steps
+    /// (`#14835`, `#14886`).
+    pub fn with_openstack_fix_proposer(mut self, proposer: Arc<dyn OpenStackFixProposer>) -> Self {
+        self.openstack_fix_proposer = Some(proposer);
         self
     }
 
@@ -1249,7 +1263,9 @@ impl IntegrationBackend for LiveIntegrationBackend {
                 )
                 .await
             }
-            "openstack-propose-fix" => run_openstack_propose_fix(args, ctx).await,
+            "openstack-propose-fix" => {
+                run_openstack_propose_fix(args, self.openstack_fix_proposer.as_deref(), ctx).await
+            }
             "verify-production-health" => {
                 run_verify_production_health(args, self.production_health_reader.as_deref(), ctx)
                     .await

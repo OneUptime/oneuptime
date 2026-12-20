@@ -537,11 +537,11 @@ impl PostedParts {
 
 /// A channel of a workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Channel {
-    id: String,
-    name: String,
+pub(crate) struct Channel {
+    pub(crate) id: String,
+    pub(crate) name: String,
     /// The Slack workspace, the Microsoft Teams or the Mattermost team it is in, when known.
-    team_id: Option<String>,
+    pub(crate) team_id: Option<String>,
     /// Microsoft Teams' `standard`, `private` or `shared`, Mattermost's `O` or `P`.
     membership_type: Option<String>,
 }
@@ -811,6 +811,12 @@ fn with_mentions_only(markdown: &str, mentions: &[WorkspaceMention]) -> String {
         .map(|between| with_mentions_only(between, others))
         .collect::<Vec<_>>()
         .join(&mention.text)
+}
+
+/// A message's blocks rendered as Slack Block Kit JSON (`buildSlackBlocks`), with no mentions.
+pub fn slack_blocks_of(blocks: &[PostBlock]) -> Vec<Value> {
+    let inputs = slack_inputs(blocks, &[]);
+    crate::slack::build_slack_blocks(&inputs, &HashMap::new(), false).blocks
 }
 
 /// A message's blocks, as the Slack builder takes them.
@@ -1398,6 +1404,18 @@ impl WorkspaceBotPosts {
             }
         }
         Ok(false)
+    }
+
+    /// A Slack channel by its name (`getWorkspaceChannelByName`), returning any lookup error as text.
+    pub(crate) async fn find_slack_channel_by_name(
+        &self,
+        auth: &ProjectAuth,
+        channel_name: &str,
+        team_id: Option<&str>,
+    ) -> Result<Option<Channel>, String> {
+        self.find_slack_channel(auth, channel_name, team_id)
+            .await
+            .map_err(|err| err.reason)
     }
 
     /// A Slack channel by its name (`getWorkspaceChannelByName`): the one the connection

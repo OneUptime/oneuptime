@@ -25,11 +25,16 @@ use axum::Router;
 use bytes::Bytes;
 use minijinja::{context, Environment};
 use moka::future::Cache as FutureCache;
-use ou_schema_ir::{ch_tables, pg_tables, ChTableDescriptor, PgTableDescriptor};
+use ou_schema_ir::{
+    ch_tables, effective_pg_column_create_permissions, effective_pg_column_read_permissions,
+    effective_pg_column_update_permissions, is_api_excluded_permissions,
+    is_pg_column_required_in_create_schema, is_pg_relation_required_in_create_schema,
+    pg_fields_required_on_create, pg_tables, ChTableDescriptor, PgTableDescriptor,
+};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -801,7 +806,7 @@ const NON_CREATABLE_BASE_COLUMNS: &[&str] = &[
 ];
 
 fn is_api_excluded_perms(perms: &[&str]) -> bool {
-    perms.is_empty() || perms.iter().all(|&p| p == "Public" || p == "CurrentUser")
+    is_api_excluded_permissions(perms)
 }
 
 /// Generates deterministic JSON, `curl`, and JavaScript `fetch` examples directly from `resource`
@@ -819,29 +824,29 @@ pub fn generate_model_code_examples(
     let mut response_item = serde_json::Map::new();
 
     if let Some(pg_table) = ou_schema_ir::find_pg_table(&resource.table_name) {
-        // 1. Create payload: ALL required creatable columns first, then up to 3 human-meaningful
-        //    creatable columns (`name`, `title`, `description`, etc.), strictly excluding
-        //    primary, computed, server-owned, archive, actor, and non-creatable columns.
+        // 1. Create payload: ALL fields required by the create schema (matching Node's
+        //    ModelSchema, including required M2M relations), then up to 3 human-meaningful
+        //    optional creatable columns (`name`, `title`, `description`, etc.), strictly excluding
+        //    primary, computed, hidden, server-owned, archive, actor, and non-creatable columns.
         let mut required_creatable = Vec::new();
         let mut optional_creatable = Vec::new();
         for col in pg_table.columns() {
+            if is_pg_column_required_in_create_schema(pg_table, col) {
+                required_creatable.push(col);
+                continue;
+            }
             if col.primary
                 || col.computed
+                || col.hide_column_in_documentation
                 || col.server_owned == Some("always")
                 || col.secret
                 || col.hashed
                 || NON_CREATABLE_BASE_COLUMNS.contains(&col.name)
-                || is_api_excluded_perms(col.create_permissions())
+                || is_api_excluded_perms(effective_pg_column_create_permissions(pg_table, col))
             {
                 continue;
             }
-            let is_required_on_create =
-                col.required && col.default_value.is_none() && col.column_type != Some("Slug");
-            if is_required_on_create {
-                required_creatable.push(col);
-            } else {
-                optional_creatable.push(col);
-            }
+            optional_creatable.push(col);
         }
         // Prefer recognizable human fields (`name`, `title`, `description`, `email`) for optional examples.
         optional_creatable.sort_by_key(|c| match c.name {
@@ -853,12 +858,21 @@ pub fn generate_model_code_examples(
             _ => 10,
         });
 
-        for col in required_creatable
-            .iter()
-            .copied()
-            .chain(optional_creatable.iter().copied().take(3))
-        {
-            if create_data.len() >= 6 && !col.required {
+        for col in &required_creatable {
+            let col_type = col.column_type.unwrap_or(col.sql_type);
+            let sample = sample_value_for_column(col.name, col_type, col.allowed_values());
+            create_data.insert(col.name.to_string(), sample);
+        }
+        for rel in pg_table.relations() {
+            if is_pg_relation_required_in_create_schema(rel) {
+                create_data.insert(
+                    rel.property_name.to_string(),
+                    serde_json::json!([{ "_id": "01900000-0000-7000-8000-000000000001" }]),
+                );
+            }
+        }
+        for col in optional_creatable.iter().copied().take(3) {
+            if create_data.len() >= 6 {
                 break;
             }
             let col_type = col.column_type.unwrap_or(col.sql_type);
@@ -873,8 +887,22 @@ pub fn generate_model_code_examples(
             serde_json::json!("01900000-0000-7000-8000-000000000001"),
         );
         for (k, v) in &create_data {
-            select_map.insert(k.clone(), serde_json::Value::Bool(true));
-            response_item.insert(k.clone(), v.clone());
+            let readable = if let Some(col) = pg_table.find_column(k) {
+                !col.secret
+                    && !col.hashed
+                    && !col.shown_once
+                    && !effective_pg_column_read_permissions(pg_table, col).is_empty()
+            } else {
+                pg_table
+                    .relations()
+                    .iter()
+                    .find(|rel| rel.property_name == k.as_str())
+                    .is_some_and(|rel| !rel.read_permissions().is_empty())
+            };
+            if readable {
+                select_map.insert(k.clone(), serde_json::Value::Bool(true));
+                response_item.insert(k.clone(), v.clone());
+            }
         }
         for col in pg_table.columns() {
             if select_map.len() >= 8 {
@@ -989,13 +1017,15 @@ fn pg_table_to_resource(t: &'static PgTableDescriptor) -> ReferenceResource {
     let crud_api_path = t
         .crud_api_path
         .map_or(format!("/{path}"), ToString::to_string);
+    let required_on_create: HashSet<&'static str> =
+        pg_fields_required_on_create(t).into_iter().collect();
     let columns = t
         .columns()
         .iter()
         .map(|c| ReferenceColumnDoc {
             name: c.name.to_string(),
             column_type: c.column_type.unwrap_or(c.sql_type).to_string(),
-            required: c.required,
+            required: required_on_create.contains(c.name),
             nullable: c.nullable,
             secret: c.secret,
         })
@@ -1586,7 +1616,9 @@ fn build_resource_detail_context(res: &ReferenceResource) -> serde_json::Value {
         let can_read = !is_api_excluded_perms(pg.read_permissions());
         let can_update = !is_api_excluded_perms(pg.update_permissions());
         let can_delete = !is_api_excluded_perms(pg.delete_permissions());
-        let fields: Vec<serde_json::Value> = pg
+        let required_on_create: HashSet<&'static str> =
+            pg_fields_required_on_create(pg).into_iter().collect();
+        let mut fields: Vec<serde_json::Value> = pg
             .columns()
             .iter()
             .map(|c| {
@@ -1595,7 +1627,7 @@ fn build_resource_detail_context(res: &ReferenceResource) -> serde_json::Value {
                     "name": c.name,
                     "column_type": col_type,
                     "type_path": data_type_slug_for_column(col_type),
-                    "required": c.required,
+                    "required": required_on_create.contains(c.name),
                     "nullable": c.nullable,
                     "read_only": c.computed || c.server_owned == Some("always"),
                     "secret": c.secret || c.hashed,
@@ -1603,12 +1635,33 @@ fn build_resource_detail_context(res: &ReferenceResource) -> serde_json::Value {
                     "default_value": c.default_value.filter(|d| !d.is_empty() && *d != "<fn>"),
                     "allowed_values": c.allowed_values(),
                     "description": c.description.unwrap_or(""),
-                    "read_perms": format_permission_list(c.read_permissions()),
-                    "create_perms": format_permission_list(c.create_permissions()),
-                    "update_perms": format_permission_list(c.update_permissions()),
+                    "read_perms": format_permission_list(effective_pg_column_read_permissions(pg, c)),
+                    "create_perms": format_permission_list(effective_pg_column_create_permissions(pg, c)),
+                    "update_perms": format_permission_list(effective_pg_column_update_permissions(pg, c)),
                 })
             })
             .collect();
+        for rel in pg.relations() {
+            if rel.relation_type != "many-to-many" || pg.find_column(rel.property_name).is_some() {
+                continue;
+            }
+            fields.push(serde_json::json!({
+                "name": rel.property_name,
+                "column_type": "Entity Array",
+                "type_path": data_type_slug_for_column("Entity Array"),
+                "required": required_on_create.contains(rel.property_name),
+                "nullable": rel.nullable,
+                "read_only": rel.read_only || rel.server_owned == Some("always"),
+                "secret": false,
+                "shown_once": false,
+                "default_value": serde_json::Value::Null,
+                "allowed_values": Vec::<&str>::new(),
+                "description": rel.description.unwrap_or(""),
+                "read_perms": format_permission_list(rel.read_permissions()),
+                "create_perms": format_permission_list(rel.create_permissions()),
+                "update_perms": format_permission_list(rel.update_permissions()),
+            }));
+        }
         return serde_json::json!({
             "api_base": format!("/api{}", res.crud_api_path),
             "kind": kind,
@@ -1636,7 +1689,7 @@ fn build_resource_detail_context(res: &ReferenceResource) -> serde_json::Value {
                     "name": c.key,
                     "column_type": c.column_type,
                     "type_path": data_type_slug_for_column(c.column_type),
-                    "required": c.required,
+                    "required": false,
                     "nullable": !c.required,
                     "read_only": false,
                     "secret": false,

@@ -4202,33 +4202,28 @@
                             "type": [
                                 "string",
                                 "null"
-                            ],
-                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                            ]
                         },
                         "existingSecret": {
                             "type": "object",
-                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400).",
                             "properties": {
                                 "name": {
                                     "type": [
                                         "string",
                                         "null"
-                                    ],
-                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                                    ]
                                 },
                                 "measurementProtocolApiSecretKey": {
                                     "type": [
                                         "string",
                                         "null"
-                                    ],
-                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                                    ]
                                 }
                             },
                             "additionalProperties": false
                         }
                     },
-                    "additionalProperties": false,
-                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -4923,19 +4918,25 @@
         },
         "incomingRequests": {
             "type": "object",
-            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400).",
+            "description": "What a grouped Incoming Request monitor keeps waiting to be evaluated, and how many requests one job evaluates. The app refuses a value outside these bounds too, and uses its default.",
             "properties": {
                 "maxPendingRequestsPerMonitor": {
                     "type": "integer",
-                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                    "minimum": 10,
+                    "maximum": 100000,
+                    "description": "Requests one monitor keeps waiting. Past it, the oldest waiting are skipped."
                 },
                 "maxPendingMegabytesPerMonitor": {
                     "type": "integer",
-                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                    "minimum": 1,
+                    "maximum": 512,
+                    "description": "Megabytes of requests one monitor keeps waiting. Past it, the oldest waiting are skipped."
                 },
                 "maxRequestsPerJob": {
                     "type": "integer",
-                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                    "minimum": 1,
+                    "maximum": 1000,
+                    "description": "Requests one job evaluates before the monitor's job is queued again, behind every job already waiting."
                 }
             },
             "additionalProperties": false
@@ -7462,22 +7463,19 @@
                                     "type": [
                                         "string",
                                         "null"
-                                    ],
-                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                                    ]
                                 },
                                 "onDeleteProject": {
                                     "type": [
                                         "string",
                                         "null"
-                                    ],
-                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                                    ]
                                 },
                                 "onCreateProject": {
                                     "type": [
                                         "string",
                                         "null"
-                                    ],
-                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                                    ]
                                 },
                                 "onSubscriptionUpdate": {
                                     "type": [
@@ -7489,8 +7487,7 @@
                                     "type": [
                                         "string",
                                         "null"
-                                    ],
-                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                                    ]
                                 }
                             },
                             "additionalProperties": false
@@ -11014,12 +11011,10 @@
                     "type": [
                         "string",
                         "null"
-                    ],
-                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                    ]
                 }
             },
-            "additionalProperties": false,
-            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+            "additionalProperties": false
         },
         "runner": {
             "type": [

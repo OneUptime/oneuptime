@@ -6,18 +6,22 @@
 use crate::agent_command::{self, AgentKind};
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
 use crate::command_switches;
+use crate::feature_flags::attributes::Verdict;
+use crate::feature_flags::cohorts::{self, Request as FeatureFlagCohortRequest};
+use crate::feature_flags::format::{format_comparisons, DEFAULT_FLAG_LIMIT, MAX_FLAG_LIMIT};
 use crate::llm::LLMToolDefinition;
 use crate::telemetry_read_scope::TelemetryScope;
 use async_trait::async_trait;
 use bytes::Bytes;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_http_kit::{send_pinned_request_direct, AllowlistEntry, RetryConfig, SsrfPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -625,14 +629,19 @@ pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
         read_tool("get_trace", "Fetch the complete span waterfall tree for a specific distributed traceId.", json!({
             "traceId": {"type": "string"}
         }), &["traceId"]),
-        read_tool("query_feature_flag_impact", "Compare telemetry error rates, latency, and exceptions across feature_flag.* variants.", json!({
-            "startTime": {"type": "string"},
-            "endTime": {"type": "string"},
-            "serviceId": {"type": "string"},
-            "flagKey": {"type": "string"},
-            "onlyRegressions": {"type": "boolean"},
-            "limit": {"type": "integer"}
-        }), &[]),
+        read_tool(
+            "query_feature_flag_impact",
+            "Analyze OpenTelemetry feature_flag.* telemetry across spans, span events, exceptions, and RUM sessions to compare error rate, p99 latency, and exception rate by flag variant and pinpoint feature-flag-induced regressions.",
+            json!({
+                "startTime": {"type": "string"},
+                "endTime": {"type": "string"},
+                "serviceId": {"type": "string"},
+                "flagKey": {"type": "string"},
+                "onlyRegressions": {"type": "boolean"},
+                "limit": {"type": "integer"}
+            }),
+            &[],
+        ),
         read_tool("get_profile_hotspots", "Retrieve top CPU or memory hotspot functions from continuous profiling data.", json!({
             "startTime": {"type": "string"},
             "endTime": {"type": "string"},
@@ -898,6 +907,12 @@ pub trait ClickHouseQueryClient: Send + Sync + std::fmt::Debug {
         let _ = settings;
         self.query_json_rows(sql).await
     }
+
+    /// Native [`ClickHouseClient`] for parameterized analytical reads such as
+    /// `query_feature_flag_impact` (`#15566`).
+    fn native_client(&self) -> Option<&ClickHouseClient> {
+        None
+    }
 }
 
 /// HTTP ClickHouse client backed by `ou_http_kit` with `readonly=1` and
@@ -910,6 +925,7 @@ pub struct HttpClickHouseQueryClient {
     database: String,
     host: String,
     port: u16,
+    native: Option<ClickHouseClient>,
 }
 
 impl HttpClickHouseQueryClient {
@@ -921,6 +937,9 @@ impl HttpClickHouseQueryClient {
         database: impl Into<String>,
     ) -> Result<Self, String> {
         let trimmed = base_url.into().trim_end_matches('/').to_string();
+        let username = username.into();
+        let password = password.into();
+        let database = database.into();
         let parsed =
             url::Url::parse(&trimmed).map_err(|e| format!("invalid ClickHouse URL: {e}"))?;
         let host = parsed
@@ -931,14 +950,28 @@ impl HttpClickHouseQueryClient {
         let port = parsed
             .port_or_known_default()
             .ok_or_else(|| "ClickHouse URL missing port".to_string())?;
+        let mut native_config = ClickHouseConfig::new(trimmed.clone());
+        native_config.database = database.clone();
+        native_config.username = username.clone();
+        native_config.password = password.clone();
+        let native = ClickHouseClient::new(native_config).ok();
         Ok(Self {
             base_url: trimmed,
-            username: username.into(),
-            password: password.into(),
-            database: database.into(),
+            username,
+            password,
+            database,
             host,
             port,
+            native,
         })
+    }
+
+    /// Attaches an already-configured native [`ClickHouseClient`] (preserving TLS certificates,
+    /// read-replica endpoint, and server read limits).
+    #[must_use]
+    pub fn with_native_client(mut self, client: ClickHouseClient) -> Self {
+        self.native = Some(client);
+        self
     }
 
     /// Parses a ClickHouse URL such as `http://default:password@127.0.0.1:58123/oneuptime`.
@@ -972,6 +1005,10 @@ impl HttpClickHouseQueryClient {
 impl ClickHouseQueryClient for HttpClickHouseQueryClient {
     async fn query_json_rows(&self, sql: &str) -> Result<Vec<Value>, String> {
         self.query_json_rows_with_settings(sql, &[]).await
+    }
+
+    fn native_client(&self) -> Option<&ClickHouseClient> {
+        self.native.as_ref()
     }
 
     /// The settings go with the request, beside `readonly=1`: ClickHouse refuses a query's own
@@ -3308,18 +3345,174 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
-        let limit = arg_limit(args, 25, 100);
-        let (start, end) = ch_time_window(args, 60);
-        let sql = format!(
-            "SELECT primaryEntityId AS serviceId, name, count() AS spans, countIf(statusCode = 2) AS errors FROM SpanItemV3 WHERE projectId = '{}' AND startTime >= parseDateTime64BestEffort('{start}') AND startTime <= parseDateTime64BestEffort('{end}') GROUP BY primaryEntityId, name ORDER BY errors DESC LIMIT {limit}",
-            self.caller.project_id
-        );
-        let rows = self.run_ch_query(&sql).await?;
-        let n = rows.len();
-        Ok(json_outcome(
-            json!({ "featureFlagImpact": rows, "count": n }),
-            n,
-        ))
+        let ch = self
+            .clickhouse
+            .as_deref()
+            .and_then(ClickHouseQueryClient::native_client)
+            .ok_or_else(|| {
+                "ClickHouse client is not configured for feature flag impact analysis.".to_string()
+            })?;
+
+        let (start, end) = parse_feature_flag_time_range(args)?;
+        let service_id = arg_str(args, "serviceId").map(ToString::to_string);
+        let flag_key = arg_str(args, "flagKey");
+        let only_regressions = args
+            .get("onlyRegressions")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let limit = usize::try_from(
+            args.get("limit")
+                .and_then(Value::as_i64)
+                .unwrap_or(DEFAULT_FLAG_LIMIT)
+                .clamp(1, MAX_FLAG_LIMIT),
+        )
+        .unwrap_or(DEFAULT_FLAG_LIMIT as usize);
+
+        // Leave out company AI tools' chats unless this caller may read them.
+        let excluded_ai_services: Vec<String> = if self.reads_company_ai_chats {
+            Vec::new()
+        } else {
+            crate::insight_scan::restricted_service_ids(&self.pool, self.caller.project_id)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(%error, "the company AI tools' services were not read");
+                    COMPANY_AI_CHATS_NOT_LEFT_OUT_MESSAGE.to_string()
+                })?
+                .into_iter()
+                .collect()
+        };
+        let excluded_opt =
+            (!excluded_ai_services.is_empty()).then_some(excluded_ai_services.as_slice());
+        let requested_ids: Option<Vec<String>> = service_id.map(|id| vec![id]);
+
+        let (spans, rum) = match &self.telemetry_scopes {
+            Some(scopes) => {
+                let Some(span_scope) = scopes.get(SPANS_TABLE) else {
+                    return Err(TELEMETRY_NOT_HELD_MESSAGE.to_string());
+                };
+                let spans = span_scope.to_service_filter(requested_ids.as_deref(), excluded_opt);
+                let rum = scopes
+                    .get("RumSessionV1")
+                    .map(|scope| scope.to_service_filter(requested_ids.as_deref(), None));
+                (spans, rum)
+            }
+            None => {
+                let spans = TelemetryScope::project_wide()
+                    .to_service_filter(requested_ids.as_deref(), excluded_opt);
+                let rum = Some(
+                    TelemetryScope::project_wide()
+                        .to_service_filter(requested_ids.as_deref(), None),
+                );
+                (spans, rum)
+            }
+        };
+
+        let project_id = self.caller.project_id.to_string();
+        let cohorts = cohorts::read(
+            ch,
+            &FeatureFlagCohortRequest {
+                project_id: &project_id,
+                start,
+                end,
+                spans,
+                rum,
+                flag_key,
+            },
+        )
+        .await
+        .map_err(|error| format!("ClickHouse query failed: {error}"))?;
+
+        let names = self
+            .read_feature_flag_service_names(&cohorts.service_ids())
+            .await;
+        let compared = cohorts.compare(&names, 1.0);
+        let mut comparisons = compared.comparisons;
+        if only_regressions {
+            comparisons.retain(|comparison| comparison.verdict == Verdict::Regression);
+        }
+        let found = comparisons.len();
+        comparisons.truncate(limit);
+        let was_truncated = found > comparisons.len() || compared.truncated_flags;
+        let (serialized, _citation) =
+            format_comparisons(&comparisons, flag_key, only_regressions, was_truncated);
+        Ok(ToolExecutionOutcome {
+            success: true,
+            text: serialized.text,
+            row_count: Some(serialized.row_count),
+            error_message: None,
+        })
+    }
+
+    async fn read_feature_flag_service_names(&self, ids: &[String]) -> HashMap<String, String> {
+        let valid_uuids: Vec<Uuid> = ids
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id.trim()).ok())
+            .collect::<HashSet<Uuid>>()
+            .into_iter()
+            .collect();
+        if valid_uuids.is_empty() {
+            return HashMap::new();
+        }
+        if let Some((service, props)) = &self.viewer_resource_access {
+            if let Some(table) = ou_db_pg::find_table("Service") {
+                let id_values: Vec<Value> = valid_uuids
+                    .iter()
+                    .map(|id| Value::String(id.to_string()))
+                    .collect();
+                let mut query = Map::new();
+                query.insert(
+                    "projectId".to_string(),
+                    Value::String(self.caller.project_id.to_string()),
+                );
+                query.insert(
+                    "_id".to_string(),
+                    json!({ "_type": "Includes", "value": id_values }),
+                );
+                let mut select = Map::new();
+                select.insert("_id".to_string(), Value::Bool(true));
+                select.insert("name".to_string(), Value::Bool(true));
+                let limit = u32::try_from(valid_uuids.len()).unwrap_or(u32::MAX);
+                if let Ok(found) = service
+                    .find_by(table, query, Some(&select), None, 0, limit, props, false)
+                    .await
+                {
+                    return found
+                        .rows
+                        .into_iter()
+                        .filter_map(|row| {
+                            let id = row.get("_id").and_then(Value::as_str)?;
+                            let name = row.get("name").and_then(Value::as_str)?;
+                            Some((id.to_lowercase(), name.to_string()))
+                        })
+                        .collect();
+                }
+            }
+            return HashMap::new();
+        }
+
+        let rows = sqlx::query(
+            r#"SELECT "_id"::text AS id, "name"
+               FROM "Service"
+               WHERE "projectId" = $1 AND "_id" = ANY($2::uuid[]) AND "deletedAt" IS NULL"#,
+        )
+        .bind(self.caller.project_id)
+        .bind(&valid_uuids)
+        .fetch_all(&self.pool)
+        .await;
+        match rows {
+            Ok(rows) => rows
+                .into_iter()
+                .filter_map(|row| {
+                    let id: String = row.try_get("id").ok()?;
+                    let name: String = row.try_get("name").ok()?;
+                    Some((id.to_lowercase(), name))
+                })
+                .collect(),
+            Err(error) => {
+                tracing::debug!(%error, "query_feature_flag_impact: could not resolve service names");
+                HashMap::new()
+            }
+        }
     }
 
     async fn tool_ch_profiles(
@@ -4203,6 +4396,27 @@ fn arg_limit(args: &Value, default_val: i64, max_val: i64) -> i64 {
 
 fn ch_escape(raw: &str) -> String {
     raw.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+fn parse_feature_flag_time_range(args: &Value) -> Result<(DateTime<Utc>, DateTime<Utc>), String> {
+    let parse_ts = |key: &str, example: &str| -> Result<Option<DateTime<Utc>>, String> {
+        let Some(raw) = arg_str(args, key) else {
+            return Ok(None);
+        };
+        let dt = DateTime::parse_from_rfc3339(raw)
+            .map(|dt| dt.with_timezone(&Utc))
+            .map_err(|_| {
+                format!("{key} \"{raw}\" is not a valid ISO 8601 timestamp (e.g. {example}).")
+            })?;
+        Ok(Some(dt))
+    };
+    let end = parse_ts("endTime", "2024-01-31T14:00:00Z")?.unwrap_or_else(Utc::now);
+    let start =
+        parse_ts("startTime", "2024-01-31T13:00:00Z")?.unwrap_or(end - ChronoDuration::hours(1));
+    if start >= end {
+        return Err("startTime must be before endTime.".to_string());
+    }
+    Ok((start.max(end - ChronoDuration::days(7)), end))
 }
 
 fn ch_time_window(args: &Value, default_minutes: i64) -> (String, String) {

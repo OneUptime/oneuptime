@@ -1048,6 +1048,18 @@ const SETTINGS = {
     path: ["app.telemetryConcurrency", "worker.telemetryConcurrency"],
     as: asInteger,
   },
+  INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR: {
+    path: "incomingRequests.maxPendingRequestsPerMonitor",
+    as: asInteger,
+  },
+  INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR: {
+    path: "incomingRequests.maxPendingMegabytesPerMonitor",
+    as: asInteger,
+  },
+  INCOMING_REQUEST_MAX_REQUESTS_PER_JOB: {
+    path: "incomingRequests.maxRequestsPerJob",
+    as: asInteger,
+  },
   NETWORK_DEVICE_POLL_FETCH_LIMIT: {
     path: "app.networkDevicePollFetchLimit",
     as: asInteger,
@@ -1131,6 +1143,7 @@ const SETTINGS = {
   },
   RECORD_CREATED_FOLLOW_UP_CONCURRENCY: { extraEnv: true },
   AUDIT_LOG_WRITE_CONCURRENCY: { extraEnv: true },
+  AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT: { extraEnv: true },
   DISABLE_QUEUE_WORKERS: {
     reason:
       "the chart sets it itself, on the app, while worker.enabled runs the queues in pods of their own",
@@ -1299,8 +1312,26 @@ const SETTINGS = {
     path: "analytics.googleTagManager.enabled",
     as: asBoolean,
   },
+  GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET: {
+    path: "analytics.googleAnalytics.measurementProtocolApiSecret",
+  },
+  OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL: {
+    path: "openSourceDeployment.webhookUrl",
+  },
+  NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER: {
+    path: "notifications.webhooks.slack.onCreateUser",
+  },
+  NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT: {
+    path: "notifications.webhooks.slack.onCreateProject",
+  },
+  NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT: {
+    path: "notifications.webhooks.slack.onDeleteProject",
+  },
   NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE: {
     path: "notifications.webhooks.slack.onSubscriptionUpdate",
+  },
+  NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK: {
+    path: "notifications.webhooks.slack.onAiFeedback",
   },
   AWS_MARKETPLACE_ACCESS_KEY_ID: { path: "cloudMarketplace.aws.accessKeyId" },
   AWS_MARKETPLACE_SECRET_ACCESS_KEY: {

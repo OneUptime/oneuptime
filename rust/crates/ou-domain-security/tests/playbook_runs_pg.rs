@@ -1261,6 +1261,7 @@ async fn fakes(calls: &Arc<Calls>) -> TestResult<String> {
                     .into_response()
             }
             "/hooks/gone" => (StatusCode::NOT_FOUND, "no such hook").into_response(),
+            "/hooks/case" => (StatusCode::OK, "k".repeat(2_500)).into_response(),
             _ => Json(json!({ "status": "Scheduled" })).into_response(),
         }
     }
@@ -1586,11 +1587,13 @@ async fn the_steps_that_hand_the_case_on_send_it_and_start_the_workflow() -> Tes
         .of(&format!("/workflow/trigger/key-{}", off.simple()))
         .is_empty());
 
-    // The project's webhook log: each by its address's scheme and host, the rest left out.
+    // The project's webhook log: each by its address's scheme and host, the rest left out,
+    // and the first 2,000 characters of the endpoint's answer kept with Node's mark.
     let logged = format!("{base}/•••");
-    let logs: Vec<(String, String, String, Option<i32>)> = sqlx::query_as(
-        r#"SELECT "webhookUrl", "status", "statusMessage", "responseStatusCode" FROM "WebhookLog"
-           WHERE "projectId" = $1 ORDER BY "createdAt""#,
+    type PlaybookWebhookLogRow = (String, String, String, Option<i32>, Option<String>);
+    let logs: Vec<PlaybookWebhookLogRow> = sqlx::query_as(
+        r#"SELECT "webhookUrl", "status", "statusMessage", "responseStatusCode", "responseBody"
+           FROM "WebhookLog" WHERE "projectId" = $1 ORDER BY "createdAt""#,
     )
     .bind(w.project)
     .fetch_all(&pool)
@@ -1602,13 +1605,15 @@ async fn the_steps_that_hand_the_case_on_send_it_and_start_the_workflow() -> Tes
                 logged.clone(),
                 "Success".to_string(),
                 "Webhook delivered successfully (HTTP 200).".to_string(),
-                Some(200)
+                Some(200),
+                Some(format!("{}…[truncated]", "k".repeat(2_000))),
             ),
             (
                 logged.clone(),
                 "Error".to_string(),
                 "Webhook endpoint returned status 404.".to_string(),
-                Some(404)
+                Some(404),
+                Some("no such hook".to_string()),
             ),
         ]
     );
