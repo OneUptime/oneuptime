@@ -47,8 +47,8 @@ use ou_notifications::messaging_push::{
 // A project's paid messaging - its channel switches, its balance and what each message costs -
 // which the Notification service's internal send routes and the workflows check too.
 pub use ou_notifications::project_messaging::{
-    check_project_channel_gate, check_project_channel_gate_with_notice,
-    deduct_project_messaging_balance, AutoRechargeHandler, ChannelGateOutcome, MessagingCostConfig,
+    check_project_channel_gate_with_notice, deduct_project_messaging_balance,
+    register_auto_recharge_handler, AutoRechargeHandler, ChannelGateOutcome, MessagingCostConfig,
     PaidMessagingChannel,
 };
 use ou_notifications::push_support::{
@@ -529,7 +529,6 @@ pub struct ChannelDispatcher {
     /// resolver), so the address checked is the address the message is sent to.
     host_resolver: Arc<dyn HostResolver>,
     public_base_url: String,
-    auto_recharge_handler: Option<Arc<dyn AutoRechargeHandler>>,
     send_results: Option<Arc<dyn SendResultObserver>>,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
 }
@@ -642,7 +641,6 @@ impl ChannelDispatcher {
             webhook_ssrf_policy,
             host_resolver: Arc::new(SystemResolver),
             public_base_url: public_base_url.into().trim_end_matches('/').to_string(),
-            auto_recharge_handler: None,
             send_results: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
         }
@@ -785,13 +783,6 @@ impl ChannelDispatcher {
     #[must_use]
     pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
         self.cache = Some(cache);
-        self
-    }
-
-    /// Attaches an auto-recharge handler invoked when project messaging balance is low.
-    #[must_use]
-    pub fn with_auto_recharge_handler(mut self, handler: Arc<dyn AutoRechargeHandler>) -> Self {
-        self.auto_recharge_handler = Some(handler);
         self
     }
 
@@ -1322,7 +1313,6 @@ impl ChannelDispatcher {
                 should_charge,
                 self.mail_service.as_ref(),
                 &self.public_base_url,
-                self.auto_recharge_handler.as_ref(),
             )
             .await
             {
@@ -1914,7 +1904,6 @@ impl ChannelDispatcher {
                 should_charge,
                 self.mail_service.as_ref(),
                 &self.public_base_url,
-                self.auto_recharge_handler.as_ref(),
             )
             .await
             {
@@ -2689,7 +2678,7 @@ impl ChannelDispatcher {
         delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
         let cost_cents = self.costs.whatsapp_default_cents;
-        let should_charge = self.billing_enabled && cost_cents > 0;
+        let should_charge = self.billing_enabled;
 
         if let Some(pid) = about.project_id {
             match check_project_channel_gate_with_notice(
@@ -2700,7 +2689,6 @@ impl ChannelDispatcher {
                 should_charge,
                 self.mail_service.as_ref(),
                 &self.public_base_url,
-                self.auto_recharge_handler.as_ref(),
             )
             .await
             {
@@ -3074,6 +3062,8 @@ impl ChannelDispatcher {
         delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
         let cost_cents = self.costs.telegram_default_cents;
+        // Matches Node `TelegramService.ts:373` (`if (shouldChargeForMessage && messageCostInUSDCents > 0)`):
+        // Telegram is free by default unless a per-message cost is configured.
         let should_charge = self.billing_enabled && cost_cents > 0;
 
         if let Some(pid) = about.project_id {
@@ -3085,7 +3075,6 @@ impl ChannelDispatcher {
                 should_charge,
                 self.mail_service.as_ref(),
                 &self.public_base_url,
-                self.auto_recharge_handler.as_ref(),
             )
             .await
             {

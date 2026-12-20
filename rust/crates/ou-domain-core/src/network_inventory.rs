@@ -46,6 +46,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_db_ch::ClickHouseError;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::table_permission::{
     assert_may_change_every_record, check_model_permissions, check_table_level_permissions,
@@ -7572,17 +7573,6 @@ async fn cloud_metrics_keep_for(
     Ok(Json(json!({ "addedMetrics": next_metrics })))
 }
 
-/// What reads an added metric (`CloudResourceMetrics.readersOf`, #9807) is not served yet
-/// (#15682): the request is read as Node read it, and refused once it names an addition of the
-/// resource.
-pub const ADDED_METRIC_READERS_NOT_SERVED_MESSAGE: &str =
-    "What reads an added metric is not served by this OneUptime server yet.";
-
-/// Why a key metric did not report (`CloudResourceMetrics.explainUnreported`) is not served yet
-/// (#15682): the request is read as Node read it, and refused once its resource is found.
-pub const UNREPORTED_KEY_METRICS_NOT_SERVED_MESSAGE: &str =
-    "Why a key metric did not report is not served by this OneUptime server yet.";
-
 /// The cloud resource a resource-metrics route is for, as the caller may read it
 /// (`CloudResourceMetrics.loadTarget`).
 async fn cloud_metrics_context(
@@ -7598,8 +7588,10 @@ async fn cloud_metrics_context(
         .ok_or_else(|| DomainError::BadData(CLOUD_RESOURCE_NOT_FOUND_MESSAGE.to_string()))
 }
 
-/// What reads one of the additions that apply to the resource, by its key - for whoever may
-/// change what a connection reads. Not served yet: refused once the key names one.
+/// What reads one of the additions that apply to the resource, by its key (`readersOf`, #9807):
+/// monitors, dashboard widgets, Metric SLOs, metric recording rules (and what reads their output
+/// metrics down the chain), plus `keepFor` for type-wide additions. Named only where the caller
+/// may read them; counted where they may not.
 async fn cloud_metrics_readers(
     State(state): State<Arc<CoreDomainState>>,
     Path(rid_raw): Path<String>,
@@ -7618,29 +7610,24 @@ async fn cloud_metrics_readers(
         .ok_or_else(|| {
             DomainError::BadData("Say which added metric to look up what reads.".to_string())
         })?;
-    let ctx = cloud_metrics_context(&state, &project_id, &rid, &props).await?;
-    if ctx.connection_id.is_none() {
-        return Err(DomainError::BadData(
-            "No cloud connection reads this resource, so it has no added metrics.".to_string(),
-        ));
-    }
-    let added = get_cloud_added_metrics_of_resource(
-        &ctx.added_metrics,
-        &ctx.resource_type,
-        &ctx.resource_id,
-    );
-    if !added.iter().any(|metric| metric.key == key) {
-        return Err(DomainError::BadData(
-            "This metric is not added to what this resource's cloud connection reads.".to_string(),
-        ));
-    }
-    Err(DomainError::BadData(
-        ADDED_METRIC_READERS_NOT_SERVED_MESSAGE.to_string(),
-    ))
+    let readers = state
+        .store
+        .find_cloud_added_metric_readers_as_caller(
+            &project_id,
+            &rid,
+            key,
+            &props,
+            state.records.clone(),
+            state.config.billing_enabled,
+        )
+        .await?;
+    let value = serde_json::to_value(readers)
+        .map_err(|err| DomainError::Internal(format!("serializing added metric readers: {err}")))?;
+    Ok(Json(value))
 }
 
-/// When each key metric the resource did not report last did, and why - for whoever may read
-/// the resource. Not served yet: refused once the resource is found.
+/// When each key metric the resource did not report last did, and why (`explainUnreported`,
+/// #9569): for whoever may read the resource.
 async fn cloud_metrics_unreported(
     State(state): State<Arc<CoreDomainState>>,
     Path(rid_raw): Path<String>,
@@ -7652,15 +7639,40 @@ async fn cloud_metrics_unreported(
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, false).await?;
     assert_can_read_cloud_resource(&props, &project_id)?;
-    if !payload.get("keys").is_some_and(Value::is_array) {
-        return Err(DomainError::BadData(
-            "Name the key metrics to explain, by their keys.".to_string(),
-        ));
-    }
+    let raw_keys = payload
+        .get("keys")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            DomainError::BadData("Name the key metrics to explain, by their keys.".to_string())
+        })?;
+    let keys: Vec<String> = raw_keys
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
     cloud_metrics_context(&state, &project_id, &rid, &props).await?;
-    Err(DomainError::BadData(
-        UNREPORTED_KEY_METRICS_NOT_SERVED_MESSAGE.to_string(),
-    ))
+    let target = state
+        .store
+        .get_cloud_resource_unreported_target(&project_id, &rid)
+        .await?
+        .ok_or_else(|| DomainError::BadData(CLOUD_RESOURCE_NOT_FOUND_MESSAGE.to_string()))?;
+    let pid = Uuid::parse_str(&project_id)
+        .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+    let metrics = crate::cloud_reads::unreported::explain_unreported(
+        state.clickhouse.as_deref(),
+        pid,
+        &target,
+        &keys,
+        Utc::now(),
+    )
+    .await
+    .map_err(|err| match err {
+        ClickHouseError::Timeout(msg) => DomainError::QueryTimeout(msg),
+        other => DomainError::Internal(format!(
+            "Failed reading metric history from ClickHouse: {other}"
+        )),
+    })?;
+    Ok(Json(json!({ "metrics": metrics })))
 }
 
 /// How the resource's metrics were collected (`collectionOf`, #10291) - for whoever may read the

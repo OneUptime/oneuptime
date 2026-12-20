@@ -11,7 +11,7 @@ use crate::escalation::{
     ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, TriggeredRecordKind,
     UserNotificationExecutionStatus, UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
-use crate::paging_feed::PagingFeed;
+use crate::paging_feed::{PagingFeed, RunFeedNews};
 use crate::readiness::{
     refused_by_recipient, ReadinessFacts, SentPage, Standing, JUDGED_CHANNELS, PAGES_JUDGED,
 };
@@ -39,7 +39,7 @@ use ou_tz::Tz;
 use parking_lot::RwLock;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -2920,6 +2920,9 @@ impl OnCallStore for PgOnCallStore {
     /// (`onCallPolicyExecutionRepeatCount`), when a run held for working hours starts
     /// paging (`pagingStartsAt`), and the workflow whose step started it - written once, as
     /// the run is created (`onCreatePermitted`).
+    ///
+    /// The status it had is read in the same statement, so the record's feed hears once of a
+    /// run that waited starting to page, and of how a run ended (`onUpdateSuccess`).
     async fn upsert_execution_log(&self, log: ExecutionLogRecord) -> Result<(), DomainError> {
         let is_test_page = log.is_test_page || log.record_kind == TriggeredRecordKind::TestPage;
         let triggered = triggered_by_column(log.record_kind).filter(|_| !is_test_page);
@@ -2928,7 +2931,10 @@ impl OnCallStore for PgOnCallStore {
             None => (String::new(), String::new()),
         };
         let sql = format!(
-            r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "projectId", "onCallDutyPolicyId",
+            r#"WITH "before" AS (
+                   SELECT "status" FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1
+               )
+               INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "projectId", "onCallDutyPolicyId",
                    "status", "statusMessage", "userNotificationEventType",
                    "lastExecutedEscalationRuleOrder", "lastExecutedEscalationRuleId",
                    "lastEscalationRuleExecutedAt", "executeNextEscalationRuleInMinutes",
@@ -2960,7 +2966,8 @@ impl OnCallStore for PgOnCallStore {
                    "createdByUserId" = EXCLUDED."createdByUserId",
                    "testPageWalksEscalation" = EXCLUDED."testPageWalksEscalation",
                    "isObserverPage" = EXCLUDED."isObserverPage",
-                   "version" = "OnCallDutyPolicyExecutionLog"."version" + 1, "updatedAt" = now()"#
+                   "version" = "OnCallDutyPolicyExecutionLog"."version" + 1, "updatedAt" = now()
+               RETURNING "status", (SELECT "status" FROM "before") AS "statusBefore""#
         );
         let query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id_to_write(&log.id)?)
@@ -2998,8 +3005,23 @@ impl OnCallStore for PgOnCallStore {
                     .filter(|name| !name.is_empty())
                     .map(|name| fit(name, 100)),
             );
-        query.execute(&self.pool).await.map_err(failed)?;
+        let written = query.fetch_one(&self.pool).await.map_err(failed)?;
+        if let (Some(feed), Some(id)) = (&self.paging_feed, uuid_of(&log.id)) {
+            let status = |column: &str| written.try_get::<Option<String>, _>(column).ok().flatten();
+            feed.run_status_written(
+                id,
+                status("statusBefore").as_deref(),
+                status("status").as_deref(),
+            )
+            .await;
+        }
         Ok(())
+    }
+
+    async fn tell_run_feed(&self, run_id: &str, news: RunFeedNews) {
+        if let (Some(feed), Some(id)) = (&self.paging_feed, uuid_of(run_id)) {
+            feed.tell_run(id, news).await;
+        }
     }
 
     /// `claimEscalationAdvance`: one statement takes the run's next step, so of two workers

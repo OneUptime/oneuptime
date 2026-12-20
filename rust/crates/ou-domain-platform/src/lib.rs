@@ -15,6 +15,8 @@
 //! - RFC 5545 `.ics` Calendar Feeds, ShortLinks, ToolImport (11 sources, human-only),
 //!   and `StatusAPI` / `VersionAPI` (`ical_shortlink_import_ops`).
 
+pub mod calendar_feed_cache;
+pub mod calendar_feed_urls;
 pub mod caller;
 pub mod connect_callback;
 pub mod custom_domain_readiness;
@@ -37,6 +39,7 @@ pub mod network_address_names;
 pub mod node_rows;
 pub mod not_served;
 pub mod oauth_state;
+pub mod oncall_calendar_feed;
 mod pg_content;
 mod pg_forms_security;
 mod pg_ops;
@@ -59,6 +62,8 @@ pub mod scrub_rule_readers;
 pub mod security_arrivals;
 pub mod security_automatic_response;
 mod security_block_check;
+pub mod security_block_destinations;
+mod security_block_reads;
 pub mod security_blocklist_feed_health;
 mod security_case_entity_activity;
 mod security_case_event_evidence;
@@ -86,6 +91,7 @@ pub mod security_playbook_decision;
 pub mod security_protected_addresses;
 pub mod security_protected_entities;
 pub mod security_protected_indicators;
+mod security_repeat_offenders_route;
 pub mod security_sensitive_files;
 pub mod security_signals;
 pub mod security_telemetry_scan;
@@ -644,8 +650,6 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         "SecurityCases:ReviewAiHolds",
         "SecurityCases:WorkCasesWithAi",
         "SecurityCases:CheckResponseTargets",
-        "SecurityCases:CheckResponseSteps",
-        "SecurityCases:CheckResponseStepsNow",
         "SecurityCases:SendAiWeeklyDigest",
         "SecurityCases:SendNotification",
         "SecurityCases:CloseSourceAlerts",

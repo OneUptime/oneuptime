@@ -96,19 +96,17 @@ impl ServiceAccount {
         })
     }
 
-    /// The assertion that asks for `scope`, acting as `subject` when one is named, and the
-    /// request that exchanges it for a token.
+    /// Signs a Google OAuth2 service-account JWT assertion for `scope` (and `subject`, if set).
     ///
     /// # Errors
     ///
     /// When the key cannot sign.
-    pub fn exchange(
+    pub fn sign_assertion(
         &self,
         scope: &str,
         subject: Option<&str>,
         now: DateTime<Utc>,
-        timeout: Duration,
-    ) -> Result<(String, HttpRequest), ConnectorError> {
+    ) -> Result<String, ConnectorError> {
         let issued = now.timestamp() - CLOCK_SKEW_SECONDS;
         let mut claims = json!({
             "iss": self.email,
@@ -135,7 +133,23 @@ impl ServiceAccount {
                 &mut signature,
             )
             .map_err(|_| refused("private_key could not sign the sign-in."))?;
-        let assertion = format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature));
+        Ok(format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature)))
+    }
+
+    /// The assertion that asks for `scope`, acting as `subject` when one is named, and the
+    /// request that exchanges it for a token.
+    ///
+    /// # Errors
+    ///
+    /// When the key cannot sign.
+    pub fn exchange(
+        &self,
+        scope: &str,
+        subject: Option<&str>,
+        now: DateTime<Utc>,
+        timeout: Duration,
+    ) -> Result<(String, HttpRequest), ConnectorError> {
+        let assertion = self.sign_assertion(scope, subject, now)?;
         let request = HttpRequest::new(Method::POST, &self.token_uri, timeout)
             .header("Accept", "application/json")
             .form(&[

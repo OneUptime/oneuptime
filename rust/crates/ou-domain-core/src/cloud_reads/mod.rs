@@ -13,7 +13,10 @@
 //! - [`gcp_read`]: a Google Cloud connection's projects, from Cloud Monitoring
 //!   ([`gcp_catalog`]), with the metrics people added ([`gcp_added`]) and their split reads
 //!   ([`gcp_split`]);
+//! - [`added_metric_readers`]: what reads an added cloud metric before it is removed, and which
+//!   resources a type-wide addition can be kept for alone;
 //! - [`collection`]: how a resource's metrics were collected, from what the reads kept;
+//! - [`unreported`]: why a key metric did not report, and when ClickHouse last saw it;
 //! - [`windows`]: which stretch of time each read asks for, so nothing is written twice;
 //! - [`payload`]: the OTLP/JSON the metrics ingest takes;
 //! - [`streamed`]: what a read leaves to a stream that delivers it;
@@ -31,6 +34,7 @@
 //!   audit log and Service Health ([`gcp_changes`]), written once each ([`changes`]) from where
 //!   the last read stopped ([`change_window`]).
 
+pub mod added_metric_readers;
 pub mod aws_added;
 pub mod aws_catalog;
 pub mod aws_changes;
@@ -63,4 +67,5 @@ pub mod payload;
 pub mod readings;
 pub mod resource_sync;
 pub mod streamed;
+pub mod unreported;
 pub mod windows;

@@ -489,6 +489,22 @@ pub fn get_cloud_added_metric_key(
     )
 }
 
+/// The name an added metric is stored under, in lower case, as ingest stores it
+/// (`getCloudAddedMetricStoredName`).
+pub fn get_cloud_added_metric_stored_name(metric: &CloudAddedMetric) -> String {
+    match metric.provider.as_str() {
+        "azure" => {
+            crate::cloud_reads::azure_catalog::stored_metric_name(&metric.name, &metric.aggregation)
+        }
+        "aws" => crate::cloud_reads::aws_catalog::stored_metric_name(
+            metric.namespace.as_deref().unwrap_or(""),
+            &metric.name,
+        )
+        .to_lowercase(),
+        _ => metric.name.to_lowercase(),
+    }
+}
+
 fn is_gcp_metric_type(s: &str) -> bool {
     let bytes = s.as_bytes();
     bytes.first().is_some_and(u8::is_ascii_alphanumeric)

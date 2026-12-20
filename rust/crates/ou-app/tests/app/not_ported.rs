@@ -114,6 +114,10 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "only a server composed without security connections, its hooked database service or a PostgreSQL pool answers it",
     ),
     (
+        "Reading automatic response policies is not served by this OneUptime server yet.",
+        "only a store without a PostgreSQL pool answers it",
+    ),
+    (
         "Reading how far an erasure has got is not served by this OneUptime server yet.",
         "only a store without a PostgreSQL pool answers it",
     ),
@@ -123,6 +127,10 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
     ),
     (
         "Reading what OneUptime protects is not served by this OneUptime server yet.",
+        "only a store without a PostgreSQL pool answers it",
+    ),
+    (
+        "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
         "only a store without a PostgreSQL pool answers it",
     ),
     (

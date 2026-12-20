@@ -50,6 +50,7 @@ const {
   STOCK,
   SCALE,
   SCALE_OVERLAY,
+  overlayRunsValkey,
   SCALE_SHARE,
   SCALE_BUDGETS,
   MOST_KEPT_MB,
@@ -1515,8 +1516,14 @@ describe("the scale overlay (#12918)", () => {
     "global-runner": 384,
   };
 
-  const scaled = (contents, memoryBytes) => {
-    return sizeMemoryBudget(contents, memoryBytes, { mode: SCALE });
+  const VALKEY_BYTES = 4096 * MEBIBYTE;
+
+  // `profiles`: COMPOSE_PROFILES, which the overlay's Valkey runs with (#15765).
+  const scaled = (contents, memoryBytes, profiles = TIERS) => {
+    return sizeMemoryBudget(contents, memoryBytes, {
+      mode: SCALE,
+      composeProfiles: profiles,
+    });
   };
 
   const shareOf = (contents, memoryBytes, profiles) => {
@@ -1526,6 +1533,55 @@ describe("the scale overlay (#12918)", () => {
       memoryBytes
     );
   };
+
+  test("the overlay's Valkey is counted, and ClickHouse sized around it, only while COMPOSE_PROFILES names a profile (#15765)", () => {
+    const withValkey = scaled(TEMPLATE, SIXTEEN_GB_SERVER, "worker");
+    const without = scaled(TEMPLATE, SIXTEEN_GB_SERVER, "");
+    const settingsOf = (result) => {
+      return readSettings(result.contents);
+    };
+
+    expect(overlayRunsValkey("")).toBe(false);
+    expect(overlayRunsValkey(undefined)).toBe(false);
+    expect(overlayRunsValkey(" , ")).toBe(false);
+    expect(overlayRunsValkey("clamav")).toBe(true);
+    expect(overlayRunsValkey("*")).toBe(true);
+    // ClickHouse takes the 4 GB no Valkey keeps.
+    expect(
+      Number(settingsOf(without).get("CLICKHOUSE_MAX_SERVER_MEMORY_USAGE")) -
+        Number(
+          settingsOf(withValkey).get("CLICKHOUSE_MAX_SERVER_MEMORY_USAGE"),
+        ),
+    ).toBe(4096 * MEBIBYTE);
+    // The total leaves the Valkey out, whatever it was sized with.
+    expect(
+      limitsTotalMb(settingsOf(without), SIXTEEN_GB_SERVER, SCALE, "worker") -
+        limitsTotalMb(settingsOf(without), SIXTEEN_GB_SERVER, SCALE, ""),
+    ).toBe(4096 + 512 * 2);
+    expect(
+      limitsTotalMb(
+        readSettings(`${TEMPLATE}SCALE_VALKEY_MAX_MEMORY=2gb\n`),
+        SIXTEEN_GB_SERVER,
+        SCALE,
+        "clamav",
+      ) -
+        limitsTotalMb(
+          readSettings(`${TEMPLATE}SCALE_VALKEY_MAX_MEMORY=2gb\n`),
+          SIXTEEN_GB_SERVER,
+          SCALE,
+          "",
+        ),
+    ).toBe(2048);
+    // A profile turned on later sizes ClickHouse again, from what npm start wrote.
+    const turnedOn = scaled(without.contents, SIXTEEN_GB_SERVER, "worker");
+
+    expect(turnedOn.resized.map((each) => each.setting)).toEqual([
+      "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE",
+    ]);
+    expect(settingsOf(turnedOn).get("CLICKHOUSE_MAX_SERVER_MEMORY_USAGE")).toBe(
+      settingsOf(withValkey).get("CLICKHOUSE_MAX_SERVER_MEMORY_USAGE"),
+    );
+  });
 
   test("COMPOSE_FILE that names the overlay sizes for it; any other, for docker-compose.yml alone", () => {
     expect(SCALE_OVERLAY).toBe("docker-compose.scale.yml");
@@ -1587,7 +1643,10 @@ describe("the scale overlay (#12918)", () => {
       (shareOf(sized, SIXTEEN_GB_SERVER, TIERS) -
         shareOf(sized, SIXTEEN_GB_SERVER, "")) *
         SIXTEEN_GB_SERVER,
-    ).toBeCloseTo(workerShares + criticalWorkerShares + writerShares, -3);
+    ).toBeCloseTo(
+      workerShares + criticalWorkerShares + writerShares + VALKEY_BYTES,
+      -3,
+    );
     expect(shareOf(sized, SIXTEEN_GB_SERVER, "*")).toBe(
       shareOf(sized, SIXTEEN_GB_SERVER, TIERS),
     );
@@ -1595,7 +1654,8 @@ describe("the scale overlay (#12918)", () => {
     expect(
       shareOf(`${sized}COMPOSE_PROFILES=clamav,worker\n`, SIXTEEN_GB_SERVER),
     ).toBeCloseTo(
-      shareOf(sized, SIXTEEN_GB_SERVER, "") + workerShares / SIXTEEN_GB_SERVER,
+      shareOf(sized, SIXTEEN_GB_SERVER, "") +
+        (workerShares + VALKEY_BYTES) / SIXTEEN_GB_SERVER,
       6,
     );
     expect(runsProfile(" worker , clamav", "worker")).toBe(true);

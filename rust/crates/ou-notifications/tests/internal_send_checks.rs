@@ -7,21 +7,34 @@
 
 mod router_support;
 
+use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::Router;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    read_server_email_environment, EmailServer, SendGridConfig,
+};
 use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient};
-use ou_notifications::project_messaging::{MessagingCostConfig, ProjectSendChecks};
+use ou_notifications::project_messaging::{
+    check_project_channel_gate_with_notice, ChannelGateOutcome, MessagingCostConfig,
+    PaidMessagingChannel, ProjectSendChecks,
+};
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::voice_sms::TwilioClient;
 use ou_testkit::TestPgDatabase;
-use router_support::{counted_fields, post_json, router, BoxError, FakeProvider, OwnLedger};
+use router_support::{
+    counted_fields, post_json, router, BoxError, FakeProvider, OwnLedger, RecordingMailTransport,
+};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -108,6 +121,36 @@ struct Server {
     app: Router,
     project_id: String,
     providers: Providers,
+    mail: Arc<RecordingMailTransport>,
+}
+
+#[derive(Debug)]
+struct RecordingTransports(Arc<RecordingMailTransport>);
+
+#[async_trait]
+impl MailTransport for RecordingTransports {
+    fn provider_name(&self) -> &'static str {
+        "Recording"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.0.send_mail(message).await
+    }
+}
+
+#[async_trait]
+impl MailTransports for RecordingTransports {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(RecordingTransports(Arc::clone(&self.0))))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(RecordingTransports(Arc::clone(&self.0)))
+    }
 }
 
 impl Server {
@@ -115,7 +158,13 @@ impl Server {
         billing_enabled: bool,
         settings: ProjectSettings,
     ) -> Result<Option<Self>, BoxError> {
-        Self::start_with(billing_enabled, settings, Providers::start().await?).await
+        Self::start_with_costs(
+            billing_enabled,
+            settings,
+            Providers::start().await?,
+            costs(),
+        )
+        .await
     }
 
     /// [`Self::start`] with `providers` of a test's own.
@@ -123,6 +172,16 @@ impl Server {
         billing_enabled: bool,
         settings: ProjectSettings,
         providers: Providers,
+    ) -> Result<Option<Self>, BoxError> {
+        Self::start_with_costs(billing_enabled, settings, providers, costs()).await
+    }
+
+    /// [`Self::start`] with `providers` and messaging `cost_config` of a test's own.
+    async fn start_with_costs(
+        billing_enabled: bool,
+        settings: ProjectSettings,
+        providers: Providers,
+        cost_config: MessagingCostConfig,
     ) -> Result<Option<Self>, BoxError> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
@@ -135,12 +194,29 @@ impl Server {
         policy
             .allowlist
             .push(AllowlistEntry::parse("127.0.0.1").ok_or("allowlist entry")?);
+        let mail = Arc::new(RecordingMailTransport::default());
+        let mail_service = Arc::new(MailService::new(
+            Arc::new(PgEmailStore::new(Arc::clone(&service))),
+            Arc::new(RecordingTransports(Arc::clone(&mail))),
+            read_server_email_environment(&BTreeMap::from(
+                [
+                    ("GLOBAL_EMAIL_SERVER_TYPE", "sendgrid"),
+                    ("GLOBAL_EMAIL_FROM_EMAIL", "noreply@ou.test"),
+                    ("GLOBAL_EMAIL_FROM_NAME", "OneUptime"),
+                    ("GLOBAL_EMAIL_SENDGRID_API_KEY", "sendgrid-test-value"),
+                ]
+                .map(|(name, value)| (name.to_string(), value.to_string())),
+            )),
+            EmailRenderSettings::default(),
+            "https://ou.test/admin".to_string(),
+        ));
         let checks = ProjectSendChecks::new(
             pool.clone(),
             Arc::new(PgEmailStore::new(Arc::clone(&service))),
             billing_enabled,
-            costs(),
-        );
+            cost_config,
+        )
+        .with_mail_service(mail_service, "https://oneuptime.example.com");
         let state = NotificationRouterState {
             twilio_public_base_url: "https://oneuptime.example.com".to_owned(),
             twilio_client: Some(Arc::new(TwilioClient::new(
@@ -191,7 +267,53 @@ impl Server {
             app: router(state),
             project_id,
             providers,
+            mail,
         }))
+    }
+
+    async fn seed_owner(&self, email: &str) -> Result<(), BoxError> {
+        let project_uuid = Uuid::parse_str(&self.project_id)?;
+        let (user, team) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+               VALUES ($1, 1, 'Olivia Owner', $2, $3)"#,
+        )
+        .bind(user)
+        .bind(email)
+        .bind(user.to_string())
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, 'Owners', $3)"#,
+        )
+        .bind(team)
+        .bind(project_uuid)
+        .bind(team.to_string())
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+                   "hasAcceptedInvitation")
+               VALUES ($1, 1, $2, $3, $4, TRUE)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_uuid)
+        .bind(team)
+        .bind(user)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission",
+                   "isBlockPermission", "scope")
+               VALUES ($1, 1, $2, $3, 'ProjectOwner', FALSE, 'All')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_uuid)
+        .bind(team)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     async fn post(&self, path: &str, body: Value) -> Result<(StatusCode, Value), BoxError> {
@@ -716,5 +838,138 @@ async fn a_message_the_provider_refuses_or_none_could_send_is_logged() -> TestRe
             "{channel}: {logs:?}"
         );
     }
+    Ok(())
+}
+
+/// Regression (#15935): where the server bills, an SMS, call or WhatsApp message whose configured
+/// cost is `0` cents (unset) is still held back as Low Balance when the project's balance is `0`
+/// or negative, and the project's owners are emailed once. Telegram keeps Node's
+/// `shouldChargeForMessage && messageCostInUSDCents > 0` check so a zero-cost Telegram message is
+/// not held back on an empty balance, while the gate itself holds back every channel when
+/// `should_charge` is true on a zero or negative balance.
+#[tokio::test]
+async fn a_billed_zero_cost_message_on_empty_or_negative_balance_is_held_back() -> TestResult {
+    let Some(server) = Server::start_with_costs(
+        true,
+        ProjectSettings {
+            is_blocked: false,
+            channels_on: true,
+            balance_cents: 0,
+        },
+        Providers::start().await?,
+        MessagingCostConfig::default(),
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    server.seed_owner("owner@acme.test").await?;
+
+    assert_eq!(
+        server
+            .sms(json!({ "to": TO, "message": "Checkout API is down" }))
+            .await?,
+        (StatusCode::OK, json!({}))
+    );
+    assert_eq!(server.call().await?, (StatusCode::OK, json!({})));
+    assert_eq!(server.whatsapp().await?, (StatusCode::OK, json!({})));
+    // Telegram with cost 0 matches Node TelegramService.ts:373 and is not gated on balance.
+    assert_eq!(server.telegram().await?, (StatusCode::OK, json!({})));
+
+    assert_eq!(server.providers.twilio.requests().len(), 0);
+    assert_eq!(server.providers.meta.requests().len(), 0);
+    assert_eq!(server.providers.telegram.requests().len(), 1);
+
+    assert_eq!(
+        server.sms_logs().await?,
+        vec![(
+            "Low Balance".to_string(),
+            Some("Cannot send SMS because of low balance.".to_string()),
+            Some(0),
+        )]
+    );
+    assert_eq!(
+        server.call_logs().await?,
+        vec![(
+            "Low Balance".to_string(),
+            Some("Cannot make a call because of low balance.".to_string()),
+            Some(0),
+        )]
+    );
+    let whatsapp_logs = server.whatsapp_logs().await?;
+    assert_eq!(whatsapp_logs.len(), 1, "{whatsapp_logs:?}");
+    assert_eq!(whatsapp_logs[0].0, "Low Balance");
+    assert_eq!(whatsapp_logs[0].2, Some(0));
+
+    let owner_emails = server.mail.sent();
+    assert_eq!(
+        owner_emails.len(),
+        1,
+        "owners emailed once: {owner_emails:?}"
+    );
+    assert_eq!(owner_emails[0].to, "owner@acme.test");
+    assert_eq!(
+        owner_emails[0].subject,
+        "Action Required: Low SMS & Call Balance"
+    );
+    let notified: bool = sqlx::query_scalar(
+        r#"SELECT "lowCallAndSMSBalanceNotificationSentToOwners" FROM "Project" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&server.project_id)
+    .fetch_one(&server.pool)
+    .await?;
+    assert!(notified);
+
+    // Direct gate check on negative balance and zero balance with cost_cents = 0, and allowed once
+    // balance is positive.
+    let project_uuid = Uuid::parse_str(&server.project_id)?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "smsOrCallCurrentBalanceInUSDCents" = -5 WHERE "_id" = $1"#,
+    )
+    .bind(project_uuid)
+    .execute(&server.pool)
+    .await?;
+    for channel in [
+        PaidMessagingChannel::Sms,
+        PaidMessagingChannel::Call,
+        PaidMessagingChannel::WhatsApp,
+        PaidMessagingChannel::Telegram,
+    ] {
+        let outcome = check_project_channel_gate_with_notice(
+            &server.pool,
+            project_uuid,
+            channel,
+            0,
+            true,
+            None,
+            "https://oneuptime.example.com",
+        )
+        .await?;
+        assert_eq!(
+            outcome,
+            ChannelGateOutcome::LowBalance {
+                current_cents: -5,
+                required_cents: 0,
+            },
+            "{channel:?}"
+        );
+    }
+
+    // With a positive balance, zero-cost messages go out and leave the balance untouched.
+    sqlx::query(r#"UPDATE "Project" SET "smsOrCallCurrentBalanceInUSDCents" = 1 WHERE "_id" = $1"#)
+        .bind(project_uuid)
+        .execute(&server.pool)
+        .await?;
+    assert_eq!(
+        server
+            .sms(json!({ "to": TO, "message": "Checkout API recovered" }))
+            .await?,
+        (StatusCode::OK, json!({}))
+    );
+    assert_eq!(server.call().await?, (StatusCode::OK, json!({})));
+    assert_eq!(server.whatsapp().await?, (StatusCode::OK, json!({})));
+    assert_eq!(server.providers.twilio.requests().len(), 2);
+    assert_eq!(server.providers.meta.requests().len(), 1);
+    assert_eq!(server.balance().await?, 1);
     Ok(())
 }

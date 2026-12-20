@@ -2003,7 +2003,9 @@ impl ProbeHeartbeatStores {
                 .ok()
                 .and_then(Result::ok)
                 .flatten()
-                .and_then(|raw| serde_json::from_str::<ProbePendingWork>(&raw).ok())
+                .and_then(|raw| ProbePendingWork::from_json_str(&raw))
+                .filter(|pw| !pw.is_empty())
+                .map(|pw| pw.resolved())
         } else {
             None
         };
@@ -2011,7 +2013,7 @@ impl ProbeHeartbeatStores {
         let pending_work = match fresh_from_shared {
             Some(pw) => Some(pw),
             None => match &self.pending_work_hints {
-                Some(hints) => hints.get_hints(probe_id).await,
+                Some(hints) => hints.get_hints_fresh(probe_id).await,
                 None => None,
             },
         };

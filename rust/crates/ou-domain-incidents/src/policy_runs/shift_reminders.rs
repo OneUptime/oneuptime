@@ -1618,9 +1618,12 @@ async fn send_reassigned_notices(
 
 /// What a change of who is on call tells besides the roster (Node's
 /// `propagateShiftConfigChange`): the schedules' shift version moves on, and the reminders
-/// look again at their people and at `user_ids` ([`run_change_pass`]). The server's calendar
-/// feeds are rendered from the database on every request, so no copy of them waits to be
-/// cleared. Never fails: what goes wrong is logged.
+/// look again at their people and at `user_ids` ([`run_change_pass`]). Moving the version on
+/// is also what renews the on-call calendar feeds: a feed's body is kept for 300 s, and each
+/// schedule's shifts over a feed's window for an hour, under the schedule's
+/// `shiftConfigVersion`, so the next poll of every feed showing the schedule renders it again
+/// and works its shifts out anew. Nothing kept needs clearing. Never fails: what goes wrong
+/// is logged.
 pub async fn propagate_shift_config_change(
     deps: &ShiftReminderDeps<'_>,
     schedule_ids: &[Uuid],
