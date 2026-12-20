@@ -3426,6 +3426,7 @@ dependencies = [
  "chrono",
  "data-encoding",
  "flate2",
+ "fred",
  "hex",
  "http",
  "http-body-util",
