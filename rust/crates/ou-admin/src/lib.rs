@@ -75,6 +75,7 @@ pub mod network_page;
 pub mod network_targets;
 pub mod opened_address;
 pub mod own_work;
+pub mod pgbouncer_pools;
 pub mod postgres_health;
 pub mod probe_behind;
 pub mod probe_fleet;

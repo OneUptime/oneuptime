@@ -27,6 +27,10 @@ use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use ou_config::setup::InstallKind;
 use serde::Serialize;
 
+pub use crate::pgbouncer_pools::{
+    is_pgbouncer_near_limit, PgBouncerReading, PGBOUNCER_WAIT_CRITICAL_MS,
+    PGBOUNCER_WAIT_NEAR_LIMIT_MS,
+};
 pub use crate::postgres_health::PostgresVolumeSource;
 
 /// A day, in milliseconds (`DAY_IN_MS`).
@@ -354,6 +358,10 @@ pub struct CapacityFacts {
     /// One a queue; empty when the queues could not be read.
     pub queues: Vec<QueueReading>,
     pub postgres: Option<PostgresReading>,
+    /// PgBouncer's pools, where OneUptime reaches PostgreSQL through it
+    /// (`#12913`): `None` when PostgreSQL is reached directly, `Some(None)`
+    /// when PgBouncer could not be read, `Some(Some(reading))` when read.
+    pub pgbouncer: Option<Option<PgBouncerReading>>,
     /// PostgreSQL's disk; none when it could not be read.
     pub postgres_disk: Option<PostgresDiskReading>,
     /// ClickHouse's writable local disks; none when they could not be read.
@@ -540,6 +548,9 @@ pub struct CapacityResult {
     pub queue: Option<QueueDetail>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub postgres: Option<PostgresDetail>,
+    /// Behind PgBouncer (`#12913`): its pools, in place of PostgreSQL's count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pgbouncer: Option<PgBouncerReading>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub postgres_disk: Option<PostgresDiskDetail>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -576,6 +587,7 @@ impl CapacityResult {
             valkey: None,
             queue: None,
             postgres: None,
+            pgbouncer: None,
             postgres_disk: None,
             clickhouse_disk: None,
             probe: None,
@@ -717,6 +729,9 @@ pub fn is_critical(result: &CapacityResult) -> bool {
     if let Some(postgres) = &result.postgres {
         return postgres.percent >= POSTGRES_CONNECTIONS_CRITICAL_PERCENT;
     }
+    if let Some(pgbouncer) = &result.pgbouncer {
+        return pgbouncer.max_wait_ms >= PGBOUNCER_WAIT_CRITICAL_MS;
+    }
     if let Some(disk) = &result.postgres_disk {
         return disk.percent >= POSTGRES_DISK_CRITICAL_PERCENT;
     }
@@ -757,7 +772,12 @@ pub fn evaluate(facts: &CapacityFacts, before: &NearLimitBefore) -> Vec<Capacity
             facts.is_telemetry_writer_shedding,
             was(CapacityCheck::QueueBacklog),
         ),
-        evaluate_postgres(facts.postgres, was(CapacityCheck::PostgresConnections)),
+        match &facts.pgbouncer {
+            Some(reading) => {
+                evaluate_pgbouncer(reading.as_ref(), was(CapacityCheck::PostgresConnections))
+            }
+            None => evaluate_postgres(facts.postgres, was(CapacityCheck::PostgresConnections)),
+        },
         evaluate_postgres_disk(facts.postgres_disk, was(CapacityCheck::PostgresDisk)),
         evaluate_clickhouse_disk(
             facts.clickhouse_disks.as_deref(),
@@ -971,7 +991,8 @@ pub fn evaluate_queues(
 }
 
 /// PostgreSQL's connections in use, against what OneUptime's role can open
-/// (`evaluatePostgres`, reached directly: this release reads no PgBouncer).
+/// (`evaluatePostgres`). When OneUptime reaches PostgreSQL through PgBouncer,
+/// callers judge [`evaluate_pgbouncer`] instead.
 pub fn evaluate_postgres(reading: Option<PostgresReading>, was_near_limit: bool) -> CapacityResult {
     let base = CapacityResult::unknown(
         CapacityCheck::PostgresConnections,
@@ -1002,6 +1023,55 @@ pub fn evaluate_postgres(reading: Option<PostgresReading>, was_near_limit: bool)
             max: reading.max,
             percent,
         }),
+        ..base
+    }
+}
+
+/// PostgreSQL's connections behind PgBouncer (`evaluatePgBouncer`, `#12913`):
+/// judged by the clients waiting in its pool and how long they wait, never by
+/// PostgreSQL's own count, which stops where the pool holds it. A pool that is
+/// full with no client waiting is healthy; unreadable PgBouncer stays Unknown.
+pub fn evaluate_pgbouncer(
+    reading: Option<&PgBouncerReading>,
+    was_near_limit: bool,
+) -> CapacityResult {
+    let base = CapacityResult::unknown(
+        CapacityCheck::PostgresConnections,
+        CapacitySetting::PgBouncerPools,
+    );
+    let Some(reading) = reading else {
+        return base;
+    };
+    if reading.clients_waiting.is_empty()
+        || !reading.max_wait_ms.is_finite()
+        || reading.max_wait_ms < 0.0
+    {
+        return base;
+    }
+    let clean_count = |value: Option<f64>| value.filter(|count| count.is_finite() && *count >= 0.0);
+    let pgbouncer = PgBouncerReading {
+        clients_waiting: reading
+            .clients_waiting
+            .iter()
+            .map(|count| {
+                if count.is_finite() && *count >= 0.0 {
+                    *count
+                } else {
+                    0.0
+                }
+            })
+            .collect(),
+        max_wait_ms: reading.max_wait_ms,
+        server_connections: clean_count(reading.server_connections),
+        pool_size: clean_count(reading.pool_size),
+    };
+    CapacityResult {
+        state: if is_pgbouncer_near_limit(&pgbouncer, was_near_limit) {
+            CapacityState::NearLimit
+        } else {
+            CapacityState::Healthy
+        },
+        pgbouncer: Some(pgbouncer),
         ..base
     }
 }
@@ -1508,6 +1578,7 @@ mod tests {
                 in_use: 10.0,
                 max: 100.0,
             }),
+            pgbouncer: None,
             postgres_disk: Some(PostgresDiskReading {
                 total_bytes: Some(100.0 * GB),
                 used_bytes: Some(20.0 * GB),
@@ -2342,6 +2413,69 @@ mod tests {
             days,
             serde_json::json!({"state": "days", "days": 2.0, "perDay": 3.0, "basis": "samples", "fullAt": "2026-12-18T12:00:00.000Z"})
         );
+        Ok(())
+    }
+
+    #[test]
+    fn evaluates_pgbouncer_pools_and_serializes_expected_shape(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Unreadable PgBouncer -> Unknown with PgBouncerPools setting (never falls back to PG).
+        let mut f = facts();
+        f.postgres = Some(PostgresReading {
+            in_use: 99.0,
+            max: 100.0,
+        });
+        f.pgbouncer = Some(None);
+        let results = evaluate(&f, &NearLimitBefore::new());
+        assert_eq!(results[2].state, CapacityState::Unknown);
+        assert_eq!(results[2].setting, CapacitySetting::PgBouncerPools);
+        assert!(results[2].postgres.is_none());
+        assert!(results[2].pgbouncer.is_none());
+
+        // Pool full with 0 clients waiting -> Healthy.
+        f.pgbouncer = Some(Some(PgBouncerReading {
+            clients_waiting: vec![0.0, 0.0],
+            max_wait_ms: 0.0,
+            server_connections: Some(200.0),
+            pool_size: Some(200.0),
+        }));
+        let healthy = evaluate(&f, &NearLimitBefore::new());
+        assert_eq!(healthy[2].state, CapacityState::Healthy);
+        assert!(!is_critical(&healthy[2]));
+        assert_eq!(healthy[2].scope(), None);
+
+        // Waiting at both reads (<1s) -> NearLimit, non-critical.
+        f.pgbouncer = Some(Some(PgBouncerReading {
+            clients_waiting: vec![2.0, 3.0],
+            max_wait_ms: 400.0,
+            server_connections: Some(200.0),
+            pool_size: Some(200.0),
+        }));
+        let near = evaluate(&f, &NearLimitBefore::new());
+        assert_eq!(near[2].state, CapacityState::NearLimit);
+        assert!(!is_critical(&near[2]));
+        let json = serde_json::to_value(&near[2])?;
+        assert_eq!(json["setting"], "pgbouncer-pools");
+        assert_eq!(
+            json["pgbouncer"],
+            serde_json::json!({
+                "clientsWaiting": [2.0, 3.0],
+                "maxWaitMs": 400.0,
+                "serverConnections": 200.0,
+                "poolSize": 200.0
+            })
+        );
+
+        // Max wait >= 10s -> Critical.
+        f.pgbouncer = Some(Some(PgBouncerReading {
+            clients_waiting: vec![1.0, 0.0],
+            max_wait_ms: 12_000.0,
+            server_connections: Some(200.0),
+            pool_size: Some(200.0),
+        }));
+        let crit = evaluate(&f, &NearLimitBefore::new());
+        assert_eq!(crit[2].state, CapacityState::NearLimit);
+        assert!(is_critical(&crit[2]));
         Ok(())
     }
 }

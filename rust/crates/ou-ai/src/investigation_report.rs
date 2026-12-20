@@ -835,6 +835,291 @@ impl NotStartedDetails {
     }
 }
 
+struct NotStartedCopyContext<'a> {
+    kind: &'a str,
+    recorded: bool,
+    after_wait: Option<i64>,
+    wait_duration: String,
+    limit_in_tokens: Option<i64>,
+    is_paused: bool,
+    checked_when: &'static str,
+    ai_settings_page: &'static str,
+    more_settings: String,
+    ai_logs_page: &'static str,
+    investigate_switch: String,
+    token_limit_name: String,
+    at_decision: &'static str,
+    when_decided: String,
+    when_decided_at_start: String,
+    cooldown_window: String,
+}
+
+impl NotStartedCopyContext<'_> {
+    fn pick(&self, recorded_text: String, current_text: String) -> String {
+        if self.recorded {
+            recorded_text
+        } else {
+            current_text
+        }
+    }
+}
+
+fn not_started_copy(
+    code: &str,
+    ctx: &NotStartedCopyContext<'_>,
+    details: &NotStartedDetails,
+) -> (String, String, String) {
+    let kind = ctx.kind;
+    let at_decision = ctx.at_decision;
+    let when_decided = &ctx.when_decided;
+    let when_decided_at_start = &ctx.when_decided_at_start;
+    let ai_settings_page = ctx.ai_settings_page;
+    let more_settings = &ctx.more_settings;
+    let ai_logs_page = ctx.ai_logs_page;
+    let investigate_switch = &ctx.investigate_switch;
+    let token_limit_name = &ctx.token_limit_name;
+    let wait_duration = &ctx.wait_duration;
+    let checked_when = ctx.checked_when;
+    let cooldown_window = &ctx.cooldown_window;
+    let after_wait = ctx.after_wait;
+
+    match code {
+        "ai_disabled" => (
+            ctx.pick(
+                format!("Project AI was turned off {at_decision}"),
+                "Project AI is currently turned off".to_string(),
+            ),
+            ctx.pick(
+                format!("AI was disabled for this project {when_decided}, so its automatic investigation did not start."),
+                "AI is currently disabled for this project, so new automatic investigations cannot start.".to_string(),
+            ),
+            ctx.pick(
+                "Review the Enable AI switch under Project Settings → AI → AI Features for new records. Existing records are not automatically retried when AI is enabled.".to_string(),
+                "Turn on Enable AI under Project Settings → AI → AI Features to investigate new records. Existing records are not automatically retried.".to_string(),
+            ),
+        ),
+        "automatic_investigation_disabled" => (
+            ctx.pick(
+                format!("Automatic {kind} investigation was off {at_decision}"),
+                format!("Automatic {kind} investigation is currently turned off"),
+            ),
+            format!(
+                "{} Alerts and incidents have separate investigation settings.",
+                ctx.pick(
+                    format!("Automatic investigation was not enabled for {kind}s {when_decided}."),
+                    format!("Automatic investigation is not currently enabled for {kind}s."),
+                )
+            ),
+            ctx.pick(
+                format!("Review the {investigate_switch} switch under {ai_settings_page} for new {kind}s. Turning it on later does not automatically retry this {kind}."),
+                format!("Turn on {investigate_switch} under {ai_settings_page} for new {kind}s. Existing records are not automatically retried."),
+            ),
+        ),
+        "provider_missing" => (
+            ctx.pick(
+                format!("No LLM provider was available {at_decision}"),
+                "No LLM provider is currently available".to_string(),
+            ),
+            ctx.pick(
+                format!("Automatic investigation was enabled {when_decided}, but the project had no LLM provider OneUptime AI could use to run it."),
+                "Automatic investigation is currently enabled, but this project has no LLM provider OneUptime AI can use to run new investigations.".to_string(),
+            ),
+            ctx.pick(
+                "Review the project's LLM providers under Project Settings → AI → LLM Providers for new investigations. Setting one up later does not automatically retry existing records.".to_string(),
+                "Set up an LLM provider for the project under Project Settings → AI → LLM Providers. New eligible records can then be investigated; existing records are not automatically retried.".to_string(),
+            ),
+        ),
+        "insufficient_ai_balance" => (
+            ctx.pick(
+                format!("The project was out of AI credits {at_decision}"),
+                "The project is currently out of AI credits".to_string(),
+            ),
+            ctx.pick(
+                format!("This project had no AI credits left {when_decided}, so its automatic investigation did not start."),
+                "This project is currently out of AI credits, so new automatic investigations cannot start.".to_string(),
+            ),
+            ctx.pick(
+                format!("Review AI credits under Project Settings → AI → AI Credits. Adding credits later does not retry this {kind}."),
+                format!("New {kind}s can be investigated once AI credits are added under Project Settings → AI → AI Credits. Existing records are not automatically retried."),
+            ),
+        ),
+        "project_daily_limit_reached" => (
+            ctx.pick(
+                format!("The project's daily AI limit had been reached {at_decision}"),
+                "The project's daily AI limit is currently reached".to_string(),
+            ),
+            ctx.pick(
+                format!("This project had reached one of its own daily AI limits {when_decided}, so its automatic investigation did not start."),
+                "This project has reached one of its own daily AI limits today, so new automatic investigations cannot start.".to_string(),
+            ),
+            ctx.pick(
+                format!("OneUptime AI investigates this {kind} after the limit resets at midnight UTC, if it is still open then, or as soon as the limit is raised or removed under Project Settings → AI → AI Features → More settings."),
+                "Raise or remove the limit under Project Settings → AI → AI Features → More settings, or wait for midnight UTC, when usage resets. Existing records are not automatically retried.".to_string(),
+            ),
+        ),
+        "severity_below_threshold" => (
+            ctx.pick(
+                format!("Severity was below the minimum for AI investigation {at_decision}"),
+                "Severity is currently below the minimum for AI investigation".to_string(),
+            ),
+            format!(
+                "{}{} severity {} the minimum severity for AI investigation{}.",
+                ctx.pick(format!("{when_decided_at_start}, its"), format!("This {kind}'s")),
+                details
+                    .severity_name
+                    .as_ref()
+                    .map(|name| format!(" {name}"))
+                    .unwrap_or_default(),
+                ctx.pick("did not meet".to_string(), "does not meet".to_string()),
+                details
+                    .minimum_severity_name
+                    .as_ref()
+                    .map(|name| format!(" ({name})"))
+                    .unwrap_or_default(),
+            ),
+            format!("Review the minimum severity for AI investigation under {more_settings}. Changes apply to new records and do not retry this record."),
+        ),
+        "monitor_cooldown" => (
+            ctx.pick(
+                "Skipped during the re-investigation cooldown".to_string(),
+                "A monitor is currently within its re-investigation cooldown".to_string(),
+            ),
+            ctx.pick(
+                format!("Another {kind} investigation was already queued or started for an affected monitor within the {cooldown_window} re-investigation cooldown. This repeat {kind} did not start another investigation."),
+                format!("An investigation for an affected monitor was queued or started within the current {cooldown_window} re-investigation cooldown, which prevents another automatic {kind} investigation right now."),
+            ),
+            format!("Review recent investigations for the affected monitor, or shorten or clear the re-investigation cooldown under {more_settings} for new records. An earlier run may still be queued, running, or may have failed."),
+        ),
+        "no_investigation_rule_matched" => (
+            ctx.pick(
+                format!("This {kind} was outside the AI rules that investigate {at_decision}"),
+                format!("This {kind} is currently outside the AI rules that investigate"),
+            ),
+            match (after_wait, details.rules_checked) {
+                (Some(_), checked) => format!(
+                    "An AI rule made OneUptime AI wait{wait_duration} before investigating this {kind}, and when the wait ended it matched none of {} any more: the {kind} or the rules had changed. Only the {kind}s that match one are investigated automatically.",
+                    match checked.filter(|checked| *checked > 0) {
+                        Some(1) => "the 1 AI rule that investigates".to_string(),
+                        Some(checked) => format!("the {checked} AI rules that investigate"),
+                        None => "the AI rules that investigate".to_string(),
+                    }
+                ),
+                (None, checked) => format!(
+                    "{} {} none of {}. Only the {kind}s that match one are investigated automatically.",
+                    ctx.pick(
+                        format!("When this {kind} was created, AI rules that investigate were set up for {kind}s, and it"),
+                        format!("AI rules that investigate are set up for {kind}s, and this {kind}"),
+                    ),
+                    ctx.pick("matched".to_string(), "matches".to_string()),
+                    match checked.filter(|checked| *checked > 0) {
+                        Some(1) => "the 1 rule".to_string(),
+                        Some(checked) => format!("the {checked} rules"),
+                        None => "them".to_string(),
+                    }
+                ),
+            },
+            ctx.pick(
+                format!("Review the AI rules under {more_settings}. Changing them does not retry this {kind}; to look into it anyway, ask OneUptime AI below."),
+                format!("Review the AI rules under {more_settings}. Existing records are not automatically retried."),
+            ),
+        ),
+        "created_resolved" => (
+            format!("This {kind} was created already resolved"),
+            "It was already resolved when it was created, so OneUptime AI did not investigate it automatically.".to_string(),
+            "To look into it anyway, ask OneUptime AI below.".to_string(),
+        ),
+        "resolved_before_investigation" => (
+            "Resolved before the investigation started".to_string(),
+            format!("An AI rule made OneUptime AI wait{wait_duration} to see whether this {kind} would still be open. It was resolved first, so it was not investigated."),
+            format!("To look into it anyway, ask OneUptime AI below. The wait is set on the AI rules under {more_settings}."),
+        ),
+        "covered_by_investigation" => (
+            format!("Covered by the investigation of another {kind}"),
+            format!("When this {kind} was created, OneUptime AI was already investigating another {kind} of the same monitor and criteria, or of the same episode. This {kind} joined that investigation instead of starting its own, and its report is posted on this {kind}'s timeline too."),
+            format!("To look into this {kind} on its own, ask OneUptime AI below."),
+        ),
+        "daily_budget_exhausted" if ctx.is_paused => (
+            ctx.pick(
+                "Automatic investigation was paused by its token limit".to_string(),
+                "Automatic investigation is currently paused by its token limit".to_string(),
+            ),
+            ctx.pick(
+                format!("The {token_limit_name} was set to 0 when checked {checked_when}, which pauses automatic AI work for {kind}s. No investigation was queued."),
+                format!("The {token_limit_name} is set to 0, which pauses automatic AI work for {kind}s, so new investigations cannot start."),
+            ),
+            format!("Raise the {token_limit_name} above 0 under {more_settings}, or clear it. Records skipped meanwhile are not automatically retried."),
+        ),
+        "daily_budget_exhausted" => (
+            ctx.pick(
+                "The daily AI token limit had been reached".to_string(),
+                "The daily AI token limit is currently reached".to_string(),
+            ),
+            match (&details.budget, ctx.limit_in_tokens) {
+                (Some(budget), Some(limit)) => format!(
+                    "AI work for {kind}s {} {} tokens of its {token_limit_name} of {} {}",
+                    ctx.pick("had used".to_string(), "has used".to_string()),
+                    to_en_us(budget.used_tokens_today),
+                    to_en_us(limit.unsigned_abs()),
+                    ctx.pick(
+                        format!("when checked {checked_when}. No investigation was queued."),
+                        "today. The current limit does not permit a new investigation.".to_string(),
+                    ),
+                ),
+                _ => format!(
+                    "The {token_limit_name} {}",
+                    ctx.pick(
+                        format!(
+                            "had been reached when this record{}, so no investigation was queued.",
+                            if after_wait.is_some() { "'s wait ended" } else { " was created" }
+                        ),
+                        "is currently reached, so new investigations cannot start.".to_string(),
+                    )
+                ),
+            },
+            format!("Review the {token_limit_name} under {more_settings}. Usage resets at midnight UTC; skipped records are not automatically retried after the reset."),
+        ),
+        "budget_check_failed" => (
+            ctx.pick(
+                "The daily AI token limit could not be checked".to_string(),
+                "The daily AI token limit cannot currently be checked".to_string(),
+            ),
+            ctx.pick(
+                "The system could not check the daily AI token limit, so it did not queue an investigation that might go over it.".to_string(),
+                "The daily AI token limit cannot currently be checked, so eligibility for a new investigation cannot be confirmed.".to_string(),
+            ),
+            "Ask a Project Admin to check service health and AI settings. This record was not queued for automatic retry.".to_string(),
+        ),
+        "enqueue_failed" => (
+            ctx.pick(
+                "The investigation could not be queued".to_string(),
+                "Investigation queue availability could not be verified".to_string(),
+            ),
+            ctx.pick(
+                "The system could not save an investigation to the queue, so no investigation started for this record.".to_string(),
+                "The service could not confirm whether a new investigation can currently be saved to the queue.".to_string(),
+            ),
+            "Ask a Project Admin to check service health and server logs. This record was not queued for automatic retry.".to_string(),
+        ),
+        "no_run_recorded" => (
+            "No investigation was recorded".to_string(),
+            format!("This {kind} passes the current automatic investigation checks, but no investigation or original skip decision was found. Settings may have changed since it was created, or automatic investigation may not have started when this record was created."),
+            format!("Automatic investigations are triggered when a record is created, so enabling investigation later under {ai_settings_page} does not backfill existing records. Check the AI Logs under {ai_logs_page} and service health if new eligible records are also missing investigations."),
+        ),
+        // `eligibility_check_failed`, and a code this server does not know.
+        _ => (
+            ctx.pick(
+                "Investigation eligibility could not be verified".to_string(),
+                "Current investigation eligibility cannot be verified".to_string(),
+            ),
+            ctx.pick(
+                "The system could not complete the checks required to start an automatic investigation.".to_string(),
+                "The current checks required to start an automatic investigation could not be completed.".to_string(),
+            ),
+            "Ask a Project Admin to check service health and AI settings. No automatic retry is scheduled for this record.".to_string(),
+        ),
+    }
+}
+
 /// Why an investigation did not start, as the card is sent it
 /// (`InvestigationEligibility.buildReason`).
 pub fn not_started_reason(
@@ -891,236 +1176,25 @@ pub fn not_started_reason(
         Some(minutes) => format!("{minutes}-minute"),
         None => "configured".to_string(),
     };
-    let pick = |recorded_text: String, current_text: String| {
-        if recorded {
-            recorded_text
-        } else {
-            current_text
-        }
+    let ctx = NotStartedCopyContext {
+        kind,
+        recorded,
+        after_wait,
+        wait_duration,
+        limit_in_tokens,
+        is_paused,
+        checked_when,
+        ai_settings_page,
+        more_settings,
+        ai_logs_page,
+        investigate_switch,
+        token_limit_name,
+        at_decision,
+        when_decided,
+        when_decided_at_start,
+        cooldown_window,
     };
-    let (title, description, next_step): (String, String, String) = match code {
-        "ai_disabled" => (
-            pick(format!("Project AI was turned off {at_decision}"), "Project AI is currently turned off".to_string()),
-            pick(
-                format!("AI was disabled for this project {when_decided}, so its automatic investigation did not start."),
-                "AI is currently disabled for this project, so new automatic investigations cannot start.".to_string(),
-            ),
-            pick(
-                "Review the Enable AI switch under Project Settings → AI → AI Features for new records. Existing records are not automatically retried when AI is enabled.".to_string(),
-                "Turn on Enable AI under Project Settings → AI → AI Features to investigate new records. Existing records are not automatically retried.".to_string(),
-            ),
-        ),
-        "automatic_investigation_disabled" => (
-            pick(
-                format!("Automatic {kind} investigation was off {at_decision}"),
-                format!("Automatic {kind} investigation is currently turned off"),
-            ),
-            format!(
-                "{} Alerts and incidents have separate investigation settings.",
-                pick(
-                    format!("Automatic investigation was not enabled for {kind}s {when_decided}."),
-                    format!("Automatic investigation is not currently enabled for {kind}s."),
-                )
-            ),
-            pick(
-                format!("Review the {investigate_switch} switch under {ai_settings_page} for new {kind}s. Turning it on later does not automatically retry this {kind}."),
-                format!("Turn on {investigate_switch} under {ai_settings_page} for new {kind}s. Existing records are not automatically retried."),
-            ),
-        ),
-        "provider_missing" => (
-            pick(format!("No LLM provider was available {at_decision}"), "No LLM provider is currently available".to_string()),
-            pick(
-                format!("Automatic investigation was enabled {when_decided}, but the project had no LLM provider OneUptime AI could use to run it."),
-                "Automatic investigation is currently enabled, but this project has no LLM provider OneUptime AI can use to run new investigations.".to_string(),
-            ),
-            pick(
-                "Review the project's LLM providers under Project Settings → AI → LLM Providers for new investigations. Setting one up later does not automatically retry existing records.".to_string(),
-                "Set up an LLM provider for the project under Project Settings → AI → LLM Providers. New eligible records can then be investigated; existing records are not automatically retried.".to_string(),
-            ),
-        ),
-        "insufficient_ai_balance" => (
-            pick(format!("The project was out of AI credits {at_decision}"), "The project is currently out of AI credits".to_string()),
-            pick(
-                format!("This project had no AI credits left {when_decided}, so its automatic investigation did not start."),
-                "This project is currently out of AI credits, so new automatic investigations cannot start.".to_string(),
-            ),
-            pick(
-                format!("Review AI credits under Project Settings → AI → AI Credits. Adding credits later does not retry this {kind}."),
-                format!("New {kind}s can be investigated once AI credits are added under Project Settings → AI → AI Credits. Existing records are not automatically retried."),
-            ),
-        ),
-        "project_daily_limit_reached" => (
-            pick(format!("The project's daily AI limit had been reached {at_decision}"), "The project's daily AI limit is currently reached".to_string()),
-            pick(
-                format!("This project had reached one of its own daily AI limits {when_decided}, so its automatic investigation did not start."),
-                "This project has reached one of its own daily AI limits today, so new automatic investigations cannot start.".to_string(),
-            ),
-            pick(
-                format!("OneUptime AI investigates this {kind} after the limit resets at midnight UTC, if it is still open then, or as soon as the limit is raised or removed under Project Settings → AI → AI Features → More settings."),
-                "Raise or remove the limit under Project Settings → AI → AI Features → More settings, or wait for midnight UTC, when usage resets. Existing records are not automatically retried.".to_string(),
-            ),
-        ),
-        "severity_below_threshold" => (
-            pick(
-                format!("Severity was below the minimum for AI investigation {at_decision}"),
-                "Severity is currently below the minimum for AI investigation".to_string(),
-            ),
-            format!(
-                "{}{} severity {} the minimum severity for AI investigation{}.",
-                pick(format!("{when_decided_at_start}, its"), format!("This {kind}'s")),
-                details
-                    .severity_name
-                    .as_ref()
-                    .map(|name| format!(" {name}"))
-                    .unwrap_or_default(),
-                pick("did not meet".to_string(), "does not meet".to_string()),
-                details
-                    .minimum_severity_name
-                    .as_ref()
-                    .map(|name| format!(" ({name})"))
-                    .unwrap_or_default(),
-            ),
-            format!("Review the minimum severity for AI investigation under {more_settings}. Changes apply to new records and do not retry this record."),
-        ),
-        "monitor_cooldown" => (
-            pick(
-                "Skipped during the re-investigation cooldown".to_string(),
-                "A monitor is currently within its re-investigation cooldown".to_string(),
-            ),
-            pick(
-                format!("Another {kind} investigation was already queued or started for an affected monitor within the {cooldown_window} re-investigation cooldown. This repeat {kind} did not start another investigation."),
-                format!("An investigation for an affected monitor was queued or started within the current {cooldown_window} re-investigation cooldown, which prevents another automatic {kind} investigation right now."),
-            ),
-            format!("Review recent investigations for the affected monitor, or shorten or clear the re-investigation cooldown under {more_settings} for new records. An earlier run may still be queued, running, or may have failed."),
-        ),
-        "no_investigation_rule_matched" => (
-            pick(
-                format!("This {kind} was outside the AI rules that investigate {at_decision}"),
-                format!("This {kind} is currently outside the AI rules that investigate"),
-            ),
-            match (after_wait, details.rules_checked) {
-                (Some(_), checked) => format!(
-                    "An AI rule made OneUptime AI wait{wait_duration} before investigating this {kind}, and when the wait ended it matched none of {} any more: the {kind} or the rules had changed. Only the {kind}s that match one are investigated automatically.",
-                    match checked.filter(|checked| *checked > 0) {
-                        Some(1) => "the 1 AI rule that investigates".to_string(),
-                        Some(checked) => format!("the {checked} AI rules that investigate"),
-                        None => "the AI rules that investigate".to_string(),
-                    }
-                ),
-                (None, checked) => format!(
-                    "{} {} none of {}. Only the {kind}s that match one are investigated automatically.",
-                    pick(
-                        format!("When this {kind} was created, AI rules that investigate were set up for {kind}s, and it"),
-                        format!("AI rules that investigate are set up for {kind}s, and this {kind}"),
-                    ),
-                    pick("matched".to_string(), "matches".to_string()),
-                    match checked.filter(|checked| *checked > 0) {
-                        Some(1) => "the 1 rule".to_string(),
-                        Some(checked) => format!("the {checked} rules"),
-                        None => "them".to_string(),
-                    }
-                ),
-            },
-            pick(
-                format!("Review the AI rules under {more_settings}. Changing them does not retry this {kind}; to look into it anyway, ask OneUptime AI below."),
-                format!("Review the AI rules under {more_settings}. Existing records are not automatically retried."),
-            ),
-        ),
-        "created_resolved" => (
-            format!("This {kind} was created already resolved"),
-            "It was already resolved when it was created, so OneUptime AI did not investigate it automatically.".to_string(),
-            "To look into it anyway, ask OneUptime AI below.".to_string(),
-        ),
-        "resolved_before_investigation" => (
-            "Resolved before the investigation started".to_string(),
-            format!("An AI rule made OneUptime AI wait{wait_duration} to see whether this {kind} would still be open. It was resolved first, so it was not investigated."),
-            format!("To look into it anyway, ask OneUptime AI below. The wait is set on the AI rules under {more_settings}."),
-        ),
-        "covered_by_investigation" => (
-            format!("Covered by the investigation of another {kind}"),
-            format!("When this {kind} was created, OneUptime AI was already investigating another {kind} of the same monitor and criteria, or of the same episode. This {kind} joined that investigation instead of starting its own, and its report is posted on this {kind}'s timeline too."),
-            format!("To look into this {kind} on its own, ask OneUptime AI below."),
-        ),
-        "daily_budget_exhausted" if is_paused => (
-            pick(
-                "Automatic investigation was paused by its token limit".to_string(),
-                "Automatic investigation is currently paused by its token limit".to_string(),
-            ),
-            pick(
-                format!("The {token_limit_name} was set to 0 when checked {checked_when}, which pauses automatic AI work for {kind}s. No investigation was queued."),
-                format!("The {token_limit_name} is set to 0, which pauses automatic AI work for {kind}s, so new investigations cannot start."),
-            ),
-            format!("Raise the {token_limit_name} above 0 under {more_settings}, or clear it. Records skipped meanwhile are not automatically retried."),
-        ),
-        "daily_budget_exhausted" => (
-            pick(
-                "The daily AI token limit had been reached".to_string(),
-                "The daily AI token limit is currently reached".to_string(),
-            ),
-            match (&details.budget, limit_in_tokens) {
-                (Some(budget), Some(limit)) => format!(
-                    "AI work for {kind}s {} {} tokens of its {token_limit_name} of {} {}",
-                    pick("had used".to_string(), "has used".to_string()),
-                    to_en_us(budget.used_tokens_today),
-                    to_en_us(limit.unsigned_abs()),
-                    pick(
-                        format!("when checked {checked_when}. No investigation was queued."),
-                        "today. The current limit does not permit a new investigation.".to_string(),
-                    ),
-                ),
-                _ => format!(
-                    "The {token_limit_name} {}",
-                    pick(
-                        format!(
-                            "had been reached when this record{}, so no investigation was queued.",
-                            if after_wait.is_some() { "'s wait ended" } else { " was created" }
-                        ),
-                        "is currently reached, so new investigations cannot start.".to_string(),
-                    )
-                ),
-            },
-            format!("Review the {token_limit_name} under {more_settings}. Usage resets at midnight UTC; skipped records are not automatically retried after the reset."),
-        ),
-        "budget_check_failed" => (
-            pick(
-                "The daily AI token limit could not be checked".to_string(),
-                "The daily AI token limit cannot currently be checked".to_string(),
-            ),
-            pick(
-                "The system could not check the daily AI token limit, so it did not queue an investigation that might go over it.".to_string(),
-                "The daily AI token limit cannot currently be checked, so eligibility for a new investigation cannot be confirmed.".to_string(),
-            ),
-            "Ask a Project Admin to check service health and AI settings. This record was not queued for automatic retry.".to_string(),
-        ),
-        "enqueue_failed" => (
-            pick(
-                "The investigation could not be queued".to_string(),
-                "Investigation queue availability could not be verified".to_string(),
-            ),
-            pick(
-                "The system could not save an investigation to the queue, so no investigation started for this record.".to_string(),
-                "The service could not confirm whether a new investigation can currently be saved to the queue.".to_string(),
-            ),
-            "Ask a Project Admin to check service health and server logs. This record was not queued for automatic retry.".to_string(),
-        ),
-        "no_run_recorded" => (
-            "No investigation was recorded".to_string(),
-            format!("This {kind} passes the current automatic investigation checks, but no investigation or original skip decision was found. Settings may have changed since it was created, or automatic investigation may not have started when this record was created."),
-            format!("Automatic investigations are triggered when a record is created, so enabling investigation later under {ai_settings_page} does not backfill existing records. Check the AI Logs under {ai_logs_page} and service health if new eligible records are also missing investigations."),
-        ),
-        // `eligibility_check_failed`, and a code this server does not know.
-        _ => (
-            pick(
-                "Investigation eligibility could not be verified".to_string(),
-                "Current investigation eligibility cannot be verified".to_string(),
-            ),
-            pick(
-                "The system could not complete the checks required to start an automatic investigation.".to_string(),
-                "The current checks required to start an automatic investigation could not be completed.".to_string(),
-            ),
-            "Ask a Project Admin to check service health and AI settings. No automatic retry is scheduled for this record.".to_string(),
-        ),
-    };
+    let (title, description, next_step) = not_started_copy(code, &ctx, details);
     let description = if recorded {
         description
     } else {

@@ -1,9 +1,27 @@
-//! Valkey, queue, PostgreSQL, ClickHouse, and probe capacity readers.
+//! Valkey, queue, PostgreSQL/PgBouncer, ClickHouse, and probe capacity readers.
 
+use super::words;
 use super::*;
 use crate::executors::support::ExecutorDeps;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use fred::interfaces::ClientLike;
+use ou_admin::instance_capacity::{
+    clickhouse_disk_scope, evaluate_clickhouse_disk, evaluate_pgbouncer, evaluate_postgres,
+    evaluate_postgres_disk, evaluate_probes, evaluate_queues, evaluate_valkey, is_critical,
+    probe_near_limit_late_monitors, CapacityCheck, CapacityForecast, CapacityResult,
+    CapacitySetting, CapacityState as AdminCapacityState, CapacityValkey, ClickhouseDiskReading,
+    ClickhouseDiskSettings, ForecastBasis, Growth, PostgresDiskReading, PostgresReading,
+    ProbeReading, QueueJobsRunBy, QueueReading, ValkeyReading, CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT,
+    POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT, POSTGRES_DISK_NEAR_LIMIT_PERCENT,
+    PROBE_BACKLOG_NEAR_LIMIT_PERCENT, VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
+};
+use ou_admin::instance_capacity_read::queue_jobs_run_by;
+use ou_admin::pgbouncer_pools::{
+    is_postgres_behind_pgbouncer, read_pgbouncer_pools_with_options, PGBOUNCER_READ_INTERVAL,
+    PGBOUNCER_READ_TIMEOUT,
+};
+use ou_admin::HealthSettings;
+use ou_i18n::ServerTranslator;
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
@@ -11,7 +29,7 @@ use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
 // ============================================================================
-// Capacity Readers (6 Checks)
+// Pure Helpers & Canonical Evaluation Builder
 // ============================================================================
 
 /// Parses a byte quantity from raw digits or Kubernetes-style suffixes (`25Gi`, `25G`, `500Mi`, `1Ti`).
@@ -66,59 +84,107 @@ pub fn parse_valkey_info_memory(info: &str) -> Option<(u64, u64)> {
     Some((used?, max.unwrap_or(0)))
 }
 
-pub(super) fn format_bytes(bytes: u64) -> String {
-    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
-    const MIB: f64 = 1024.0 * 1024.0;
-    const KIB: f64 = 1024.0;
-    let b = bytes as f64;
-    if b >= GIB {
-        format!("{:.1} GiB", b / GIB)
-    } else if b >= MIB {
-        format!("{:.1} MiB", b / MIB)
-    } else if b >= KIB {
-        format!("{:.1} KiB", b / KIB)
-    } else {
-        format!("{bytes} B")
+fn map_check_kind(check: CapacityCheck) -> CapacityCheckKind {
+    match check {
+        CapacityCheck::ValkeyMemory => CapacityCheckKind::ValkeyMemory,
+        CapacityCheck::QueueBacklog => CapacityCheckKind::QueueBacklog,
+        CapacityCheck::PostgresConnections => CapacityCheckKind::PostgresConnections,
+        CapacityCheck::PostgresDisk => CapacityCheckKind::PostgresDisk,
+        CapacityCheck::ClickhouseDisk => CapacityCheckKind::ClickHouseDisk,
+        CapacityCheck::ProbeBacklog => CapacityCheckKind::ProbeBacklog,
     }
 }
 
-pub(super) fn format_percent(p: f64) -> String {
-    format!("{:.0}%", p.clamp(0.0, 100.0))
+fn map_capacity_state(state: AdminCapacityState) -> CapacityState {
+    match state {
+        AdminCapacityState::Healthy => CapacityState::Healthy,
+        AdminCapacityState::NearLimit => CapacityState::NearLimit,
+        AdminCapacityState::Unknown => CapacityState::Unknown,
+    }
 }
 
-pub(super) fn format_duration_ms(ms: f64) -> String {
-    let secs = (ms / 1000.0).round().max(0.0) as u64;
-    if secs >= 3600 {
-        let hrs = secs / 3600;
-        let mins = (secs % 3600) / 60;
-        if mins == 0 {
-            format!("{hrs}h")
-        } else {
-            format!("{hrs}h {mins}m")
+fn observed_percent_of(result: &CapacityResult) -> Option<f64> {
+    if let Some(valkey) = &result.valkey {
+        return valkey.percent;
+    }
+    if let Some(postgres) = &result.postgres {
+        return Some(postgres.percent);
+    }
+    if let Some(disk) = &result.postgres_disk {
+        return Some(disk.percent);
+    }
+    if let Some(disk) = &result.clickhouse_disk {
+        return Some(disk.percent);
+    }
+    if let Some(probe) = &result.probe {
+        return Some(probe.percent);
+    }
+    None
+}
+
+fn threshold_percent_of(result: &CapacityResult) -> Option<i32> {
+    match result.check {
+        CapacityCheck::ValkeyMemory => Some(VALKEY_MEMORY_NEAR_LIMIT_PERCENT as i32),
+        CapacityCheck::PostgresConnections => {
+            if result.setting == CapacitySetting::PgBouncerPools {
+                None
+            } else {
+                Some(POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT as i32)
+            }
         }
-    } else if secs >= 60 {
-        let mins = secs / 60;
-        format!("{mins}m")
-    } else {
-        format!("{secs}s")
+        CapacityCheck::PostgresDisk => Some(POSTGRES_DISK_NEAR_LIMIT_PERCENT as i32),
+        CapacityCheck::ClickhouseDisk => Some(
+            result
+                .near_limit_percent
+                .unwrap_or(CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT)
+                .round() as i32,
+        ),
+        CapacityCheck::ProbeBacklog => Some(PROBE_BACKLOG_NEAR_LIMIT_PERCENT as i32),
+        CapacityCheck::QueueBacklog => None,
     }
 }
 
-pub(super) fn unknown_eval(kind: CapacityCheckKind, is_not_applicable: bool) -> CapacityEvaluation {
+fn with_install_context(mut result: CapacityResult, settings: &HealthSettings) -> CapacityResult {
+    result.install_kind = Some(settings.install_kind);
+    if result.setting == CapacitySetting::Workers {
+        let run_by = match result.queue.as_ref() {
+            Some(queue) if settings.critical_worker_queues.contains(&queue.queue) => {
+                QueueJobsRunBy::CriticalWorkers
+            }
+            _ => queue_jobs_run_by(&settings.app_role, settings.are_queue_workers_off),
+        };
+        result.queue_jobs_run_by = Some(run_by);
+    }
+    result
+}
+
+/// Converts a canonical [`CapacityResult`] into a [`CapacityEvaluation`] with
+/// English record strings populated from [`words`] so log entries and fallback
+/// texts match Node verbatim.
+pub(super) fn evaluation_from_result(
+    result: CapacityResult,
+    is_enabled: bool,
+    now: DateTime<Utc>,
+) -> CapacityEvaluation {
+    let english_words = words::render_capacity_words(&result, now, "en", false);
+    let english_plain = ServerTranslator::plain(Some("en"));
+    let subject = words::capacity_subject(&result, "", &english_plain, false);
+    let metadata = serde_json::to_value(&result).unwrap_or_else(|_| json!({}));
     CapacityEvaluation {
-        kind,
-        is_enabled: true,
-        is_not_applicable,
-        state: CapacityState::Unknown,
-        is_critical: false,
-        observed_percent: None,
-        threshold_percent: None,
-        subject: format!("{} capacity", kind.title()),
-        measure: "Unable to read current capacity.".to_string(),
-        forecast: None,
-        limit_summary: String::new(),
-        remediation: kind.default_remediation().to_string(),
-        metadata: json!({ "state": "unknown", "isNotApplicable": is_not_applicable }),
+        kind: map_check_kind(result.check),
+        is_enabled,
+        is_not_applicable: result.is_not_applicable,
+        state: map_capacity_state(result.state),
+        is_critical: is_critical(&result),
+        observed_percent: observed_percent_of(&result),
+        threshold_percent: threshold_percent_of(&result),
+        subject,
+        measure: english_words.measure,
+        forecast: english_words.forecast,
+        limit_summary: english_words.limits.join(" "),
+        remediation: english_words.setting,
+        metadata,
+        result,
     }
 }
 
@@ -130,107 +196,54 @@ pub fn evaluate_valkey_memory_reading(
     refuse_percent: f64,
     was_near_limit: bool,
 ) -> CapacityEvaluation {
-    if max_bytes == 0 {
-        return CapacityEvaluation {
-            kind: CapacityCheckKind::ValkeyMemory,
-            is_enabled: true,
-            is_not_applicable: false,
-            state: CapacityState::NearLimit,
-            is_critical: false,
-            observed_percent: None,
-            threshold_percent: Some(70),
-            subject: format!("ACTION REQUIRED: {name} has no memory limit"),
-            measure: format!(
-                "{name} is using {} with maxmemory set to 0 (unlimited).",
-                format_bytes(used_bytes)
-            ),
-            forecast: None,
-            limit_summary: "Valkey has no configured maxmemory limit and can grow until the host runs out of RAM.".to_string(),
-            remediation: CapacityCheckKind::ValkeyMemory.default_remediation().to_string(),
-            metadata: json!({
-                "state": "near-limit",
-                "usedBytes": used_bytes,
-                "maxBytes": 0,
-                "name": name,
-            }),
-        };
-    }
-
-    let percent = ((used_bytes as f64) / (max_bytes as f64)) * 100.0;
-    let is_near = if was_near_limit {
-        percent >= 60.0
+    let instance = if name.eq_ignore_ascii_case("Queue Valkey") {
+        CapacityValkey::QueueValkey
     } else {
-        percent >= 70.0
+        CapacityValkey::Valkey
     };
-    let is_critical = percent >= 85.0 || (refuse_percent > 0.0 && percent >= refuse_percent);
-    let state = if is_near {
-        CapacityState::NearLimit
-    } else {
-        CapacityState::Healthy
+    let reading = ValkeyReading {
+        instance,
+        used_bytes: Some(used_bytes as f64),
+        max_bytes: Some(max_bytes as f64),
     };
-    let pct_str = format_percent(percent);
-
-    CapacityEvaluation {
-        kind: CapacityCheckKind::ValkeyMemory,
-        is_enabled: true,
-        is_not_applicable: false,
-        state,
-        is_critical: is_near && is_critical,
-        observed_percent: Some(percent),
-        threshold_percent: Some(70),
-        subject: format!("ACTION REQUIRED: {name} is near its memory limit ({pct_str} used)"),
-        measure: format!(
-            "{name} is using {} of {} ({pct_str}).",
-            format_bytes(used_bytes),
-            format_bytes(max_bytes)
-        ),
-        forecast: None,
-        limit_summary: format!(
-            "Memory warning triggers at 70% and critical at 85% (refuse threshold {:.0}%).",
-            refuse_percent
-        ),
-        remediation: CapacityCheckKind::ValkeyMemory
-            .default_remediation()
-            .to_string(),
-        metadata: json!({
-            "state": state,
-            "usedBytes": used_bytes,
-            "maxBytes": max_bytes,
-            "percent": percent,
-            "name": name,
-        }),
-    }
+    let result = evaluate_valkey(&[reading], refuse_percent, was_near_limit);
+    evaluation_from_result(result, true, Utc::now())
 }
+
+// ============================================================================
+// Capacity Readers (6 Checks)
+// ============================================================================
 
 pub(super) async fn read_valkey_memory_capacity(
     deps: &ExecutorDeps,
+    settings: &HealthSettings,
+    now: DateTime<Utc>,
     was_near_limit: bool,
 ) -> (CapacityEvaluation, Vec<CapacitySampleReading>) {
+    let refuse_percent = settings.telemetry_refused_from_percent as f64;
     let Some(ref valkey) = deps.valkey else {
-        return (
-            unknown_eval(CapacityCheckKind::ValkeyMemory, false),
-            Vec::new(),
+        let result = with_install_context(
+            evaluate_valkey(&[], refuse_percent, was_near_limit),
+            settings,
         );
+        return (evaluation_from_result(result, true, now), Vec::new());
     };
-    let refuse_percent = deps
-        .env
-        .get_non_empty("TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT")
-        .and_then(|s| s.parse::<f64>().ok())
-        .unwrap_or(85.0);
 
     let info_res: Result<Result<String, _>, _> =
         tokio::time::timeout(READ_TIMEOUT, valkey.client().info::<String>(None)).await;
     let Ok(Ok(info_str)) = info_res else {
-        return (
-            unknown_eval(CapacityCheckKind::ValkeyMemory, false),
-            Vec::new(),
+        let result = with_install_context(
+            evaluate_valkey(&[], refuse_percent, was_near_limit),
+            settings,
         );
+        return (evaluation_from_result(result, true, now), Vec::new());
     };
     let Some((used_bytes, max_bytes)) = parse_valkey_info_memory(&info_str) else {
-        return (
-            unknown_eval(CapacityCheckKind::ValkeyMemory, false),
-            Vec::new(),
+        let result = with_install_context(
+            evaluate_valkey(&[], refuse_percent, was_near_limit),
+            settings,
         );
+        return (evaluation_from_result(result, true, now), Vec::new());
     };
 
     let sample = CapacitySampleReading {
@@ -239,29 +252,21 @@ pub(super) async fn read_valkey_memory_capacity(
         value: used_bytes as f64,
         limit: (max_bytes > 0).then_some(max_bytes as f64),
     };
-    let eval = evaluate_valkey_memory_reading(
-        "Valkey",
-        used_bytes,
-        max_bytes,
-        refuse_percent,
-        was_near_limit,
+    let reading = ValkeyReading {
+        instance: CapacityValkey::Valkey,
+        used_bytes: Some(used_bytes as f64),
+        max_bytes: Some(max_bytes as f64),
+    };
+    let result = with_install_context(
+        evaluate_valkey(&[reading], refuse_percent, was_near_limit),
+        settings,
     );
-    (eval, vec![sample])
-}
-
-pub(super) fn queue_thresholds_ms(queue: &str) -> (f64, f64) {
-    match queue {
-        "WorkerCritical"
-        | "MonitorIngest"
-        | "TelemetryMonitorEvaluation"
-        | "RecordCreatedFollowUp" => (120_000.0, 30_000.0), // 2m / 30s
-        "WorkerNotifications" => (300_000.0, 60_000.0), // 5m / 1m
-        _ => (QUEUE_DEFAULT_NEAR_MS, 120_000.0),        // 10m / 2m
-    }
+    (evaluation_from_result(result, true, now), vec![sample])
 }
 
 pub(super) async fn read_queue_backlog_capacity(
     deps: &ExecutorDeps,
+    settings: &HealthSettings,
     now: DateTime<Utc>,
     was_near_limit: bool,
 ) -> (CapacityEvaluation, Vec<CapacitySampleReading>) {
@@ -283,10 +288,8 @@ pub(super) async fn read_queue_backlog_capacity(
     .fetch_all(&deps.pool);
 
     let Ok(Ok(rows)) = tokio::time::timeout(READ_TIMEOUT, query_fut).await else {
-        return (
-            unknown_eval(CapacityCheckKind::QueueBacklog, false),
-            Vec::new(),
-        );
+        let result = with_install_context(evaluate_queues(&[], false, was_near_limit), settings);
+        return (evaluation_from_result(result, true, now), Vec::new());
     };
 
     let mut wait_by_queue: HashMap<String, f64> = HashMap::new();
@@ -300,110 +303,81 @@ pub(super) async fn read_queue_backlog_capacity(
     }
 
     let mut samples = Vec::with_capacity(INSTANCE_CAPACITY_QUEUES.len());
-    let mut worst_near: Option<(&'static str, f64, f64, bool)> = None;
-    let mut longest: (&'static str, f64, f64) =
-        (INSTANCE_CAPACITY_QUEUES[0], 0.0, QUEUE_DEFAULT_NEAR_MS);
-
+    let mut readings = Vec::with_capacity(INSTANCE_CAPACITY_QUEUES.len());
     for queue in INSTANCE_CAPACITY_QUEUES {
         let wait_ms = wait_by_queue.get(queue).copied().unwrap_or(0.0);
-        let (near_ms, healthy_below_ms) = queue_thresholds_ms(queue);
         samples.push(CapacitySampleReading {
             check: CapacityCheckKind::QueueBacklog.check_slug(),
             scope: queue.to_string(),
             value: wait_ms,
             limit: Some(QUEUE_DEFAULT_NEAR_MS),
         });
-
-        if wait_ms > longest.1 {
-            longest = (queue, wait_ms, near_ms);
-        }
-        let is_near = if was_near_limit {
-            wait_ms >= healthy_below_ms
-        } else {
-            wait_ms >= near_ms
-        };
-        if is_near {
-            let is_crit = wait_ms >= QUEUE_CRITICAL_FIX_MS;
-            let ratio = wait_ms / near_ms;
-            let replace = match worst_near {
-                None => true,
-                Some((_, prev_wait, prev_near, prev_crit)) => {
-                    (is_crit && !prev_crit)
-                        || (is_crit == prev_crit && ratio > prev_wait / prev_near)
-                }
-            };
-            if replace {
-                worst_near = Some((queue, wait_ms, near_ms, is_crit));
-            }
-        }
+        readings.push(QueueReading {
+            queue: queue.to_string(),
+            oldest_waiting_ms: Some(wait_ms),
+        });
     }
 
-    let eval = if let Some((queue, wait_ms, near_ms, is_critical)) = worst_near {
-        let dur_str = format_duration_ms(wait_ms);
-        let pct = ((wait_ms / near_ms) * 100.0).min(999.0);
-        CapacityEvaluation {
-            kind: CapacityCheckKind::QueueBacklog,
-            is_enabled: true,
-            is_not_applicable: false,
-            state: CapacityState::NearLimit,
-            is_critical,
-            observed_percent: Some(pct),
-            threshold_percent: Some(100),
-            subject: format!(
-                "ACTION REQUIRED: Background jobs are falling behind (the {queue} queue's oldest job has waited {dur_str})"
-            ),
-            measure: format!(
-                "The oldest waiting job on queue {queue} has waited {dur_str}."
-            ),
-            forecast: None,
-            limit_summary: format!(
-                "Warning threshold for {queue} is {} (critical at 1h).",
-                format_duration_ms(near_ms)
-            ),
-            remediation: CapacityCheckKind::QueueBacklog
-                .default_remediation()
-                .to_string(),
-            metadata: json!({
-                "state": "near-limit",
-                "queue": queue,
-                "oldestWaitingMs": wait_ms,
-                "nearLimitMs": near_ms,
-            }),
-        }
-    } else {
-        CapacityEvaluation {
-            kind: CapacityCheckKind::QueueBacklog,
-            is_enabled: true,
-            is_not_applicable: false,
-            state: CapacityState::Healthy,
-            is_critical: false,
-            observed_percent: Some(((longest.1 / longest.2) * 100.0).min(100.0)),
-            threshold_percent: Some(100),
-            subject: "Background jobs capacity".to_string(),
-            measure: format!(
-                "Longest ready job wait is {} on {}.",
-                format_duration_ms(longest.1),
-                longest.0
-            ),
-            forecast: None,
-            limit_summary: "All monitored queues are draining within thresholds.".to_string(),
-            remediation: CapacityCheckKind::QueueBacklog
-                .default_remediation()
-                .to_string(),
-            metadata: json!({
-                "state": "healthy",
-                "queue": longest.0,
-                "oldestWaitingMs": longest.1,
-            }),
-        }
-    };
+    let result = with_install_context(evaluate_queues(&readings, false, was_near_limit), settings);
+    (evaluation_from_result(result, true, now), samples)
+}
 
-    (eval, samples)
+async fn read_pgbouncer_for_deps(
+    deps: &ExecutorDeps,
+    interval: Duration,
+) -> Option<ou_admin::pgbouncer_pools::PgBouncerReading> {
+    let mut base = (*deps.pool.connect_options()).clone();
+    if let Some(host) = deps.env.get_non_empty("DATABASE_HOST") {
+        base = base.host(&host);
+    }
+    if let Some(port) = deps
+        .env
+        .get_non_empty("DATABASE_PORT")
+        .and_then(|raw| raw.parse::<u16>().ok())
+    {
+        base = base.port(port);
+    }
+    let app_database = deps
+        .env
+        .get_non_empty("DATABASE_NAME")
+        .or_else(|| base.get_database().map(ToString::to_string))
+        .unwrap_or_else(|| "oneuptimedb".to_string());
+    let app_username = deps
+        .env
+        .get_non_empty("DATABASE_USERNAME")
+        .unwrap_or_else(|| base.get_username().to_string());
+    read_pgbouncer_pools_with_options(
+        &base,
+        &app_database,
+        &app_username,
+        interval,
+        PGBOUNCER_READ_TIMEOUT,
+    )
+    .await
 }
 
 pub(super) async fn read_postgres_connections_capacity(
     deps: &ExecutorDeps,
+    settings: &HealthSettings,
+    now: DateTime<Utc>,
     was_near_limit: bool,
+) -> (CapacityEvaluation, Vec<CapacitySampleReading>) {
+    read_postgres_connections_capacity_with_pgbouncer_interval(
+        deps,
+        settings,
+        now,
+        was_near_limit,
+        PGBOUNCER_READ_INTERVAL,
+    )
+    .await
+}
+
+pub(super) async fn read_postgres_connections_capacity_with_pgbouncer_interval(
+    deps: &ExecutorDeps,
+    settings: &HealthSettings,
+    now: DateTime<Utc>,
+    was_near_limit: bool,
+    pgbouncer_interval: Duration,
 ) -> (CapacityEvaluation, Vec<CapacitySampleReading>) {
     let query_fut = sqlx::query(
         r#"SELECT
@@ -415,91 +389,69 @@ pub(super) async fn read_postgres_connections_capacity(
     )
     .fetch_one(&deps.pool);
 
-    let Ok(Ok(row)) = tokio::time::timeout(READ_TIMEOUT, query_fut).await else {
-        return (
-            unknown_eval(CapacityCheckKind::PostgresConnections, false),
-            Vec::new(),
-        );
+    let pg_reading = match tokio::time::timeout(READ_TIMEOUT, query_fut).await {
+        Ok(Ok(row)) => {
+            let max_conn: i32 = row.try_get("max_connections").unwrap_or(0);
+            let reserved: i32 = row.try_get("reserved_connections").unwrap_or(0);
+            let backends: i64 = row.try_get("backends").unwrap_or(0);
+            if max_conn > 0 {
+                let usable = i64::from((max_conn - reserved).max(1));
+                Some(PostgresReading {
+                    in_use: backends.max(0) as f64,
+                    max: usable as f64,
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
     };
 
-    let max_conn: i32 = row.try_get("max_connections").unwrap_or(0);
-    let reserved: i32 = row.try_get("reserved_connections").unwrap_or(0);
-    let backends: i64 = row.try_get("backends").unwrap_or(0);
-    if max_conn <= 0 {
-        return (
-            unknown_eval(CapacityCheckKind::PostgresConnections, false),
-            Vec::new(),
+    let samples = pg_reading
+        .map(|reading| {
+            vec![CapacitySampleReading {
+                check: CapacityCheckKind::PostgresConnections.check_slug(),
+                scope: "postgres".to_string(),
+                value: reading.in_use,
+                limit: Some(reading.max),
+            }]
+        })
+        .unwrap_or_default();
+
+    // Behind PgBouncer (`#12913`): judge by PgBouncer's waiting clients and
+    // wait times, never by PostgreSQL's own connection count.
+    if is_postgres_behind_pgbouncer(&deps.env) {
+        let pgbouncer = read_pgbouncer_for_deps(deps, pgbouncer_interval).await;
+        let result = with_install_context(
+            evaluate_pgbouncer(pgbouncer.as_ref(), was_near_limit),
+            settings,
         );
+        return (evaluation_from_result(result, true, now), samples);
     }
 
-    let usable = i64::from((max_conn - reserved).max(1));
-    let percent = ((backends.max(0) as f64) / (usable as f64)) * 100.0;
-    let is_near = if was_near_limit {
-        percent >= 70.0
-    } else {
-        percent >= 80.0
-    };
-    let is_critical = percent >= 90.0;
-    let state = if is_near {
-        CapacityState::NearLimit
-    } else {
-        CapacityState::Healthy
-    };
-    let pct_str = format_percent(percent);
-
-    let sample = CapacitySampleReading {
-        check: CapacityCheckKind::PostgresConnections.check_slug(),
-        scope: "postgres".to_string(),
-        value: backends.max(0) as f64,
-        limit: Some(usable as f64),
-    };
-
-    let eval = CapacityEvaluation {
-        kind: CapacityCheckKind::PostgresConnections,
-        is_enabled: true,
-        is_not_applicable: false,
-        state,
-        is_critical: is_near && is_critical,
-        observed_percent: Some(percent),
-        threshold_percent: Some(80),
-        subject: format!(
-            "ACTION REQUIRED: PostgreSQL is near its connection limit ({pct_str} in use)"
-        ),
-        measure: format!(
-            "{backends} of {usable} usable PostgreSQL connections are in use ({pct_str})."
-        ),
-        forecast: None,
-        limit_summary: format!(
-            "max_connections is {max_conn} ({reserved} reserved); warning at 80%, critical at 90%."
-        ),
-        remediation: CapacityCheckKind::PostgresConnections
-            .default_remediation()
-            .to_string(),
-        metadata: json!({
-            "state": state,
-            "backends": backends,
-            "usableConnections": usable,
-            "maxConnections": max_conn,
-            "percent": percent,
-        }),
-    };
-
-    (eval, vec![sample])
+    let result = with_install_context(evaluate_postgres(pg_reading, was_near_limit), settings);
+    (evaluation_from_result(result, true, now), samples)
 }
 
 pub(super) async fn read_postgres_disk_capacity(
     deps: &ExecutorDeps,
+    settings: &HealthSettings,
+    now: DateTime<Utc>,
     was_near_limit: bool,
 ) -> (CapacityEvaluation, Vec<CapacitySampleReading>) {
-    let Some(total_bytes) = deps
-        .env
-        .get_non_empty("POSTGRES_VOLUME_SIZE_BYTES")
-        .and_then(|raw| parse_byte_quantity(&raw))
-    else {
-        return (
-            unknown_eval(CapacityCheckKind::PostgresDisk, true),
-            Vec::new(),
+    let Some(volume) = settings.postgres_health.volume else {
+        let result = with_install_context(
+            evaluate_postgres_disk(
+                Some(PostgresDiskReading {
+                    total_bytes: None,
+                    used_bytes: None,
+                    source: None,
+                }),
+                was_near_limit,
+            ),
+            settings,
         );
+        return (evaluation_from_result(result, true, now), Vec::new());
     };
 
     let db_size_fut = sqlx::query_scalar::<_, i64>(
@@ -509,10 +461,8 @@ pub(super) async fn read_postgres_disk_capacity(
     )
     .fetch_one(&deps.pool);
     let Ok(Ok(db_bytes_i64)) = tokio::time::timeout(READ_TIMEOUT, db_size_fut).await else {
-        return (
-            unknown_eval(CapacityCheckKind::PostgresDisk, false),
-            Vec::new(),
-        );
+        let result = with_install_context(evaluate_postgres_disk(None, was_near_limit), settings);
+        return (evaluation_from_result(result, true, now), Vec::new());
     };
 
     // WAL size is best-effort (non-superuser roles may lack permission to pg_ls_waldir).
@@ -527,62 +477,23 @@ pub(super) async fn read_postgres_disk_capacity(
 
     let used_bytes = (db_bytes_i64.max(0) as u64)
         .saturating_add(wal_bytes_u64)
-        .min(total_bytes);
-    let percent = ((used_bytes as f64) / (total_bytes as f64)) * 100.0;
-    let is_near = if was_near_limit {
-        percent >= 75.0
-    } else {
-        percent >= 80.0
-    };
-    let is_critical = percent >= 90.0;
-    let state = if is_near {
-        CapacityState::NearLimit
-    } else {
-        CapacityState::Healthy
-    };
-    let pct_str = format_percent(percent);
-
-    let subject = if is_critical {
-        format!("ACTION REQUIRED: PostgreSQL's disk is almost full ({pct_str} used)")
-    } else {
-        format!("ACTION REQUIRED: PostgreSQL's disk is near its limit ({pct_str} used)")
-    };
-
+        .min(volume.size_bytes);
     let sample = CapacitySampleReading {
         check: CapacityCheckKind::PostgresDisk.check_slug(),
         scope: "postgres-volume".to_string(),
         value: used_bytes as f64,
-        limit: Some(total_bytes as f64),
+        limit: Some(volume.size_bytes as f64),
     };
-
-    let eval = CapacityEvaluation {
-        kind: CapacityCheckKind::PostgresDisk,
-        is_enabled: true,
-        is_not_applicable: false,
-        state,
-        is_critical: is_near && is_critical,
-        observed_percent: Some(percent),
-        threshold_percent: Some(80),
-        subject,
-        measure: format!(
-            "PostgreSQL is using {} of {} ({pct_str}).",
-            format_bytes(used_bytes),
-            format_bytes(total_bytes)
-        ),
-        forecast: None,
-        limit_summary: "Warning triggers at 80% disk usage and critical at 90%.".to_string(),
-        remediation: CapacityCheckKind::PostgresDisk
-            .default_remediation()
-            .to_string(),
-        metadata: json!({
-            "state": state,
-            "usedBytes": used_bytes,
-            "totalBytes": total_bytes,
-            "percent": percent,
-        }),
+    let reading = PostgresDiskReading {
+        total_bytes: Some(volume.size_bytes as f64),
+        used_bytes: Some(used_bytes as f64),
+        source: Some(volume.source),
     };
-
-    (eval, vec![sample])
+    let result = with_install_context(
+        evaluate_postgres_disk(Some(reading), was_near_limit),
+        settings,
+    );
+    (evaluation_from_result(result, true, now), vec![sample])
 }
 
 #[derive(Debug, Deserialize)]
@@ -649,8 +560,36 @@ pub fn forecast_days_until_full(
     Some(days.max(0.0))
 }
 
+fn sample_growth_forecast(
+    points: &[(DateTime<Utc>, f64)],
+    used_bytes: f64,
+    total_bytes: f64,
+    now: DateTime<Utc>,
+) -> Option<CapacityForecast> {
+    let days = forecast_days_until_full(points, used_bytes, total_bytes)?;
+    let full_at = (now + ChronoDuration::milliseconds((days * 86_400_000.0).round() as i64))
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
+    let per_day = if days > 0.0 {
+        Some((total_bytes - used_bytes).max(0.0) / days)
+    } else {
+        None
+    };
+    Some(CapacityForecast {
+        growth: if days <= 0.0 {
+            Growth::Full
+        } else {
+            Growth::Days(days)
+        },
+        per_day,
+        basis: Some(ForecastBasis::Samples),
+        full_at: Some(full_at),
+        settles_at: None,
+    })
+}
+
 pub(super) async fn read_clickhouse_disk_capacity(
     deps: &ExecutorDeps,
+    settings: &HealthSettings,
     now: DateTime<Utc>,
     was_near_limit: bool,
 ) -> (CapacityEvaluation, Vec<CapacitySampleReading>) {
@@ -672,17 +611,34 @@ pub(super) async fn read_clickhouse_disk_capacity(
         Some((enabled, thresh)) => (enabled.unwrap_or(true), thresh.unwrap_or(80).clamp(1, 100)),
         None => (true, 80),
     };
+    let disk_settings = ClickhouseDiskSettings {
+        is_notification_on: is_enabled,
+        near_limit_percent: f64::from(near_threshold_i32),
+    };
     if !is_enabled {
-        let mut ev = unknown_eval(CapacityCheckKind::ClickHouseDisk, false);
-        ev.is_enabled = false;
-        return (ev, Vec::new());
+        let result = with_install_context(
+            evaluate_clickhouse_disk(
+                None,
+                Some(disk_settings),
+                Some(settings.install_kind),
+                was_near_limit,
+            ),
+            settings,
+        );
+        return (evaluation_from_result(result, false, now), Vec::new());
     }
 
     let Some(ref ch) = deps.clickhouse else {
-        return (
-            unknown_eval(CapacityCheckKind::ClickHouseDisk, false),
-            Vec::new(),
+        let result = with_install_context(
+            evaluate_clickhouse_disk(
+                None,
+                Some(disk_settings),
+                Some(settings.install_kind),
+                was_near_limit,
+            ),
+            settings,
         );
+        return (evaluation_from_result(result, true, now), Vec::new());
     };
 
     let sql = "SELECT hostName() AS host, name AS disk_name, free_space, total_space \
@@ -696,20 +652,30 @@ pub(super) async fn read_clickhouse_disk_capacity(
     )
     .await
     else {
-        return (
-            unknown_eval(CapacityCheckKind::ClickHouseDisk, false),
-            Vec::new(),
+        let result = with_install_context(
+            evaluate_clickhouse_disk(
+                None,
+                Some(disk_settings),
+                Some(settings.install_kind),
+                was_near_limit,
+            ),
+            settings,
         );
+        return (evaluation_from_result(result, true, now), Vec::new());
     };
     if disks.is_empty() {
-        return (
-            unknown_eval(CapacityCheckKind::ClickHouseDisk, false),
-            Vec::new(),
+        let result = with_install_context(
+            evaluate_clickhouse_disk(
+                Some(&[]),
+                Some(disk_settings),
+                Some(settings.install_kind),
+                was_near_limit,
+            ),
+            settings,
         );
+        return (evaluation_from_result(result, true, now), Vec::new());
     }
 
-    // Load 14-day sample history for fallback growth forecast (bounded so an anomalous
-    // sample backlog cannot pull an unbounded result set).
     let history_rows: Vec<(String, f64, DateTime<Utc>)> = match sqlx::query_as(
         r#"SELECT "scope", "value"::float8, "sampledAt"
            FROM "InstanceCapacitySample"
@@ -738,24 +704,14 @@ pub(super) async fn read_clickhouse_disk_capacity(
         history_by_scope.entry(scope).or_default().push((ts, val));
     }
 
-    let near_pct = f64::from(near_threshold_i32);
-    let healthy_below = f64::from((near_threshold_i32 - 5).max(1));
-    let critical_pct = f64::from(near_threshold_i32.max(90));
-
     let mut samples = Vec::with_capacity(disks.len());
-    let mut best_choice: Option<(u8, f64, CapacityEvaluation)> = None;
-
+    let mut readings = Vec::with_capacity(disks.len());
     for disk in disks {
         let used_bytes = disk
             .total_space
             .saturating_sub(disk.free_space)
             .min(disk.total_space);
-        let percent = ((used_bytes as f64) / (disk.total_space as f64)) * 100.0;
-        let scope = [disk.host.trim(), disk.disk_name.trim()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let scope = clickhouse_disk_scope(disk.host.trim(), disk.disk_name.trim());
         if !scope.is_empty() && scope.len() <= 500 {
             samples.push(CapacitySampleReading {
                 check: CapacityCheckKind::ClickHouseDisk.check_slug(),
@@ -764,112 +720,33 @@ pub(super) async fn read_clickhouse_disk_capacity(
                 limit: Some(disk.total_space as f64),
             });
         }
-
-        let days_left = history_by_scope.get(&scope).and_then(|pts| {
-            forecast_days_until_full(pts, used_bytes as f64, disk.total_space as f64)
+        let forecast = history_by_scope.get(&scope).and_then(|pts| {
+            sample_growth_forecast(pts, used_bytes as f64, disk.total_space as f64, now)
         });
-
-        let pct_near = if was_near_limit {
-            percent >= healthy_below
-        } else {
-            percent >= near_pct
-        };
-        let forecast_near =
-            days_left.is_some_and(|d| if was_near_limit { d < 21.0 } else { d < 14.0 });
-        let is_near = pct_near || forecast_near;
-        let is_critical = percent >= critical_pct || days_left.is_some_and(|d| d < 3.0);
-        let level: u8 = if is_near && is_critical {
-            2
-        } else if is_near {
-            1
-        } else {
-            0
-        };
-
-        let pct_str = format_percent(percent);
-        let forecast_text = days_left.map(|d| {
-            let rounded = d.round().max(0.0) as u64;
-            if rounded == 0 {
-                "Estimated to fill in less than 1 day at current growth.".to_string()
-            } else if rounded == 1 {
-                "Estimated to fill in about 1 day at current growth.".to_string()
-            } else {
-                format!("Estimated to fill in about {rounded} days at current growth.")
-            }
+        readings.push(ClickhouseDiskReading {
+            host: disk.host,
+            disk_name: disk.disk_name,
+            used_bytes: used_bytes as f64,
+            total_bytes: disk.total_space as f64,
+            forecast,
         });
-
-        let subject = if forecast_near && percent < critical_pct {
-            let days_str = match days_left.map(|d| d.round().max(1.0) as u64) {
-                Some(1) => "1 day".to_string(),
-                Some(d) => format!("{d} days"),
-                None => "under 14 days".to_string(),
-            };
-            format!("ACTION REQUIRED: ClickHouse's disk fills in about {days_str} ({pct_str} used)")
-        } else if is_critical {
-            format!("ACTION REQUIRED: ClickHouse's disk is almost full ({pct_str} used)")
-        } else {
-            format!("ACTION REQUIRED: ClickHouse's disk is near its limit ({pct_str} used)")
-        };
-
-        let ev = CapacityEvaluation {
-            kind: CapacityCheckKind::ClickHouseDisk,
-            is_enabled: true,
-            is_not_applicable: false,
-            state: if is_near {
-                CapacityState::NearLimit
-            } else {
-                CapacityState::Healthy
-            },
-            is_critical: is_near && is_critical,
-            observed_percent: Some(percent),
-            threshold_percent: Some(near_threshold_i32),
-            subject,
-            measure: format!(
-                "ClickHouse disk {} is using {} of {} ({pct_str}).",
-                scope,
-                format_bytes(used_bytes),
-                format_bytes(disk.total_space)
-            ),
-            forecast: forecast_text,
-            limit_summary: format!(
-                "Warning triggers at {near_threshold_i32}% (or <14 days forecast); critical at {:.0}% (or <3 days).",
-                critical_pct
-            ),
-            remediation: CapacityCheckKind::ClickHouseDisk
-                .default_remediation()
-                .to_string(),
-            metadata: json!({
-                "state": if is_near { "near-limit" } else { "healthy" },
-                "scope": scope,
-                "usedBytes": used_bytes,
-                "totalBytes": disk.total_space,
-                "percent": percent,
-                "daysUntilFull": days_left,
-            }),
-        };
-
-        let replace = match best_choice {
-            None => true,
-            Some((prev_lvl, prev_pct, _)) => {
-                level > prev_lvl || (level == prev_lvl && percent > prev_pct)
-            }
-        };
-        if replace {
-            best_choice = Some((level, percent, ev));
-        }
     }
 
-    match best_choice {
-        Some((_, _, ev)) => (ev, samples),
-        None => (
-            unknown_eval(CapacityCheckKind::ClickHouseDisk, false),
-            samples,
+    let result = with_install_context(
+        evaluate_clickhouse_disk(
+            Some(&readings),
+            Some(disk_settings),
+            Some(settings.install_kind),
+            was_near_limit,
         ),
-    }
+        settings,
+    );
+    (evaluation_from_result(result, true, now), samples)
 }
 
 pub(super) async fn read_probe_backlog_capacity(
     deps: &ExecutorDeps,
+    settings: &HealthSettings,
     now: DateTime<Utc>,
     was_near_limit: bool,
 ) -> (CapacityEvaluation, Vec<CapacitySampleReading>) {
@@ -881,17 +758,16 @@ pub(super) async fn read_probe_backlog_capacity(
     .fetch_all(&deps.pool);
 
     let Ok(Ok(probe_rows)) = tokio::time::timeout(READ_TIMEOUT, probes_fut).await else {
-        return (
-            unknown_eval(CapacityCheckKind::ProbeBacklog, false),
-            Vec::new(),
-        );
+        let result = with_install_context(evaluate_probes(None, None, was_near_limit), settings);
+        return (evaluation_from_result(result, true, now), Vec::new());
     };
 
     if probe_rows.is_empty() {
-        return (
-            unknown_eval(CapacityCheckKind::ProbeBacklog, true),
-            Vec::new(),
+        let result = with_install_context(
+            evaluate_probes(Some(&[]), Some(false), was_near_limit),
+            settings,
         );
+        return (evaluation_from_result(result, true, now), Vec::new());
     }
 
     let mut connected_ids: Vec<Uuid> = Vec::new();
@@ -906,18 +782,19 @@ pub(super) async fn read_probe_backlog_capacity(
                 .try_get::<Option<String>, _>("name")
                 .ok()
                 .flatten()
-                .unwrap_or_else(|| id.to_string());
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
             connected_ids.push(id);
             names_by_id.insert(id, name);
         }
     }
 
     if connected_ids.is_empty() {
-        // Global probes exist but none are connected -> hold state (Unknown, not applicable = false).
-        return (
-            unknown_eval(CapacityCheckKind::ProbeBacklog, false),
-            Vec::new(),
+        let result = with_install_context(
+            evaluate_probes(Some(&[]), Some(true), was_near_limit),
+            settings,
         );
+        return (evaluation_from_result(result, true, now), Vec::new());
     }
 
     let late_before = now - ChronoDuration::minutes(5);
@@ -956,117 +833,45 @@ pub(super) async fn read_probe_backlog_capacity(
     .fetch_all(&deps.pool);
 
     let Ok(Ok(count_rows)) = tokio::time::timeout(READ_TIMEOUT, counts_fut).await else {
-        return (
-            unknown_eval(CapacityCheckKind::ProbeBacklog, false),
-            Vec::new(),
-        );
+        let result = with_install_context(evaluate_probes(None, None, was_near_limit), settings);
+        return (evaluation_from_result(result, true, now), Vec::new());
     };
 
-    let mut samples = Vec::new();
-    let mut total_monitors: i64 = 0;
-    let mut worst: Option<(Uuid, String, i32, i32, f64, bool)> = None;
-
+    let mut counts_by_id: HashMap<Uuid, (i32, i32)> = HashMap::new();
     for row in count_rows {
         let Ok(pid) = row.try_get::<Uuid, _>("probeId") else {
             continue;
         };
         let monitors: i32 = row.try_get("monitors").unwrap_or(0);
         let late: i32 = row.try_get("late").unwrap_or(0);
-        total_monitors += i64::from(monitors.max(0));
+        counts_by_id.insert(pid, (monitors.max(0), late.max(0)));
+    }
 
+    let mut samples = Vec::new();
+    let mut readings = Vec::with_capacity(connected_ids.len());
+    for pid in connected_ids {
+        let (monitors, late) = counts_by_id.get(&pid).copied().unwrap_or((0, 0));
         if monitors > 0 {
-            let ten_pct = ((f64::from(monitors) * 0.10).ceil() as i32).max(10);
+            let monitors_f = f64::from(monitors);
+            let late_f = f64::from(late.min(monitors));
             samples.push(CapacitySampleReading {
                 check: CapacityCheckKind::ProbeBacklog.check_slug(),
                 scope: pid.to_string(),
-                value: f64::from(late.min(monitors).max(0)),
-                limit: Some(f64::from(ten_pct)),
+                value: late_f,
+                limit: Some(probe_near_limit_late_monitors(monitors_f)),
             });
-
-            let pct = (f64::from(late.max(0)) / f64::from(monitors)) * 100.0;
-            let is_near = if was_near_limit {
-                pct >= 2.0
-            } else {
-                pct >= 10.0 && late >= 10
-            };
-            let name = names_by_id
-                .get(&pid)
-                .cloned()
-                .unwrap_or_else(|| pid.to_string());
-            let replace = match worst {
-                None => true,
-                Some((_, _, _, _, prev_pct, prev_near)) => {
-                    (is_near && !prev_near) || (is_near == prev_near && pct > prev_pct)
-                }
-            };
-            if replace {
-                worst = Some((pid, name, monitors, late, pct, is_near));
-            }
         }
+        readings.push(ProbeReading {
+            probe_id: pid.to_string(),
+            probe_name: names_by_id.remove(&pid).unwrap_or_default(),
+            monitors: f64::from(monitors),
+            late: f64::from(late),
+        });
     }
 
-    if total_monitors == 0 {
-        return (
-            CapacityEvaluation {
-                kind: CapacityCheckKind::ProbeBacklog,
-                is_enabled: true,
-                is_not_applicable: false,
-                state: CapacityState::Healthy,
-                is_critical: false,
-                observed_percent: Some(0.0),
-                threshold_percent: Some(10),
-                subject: "Global probes capacity".to_string(),
-                measure: "No global probe has a monitor to check yet.".to_string(),
-                forecast: None,
-                limit_summary:
-                    "Warning triggers when at least 10% and 10 monitors are >5 minutes late."
-                        .to_string(),
-                remediation: CapacityCheckKind::ProbeBacklog
-                    .default_remediation()
-                    .to_string(),
-                metadata: json!({ "state": "healthy", "connectedProbes": connected_ids.len(), "monitors": 0 }),
-            },
-            samples,
-        );
-    }
-
-    let eval = if let Some((pid, name, monitors, late, pct, is_near)) = worst {
-        let pct_str = format_percent(pct);
-        CapacityEvaluation {
-            kind: CapacityCheckKind::ProbeBacklog,
-            is_enabled: true,
-            is_not_applicable: false,
-            state: if is_near {
-                CapacityState::NearLimit
-            } else {
-                CapacityState::Healthy
-            },
-            is_critical: false, // Probe backlog never escalates to critical.
-            observed_percent: Some(pct),
-            threshold_percent: Some(10),
-            subject: format!(
-                "ACTION REQUIRED: Global probe {name} is falling behind its monitors ({pct_str} late)"
-            ),
-            measure: format!(
-                "Global probe {name} has {late} of {monitors} monitors late by more than 5 minutes ({pct_str})."
-            ),
-            forecast: None,
-            limit_summary: "Warning triggers at >= 10% late (min 10 monitors) and clears below 2%.".to_string(),
-            remediation: CapacityCheckKind::ProbeBacklog
-                .default_remediation()
-                .to_string(),
-            metadata: json!({
-                "state": if is_near { "near-limit" } else { "healthy" },
-                "probeId": pid.to_string(),
-                "probeName": name,
-                "monitors": monitors,
-                "late": late,
-                "percent": pct,
-            }),
-        }
-    } else {
-        unknown_eval(CapacityCheckKind::ProbeBacklog, false)
-    };
-
-    (eval, samples)
+    let result = with_install_context(
+        evaluate_probes(Some(&readings), Some(true), was_near_limit),
+        settings,
+    );
+    (evaluation_from_result(result, true, now), samples)
 }

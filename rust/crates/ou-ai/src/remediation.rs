@@ -437,54 +437,122 @@ pub async fn approve_and_execute_suggestion_pg(
 
     // Case 1: 1st of 2 required approvals.
     if current_step == "first" {
-        let Some(user_id) = approver_user_id else {
-            return Err((
-                http::StatusCode::BAD_REQUEST,
-                "An authenticated user is required for two-person approval.".to_string(),
-            ));
-        };
-        let res = sqlx::query(
-            r#"UPDATE "AutoRemediationSuggestion"
-               SET "firstApprovedByUserId" = $1,
-                   "firstApprovedAt" = $2,
-                   "firstApprovedFrom" = $3,
-                   "firstApprovedPlanFingerprint" = $4,
-                   "updatedAt" = $2,
-                   "version" = "version" + 1
-               WHERE "_id" = $5
-                 AND "status" = 'Suggested'
-                 AND "version" = $6
-                 AND ("firstApprovedByUserId" IS NULL OR "firstApprovedPlanFingerprint" IS DISTINCT FROM $4)
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(user_id)
-        .bind(now)
-        .bind(approved_from)
-        .bind(&current_fp)
-        .bind(suggestion_id)
-        .bind(version)
-        .execute(pool)
-        .await
-        .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-        if res.rows_affected() == 0 {
-            return Err((
-                http::StatusCode::CONFLICT,
-                "Suggestion changed concurrently while recording first approval.".to_string(),
-            ));
-        }
-
-        return Ok(ApproveSuggestionOutcome {
+        return record_first_approval_in_pg(
+            pool,
             suggestion_id,
-            status: "Suggested".to_string(),
+            version,
+            approver_user_id,
+            approved_from,
+            &current_fp,
             suggestion_type,
-            is_waiting_for_second_approval: true,
-            runbook_execution_id: None,
-        });
+            now,
+        )
+        .await;
     }
 
-    // Case 2: 2nd of 2 required approvals — must be a distinct user.
+    // Case 2: 2nd of 2 required approvals, or single approval path.
     let deadline_at = now + ChronoDuration::minutes(window_mins);
+    record_final_approval_in_pg(
+        pool,
+        suggestion_id,
+        version,
+        &current_step,
+        approver_user_id,
+        first_approver,
+        approved_from,
+        &current_fp,
+        now,
+        deadline_at,
+    )
+    .await?;
+
+    dispatch_approved_remediation_execution(
+        pool,
+        project_id,
+        suggestion_id,
+        &suggestion_type,
+        runbook_id,
+        incident_id,
+        alert_id,
+        ai_run_id,
+        approver_user_id,
+        mcp_plan.as_ref(),
+        approved_from,
+        now,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_first_approval_in_pg(
+    pool: &PgPool,
+    suggestion_id: Uuid,
+    version: i32,
+    approver_user_id: Option<Uuid>,
+    approved_from: &str,
+    current_fp: &str,
+    suggestion_type: String,
+    now: DateTime<Utc>,
+) -> Result<ApproveSuggestionOutcome, (http::StatusCode, String)> {
+    let Some(user_id) = approver_user_id else {
+        return Err((
+            http::StatusCode::BAD_REQUEST,
+            "An authenticated user is required for two-person approval.".to_string(),
+        ));
+    };
+    let res = sqlx::query(
+        r#"UPDATE "AutoRemediationSuggestion"
+           SET "firstApprovedByUserId" = $1,
+               "firstApprovedAt" = $2,
+               "firstApprovedFrom" = $3,
+               "firstApprovedPlanFingerprint" = $4,
+               "updatedAt" = $2,
+               "version" = "version" + 1
+           WHERE "_id" = $5
+             AND "status" = 'Suggested'
+             AND "version" = $6
+             AND ("firstApprovedByUserId" IS NULL OR "firstApprovedPlanFingerprint" IS DISTINCT FROM $4)
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(user_id)
+    .bind(now)
+    .bind(approved_from)
+    .bind(current_fp)
+    .bind(suggestion_id)
+    .bind(version)
+    .execute(pool)
+    .await
+    .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    if res.rows_affected() == 0 {
+        return Err((
+            http::StatusCode::CONFLICT,
+            "Suggestion changed concurrently while recording first approval.".to_string(),
+        ));
+    }
+
+    Ok(ApproveSuggestionOutcome {
+        suggestion_id,
+        status: "Suggested".to_string(),
+        suggestion_type,
+        is_waiting_for_second_approval: true,
+        runbook_execution_id: None,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_final_approval_in_pg(
+    pool: &PgPool,
+    suggestion_id: Uuid,
+    version: i32,
+    current_step: &str,
+    approver_user_id: Option<Uuid>,
+    first_approver: Option<Uuid>,
+    approved_from: &str,
+    current_fp: &str,
+    now: DateTime<Utc>,
+    deadline_at: DateTime<Utc>,
+) -> Result<(), (http::StatusCode, String)> {
     if current_step.starts_with("second:") {
         let Some(user_id) = approver_user_id else {
             return Err((
@@ -529,7 +597,7 @@ pub async fn approve_and_execute_suggestion_pg(
         .bind(suggestion_id)
         .bind(version)
         .bind(first_id)
-        .bind(&current_fp)
+        .bind(current_fp)
         .execute(pool)
         .await
         .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -540,7 +608,6 @@ pub async fn approve_and_execute_suggestion_pg(
             ));
         }
     } else {
-        // Single approval path.
         let res = sqlx::query(
             r#"UPDATE "AutoRemediationSuggestion"
                SET "status" = 'Approved',
@@ -572,11 +639,27 @@ pub async fn approve_and_execute_suggestion_pg(
             ));
         }
     }
+    Ok(())
+}
 
-    // Dispatch actual execution!
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_approved_remediation_execution(
+    pool: &PgPool,
+    project_id: Uuid,
+    suggestion_id: Uuid,
+    suggestion_type: &str,
+    runbook_id: Option<Uuid>,
+    incident_id: Option<Uuid>,
+    alert_id: Option<Uuid>,
+    ai_run_id: Option<Uuid>,
+    approver_user_id: Option<Uuid>,
+    mcp_plan: Option<&Value>,
+    approved_from: &str,
+    now: DateTime<Utc>,
+) -> Result<ApproveSuggestionOutcome, (http::StatusCode, String)> {
     let mut runbook_execution_id = None;
 
-    match suggestion_type.as_str() {
+    match suggestion_type {
         "Runbook" => {
             if let Some(rb_id) = runbook_id {
                 let started = start_runbook_execution_in_pg(
@@ -630,7 +713,7 @@ pub async fn approve_and_execute_suggestion_pg(
     }
 
     let approved_what = if suggestion_type == "McpToolCalls" {
-        let proposed = McpCallPlan::parse(mcp_plan.as_ref()).map_or(0, |plan| {
+        let proposed = McpCallPlan::parse(mcp_plan).map_or(0, |plan| {
             plan.calls
                 .iter()
                 .filter(|call| call.status == McpCallStatus::Proposed)
@@ -658,7 +741,7 @@ pub async fn approve_and_execute_suggestion_pg(
     Ok(ApproveSuggestionOutcome {
         suggestion_id,
         status: "Approved".to_string(),
-        suggestion_type,
+        suggestion_type: suggestion_type.to_string(),
         is_waiting_for_second_approval: false,
         runbook_execution_id,
     })

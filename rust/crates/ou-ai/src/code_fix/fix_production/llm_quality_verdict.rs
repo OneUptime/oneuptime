@@ -634,239 +634,302 @@ pub fn decide_llm_quality_verdict(input: LlmQualityVerdictInput<'_>) -> FixProdu
         .unwrap_or_default();
 
     match input.kind {
-        LlmQualityFixKind::BadAnswerRate => {
-            let before_rate = resolve_bad_answer_rate_percent(input.baseline);
-            let after_rate = resolve_bad_answer_rate_percent(since);
-            let drop_points = before_rate - after_rate;
-            let relative_drop = if before_rate > 0.0 {
-                drop_points / before_rate
-            } else {
-                0.0
-            };
-            let is_verified = relative_drop >= thresholds.min_bad_answer_relative_drop
-                && (drop_points >= thresholds.min_bad_answer_absolute_drop_points
-                    || after_rate <= thresholds.near_zero_bad_answer_rate_percent);
-            if is_verified {
-                return fit_verdict(FixProductionVerdict::new(
-                    FixProductionStatus::Verified,
-                    format!(
-                        "Bad-answer rate for {} fell from {} to {} {since_window_words} ({} calls){latency_clause}.",
-                        input.target_label,
-                        format_percent(before_rate),
-                        format_percent(after_rate),
-                        format_count(since.call_count as f64),
-                    ),
-                ));
-            }
-            if after_rate >= before_rate {
-                return fit_verdict(FixProductionVerdict::new(
-                    FixProductionStatus::Regressed,
-                    format!(
-                        "Bad-answer rate for {} is {} {since_window_words} ({} calls), vs {} before merge, so the fix did not reduce bad answers.",
-                        input.target_label,
-                        format_percent(after_rate),
-                        format_count(since.call_count as f64),
-                        format_percent(before_rate),
-                    ),
-                ));
-            }
-            if is_over {
-                return fit_verdict(FixProductionVerdict::new(
-                    FixProductionStatus::Unverifiable,
-                    format!(
-                        "Bad-answer rate for {} moved from {} to {} {since_window_words}: a {}% drop, too small to confirm a lasting fix.",
-                        input.target_label,
-                        format_percent(before_rate),
-                        format_percent(after_rate),
-                        (relative_drop * 100.0).round() as i64,
-                    ),
-                ));
-            }
-            watching(&format!(
-                "bad-answer rate improved from {} to {}, but has not yet reached the {}% reduction target.",
+        LlmQualityFixKind::BadAnswerRate => decide_bad_answer_rate_verdict(
+            &input,
+            since,
+            &since_window_words,
+            &latency_clause,
+            is_over,
+        ),
+        LlmQualityFixKind::ToolLoop => {
+            decide_tool_loop_verdict(&input, since, &since_window_words, &latency_clause, is_over)
+        }
+        LlmQualityFixKind::CostRegression => decide_cost_regression_verdict(
+            &input,
+            since,
+            &since_window_words,
+            &latency_clause,
+            is_over,
+        ),
+    }
+}
+
+fn watching_verdict(deploy_label: &str, target_label: &str, reason: &str) -> FixProductionVerdict {
+    fit_verdict(FixProductionVerdict::new(
+        FixProductionStatus::Watching,
+        format!(
+            "{} shipped the AI quality fix for {}; {reason}",
+            capitalize(deploy_label),
+            target_label,
+        ),
+    ))
+}
+
+fn decide_bad_answer_rate_verdict(
+    input: &LlmQualityVerdictInput<'_>,
+    since: &LlmQualityMeasure,
+    since_window_words: &str,
+    latency_clause: &str,
+    is_over: bool,
+) -> FixProductionVerdict {
+    let thresholds = LLM_QUALITY_FIX_THRESHOLDS;
+    let before_rate = resolve_bad_answer_rate_percent(input.baseline);
+    let after_rate = resolve_bad_answer_rate_percent(since);
+    let drop_points = before_rate - after_rate;
+    let relative_drop = if before_rate > 0.0 {
+        drop_points / before_rate
+    } else {
+        0.0
+    };
+    let is_verified = relative_drop >= thresholds.min_bad_answer_relative_drop
+        && (drop_points >= thresholds.min_bad_answer_absolute_drop_points
+            || after_rate <= thresholds.near_zero_bad_answer_rate_percent);
+    if is_verified {
+        return fit_verdict(FixProductionVerdict::new(
+            FixProductionStatus::Verified,
+            format!(
+                "Bad-answer rate for {} fell from {} to {} {since_window_words} ({} calls){latency_clause}.",
+                input.target_label,
                 format_percent(before_rate),
                 format_percent(after_rate),
-                (thresholds.min_bad_answer_relative_drop * 100.0).round() as i64,
-            ))
-        }
-        LlmQualityFixKind::ToolLoop => {
-            let mode = input.tool_loop_mode.unwrap_or("repeated_tool_call");
-            let before_loop_rate = resolve_tool_loop_rate_percent(input.baseline);
-            let after_loop_rate = resolve_tool_loop_rate_percent(since);
-            let before_turns = input.baseline.avg_turns_per_conversation.unwrap_or(0.0);
-            let after_turns = since.avg_turns_per_conversation.unwrap_or(0.0);
-            let conv_count = since.conversation_count.unwrap_or(0);
-
-            let checks_loops =
-                matches!(mode, "repeated_tool_call" | "both") && before_loop_rate > 0.0;
-            let checks_turns = matches!(mode, "turns_spike" | "both") && before_turns > 0.0;
-
-            let loop_drop_ratio = if before_loop_rate > 0.0 {
-                (before_loop_rate - after_loop_rate) / before_loop_rate
-            } else {
-                0.0
-            };
-            let turns_drop_ratio = if before_turns > 0.0 {
-                (before_turns - after_turns) / before_turns
-            } else {
-                0.0
-            };
-
-            let loop_improved = !checks_loops
-                || after_loop_rate == 0.0
-                || loop_drop_ratio >= thresholds.min_tool_loop_rate_relative_drop;
-            let turns_improved =
-                !checks_turns || turns_drop_ratio >= thresholds.min_turns_relative_drop;
-
-            let loop_regressed =
-                checks_loops && after_loop_rate >= before_loop_rate && after_loop_rate > 0.0;
-            let turns_regressed = checks_turns && after_turns >= before_turns;
-
-            if loop_regressed || turns_regressed {
-                let mut reasons = Vec::new();
-                if loop_regressed {
-                    reasons.push(format!(
-                        "tool-loop rate stayed at {} vs {} baseline",
-                        format_percent(after_loop_rate),
-                        format_percent(before_loop_rate),
-                    ));
-                }
-                if turns_regressed {
-                    reasons.push(format!(
-                        "avg turns stayed at {} vs {} baseline",
-                        format_turns(after_turns),
-                        format_turns(before_turns),
-                    ));
-                }
-                return fit_verdict(FixProductionVerdict::new(
-                    FixProductionStatus::Regressed,
-                    format!(
-                        "Agent loop metrics for {} did not improve {since_window_words} ({} conversations): {}.",
-                        input.target_label,
-                        format_count(conv_count as f64),
-                        reasons.join("; "),
-                    ),
-                ));
-            }
-            if loop_improved && turns_improved && (checks_loops || checks_turns) {
-                let mut details = Vec::new();
-                if checks_loops {
-                    details.push(format!(
-                        "tool-loop rate fell from {} to {}",
-                        format_percent(before_loop_rate),
-                        format_percent(after_loop_rate),
-                    ));
-                }
-                if checks_turns {
-                    details.push(format!(
-                        "avg turns fell from {} to {}",
-                        format_turns(before_turns),
-                        format_turns(after_turns),
-                    ));
-                }
-                return fit_verdict(FixProductionVerdict::new(
-                    FixProductionStatus::Verified,
-                    format!(
-                        "Agent loop fix verified for {} {since_window_words} ({} conversations): {}{latency_clause}.",
-                        input.target_label,
-                        format_count(conv_count as f64),
-                        details.join(" and "),
-                    ),
-                ));
-            }
-            if is_over {
-                return fit_verdict(FixProductionVerdict::new(
-                    FixProductionStatus::Unverifiable,
-                    format!(
-                        "Agent loop metrics for {} improved only slightly {since_window_words} (tool-loop rate {} -> {}, avg turns {} -> {}): too small to confirm a lasting fix.",
-                        input.target_label,
-                        format_percent(before_loop_rate),
-                        format_percent(after_loop_rate),
-                        format_turns(before_turns),
-                        format_turns(after_turns),
-                    ),
-                ));
-            }
-            watching(
-                "tool-loop and turn counts are trending lower, but have not yet crossed the verification threshold.",
-            )
-        }
-        LlmQualityFixKind::CostRegression => {
-            let quality_guardrail = assess_cost_fix_quality_guardrail(input.baseline, since);
-            if quality_guardrail.has_regression {
-                return fit_verdict(FixProductionVerdict::new(
-                    FixProductionStatus::Regressed,
-                    format!(
-                        "Answer-quality guardrail failed for {} {since_window_words}: {}.",
-                        input.target_label,
-                        quality_guardrail.reason.as_deref().unwrap_or_default(),
-                    ),
-                ));
-            }
-            let Some(metric_pair) =
-                select_cost_metric_pair(input.baseline, since, input.regression_driver)
-            else {
-                if is_over {
-                    return fit_verdict(FixProductionVerdict::new(
-                        FixProductionStatus::Unverifiable,
-                        format!(
-                            "Post-deploy cost and token metrics for {} were unavailable {since_window_words}, so cost reduction cannot be verified.",
-                            input.target_label,
-                        ),
-                    ));
-                }
-                return watching("waiting for post-deploy cost and token metrics to populate.");
-            };
-
-            let drop_ratio = if metric_pair.baseline_value > 0.0 {
-                (metric_pair.baseline_value - metric_pair.after_value) / metric_pair.baseline_value
-            } else {
-                0.0
-            };
-            let before_str = (metric_pair.format)(metric_pair.baseline_value);
-            let after_str = (metric_pair.format)(metric_pair.after_value);
-            let target_pct = (thresholds.min_cost_or_tokens_relative_drop * 100.0).round() as i64;
-
-            if drop_ratio >= thresholds.min_cost_or_tokens_relative_drop {
-                return fit_verdict(FixProductionVerdict::new(
-                    FixProductionStatus::Verified,
-                    format!(
-                        "{} for {} fell from {before_str} to {after_str} (-{}%) {since_window_words} ({} calls){latency_clause}.",
-                        capitalize(metric_pair.label),
-                        input.target_label,
-                        (drop_ratio * 100.0).round() as i64,
-                        format_count(since.call_count as f64),
-                    ),
-                ));
-            }
-            if metric_pair.after_value >= metric_pair.baseline_value {
-                return fit_verdict(FixProductionVerdict::new(
-                    FixProductionStatus::Regressed,
-                    format!(
-                        "{} for {} is {after_str} {since_window_words} ({} calls), vs {before_str} before merge, so cost/tokens did not drop.",
-                        capitalize(metric_pair.label),
-                        input.target_label,
-                        format_count(since.call_count as f64),
-                    ),
-                ));
-            }
-            if is_over {
-                return fit_verdict(FixProductionVerdict::new(
-                    FixProductionStatus::Unverifiable,
-                    format!(
-                        "{} for {} fell from {before_str} to {after_str} (-{}%) {since_window_words}: below the {target_pct}% verification threshold.",
-                        capitalize(metric_pair.label),
-                        input.target_label,
-                        (drop_ratio * 100.0).round() as i64,
-                    ),
-                ));
-            }
-            watching(&format!(
-                "{} moved from {before_str} to {after_str}, not yet at the {target_pct}% reduction target.",
-                metric_pair.label,
-            ))
-        }
+                format_count(since.call_count as f64),
+            ),
+        ));
     }
+    if after_rate >= before_rate {
+        return fit_verdict(FixProductionVerdict::new(
+            FixProductionStatus::Regressed,
+            format!(
+                "Bad-answer rate for {} is {} {since_window_words} ({} calls), vs {} before merge, so the fix did not reduce bad answers.",
+                input.target_label,
+                format_percent(after_rate),
+                format_count(since.call_count as f64),
+                format_percent(before_rate),
+            ),
+        ));
+    }
+    if is_over {
+        return fit_verdict(FixProductionVerdict::new(
+            FixProductionStatus::Unverifiable,
+            format!(
+                "Bad-answer rate for {} moved from {} to {} {since_window_words}: a {}% drop, too small to confirm a lasting fix.",
+                input.target_label,
+                format_percent(before_rate),
+                format_percent(after_rate),
+                (relative_drop * 100.0).round() as i64,
+            ),
+        ));
+    }
+    watching_verdict(
+        input.deploy_label,
+        input.target_label,
+        &format!(
+            "bad-answer rate improved from {} to {}, but has not yet reached the {}% reduction target.",
+            format_percent(before_rate),
+            format_percent(after_rate),
+            (thresholds.min_bad_answer_relative_drop * 100.0).round() as i64,
+        ),
+    )
+}
+
+fn decide_tool_loop_verdict(
+    input: &LlmQualityVerdictInput<'_>,
+    since: &LlmQualityMeasure,
+    since_window_words: &str,
+    latency_clause: &str,
+    is_over: bool,
+) -> FixProductionVerdict {
+    let thresholds = LLM_QUALITY_FIX_THRESHOLDS;
+    let mode = input.tool_loop_mode.unwrap_or("repeated_tool_call");
+    let before_loop_rate = resolve_tool_loop_rate_percent(input.baseline);
+    let after_loop_rate = resolve_tool_loop_rate_percent(since);
+    let before_turns = input.baseline.avg_turns_per_conversation.unwrap_or(0.0);
+    let after_turns = since.avg_turns_per_conversation.unwrap_or(0.0);
+    let conv_count = since.conversation_count.unwrap_or(0);
+
+    let checks_loops = matches!(mode, "repeated_tool_call" | "both") && before_loop_rate > 0.0;
+    let checks_turns = matches!(mode, "turns_spike" | "both") && before_turns > 0.0;
+
+    let loop_drop_ratio = if before_loop_rate > 0.0 {
+        (before_loop_rate - after_loop_rate) / before_loop_rate
+    } else {
+        0.0
+    };
+    let turns_drop_ratio = if before_turns > 0.0 {
+        (before_turns - after_turns) / before_turns
+    } else {
+        0.0
+    };
+
+    let loop_improved = !checks_loops
+        || after_loop_rate == 0.0
+        || loop_drop_ratio >= thresholds.min_tool_loop_rate_relative_drop;
+    let turns_improved = !checks_turns || turns_drop_ratio >= thresholds.min_turns_relative_drop;
+
+    let loop_regressed =
+        checks_loops && after_loop_rate >= before_loop_rate && after_loop_rate > 0.0;
+    let turns_regressed = checks_turns && after_turns >= before_turns;
+
+    if loop_regressed || turns_regressed {
+        let mut reasons = Vec::new();
+        if loop_regressed {
+            reasons.push(format!(
+                "tool-loop rate stayed at {} vs {} baseline",
+                format_percent(after_loop_rate),
+                format_percent(before_loop_rate),
+            ));
+        }
+        if turns_regressed {
+            reasons.push(format!(
+                "avg turns stayed at {} vs {} baseline",
+                format_turns(after_turns),
+                format_turns(before_turns),
+            ));
+        }
+        return fit_verdict(FixProductionVerdict::new(
+            FixProductionStatus::Regressed,
+            format!(
+                "Agent loop metrics for {} did not improve {since_window_words} ({} conversations): {}.",
+                input.target_label,
+                format_count(conv_count as f64),
+                reasons.join("; "),
+            ),
+        ));
+    }
+    if loop_improved && turns_improved && (checks_loops || checks_turns) {
+        let mut details = Vec::new();
+        if checks_loops {
+            details.push(format!(
+                "tool-loop rate fell from {} to {}",
+                format_percent(before_loop_rate),
+                format_percent(after_loop_rate),
+            ));
+        }
+        if checks_turns {
+            details.push(format!(
+                "avg turns fell from {} to {}",
+                format_turns(before_turns),
+                format_turns(after_turns),
+            ));
+        }
+        return fit_verdict(FixProductionVerdict::new(
+            FixProductionStatus::Verified,
+            format!(
+                "Agent loop fix verified for {} {since_window_words} ({} conversations): {}{latency_clause}.",
+                input.target_label,
+                format_count(conv_count as f64),
+                details.join(" and "),
+            ),
+        ));
+    }
+    if is_over {
+        return fit_verdict(FixProductionVerdict::new(
+            FixProductionStatus::Unverifiable,
+            format!(
+                "Agent loop metrics for {} improved only slightly {since_window_words} (tool-loop rate {} -> {}, avg turns {} -> {}): too small to confirm a lasting fix.",
+                input.target_label,
+                format_percent(before_loop_rate),
+                format_percent(after_loop_rate),
+                format_turns(before_turns),
+                format_turns(after_turns),
+            ),
+        ));
+    }
+    watching_verdict(
+        input.deploy_label,
+        input.target_label,
+        "tool-loop and turn counts are trending lower, but have not yet crossed the verification threshold.",
+    )
+}
+
+fn decide_cost_regression_verdict(
+    input: &LlmQualityVerdictInput<'_>,
+    since: &LlmQualityMeasure,
+    since_window_words: &str,
+    latency_clause: &str,
+    is_over: bool,
+) -> FixProductionVerdict {
+    let thresholds = LLM_QUALITY_FIX_THRESHOLDS;
+    let quality_guardrail = assess_cost_fix_quality_guardrail(input.baseline, since);
+    if quality_guardrail.has_regression {
+        return fit_verdict(FixProductionVerdict::new(
+            FixProductionStatus::Regressed,
+            format!(
+                "Answer-quality guardrail failed for {} {since_window_words}: {}.",
+                input.target_label,
+                quality_guardrail.reason.as_deref().unwrap_or_default(),
+            ),
+        ));
+    }
+    let Some(metric_pair) = select_cost_metric_pair(input.baseline, since, input.regression_driver)
+    else {
+        if is_over {
+            return fit_verdict(FixProductionVerdict::new(
+                FixProductionStatus::Unverifiable,
+                format!(
+                    "Post-deploy cost and token metrics for {} were unavailable {since_window_words}, so cost reduction cannot be verified.",
+                    input.target_label,
+                ),
+            ));
+        }
+        return watching_verdict(
+            input.deploy_label,
+            input.target_label,
+            "waiting for post-deploy cost and token metrics to populate.",
+        );
+    };
+
+    let drop_ratio = if metric_pair.baseline_value > 0.0 {
+        (metric_pair.baseline_value - metric_pair.after_value) / metric_pair.baseline_value
+    } else {
+        0.0
+    };
+    let before_str = (metric_pair.format)(metric_pair.baseline_value);
+    let after_str = (metric_pair.format)(metric_pair.after_value);
+    let target_pct = (thresholds.min_cost_or_tokens_relative_drop * 100.0).round() as i64;
+
+    if drop_ratio >= thresholds.min_cost_or_tokens_relative_drop {
+        return fit_verdict(FixProductionVerdict::new(
+            FixProductionStatus::Verified,
+            format!(
+                "{} for {} fell from {before_str} to {after_str} (-{}%) {since_window_words} ({} calls){latency_clause}.",
+                capitalize(metric_pair.label),
+                input.target_label,
+                (drop_ratio * 100.0).round() as i64,
+                format_count(since.call_count as f64),
+            ),
+        ));
+    }
+    if metric_pair.after_value >= metric_pair.baseline_value {
+        return fit_verdict(FixProductionVerdict::new(
+            FixProductionStatus::Regressed,
+            format!(
+                "{} for {} is {after_str} {since_window_words} ({} calls), vs {before_str} before merge, so cost/tokens did not drop.",
+                capitalize(metric_pair.label),
+                input.target_label,
+                format_count(since.call_count as f64),
+            ),
+        ));
+    }
+    if is_over {
+        return fit_verdict(FixProductionVerdict::new(
+            FixProductionStatus::Unverifiable,
+            format!(
+                "{} for {} fell from {before_str} to {after_str} (-{}%) {since_window_words}: below the {target_pct}% verification threshold.",
+                capitalize(metric_pair.label),
+                input.target_label,
+                (drop_ratio * 100.0).round() as i64,
+            ),
+        ));
+    }
+    watching_verdict(
+        input.deploy_label,
+        input.target_label,
+        &format!(
+            "{} moved from {before_str} to {after_str}, not yet at the {target_pct}% reduction target.",
+            metric_pair.label,
+        ),
+    )
 }
 
 #[cfg(test)]

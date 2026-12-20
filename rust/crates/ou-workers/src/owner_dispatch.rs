@@ -890,30 +890,30 @@ fn single_table_owner_job(
 /// (38 explicit `RunCron` jobs + 27 `ResourceOwnersAdded` wrapper jobs), with exact
 /// Postgres table names, predicates, and `OwnerNotificationKind`s.
 pub fn all_owner_notification_jobs() -> Vec<DispatchedOwnerNotificationJob> {
-    use OwnerJobRegistrationKind::{ExplicitRunCron, ResourceOwnersAdded};
-    use OwnerNotificationKind as K;
-    use OwnerTablePredicate as P;
+    let mut jobs = explicit_incident_alert_owner_jobs();
+    jobs.extend(explicit_other_owner_jobs());
+    jobs.extend(resource_owners_added_jobs());
+    jobs
+}
 
+fn explicit_incident_alert_owner_jobs() -> Vec<DispatchedOwnerNotificationJob> {
     vec![
-        // ====================================================================
-        // 38 Explicit RunCron Owner Notification Jobs
-        // ====================================================================
         // IncidentOwner (5)
         DispatchedOwnerNotificationJob {
             job_name: "IncidentOwner:SendCreatedResourceEmail".to_string(),
             queue_name: QueueName::Worker,
-            registration_kind: ExplicitRunCron,
-            kinds: vec![K::IncidentCreated],
+            registration_kind: OwnerJobRegistrationKind::ExplicitRunCron,
+            kinds: vec![OwnerNotificationKind::IncidentCreated],
             probes: vec![
                 OwnerTableProbe {
                     table_name: "Incident",
-                    predicate: P::CreatedBeforeHold {
+                    predicate: OwnerTablePredicate::CreatedBeforeHold {
                         column: "isOwnerNotifiedOfResourceCreation",
                     },
                 },
                 OwnerTableProbe {
                     table_name: "Incident",
-                    predicate: P::HeldBeforeMax,
+                    predicate: OwnerTablePredicate::HeldBeforeMax,
                 },
             ],
             product_gate_table: None,
@@ -921,18 +921,21 @@ pub fn all_owner_notification_jobs() -> Vec<DispatchedOwnerNotificationJob> {
         DispatchedOwnerNotificationJob {
             job_name: "IncidentOwner:SendsNotePostedEmail".to_string(),
             queue_name: QueueName::Worker,
-            registration_kind: ExplicitRunCron,
-            kinds: vec![K::IncidentPublicNotePosted, K::IncidentInternalNotePosted],
+            registration_kind: OwnerJobRegistrationKind::ExplicitRunCron,
+            kinds: vec![
+                OwnerNotificationKind::IncidentPublicNotePosted,
+                OwnerNotificationKind::IncidentInternalNotePosted,
+            ],
             probes: vec![
                 OwnerTableProbe {
                     table_name: "IncidentPublicNote",
-                    predicate: P::PublishedBoolColumnFalse {
+                    predicate: OwnerTablePredicate::PublishedBoolColumnFalse {
                         column: "isOwnerNotified",
                     },
                 },
                 OwnerTableProbe {
                     table_name: "IncidentInternalNote",
-                    predicate: P::BoolColumnFalse {
+                    predicate: OwnerTablePredicate::BoolColumnFalse {
                         column: "isOwnerNotified",
                     },
                 },
@@ -941,32 +944,32 @@ pub fn all_owner_notification_jobs() -> Vec<DispatchedOwnerNotificationJob> {
         },
         owner_added_job(
             "IncidentOwner:SendOwnerAddedEmail",
-            ExplicitRunCron,
-            K::IncidentOwnerAdded,
+            OwnerJobRegistrationKind::ExplicitRunCron,
+            OwnerNotificationKind::IncidentOwnerAdded,
             "IncidentOwnerTeam",
             "IncidentOwnerUser",
             None,
         ),
         single_table_owner_job(
             "IncidentOwner:SendStateChangeEmail",
-            K::IncidentStateChanged,
+            OwnerNotificationKind::IncidentStateChanged,
             "IncidentStateTimeline",
-            P::BoolColumnFalse {
+            OwnerTablePredicate::BoolColumnFalse {
                 column: "isOwnerNotified",
             },
         ),
         single_table_owner_job(
             "IncidentOwner:SendUnresolvedReminderNotification",
-            K::IncidentReminder,
+            OwnerNotificationKind::IncidentReminder,
             "Incident",
-            P::ReminderDue,
+            OwnerTablePredicate::ReminderDue,
         ),
         // IncidentMember (1)
         single_table_owner_job(
             "IncidentMember:SendMemberAddedEmail",
-            K::IncidentMemberAdded,
+            OwnerNotificationKind::IncidentMemberAdded,
             "IncidentMember",
-            P::BoolColumnFalse {
+            OwnerTablePredicate::BoolColumnFalse {
                 column: "isMemberNotified",
             },
         ),
@@ -974,87 +977,87 @@ pub fn all_owner_notification_jobs() -> Vec<DispatchedOwnerNotificationJob> {
         DispatchedOwnerNotificationJob {
             job_name: "AlertOwner:SendCreatedResourceEmail".to_string(),
             queue_name: QueueName::Worker,
-            registration_kind: ExplicitRunCron,
-            kinds: vec![K::AlertCreated],
+            registration_kind: OwnerJobRegistrationKind::ExplicitRunCron,
+            kinds: vec![OwnerNotificationKind::AlertCreated],
             probes: vec![
                 OwnerTableProbe {
                     table_name: "Alert",
-                    predicate: P::CreatedBeforeHold {
+                    predicate: OwnerTablePredicate::CreatedBeforeHold {
                         column: "isOwnerNotifiedOfAlertCreation",
                     },
                 },
                 OwnerTableProbe {
                     table_name: "Alert",
-                    predicate: P::HeldBeforeMax,
+                    predicate: OwnerTablePredicate::HeldBeforeMax,
                 },
             ],
             product_gate_table: None,
         },
         single_table_owner_job(
             "AlertOwner:SendsNotePostedEmail",
-            K::AlertInternalNotePosted,
+            OwnerNotificationKind::AlertInternalNotePosted,
             "AlertInternalNote",
-            P::BoolColumnFalse {
+            OwnerTablePredicate::BoolColumnFalse {
                 column: "isOwnerNotified",
             },
         ),
         owner_added_job(
             "AlertOwner:SendOwnerAddedEmail",
-            ExplicitRunCron,
-            K::AlertOwnerAdded,
+            OwnerJobRegistrationKind::ExplicitRunCron,
+            OwnerNotificationKind::AlertOwnerAdded,
             "AlertOwnerTeam",
             "AlertOwnerUser",
             None,
         ),
         single_table_owner_job(
             "AlertOwner:SendStateChangeEmail",
-            K::AlertStateChanged,
+            OwnerNotificationKind::AlertStateChanged,
             "AlertStateTimeline",
-            P::BoolColumnFalse {
+            OwnerTablePredicate::BoolColumnFalse {
                 column: "isOwnerNotified",
             },
         ),
         single_table_owner_job(
             "AlertOwner:SendUnresolvedReminderNotification",
-            K::AlertReminder,
+            OwnerNotificationKind::AlertReminder,
             "Alert",
-            P::ReminderDue,
+            OwnerTablePredicate::ReminderDue,
         ),
         // IncidentEpisodeOwner (5)
         single_table_owner_job(
             "IncidentEpisodeOwner:SendCreatedResourceEmail",
-            K::IncidentEpisodeCreated,
+            OwnerNotificationKind::IncidentEpisodeCreated,
             "IncidentEpisode",
-            P::BoolColumnFalse {
+            OwnerTablePredicate::BoolColumnFalse {
                 column: "isOwnerNotifiedOfEpisodeCreation",
             },
         ),
         single_table_owner_job(
             "IncidentEpisodeOwner:SendIncidentAddedEmail",
-            K::IncidentEpisodeIncidentAdded,
+            OwnerNotificationKind::IncidentEpisodeIncidentAdded,
             "IncidentEpisodeMember",
-            P::BoolColumnFalse {
+            OwnerTablePredicate::BoolColumnFalse {
                 column: "isOwnerNotifiedOfIncidentAdded",
             },
         ),
         DispatchedOwnerNotificationJob {
             job_name: "IncidentEpisodeOwner:SendsNotePostedEmail".to_string(),
             queue_name: QueueName::Worker,
-            registration_kind: ExplicitRunCron,
+            registration_kind: OwnerJobRegistrationKind::ExplicitRunCron,
             kinds: vec![
-                K::IncidentEpisodePublicNotePosted,
-                K::IncidentEpisodeInternalNotePosted,
+                OwnerNotificationKind::IncidentEpisodePublicNotePosted,
+                OwnerNotificationKind::IncidentEpisodeInternalNotePosted,
             ],
             probes: vec![
                 OwnerTableProbe {
                     table_name: "IncidentEpisodePublicNote",
-                    predicate: P::PublishedBoolColumnFalse {
+                    predicate: OwnerTablePredicate::PublishedBoolColumnFalse {
                         column: "isOwnerNotified",
                     },
                 },
                 OwnerTableProbe {
                     table_name: "IncidentEpisodeInternalNote",
-                    predicate: P::BoolColumnFalse {
+                    predicate: OwnerTablePredicate::BoolColumnFalse {
                         column: "isOwnerNotified",
                     },
                 },
@@ -1063,88 +1066,93 @@ pub fn all_owner_notification_jobs() -> Vec<DispatchedOwnerNotificationJob> {
         },
         owner_added_job(
             "IncidentEpisodeOwner:SendOwnerAddedEmail",
-            ExplicitRunCron,
-            K::IncidentEpisodeOwnerAdded,
+            OwnerJobRegistrationKind::ExplicitRunCron,
+            OwnerNotificationKind::IncidentEpisodeOwnerAdded,
             "IncidentEpisodeOwnerTeam",
             "IncidentEpisodeOwnerUser",
             None,
         ),
         single_table_owner_job(
             "IncidentEpisodeOwner:SendStateChangeEmail",
-            K::IncidentEpisodeStateChanged,
+            OwnerNotificationKind::IncidentEpisodeStateChanged,
             "IncidentEpisodeStateTimeline",
-            P::BoolColumnFalse {
+            OwnerTablePredicate::BoolColumnFalse {
                 column: "isOwnerNotified",
             },
         ),
         // AlertEpisodeOwner (5)
         single_table_owner_job(
             "AlertEpisodeOwner:SendCreatedResourceEmail",
-            K::AlertEpisodeCreated,
+            OwnerNotificationKind::AlertEpisodeCreated,
             "AlertEpisode",
-            P::BoolColumnFalse {
+            OwnerTablePredicate::BoolColumnFalse {
                 column: "isOwnerNotifiedOfEpisodeCreation",
             },
         ),
         single_table_owner_job(
             "AlertEpisodeOwner:SendAlertAddedEmail",
-            K::AlertEpisodeAlertAdded,
+            OwnerNotificationKind::AlertEpisodeAlertAdded,
             "AlertEpisodeMember",
-            P::BoolColumnFalse {
+            OwnerTablePredicate::BoolColumnFalse {
                 column: "isOwnerNotifiedOfAlertAdded",
             },
         ),
         single_table_owner_job(
             "AlertEpisodeOwner:SendsNotePostedEmail",
-            K::AlertEpisodeInternalNotePosted,
+            OwnerNotificationKind::AlertEpisodeInternalNotePosted,
             "AlertEpisodeInternalNote",
-            P::BoolColumnFalse {
+            OwnerTablePredicate::BoolColumnFalse {
                 column: "isOwnerNotified",
             },
         ),
         owner_added_job(
             "AlertEpisodeOwner:SendOwnerAddedEmail",
-            ExplicitRunCron,
-            K::AlertEpisodeOwnerAdded,
+            OwnerJobRegistrationKind::ExplicitRunCron,
+            OwnerNotificationKind::AlertEpisodeOwnerAdded,
             "AlertEpisodeOwnerTeam",
             "AlertEpisodeOwnerUser",
             None,
         ),
         single_table_owner_job(
             "AlertEpisodeOwner:SendStateChangeEmail",
-            K::AlertEpisodeStateChanged,
+            OwnerNotificationKind::AlertEpisodeStateChanged,
             "AlertEpisodeStateTimeline",
-            P::BoolColumnFalse {
+            OwnerTablePredicate::BoolColumnFalse {
                 column: "isOwnerNotified",
             },
         ),
+    ]
+}
+
+fn explicit_other_owner_jobs() -> Vec<DispatchedOwnerNotificationJob> {
+    vec![
         // ScheduledMaintenanceOwner (5)
         single_table_owner_job(
             "ScheduledMaintenanceOwner:SendCreatedResourceEmail",
-            K::ScheduledMaintenanceCreated,
+            OwnerNotificationKind::ScheduledMaintenanceCreated,
             "ScheduledMaintenance",
-            P::BoolColumnFalse {
+            OwnerTablePredicate::BoolColumnFalse {
                 column: "isOwnerNotifiedOfResourceCreation",
             },
         ),
         DispatchedOwnerNotificationJob {
             job_name: "ScheduledMaintenanceOwner:SendsNotePostedEmail".to_string(),
             queue_name: QueueName::Worker,
-            registration_kind: ExplicitRunCron,
+            registration_kind: OwnerJobRegistrationKind::ExplicitRunCron,
             kinds: vec![
-                K::ScheduledMaintenancePublicNotePosted,
-                K::ScheduledMaintenanceInternalNotePosted,
+                OwnerNotificationKind::ScheduledMaintenancePublicNotePosted,
+                OwnerNotificationKind::ScheduledMaintenanceInternalNotePosted,
             ],
             probes: vec![
                 OwnerTableProbe {
                     table_name: "ScheduledMaintenancePublicNote",
-                    predicate: P::PublishedBoolColumnFalse {
+                    predicate: OwnerTablePredicate::PublishedBoolColumnFalse {
                         column: "isOwnerNotified",
                     },
                 },
                 OwnerTableProbe {
                     table_name: "ScheduledMaintenanceInternalNote",
-                    predicate: P::BoolColumnFalse {
+                    predicate: OwnerTablePredicate::BoolColumnFalse {
                         column: "isOwnerNotified",
                     },
                 },
@@ -1153,72 +1161,72 @@ pub fn all_owner_notification_jobs() -> Vec<DispatchedOwnerNotificationJob> {
         },
         owner_added_job(
             "ScheduledMaintenanceOwner:SendOwnerAddedEmail",
-            ExplicitRunCron,
-            K::ScheduledMaintenanceOwnerAdded,
+            OwnerJobRegistrationKind::ExplicitRunCron,
+            OwnerNotificationKind::ScheduledMaintenanceOwnerAdded,
             "ScheduledMaintenanceOwnerTeam",
             "ScheduledMaintenanceOwnerUser",
             None,
         ),
         single_table_owner_job(
             "ScheduledMaintenanceOwner:SendStateChangeEmail",
-            K::ScheduledMaintenanceStateChanged,
+            OwnerNotificationKind::ScheduledMaintenanceStateChanged,
             "ScheduledMaintenanceStateTimeline",
-            P::BoolColumnFalse {
+            OwnerTablePredicate::BoolColumnFalse {
                 column: "isOwnerNotified",
             },
         ),
         single_table_owner_job(
             "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
-            K::ScheduledMaintenanceReminder,
+            OwnerNotificationKind::ScheduledMaintenanceReminder,
             "ScheduledMaintenance",
-            P::ReminderDue,
+            OwnerTablePredicate::ReminderDue,
         ),
         // MonitorOwner (3)
         single_table_owner_job(
             "MonitorOwner:SendCreatedResourceEmail",
-            K::MonitorCreated,
+            OwnerNotificationKind::MonitorCreated,
             "Monitor",
-            P::BoolColumnFalse {
+            OwnerTablePredicate::BoolColumnFalse {
                 column: "isOwnerNotifiedOfResourceCreation",
             },
         ),
         owner_added_job(
             "MonitorOwner:SendOwnerAddedEmail",
-            ExplicitRunCron,
-            K::MonitorOwnerAdded,
+            OwnerJobRegistrationKind::ExplicitRunCron,
+            OwnerNotificationKind::MonitorOwnerAdded,
             "MonitorOwnerTeam",
             "MonitorOwnerUser",
             None,
         ),
         single_table_owner_job(
             "MonitorOwner:SendStatusChangeEmail",
-            K::MonitorStatusChanged,
+            OwnerNotificationKind::MonitorStatusChanged,
             "MonitorStatusTimeline",
-            P::BoolColumnFalse {
+            OwnerTablePredicate::BoolColumnFalse {
                 column: "isOwnerNotified",
             },
         ),
         // StatusPageOwner (3)
         single_table_owner_job(
             "StatusPageOwner:SendAnnouncementCreatedEmail",
-            K::StatusPageAnnouncementCreated,
+            OwnerNotificationKind::StatusPageAnnouncementCreated,
             "StatusPageAnnouncement",
-            P::BoolColumnFalse {
+            OwnerTablePredicate::BoolColumnFalse {
                 column: "isOwnerNotified",
             },
         ),
         single_table_owner_job(
             "StatusPageOwner:SendCreatedResourceEmail",
-            K::StatusPageCreated,
+            OwnerNotificationKind::StatusPageCreated,
             "StatusPage",
-            P::BoolColumnFalse {
+            OwnerTablePredicate::BoolColumnFalse {
                 column: "isOwnerNotifiedOfResourceCreation",
             },
         ),
         owner_added_job(
             "StatusPageOwner:SendOwnerAddedEmail",
-            ExplicitRunCron,
-            K::StatusPageOwnerAdded,
+            OwnerJobRegistrationKind::ExplicitRunCron,
+            OwnerNotificationKind::StatusPageOwnerAdded,
             "StatusPageOwnerTeam",
             "StatusPageOwnerUser",
             None,
@@ -1226,267 +1234,269 @@ pub fn all_owner_notification_jobs() -> Vec<DispatchedOwnerNotificationJob> {
         // AIAgentOwner, ProbeOwner, SloOwners, DataAssetOwner, DataPipelineOwner, DataStoreOwner (6)
         owner_added_job(
             "AIAgentOwner:SendOwnerAddedEmail",
-            ExplicitRunCron,
-            K::AIAgentOwnerAdded,
+            OwnerJobRegistrationKind::ExplicitRunCron,
+            OwnerNotificationKind::AIAgentOwnerAdded,
             "AIAgentOwnerTeam",
             "AIAgentOwnerUser",
             None,
         ),
         owner_added_job(
             "ProbeOwner:SendOwnerAddedEmail",
-            ExplicitRunCron,
-            K::ProbeOwnerAdded,
+            OwnerJobRegistrationKind::ExplicitRunCron,
+            OwnerNotificationKind::ProbeOwnerAdded,
             "ProbeOwnerTeam",
             "ProbeOwnerUser",
             None,
         ),
         owner_added_job(
             "SloOwners:SendOwnerAddedNotification",
-            ExplicitRunCron,
-            K::ServiceLevelObjectiveOwnerAdded,
+            OwnerJobRegistrationKind::ExplicitRunCron,
+            OwnerNotificationKind::ServiceLevelObjectiveOwnerAdded,
             "ServiceLevelObjectiveOwnerTeam",
             "ServiceLevelObjectiveOwnerUser",
             None,
         ),
         owner_added_job(
             "DataAssetOwner:SendOwnerAddedNotification",
-            ExplicitRunCron,
-            K::DataAssetOwnerAdded,
+            OwnerJobRegistrationKind::ExplicitRunCron,
+            OwnerNotificationKind::DataAssetOwnerAdded,
             "DataAssetOwnerTeam",
             "DataAssetOwnerUser",
             Some("DataAssetOwnerUser"),
         ),
         owner_added_job(
             "DataPipelineOwner:SendOwnerAddedNotification",
-            ExplicitRunCron,
-            K::DataPipelineOwnerAdded,
+            OwnerJobRegistrationKind::ExplicitRunCron,
+            OwnerNotificationKind::DataPipelineOwnerAdded,
             "DataPipelineOwnerTeam",
             "DataPipelineOwnerUser",
             Some("DataPipelineOwnerUser"),
         ),
         owner_added_job(
             "DataStoreOwner:SendOwnerAddedNotification",
-            ExplicitRunCron,
-            K::DataStoreOwnerAdded,
+            OwnerJobRegistrationKind::ExplicitRunCron,
+            OwnerNotificationKind::DataStoreOwnerAdded,
             "DataStoreOwnerTeam",
             "DataStoreOwnerUser",
             Some("DataStoreOwnerUser"),
         ),
-        // ====================================================================
-        // 27 ResourceOwnersAdded Wrapper Jobs
-        // ====================================================================
+    ]
+}
+
+fn resource_owners_added_jobs() -> Vec<DispatchedOwnerNotificationJob> {
+    vec![
         owner_added_job(
             "CephClusterOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::CephClusterOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::CephClusterOwnerAdded,
             "CephClusterOwnerTeam",
             "CephClusterOwnerUser",
             Some("CephClusterOwnerUser"),
         ),
         owner_added_job(
             "CloudResourceOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::CloudResourceOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::CloudResourceOwnerAdded,
             "CloudResourceOwnerTeam",
             "CloudResourceOwnerUser",
             Some("CloudResourceOwnerUser"),
         ),
         owner_added_job(
             "DashboardOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::DashboardOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::DashboardOwnerAdded,
             "DashboardOwnerTeam",
             "DashboardOwnerUser",
             Some("DashboardOwnerUser"),
         ),
         owner_added_job(
             "DatabaseServerOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::DatabaseServerOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::DatabaseServerOwnerAdded,
             "DatabaseServerOwnerTeam",
             "DatabaseServerOwnerUser",
             Some("DatabaseServerOwnerUser"),
         ),
         owner_added_job(
             "DockerHostOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::DockerHostOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::DockerHostOwnerAdded,
             "DockerHostOwnerTeam",
             "DockerHostOwnerUser",
             Some("DockerHostOwnerUser"),
         ),
         owner_added_job(
             "DockerSwarmClusterOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::DockerSwarmClusterOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::DockerSwarmClusterOwnerAdded,
             "DockerSwarmClusterOwnerTeam",
             "DockerSwarmClusterOwnerUser",
             Some("DockerSwarmClusterOwnerUser"),
         ),
         owner_added_job(
             "HostOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::HostOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::HostOwnerAdded,
             "HostOwnerTeam",
             "HostOwnerUser",
             Some("HostOwnerUser"),
         ),
         owner_added_job(
             "IncomingCallPolicyOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::IncomingCallPolicyOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::IncomingCallPolicyOwnerAdded,
             "IncomingCallPolicyOwnerTeam",
             "IncomingCallPolicyOwnerUser",
             Some("IncomingCallPolicyOwnerUser"),
         ),
         owner_added_job(
             "IoTFleetOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::IoTFleetOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::IoTFleetOwnerAdded,
             "IoTFleetOwnerTeam",
             "IoTFleetOwnerUser",
             Some("IoTFleetOwnerUser"),
         ),
         owner_added_job(
             "KubernetesClusterOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::KubernetesClusterOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::KubernetesClusterOwnerAdded,
             "KubernetesClusterOwnerTeam",
             "KubernetesClusterOwnerUser",
             Some("KubernetesClusterOwnerUser"),
         ),
         owner_added_job(
             "MessageQueueOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::MessageQueueOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::MessageQueueOwnerAdded,
             "MessageQueueOwnerTeam",
             "MessageQueueOwnerUser",
             Some("MessageQueueOwnerUser"),
         ),
         owner_added_job(
             "MonitorGroupOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::MonitorGroupOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::MonitorGroupOwnerAdded,
             "MonitorGroupOwnerTeam",
             "MonitorGroupOwnerUser",
             Some("MonitorGroupOwnerUser"),
         ),
         owner_added_job(
             "NetworkDeviceOwner:SendOwnerAddedEmail",
-            ResourceOwnersAdded,
-            K::NetworkDeviceOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::NetworkDeviceOwnerAdded,
             "NetworkDeviceOwnerTeam",
             "NetworkDeviceOwnerUser",
             Some("NetworkDeviceOwnerUser"),
         ),
         owner_added_job(
             "OnCallDutyPolicyOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::OnCallDutyPolicyOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::OnCallDutyPolicyOwnerAdded,
             "OnCallDutyPolicyOwnerTeam",
             "OnCallDutyPolicyOwnerUser",
             Some("OnCallDutyPolicyOwnerUser"),
         ),
         owner_added_job(
             "OnCallDutyPolicyScheduleOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::OnCallDutyPolicyScheduleOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::OnCallDutyPolicyScheduleOwnerAdded,
             "OnCallDutyPolicyScheduleOwnerTeam",
             "OnCallDutyPolicyScheduleOwnerUser",
             Some("OnCallDutyPolicyScheduleOwnerUser"),
         ),
         owner_added_job(
             "OpenStackCloudOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::OpenStackCloudOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::OpenStackCloudOwnerAdded,
             "OpenStackCloudOwnerTeam",
             "OpenStackCloudOwnerUser",
             Some("OpenStackCloudOwnerUser"),
         ),
         owner_added_job(
             "PodmanHostOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::PodmanHostOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::PodmanHostOwnerAdded,
             "PodmanHostOwnerTeam",
             "PodmanHostOwnerUser",
             Some("PodmanHostOwnerUser"),
         ),
         owner_added_job(
             "ProxmoxClusterOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::ProxmoxClusterOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::ProxmoxClusterOwnerAdded,
             "ProxmoxClusterOwnerTeam",
             "ProxmoxClusterOwnerUser",
             Some("ProxmoxClusterOwnerUser"),
         ),
         owner_added_job(
             "RumApplicationOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::RumApplicationOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::RumApplicationOwnerAdded,
             "RumApplicationOwnerTeam",
             "RumApplicationOwnerUser",
             Some("RumApplicationOwnerUser"),
         ),
         owner_added_job(
             "RunbookOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::RunbookOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::RunbookOwnerAdded,
             "RunbookOwnerTeam",
             "RunbookOwnerUser",
             Some("RunbookOwnerUser"),
         ),
         owner_added_job(
             "RunnerOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::RunnerOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::RunnerOwnerAdded,
             "RunnerOwnerTeam",
             "RunnerOwnerUser",
             Some("RunnerOwnerUser"),
         ),
         owner_added_job(
             "ServerlessFunctionOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::ServerlessFunctionOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::ServerlessFunctionOwnerAdded,
             "ServerlessFunctionOwnerTeam",
             "ServerlessFunctionOwnerUser",
             Some("ServerlessFunctionOwnerUser"),
         ),
         owner_added_job(
             "ServiceOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::ServiceOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::ServiceOwnerAdded,
             "ServiceOwnerTeam",
             "ServiceOwnerUser",
             Some("ServiceOwnerUser"),
         ),
         owner_added_job(
             "StorageArrayOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::StorageArrayOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::StorageArrayOwnerAdded,
             "StorageArrayOwnerTeam",
             "StorageArrayOwnerUser",
             Some("StorageArrayOwnerUser"),
         ),
         owner_added_job(
             "VMwareVCenterOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::VMwareVCenterOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::VMwareVCenterOwnerAdded,
             "VMwareVCenterOwnerTeam",
             "VMwareVCenterOwnerUser",
             Some("VMwareVCenterOwnerUser"),
         ),
         owner_added_job(
             "WorkflowOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::WorkflowOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::WorkflowOwnerAdded,
             "WorkflowOwnerTeam",
             "WorkflowOwnerUser",
             Some("WorkflowOwnerUser"),
         ),
         owner_added_job(
             "XcpNgPoolOwner:SendOwnerAddedNotification",
-            ResourceOwnersAdded,
-            K::XcpNgPoolOwnerAdded,
+            OwnerJobRegistrationKind::ResourceOwnersAdded,
+            OwnerNotificationKind::XcpNgPoolOwnerAdded,
             "XcpNgPoolOwnerTeam",
             "XcpNgPoolOwnerUser",
             Some("XcpNgPoolOwnerUser"),

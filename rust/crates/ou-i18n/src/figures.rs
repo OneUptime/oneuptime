@@ -38,6 +38,96 @@ pub fn write_percent(english: &str, language: &str) -> String {
     format!("{before}{written}{after}")
 }
 
+/// A share rounded down to `decimals` places, with trailing decimal zeros dropped, in
+/// `language` (matching Node's `InstanceCapacityUtil.formatPercent`): `"69.9%"`, `"70%"`,
+/// `"69,9\u{a0}%"`, `"۶۹٫۹٪"`.
+pub fn format_percent_floored(percent: f64, decimals: usize, language: &str) -> String {
+    if !percent.is_finite() {
+        return "0%".to_string();
+    }
+    let clamped = percent.max(0.0);
+    let decimals = decimals.min(6);
+    let factor = 10_f64.powi(decimals as i32);
+    let floored = (clamped * factor).floor() / factor;
+    let mut figure = format!("{floored:.decimals$}");
+    if decimals > 0 {
+        while figure.ends_with('0') {
+            figure.pop();
+        }
+        if figure.ends_with('.') {
+            figure.pop();
+        }
+    }
+    write_percent(&format!("{figure}%"), language)
+}
+
+/// A count formatted with `language`'s thousands grouping and digits (matching Node's
+/// `translator.formatNumber` / `Intl.NumberFormat`): `"1,234"`, `"1.234"`, `"۱٬۲۳۴"`.
+pub fn format_number(value: f64, language: &str) -> String {
+    if !value.is_finite() {
+        return "0".to_string();
+    }
+    let rounded = value.round();
+    let reader = to_reader_language(Some(language));
+    let Some(patterns) = intl::patterns(reader) else {
+        return format!("{rounded:.0}");
+    };
+    let written = patterns.number(rounded.abs(), 0, &patterns.percent.number);
+    if rounded < 0.0 {
+        format!("-{written}")
+    } else {
+        written
+    }
+}
+
+/// A byte count formatted as OneUptime Health writes it (`InstallationHealthUtil.formatBytes` +
+/// `writeFigureInLanguage`): `"512\u{a0}MB"`, `"3.2\u{a0}GB"`, `"3,2\u{a0}GB"`, `"۳٫۲\u{a0}GB"`.
+pub fn format_bytes_in_language(bytes: f64, language: &str) -> String {
+    const GIGABYTE: f64 = 1_000_000_000.0;
+    const MEGABYTE: f64 = 1_000_000.0;
+    let reader = to_reader_language(Some(language));
+    let (num, decimals, unit) = if !bytes.is_finite() || bytes < 0.0 {
+        (0.0, 0, "MB")
+    } else if bytes < GIGABYTE {
+        ((bytes / MEGABYTE).round(), 0, "MB")
+    } else {
+        let gb = bytes / GIGABYTE;
+        if gb >= 10.0 {
+            (gb.round(), 0, "GB")
+        } else {
+            let one_dec = (gb * 10.0).round() / 10.0;
+            let has_frac = (one_dec - one_dec.trunc()).abs() > 1e-9;
+            (one_dec, usize::from(has_frac), "GB")
+        }
+    };
+    let formatted_num = if reader == DEFAULT_LANGUAGE {
+        format!("{num:.decimals$}")
+    } else {
+        intl::patterns(reader).map_or_else(
+            || format!("{num:.decimals$}"),
+            |patterns| {
+                // `formatReaderFigure` uses `useGrouping: false` on short byte figures unless
+                // large; use `patterns.number` so digits & decimal mark match `Intl.NumberFormat`.
+                patterns.number(num, decimals, &patterns.percent.number)
+            },
+        )
+    };
+    format!("{formatted_num}\u{a0}{unit}")
+}
+
+/// A single duration unit (`"day"`, `"hour"`, `"minute"`) with its CLDR plural form and digits
+/// in `language` (e.g. `"6\u{a0}days"`, `"6\u{a0}Tage"`, `"۶\u{a0}روز"`).
+pub fn write_unit(unit: &str, amount: u64, language: &str) -> String {
+    let reader = to_reader_language(Some(language));
+    if let Some(written) =
+        intl::patterns(reader).and_then(|patterns| write_amount(unit, amount, patterns, reader))
+    {
+        return written;
+    }
+    let plural = if amount == 1 { "" } else { "s" };
+    format!("{amount}\u{a0}{unit}{plural}")
+}
+
 /// So many minutes as days, hours and minutes in `language`
 /// (`convertMinutesToDaysHoursAndMinutes`): "2 days, 3 hours, 4 minutes". The minutes are always
 /// said, the days and hours when there are any.
@@ -189,5 +279,47 @@ mod tests {
         ] {
             assert_eq!(write_duration(minutes, "en"), said);
         }
+    }
+
+    #[test]
+    fn capacity_figure_helpers_localize_across_languages() {
+        // Floored percents never round 69.96% up to 70%
+        assert_eq!(format_percent_floored(69.96, 1, "en"), "69.9%");
+        assert_eq!(format_percent_floored(70.0, 1, "en"), "70%");
+        assert_eq!(format_percent_floored(69.96, 1, "de"), "69,9\u{a0}%");
+        assert_eq!(format_percent_floored(70.0, 0, "de"), "70\u{a0}%");
+        assert_eq!(format_percent_floored(72.4, 1, "fa"), "۷۲٫۴٪");
+
+        // Grouped counts
+        assert_eq!(format_number(1234.0, "en"), "1,234");
+        assert_eq!(format_number(1234.0, "de"), "1.234");
+        assert_eq!(format_number(1234.0, "fa"), "۱٬۲۳۴");
+        assert_eq!(format_number(12.0, "en"), "12");
+
+        // Bytes
+        assert_eq!(format_bytes_in_language(512_000_000.0, "en"), "512\u{a0}MB");
+        assert_eq!(
+            format_bytes_in_language(3_200_000_000.0, "en"),
+            "3.2\u{a0}GB"
+        );
+        assert_eq!(
+            format_bytes_in_language(3_200_000_000.0, "de"),
+            "3,2\u{a0}GB"
+        );
+        assert_eq!(
+            format_bytes_in_language(3_200_000_000.0, "fa"),
+            "۳٫۲\u{a0}GB"
+        );
+        assert_eq!(
+            format_bytes_in_language(25_000_000_000.0, "en"),
+            "25\u{a0}GB"
+        );
+
+        // Units
+        assert_eq!(write_unit("day", 1, "en"), "1\u{a0}day");
+        assert_eq!(write_unit("day", 6, "en"), "6\u{a0}days");
+        assert_eq!(write_unit("day", 1, "de"), "1\u{a0}Tag");
+        assert_eq!(write_unit("day", 6, "de"), "6\u{a0}Tage");
+        assert_eq!(write_unit("day", 6, "fa"), "۶\u{a0}روز");
     }
 }

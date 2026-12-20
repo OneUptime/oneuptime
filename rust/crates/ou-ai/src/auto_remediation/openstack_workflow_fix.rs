@@ -36,7 +36,10 @@ use super::command_tools::{
 use super::execution_runner::announce_proposed_plan;
 use super::resource_type::AiResourceType;
 use super::suggestion::{Subject, Suggestion, SuggestionType};
-use super::target_access::{get_resources_for_subject, get_status_for_resource};
+use super::target_access::{
+    get_resources_for_subject, get_status_for_resource, ResourceAiAccessStatus,
+    ResourceAiAgentSummary,
+};
 use super::{iso_time, RemediationServices};
 
 /// Maximum workflow-proposed OpenStack fixes per project per hour.
@@ -207,16 +210,66 @@ pub async fn propose(
 
     // 9. Validate, force RequiresApproval, and enrich (including live OpenStack reach read)
     //    through the exact same RemediationCommandToolkit AI rounds use.
-    let placeholder_suggestion_id = Uuid::new_v4();
     let now = Utc::now();
+    let plan = match build_workflow_command_plan(
+        remediation,
+        &req,
+        cloud_id,
+        run_id,
+        now,
+        &rule_name,
+        workflow_name,
+        command,
+        &status,
+        agent,
+    )
+    .await
+    {
+        Ok(plan) => plan,
+        Err(problem) => return Ok(refuse(problem)),
+    };
+
+    // 10-12. Persist the suggestion, link the AIRun, and announce with approval buttons.
+    let suggestion_id = record_and_announce_workflow_suggestion(
+        remediation,
+        &req,
+        cloud_id,
+        run_id,
+        now,
+        rule_name,
+        workflow_name,
+        &plan,
+    )
+    .await?;
+
+    Ok(OpenStackFixProposalOutcome::Proposed {
+        suggestion_id: suggestion_id.to_string(),
+        tier_name: tier,
+        was_already_waiting: false,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_workflow_command_plan(
+    remediation: &RemediationServices,
+    req: &OpenStackFixProposalRequest,
+    cloud_id: Uuid,
+    run_id: Uuid,
+    now: chrono::DateTime<Utc>,
+    rule_name: &str,
+    workflow_name: &str,
+    command: &str,
+    status: &ResourceAiAccessStatus,
+    agent: &ResourceAiAgentSummary,
+) -> Result<CommandPlan, String> {
     let placeholder_suggestion = Suggestion {
-        id: placeholder_suggestion_id,
-        project_id,
+        id: Uuid::new_v4(),
+        project_id: req.project_id,
         incident_id: req.incident_id,
         alert_id: req.alert_id,
         ai_run_id: Some(run_id),
         auto_remediation_rule_id: None,
-        rule_name_snapshot: Some(rule_name.clone()),
+        rule_name_snapshot: Some(rule_name.to_owned()),
         suggestion_type: SuggestionType::CommandPlan,
         runbook_id: None,
         runbook_name_snapshot: None,
@@ -251,7 +304,7 @@ pub async fn propose(
     };
 
     let toolkit = RemediationCommandToolkit::new(CommandToolkitConfig {
-        pool: pool.clone(),
+        pool: remediation.pool.clone(),
         clickhouse: remediation.clickhouse.clone(),
         suggestion: placeholder_suggestion,
         run_id,
@@ -291,13 +344,24 @@ pub async fn propose(
         json!("What the command says, once a person approves it."),
     );
 
-    let mut plan = match toolkit.propose_one_command(&cmd_args).await {
-        Ok(plan) => plan,
-        Err(problem) => return Ok(refuse(problem)),
-    };
+    let mut plan = toolkit.propose_one_command(&cmd_args).await?;
     plan.execution_status = Some(PlanExecutionStatus::NotStarted);
+    Ok(plan)
+}
 
-    // 10. Create AutoRemediationSuggestion as root with exact Node schema columns.
+#[allow(clippy::too_many_arguments)]
+async fn record_and_announce_workflow_suggestion(
+    remediation: &RemediationServices,
+    req: &OpenStackFixProposalRequest,
+    cloud_id: Uuid,
+    run_id: Uuid,
+    now: chrono::DateTime<Utc>,
+    rule_name: String,
+    workflow_name: &str,
+    plan: &CommandPlan,
+) -> Result<Uuid, WorkflowError> {
+    let project_id = req.project_id;
+    let reason_trimmed = req.reason.trim();
     let rationale_markdown = if reason_trimmed.is_empty() {
         FeedMarkdown::template(
             &["Proposed by the workflow ", "."],
@@ -365,7 +429,6 @@ pub async fn propose(
             WorkflowError::Internal("Created AutoRemediationSuggestion had no _id".to_owned())
         })?;
 
-    // 11. Link the finished AIRun to the created suggestion (`triggeredByAutoRemediationSuggestionId`).
     let ai_run_table =
         table("AIRun").map_err(|e| WorkflowError::Internal(format!("Unknown AIRun table: {e}")))?;
     let mut run_update = Map::new();
@@ -386,8 +449,6 @@ pub async fn propose(
             ))
         })?;
 
-    // 12. Announce on the alert/incident feed and in its Slack/Microsoft Teams channels with
-    //     approval buttons (`RemediationExecutionRunner.announceProposedPlan`).
     let created_suggestion = Suggestion {
         id: suggestion_id,
         project_id,
@@ -414,13 +475,8 @@ pub async fn propose(
         verification_note: None,
         auto_resolve_on_recovery: false,
     };
-    announce_proposed_plan(remediation, &created_suggestion, &plan, None, true).await;
-
-    Ok(OpenStackFixProposalOutcome::Proposed {
-        suggestion_id: suggestion_id.to_string(),
-        tier_name: tier,
-        was_already_waiting: false,
-    })
+    announce_proposed_plan(remediation, &created_suggestion, plan, None, true).await;
+    Ok(suggestion_id)
 }
 
 async fn read_cloud_of(

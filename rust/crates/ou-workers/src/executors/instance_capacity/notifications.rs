@@ -1,21 +1,47 @@
-//! Instance capacity health notification state machine, emails, and sample retention.
+//! Instance capacity health notification state machine, localized master-admin
+//! emails, and hourly sample retention.
 
-use super::readers::*;
+use super::words::{
+    breach_log_words, log_templates, render_capacity_resolved_email, render_capacity_warning_email,
+    resolved_log_words, CapacityResolvedEmail, CapacityWarningEmail,
+};
 use super::*;
 use crate::executors::support::ExecutorDeps;
 use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_i18n::to_reader_language;
-use ou_markdown::escape::safe_html_escape;
 use ou_notifications::email_templates::EmailEnvelope;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 // ============================================================================
-// Notification State Machine + Master Admin Emails
+// Notification State Machine + Localized Master Admin Emails
 // ============================================================================
+
+fn english_breach_message(eval: &CapacityEvaluation) -> String {
+    match &eval.forecast {
+        Some(forecast) if !forecast.is_empty() => format!(
+            "{}: near the limit. {} {forecast}",
+            eval.kind.title(),
+            eval.measure
+        ),
+        _ => format!("{}: near the limit. {}", eval.kind.title(), eval.measure),
+    }
+}
+
+fn english_resolved_message(eval: &CapacityEvaluation) -> String {
+    if eval.is_not_applicable {
+        format!(
+            "The {} capacity notification was resolved: {}",
+            eval.kind.title(),
+            eval.measure
+        )
+    } else {
+        format!("{}: healthy again. {}", eval.kind.title(), eval.measure)
+    }
+}
 
 pub(super) async fn apply_health_notification_state_machine(
     deps: &ExecutorDeps,
@@ -33,11 +59,12 @@ pub(super) async fn apply_health_notification_state_machine(
     // 1. Check disabled (ClickHouse notifications turned off).
     if !eval.is_enabled {
         if is_open {
-            insert_health_log(
+            insert_health_log_with_words(
                 &deps.pool,
                 eval.kind.event_type(),
                 "Resolved",
-                "This instance-health notification state was resolved because the notification was disabled.",
+                log_templates::DISABLED,
+                Some((log_templates::DISABLED.to_string(), json!({}))),
                 Some(now),
                 None,
                 None,
@@ -70,14 +97,16 @@ pub(super) async fn apply_health_notification_state_machine(
 
     // 4. Breaching & told elsewhere -> record NotificationActive without emailing.
     if is_breaching && !is_active && told_elsewhere {
-        insert_health_log(
+        let breach_msg = english_breach_message(eval);
+        let words = breach_log_words(&eval.result, log_templates::TOLD_ELSEWHERE, None);
+        insert_health_log_with_words(
             &deps.pool,
             eval.kind.event_type(),
             "NotificationActive",
             &format!(
-                "{} capacity notification deduplicated (already active on partner stream).",
-                eval.kind.title()
+                "{breach_msg} Not emailed: another notification already told the master admins of it."
             ),
+            Some(words),
             None,
             None,
             eval.observed_percent,
@@ -101,176 +130,203 @@ pub(super) async fn apply_health_notification_state_machine(
         && latest.and_then(LatestHealthLog::notified_as_critical) == Some(false);
 
     if is_breaching && (!is_active || is_escalation) {
-        let incident_started_at = latest
-            .and_then(LatestHealthLog::incident_started_at)
-            .unwrap_or(now);
-        let next_retry = now + ChronoDuration::minutes(RETRY_COOLDOWN_MINUTES);
-        let pending_msg = if eval.is_critical {
-            format!(
-                "Sending critical capacity warning email for {}...",
-                eval.kind.title()
-            )
-        } else {
-            format!(
-                "Sending capacity warning email for {}...",
-                eval.kind.title()
-            )
-        };
-        let mut meta = json!({
-            "capacityCheck": eval.metadata,
-            "notifiedAsCritical": eval.is_critical,
-            "incidentStartedAt": incident_started_at.to_rfc3339(),
-        });
-
-        // Step 5a: Durable pending row BEFORE sending email.
-        let log_id = insert_health_log(
-            &deps.pool,
-            eval.kind.event_type(),
-            "Running",
-            &pending_msg,
-            None,
-            Some(next_retry),
-            eval.observed_percent,
-            None,
-            eval.threshold_percent,
-            meta.clone(),
-        )
-        .await?;
-
-        // Step 5b: Send InstanceCapacityWarning.hbs to every active master admin.
-        let (attempted, succeeded, failed_cnt) =
-            send_capacity_warning_to_master_admins(deps, dispatcher, eval).await;
-
-        if let Some(obj) = meta.as_object_mut() {
-            obj.insert(
-                "notificationDelivery".to_string(),
-                json!({ "attempted": attempted, "succeeded": succeeded, "failed": failed_cnt }),
-            );
-        }
-
-        // Step 5c: Finalize row — if ANY email succeeded, mark NotificationActive (never Failed!).
-        if succeeded > 0 {
-            let msg = format!(
-                "{} Sent warning email to {succeeded}/{attempted} master admin(s).",
-                eval.measure
-            );
-            sqlx::query(
-                r#"UPDATE "InstanceHealthLog"
-                   SET "status" = 'NotificationActive',
-                       "message" = $2,
-                       "completedAt" = NULL,
-                       "nextCheckAt" = NULL,
-                       "metadata" = $3,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(log_id)
-            .bind(msg)
-            .bind(&meta)
-            .execute(&deps.pool)
-            .await?;
-        } else {
-            let msg = if attempted == 0 {
-                format!(
-                    "{} No eligible master admins found to notify.",
-                    eval.measure
-                )
-            } else {
-                format!(
-                    "{} Failed to deliver capacity warning email ({failed_cnt}/{attempted} failed).",
-                    eval.measure
-                )
-            };
-            sqlx::query(
-                r#"UPDATE "InstanceHealthLog"
-                   SET "status" = 'Failed',
-                       "message" = $2,
-                       "completedAt" = $3,
-                       "nextCheckAt" = $4,
-                       "metadata" = $5,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(log_id)
-            .bind(msg)
-            .bind(now)
-            .bind(next_retry)
-            .bind(&meta)
-            .execute(&deps.pool)
-            .await?;
-        }
-        return Ok(true);
+        return handle_capacity_breach(deps, dispatcher, eval, latest, is_escalation, now).await;
     }
 
     // 6. Cleared (Healthy or not applicable) while open -> Resolved + recovery email if NotificationActive & !toldElsewhere.
     if !is_breaching && is_open {
-        let reason = if eval.is_not_applicable {
-            "NotApplicable"
-        } else {
-            "ConditionCleared"
-        };
-        let mut meta = json!({
-            "capacityCheck": eval.metadata,
-            "resolutionReason": reason,
-        });
-        let resolved_msg = if eval.is_not_applicable {
-            format!(
-                "{} capacity notification no longer applies.",
-                eval.kind.title()
-            )
-        } else {
-            format!("{} is healthy again. {}", eval.kind.title(), eval.measure)
-        };
-        let resolved_id = insert_health_log(
-            &deps.pool,
-            eval.kind.event_type(),
-            "Resolved",
-            &resolved_msg,
-            Some(now),
-            None,
-            None,
-            eval.observed_percent,
-            eval.threshold_percent,
-            meta.clone(),
-        )
-        .await?;
-
-        let should_send_resolved = is_active && latest.is_some_and(|l| !l.told_elsewhere());
-        if should_send_resolved {
-            let started_at = latest
-                .and_then(|l| l.incident_started_at().or(Some(l.created_at)))
-                .unwrap_or(now);
-            let lasted_ms = (now - started_at).num_milliseconds().max(0) as f64;
-            let (attempted, succeeded, failed_cnt) =
-                send_capacity_resolved_to_master_admins(deps, dispatcher, eval, lasted_ms).await;
-            if let Some(obj) = meta.as_object_mut() {
-                obj.insert(
-                    "resolvedEmailDelivery".to_string(),
-                    json!({ "attempted": attempted, "succeeded": succeeded, "failed": failed_cnt }),
-                );
-                obj.insert("resolvedEmailDelivered".to_string(), json!(succeeded > 0));
-            }
-            if let Err(err) = sqlx::query(
-                r#"UPDATE "InstanceHealthLog"
-                   SET "metadata" = $2, "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(resolved_id)
-            .bind(&meta)
-            .execute(&deps.pool)
-            .await
-            {
-                tracing::warn!(
-                    log_id = %resolved_id,
-                    error = %err,
-                    "Failed to persist resolvedEmailDelivery metadata on InstanceHealthLog"
-                );
-            }
-        }
-        return Ok(true);
+        return handle_capacity_resolved(deps, dispatcher, eval, latest, is_active, now).await;
     }
 
     Ok(false)
+}
+
+async fn handle_capacity_breach(
+    deps: &ExecutorDeps,
+    dispatcher: &ChannelDispatcher,
+    eval: &CapacityEvaluation,
+    latest: Option<&LatestHealthLog>,
+    is_escalation: bool,
+    now: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
+    let incident_started_at = latest
+        .and_then(LatestHealthLog::incident_started_at)
+        .unwrap_or(now);
+    let next_retry = now + ChronoDuration::minutes(RETRY_COOLDOWN_MINUTES);
+    let breach_msg = english_breach_message(eval);
+    let pending_msg = if is_escalation {
+        format!(
+            "{breach_msg} It is critical now, so the master admins are told again. Notification delivery is pending."
+        )
+    } else {
+        format!("{breach_msg} Notification delivery is pending.")
+    };
+    let pending_words = breach_log_words(
+        &eval.result,
+        if is_escalation {
+            log_templates::PENDING_CRITICAL
+        } else {
+            log_templates::PENDING
+        },
+        None,
+    );
+    let mut meta = json!({
+        "capacityCheck": eval.metadata,
+        "notifiedAsCritical": eval.is_critical,
+        "incidentStartedAt": incident_started_at.to_rfc3339(),
+    });
+
+    // Step 5a: Durable pending row BEFORE sending email.
+    let log_id = insert_health_log_with_words(
+        &deps.pool,
+        eval.kind.event_type(),
+        "Running",
+        &pending_msg,
+        Some(pending_words),
+        None,
+        Some(next_retry),
+        eval.observed_percent,
+        None,
+        eval.threshold_percent,
+        meta.clone(),
+    )
+    .await?;
+
+    // Step 5b: Send localized InstanceCapacityWarning.hbs to every active master admin.
+    let (attempted, succeeded, failed_cnt) =
+        send_capacity_warning_to_master_admins(deps, dispatcher, eval, now).await;
+
+    if let Some(obj) = meta.as_object_mut() {
+        obj.insert(
+            "notificationDelivery".to_string(),
+            json!({ "attempted": attempted, "succeeded": succeeded, "failed": failed_cnt }),
+        );
+    }
+
+    // Step 5c: Finalize row — if ANY email succeeded, mark NotificationActive (never Failed!).
+    if succeeded > 0 {
+        let msg = format!(
+            "{breach_msg} Notification email delivery: {succeeded} succeeded, {failed_cnt} failed."
+        );
+        let mut extra = Map::new();
+        extra.insert("succeeded".to_string(), json!(succeeded));
+        extra.insert("failed".to_string(), json!(failed_cnt));
+        let (tpl, vals) = breach_log_words(&eval.result, log_templates::DELIVERED, Some(extra));
+        sqlx::query(
+            r#"UPDATE "InstanceHealthLog"
+               SET "status" = 'NotificationActive',
+                   "message" = $2,
+                   "messageTemplate" = $3,
+                   "messageValues" = $4,
+                   "completedAt" = NULL,
+                   "nextCheckAt" = NULL,
+                   "metadata" = $5,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1"#,
+        )
+        .bind(log_id)
+        .bind(msg)
+        .bind(tpl)
+        .bind(vals)
+        .bind(&meta)
+        .execute(&deps.pool)
+        .await?;
+    } else {
+        let msg =
+            format!("{breach_msg} No notification email was delivered; retrying after a cooldown.");
+        let (tpl, vals) = breach_log_words(&eval.result, log_templates::NONE_DELIVERED, None);
+        sqlx::query(
+            r#"UPDATE "InstanceHealthLog"
+               SET "status" = 'Failed',
+                   "message" = $2,
+                   "messageTemplate" = $3,
+                   "messageValues" = $4,
+                   "completedAt" = $5,
+                   "nextCheckAt" = $6,
+                   "metadata" = $7,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1"#,
+        )
+        .bind(log_id)
+        .bind(msg)
+        .bind(tpl)
+        .bind(vals)
+        .bind(now)
+        .bind(next_retry)
+        .bind(&meta)
+        .execute(&deps.pool)
+        .await?;
+    }
+    Ok(true)
+}
+
+async fn handle_capacity_resolved(
+    deps: &ExecutorDeps,
+    dispatcher: &ChannelDispatcher,
+    eval: &CapacityEvaluation,
+    latest: Option<&LatestHealthLog>,
+    is_active: bool,
+    now: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
+    let reason = if eval.is_not_applicable {
+        "NotApplicable"
+    } else {
+        "ConditionCleared"
+    };
+    let mut meta = json!({
+        "capacityCheck": eval.metadata,
+        "resolutionReason": reason,
+    });
+    let resolved_msg = english_resolved_message(eval);
+    let resolved_words = resolved_log_words(&eval.result);
+    let resolved_id = insert_health_log_with_words(
+        &deps.pool,
+        eval.kind.event_type(),
+        "Resolved",
+        &resolved_msg,
+        Some(resolved_words),
+        Some(now),
+        None,
+        None,
+        eval.observed_percent,
+        eval.threshold_percent,
+        meta.clone(),
+    )
+    .await?;
+
+    let should_send_resolved = is_active && latest.is_some_and(|l| !l.told_elsewhere());
+    if should_send_resolved {
+        let started_at = latest
+            .and_then(|l| l.incident_started_at().or(Some(l.created_at)))
+            .unwrap_or(now);
+        let lasted_ms = (now - started_at).num_milliseconds().max(0) as f64;
+        let (attempted, succeeded, failed_cnt) =
+            send_capacity_resolved_to_master_admins(deps, dispatcher, eval, lasted_ms, now).await;
+        if let Some(obj) = meta.as_object_mut() {
+            obj.insert(
+                "resolvedEmailDelivery".to_string(),
+                json!({ "attempted": attempted, "succeeded": succeeded, "failed": failed_cnt }),
+            );
+            obj.insert("resolvedEmailDelivered".to_string(), json!(succeeded > 0));
+        }
+        if let Err(err) = sqlx::query(
+            r#"UPDATE "InstanceHealthLog"
+               SET "metadata" = $2, "updatedAt" = NOW()
+               WHERE "_id" = $1"#,
+        )
+        .bind(resolved_id)
+        .bind(&meta)
+        .execute(&deps.pool)
+        .await
+        {
+            tracing::warn!(
+                log_id = %resolved_id,
+                error = %err,
+                "Failed to persist resolvedEmailDelivery metadata on InstanceHealthLog"
+            );
+        }
+    }
+    Ok(true)
 }
 
 /// Writes one `InstanceHealthLog` entry and answers its id.
@@ -287,20 +343,58 @@ pub async fn insert_health_log(
     threshold_percent: Option<i32>,
     metadata: Value,
 ) -> Result<Uuid, sqlx::Error> {
+    insert_health_log_with_words(
+        pool,
+        event_type,
+        status,
+        message,
+        None,
+        completed_at,
+        next_check_at,
+        capacity_before,
+        capacity_after,
+        threshold_percent,
+        metadata,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_health_log_with_words(
+    pool: &PgPool,
+    event_type: &str,
+    status: &str,
+    message: &str,
+    words: Option<(String, Value)>,
+    completed_at: Option<DateTime<Utc>>,
+    next_check_at: Option<DateTime<Utc>>,
+    capacity_before: Option<f64>,
+    capacity_after: Option<f64>,
+    threshold_percent: Option<i32>,
+    metadata: Value,
+) -> Result<Uuid, sqlx::Error> {
     let id = Uuid::new_v4();
+    let (message_template, message_values) = match words {
+        Some((tpl, vals)) => (Some(tpl), Some(vals)),
+        None => (None, None),
+    };
     sqlx::query(
         r#"INSERT INTO "InstanceHealthLog"
            ("_id", "createdAt", "updatedAt", "version", "eventType", "status", "message",
+            "messageTemplate", "messageValues",
             "completedAt", "nextCheckAt",
             "capacityBeforePercent", "capacityAfterPercent", "thresholdPercent", "metadata")
            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4,
                    $5, $6,
-                   $7::float8::numeric, $8::float8::numeric, $9, $10)"#,
+                   $7, $8,
+                   $9::float8::numeric, $10::float8::numeric, $11, $12)"#,
     )
     .bind(id)
     .bind(event_type)
     .bind(status)
     .bind(message)
+    .bind(message_template)
+    .bind(message_values)
     .bind(completed_at)
     .bind(next_check_at)
     .bind(capacity_before)
@@ -356,6 +450,7 @@ pub(super) async fn send_capacity_warning_to_master_admins(
     deps: &ExecutorDeps,
     dispatcher: &ChannelDispatcher,
     eval: &CapacityEvaluation,
+    now: DateTime<Utc>,
 ) -> (u64, u64, u64) {
     let admins = load_master_admins(&deps.pool).await;
     if admins.is_empty() {
@@ -368,69 +463,22 @@ pub(super) async fn send_capacity_warning_to_master_admins(
     } else {
         deps.public_base_url().trim_end_matches('/').to_string()
     };
-    let health_link = if base_url.is_empty() {
-        String::new()
-    } else {
-        format!("{base_url}/admin/health/capacity")
-    };
-    let subject = if host.is_empty() {
-        eval.subject.clone()
-    } else {
-        format!("{} on {host}", eval.subject)
-    };
 
-    let mut details: Vec<(&str, String)> = vec![
-        ("What is running out:", eval.kind.title().to_string()),
-        ("How close it is:", eval.measure.clone()),
-    ];
-    if let Some(ref fc) = eval.forecast {
-        details.push(("When it runs out:", fc.clone()));
-    }
-    if !eval.limit_summary.is_empty() {
-        details.push(("Its limit:", eval.limit_summary.clone()));
-    }
-    details.push(("The setting to change:", eval.remediation.clone()));
-
-    let mut vars = Map::new();
-    vars.insert("subject".to_string(), json!(subject));
-    vars.insert(
-        "badgeType".to_string(),
-        json!(if eval.is_critical {
-            "critical"
-        } else {
-            "warning"
-        }),
-    );
-    vars.insert(
-        "badgeText".to_string(),
-        json!(if eval.is_critical {
-            "Capacity Critical"
-        } else {
-            "Capacity Warning"
-        }),
-    );
-    vars.insert("oneuptimeHost".to_string(), json!(host));
-    vars.insert("homeURL".to_string(), json!(base_url));
-    vars.insert("healthPageLink".to_string(), json!(health_link));
-    vars.insert("healthPageButtonText".to_string(), json!("View Capacity"));
-    vars.insert("remediation".to_string(), json!(eval.remediation));
-    for (idx, (title, text)) in details.into_iter().take(6).enumerate() {
-        let n = idx + 1;
-        vars.insert(format!("detail{n}Title"), json!(title));
-        vars.insert(format!("detail{n}Text"), json!(text));
-    }
-
+    let mut rendered_by_lang: HashMap<String, CapacityWarningEmail> = HashMap::new();
     let mut attempted = 0u64;
     let mut succeeded = 0u64;
     let mut failed_cnt = 0u64;
 
     for (user_id, email, lang) in admins {
         attempted += 1;
+        let rendered = rendered_by_lang.entry(lang.clone()).or_insert_with(|| {
+            render_capacity_warning_email(&eval.result, &host, &base_url, now, &lang)
+        });
         let envelope = EmailEnvelope {
-            subject: subject.clone(),
+            subject: rendered.subject.clone(),
             is_subject_literal: true,
             template_type: Some("InstanceCapacityWarning.hbs".to_string()),
-            vars: vars.clone(),
+            vars: rendered.vars.clone(),
             body: None,
             language: (lang != "en").then_some(lang),
         };
@@ -454,6 +502,7 @@ pub(super) async fn send_capacity_resolved_to_master_admins(
     dispatcher: &ChannelDispatcher,
     eval: &CapacityEvaluation,
     lasted_ms: f64,
+    now: DateTime<Utc>,
 ) -> (u64, u64, u64) {
     let admins = load_master_admins(&deps.pool).await;
     if admins.is_empty() {
@@ -466,57 +515,33 @@ pub(super) async fn send_capacity_resolved_to_master_admins(
     } else {
         deps.public_base_url().trim_end_matches('/').to_string()
     };
-    let raw_subject = if eval.is_not_applicable {
-        format!(
-            "{} capacity notification no longer applies",
-            eval.kind.title()
-        )
-    } else {
-        format!("Healthy again: {}", eval.kind.title())
-    };
-    let subject = if host.is_empty() {
-        raw_subject
-    } else {
-        format!("{raw_subject} on {host}")
-    };
 
-    let base_msg = if eval.is_not_applicable {
-        format!(
-            "{} capacity notification no longer applies.",
-            eval.kind.title()
-        )
-    } else {
-        format!(
-            "{} is healthy again. {} It lasted {}.",
-            eval.kind.title(),
-            eval.measure,
-            format_duration_ms(lasted_ms)
-        )
-    };
-    let mut html = safe_html_escape(&base_msg);
-    if !base_url.is_empty() {
-        let link = format!("{base_url}/admin/health/capacity");
-        html.push_str(&format!(
-            "<br/><br/><a href=\"{}\">View Capacity</a>",
-            safe_html_escape(&link)
-        ));
-    }
-
-    let mut vars = Map::new();
-    vars.insert("subject".to_string(), json!(subject));
-    vars.insert("message".to_string(), json!(html));
-
+    let mut rendered_by_lang: HashMap<String, CapacityResolvedEmail> = HashMap::new();
     let mut attempted = 0u64;
     let mut succeeded = 0u64;
     let mut failed_cnt = 0u64;
 
     for (user_id, email, lang) in admins {
         attempted += 1;
+        let rendered = rendered_by_lang.entry(lang.clone()).or_insert_with(|| {
+            render_capacity_resolved_email(
+                &eval.result,
+                &host,
+                &base_url,
+                Some(lasted_ms),
+                now,
+                &lang,
+            )
+        });
+        let mut vars = Map::new();
+        vars.insert("subject".to_string(), json!(rendered.subject));
+        vars.insert("message".to_string(), json!(rendered.html));
+
         let envelope = EmailEnvelope {
-            subject: subject.clone(),
+            subject: rendered.subject.clone(),
             is_subject_literal: true,
             template_type: Some("SimpleMessage.hbs".to_string()),
-            vars: vars.clone(),
+            vars,
             body: None,
             language: (lang != "en").then_some(lang),
         };

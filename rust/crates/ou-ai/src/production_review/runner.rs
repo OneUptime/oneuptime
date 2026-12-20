@@ -43,7 +43,7 @@ use super::composer::{
     suggested_points, summarize, CommentInput,
 };
 use super::diff::{read_changed_code, ChangedCode, PullRequestFileInput};
-use super::findings::{FindingsInput, FindingsReads, PullRequestMetadata};
+use super::findings::{Findings, FindingsInput, FindingsReads, PullRequestMetadata};
 use super::host::{
     GitHubReviewedRepository, LineSuggestion, ProductionReviewHost, ProductionReviewHosts,
     ReviewHostError, ReviewedRepository,
@@ -65,9 +65,11 @@ use super::sensitive_report::{
 };
 use super::task_context::{
     reviewed_pull_request, ProductionReviewContextUpdate, ProductionReviewTaskContext,
+    ReviewedPullRequest,
 };
 use crate::code_fix::github_review::GitHubTaskContext;
 use crate::code_fix::github_run_reply::build_run_url;
+use crate::code_fix::telemetry_scope::RepositoryServices;
 use crate::service::ProjectLlm;
 use crate::slo_budget::{resolve_slo_freeze_check_enforcement, SloFreezeCheckEnforcementInput};
 
@@ -354,6 +356,80 @@ impl RepositoryPrivacy for AskedOnce<'_> {
     async fn is_private(&self) -> bool {
         self.is_public().await == Some(false)
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_production_review_report(
+    reviewed: &ReviewedPullRequest,
+    github: Option<&GitHubTaskContext>,
+    pull_request: &CodeHostPullRequestDetails,
+    review: &ProductionReviewTaskContext,
+    trigger: Option<ProductionReviewTrigger>,
+    changed: &ChangedCode,
+    scope: &RepositoryServices,
+    findings: Findings,
+    data_impact: Vec<ProductionReviewDataImpactJson>,
+    sensitive_data: Option<ProductionReviewSensitiveDataJson>,
+    now: DateTime<Utc>,
+) -> ProductionReviewReport {
+    let title_limit = PRODUCTION_REVIEW_LIMITS.max_title_length;
+    let mut report = ProductionReviewReport {
+        pull_request: ProductionReviewPullRequestJson {
+            number: reviewed.number,
+            title: crate::code_task::present::utf16_prefix(&pull_request.title, title_limit)
+                .to_string(),
+            url: [
+                pull_request.html_url.clone(),
+                reviewed.url.clone().unwrap_or_default(),
+                github
+                    .map(|github| {
+                        format!(
+                            "https://github.com/{}/{}/pull/{}",
+                            github.organization_name, github.repository_name, reviewed.number
+                        )
+                    })
+                    .unwrap_or_default(),
+            ]
+            .into_iter()
+            .find(|url| !url.is_empty())
+            .unwrap_or_default(),
+            author_login: pull_request.author_login.clone(),
+            head_sha: pull_request.head_sha.clone(),
+            base_ref_name: Some(pull_request.base_ref_name.clone()),
+            is_from_fork: pull_request.is_from_fork,
+            // Its pushes are reviewed on their own only when it is.
+            is_author_trusted: Some(review.is_author_trusted()),
+        },
+        reviewed_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
+        trigger: trigger.unwrap_or(ProductionReviewTrigger::OneUptime),
+        changed_file_count: (changed.file_count as u64).max(pull_request.changed_files_count),
+        code_file_count: changed.code_file_count as u64,
+        services: findings.services,
+        no_services_reason: None,
+        exceptions: findings.exceptions,
+        operations: findings.operations,
+        hot_functions: findings.hot_functions,
+        incidents: findings.incidents,
+        suspect_deploys: findings.suspect_deploys,
+        suspect_commits: (!findings.suspect_commits.is_empty()).then_some(findings.suspect_commits),
+        data_impact: Some(data_impact),
+        sensitive_data,
+        slo_error_budget: findings.slo_error_budget,
+        points: Vec::new(),
+        ai_note: None,
+        llm_provider: None,
+        unread_sections: findings.unread_sections,
+        posting: ProductionReviewPosting::None,
+        is_public_repository: None,
+        comment_url: None,
+        is_comment_refused: None,
+    };
+    if scope.services.is_empty() {
+        if let Some(gap) = scope.gap {
+            report.no_services_reason = Some(gap.as_str().to_string());
+        }
+    }
+    report
 }
 
 impl ProductionReviewRunner {
@@ -668,116 +744,34 @@ impl ProductionReviewRunner {
                 slo_freeze_check_enforcement: Some(enforcement),
             })
             .await;
-        let service_ids: Vec<Uuid> = scope.services.iter().map(|service| service.id).collect();
         let asked = AskedOnce {
             host: host.as_ref(),
             answer: OnceCell::new(),
         };
-        // The watched tables its migrations and dbt models change, and the sensitive data it
-        // writes: read whether or not the repository serves a service.
-        let mut data_impact = Vec::new();
-        let mut sensitive_data = None;
-        match &self.data {
-            Some(data) => {
-                match data
-                    .data_impact(project_id, &files, &service_ids, now)
-                    .await
-                {
-                    Ok(impact) => data_impact = impact,
-                    Err(error) => {
-                        tracing::error!("Production review: the data the pull request changes could not be read: {error}");
-                        findings.unread_sections.push(ProductionReviewSection::Data);
-                    }
-                }
-                // Whether anyone on the internet can read the repository: asked of the host
-                // once, and only when something needs it.
-                match data
-                    .sensitive_data(SensitiveDataInput {
-                        project_id,
-                        code_repository_id: repository.id,
-                        files: &files,
-                        services: &scope.services,
-                        is_fail_on: repository.is_fail_on_leak_enabled,
-                        now,
-                        privacy: &asked,
-                    })
-                    .await
-                {
-                    Ok(section) => sensitive_data = Some(section),
-                    Err(error) => {
-                        tracing::error!("Production review: the sensitive data the pull request writes could not be read: {error}");
-                        findings
-                            .unread_sections
-                            .push(ProductionReviewSection::SensitiveData);
-                    }
-                }
-            }
-            None => {
-                findings.unread_sections.push(ProductionReviewSection::Data);
-                findings
-                    .unread_sections
-                    .push(ProductionReviewSection::SensitiveData);
-            }
-        }
-        let title_limit = PRODUCTION_REVIEW_LIMITS.max_title_length;
-        let mut report = ProductionReviewReport {
-            pull_request: ProductionReviewPullRequestJson {
-                number: reviewed.number,
-                title: crate::code_task::present::utf16_prefix(&pull_request.title, title_limit)
-                    .to_string(),
-                url: [
-                    pull_request.html_url.clone(),
-                    reviewed.url.clone().unwrap_or_default(),
-                    github
-                        .as_ref()
-                        .map(|github| {
-                            format!(
-                                "https://github.com/{}/{}/pull/{}",
-                                github.organization_name, github.repository_name, reviewed.number
-                            )
-                        })
-                        .unwrap_or_default(),
-                ]
-                .into_iter()
-                .find(|url| !url.is_empty())
-                .unwrap_or_default(),
-                author_login: pull_request.author_login.clone(),
-                head_sha: pull_request.head_sha.clone(),
-                base_ref_name: Some(pull_request.base_ref_name.clone()),
-                is_from_fork: pull_request.is_from_fork,
-                // Its pushes are reviewed on their own only when it is.
-                is_author_trusted: Some(review.is_author_trusted()),
-            },
-            reviewed_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
-            trigger: trigger.unwrap_or(ProductionReviewTrigger::OneUptime),
-            changed_file_count: (changed.file_count as u64).max(pull_request.changed_files_count),
-            code_file_count: changed.code_file_count as u64,
-            services: findings.services,
-            no_services_reason: None,
-            exceptions: findings.exceptions,
-            operations: findings.operations,
-            hot_functions: findings.hot_functions,
-            incidents: findings.incidents,
-            suspect_deploys: findings.suspect_deploys,
-            suspect_commits: (!findings.suspect_commits.is_empty())
-                .then_some(findings.suspect_commits),
-            data_impact: Some(data_impact),
+        let (data_impact, sensitive_data) = self
+            .read_data_and_sensitive_sections(
+                project_id,
+                &repository,
+                &files,
+                &scope.services,
+                now,
+                &asked,
+                &mut findings.unread_sections,
+            )
+            .await;
+        let mut report = build_production_review_report(
+            &reviewed,
+            github.as_ref(),
+            &pull_request,
+            &review,
+            trigger,
+            &changed,
+            &scope,
+            findings,
+            data_impact,
             sensitive_data,
-            slo_error_budget: findings.slo_error_budget,
-            points: Vec::new(),
-            ai_note: None,
-            llm_provider: None,
-            unread_sections: findings.unread_sections,
-            posting: ProductionReviewPosting::None,
-            is_public_repository: None,
-            comment_url: None,
-            is_comment_refused: None,
-        };
-        if scope.services.is_empty() {
-            if let Some(gap) = scope.gap {
-                report.no_services_reason = Some(gap.as_str().to_string());
-            }
-        }
+            now,
+        );
         let mut update = ProductionReviewContextUpdate {
             reviewed_head_sha: Some(pull_request.head_sha.clone()),
             ..ProductionReviewContextUpdate::default()
@@ -829,6 +823,63 @@ impl ProductionReviewRunner {
             posted,
             skipped_because: None,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn read_data_and_sensitive_sections(
+        &self,
+        project_id: Uuid,
+        repository: &RepositoryUnderReview,
+        files: &[CodeHostChangedFile],
+        services: &[crate::code_fix::telemetry_scope::ScopedService],
+        now: DateTime<Utc>,
+        asked: &AskedOnce<'_>,
+        unread_sections: &mut Vec<ProductionReviewSection>,
+    ) -> (
+        Vec<ProductionReviewDataImpactJson>,
+        Option<ProductionReviewSensitiveDataJson>,
+    ) {
+        let service_ids: Vec<Uuid> = services.iter().map(|service| service.id).collect();
+        // The watched tables its migrations and dbt models change, and the sensitive data it
+        // writes: read whether or not the repository serves a service.
+        let mut data_impact = Vec::new();
+        let mut sensitive_data = None;
+        match &self.data {
+            Some(data) => {
+                match data.data_impact(project_id, files, &service_ids, now).await {
+                    Ok(impact) => data_impact = impact,
+                    Err(error) => {
+                        tracing::error!("Production review: the data the pull request changes could not be read: {error}");
+                        unread_sections.push(ProductionReviewSection::Data);
+                    }
+                }
+                // Whether anyone on the internet can read the repository: asked of the host
+                // once, and only when something needs it.
+                match data
+                    .sensitive_data(SensitiveDataInput {
+                        project_id,
+                        code_repository_id: repository.id,
+                        files,
+                        services,
+                        is_fail_on: repository.is_fail_on_leak_enabled,
+                        now,
+                        privacy: asked,
+                    })
+                    .await
+                {
+                    Ok(section) => sensitive_data = Some(section),
+                    Err(error) => {
+                        tracing::error!("Production review: the sensitive data the pull request writes could not be read: {error}");
+                        unread_sections.push(ProductionReviewSection::SensitiveData);
+                    }
+                }
+            }
+            None => {
+                unread_sections.push(ProductionReviewSection::Data);
+                unread_sections.push(ProductionReviewSection::SensitiveData);
+            }
+        }
+        (data_impact, sensitive_data)
     }
 
     /// `addAiRead`: OneUptime AI's reads, added to the report when AI may run - the project's AI

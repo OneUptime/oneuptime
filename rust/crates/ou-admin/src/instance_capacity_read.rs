@@ -11,10 +11,13 @@
 //! between its two lines is all it loses.
 //!
 //! What this release does not read, which the Node release did: a Queue
-//! Valkey (its jobs are in PostgreSQL), PgBouncer's pools, whether the
+//! Valkey (its jobs are in PostgreSQL), whether the
 //! telemetry writers turned inserts away (each counts its own refusals, at
 //! `/metrics/telemetry-writer-shed-rate`), and the critical queues a critical
 //! worker itself takes (those an app leaves to critical workers are read).
+//! Behind PgBouncer (`DATABASE_POOLER=pgbouncer` or `DATABASE_HOST=pgbouncer`),
+//! PgBouncer's pools are read from its `"pgbouncer"` console database over the
+//! Simple Query protocol (`crate::pgbouncer_pools`).
 //! ClickHouse's disks are forecast from their partitions first
 //! (`crate::clickhouse_growth`), and from hourly samples otherwise.
 
@@ -528,6 +531,7 @@ pub async fn read_capacity_facts(
         valkey,
         queues,
         postgres,
+        pgbouncer,
         postgres_disk,
         clickhouse_disks,
         clickhouse_disk_forecast_reads,
@@ -546,6 +550,15 @@ pub async fn read_capacity_facts(
                 Some(pool) => read_postgres_connections(pool).await,
                 None => None,
             }
+        },
+        async {
+            if !settings.postgres_health.is_behind_pgbouncer {
+                return None;
+            }
+            Some(match pool {
+                Some(pool) => crate::pgbouncer_pools::read_pgbouncer_pools_from_pool(pool).await,
+                None => None,
+            })
         },
         async {
             match pool {
@@ -612,6 +625,7 @@ pub async fn read_capacity_facts(
         valkey,
         queues,
         postgres,
+        pgbouncer,
         postgres_disk,
         clickhouse_disks,
         clickhouse_disk_settings,

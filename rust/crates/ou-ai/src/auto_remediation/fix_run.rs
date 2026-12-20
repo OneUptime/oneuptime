@@ -23,8 +23,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::agentic::{
-    ActionGate, ActionVerdict, AgenticStepRunRequest, AgenticStepRunner, ExternalMcpToolExecutor,
-    ObservabilityToolExecutor,
+    ActionGate, ActionVerdict, AgenticStepRunRequest, AgenticStepRunResult, AgenticStepRunner,
+    ExternalMcpToolExecutor, ObservabilityToolExecutor,
 };
 use crate::ai_context::{AiContextActivity, AiContextRule};
 use crate::ask_ai::history::strip_fabricated_citation_markers;
@@ -95,44 +95,39 @@ pub(crate) enum FixRunEnd {
     Ended(String),
 }
 
-/// Runs `run`, claimed as `attempt`, and hands what it answered to `settle` once this attempt
-/// completed it (`postAnalysis`). A run that answered nothing settles nothing: the sweep over
-/// stranded fixes does, a few minutes later. A settle that fails leaves the run completed, and
-/// its activity says the run failed.
-pub(crate) async fn run_fix<F, Fut>(
+struct PreparedFixRun {
+    step: AgenticStepRunRequest,
+    tools: Arc<EngineTools>,
+    llm: Arc<ProjectLlmBackend>,
+}
+
+async fn prepare_fix_step_request(
     services: &QueuedRunServices,
     run: FixRun,
     attempt: Attempt,
-    settle: F,
-) -> FixRunEnd
-where
-    F: FnOnce(String) -> Fut,
-    Fut: Future<Output = Result<(), String>>,
-{
+    activity: &Arc<RunActivity>,
+) -> PreparedFixRun {
     let pool = &services.pool;
     let FixRun {
         run_id,
         project_id,
         subject,
-        ..
+        feature,
+        persona,
+        question,
+        brief,
+        additional_instructions,
+        ai_context_rules,
+        run_tools,
+        mcp,
+        mcp_call_tool,
+        preferred_provider,
     } = run;
-    let activity = Arc::new(RunActivity::new(
-        pool.clone(),
-        project_id,
-        run_id,
-        attempt.first_event,
-    ));
-    activity
-        .emit(ActivityEvent {
-            event_type: "RunStarted",
-            ..ActivityEvent::default()
-        })
-        .await;
 
     // The provider its rule picked, or what it falls back to: which, first in its activity.
     let provider = services
         .project_llm
-        .decide_llm_provider(project_id, run.preferred_provider)
+        .decide_llm_provider(project_id, preferred_provider)
         .await;
     if let Some(event) = provider.event_summary() {
         activity
@@ -145,7 +140,7 @@ where
     }
 
     // What the project's team wrote for OneUptime AI, and the AI context of the fix's rule.
-    let ai_context = AiContextActivity::read(pool, project_id, &run.ai_context_rules).await;
+    let ai_context = AiContextActivity::read(pool, project_id, &ai_context_rules).await;
     if let Some(ai_context) = &ai_context {
         activity
             .emit(ActivityEvent {
@@ -157,7 +152,7 @@ where
     }
 
     // An image or other encoded data embedded in the brief would only be billed, on every call.
-    let seed = omit_embedded_data(&run.brief);
+    let seed = omit_embedded_data(&brief);
     if seed.omissions.has_omissions() {
         activity
             .emit(ActivityEvent {
@@ -172,16 +167,15 @@ where
             .await;
     }
 
-    let run_tool_names: HashSet<String> = run
-        .run_tools
+    let run_tool_names: HashSet<String> = run_tools
         .iter()
         .map(|tool| tool.definition().name)
         .collect();
     let mut offered = offered_tools(services.clickhouse.is_some(), false);
     offered.retain(|name| !run_tool_names.contains(name));
-    if run.mcp.is_some() {
+    if mcp.is_some() {
         offered.push(LIST_MCP_TOOLS.to_string());
-        if run.mcp_call_tool.is_none() {
+        if mcp_call_tool.is_none() {
             offered.push(CALL_MCP_TOOL.to_string());
         }
     }
@@ -194,9 +188,9 @@ where
     let mut system = format!(
         "{}\n\n{}",
         build_run_system_prompt(Utc::now(), &prompt_offered),
-        run.persona
+        persona
     );
-    for instructions in &run.additional_instructions {
+    for instructions in &additional_instructions {
         system.push_str("\n\n");
         system.push_str(instructions);
     }
@@ -209,7 +203,7 @@ where
     };
     let tools = Arc::new(
         EngineTools::new(
-            Arc::clone(&activity),
+            Arc::clone(activity),
             Arc::new(PgClickHouseToolExecutor::new(
                 pool.clone(),
                 services.clickhouse.clone(),
@@ -222,12 +216,12 @@ where
                     shared_report_of: Some(subject_id),
                 },
             )),
-            run.mcp,
+            mcp,
         )
-        .with_run_tools(run.run_tools),
+        .with_run_tools(run_tools),
     );
 
-    let mut context = ProjectLlmCallContext::new(project_id, run.feature);
+    let mut context = ProjectLlmCallContext::new(project_id, feature);
     match subject {
         Subject::Incident(id) => context.incident_id = Some(id),
         Subject::Alert(id) => context.alert_id = Some(id),
@@ -241,10 +235,10 @@ where
 
     let mut step = AgenticStepRunRequest::new(
         project_id.to_string(),
-        run.feature,
+        feature,
         vec![
             LLMMessage::system(system),
-            LLMMessage::user(format!("{}\n\n{}", run.question, seed.text)),
+            LLMMessage::user(format!("{question}\n\n{}", seed.text)),
         ],
         ProjectLlmBackend::request_provider_config(),
     );
@@ -256,7 +250,7 @@ where
     step.extra_tools = tools.run_tool_definitions();
     // A fix through MCP servers calls any of their tools; what becomes of a change, its toolkit
     // decides.
-    if let Some(definition) = run.mcp_call_tool {
+    if let Some(definition) = mcp_call_tool {
         step.action_tools = vec![definition];
         step.action_gate = Some(Arc::new(ChangesDecidedByTheToolkit));
     }
@@ -268,37 +262,22 @@ where
         attempt,
     }));
 
-    let heartbeat = attempt.keep_alive(pool.clone());
-    let answered = AgenticStepRunner::new(
-        Arc::new(EngineLlm {
-            activity: Arc::clone(&activity),
-            inner: llm,
-        }),
-        Arc::clone(&tools) as Arc<dyn ObservabilityToolExecutor>,
-    )
-    .with_run_limits_source(Arc::clone(&services.run_limits))
-    .with_external_mcp(Arc::clone(&tools) as Arc<dyn ExternalMcpToolExecutor>)
-    .run(&step)
-    .await;
-    heartbeat.abort();
+    PreparedFixRun { step, tools, llm }
+}
 
-    let result = match answered {
-        Ok(result) if result.cancelled => return FixRunEnd::Ended(ATTEMPT_SUPERSEDED.to_string()),
-        Ok(result) if result.success => result,
-        Ok(result) => {
-            let error = result
-                .error_message
-                .unwrap_or_else(|| "The fix's run produced no answer.".to_string());
-            attempt.fail(pool, &activity, &error, false).await;
-            return FixRunEnd::Ended(error);
-        }
-        Err(error) => {
-            let error = format!("The fix's run failed: {error}");
-            attempt.fail(pool, &activity, &error, false).await;
-            return FixRunEnd::Ended(error);
-        }
-    };
-
+async fn complete_and_settle_fix_run<F, Fut>(
+    pool: &sqlx::PgPool,
+    run_id: Uuid,
+    attempt: Attempt,
+    activity: &Arc<RunActivity>,
+    tools: &EngineTools,
+    result: AgenticStepRunResult,
+    settle: F,
+) -> FixRunEnd
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = Result<(), String>>,
+{
     // Only the attempt that still holds the run completes it, and only that one settles the fix.
     let completed = sqlx::query(
         r#"UPDATE "AIRun"
@@ -334,7 +313,7 @@ where
         Ok(_) => return FixRunEnd::Ended(ATTEMPT_SUPERSEDED.to_string()),
         Err(error) => {
             let error = format!("could not complete the run: {error}");
-            attempt.fail(pool, &activity, &error, false).await;
+            attempt.fail(pool, activity, &error, false).await;
             return FixRunEnd::Ended(error);
         }
     }
@@ -405,6 +384,81 @@ where
         }
     }
     ended
+}
+
+/// Runs `run`, claimed as `attempt`, and hands what it answered to `settle` once this attempt
+/// completed it (`postAnalysis`). A run that answered nothing settles nothing: the sweep over
+/// stranded fixes does, a few minutes later. A settle that fails leaves the run completed, and
+/// its activity says the run failed.
+pub(crate) async fn run_fix<F, Fut>(
+    services: &QueuedRunServices,
+    run: FixRun,
+    attempt: Attempt,
+    settle: F,
+) -> FixRunEnd
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = Result<(), String>>,
+{
+    let pool = &services.pool;
+    let run_id = run.run_id;
+    let project_id = run.project_id;
+    let activity = Arc::new(RunActivity::new(
+        pool.clone(),
+        project_id,
+        run_id,
+        attempt.first_event,
+    ));
+    activity
+        .emit(ActivityEvent {
+            event_type: "RunStarted",
+            ..ActivityEvent::default()
+        })
+        .await;
+
+    let prepared = prepare_fix_step_request(services, run, attempt, &activity).await;
+
+    let heartbeat = attempt.keep_alive(pool.clone());
+    let answered = AgenticStepRunner::new(
+        Arc::new(EngineLlm {
+            activity: Arc::clone(&activity),
+            inner: prepared.llm,
+        }),
+        Arc::clone(&prepared.tools) as Arc<dyn ObservabilityToolExecutor>,
+    )
+    .with_run_limits_source(Arc::clone(&services.run_limits))
+    .with_external_mcp(Arc::clone(&prepared.tools) as Arc<dyn ExternalMcpToolExecutor>)
+    .run(&prepared.step)
+    .await;
+    heartbeat.abort();
+
+    let result = match answered {
+        Ok(result) if result.cancelled => return FixRunEnd::Ended(ATTEMPT_SUPERSEDED.to_string()),
+        Ok(result) if result.success => result,
+        Ok(result) => {
+            let error = result
+                .error_message
+                .unwrap_or_else(|| "The fix's run produced no answer.".to_string());
+            attempt.fail(pool, &activity, &error, false).await;
+            return FixRunEnd::Ended(error);
+        }
+        Err(error) => {
+            let error = format!("The fix's run failed: {error}");
+            attempt.fail(pool, &activity, &error, false).await;
+            return FixRunEnd::Ended(error);
+        }
+    };
+
+    complete_and_settle_fix_run(
+        pool,
+        run_id,
+        attempt,
+        &activity,
+        &prepared.tools,
+        result,
+        settle,
+    )
+    .await
 }
 
 /// Offers a fix's `call_mcp_tool` as a tool that may change something. Every call of it goes on

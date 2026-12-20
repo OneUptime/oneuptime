@@ -807,177 +807,14 @@ async fn kind_blocks(
         SummaryKind::IncidentEpisode | SummaryKind::AlertEpisode
     );
     let rules = StateRules::read(pool, tables.state_table, content.project_id).await?;
-    let need_timeline = !is_episode
-        && [
-            items::WHO_ACKNOWLEDGED,
-            items::WHO_RESOLVED,
-            items::TIME_TO_ACKNOWLEDGE,
-            items::TIME_TO_RESOLVE,
-        ]
-        .iter()
-        .any(|item| has(items, item));
     let need_resources = !is_episode && has(items, items::RESOURCES_AFFECTED);
-    let [title_on, description_on, severity_on, state_on, labels_on, owners_on] = tables.check_ons;
-    let filters = content.filters;
-    let needs_labels = filters.checks(labels_on);
-    let needs_owners = filters.checks(owners_on);
-    let needs_monitors =
-        !is_episode && (filters.checks("Monitors") || filters.checks("Monitor Labels"));
-    let needs_monitor_labels = !is_episode && filters.checks("Monitor Labels");
-
-    let mut tally = Tally::default();
-    let mut known_monitor_labels: HashMap<Uuid, Vec<String>> = HashMap::new();
-    let mut before: Option<(DateTime<Utc>, Uuid)> = None;
-    loop {
-        let page = read_page(pool, &tables, content.project_id, content.from, before).await?;
-        let Some(last) = page.last() else {
-            break;
-        };
-        before = Some((last.created_at, last.id));
-        let page_len = page.len();
-        let ids: Vec<Uuid> = page.iter().map(|r| r.id).collect();
-
-        let kept: Vec<WindowRecord> = if filters.is_empty() {
-            page
-        } else {
-            let labels = if needs_labels {
-                ids_by_record(
-                    pool,
-                    tables.label_table,
-                    tables.record_column,
-                    "labelId",
-                    &ids,
-                )
-                .await?
-            } else {
-                HashMap::new()
-            };
-            let owners = if needs_owners {
-                owners_by_record(pool, &tables, &ids).await?
-            } else {
-                HashMap::new()
-            };
-            let monitors: HashMap<Uuid, Vec<String>> =
-                if needs_monitors && kind == SummaryKind::Incident {
-                    ids_by_record(pool, "IncidentMonitor", "incidentId", "monitorId", &ids).await?
-                } else {
-                    page.iter()
-                        .filter_map(|r| r.monitor_id.map(|m| (r.id, vec![m.to_string()])))
-                        .collect()
-                };
-            if needs_monitor_labels {
-                let monitor_ids: Vec<Uuid> = monitors
-                    .values()
-                    .flatten()
-                    .filter_map(|m| Uuid::parse_str(m).ok())
-                    .collect();
-                monitor_labels(pool, &monitor_ids, &mut known_monitor_labels).await?;
-            }
-            page.into_iter()
-                .filter(|record| {
-                    let mut values: HashMap<&str, ConditionValue> = HashMap::new();
-                    values.insert(title_on, ConditionValue::Text(record.title.clone()));
-                    values.insert(
-                        description_on,
-                        ConditionValue::Text(record.description.clone()),
-                    );
-                    values.insert(
-                        severity_on,
-                        ConditionValue::Text(
-                            record
-                                .severity_id
-                                .map(|id| id.to_string())
-                                .unwrap_or_default(),
-                        ),
-                    );
-                    values.insert(
-                        state_on,
-                        ConditionValue::Text(
-                            record.state_id.map(|id| id.to_string()).unwrap_or_default(),
-                        ),
-                    );
-                    values.insert(
-                        labels_on,
-                        ConditionValue::List(labels.get(&record.id).cloned().unwrap_or_default()),
-                    );
-                    if !is_episode {
-                        values.insert(
-                            "Monitors",
-                            ConditionValue::List(
-                                monitors.get(&record.id).cloned().unwrap_or_default(),
-                            ),
-                        );
-                    }
-                    if needs_owners {
-                        values.insert(
-                            owners_on,
-                            ConditionValue::List(
-                                owners.get(&record.id).cloned().unwrap_or_default(),
-                            ),
-                        );
-                    }
-                    if needs_monitor_labels {
-                        let mut label_ids: Vec<String> = Vec::new();
-                        for monitor in monitors.get(&record.id).into_iter().flatten() {
-                            let Ok(monitor) = Uuid::parse_str(monitor) else {
-                                continue;
-                            };
-                            for label in known_monitor_labels.get(&monitor).into_iter().flatten() {
-                                if !label_ids.contains(label) {
-                                    label_ids.push(label.clone());
-                                }
-                            }
-                        }
-                        values.insert("Monitor Labels", ConditionValue::List(label_ids));
-                    }
-                    filters.matches(&values)
-                })
-                .collect()
-        };
-
-        let timelines = if need_timeline && !kept.is_empty() {
-            let refs: Vec<&WindowRecord> = kept.iter().collect();
-            timelines(pool, &tables, content.project_id, &refs, &rules).await?
-        } else {
-            HashMap::new()
-        };
-        if need_resources && !kept.is_empty() {
-            let kept_ids: Vec<Uuid> = kept.iter().map(|r| r.id).collect();
-            let resources = if kind == SummaryKind::Incident {
-                affected_resources::read_for_incidents(pool, content.project_id, &kept_ids).await?
-            } else {
-                affected_resources::read_for_alerts(pool, content.project_id, &kept_ids).await?
-            };
-            tally.add_resources(resources);
-        }
-        for record in kept {
-            let is_resolved = rules.is_resolved(record.state_id);
-            let timeline = timelines.get(&record.id).cloned();
-            let minutes_to_resolve = if is_episode {
-                record
-                    .resolved_at
-                    .map(|at| minutes_between(record.created_at, at))
-            } else {
-                None
-            };
-            tally.add(record, is_resolved, timeline, minutes_to_resolve);
-        }
-        if (page_len as i64) < WINDOW_PAGE_SIZE {
-            break;
-        }
-    }
+    let mut tally =
+        collect_kind_tally(pool, content, &tables, &rules, is_episode, need_resources).await?;
 
     let noun = match kind {
         SummaryKind::Incident => "incident",
         SummaryKind::Alert => "alert",
         SummaryKind::IncidentEpisode | SummaryKind::AlertEpisode => "episode",
-    };
-    let plural = |count: u64, word: &str| {
-        if count == 1 {
-            word.to_string()
-        } else {
-            format!("{word}s")
-        }
     };
     let md =
         |literals: &[&str], values: &[MarkdownArg<'_>]| FeedMarkdown::template(literals, values);
@@ -986,7 +823,7 @@ async fn kind_blocks(
         let total = tally.total.to_string();
         let open = (tally.total - tally.resolved).to_string();
         let resolved = tally.resolved.to_string();
-        let counted = plural(tally.total, noun);
+        let counted = plural_word(tally.total, noun);
         let line = md(
             &["", " ", " ", "  ·  ", " ", "  ·  ", " ", ""],
             &[
@@ -1079,9 +916,204 @@ async fn kind_blocks(
         }
     }
 
-    if !has(items, items::LIST_WITH_LINKS) {
-        return Ok(());
+    if has(items, items::LIST_WITH_LINKS) {
+        append_kind_list_blocks(content, &tables, &rules, &tally, is_episode, blocks);
     }
+    Ok(())
+}
+
+fn plural_word(count: u64, word: &str) -> String {
+    if count == 1 {
+        word.to_string()
+    } else {
+        format!("{word}s")
+    }
+}
+
+async fn collect_kind_tally(
+    pool: &PgPool,
+    content: &SummaryContent<'_>,
+    tables: &KindTables,
+    rules: &StateRules,
+    is_episode: bool,
+    need_resources: bool,
+) -> Result<Tally, sqlx::Error> {
+    let kind = content.kind;
+    let items = content.items;
+    let need_timeline = !is_episode
+        && [
+            items::WHO_ACKNOWLEDGED,
+            items::WHO_RESOLVED,
+            items::TIME_TO_ACKNOWLEDGE,
+            items::TIME_TO_RESOLVE,
+        ]
+        .iter()
+        .any(|item| has(items, item));
+    let [title_on, description_on, severity_on, state_on, labels_on, owners_on] = tables.check_ons;
+    let filters = content.filters;
+    let needs_labels = filters.checks(labels_on);
+    let needs_owners = filters.checks(owners_on);
+    let needs_monitors =
+        !is_episode && (filters.checks("Monitors") || filters.checks("Monitor Labels"));
+    let needs_monitor_labels = !is_episode && filters.checks("Monitor Labels");
+
+    let mut tally = Tally::default();
+    let mut known_monitor_labels: HashMap<Uuid, Vec<String>> = HashMap::new();
+    let mut before: Option<(DateTime<Utc>, Uuid)> = None;
+    loop {
+        let page = read_page(pool, tables, content.project_id, content.from, before).await?;
+        let Some(last) = page.last() else {
+            break;
+        };
+        before = Some((last.created_at, last.id));
+        let page_len = page.len();
+        let ids: Vec<Uuid> = page.iter().map(|r| r.id).collect();
+
+        let kept: Vec<WindowRecord> = if filters.is_empty() {
+            page
+        } else {
+            let labels = if needs_labels {
+                ids_by_record(
+                    pool,
+                    tables.label_table,
+                    tables.record_column,
+                    "labelId",
+                    &ids,
+                )
+                .await?
+            } else {
+                HashMap::new()
+            };
+            let owners = if needs_owners {
+                owners_by_record(pool, tables, &ids).await?
+            } else {
+                HashMap::new()
+            };
+            let monitors: HashMap<Uuid, Vec<String>> =
+                if needs_monitors && kind == SummaryKind::Incident {
+                    ids_by_record(pool, "IncidentMonitor", "incidentId", "monitorId", &ids).await?
+                } else {
+                    page.iter()
+                        .filter_map(|r| r.monitor_id.map(|m| (r.id, vec![m.to_string()])))
+                        .collect()
+                };
+            if needs_monitor_labels {
+                let monitor_ids: Vec<Uuid> = monitors
+                    .values()
+                    .flatten()
+                    .filter_map(|m| Uuid::parse_str(m).ok())
+                    .collect();
+                monitor_labels(pool, &monitor_ids, &mut known_monitor_labels).await?;
+            }
+            page.into_iter()
+                .filter(|record| {
+                    let mut values: HashMap<&str, ConditionValue> = HashMap::new();
+                    values.insert(title_on, ConditionValue::Text(record.title.clone()));
+                    values.insert(
+                        description_on,
+                        ConditionValue::Text(record.description.clone()),
+                    );
+                    values.insert(
+                        severity_on,
+                        ConditionValue::Text(
+                            record
+                                .severity_id
+                                .map(|id| id.to_string())
+                                .unwrap_or_default(),
+                        ),
+                    );
+                    values.insert(
+                        state_on,
+                        ConditionValue::Text(
+                            record.state_id.map(|id| id.to_string()).unwrap_or_default(),
+                        ),
+                    );
+                    values.insert(
+                        labels_on,
+                        ConditionValue::List(labels.get(&record.id).cloned().unwrap_or_default()),
+                    );
+                    if !is_episode {
+                        values.insert(
+                            "Monitors",
+                            ConditionValue::List(
+                                monitors.get(&record.id).cloned().unwrap_or_default(),
+                            ),
+                        );
+                    }
+                    if needs_owners {
+                        values.insert(
+                            owners_on,
+                            ConditionValue::List(
+                                owners.get(&record.id).cloned().unwrap_or_default(),
+                            ),
+                        );
+                    }
+                    if needs_monitor_labels {
+                        let mut label_ids: Vec<String> = Vec::new();
+                        for monitor in monitors.get(&record.id).into_iter().flatten() {
+                            let Ok(monitor) = Uuid::parse_str(monitor) else {
+                                continue;
+                            };
+                            for label in known_monitor_labels.get(&monitor).into_iter().flatten() {
+                                if !label_ids.contains(label) {
+                                    label_ids.push(label.clone());
+                                }
+                            }
+                        }
+                        values.insert("Monitor Labels", ConditionValue::List(label_ids));
+                    }
+                    filters.matches(&values)
+                })
+                .collect()
+        };
+
+        let timelines = if need_timeline && !kept.is_empty() {
+            let refs: Vec<&WindowRecord> = kept.iter().collect();
+            timelines(pool, tables, content.project_id, &refs, rules).await?
+        } else {
+            HashMap::new()
+        };
+        if need_resources && !kept.is_empty() {
+            let kept_ids: Vec<Uuid> = kept.iter().map(|r| r.id).collect();
+            let resources = if kind == SummaryKind::Incident {
+                affected_resources::read_for_incidents(pool, content.project_id, &kept_ids).await?
+            } else {
+                affected_resources::read_for_alerts(pool, content.project_id, &kept_ids).await?
+            };
+            tally.add_resources(resources);
+        }
+        for record in kept {
+            let is_resolved = rules.is_resolved(record.state_id);
+            let timeline = timelines.get(&record.id).cloned();
+            let minutes_to_resolve = if is_episode {
+                record
+                    .resolved_at
+                    .map(|at| minutes_between(record.created_at, at))
+            } else {
+                None
+            };
+            tally.add(record, is_resolved, timeline, minutes_to_resolve);
+        }
+        if (page_len as i64) < WINDOW_PAGE_SIZE {
+            break;
+        }
+    }
+    Ok(tally)
+}
+
+fn append_kind_list_blocks(
+    content: &SummaryContent<'_>,
+    tables: &KindTables,
+    rules: &StateRules,
+    tally: &Tally,
+    is_episode: bool,
+    blocks: &mut Vec<PostBlock>,
+) {
+    let kind = content.kind;
+    let items = content.items;
+    let md =
+        |literals: &[&str], values: &[MarkdownArg<'_>]| FeedMarkdown::template(literals, values);
+
     blocks.push(PostBlock::Divider);
     if tally.total == 0 {
         let none = match kind {
@@ -1091,7 +1123,7 @@ async fn kind_blocks(
             SummaryKind::AlertEpisode => "_No alert episodes in this period._",
         };
         blocks.push(PostBlock::Markdown(none.to_string()));
-        return Ok(());
+        return;
     }
     let dashboard = content.dashboard_url.trim_end_matches('/');
     for (record, timeline) in &tally.listed {
@@ -1184,7 +1216,7 @@ async fn kind_blocks(
             SummaryKind::AlertEpisode => "alert episode",
         };
         let more = not_listed.to_string();
-        let nouns = plural(not_listed, list_noun);
+        let nouns = plural_word(not_listed, list_noun);
         let list_path = match kind {
             SummaryKind::Incident => "incidents",
             SummaryKind::Alert => "alerts",
@@ -1203,7 +1235,6 @@ async fn kind_blocks(
         );
         blocks.push(PostBlock::Markdown(line.into_string()));
     }
-    Ok(())
 }
 
 /// "MTTA (Mean Time to Acknowledge):  **2h 5m**  _(3 acknowledged)_".

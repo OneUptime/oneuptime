@@ -1099,224 +1099,21 @@ pub async fn evaluate_clickhouse_pruning(
     let target_f = f64::from(target);
     let threshold_f = f64::from(threshold);
 
-    if let Some(ref log) = latest {
-        if log.status == "Partial" && max_pct <= target_f {
-            update_pruning_health_log(
-                &deps.pool,
-                log.id,
-                now,
-                "Succeeded",
-                &format!(
-                    "ClickHouse capacity reached {max_pct:.2}%, at or below the {target}% target after a partial pruning batch."
-                ),
-                Some(now),
-                None,
-                Some(max_pct),
-                None,
-            )
-            .await?;
-            return Ok(0);
-        }
-    }
-
-    let mut should_continue_toward_target =
-        max_pct > target_f && latest.as_ref().is_some_and(|l| l.status == "Partial");
-
-    if let Some(ref log) = latest {
-        if log.status == "Running" {
-            let next_check = now + ChronoDuration::minutes(RECLAIM_CHECK_DELAY_MINUTES);
-            let mut additions = json!({
-                "recoveredInterruptedBatchAt": now.to_rfc3339(),
-            });
-            if !enabled {
-                if let Some(obj) = additions.as_object_mut() {
-                    obj.insert("cancelAfterReclaim".to_string(), Value::Bool(true));
-                }
-            }
-            update_pruning_health_log(
-                &deps.pool,
-                log.id,
-                now,
-                "WaitingForReclaim",
-                "The pruning worker stopped before recording the DDL result. Waiting before another destructive batch while ClickHouse state is reconciled.",
-                None,
-                Some(next_check),
-                None,
-                Some(merge_log_metadata(&log.metadata, additions)),
-            )
-            .await?;
-            return Ok(0);
-        }
-
-        if matches!(log.status.as_str(), "TargetUnreachable" | "Failed")
-            && log.next_check_at.is_some_and(|nc| nc > now)
-        {
-            return Ok(0);
-        }
-
-        if log.status == "WaitingForReclaim" {
-            let mut metadata = log.metadata.clone();
-            let mut cancel_after_reclaim = metadata
-                .get("cancelAfterReclaim")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if !enabled && !cancel_after_reclaim {
-                metadata = merge_log_metadata(&metadata, json!({ "cancelAfterReclaim": true }));
-                update_pruning_health_log(
-                    &deps.pool,
-                    log.id,
-                    now,
-                    "WaitingForReclaim",
-                    "Automatic pruning was disabled. Waiting for the already-issued batch to reclaim before cancelling this pruning cycle.",
-                    None,
-                    log.next_check_at,
-                    None,
-                    Some(metadata.clone()),
-                )
-                .await?;
-                cancel_after_reclaim = true;
-            }
-
-            if log.next_check_at.is_some_and(|nc| nc > now) {
-                return Ok(0);
-            }
-
-            let to_reconcile = extract_partitions_to_reconcile(&metadata);
-            if to_reconcile.is_empty() {
-                let next_check = now + ChronoDuration::minutes(RETRY_COOLDOWN_MINUTES);
-                update_pruning_health_log(
-                    &deps.pool,
-                    log.id,
-                    now,
-                    "WaitingForReclaim",
-                    "Waiting to continue pruning because the prior batch has no partition metadata to reconcile safely.",
-                    None,
-                    Some(next_check),
-                    None,
-                    Some(merge_log_metadata(
-                        &metadata,
-                        json!({
-                            "reclaimReconciliationError": "PartitionMetadataMissing",
-                            "reclaimCheckedAt": now.to_rfc3339(),
-                        }),
-                    )),
-                )
-                .await?;
-                return Ok(0);
-            }
-
-            match query_clickhouse_reclaim_state(ch, cluster_opt, &to_reconcile).await {
-                Ok((inactive_parts, inactive_bytes))
-                    if inactive_parts > 0 || inactive_bytes > 0 =>
-                {
-                    let next_check = now + ChronoDuration::minutes(RECLAIM_CHECK_DELAY_MINUTES);
-                    update_pruning_health_log(
-                        &deps.pool,
-                        log.id,
-                        now,
-                        "WaitingForReclaim",
-                        &format!(
-                            "Waiting for {inactive_parts} inactive ClickHouse part(s) ({inactive_bytes} bytes) from the prior pruning batch to leave disk."
-                        ),
-                        None,
-                        Some(next_check),
-                        None,
-                        Some(merge_log_metadata(
-                            &metadata,
-                            json!({
-                                "remainingInactivePartCount": inactive_parts,
-                                "remainingInactiveBytes": inactive_bytes,
-                                "reclaimCheckedAt": now.to_rfc3339(),
-                            }),
-                        )),
-                    )
-                    .await?;
-                    return Ok(0);
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    let next_check = now + ChronoDuration::minutes(RETRY_COOLDOWN_MINUTES);
-                    update_pruning_health_log(
-                        &deps.pool,
-                        log.id,
-                        now,
-                        "WaitingForReclaim",
-                        "Waiting to continue pruning because ClickHouse reclaim state could not be verified safely.",
-                        None,
-                        Some(next_check),
-                        None,
-                        Some(merge_log_metadata(
-                            &metadata,
-                            json!({
-                                "reclaimReconciliationError": err,
-                                "reclaimCheckedAt": now.to_rfc3339(),
-                            }),
-                        )),
-                    )
-                    .await?;
-                    tracing::error!(
-                        error = %err,
-                        "InstanceHealth:EvaluateClickhouseCapacity reclaim reconciliation failed"
-                    );
-                    return Ok(0);
-                }
-            }
-
-            if max_pct <= target_f {
-                update_pruning_health_log(
-                    &deps.pool,
-                    log.id,
-                    now,
-                    "Succeeded",
-                    &format!(
-                        "ClickHouse reclaimed capacity after pruning. Current capacity is {max_pct:.2}%, at or below the {target}% target."
-                    ),
-                    Some(now),
-                    None,
-                    Some(max_pct),
-                    None,
-                )
-                .await?;
-                return Ok(0);
-            }
-
-            update_pruning_health_log(
-                &deps.pool,
-                log.id,
-                now,
-                "Partial",
-                &format!(
-                    "ClickHouse reclaimed some capacity after pruning, but remains at {max_pct:.2}%, above the {target}% target."
-                ),
-                Some(now),
-                None,
-                Some(max_pct),
-                None,
-            )
-            .await?;
-
-            if cancel_after_reclaim {
-                insert_pruning_health_log(
-                    &deps.pool,
-                    now,
-                    "Resolved",
-                    "The incomplete ClickHouse pruning cycle was cancelled after reclaim because automatic pruning was disabled.",
-                    Some(now),
-                    None,
-                    None,
-                    Some(max_pct),
-                    threshold,
-                    target,
-                    None,
-                    json!({ "resolutionReason": "PruningDisabled" }),
-                )
-                .await?;
-                return Ok(0);
-            }
-
-            should_continue_toward_target = true;
-        }
-    }
+    let Some(should_continue_toward_target) = reconcile_clickhouse_pruning_state(
+        deps,
+        ch,
+        cluster_opt,
+        latest.as_ref(),
+        enabled,
+        now,
+        max_pct,
+        threshold,
+        target,
+    )
+    .await?
+    else {
+        return Ok(0);
+    };
 
     if !enabled || (!should_continue_toward_target && max_pct < threshold_f) {
         return Ok(0);
@@ -1386,6 +1183,269 @@ pub async fn evaluate_clickhouse_pruning(
         return Ok(0);
     }
 
+    execute_clickhouse_pruning_plan(
+        deps,
+        ch,
+        cluster_opt,
+        deadline,
+        now,
+        max_pct,
+        threshold,
+        target,
+        worst_disk,
+        plan,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn reconcile_clickhouse_pruning_state(
+    deps: &ExecutorDeps,
+    ch: &ou_db_ch::ClickHouseClient,
+    cluster_opt: Option<&str>,
+    latest: Option<&LatestPruningLog>,
+    enabled: bool,
+    now: DateTime<Utc>,
+    max_pct: f64,
+    threshold: i32,
+    target: i32,
+) -> Result<Option<bool>, HandlerError> {
+    let target_f = f64::from(target);
+    if let Some(log) = latest {
+        if log.status == "Partial" && max_pct <= target_f {
+            update_pruning_health_log(
+                &deps.pool,
+                log.id,
+                now,
+                "Succeeded",
+                &format!(
+                    "ClickHouse capacity reached {max_pct:.2}%, at or below the {target}% target after a partial pruning batch."
+                ),
+                Some(now),
+                None,
+                Some(max_pct),
+                None,
+            )
+            .await?;
+            return Ok(None);
+        }
+    }
+
+    let mut should_continue_toward_target =
+        max_pct > target_f && latest.is_some_and(|l| l.status == "Partial");
+
+    let Some(log) = latest else {
+        return Ok(Some(should_continue_toward_target));
+    };
+
+    if log.status == "Running" {
+        let next_check = now + ChronoDuration::minutes(RECLAIM_CHECK_DELAY_MINUTES);
+        let mut additions = json!({
+            "recoveredInterruptedBatchAt": now.to_rfc3339(),
+        });
+        if !enabled {
+            if let Some(obj) = additions.as_object_mut() {
+                obj.insert("cancelAfterReclaim".to_string(), Value::Bool(true));
+            }
+        }
+        update_pruning_health_log(
+            &deps.pool,
+            log.id,
+            now,
+            "WaitingForReclaim",
+            "The pruning worker stopped before recording the DDL result. Waiting before another destructive batch while ClickHouse state is reconciled.",
+            None,
+            Some(next_check),
+            None,
+            Some(merge_log_metadata(&log.metadata, additions)),
+        )
+        .await?;
+        return Ok(None);
+    }
+
+    if matches!(log.status.as_str(), "TargetUnreachable" | "Failed")
+        && log.next_check_at.is_some_and(|nc| nc > now)
+    {
+        return Ok(None);
+    }
+
+    if log.status == "WaitingForReclaim" {
+        let mut metadata = log.metadata.clone();
+        let mut cancel_after_reclaim = metadata
+            .get("cancelAfterReclaim")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !enabled && !cancel_after_reclaim {
+            metadata = merge_log_metadata(&metadata, json!({ "cancelAfterReclaim": true }));
+            update_pruning_health_log(
+                &deps.pool,
+                log.id,
+                now,
+                "WaitingForReclaim",
+                "Automatic pruning was disabled. Waiting for the already-issued batch to reclaim before cancelling this pruning cycle.",
+                None,
+                log.next_check_at,
+                None,
+                Some(metadata.clone()),
+            )
+            .await?;
+            cancel_after_reclaim = true;
+        }
+
+        if log.next_check_at.is_some_and(|nc| nc > now) {
+            return Ok(None);
+        }
+
+        let to_reconcile = extract_partitions_to_reconcile(&metadata);
+        if to_reconcile.is_empty() {
+            let next_check = now + ChronoDuration::minutes(RETRY_COOLDOWN_MINUTES);
+            update_pruning_health_log(
+                &deps.pool,
+                log.id,
+                now,
+                "WaitingForReclaim",
+                "Waiting to continue pruning because the prior batch has no partition metadata to reconcile safely.",
+                None,
+                Some(next_check),
+                None,
+                Some(merge_log_metadata(
+                    &metadata,
+                    json!({
+                        "reclaimReconciliationError": "PartitionMetadataMissing",
+                        "reclaimCheckedAt": now.to_rfc3339(),
+                    }),
+                )),
+            )
+            .await?;
+            return Ok(None);
+        }
+
+        match query_clickhouse_reclaim_state(ch, cluster_opt, &to_reconcile).await {
+            Ok((inactive_parts, inactive_bytes)) if inactive_parts > 0 || inactive_bytes > 0 => {
+                let next_check = now + ChronoDuration::minutes(RECLAIM_CHECK_DELAY_MINUTES);
+                update_pruning_health_log(
+                    &deps.pool,
+                    log.id,
+                    now,
+                    "WaitingForReclaim",
+                    &format!(
+                        "Waiting for {inactive_parts} inactive ClickHouse part(s) ({inactive_bytes} bytes) from the prior pruning batch to leave disk."
+                    ),
+                    None,
+                    Some(next_check),
+                    None,
+                    Some(merge_log_metadata(
+                        &metadata,
+                        json!({
+                            "remainingInactivePartCount": inactive_parts,
+                            "remainingInactiveBytes": inactive_bytes,
+                            "reclaimCheckedAt": now.to_rfc3339(),
+                        }),
+                    )),
+                )
+                .await?;
+                return Ok(None);
+            }
+            Ok(_) => {}
+            Err(err) => {
+                let next_check = now + ChronoDuration::minutes(RETRY_COOLDOWN_MINUTES);
+                update_pruning_health_log(
+                    &deps.pool,
+                    log.id,
+                    now,
+                    "WaitingForReclaim",
+                    "Waiting to continue pruning because ClickHouse reclaim state could not be verified safely.",
+                    None,
+                    Some(next_check),
+                    None,
+                    Some(merge_log_metadata(
+                        &metadata,
+                        json!({
+                            "reclaimReconciliationError": err,
+                            "reclaimCheckedAt": now.to_rfc3339(),
+                        }),
+                    )),
+                )
+                .await?;
+                tracing::error!(
+                    error = %err,
+                    "InstanceHealth:EvaluateClickhouseCapacity reclaim reconciliation failed"
+                );
+                return Ok(None);
+            }
+        }
+
+        if max_pct <= target_f {
+            update_pruning_health_log(
+                &deps.pool,
+                log.id,
+                now,
+                "Succeeded",
+                &format!(
+                    "ClickHouse reclaimed capacity after pruning. Current capacity is {max_pct:.2}%, at or below the {target}% target."
+                ),
+                Some(now),
+                None,
+                Some(max_pct),
+                None,
+            )
+            .await?;
+            return Ok(None);
+        }
+
+        update_pruning_health_log(
+            &deps.pool,
+            log.id,
+            now,
+            "Partial",
+            &format!(
+                "ClickHouse reclaimed some capacity after pruning, but remains at {max_pct:.2}%, above the {target}% target."
+            ),
+            Some(now),
+            None,
+            Some(max_pct),
+            None,
+        )
+        .await?;
+
+        if cancel_after_reclaim {
+            insert_pruning_health_log(
+                &deps.pool,
+                now,
+                "Resolved",
+                "The incomplete ClickHouse pruning cycle was cancelled after reclaim because automatic pruning was disabled.",
+                Some(now),
+                None,
+                None,
+                Some(max_pct),
+                threshold,
+                target,
+                None,
+                json!({ "resolutionReason": "PruningDisabled" }),
+            )
+            .await?;
+            return Ok(None);
+        }
+
+        should_continue_toward_target = true;
+    }
+
+    Ok(Some(should_continue_toward_target))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_clickhouse_pruning_plan(
+    deps: &ExecutorDeps,
+    ch: &ou_db_ch::ClickHouseClient,
+    cluster_opt: Option<&str>,
+    deadline: &JobDeadline,
+    now: DateTime<Utc>,
+    max_pct: f64,
+    threshold: i32,
+    target: i32,
+    worst_disk: &ClickhouseDiskSnapshot,
+    plan: ClickhousePruningPlan,
+) -> Result<u64, HandlerError> {
     let running_metadata = json!({
         "maxPartitionsPerBatch": MAX_PARTITIONS_PER_BATCH,
         "targetReachableInBatch": plan.target_reachable,

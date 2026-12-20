@@ -9,14 +9,16 @@
 //! 3. Reads all 6 capacity checks with 10s per-datastore fail-open timeouts:
 //!    - `valkey-memory` (`ValkeyCapacityNotification`)
 //!    - `queue-backlog` (`QueueBacklogNotification`) over PostgreSQL `ou_jobs`
-//!    - `postgres-connections` (`PostgresConnectionCapacityNotification`)
+//!    - `postgres-connections` (`PostgresConnectionCapacityNotification`), reading
+//!      PgBouncer's `"pgbouncer"` console pools twice a second apart when behind PgBouncer
 //!    - `postgres-disk` (`PostgresDiskCapacityNotification`, gated on `POSTGRES_VOLUME_SIZE_BYTES`)
 //!    - `clickhouse-disk` (`ClickHouseCapacityNotification`, gated on `GlobalConfig`, with 14-day growth forecast)
 //!    - `probe-backlog` (`ProbeBacklogNotification`)
 //! 4. Drives the `InstanceHealthLog` hysteresis + 60m retry cooldown + critical
 //!    escalation + `toldElsewhere` + resolved recovery state machine, emailing
-//!    all active master admins with `InstanceCapacityWarning.hbs` (or
-//!    `SimpleMessage.hbs` on recovery).
+//!    every active master admin in their own account language with
+//!    `InstanceCapacityWarning.hbs` (or `SimpleMessage.hbs` on recovery) and
+//!    storing `messageTemplate`/`messageValues` on every log entry.
 //! 5. Records hourly `InstanceCapacitySample` rows (55m throttle per `(check, scope)`)
 //!    and prunes samples older than 400 days (up to 10 batches of 1000).
 //! 6. Stamps the dead-man's-switch key `"own-check-last-run-instance-capacity"` (7d TTL).
@@ -25,6 +27,7 @@ mod notifications;
 mod readers;
 #[cfg(test)]
 mod tests;
+pub mod words;
 
 pub use notifications::*;
 pub use readers::*;
@@ -73,7 +76,6 @@ pub(super) const INSTANCE_CAPACITY_QUEUES: [&str; 7] = [
     "RecordCreatedFollowUp",
 ];
 
-pub(super) const QUEUE_CRITICAL_FIX_MS: f64 = 60.0 * 60.0 * 1000.0; // 60 min
 pub(super) const QUEUE_DEFAULT_NEAR_MS: f64 = 10.0 * 60.0 * 1000.0; // 10 min
 
 /// Capacity state of one check.
@@ -210,6 +212,9 @@ pub struct CapacityEvaluation {
     pub remediation: String,
     /// Structured metadata stored on `InstanceHealthLog.metadata.capacityCheck`.
     pub metadata: Value,
+    /// Canonical `ou_admin::instance_capacity::CapacityResult` used to render
+    /// localized emails (`words`) and `InstanceHealthLog` `messageValues`.
+    pub result: ou_admin::instance_capacity::CapacityResult,
 }
 
 /// One hourly sample reading to persist to `InstanceCapacitySample`.
@@ -392,6 +397,7 @@ pub(super) async fn run_capacity_evaluation_under_lease(
     }
 
     // 3. Evaluate all 6 capacity checks and collect hourly sample readings.
+    let health_settings = ou_admin::HealthSettings::from_env(&deps.env, false);
     let mut evaluations: Vec<CapacityEvaluation> = Vec::with_capacity(CapacityCheckKind::ALL.len());
     let mut samples: Vec<CapacitySampleReading> = Vec::new();
 
@@ -403,20 +409,32 @@ pub(super) async fn run_capacity_evaluation_under_lease(
     };
 
     if !deadline.has_passed() {
-        let (ev, mut s) =
-            read_valkey_memory_capacity(deps, was_near(CapacityCheckKind::ValkeyMemory)).await;
+        let (ev, mut s) = read_valkey_memory_capacity(
+            deps,
+            &health_settings,
+            now,
+            was_near(CapacityCheckKind::ValkeyMemory),
+        )
+        .await;
         evaluations.push(ev);
         samples.append(&mut s);
     }
     if !deadline.has_passed() {
-        let (ev, mut s) =
-            read_queue_backlog_capacity(deps, now, was_near(CapacityCheckKind::QueueBacklog)).await;
+        let (ev, mut s) = read_queue_backlog_capacity(
+            deps,
+            &health_settings,
+            now,
+            was_near(CapacityCheckKind::QueueBacklog),
+        )
+        .await;
         evaluations.push(ev);
         samples.append(&mut s);
     }
     if !deadline.has_passed() {
         let (ev, mut s) = read_postgres_connections_capacity(
             deps,
+            &health_settings,
+            now,
             was_near(CapacityCheckKind::PostgresConnections),
         )
         .await;
@@ -424,21 +442,35 @@ pub(super) async fn run_capacity_evaluation_under_lease(
         samples.append(&mut s);
     }
     if !deadline.has_passed() {
-        let (ev, mut s) =
-            read_postgres_disk_capacity(deps, was_near(CapacityCheckKind::PostgresDisk)).await;
+        let (ev, mut s) = read_postgres_disk_capacity(
+            deps,
+            &health_settings,
+            now,
+            was_near(CapacityCheckKind::PostgresDisk),
+        )
+        .await;
         evaluations.push(ev);
         samples.append(&mut s);
     }
     if !deadline.has_passed() {
-        let (ev, mut s) =
-            read_clickhouse_disk_capacity(deps, now, was_near(CapacityCheckKind::ClickHouseDisk))
-                .await;
+        let (ev, mut s) = read_clickhouse_disk_capacity(
+            deps,
+            &health_settings,
+            now,
+            was_near(CapacityCheckKind::ClickHouseDisk),
+        )
+        .await;
         evaluations.push(ev);
         samples.append(&mut s);
     }
     if !deadline.has_passed() {
-        let (ev, mut s) =
-            read_probe_backlog_capacity(deps, now, was_near(CapacityCheckKind::ProbeBacklog)).await;
+        let (ev, mut s) = read_probe_backlog_capacity(
+            deps,
+            &health_settings,
+            now,
+            was_near(CapacityCheckKind::ProbeBacklog),
+        )
+        .await;
         evaluations.push(ev);
         samples.append(&mut s);
     }
