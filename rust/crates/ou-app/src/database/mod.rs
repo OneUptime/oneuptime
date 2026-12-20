@@ -1,0 +1,1291 @@
+//! The app's database layer, as Node's services share one `DatabaseService`:
+//! one [`PgServiceConfig`] that every `PgService` the app builds is built
+//! from (`BaseApiConfig::service_config` included), and one shared
+//! [`PgService`] for the stores that take one. The config holds Node's
+//! encryption secrets, the RBAC engine with OneUptime's billing gates, the
+//! live updates' emitter on the realtime bus (`RealtimeModelEventEmitter`,
+//! the bus the `/realtime` socket listens to, through Valkey), and every
+//! crate's model hooks in one [`PgHookRegistry`], run where Node's
+//! `DatabaseService` runs them (#14041), with what they need beside the
+//! service in one [`ModelHookDeps`], read once as Node reads its settings.
+//!
+//! The audit log emitter is the Enterprise module's audit log recorder
+//! ([`crate::enterprise`]), as only Node's Enterprise Edition records the
+//! audit log of its `@EnableAuditLog` models: the Community Edition has none.
+//! The workflow trigger emitter ([`PgWorkflowTriggerEmitter`]) starts enabled
+//! workflows of `@EnableWorkflow` models, writing their `WorkflowLog` rows and
+//! queueing their runs on PostgreSQL's `Workflow` job queue.
+//!
+//! With a PostgreSQL read replica (`DATABASE_READ_REPLICA_*`), the API's
+//! counts and the pages and records of the tables that only grow are read
+//! from it, while no write in the window could be missed: every write of the
+//! config's services, and every change told to open pages, leaves its marks
+//! ([`replica_router`]), in Valkey when there is one, so that the writes of
+//! every process count. Every other read goes to the primary.
+
+mod hooks;
+
+pub use hooks::*;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_ai::code_fix::fix_production::verifier::FixProductionVerifier;
+use ou_ai::code_fix::pull_request_opener::CodeHosts;
+use ou_ai::{ProjectLlm, ProjectLlmRelay};
+use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
+use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
+use ou_billing::{
+    BillingError, BillingProvider, BillingService, BillingSettings, BillingSubscription, Invoice,
+    InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge,
+    MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer,
+    PaymentIntentState, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
+};
+use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
+use ou_code_host::hosts::http::GuardedTransport;
+use ou_code_host::linked_pull_requests::{LinkedPullRequestReader, LinkedPullRequestsRelay};
+use ou_config::EnvSource;
+use ou_db_pg::milestones::{MilestoneAnalyticsSink, ProjectMilestones};
+use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
+use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
+use ou_db_pg::{
+    AccessChangeRelay, HookRegistryError, MarkingRealtimeEmitter, ModelEventEmitters,
+    PermissionRefreshRelay, PgExecutor, PgHookRegistry, PgService, PgServiceConfig, RbacEngine,
+    ReadReplicaRouter, RealtimeEventEmitter, RehashOnUse, SqlxPgExecutor, WorkflowTriggerEmitter,
+    WorkspaceMessagingRelay,
+};
+use ou_domain_core::hooks::ProjectBillingConfig;
+use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
+use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
+use ou_domain_core::network_parity::register_network_hooks_with_plans;
+use ou_domain_core::saas_analytics::SaasAnalytics;
+use ou_domain_incidents::call_transcripts::{CallTranscripts, CallTranscriptsRelay};
+use ou_domain_incidents::policy_runs::schedule_roster::{
+    ScheduleChangeTeller, ScheduleChangeTellerRelay,
+};
+use ou_domain_incidents::policy_runs::undelivered_level::{
+    UndeliveredLevels, UndeliveredLevelsRelay,
+};
+use ou_domain_platform::data_security::fix_not_applied_notice::ChannelDispatcherFixEmailSender;
+use ou_domain_platform::data_security::fix_verification::LiveDataSecurityFixVerifier;
+use ou_domain_platform::data_security::linked_fixes::{
+    DataSecurityLinkedFixStarterRelay, DataSecurityLinkedFixes,
+};
+use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploysRelay;
+use ou_model_hooks::{
+    DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay, StatusPageSubscriberMessagesRelay,
+};
+use ou_notifications::operator_slack::OperatorSlackWebhooks;
+use ou_notifications::playbook_approval::ApprovalSigningKey;
+use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
+use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
+use ou_security::{CacheRateLimitStore, ClientIpResolver};
+use ou_telemetry::{CacheClock, PgBillingProjectAdmission, SystemClock};
+use ou_workers::user_notifications::ChannelDispatcher;
+use ou_workers::{PgQueueBackend, WorkerQueueBackend};
+use ou_workflow::hooks::{ClusterKeySource, WorkflowHookDeps, WorkflowServiceNotice};
+use ou_workflow::{PgRunQueue, PgWorkflowTriggerEmitter};
+use parking_lot::RwLock;
+use sqlx::PgPool;
+
+use crate::datastores::Datastores;
+use crate::enterprise::{self, EnterpriseModule};
+use crate::keys;
+use crate::licensing::{AppEditionWriteGate, EnterpriseLicensing, LicensingRelay};
+
+pub(super) const STANDARD_SUBSCRIPTION_PLAN_VARS: [&str; 5] = [
+    "SUBSCRIPTION_PLAN_FREE",
+    "SUBSCRIPTION_PLAN_BASIC",
+    "SUBSCRIPTION_PLAN_GROWTH",
+    "SUBSCRIPTION_PLAN_SCALE",
+    "SUBSCRIPTION_PLAN_ENTERPRISE",
+];
+
+pub(super) fn subscription_plans_from_env(
+    env: &EnvSource,
+    env_names: &[String],
+) -> SubscriptionPlans {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut vars: Vec<(String, String)> = Vec::new();
+    for key in STANDARD_SUBSCRIPTION_PLAN_VARS {
+        if let Some(val) = env.get_non_empty(key) {
+            seen.insert(key.to_string());
+            vars.push((key.to_string(), val));
+        }
+    }
+    for name in env_names {
+        if name.starts_with("SUBSCRIPTION_PLAN_") && seen.insert(name.clone()) {
+            if let Some(val) = env.get_non_empty(name) {
+                vars.push((name.clone(), val));
+            }
+        }
+    }
+    SubscriptionPlans::from_env(vars)
+}
+
+/// Late-bound holder for the server's shared [`BillingProvider`], populated once
+/// `EnterpriseModule` initializes during boot (same pattern as [`LicensingRelay`],
+/// [`AccessChangeRelay`], and [`PermissionRefreshRelay`]).
+///
+/// Before a provider is installed, every [`BillingProvider`] call returns
+/// [`BillingError::NotEnabled`].
+#[derive(Debug, Clone, Default)]
+pub struct BillingProviderRelay {
+    pub(super) inner: Arc<RwLock<Option<Arc<dyn BillingProvider>>>>,
+}
+
+impl BillingProviderRelay {
+    /// Creates an empty relay awaiting Enterprise boot wiring.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Installs the live [`BillingProvider`] backing all billing hooks and gates.
+    pub fn set(&self, provider: Arc<dyn BillingProvider>) {
+        *self.inner.write() = Some(provider);
+    }
+
+    pub(super) fn provider(&self) -> Result<Arc<dyn BillingProvider>, BillingError> {
+        self.inner
+            .read()
+            .as_ref()
+            .cloned()
+            .ok_or(BillingError::NotEnabled)
+    }
+}
+
+#[async_trait]
+impl BillingProvider for BillingProviderRelay {
+    async fn create_customer(&self, customer: NewCustomer<'_>) -> Result<String, BillingError> {
+        self.provider()?.create_customer(customer).await
+    }
+
+    async fn subscribe_to_plan(
+        &self,
+        request: SubscribeToPlan<'_>,
+    ) -> Result<PlanSubscription, BillingError> {
+        self.provider()?.subscribe_to_plan(request).await
+    }
+
+    async fn subscribe_to_metered_plan(
+        &self,
+        request: SubscribeToMeteredPlan<'_>,
+    ) -> Result<MeteredSubscription, BillingError> {
+        self.provider()?.subscribe_to_metered_plan(request).await
+    }
+
+    async fn is_promo_code_valid(&self, promo_code: &str) -> Result<bool, BillingError> {
+        self.provider()?.is_promo_code_valid(promo_code).await
+    }
+
+    async fn change_plan(
+        &self,
+        subscription_id: &str,
+        current_items: &[SubscriptionItemSpec],
+        new_plan_price_id: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        self.provider()?
+            .change_plan(subscription_id, current_items, new_plan_price_id)
+            .await
+    }
+
+    async fn change_quantity(
+        &self,
+        subscription_id: &str,
+        quantity: u64,
+        plan_price_id: &str,
+    ) -> Result<(), BillingError> {
+        self.provider()?
+            .change_quantity(subscription_id, quantity, plan_price_id)
+            .await
+    }
+
+    async fn add_or_update_metered_pricing(
+        &self,
+        subscription_id: &str,
+        plan: &MeteredPlanPrice,
+        quantity: u64,
+        options: MeteredUsageWriteOptions<'_>,
+    ) -> Result<(), BillingError> {
+        self.provider()?
+            .add_or_update_metered_pricing(subscription_id, plan, quantity, options)
+            .await
+    }
+
+    async fn pay_invoice(&self, invoice_id: &str) -> Result<InvoicePaymentResult, BillingError> {
+        self.provider()?.pay_invoice(invoice_id).await
+    }
+
+    async fn extend_trial(
+        &self,
+        subscription_id: &str,
+        trial_days: u32,
+        now_unix_secs: i64,
+    ) -> Result<i64, BillingError> {
+        self.provider()?
+            .extend_trial(subscription_id, trial_days, now_unix_secs)
+            .await
+    }
+
+    async fn cancel_subscription(&self, subscription_id: &str) -> Result<(), BillingError> {
+        self.provider()?.cancel_subscription(subscription_id).await
+    }
+
+    async fn get_customer_balance(&self, customer_id: &str) -> Result<i64, BillingError> {
+        self.provider()?.get_customer_balance(customer_id).await
+    }
+
+    async fn get_subscription_items(
+        &self,
+        subscription_id: &str,
+    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
+        self.provider()?
+            .get_subscription_items(subscription_id)
+            .await
+    }
+
+    async fn get_subscription(
+        &self,
+        subscription_id: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        self.provider()?.get_subscription(subscription_id).await
+    }
+
+    async fn get_subscription_status(
+        &self,
+        subscription_id: &str,
+    ) -> Result<SubscriptionStatus, BillingError> {
+        self.provider()?
+            .get_subscription_status(subscription_id)
+            .await
+    }
+
+    async fn list_subscription_statuses(
+        &self,
+        starting_after: Option<&str>,
+        limit: u32,
+    ) -> Result<SubscriptionStatusPage, BillingError> {
+        self.provider()?
+            .list_subscription_statuses(starting_after, limit)
+            .await
+    }
+
+    async fn get_payment_methods(
+        &self,
+        customer_id: &str,
+    ) -> Result<Vec<PaymentMethod>, BillingError> {
+        self.provider()?.get_payment_methods(customer_id).await
+    }
+
+    async fn has_payment_methods(&self, customer_id: &str) -> Result<bool, BillingError> {
+        self.provider()?.has_payment_methods(customer_id).await
+    }
+
+    async fn metered_billing_start(
+        &self,
+        customer_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, BillingError> {
+        self.provider()?
+            .metered_billing_start(customer_id, now)
+            .await
+    }
+
+    async fn set_default_payment_method(
+        &self,
+        customer_id: &str,
+        payment_method_id: &str,
+    ) -> Result<(), BillingError> {
+        self.provider()?
+            .set_default_payment_method(customer_id, payment_method_id)
+            .await
+    }
+
+    async fn make_payment_method_default(
+        &self,
+        customer_id: &str,
+        payment_method_id: &str,
+    ) -> Result<(), BillingError> {
+        self.provider()?
+            .make_payment_method_default(customer_id, payment_method_id)
+            .await
+    }
+
+    async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        customer_id: &str,
+    ) -> Result<Vec<String>, BillingError> {
+        self.provider()?
+            .sync_subscription_payment_methods_with_customer_default(customer_id)
+            .await
+    }
+
+    async fn delete_payment_method(
+        &self,
+        customer_id: &str,
+        payment_method_id: &str,
+    ) -> Result<(), BillingError> {
+        self.provider()?
+            .delete_payment_method(customer_id, payment_method_id)
+            .await
+    }
+
+    async fn get_setup_intent_secret(&self, customer_id: &str) -> Result<String, BillingError> {
+        self.provider()?.get_setup_intent_secret(customer_id).await
+    }
+
+    async fn get_invoices(&self, customer_id: &str) -> Result<Vec<Invoice>, BillingError> {
+        self.provider()?.get_invoices(customer_id).await
+    }
+
+    async fn get_invoice(
+        &self,
+        customer_id: &str,
+        invoice_id: &str,
+    ) -> Result<Invoice, BillingError> {
+        self.provider()?.get_invoice(customer_id, invoice_id).await
+    }
+
+    async fn void_invoice(&self, invoice_id: &str) -> Result<(), BillingError> {
+        self.provider()?.void_invoice(invoice_id).await
+    }
+
+    async fn generate_invoice_and_charge_customer(
+        &self,
+        charge: InvoiceCharge<'_>,
+    ) -> Result<(), BillingError> {
+        self.provider()?
+            .generate_invoice_and_charge_customer(charge)
+            .await
+    }
+
+    async fn pay_invoice_with_options(
+        &self,
+        customer_id: &str,
+        invoice_id: &str,
+        can_surface_authentication_prompt: bool,
+    ) -> Result<InvoicePaymentResult, BillingError> {
+        self.provider()?
+            .pay_invoice_with_options(customer_id, invoice_id, can_surface_authentication_prompt)
+            .await
+    }
+
+    async fn get_payment_intent(
+        &self,
+        payment_intent_id: &str,
+    ) -> Result<PaymentIntentState, BillingError> {
+        self.provider()?.get_payment_intent(payment_intent_id).await
+    }
+
+    async fn should_send_invoices_by_email(&self, customer_id: &str) -> Result<bool, BillingError> {
+        self.provider()?
+            .should_send_invoices_by_email(customer_id)
+            .await
+    }
+
+    async fn generate_invoice_and_charge_customer_with_email(
+        &self,
+        charge: InvoiceCharge<'_>,
+        email: Option<InvoiceEmailOptions<'_>>,
+    ) -> Result<(), BillingError> {
+        self.provider()?
+            .generate_invoice_and_charge_customer_with_email(charge, email)
+            .await
+    }
+
+    async fn record_marketplace_balance_recharge(
+        &self,
+        recharge: MarketplaceBalanceRecharge<'_>,
+    ) -> Result<String, BillingError> {
+        self.provider()?
+            .record_marketplace_balance_recharge(recharge)
+            .await
+    }
+}
+
+/// Registers every crate's model hooks into `registry`, the one the app
+/// hands every `PgService`, with `deps`, what they need beside the service:
+/// whether the server bills its projects (only then do a plan's limits
+/// hold), and the pool the services' own statements run in (a new incident
+/// or alert takes its project's next number there, and without one is
+/// refused), among the rest. A crate that ports its models' hooks adds its
+/// line here; a crate without any yet registers nothing. The workflow models'
+/// hooks take `workflow`, what they need beside the service.
+pub fn register_model_hooks(
+    registry: &mut PgHookRegistry,
+    deps: &ModelHookDeps,
+    workflow: &WorkflowHookDeps,
+) -> Result<(), HookRegistryError> {
+    register_model_hooks_inner(
+        registry,
+        deps,
+        workflow,
+        ProjectBillingConfig::default(),
+        (keys::DEFAULT_ENCRYPTION_SECRET, None),
+        MonitorPlanCheck::off(),
+        &HookRelays::default(),
+    )
+}
+
+/// What the incidents' and on-call models' hooks reach that is built after them: the app puts
+/// each here once it has it.
+#[derive(Debug, Clone, Default)]
+pub(super) struct HookRelays {
+    /// The project's AI service.
+    pub(super) project_llm: ProjectLlmRelay,
+    /// What tells a change of who is on call at once.
+    pub(super) schedule_change_teller: ScheduleChangeTellerRelay,
+    /// What moves a run on from a level whose every page was reported undelivered.
+    pub(super) undelivered_levels: UndeliveredLevelsRelay,
+    /// The work on incidents' call transcripts, which takes back what was posted of a deleted
+    /// call's transcript.
+    pub(super) call_transcripts: CallTranscriptsRelay,
+    /// What reads a pull request linked to a security case.
+    pub(super) linked_pull_requests: LinkedPullRequestsRelay,
+    /// What finds the deploy that shipped a pull request linked to a security case.
+    pub(super) linked_fix_deploys: ShippedLinkDeploysRelay,
+    /// What starts following a pull request linked to a Data Security issue once it is kept.
+    pub(super) data_security_linked_fixes: DataSecurityLinkedFixStarterRelay,
+    /// What answers a key pressed on another telephony provider's call (the notification
+    /// stores ask it; the incidents domain fills it).
+    pub(super) keypad_answers: ou_notifications::on_call_answers::OnCallKeypadAnswersRelay,
+    /// What tells a record's feed when an on-call run starts, leaves waiting, or ends from a
+    /// crate outside `ou-domain-incidents` (`ou-notifications`, `ou-monitor`, `ou-ai`).
+    pub(super) on_call_run_feed: OnCallRunFeedRelay,
+    /// OneUptime Cloud's probe addresses (`IP_WHITELIST`), which no block may touch.
+    pub(super) ip_whitelist: String,
+    /// OneUptime's own host (`HOST`) and the host status pages point their DNS at
+    /// (`STATUS_PAGE_CNAME_RECORD`), which no block of a domain may touch.
+    pub(super) oneuptime_hosts: (String, String),
+    /// Public & team message rate limits for `TeamMember` invitations.
+    pub(super) message_limits: Option<Arc<MessageLimits>>,
+}
+
+pub(super) fn register_model_hooks_inner(
+    registry: &mut PgHookRegistry,
+    deps: &ModelHookDeps,
+    workflow: &WorkflowHookDeps,
+    project_billing: ProjectBillingConfig,
+    (encryption_secret, previous_encryption_secret): (&str, Option<String>),
+    monitor_plans: MonitorPlanCheck,
+    relays: &HookRelays,
+) -> Result<(), HookRegistryError> {
+    ou_model_hooks::register_model_hooks(registry, deps)?;
+    let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled)
+        .with_encryption_secret(encryption_secret)
+        .with_workspace_messaging(deps.workspace_messaging.clone())
+        .with_previous_encryption_secret(previous_encryption_secret.clone())
+        .with_dashboard_url(deps.dashboard_url.clone())
+        .with_project_llm(relays.project_llm.clone())
+        .with_schedule_change_teller(relays.schedule_change_teller.clone())
+        .with_undelivered_levels(relays.undelivered_levels.clone())
+        .with_call_transcripts(relays.call_transcripts.clone());
+    if let Some(pool) = &deps.postgres {
+        incidents = incidents.with_postgres(pool.clone());
+    }
+    if let Some(cache) = &deps.cache {
+        incidents = incidents.with_cache(Arc::clone(cache) as Arc<dyn CacheBackend>);
+    }
+    ou_domain_incidents::hooks::register_model_hooks(registry, &incidents)?;
+    ou_ai::hooks::register_model_hooks(registry, &deps.server_products)?;
+    ou_notifications::model_hooks::register_model_hooks(registry)?;
+    ou_domain_core::hooks::register_model_hooks_with_billing_and_limits(
+        registry,
+        deps.permissions.clone(),
+        deps.access_changes.clone(),
+        project_billing,
+        relays.message_limits.clone(),
+    )?;
+    // A network alert policy's monitors are held to the project's plan, as Node's engine holds them.
+    register_network_hooks_with_plans(registry, Arc::new(monitor_plans))?;
+    // Network rules, hidden map nodes and site status history; infrastructure tables.
+    ou_domain_core::network_rules::register_network_rule_hooks(registry)?;
+    // Probes are told of the work these tables ask for through the app's Valkey.
+    let probe_cache = deps
+        .cache
+        .clone()
+        .map(|cache| cache as Arc<dyn ou_cache::CacheBackend>);
+    ou_domain_core::infra_hooks::register_infra_hooks(registry, probe_cache.clone())?;
+    ou_domain_core::probe_work_hooks::register_probe_work_hooks(registry, probe_cache)?;
+    ou_domain_platform::network_address_names::register_network_address_name_hooks(registry)?;
+    // `ou_model_hooks` owns the primary `"Monitor"` hook slot; attach
+    // `MonitorLifecycleHooks` via `register_additional` so both run in order.
+    registry.register_additional("Monitor", Arc::new(MonitorLifecycleHooks))?;
+    // A monitor's status, changed under the lock a result's status change takes: the
+    // server's Valkey, or this process's own where none is set.
+    let status_locks = match &deps.cache {
+        Some(cache) => Arc::clone(cache) as Arc<dyn DistributedLock>,
+        None => Arc::new(LocalCacheBackend::new(1_000)) as Arc<dyn DistributedLock>,
+    };
+    ou_domain_core::monitor_status_hooks::register_monitor_status_hooks(
+        registry,
+        status_locks,
+        deps.dashboard_url.clone(),
+    )?;
+    // After the mark that its monitoring was turned off or on: what still pauses it speaks last.
+    if let Some(pool) = &deps.postgres {
+        ou_domain_incidents::hooks::register_monitor_pause_hooks(registry, pool)?;
+    }
+    registry.register_additional(
+        "Project",
+        Arc::new(ou_ai::ProjectAiDailyLimitsHooks::new(deps.billing_enabled)),
+    )?;
+    ou_workflow::hooks::register_model_hooks(registry, workflow)?;
+    // The app's Valkey too, where Node's `GlobalCache` keeps what the other processes read: a
+    // blocklist's request for a whole pass, a probe told its Data Security work is due.
+    let mut security_data_deps =
+        ou_domain_platform::security_data_hooks::SecurityDataHookDeps::new(
+            deps.postgres.clone(),
+            deps.cache
+                .clone()
+                .map(|cache| cache as Arc<dyn ou_cache::CacheBackend>),
+        )
+        .with_dashboard_url(deps.dashboard_url.clone())
+        // A pull request linked to a security case is read through the reader the server fills
+        // once its database service is built.
+        .with_linked_pull_requests(Arc::new(relays.linked_pull_requests.clone()))
+        // One linked merged already is followed to its deploy at once, through the finder the
+        // server fills once its database service is built.
+        .with_linked_fix_deploys(Arc::new(relays.linked_fix_deploys.clone()))
+        // A pull request linked to a Data Security issue starts following immediately: leak
+        // baseline taken at once, already-merged fix checked at once.
+        .with_data_security_linked_fixes(Arc::new(relays.data_security_linked_fixes.clone()))
+        .with_encryption_secrets(encryption_secret, previous_encryption_secret);
+    // A block is held to everything the project protects, OneUptime Cloud's probes among it.
+    if let Some(pool) = deps.postgres.clone() {
+        security_data_deps = security_data_deps.with_protected_addresses(Arc::new(
+            ou_domain_platform::security_protected_addresses::ProtectedAddresses::new(
+                pool,
+                relays.ip_whitelist.clone(),
+                ou_http_kit::ssrf::SsrfPolicy::default(),
+            )
+            .with_oneuptime_hosts(
+                relays.oneuptime_hosts.0.clone(),
+                relays.oneuptime_hosts.1.clone(),
+            ),
+        ));
+    }
+    ou_domain_platform::security_data_hooks::register_model_hooks(registry, &security_data_deps)?;
+    ou_domain_security::register_model_hooks(
+        registry,
+        deps.postgres.clone(),
+        Arc::new(deps.workspace_messaging.clone()),
+    )?;
+    ou_auth::sso_hooks::register_sso_model_hooks(registry)?;
+    ou_auth::sso_provider_writes::register_sign_in_rule_announcements(
+        registry,
+        &deps.access_changes,
+    )?;
+    ou_auth::session_audit::register_session_audit_hooks(registry)?;
+    register_telemetry_validation_hooks(registry, deps.postgres.clone())?;
+    // Collector Configs: checked before they can reach a host, and versioned.
+    ou_ingest::host_collector::register_model_hooks(registry)?;
+    Ok(())
+}
+
+/// What finds the deploy that shipped a pull request linked to a security case
+/// (`FixProductionVerifier.findDeployContainingFix`): the project's recorded changes, a later
+/// commit than the merge told by its host's compare - GitHub's as the OneUptime GitHub App, when
+/// this server is configured with one; GitLab's, Forgejo's and Gitea's through each repository's
+/// connection and the egress guard.
+pub(crate) fn linked_fix_deploys(
+    env: &EnvSource,
+    service: &Arc<PgService>,
+    datastores: &Datastores,
+) -> FixProductionVerifier {
+    let block_private = crate::features::code_hosts_block_private_addresses(env, &mut Vec::new());
+    let verifier = FixProductionVerifier::new(
+        datastores.postgres.clone(),
+        Arc::clone(service),
+        datastores.clickhouse.clone(),
+    )
+    .with_code_hosts(CodeHosts::guarded(Arc::clone(service), block_private));
+    match crate::features::github_app(env) {
+        Some(app) => verifier.with_github_app(Arc::new(app)),
+        None => verifier,
+    }
+}
+
+/// Live Data Security fix verifier (`TelemetryLeak` and `StoreConfiguration` checks, linked fixes,
+/// hourly leak re-watch, and `DataSecurityFixNotAppliedNotice` emails).
+pub(crate) fn data_security_fix_verifier(
+    env: &EnvSource,
+    service: &Arc<PgService>,
+    datastores: &Datastores,
+    realtime: &Arc<dyn RealtimeEventEmitter>,
+    public_base_url: &str,
+) -> Arc<LiveDataSecurityFixVerifier> {
+    let cache = datastores.cache_backend();
+    let mail = Arc::new(crate::mail::mail_service_from_parts(
+        env,
+        Arc::clone(service),
+        Some(Arc::clone(&cache)),
+        public_base_url,
+    ));
+    let dispatcher = ChannelDispatcher::new(
+        datastores.postgres.clone(),
+        Some(mail),
+        env,
+        crate::billing_enabled(env),
+        public_base_url,
+    )
+    .with_cache(cache);
+    Arc::new(
+        LiveDataSecurityFixVerifier::new(datastores.postgres.clone(), DashboardUrl::from_env(env))
+            .with_email_sender(Arc::new(ChannelDispatcherFixEmailSender::new(dispatcher)))
+            .with_realtime(Arc::clone(realtime)),
+    )
+}
+
+/// Follower and starter for pull requests linked to Data Security issues
+/// (`DataSecurityLinkedFixes`): takes telemetry-leak baselines on link, checks already-merged
+/// links immediately, and follows open links on their code hosts every 15 minutes.
+pub(crate) fn data_security_linked_fixes(
+    env: &EnvSource,
+    service: &Arc<PgService>,
+    datastores: &Datastores,
+    realtime: &Arc<dyn RealtimeEventEmitter>,
+    public_base_url: &str,
+) -> DataSecurityLinkedFixes {
+    let ds_verifier =
+        data_security_fix_verifier(env, service, datastores, realtime, public_base_url);
+    let verifier = linked_fix_deploys(env, service, datastores).with_data_security(ds_verifier);
+    DataSecurityLinkedFixes::new(
+        datastores.postgres.clone(),
+        Arc::clone(service),
+        Arc::new(verifier),
+    )
+    .with_reader(Arc::new(linked_pull_request_reader(env, service)))
+    .with_realtime(Arc::clone(realtime))
+}
+
+/// What reads a pull request linked to a security case (`LinkedPullRequestReader`): GitHub's as
+/// the OneUptime GitHub App, when this server is configured with one; GitLab's, Forgejo's and
+/// Gitea's through each repository's connection and the egress guard (`DataSourceEgressGuard`).
+pub(crate) fn linked_pull_request_reader(
+    env: &EnvSource,
+    service: &Arc<PgService>,
+) -> LinkedPullRequestReader {
+    let block_private = crate::features::code_hosts_block_private_addresses(env, &mut Vec::new());
+    let reader = LinkedPullRequestReader::new(
+        Arc::clone(service),
+        Arc::new(GuardedTransport::new(block_private)),
+    );
+    match crate::features::github_app(env) {
+        Some(app) => reader.with_github_app(Arc::new(app)),
+        None => reader,
+    }
+}
+
+/// Which of the API's reads PostgreSQL's read replica may serve
+/// (`DATABASE_READ_REPLICA_HOST`), by the marks every write leaves: in Valkey,
+/// so that the writes of every process count, as Node's marks did; without
+/// Valkey, in this process, the one process of a single-node install. Without
+/// a replica, none.
+pub(super) fn replica_router(datastores: &Datastores) -> ReadReplicaRouter {
+    match &datastores.read_replica {
+        Some(replica) => {
+            let router = ReadReplicaRouter::new(true).with_stats(Arc::clone(replica.stats()));
+            match &datastores.cache {
+                Some(valkey) => router.with_marks(Arc::clone(valkey) as Arc<dyn CacheBackend>),
+                None => router,
+            }
+        }
+        None => ReadReplicaRouter::new(false),
+    }
+}
+
+/// What the model hooks need beside the service, read from `env` and taken
+/// from `datastores` once, as Node reads its settings when it starts:
+/// whether the server bills its projects (`BILLING_ENABLED`), the app's pool
+/// and its Valkey, where the dashboard is (`HTTP_PROTOCOL` and `HOST`), what
+/// a source map (`SOURCE_MAP_*`) and a project on the Free plan
+/// (`ALLOWED_*_IN_FREE_PLAN`) are held to, and the relay the hooks announce
+/// access changes through, which the composition fills with its session
+/// checks' resolver ([`AppDatabase::access_changes`]).
+pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDeps {
+    let mut warnings = Vec::new();
+    let free_plan = ou_config::FreePlanLimits::from_env(env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    // The source map upload routes say what is wrong with these settings.
+    let source_map_limits = ou_config::SourceMapLimits::from_env(env, &mut Vec::new());
+    ModelHookDeps::new()
+        .with_billing_enabled(crate::billing_enabled(env))
+        .with_postgres(datastores.postgres.clone())
+        .with_dashboard_url(DashboardUrl::from_env(env))
+        .with_cache(datastores.app_cache())
+        .with_source_map_limits(source_map_limits)
+        .with_free_plan_limits(free_plan)
+        .with_app_version(env.app_version())
+        .with_server_products(ou_db_pg::server_products::ServerProductsSource::from_env(
+            env,
+            &mut Vec::new(),
+        ))
+}
+
+/// What the workflow models' hooks need: the app's database, and notices
+/// to the workflow service in this app (Node's `WorkflowHostname`,
+/// `SERVER_APP_HOSTNAME:APP_PORT`), presenting the installation's cluster
+/// key, read on the first notice (`getInstallationClusterKey`).
+pub fn workflow_hook_deps(env: &EnvSource, postgres: &PgPool) -> WorkflowHookDeps {
+    let host = env
+        .get_non_empty("SERVER_APP_HOSTNAME")
+        .unwrap_or_else(|| "localhost".to_string());
+    let app = format!(
+        "http://{host}:{}",
+        env.parse_port("APP_PORT", 80, &mut Vec::new())
+    );
+    let (env, pool) = (env.clone(), postgres.clone());
+    let key_source: ClusterKeySource = Arc::new(move || {
+        let (env, pool) = (env.clone(), pool.clone());
+        Box::pin(async move {
+            let secret = env.get_non_empty("ONEUPTIME_SECRET");
+            let configured = secret.filter(|s| !ou_config::setup::is_shipped_secret_value(Some(s)));
+            if let Some(secret) = configured {
+                return Ok(secret);
+            }
+            let signing_key = keys::token_signing_key(&pool, &env).await?;
+            let label = ou_security::INSTALLATION_CLUSTER_KEY_LABEL;
+            Ok(hex::encode(signing_key.derive_key(label)))
+        })
+    });
+    WorkflowHookDeps::new(
+        postgres.clone(),
+        WorkflowServiceNotice::new(app, key_source),
+    )
+}
+
+/// The app's database layer: the config every `PgService` is built from,
+/// and the service the app's stores share.
+#[derive(Debug, Clone)]
+pub struct AppDatabase {
+    pub(super) config: PgServiceConfig,
+    pub(super) service: Arc<PgService>,
+    pub(super) emitters: ModelEventEmitters,
+    pub(super) realtime_bus: Option<RealtimeBus>,
+    pub(super) realtime_model_emitter: Option<Arc<RealtimeModelEventEmitter>>,
+    pub(super) access_changes: AccessChangeRelay,
+    pub(super) permissions: PermissionRefreshRelay,
+    pub(super) licensing: LicensingRelay,
+    pub(super) enterprise_features: Arc<dyn ou_db_pg::enterprise_features::EnterpriseFeatures>,
+    pub(super) billing_provider: BillingProviderRelay,
+    pub(super) workspace_messaging: WorkspaceMessagingRelay,
+    /// What counts and sends a new private user's invitation: filled once the identity routes,
+    /// whose mail and counts it uses, are built.
+    pub(super) private_user_invitations: PrivateUserInvitationsRelay,
+    /// What sends a status page subscriber created through the API its confirmation or welcome:
+    /// filled once the status page domain is built.
+    pub(super) status_page_subscriber_messages: StatusPageSubscriberMessagesRelay,
+    pub(super) relays: HookRelays,
+    /// The key a playbook step's approval buttons are signed under, once the installation's token
+    /// signing key is loaded.
+    pub(super) approval_signing_key: ApprovalSigningKey,
+    pub(super) trial_gate: Arc<dyn TrialFeatureGate>,
+    /// Pay-as-you-go billing's admission of a project, where billing is on.
+    pub(super) payg_admission: Option<Arc<PgBillingProjectAdmission>>,
+    /// Server-side product analytics (PostHog), outbound marketing events, and GA4 Measurement Protocol (`#14695`, `#15568`).
+    pub(super) saas_analytics: Arc<SaasAnalytics>,
+    /// Per-project activation milestone recorder shared across PG hooks, ClickHouse ingest,
+    /// identity invitations, on-call execution, and subscribers (`#14805`).
+    pub(super) milestones: Arc<ProjectMilestones>,
+    /// Process-wide `RehashOnUse` tracker shared by credential verifiers during
+    /// `ENCRYPTION_SECRET` rotation.
+    pub(super) rehash_on_use: Arc<RehashOnUse>,
+}
+
+impl AppDatabase {
+    /// The database layer on `datastores`, set up from `env` as Node's
+    /// `DatabaseService` is: `ENCRYPTION_SECRET` for the encrypted and hashed
+    /// columns, with `ENCRYPTION_SECRET_PREVIOUS` read too during a rotation,
+    /// model changes published on the realtime bus when there is a Valkey,
+    /// every crate's model hooks, and the permission checks of an install
+    /// that bills its projects or not, as Node reads `BILLING_ENABLED`.
+    pub fn new(env: &EnvSource, datastores: &Datastores) -> Result<Self, HookRegistryError> {
+        Self::with_enterprise(env, datastores, None)
+    }
+
+    /// The same, with the hooks and the audit log recorder of the
+    /// Enterprise Edition's `module`, where the server runs one
+    /// ([`crate::enterprise`]).
+    pub fn with_enterprise(
+        env: &EnvSource,
+        datastores: &Datastores,
+        module: Option<&Arc<dyn EnterpriseModule>>,
+    ) -> Result<Self, HookRegistryError> {
+        Self::with_enterprise_env(env, &[], datastores, module)
+    }
+
+    /// The same, with the environment variable names `env_names` so
+    /// `SUBSCRIPTION_PLAN_*` plan limits are enforced when workflow triggers
+    /// evaluate a project's plan on a server with billing enabled.
+    pub fn with_enterprise_env(
+        env: &EnvSource,
+        env_names: &[String],
+        datastores: &Datastores,
+        module: Option<&Arc<dyn EnterpriseModule>>,
+    ) -> Result<Self, HookRegistryError> {
+        // The hooks post to the workspaces through the relay the engine fills once the service
+        // it reads is built, below.
+        let workspace_messaging = WorkspaceMessagingRelay::new();
+        let private_user_invitations = PrivateUserInvitationsRelay::new();
+        let status_page_subscriber_messages = StatusPageSubscriberMessagesRelay::new();
+        let deps = model_hook_deps(env, datastores)
+            .with_workspace_messaging(workspace_messaging.clone())
+            .with_private_user_invitations(private_user_invitations.clone())
+            .with_status_page_subscriber_messages(status_page_subscriber_messages.clone());
+        let billing_enabled = deps.billing_enabled;
+        let billing_relay = BillingProviderRelay::new();
+        let billing_settings = BillingSettings::new(
+            billing_enabled,
+            env.get("BILLING_PRIVATE_KEY").unwrap_or_default(),
+            env.get("WATCHED_TABLE_STRIPE_PRICE_ID").unwrap_or_default(),
+        );
+        let subscription_plans = subscription_plans_from_env(env, env_names);
+        let billing_provider: Arc<dyn BillingProvider> = Arc::new(billing_relay.clone());
+        let saas_analytics = Arc::new(SaasAnalytics::from_env(env, module.is_some()));
+        let project_billing = ProjectBillingConfig {
+            billing_enabled,
+            billing_settings: billing_settings.clone(),
+            subscription_plans: subscription_plans.clone(),
+            billing_provider: Some(Arc::clone(&billing_provider)),
+            cache: Some(datastores.cache_backend()),
+            pool: Some(datastores.postgres.clone()),
+            saas_analytics: Arc::clone(&saas_analytics),
+            operator_slack: OperatorSlackWebhooks::from_lookup(|name| env.get_non_empty(name)),
+        };
+        let encryption_secret = keys::encryption_secret(env);
+        let previous_encryption_secret = env.previous_encryption_secret();
+        let rehash_on_use = Arc::new(RehashOnUse::new(
+            datastores.postgres.clone(),
+            &encryption_secret,
+            previous_encryption_secret.as_deref(),
+        ));
+        let mut hooks = PgHookRegistry::new();
+        let workflow = workflow_hook_deps(env, &datastores.postgres);
+        let message_limits = Arc::new(MessageLimits::new(
+            Arc::new(CacheRateLimitStore::new(datastores.app_cache())),
+            MessageLimitConfig::from_env(env),
+            ClientIpResolver::from_env(env),
+        ));
+        let relays = HookRelays {
+            ip_whitelist: env.get_non_empty("IP_WHITELIST").unwrap_or_default(),
+            oneuptime_hosts: (
+                env.get_non_empty("HOST").unwrap_or_default(),
+                env.get_non_empty("STATUS_PAGE_CNAME_RECORD")
+                    .unwrap_or_default(),
+            ),
+            message_limits: Some(message_limits),
+            ..HookRelays::default()
+        };
+        let monitor_plans = MonitorPlanCheck::from_env(env, billing_enabled);
+        register_model_hooks_inner(
+            &mut hooks,
+            &deps,
+            &workflow,
+            project_billing,
+            (&encryption_secret, previous_encryption_secret.clone()),
+            monitor_plans.clone(),
+            &relays,
+        )?;
+        // What a trial without a card is held back from (`ou_db_pg::trial_features`):
+        // nothing on a self-hosted server.
+        let mut trial_gate: Arc<dyn TrialFeatureGate> = Arc::new(NothingHeldBack);
+        let mut payg_admission = None;
+        if billing_enabled {
+            let billing_service = Arc::new(BillingService::new(
+                billing_settings,
+                Some(billing_provider),
+            ));
+            let admission = Arc::new(PgBillingProjectAdmission::new(
+                datastores.postgres.clone(),
+                true,
+                subscription_plans,
+                Some(billing_service),
+                Some(datastores.cache_backend()),
+                Arc::new(SystemClock) as Arc<dyn CacheClock>,
+            ));
+            hooks.register_additional(
+                "TelemetryIngestionKey",
+                Arc::new(TelemetryIngestionKeyPaygHooks::new(Arc::clone(&admission))),
+            )?;
+            hooks.register_additional(
+                "Monitor",
+                Arc::new(MonitorPaygHooks::new(Arc::clone(&admission), monitor_plans)),
+            )?;
+            payg_admission = Some(Arc::clone(&admission));
+            trial_gate = admission as Arc<dyn TrialFeatureGate>;
+            crate::trial_features::register_trial_feature_hooks(&mut hooks, &trial_gate)?;
+        }
+        enterprise::register_model_hooks(module, &mut hooks)?;
+        let bus = RealtimeBus::with_pubsub(datastores.pubsub_backend());
+        let realtime_model_emitter = Arc::new(RealtimeModelEventEmitter::new(&bus));
+        let realtime_emitter: Arc<dyn RealtimeEventEmitter> =
+            Arc::clone(&realtime_model_emitter) as Arc<dyn RealtimeEventEmitter>;
+        let realtime_bus = Some(bus);
+        let licensing = LicensingRelay::new();
+        let enterprise_features =
+            crate::licensing::server_features(module.is_some(), billing_enabled, licensing.clone());
+        let edition_gate = Arc::new(AppEditionWriteGate::new(
+            module.is_some(),
+            licensing.clone(),
+        ));
+        let replica_router = Arc::new(replica_router(datastores));
+        let base_config = PgServiceConfig {
+            encryption_secret: encryption_secret.clone(),
+            previous_encryption_secret: previous_encryption_secret.clone(),
+            rbac: RbacEngine::new()
+                .with_billing_enabled(billing_enabled)
+                .with_edition_gate(edition_gate),
+            replica_router: Arc::clone(&replica_router),
+            audit_emitter: enterprise::audit_log_recorder(module, datastores),
+            workflow_emitter: None,
+            realtime_emitter: Some(Arc::clone(&realtime_emitter)),
+            hooks,
+        };
+        let executor: Arc<dyn PgExecutor> = Arc::new(SqlxPgExecutor::with_waiters(
+            datastores.postgres.clone(),
+            datastores.read_replica.clone(),
+            datastores.postgres_waiters.clone(),
+        ));
+        let analytics: Option<Arc<dyn MilestoneAnalyticsSink>> =
+            crate::milestones::PostHogMilestoneAnalytics::from_env(
+                env,
+                billing_enabled,
+                module.is_some(),
+            )
+            .map(|sink| Arc::new(sink) as Arc<dyn MilestoneAnalyticsSink>);
+        let milestones = Arc::new(ProjectMilestones::new(
+            datastores.postgres.clone(),
+            deps.access_changes.clone(),
+            analytics,
+        ));
+        {
+            let ch_milestones = Arc::clone(&milestones);
+            datastores.clickhouse.set_insert_observer(Arc::new(
+                move |table: &str, bytes: &[u8]| {
+                    ch_milestones.note_clickhouse_insert(table, bytes);
+                },
+            ));
+        }
+        // WorkflowLog rows are written through a service whose writes start no
+        // workflow (preventing any circular reference while keeping hooks and
+        // emitters consistent).
+        let runs_service = Arc::new(
+            PgService::new(Arc::clone(&executor), base_config.clone())
+                .with_access_changes(deps.access_changes.clone())
+                .with_milestones(Arc::clone(&milestones)),
+        );
+        let standing_settings = PgAuthSettings {
+            encryption_secret: Some(encryption_secret),
+            previous_encryption_secret,
+            billing_enabled,
+            subscription_plans: SubscriptionPlan::from_env(crate::env_vars(env, env_names)),
+            mcp_oauth_enabled: false,
+            enterprise_edition: module.is_some(),
+        };
+        let standing_resolver = PgAuthResolver::with_signing_key(
+            datastores.postgres.clone(),
+            standing_settings,
+            String::new(),
+        )
+        .with_shared_cache(datastores.cache_backend());
+        let standing: Arc<dyn AuthResolver> = Arc::new(standing_resolver);
+        let jobs: Arc<dyn WorkerQueueBackend> =
+            Arc::new(PgQueueBackend::new(datastores.postgres.clone()));
+        let quota_cache = ou_workflow::WorkflowQuotaCache::new(
+            datastores.cache_backend(),
+            datastores.atomic_cache(),
+            ou_workflow::workflow_quota_cache_ttl(env),
+        );
+        let runs = Arc::new(
+            PgRunQueue::new(datastores.postgres.clone(), runs_service, standing, jobs)
+                .with_quota_cache(quota_cache),
+        );
+        let workflow_emitter: Arc<dyn WorkflowTriggerEmitter> = Arc::new(
+            PgWorkflowTriggerEmitter::new(datastores.postgres.clone(), runs),
+        );
+        // What is written round the service and told to open pages marks its table for the
+        // read replica's routing as it is told; the service marks its own writes.
+        let emitters = ModelEventEmitters {
+            audit: base_config.audit_emitter.clone(),
+            workflow: Arc::clone(&workflow_emitter),
+            realtime: MarkingRealtimeEmitter::wrap(realtime_emitter, replica_router),
+        };
+        let config = PgServiceConfig {
+            workflow_emitter: Some(workflow_emitter),
+            ..base_config
+        };
+        let service = Arc::new(
+            PgService::new(executor, config.clone())
+                .with_access_changes(deps.access_changes.clone())
+                .with_milestones(Arc::clone(&milestones)),
+        );
+        let http_protocol = env
+            .get_non_empty("HTTP_PROTOCOL")
+            .unwrap_or_else(|| "http".to_string());
+        let host = env
+            .get_non_empty("HOST")
+            .unwrap_or_else(|| "localhost".to_string());
+        let public_base_url = format!("{http_protocol}://{host}");
+        let approval_signing_key = ApprovalSigningKey::default();
+        let approval_protected = Arc::new(
+            ou_domain_platform::security_protected_addresses::ProtectedAddresses::new(
+                datastores.postgres.clone(),
+                relays.ip_whitelist.clone(),
+                ou_http_kit::ssrf::SsrfPolicy::default(),
+            )
+            .with_oneuptime_hosts(
+                relays.oneuptime_hosts.0.clone(),
+                relays.oneuptime_hosts.1.clone(),
+            ),
+        );
+        let approval_evidence = Arc::new(
+            ou_domain_platform::security_playbook_decision::PlatformPlaybookApprovalEvidenceReader::new(
+                Some(datastores.clickhouse.clone()),
+                approval_protected,
+            ),
+        );
+        let live_workspace_messaging = LiveWorkspaceMessaging::new(
+            datastores.postgres.clone(),
+            Arc::clone(&service),
+            public_base_url.clone(),
+        )
+        .with_approval_signing_key(approval_signing_key.clone())
+        .with_playbook_approval_evidence(approval_evidence);
+        workspace_messaging.fill(Arc::new(live_workspace_messaging));
+        relays
+            .linked_pull_requests
+            .fill(Arc::new(linked_pull_request_reader(env, &service)));
+        relays
+            .linked_fix_deploys
+            .fill(Arc::new(linked_fix_deploys(env, &service, datastores)));
+        relays
+            .data_security_linked_fixes
+            .fill(Arc::new(data_security_linked_fixes(
+                env,
+                &service,
+                datastores,
+                &emitters.realtime,
+                &public_base_url,
+            )));
+        Ok(Self {
+            config,
+            service,
+            emitters,
+            realtime_bus,
+            realtime_model_emitter: Some(realtime_model_emitter),
+            access_changes: deps.access_changes,
+            permissions: deps.permissions,
+            licensing,
+            enterprise_features,
+            billing_provider: billing_relay,
+            workspace_messaging,
+            private_user_invitations,
+            status_page_subscriber_messages,
+            relays,
+            approval_signing_key,
+            trial_gate,
+            payg_admission,
+            saas_analytics,
+            milestones,
+            rehash_on_use,
+        })
+    }
+
+    /// Process-wide [`RehashOnUse`] tracker for `ENCRYPTION_SECRET` key rotation.
+    pub fn rehash_on_use(&self) -> Arc<RehashOnUse> {
+        Arc::clone(&self.rehash_on_use)
+    }
+
+    /// Shared server-side product analytics, outbound marketing event dispatcher, and
+    /// Google Analytics Measurement Protocol client (`#14695`, `#15568`).
+    pub fn saas_analytics(&self) -> Arc<SaasAnalytics> {
+        Arc::clone(&self.saas_analytics)
+    }
+
+    /// The shared [`ProjectMilestones`] recorder wired to Postgres, `AccessChangeRelay`,
+    /// ClickHouse ingest, and optional PostHog analytics (`#14805`).
+    pub fn milestones(&self) -> Arc<ProjectMilestones> {
+        Arc::clone(&self.milestones)
+    }
+
+    /// The admission every ingest path holds a project to (`ProjectAdmission`): a project a
+    /// master admin blocked is refused, then pay-as-you-go billing is asked where billing is on.
+    pub fn project_admission(
+        &self,
+        pool: sqlx::PgPool,
+    ) -> ou_telemetry::ingestion_keys::ProjectAdmission {
+        match &self.payg_admission {
+            Some(admission) => Arc::clone(admission).into_project_admission(),
+            None => ou_telemetry::ingestion_keys::ProjectAdmission::new(
+                pool,
+                Arc::new(ou_telemetry::ingestion_keys::BillingDisabled),
+                Arc::new(SystemClock) as Arc<dyn CacheClock>,
+            ),
+        }
+    }
+
+    /// How a project's way to pay is read where billing is on (`PayAsYouGoBillingService
+    /// .canUsePayAsYouGo`): `None` on a server without billing.
+    pub fn payg_admission(&self) -> Option<Arc<PgBillingProjectAdmission>> {
+        self.payg_admission.clone()
+    }
+
+    /// Whether a project may run what is billed as it is used, as a monitor's create asks
+    /// (`PayAsYouGoBillingService`): on OneUptime Cloud only; none on a self-hosted server.
+    pub fn pay_as_you_go(&self) -> Option<Arc<dyn ou_telemetry::ingestion_keys::PayAsYouGo>> {
+        self.payg_admission.as_ref().map(|admission| {
+            Arc::clone(admission) as Arc<dyn ou_telemetry::ingestion_keys::PayAsYouGo>
+        })
+    }
+
+    /// What a trial without a card is held back from (`ou_db_pg::trial_features`):
+    /// on OneUptime Cloud, the features that connect out or run code until the
+    /// project pays; nothing on a self-hosted server.
+    pub fn trial_gate(&self) -> Arc<dyn TrialFeatureGate> {
+        Arc::clone(&self.trial_gate)
+    }
+
+    /// The config every `PgService` the app builds is built from.
+    pub fn config(&self) -> PgServiceConfig {
+        self.config.clone()
+    }
+
+    /// The `PgService` the app's stores share, on the app's PostgreSQL pool.
+    pub fn service(&self) -> Arc<PgService> {
+        Arc::clone(&self.service)
+    }
+
+    /// What the app's writes tell beyond their own table - the audit log
+    /// (Enterprise Edition), the workflows listening for them, the pages
+    /// open on the record - for a store that writes without the shared
+    /// service and must tell the same.
+    pub fn emitters(&self) -> ModelEventEmitters {
+        self.emitters.clone()
+    }
+
+    /// The bus the model events go out on, and the `/realtime` socket
+    /// listens to: through Valkey, so every replica hears every other.
+    /// `None` without a Valkey.
+    pub fn realtime_bus(&self) -> Option<RealtimeBus> {
+        self.realtime_bus.clone()
+    }
+
+    /// The shared realtime model-event emitter on [`Self::realtime_bus`], also used for
+    /// ClickHouse analytics model creates (`ExceptionItemV3`, #14120).
+    pub fn realtime_model_emitter(&self) -> Option<Arc<RealtimeModelEventEmitter>> {
+        self.realtime_model_emitter.clone()
+    }
+
+    /// The relay the model hooks announce the access changes they make
+    /// through (Node's `RealtimeAccessChanges`): the composition fills it
+    /// with its session checks' resolver once that is built, which tells this
+    /// server and the others; an announcement before that is said in the log.
+    pub fn access_changes(&self) -> AccessChangeRelay {
+        self.access_changes.clone()
+    }
+
+    /// The relay the model hooks refresh and invalidate cached user/project
+    /// permission snapshots through: filled by the composition once the shared
+    /// `PgAuthResolver` is built.
+    pub fn permissions(&self) -> PermissionRefreshRelay {
+        self.permissions.clone()
+    }
+
+    /// Installs the server's shared [`EnterpriseLicensing`] provider into the
+    /// live edition write gate (`AppEditionWriteGate`) used by `RbacEngine`.
+    pub fn set_licensing(&self, licensing: Arc<dyn EnterpriseLicensing>) {
+        self.licensing.set(licensing);
+    }
+
+    /// The relay the server's license is read through once the Enterprise
+    /// module has booted: what the edition write gate reads, and what tells
+    /// Community code whether an Enterprise feature works now
+    /// ([`crate::licensing::LicensedFeatures`]).
+    pub fn licensing(&self) -> LicensingRelay {
+        self.licensing.clone()
+    }
+
+    /// Which Enterprise Edition features are currently active on this server
+    /// (`CommunityEditionFeatures` on Community Edition, [`crate::licensing::LicensedFeatures`]
+    /// reading the live license relay on Enterprise Edition, `#14825`).
+    pub fn enterprise_features(
+        &self,
+    ) -> Arc<dyn ou_db_pg::enterprise_features::EnterpriseFeatures> {
+        Arc::clone(&self.enterprise_features)
+    }
+
+    /// Installs the server's shared [`BillingProvider`] into the live billing
+    /// relay used by `ProjectHooks` and pay-as-you-go CRUD gates.
+    pub fn set_billing_provider(&self, provider: Arc<dyn BillingProvider>) {
+        self.billing_provider.set(provider);
+    }
+
+    /// Hands the project's AI service to the model hooks: a new incident's or alert's
+    /// automatic investigation asks it whether today's AI budget still lets one be queued.
+    pub fn set_project_llm(&self, llm: Arc<dyn ProjectLlm>) {
+        self.relays.project_llm.set(llm);
+    }
+
+    /// Hands what tells a change of who is on call to the model hooks: a user override's write
+    /// tells through it at once whoever it puts on call.
+    pub fn set_schedule_change_teller(&self, teller: Arc<ScheduleChangeTeller>) {
+        self.relays.schedule_change_teller.fill(teller);
+    }
+
+    /// What answers a key pressed on the call of an on-call page that another provider than
+    /// Twilio placed: the notification stores hold it, and the incidents domain fills it once it
+    /// is built, so the key is answered as one pressed on Twilio's call is.
+    pub fn keypad_answers(&self) -> ou_notifications::on_call_answers::OnCallKeypadAnswersRelay {
+        self.relays.keypad_answers.clone()
+    }
+
+    /// What tells a record's feed about an on-call run from crates outside `ou-domain-incidents`
+    /// (`ou-notifications`, `ou-monitor`, `ou-ai`, and worker follow-ups): filled by the
+    /// incidents domain or worker bootstrap with the shared [`ou_domain_incidents::paging_feed::PagingFeed`].
+    pub fn on_call_run_feed(&self) -> OnCallRunFeedRelay {
+        self.relays.on_call_run_feed.clone()
+    }
+
+    /// Hands what moves an on-call run on from a level whose every page was reported
+    /// undelivered to the model hooks, which ask it as a page's notification fails.
+    pub fn set_undelivered_levels(&self, levels: Arc<UndeliveredLevels>) {
+        self.relays.undelivered_levels.fill(levels);
+    }
+
+    /// Hands the work on incidents' call transcripts to the model hooks: an incident's call that
+    /// is deleted takes back through it what OneUptime AI read in its transcript, wherever it was
+    /// posted. The first one handed over stays.
+    pub fn set_call_transcripts(&self, transcripts: CallTranscripts) {
+        self.relays.call_transcripts.fill(transcripts);
+    }
+
+    /// Signs a playbook step's approval buttons, in the messages the workspace engine posts, under
+    /// the installation's token signing key (`TokenSigningKey.get`), now that it is loaded.
+    pub fn set_approval_signing_key(&self, token_signing_key: &str) {
+        self.approval_signing_key.set(token_signing_key);
+    }
+
+    /// The shared [`WorkspaceMessagingRelay`] filled with [`LiveWorkspaceMessaging`]
+    /// backed by PostgreSQL and the shared [`PgService`] (`#14450`).
+    pub fn workspace_messaging(&self) -> WorkspaceMessagingRelay {
+        self.workspace_messaging.clone()
+    }
+
+    /// Where the private users' hooks find what counts and sends their invitations, for the
+    /// identity routes to fill.
+    pub fn private_user_invitations(&self) -> PrivateUserInvitationsRelay {
+        self.private_user_invitations.clone()
+    }
+
+    /// Where the status page subscribers' hooks find what sends a new subscriber its
+    /// confirmation or welcome, for the status page domain to fill.
+    pub fn status_page_subscriber_messages(&self) -> StatusPageSubscriberMessagesRelay {
+        self.status_page_subscriber_messages.clone()
+    }
+}

@@ -1,0 +1,312 @@
+use super::storage_map::*;
+use super::*;
+use serde::de::Deserialize;
+
+use serde_json::json;
+
+/// What Node's `FeedMarkdown.reportedValue` answered (at `9d77202ce4e`): a fence's diagram
+/// word is broken wherever it sits in the info string, right after the fence among them, after
+/// the first fence run of a line wherever the run is, and spelled with character references.
+#[test]
+fn a_reported_diagram_fence_is_broken_as_node_broke_it() {
+    let j = '\u{2060}';
+    for (value, node) in [
+        ("```mermaid", format!("```{j}mermaid")),
+        ("~~~Mermaid\nx", format!("~~~{j}Mermaid\nx")),
+        ("``` mermaid", format!("``` {j}mermaid")),
+        ("```\u{2060}mermaid", format!("```{j}mermaid")),
+        ("```js", "```js".to_string()),
+        ("x ```mermaid", format!("x ```{j}mermaid")),
+        ("````mermaid", format!("````{j}mermaid")),
+        (
+            "a\n  ```\tMERMAID graph",
+            format!("a\n  ```\t{j}MERMAID graph"),
+        ),
+        ("```js mermaid", format!("```js {j}mermaid")),
+        ("``mermaid", "``mermaid".to_string()),
+        ("~~mermaid ```mermaid", format!("~~mermaid ```{j}mermaid")),
+        ("```&#109;ermaid", format!("```{j}&#109;ermaid")),
+        ("```&#x4D;ERMAID", format!("```{j}&#x4D;ERMAID")),
+        ("```&#8288;mermaid", "```&#8288;mermaid".to_string()),
+        ("```mermaidmermaid", format!("```{j}mermaid{j}mermaid")),
+        ("```mer\nmaid", "```mer\nmaid".to_string()),
+        (
+            "```mermaid\r\n~~~mermaid",
+            format!("```{j}mermaid\r\n~~~{j}mermaid"),
+        ),
+        ("> ```mermaid", format!("> ```{j}mermaid")),
+        ("``` ```mermaid", format!("``` ```{j}mermaid")),
+        (
+            "```&#1099999999;mermaid",
+            format!("```&#1099999999;{j}mermaid"),
+        ),
+        ("\u{1F642}```mermaid", format!("\u{1F642}```{j}mermaid")),
+        ("```\u{1F642}mermaid", format!("```\u{1F642}{j}mermaid")),
+        ("```mermai", "```mermai".to_string()),
+        ("```&#109ermaid", "```&#109ermaid".to_string()),
+    ] {
+        assert_eq!(neutralize_reported_value(value), node, "{value:?}");
+    }
+}
+
+fn entry(key: &str, value: Json) -> (String, Json) {
+    (key.to_string(), value)
+}
+
+#[test]
+fn keeps_keys_in_javascripts_order() {
+    assert_eq!(
+        Json::parse(r#"{"b":1,"2":2,"a":3,"1":4,"b":5,"01":6}"#),
+        Some(Json::Object(vec![
+            entry("1", Json::Number(4.0)),
+            entry("2", Json::Number(2.0)),
+            entry("b", Json::Number(5.0)),
+            entry("a", Json::Number(3.0)),
+            entry("01", Json::Number(6.0)),
+        ]))
+    );
+    assert_eq!(Json::parse("{"), None);
+    assert_eq!(
+        Json::parse(r#"[1, "x", null, true, -2]"#),
+        Some(Json::Array(vec![
+            Json::Number(1.0),
+            Json::String("x".to_string()),
+            Json::Null,
+            Json::Bool(true),
+            Json::Number(-2.0),
+        ]))
+    );
+    assert!(is_index_key("4294967294"));
+    assert!(!is_index_key("4294967295"));
+    assert!(!is_index_key(""));
+}
+
+#[test]
+fn finds_placeholders_on_their_own_lines() {
+    let found = placeholders("a {{b}} {{c\n}} {{d {{e}}");
+    let inner: Vec<&str> = found.iter().map(|found| found.inner).collect();
+    assert_eq!(inner, ["b", "d {{e"]);
+    assert!(placeholders("no braces").is_empty());
+}
+
+#[test]
+fn writes_values_as_javascript_does() {
+    assert_eq!(
+        write_text(&Json::from(&json!({"a": [1, {"b": "x\"\n\u{1}"}], "c": {}, "d": []}))),
+        "{\n  \"a\": [\n    1,\n    {\n      \"b\": \"x\\\"\\n\\u0001\"\n    }\n  ],\n  \"c\": {},\n  \"d\": []\n}"
+    );
+    assert_eq!(write_text(&Json::Null), "null");
+    assert_eq!(pretty(&Json::Number(f64::NAN), 0), "null");
+    assert_eq!(quoted("\u{8}\u{c}\r\t\\"), "\"\\b\\f\\r\\t\\\\\"");
+    assert_eq!(
+        Json::from(&json!(1)).own("x"),
+        None,
+        "a number has no keys of its own"
+    );
+    assert_eq!(
+        Json::String("ab".to_string()).own("1"),
+        Some(Json::String("b".to_string()))
+    );
+}
+
+#[test]
+fn reads_dates_as_node_writes_them() {
+    assert_eq!(
+        date_text(&json!({"_type": "DateTime", "value": "2026-01-02T03:04:05+01:00"})),
+        Json::String("2026-01-02T02:04:05.000Z".to_string())
+    );
+    assert_eq!(
+        date_text(&json!({"_type": "DateTime", "value": "not a date"})),
+        Json::Null
+    );
+    assert_eq!(
+        date_text(&json!("as written")),
+        Json::String("as written".to_string())
+    );
+}
+
+#[test]
+fn reads_bodies_as_node_parses_them() {
+    let empty = Json::Object(Vec::new());
+    assert_eq!(response_body(None), empty);
+    assert_eq!(response_body(Some(&json!(false))), empty);
+    assert_eq!(response_body(Some(&json!(0))), empty);
+    assert_eq!(response_body(Some(&json!(""))), empty);
+    assert_eq!(response_body(Some(&json!("\"\""))), empty);
+    assert_eq!(response_body(Some(&json!("[1]"))), Json::from(&json!([1])));
+    assert_eq!(
+        response_body(Some(&json!("not json"))),
+        Json::String("not json".to_string())
+    );
+    assert_eq!(response_body(Some(&json!(7))), Json::Number(7.0));
+    assert_eq!(
+        response_body(Some(&json!({"a": 1}))),
+        Json::from(&json!({"a": 1}))
+    );
+}
+
+#[test]
+fn reads_values_as_javascript_reads_them() {
+    let items = vec![
+        Json::Null,
+        Json::Bool(true),
+        Json::Number(1.0),
+        Json::String("x".to_string()),
+        Json::Array(Vec::new()),
+        Json::Object(vec![entry("a", Json::Number(1.0))]),
+    ];
+    let value = Json::from(&json!([null, true, 1, "x", [], {"a": 1}]));
+    assert_eq!(value, Json::Array(items.clone()));
+    let truthy: Vec<bool> = items.iter().map(Json::is_truthy).collect();
+    assert_eq!(truthy, [false, true, true, true, true, true]);
+    assert!(!Json::Number(f64::NAN).is_truthy());
+    assert!(!Json::String(String::new()).is_truthy());
+    // What Node finds of each: an object's own key, an array's or a
+    // string's index (in UTF-16 units) or length, nothing of the rest.
+    let object = Json::from(&json!({"a": 1}));
+    assert_eq!(object.own("a"), Some(Json::Number(1.0)));
+    assert_eq!(object.own("b"), None);
+    assert_eq!(value.own("length"), Some(Json::Number(6.0)));
+    assert_eq!(value.own("1"), Some(Json::Bool(true)));
+    let text = Json::String("h\u{e9}\u{1f600}".to_string());
+    assert_eq!(text.own("length"), Some(Json::Number(4.0)));
+    assert_eq!(text.own("1"), Some(Json::String("\u{e9}".to_string())));
+    assert_eq!(text.own("9"), None);
+    assert_eq!(text.own("x"), None);
+    assert_eq!(Json::Null.own("length"), None);
+    // `{}` for what JSON cannot write.
+    let written = Json::Object(vec![
+        entry("list", value.clone()),
+        entry("none", Json::Number(f64::INFINITY)),
+    ]);
+    assert_eq!(
+        pretty(&written, 0),
+        "{\n  \"list\": [\n    null,\n    true,\n    1,\n    \"x\",\n    [],\n    {\n      \"a\": 1\n    }\n  ],\n  \"none\": null\n}"
+    );
+    assert_eq!(pretty(&Json::Object(Vec::new()), 0), "{}");
+}
+
+#[test]
+fn says_what_it_reads_as_serde_asks() {
+    let bytes: serde::de::value::BytesDeserializer<'_, serde::de::value::Error> =
+        serde::de::value::BytesDeserializer::new(b"x");
+    let refused = Json::deserialize(bytes)
+        .err()
+        .map(|error| error.to_string());
+    assert!(refused.is_some_and(|message| message.contains("JSON")));
+}
+
+#[test]
+fn finds_paths_as_node_finds_them() {
+    let map = Json::from(&json!({
+        "a.b": "short",
+        "a.b.c": "long",
+        "x": {"y.z": "dotted"},
+        "list": [{"n": "first"}, 0, {"n": "last"}],
+        "none": null,
+    }));
+    // A key holding dots: the shortest that spells the path.
+    assert_eq!(
+        dotted_key(&map, &["a", "b", "c"], 0),
+        Some((Json::String("short".to_string()), 1))
+    );
+    assert_eq!(dotted_key(&Json::Null, &["a"], 0), None);
+    assert_eq!(
+        deep_find(&map, "x.y.z"),
+        Some(Json::String("dotted".to_string()))
+    );
+    assert_eq!(
+        deep_find(&map, "list[0].n"),
+        Some(Json::String("first".to_string()))
+    );
+    assert_eq!(
+        deep_find(&map, "list[last].n"),
+        Some(Json::String("last".to_string()))
+    );
+    // An element that is not truthy, an index that is none, a list that
+    // is not one, a path through nothing.
+    assert_eq!(deep_find(&map, "list[1]"), None);
+    assert_eq!(deep_find(&map, "list[-1]"), None);
+    assert_eq!(deep_find(&map, "list]0["), None);
+    assert_eq!(deep_find(&map, "x[last]"), None);
+    assert_eq!(deep_find(&map, "none.a"), None);
+    assert_eq!(deep_find(&map, ".a"), None);
+}
+
+#[test]
+fn maps_each_checked_type_as_node_maps_it() {
+    let check = json!({
+        "responseBody": "{\"ok\":true}",
+        "responseHeaders": {"server": "shop"},
+        "responseCode": 200,
+        "responseTimeInMs": 5,
+        "isOnline": true,
+        "failureCause": "none",
+        "isTimeout": false,
+        "sslResponse": {
+            "commonName": "shop.example",
+            "expiresAt": {"_type": "DateTime", "value": "2027-01-01T00:00:00.000Z"},
+        },
+    });
+    let map = |monitor_type: &str| {
+        let monitor = MonitorIdentity {
+            id: "m".to_string(),
+            name: Some("Shop".to_string()),
+            description: None,
+            slug: Some(String::new()),
+            monitor_type: monitor_type.to_string(),
+        };
+        storage_map(&monitor, &check)
+    };
+    // Each type's own values, the series' (none) and the monitor's, but
+    // never a value the monitor does not have.
+    let has = |map: &Json, keys: &[&str]| keys.iter().all(|key| map.own(key).is_some());
+    let identity = [
+        "seriesResourceSuffix",
+        "seriesResourceSummary",
+        "seriesResourceBlock",
+        "seriesDebugCommands",
+        "monitorName",
+        "monitorId",
+        "monitorType",
+    ];
+    let website = map("Website");
+    assert!(has(&website, &identity));
+    assert!(has(
+        &website,
+        &[
+            "responseBody",
+            "responseHeaders",
+            "responseStatusCode",
+            "responseTimeInMs",
+            "isOnline"
+        ]
+    ));
+    assert_eq!(
+        website.own("responseBody"),
+        Some(Json::from(&json!({"ok": true})))
+    );
+    assert!(!has(&website, &["monitorDescription"]) && !has(&website, &["monitorSlug"]));
+    let ping = map("Ping");
+    assert!(has(
+        &ping,
+        &["isOnline", "responseTimeInMs", "failureCause", "isTimeout"]
+    ));
+    assert!(!has(&ping, &["responseBody"]));
+    let certificate = map("SSL Certificate");
+    assert_eq!(
+        certificate.own("expiresAt"),
+        Some(Json::String("2027-01-01T00:00:00.000Z".to_string()))
+    );
+    assert!(has(
+        &certificate,
+        &["isOnline", "commonName", "failureCause"]
+    ));
+    assert!(!has(&certificate, &["createdAt"]));
+    let dns = map("DNS");
+    assert!(has(&dns, &identity));
+    assert!(has(&dns, &["isOnline", "responseTimeInMs", "failureCause"]));
+    let manual = map("Manual");
+    assert!(has(&manual, &identity));
+    assert!(!has(&manual, &["isOnline"]));
+}
