@@ -11,12 +11,12 @@ use clap::Parser;
 use crate::{Cli, Command};
 
 /// Whether `command` is one of ou-ops'.
-pub fn is_ops_command(command: &Command) -> bool {
+pub(crate) fn is_ops_command(command: &Command) -> bool {
     matches!(command, Command::Ops(_))
 }
 
 /// Runs the ou-ops command `args` name, if they name one: its exit code.
-pub async fn run_ops_command(args: Vec<OsString>) -> Option<u8> {
+pub(crate) async fn run_ops_command(args: Vec<OsString>) -> Option<u8> {
     if args.get(1).and_then(|arg| arg.to_str()) == Some("doctor")
         && args
             .iter()
@@ -39,7 +39,7 @@ pub async fn run_ops_command(args: Vec<OsString>) -> Option<u8> {
 }
 
 /// What `run_cli` says of an ou-ops command, which `main` runs first.
-pub fn refused() -> String {
+pub(crate) fn refused() -> String {
     "oneuptime init, doctor, backup, restore, update, upgrade-postgres, rollback, rotate-encryption-secret, adopt-encryption-secret, wait-for, sleep, backup-check-in and in-container run from the command line only.".to_string()
 }
 

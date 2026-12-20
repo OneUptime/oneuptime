@@ -15,14 +15,14 @@ use crate::json_tolerant::parse_tolerant_json;
 use crate::types::WorkflowError;
 
 /// Default custom field key used to store the external tool's problem ID.
-pub const DEFAULT_OUTSIDE_ID_FIELD: &str = "externalId";
+pub(crate) const DEFAULT_OUTSIDE_ID_FIELD: &str = "externalId";
 /// Maximum outside ID length accepted.
-pub const MAX_OUTSIDE_ID_LENGTH: usize = 500;
+pub(crate) const MAX_OUTSIDE_ID_LENGTH: usize = 500;
 /// Maximum `what-happened` length inspected.
-pub const MAX_WHAT_HAPPENED_LENGTH: usize = 200;
+pub(crate) const MAX_WHAT_HAPPENED_LENGTH: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FromAnotherToolKind {
+pub(crate) enum FromAnotherToolKind {
     Incident,
     Alert,
 }

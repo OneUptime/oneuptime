@@ -96,7 +96,7 @@ pub(super) struct Allowed {
 
 impl Allowed {
     /// What is assumed of a zone Cloudflare said nothing about: the zone's query will tell.
-    pub fn unknown() -> Self {
+    pub(super) fn unknown() -> Self {
         Self {
             enabled: true,
             ..Self::default()
@@ -125,7 +125,7 @@ impl Allowed {
     }
 
     /// The fields to ask for, as the query lists them.
-    pub fn fields(&self) -> String {
+    pub(super) fn fields(&self) -> String {
         FIELDS
             .iter()
             .filter(|field| {
@@ -140,7 +140,7 @@ impl Allowed {
     }
 
     /// The page to ask for, of a fetch that reads at most `max_events`.
-    pub fn page_size(&self, max_events: usize) -> usize {
+    pub(super) fn page_size(&self, max_events: usize) -> usize {
         MAX_PAGE_SIZE
             .min(self.max_page_size.unwrap_or(USUAL_MAX_PAGE_SIZE))
             .min(max_events)
@@ -157,7 +157,7 @@ pub(super) struct AllowedReading {
 
 impl AllowedReading {
     /// What `zone`'s plan allows.
-    pub fn of(&self, zone: &str) -> Allowed {
+    pub(super) fn of(&self, zone: &str) -> Allowed {
         self.allowed
             .iter()
             .find(|(tag, _)| tag == zone)
@@ -175,7 +175,7 @@ pub(super) struct EventKey {
 }
 
 impl EventKey {
-    pub fn of(row: &JsObject) -> Option<Self> {
+    pub(super) fn of(row: &JsObject) -> Option<Self> {
         let text = |key: &str| js_trim(&read_string(row, key)).to_owned();
         let key = Self {
             datetime: text("datetime"),
@@ -197,7 +197,7 @@ fn times(window: FetchWindow) -> serde_json::Value {
 impl CloudflareClient {
     /// What each of `zones`' plans allows. The zones the token may not read are told apart: a
     /// query naming one of them fails whole, so the rest are asked for again without it.
-    pub async fn allowed(&self, zones: &[String]) -> Result<AllowedReading, Failure> {
+    pub(super) async fn allowed(&self, zones: &[String]) -> Result<AllowedReading, Failure> {
         let mut reading = AllowedReading::default();
         let mut batches: VecDeque<Vec<String>> =
             zones.chunks(ZONES_PER_QUERY).map(<[_]>::to_vec).collect();
@@ -248,7 +248,7 @@ impl CloudflareClient {
     }
 
     /// A page of `zone`'s firewall events in `window`, oldest first, after the row `after`.
-    pub async fn events(
+    pub(super) async fn events(
         &self,
         zone: &str,
         window: FetchWindow,
@@ -300,7 +300,11 @@ impl CloudflareClient {
     }
 
     /// About how many firewall events `zones` had in `window`.
-    pub async fn count(&self, zones: &[String], window: FetchWindow) -> Result<u64, Failure> {
+    pub(super) async fn count(
+        &self,
+        zones: &[String],
+        window: FetchWindow,
+    ) -> Result<u64, Failure> {
         let mut total = 0.0;
         for batch in zones.chunks(ZONES_PER_QUERY) {
             let variables = json!({ "zoneTags": batch, "filter": times(window) });

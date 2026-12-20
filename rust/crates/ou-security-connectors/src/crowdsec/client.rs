@@ -261,7 +261,7 @@ pub(super) fn seconds_left(duration: &str) -> Option<f64> {
 }
 
 impl LapiClient {
-    pub fn new(lapi: Lapi, transport: Arc<dyn ConnectorTransport>) -> Self {
+    pub(super) fn new(lapi: Lapi, transport: Arc<dyn ConnectorTransport>) -> Self {
         // The server's own User-Agent, "OneUptime/1.2 (+https://...)", is more than LAPI takes.
         Self {
             lapi,
@@ -272,7 +272,7 @@ impl LapiClient {
     }
 
     /// The machine the sign-in was taken as.
-    pub fn machine(&self) -> String {
+    pub(super) fn machine(&self) -> String {
         match self.session.lock().machine.as_str() {
             "" => self.lapi.machine_id.clone(),
             machine => machine.to_owned(),
@@ -334,7 +334,7 @@ impl LapiClient {
     }
 
     /// Whether LAPI answers at all: its health needs no sign-in.
-    pub async fn check_health(&self) -> Result<(), Failure> {
+    pub(super) async fn check_health(&self) -> Result<(), Failure> {
         let step = "CrowdSec Local API health check";
         let response = self.ask(step, Method::GET, "/health", None).await?;
         if response.is_success() {
@@ -344,7 +344,7 @@ impl LapiClient {
         }
     }
 
-    pub async fn sign_in(&self) -> Result<(), ConnectorError> {
+    pub(super) async fn sign_in(&self) -> Result<(), ConnectorError> {
         let step = "CrowdSec Local API login";
         *self.session.lock() = Session::default();
         let with_certificate = self.lapi.certificates.signs_in();
@@ -440,7 +440,7 @@ impl LapiClient {
 
     /// How many allowlists CrowdSec has and how many addresses and ranges they hold. A LAPI older
     /// than 1.6.8 has none to ask for.
-    pub async fn count_allowlists(&self) -> Result<(usize, usize), ConnectorError> {
+    pub(super) async fn count_allowlists(&self) -> Result<(usize, usize), ConnectorError> {
         let step = "CrowdSec Local API allowlists read";
         let response = self
             .ask_as_machine(step, "/v1/allowlists?with_content=true")
@@ -461,7 +461,7 @@ impl LapiClient {
     }
 
     /// How many of OneUptime's decisions are in force there, whichever connection made them.
-    pub async fn count_own_decisions(&self) -> Result<usize, ConnectorError> {
+    pub(super) async fn count_own_decisions(&self) -> Result<usize, ConnectorError> {
         let step = "CrowdSec Local API alerts read";
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("scenario", OWN_SCENARIO)
@@ -506,7 +506,7 @@ impl LapiClient {
 
     /// The decisions in force on exactly `value` - an address of scope `Ip`, a range of scope
     /// `Range` - whoever made them, never OneUptime's own (`CrowdSecLapiClient.findDecisionsOn`).
-    pub async fn find_decisions_on(
+    pub(super) async fn find_decisions_on(
         &self,
         scope: CrowdSecScope,
         value: &str,
@@ -568,7 +568,7 @@ impl LapiClient {
 
     /// Ends one decision (`CrowdSecLapiClient.deleteDecision`). Done when LAPI ended it, or no
     /// longer has it.
-    pub async fn delete_decision(&self, id: &str) -> Result<(), ConnectorError> {
+    pub(super) async fn delete_decision(&self, id: &str) -> Result<(), ConnectorError> {
         let step = "CrowdSec Local API decision delete";
         if !is_decision_id(id) {
             return Err(ConnectorError::new(format!(

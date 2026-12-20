@@ -12,15 +12,15 @@ use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::types::WorkflowError;
 
 /// Maximum retry count honored by `retry-count` (`MAX_STEP_RETRY_COUNT`).
-pub const MAX_STEP_RETRY_COUNT: u32 = 5;
+pub(crate) const MAX_STEP_RETRY_COUNT: u32 = 5;
 /// Default initial retry backoff delay (`DEFAULT_STEP_RETRY_DELAY_MS`).
-pub const DEFAULT_STEP_RETRY_DELAY_MS: u64 = 1_000;
+pub(crate) const DEFAULT_STEP_RETRY_DELAY_MS: u64 = 1_000;
 /// Maximum capped retry delay (`MAX_STEP_RETRY_DELAY_MS`).
-pub const MAX_STEP_RETRY_DELAY_MS: u64 = 30_000;
+pub(crate) const MAX_STEP_RETRY_DELAY_MS: u64 = 30_000;
 
 /// Parsed step retry configuration (`readStepRetrySettings`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StepRetrySettings {
+pub(crate) struct StepRetrySettings {
     /// Number of retries after the initial attempt (`0..=5`).
     pub max_retries: u32,
     /// Initial backoff delay in milliseconds (`0..=30_000`).
@@ -28,7 +28,7 @@ pub struct StepRetrySettings {
 }
 
 /// Reads `retry-count` and `retry-delay-ms` from step arguments (`RetryHelper.readStepRetrySettings`).
-pub fn read_step_retry_settings(args: &Map<String, Value>) -> StepRetrySettings {
+pub(crate) fn read_step_retry_settings(args: &Map<String, Value>) -> StepRetrySettings {
     let parse_f64 = |key: &str| -> Option<f64> {
         match args.get(key) {
             Some(Value::Number(n)) => n.as_f64(),

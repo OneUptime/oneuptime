@@ -19,7 +19,6 @@ flate2.workspace = true
 fred.workspace = true
 futures.workspace = true
 hex.workspace = true
-hmac.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true

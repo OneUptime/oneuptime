@@ -40,7 +40,7 @@ pub(crate) const FAILED_LOOKUP_RETRY_AFTER: Duration = Duration::from_secs(5 * 6
 /// How often, at most, the probe says that the CRLs do not fit.
 pub(crate) const CRL_CACHE_FULL_WARNING_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// `PROBE_CRL_CACHE_MAX_MB` when it is not set.
-pub const DEFAULT_CRL_CACHE_MAX_MB: u64 = 64;
+pub(crate) const DEFAULT_CRL_CACHE_MAX_MB: u64 = 64;
 
 const MAX_CACHED_OCSP_ANSWERS: usize = 10_000;
 const MAX_CACHED_CRLS: usize = 2_000;

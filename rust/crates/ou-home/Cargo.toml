@@ -11,7 +11,6 @@ workspace = true
 [dependencies]
 axum.workspace = true
 base64.workspace = true
-bytes.workspace = true
 chrono.workspace = true
 crc32fast.workspace = true
 flate2.workspace = true

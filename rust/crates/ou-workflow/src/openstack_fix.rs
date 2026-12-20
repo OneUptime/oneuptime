@@ -18,7 +18,7 @@ use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::types::WorkflowError;
 
 /// Maximum workflow-proposed OpenStack fixes per project per hour.
-pub const MAX_OPENSTACK_WORKFLOW_PROPOSALS_PER_PROJECT_PER_HOUR: usize = 20;
+pub(crate) const MAX_OPENSTACK_WORKFLOW_PROPOSALS_PER_PROJECT_PER_HOUR: usize = 20;
 
 const WORKFLOW_PROPOSAL_NAME_PREFIX: &str = "Workflow \"";
 const OPEN_PROPOSALS_TO_READ: usize = 50;
@@ -95,7 +95,7 @@ impl CommandTier {
 }
 
 /// Runs `openstack-propose-fix`.
-pub async fn run_openstack_propose_fix(
+pub(crate) async fn run_openstack_propose_fix(
     args: &Map<String, Value>,
     proposer: Option<&dyn OpenStackFixProposer>,
     ctx: &mut ComponentRunContext<'_>,

@@ -16,13 +16,13 @@ use crate::components::{ComponentRunContext, ComponentRunOutcome, StoredWorkflow
 use crate::types::WorkflowError;
 
 /// Maximum size of a single handed-out file (10 MiB).
-pub const WORKFLOW_FILE_MAX_SIZE_BYTES: usize = 10 * 1024 * 1024;
+pub(crate) const WORKFLOW_FILE_MAX_SIZE_BYTES: usize = 10 * 1024 * 1024;
 /// Maximum combined size of all handed-out files in one step call (10 MiB).
-pub const WORKFLOW_FILES_MAX_TOTAL_BYTES: usize = 10 * 1024 * 1024;
+pub(crate) const WORKFLOW_FILES_MAX_TOTAL_BYTES: usize = 10 * 1024 * 1024;
 /// Maximum number of files handed out in one step call.
-pub const WORKFLOW_FILES_MAX_COUNT: usize = 20;
+pub(crate) const WORKFLOW_FILES_MAX_COUNT: usize = 20;
 /// Maximum number of file references inspected per step call.
-pub const WORKFLOW_FILES_MAX_REFERENCES: usize = 100;
+pub(crate) const WORKFLOW_FILES_MAX_REFERENCES: usize = 100;
 
 /// Tables whose Markdown columns or custom fields can show images.
 const KNOWN_MARKDOWN_TABLES: &[&str] = &[
@@ -109,7 +109,7 @@ struct FileReference {
 }
 
 /// Runs `get-files-from-markdown`.
-pub async fn run_get_files_from_markdown(
+pub(crate) async fn run_get_files_from_markdown(
     args: &Map<String, Value>,
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
@@ -159,7 +159,7 @@ pub async fn run_get_files_from_markdown(
 }
 
 /// Runs `get-attachments-from-record`.
-pub async fn run_get_attachments_from_record(
+pub(crate) async fn run_get_attachments_from_record(
     args: &Map<String, Value>,
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {

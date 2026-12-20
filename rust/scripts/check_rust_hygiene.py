@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Guard checks that keep OneUptime's Rust workspaces free of suppressed dead code
-and unreachable `pub` regressions (#14410).
+"""Guard checks that keep OneUptime's Rust workspaces free of suppressed dead code,
+unused Cargo dependencies, unreachable `pub` regressions, and oversized modules (#14410).
 
 Modes:
   --check-dead-code       (default when no mode flag is passed)
@@ -9,12 +9,22 @@ Modes:
                           suppresses `dead_code` with `#[allow(...dead_code...)]`,
                           `#![allow(...dead_code...)]`, or
                           `#[cfg_attr(..., allow(...dead_code...))]`.
-  --check-unreachable-pub Runs `cargo clippy --lib -p <crate>... -- -D warnings
+  --check-unused-deps     Fails if any crate in `rust/` or `ee/Rust/` (when present)
+                          declares an unused dependency in `[dependencies]`,
+                          `[dev-dependencies]`, `[build-dependencies]`, or
+                          `[target.'...'.*dependencies]`, declares a test-only crate
+                          in `[dependencies]` instead of `[dev-dependencies]`, or
+                          leaves an orphaned `[workspace.dependencies]` entry.
+  --check-unreachable-pub Runs `cargo clippy --lib --no-deps -p <crate>... -- -D warnings
                           -D unreachable-pub` across every clean library crate in
                           `rust/Cargo.toml` (all workspace library crates outside
                           `UNREACHABLE_PUB_BASELINE`), reusing the job's `RUSTFLAGS`
                           dependency cache.
-  --self-test             Runs unit tests for this script's scanner.
+  --check-file-sizes      Reports hand-written production Rust files exceeding 2,000
+                          production lines (excluding `#[cfg(test)]` modules) or
+                          production functions exceeding 300 lines (matching
+                          `rust/clippy.toml` and `ee/Rust/clippy.toml`).
+  --self-test             Runs unit tests for this script's scanners.
 
 Needs Python 3.8 or later and zero third-party packages.
 """
@@ -25,42 +35,71 @@ import pathlib
 import re
 import subprocess
 import sys
-from typing import List, Sequence, Tuple
+from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
+
+try:
+    import tomllib  # type: ignore[import-not-found]
+except ModuleNotFoundError:  # Python < 3.11
+    tomllib = None  # type: ignore[assignment]
 
 # Library crates that still have pre-existing `unreachable_pub` warnings as of
 # #14410. Shrink this list as each crate's visibility is tightened; new crates
 # and all other workspace crates are checked automatically.
-UNREACHABLE_PUB_BASELINE = frozenset(
+UNREACHABLE_PUB_BASELINE: FrozenSet[str] = frozenset(
     {
-        "oneuptime",
         "ou-ai",
         "ou-app",
-        "ou-base-api",
         "ou-cli",
         "ou-domain-core",
         "ou-domain-incidents",
         "ou-domain-platform",
         "ou-frontend-host",
         "ou-model-hooks",
-        "ou-probe",
         "ou-resource-policy",
         "ou-runbook",
         "ou-security",
-        "ou-security-connectors",
         "ou-telemetry",
-        "ou-workflow",
     }
 )
 
-SKIP_FILE_NAMES = frozenset({"tests.rs", "test_support.rs", "test_pki.rs"})
-SKIP_DIR_NAMES = frozenset({"tests", "benches", "examples"})
+# Crates whose Rust library identifier differs from `dep_name.replace("-", "_")`.
+CRATE_IDENT_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "md-5": ("md5",),
+    "sha-1": ("sha1",),
+    "sha-2": ("sha2",),
+}
+
+# Explicit allowlist for dependencies genuinely needed without a direct Rust
+# path/use reference (e.g. linker/allocator crates or feature-unification-only
+# crates). Keep this list as close to empty as possible.
+IMPLICIT_DEPENDENCY_ALLOWLIST: FrozenSet[Tuple[str, str]] = frozenset()
+
+# Hand-written static data tables intentionally larger than MAX_PROD_FILE_LINES
+# (documented in file headers per #14410).
+STATIC_DATA_FILE_ALLOWLIST: FrozenSet[str] = frozenset(
+    {
+        "rust/crates/ou-domain-platform/src/data_security/exposure/breach_law_table.rs",
+    }
+)
+
+MAX_PROD_FILE_LINES = 2000
+MAX_PROD_FN_LINES = 300
+
+SKIP_FILE_NAMES: FrozenSet[str] = frozenset({"tests.rs", "test_support.rs", "test_pki.rs"})
+SKIP_DIR_NAMES: FrozenSet[str] = frozenset({"tests", "benches", "examples"})
 
 DEAD_CODE_ALLOW_RE = re.compile(
     r"#!?\[\s*(?:cfg_attr\s*\([^]]*,\s*)?allow\s*\([^)]*\bdead_code\b",
     re.DOTALL,
 )
-CFG_TEST_RE = re.compile(r"^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$")
+CFG_TEST_RE = re.compile(
+    r"^\s*#\[\s*cfg\s*\(\s*(?:all\s*\([^)]*\btest\b[^)]*\)|test)\s*\)\s*\]\s*$"
+)
 MOD_DECL_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*")
+FN_DECL_RE = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?"
+    r"(?:unsafe\s+)?(?:extern\s+\"[^\"]*\"\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
 
 
 def repo_root() -> pathlib.Path:
@@ -75,56 +114,42 @@ def is_test_only_path(path: pathlib.Path) -> bool:
     return any(part in SKIP_DIR_NAMES for part in path.parts)
 
 
+LINE_COMMENT_OR_STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"|//.*')
+CRATE_REF_RE = re.compile(
+    r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\s*::"
+    r"|\b(?:use|extern\s+crate)\s+(?:::)?\s*([A-Za-z_][A-Za-z0-9_]*)\b"
+    r"|#!?\[\s*([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+
+
 def strip_line_comment_and_strings(line: str) -> str:
     """Strips `//` comments and double-quoted string contents for brace/attribute scanning."""
-    out: List[str] = []
-    i = 0
-    n = len(line)
-    in_string = False
-    while i < n:
-        ch = line[i]
-        if in_string:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if ch == '"':
-                in_string = False
-                out.append('"')
-            i += 1
-            continue
-        if ch == "/" and i + 1 < n and line[i + 1] == "/":
-            break
-        if ch == '"':
-            in_string = True
-            out.append('"')
-            i += 1
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+    if "//" not in line and '"' not in line:
+        return line
+    return LINE_COMMENT_OR_STRING_RE.sub(
+        lambda m: '""' if m.group(0)[0] == '"' else "",
+        line,
+    )
 
 
-def scan_source_for_dead_code_allows(source: str) -> List[Tuple[int, str]]:
-    """Returns `(line_number, snippet)` for every `allow(...dead_code...)` outside
-    `#[cfg(test)] mod ... { ... }` blocks and comments.
+def split_prod_and_test_lines(source: str) -> Tuple[List[Tuple[int, str]], List[Tuple[int, str]]]:
+    """Splits a Rust source file into `[(lineno, code_without_comments_or_strings)]`
+    for production code vs inline `#[cfg(test)] mod ... { ... }` blocks.
     """
-    lines = source.splitlines()
-    findings: List[Tuple[int, str]] = []
+    prod: List[Tuple[int, str]] = []
+    test: List[Tuple[int, str]] = []
 
     pending_cfg_test = False
     in_cfg_test_mod = False
     cfg_test_brace_depth = 0
     waiting_cfg_test_open_brace = False
 
-    attr_buf = ""
-    attr_start_line = 0
-    attr_bracket_depth = 0
-
-    for lineno, raw_line in enumerate(lines, 1):
+    for lineno, raw_line in enumerate(source.splitlines(), 1):
         code = strip_line_comment_and_strings(raw_line)
         stripped = code.strip()
 
         if in_cfg_test_mod:
+            test.append((lineno, code))
             opens = code.count("{")
             closes = code.count("}")
             if waiting_cfg_test_open_brace:
@@ -135,7 +160,6 @@ def scan_source_for_dead_code_allows(source: str) -> List[Tuple[int, str]]:
                         in_cfg_test_mod = False
                         cfg_test_brace_depth = 0
                 elif ";" in code:
-                    # External `#[cfg(test)] mod tests;` declaration.
                     in_cfg_test_mod = False
                     waiting_cfg_test_open_brace = False
             else:
@@ -147,13 +171,14 @@ def scan_source_for_dead_code_allows(source: str) -> List[Tuple[int, str]]:
 
         if CFG_TEST_RE.match(stripped):
             pending_cfg_test = True
+            test.append((lineno, code))
             continue
 
         if pending_cfg_test:
             if MOD_DECL_RE.match(stripped):
                 pending_cfg_test = False
+                test.append((lineno, code))
                 if ";" in code and "{" not in code:
-                    # External `#[cfg(test)] mod foo;`
                     continue
                 in_cfg_test_mod = True
                 opens = code.count("{")
@@ -169,12 +194,30 @@ def scan_source_for_dead_code_allows(source: str) -> List[Tuple[int, str]]:
                     cfg_test_brace_depth = 0
                 continue
             if stripped == "" or stripped.startswith("#["):
-                # Another attribute on the same `#[cfg(test)]` item; still inspect
-                # attributes below unless it precedes a `mod` block.
-                pass
-            else:
-                pending_cfg_test = False
+                test.append((lineno, code))
+                prod.append((lineno, code))
+                continue
+            pending_cfg_test = False
 
+        prod.append((lineno, code))
+
+    return prod, test
+
+
+def scan_source_for_dead_code_allows(source: str) -> List[Tuple[int, str]]:
+    """Returns `(line_number, snippet)` for every `allow(...dead_code...)` outside
+    `#[cfg(test)] mod ... { ... }` blocks and comments.
+    """
+    lines = source.splitlines()
+    prod_lines, _ = split_prod_and_test_lines(source)
+    findings: List[Tuple[int, str]] = []
+
+    attr_buf = ""
+    attr_start_line = 0
+    attr_bracket_depth = 0
+
+    for lineno, code in prod_lines:
+        raw_line = lines[lineno - 1]
         if attr_bracket_depth > 0:
             attr_buf += "\n" + code
             attr_bracket_depth += code.count("[") - code.count("]")
@@ -226,6 +269,8 @@ def check_dead_code(root: pathlib.Path) -> int:
                     continue
                 checked_files += 1
                 text = rs_file.read_text(encoding="utf-8", errors="replace")
+                if "dead_code" not in text:
+                    continue
                 for lineno, snippet in scan_source_for_dead_code_allows(text):
                     rel = rs_file.relative_to(root).as_posix()
                     violations.append((rel, lineno, snippet))
@@ -254,17 +299,335 @@ def check_dead_code(root: pathlib.Path) -> int:
     return 0
 
 
+def parse_toml_fallback(text: str) -> Dict[str, object]:
+    """Minimal fallback parser for Cargo.toml sections on Python 3.8-3.10 without `tomllib`."""
+    data: Dict[str, object] = {}
+    current_path: Tuple[str, ...] = ()
+    in_array_key: Optional[str] = None
+    array_buf: List[str] = []
+
+    def ensure_table(path: Tuple[str, ...]) -> Dict[str, object]:
+        node = data
+        for part in path:
+            nxt = node.get(part)
+            if not isinstance(nxt, dict):
+                nxt = {}
+                node[part] = nxt
+            node = nxt
+        return node
+
+    for raw in text.splitlines():
+        line = re.sub(r"#.*$", "", raw).strip()
+        if not line:
+            continue
+        if in_array_key is not None:
+            array_buf.append(line)
+            if "]" in line:
+                joined = " ".join(array_buf)
+                ensure_table(current_path)[in_array_key] = re.findall(r'"([^"]+)"', joined)
+                in_array_key = None
+                array_buf = []
+            continue
+        if line.startswith("[["):
+            current_path = ("__array_table__",)
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            header = line[1:-1].strip()
+            parts: List[str] = []
+            buf = ""
+            quote = ""
+            for ch in header:
+                if quote:
+                    if ch == quote:
+                        quote = ""
+                    else:
+                        buf += ch
+                elif ch in ("'", '"'):
+                    quote = ch
+                elif ch == ".":
+                    parts.append(buf.strip())
+                    buf = ""
+                else:
+                    buf += ch
+            if buf.strip():
+                parts.append(buf.strip())
+            current_path = tuple(parts)
+            ensure_table(current_path)
+            continue
+        if "=" not in line or current_path == ("__array_table__",):
+            continue
+        key, val = [s.strip() for s in line.split("=", 1)]
+        if key.endswith(".workspace"):
+            dep_key = key[: -len(".workspace")].strip()
+            ensure_table(current_path)[dep_key] = {"workspace": val == "true"}
+            continue
+        if val.startswith("["):
+            if "]" in val:
+                ensure_table(current_path)[key] = re.findall(r'"([^"]+)"', val)
+            else:
+                in_array_key = key
+                array_buf = [val]
+        elif val.startswith("{"):
+            spec: Dict[str, object] = {}
+            if re.search(r"\bworkspace\s*=\s*true\b", val):
+                spec["workspace"] = True
+            if re.search(r"\boptional\s*=\s*true\b", val):
+                spec["optional"] = True
+            pkg_m = re.search(r'\bpackage\s*=\s*"([^"]+)"', val)
+            if pkg_m:
+                spec["package"] = pkg_m.group(1)
+            ensure_table(current_path)[key] = spec
+        elif val.startswith('"') and val.endswith('"'):
+            ensure_table(current_path)[key] = val[1:-1]
+        else:
+            ensure_table(current_path)[key] = val
+
+    return data
+
+
+def load_toml(path: pathlib.Path) -> Dict[str, object]:
+    text = path.read_text(encoding="utf-8")
+    if tomllib is not None:
+        return tomllib.loads(text)
+    return parse_toml_fallback(text)
+
+
+def crate_idents_for_dependency(dep_key: str, spec: object) -> Tuple[str, ...]:
+    """Returns the Rust crate identifier(s) a Cargo dependency key resolves to."""
+    if isinstance(spec, dict) and isinstance(spec.get("package"), str):
+        # Renamed dependency (`foo = { package = "bar", ... }`): Rust code imports `foo`.
+        return (dep_key.replace("-", "_"),)
+    if dep_key in CRATE_IDENT_ALIASES:
+        return CRATE_IDENT_ALIASES[dep_key]
+    return (dep_key.replace("-", "_"),)
+
+
+def extract_referenced_crate_idents(code: str) -> Set[str]:
+    """Extracts every Rust crate identifier referenced via `ident::`, `use ident`,
+    `extern crate ident`, or `#[ident...]` in a single pass.
+    """
+    idents: Set[str] = set()
+    for m in CRATE_REF_RE.finditer(code):
+        ident = m.group(1) or m.group(2) or m.group(3)
+        if ident:
+            idents.add(ident)
+    return idents
+
+
+def dependency_referenced_in_code(dep_key: str, spec: object, code: str) -> bool:
+    """Checks whether `dep_key` is referenced as a Rust crate path, `use`, `extern crate`,
+    or proc-macro attribute (ignoring comments, string contents, and plain local variable names).
+    """
+    refs = extract_referenced_crate_idents(code)
+    return any(ident in refs for ident in crate_idents_for_dependency(dep_key, spec))
+
+
+def collect_crate_dependencies(
+    cargo: Dict[str, object],
+) -> Tuple[
+    Dict[str, Tuple[str, object]],
+    Dict[str, Tuple[str, object]],
+    Dict[str, Tuple[str, object]],
+    Set[str],
+]:
+    """Returns `(deps, dev_deps, build_deps, workspace_dep_keys_used)` from a parsed crate Cargo.toml."""
+    deps: Dict[str, Tuple[str, object]] = {}
+    dev_deps: Dict[str, Tuple[str, object]] = {}
+    build_deps: Dict[str, Tuple[str, object]] = {}
+    ws_used: Set[str] = set()
+
+    def record(table: object, section: str, dest: Dict[str, Tuple[str, object]]) -> None:
+        if not isinstance(table, dict):
+            return
+        for dep_key, spec in table.items():
+            dest.setdefault(dep_key, (section, spec))
+            if isinstance(spec, dict) and spec.get("workspace") is True:
+                ws_used.add(dep_key)
+
+    record(cargo.get("dependencies"), "dependencies", deps)
+    record(cargo.get("dev-dependencies"), "dev-dependencies", dev_deps)
+    record(cargo.get("build-dependencies"), "build-dependencies", build_deps)
+
+    targets = cargo.get("target")
+    if isinstance(targets, dict):
+        for tgt_name, tgt_val in targets.items():
+            if not isinstance(tgt_val, dict):
+                continue
+            record(tgt_val.get("dependencies"), "target.{}.dependencies".format(tgt_name), deps)
+            record(
+                tgt_val.get("dev-dependencies"),
+                "target.{}.dev-dependencies".format(tgt_name),
+                dev_deps,
+            )
+            record(
+                tgt_val.get("build-dependencies"),
+                "target.{}.build-dependencies".format(tgt_name),
+                build_deps,
+            )
+
+    return deps, dev_deps, build_deps, ws_used
+
+
+def check_unused_deps_in_workspace(ws_dir: pathlib.Path, root: pathlib.Path) -> Tuple[int, List[str]]:
+    """Audits one Cargo workspace (`rust/` or `ee/Rust/`) for unused/test-only/orphaned deps."""
+    ws_cargo = load_toml(ws_dir / "Cargo.toml")
+    workspace = ws_cargo.get("workspace")
+    if not isinstance(workspace, dict):
+        raise RuntimeError("Missing [workspace] in {}".format(ws_dir / "Cargo.toml"))
+    members = workspace.get("members")
+    if not isinstance(members, list):
+        raise RuntimeError("Missing workspace.members in {}".format(ws_dir / "Cargo.toml"))
+
+    ws_deps_table = workspace.get("dependencies")
+    ws_declared_deps: Set[str] = (
+        set(ws_deps_table.keys()) if isinstance(ws_deps_table, dict) else set()
+    )
+    ws_used_deps: Set[str] = set()
+
+    violations: List[str] = []
+    checked_crates = 0
+
+    for rel_member in members:
+        crate_dir = ws_dir / str(rel_member)
+        cargo_path = crate_dir / "Cargo.toml"
+        cargo = load_toml(cargo_path)
+        pkg_table = cargo.get("package")
+        if not isinstance(pkg_table, dict) or not isinstance(pkg_table.get("name"), str):
+            raise RuntimeError("Missing [package].name in {}".format(cargo_path))
+        pkg_name = str(pkg_table["name"])
+        checked_crates += 1
+
+        deps, dev_deps, build_deps, member_ws_used = collect_crate_dependencies(cargo)
+        ws_used_deps.update(member_ws_used)
+
+        prod_chunks: List[str] = []
+        test_chunks: List[str] = []
+        build_chunks: List[str] = []
+
+        build_rs = crate_dir / "build.rs"
+        if build_rs.is_file():
+            build_chunks.append(
+                "\n".join(
+                    strip_line_comment_and_strings(ln)
+                    for ln in build_rs.read_text(encoding="utf-8", errors="replace").splitlines()
+                )
+            )
+
+        src_dir = crate_dir / "src"
+        if src_dir.is_dir():
+            for rs_file in sorted(src_dir.rglob("*.rs")):
+                raw = rs_file.read_text(encoding="utf-8", errors="replace")
+                if is_test_only_path(rs_file):
+                    test_chunks.append(
+                        "\n".join(strip_line_comment_and_strings(ln) for ln in raw.splitlines())
+                    )
+                else:
+                    prod_lines, test_lines = split_prod_and_test_lines(raw)
+                    prod_chunks.append("\n".join(code for _, code in prod_lines))
+                    test_chunks.append("\n".join(code for _, code in test_lines))
+
+        for sub in ("tests", "benches", "examples"):
+            sub_dir = crate_dir / sub
+            if sub_dir.is_dir():
+                for rs_file in sorted(sub_dir.rglob("*.rs")):
+                    raw = rs_file.read_text(encoding="utf-8", errors="replace")
+                    test_chunks.append(
+                        "\n".join(strip_line_comment_and_strings(ln) for ln in raw.splitlines())
+                    )
+
+        prod_refs = extract_referenced_crate_idents("\n".join(prod_chunks))
+        test_refs = extract_referenced_crate_idents("\n".join(test_chunks))
+        all_refs = prod_refs | test_refs
+        build_refs = extract_referenced_crate_idents("\n".join(build_chunks))
+        rel_manifest = cargo_path.relative_to(root).as_posix()
+
+        for dep_key, (section, spec) in sorted(deps.items()):
+            if dep_key == pkg_name or (pkg_name, dep_key) in IMPLICIT_DEPENDENCY_ALLOWLIST:
+                continue
+            idents = crate_idents_for_dependency(dep_key, spec)
+            if not any(ident in all_refs for ident in idents):
+                violations.append(
+                    "{}: [{}] `{}` is unused".format(rel_manifest, section, dep_key)
+                )
+            elif not any(ident in prod_refs for ident in idents):
+                violations.append(
+                    "{}: [{}] `{}` is only used in tests — move it to [dev-dependencies]".format(
+                        rel_manifest, section, dep_key
+                    )
+                )
+
+        for dep_key, (section, spec) in sorted(dev_deps.items()):
+            if dep_key == pkg_name or (pkg_name, dep_key) in IMPLICIT_DEPENDENCY_ALLOWLIST:
+                continue
+            idents = crate_idents_for_dependency(dep_key, spec)
+            if not any(ident in all_refs for ident in idents):
+                violations.append(
+                    "{}: [{}] `{}` is unused".format(rel_manifest, section, dep_key)
+                )
+
+        for dep_key, (section, spec) in sorted(build_deps.items()):
+            if (pkg_name, dep_key) in IMPLICIT_DEPENDENCY_ALLOWLIST:
+                continue
+            idents = crate_idents_for_dependency(dep_key, spec)
+            if not any(ident in build_refs for ident in idents):
+                violations.append(
+                    "{}: [{}] `{}` is unused in build.rs".format(rel_manifest, section, dep_key)
+                )
+
+    rel_ws = (ws_dir / "Cargo.toml").relative_to(root).as_posix()
+    for orphan in sorted(ws_declared_deps - ws_used_deps):
+        violations.append(
+            "{}: [workspace.dependencies] `{}` is not used by any workspace member".format(
+                rel_ws, orphan
+            )
+        )
+
+    return checked_crates, violations
+
+
+def check_unused_deps(root: pathlib.Path) -> int:
+    """Checks `rust/` and `ee/Rust/` (when present) for unused, test-only, or orphaned Cargo deps."""
+    workspaces = [root / "rust"]
+    ee_ws = root / "ee" / "Rust"
+    if (ee_ws / "Cargo.toml").is_file():
+        workspaces.append(ee_ws)
+
+    total_crates = 0
+    all_violations: List[str] = []
+    for ws in workspaces:
+        count, violations = check_unused_deps_in_workspace(ws, root)
+        total_crates += count
+        all_violations.extend(violations)
+
+    if all_violations:
+        print(
+            "FAIL: found {} unused or misplaced Cargo dependency issue(s):".format(
+                len(all_violations)
+            ),
+            file=sys.stderr,
+        )
+        for item in all_violations:
+            print("  " + item, file=sys.stderr)
+        return 1
+
+    print(
+        "ok  0 unused or test-only Cargo dependencies across {} crates ({} workspace(s)).".format(
+            total_crates, len(workspaces)
+        )
+    )
+    return 0
+
+
 def parse_workspace_library_crates(rust_dir: pathlib.Path) -> List[str]:
     """Reads `rust/Cargo.toml` workspace members and returns package names that have a library target."""
-    manifest = (rust_dir / "Cargo.toml").read_text(encoding="utf-8")
-    members_match = re.search(r"members\s*=\s*\[(.*?)\]", manifest, re.DOTALL)
-    if not members_match:
+    ws_cargo = load_toml(rust_dir / "Cargo.toml")
+    workspace = ws_cargo.get("workspace")
+    if not isinstance(workspace, dict) or not isinstance(workspace.get("members"), list):
         raise RuntimeError("Could not parse `workspace.members` from rust/Cargo.toml")
 
-    member_paths = re.findall(r'"([^"]+)"', members_match.group(1))
     lib_crates: List[str] = []
-    for rel_member in member_paths:
-        crate_dir = rust_dir / rel_member
+    for rel_member in workspace["members"]:
+        crate_dir = rust_dir / str(rel_member)
         cargo_toml = crate_dir / "Cargo.toml"
         if not cargo_toml.is_file():
             raise RuntimeError("Workspace member missing Cargo.toml: {}".format(rel_member))
@@ -274,20 +637,17 @@ def parse_workspace_library_crates(rust_dir: pathlib.Path) -> List[str]:
         )
         if not has_lib:
             continue
-        pkg_match = re.search(
-            r'\[package\][^\[]*?\bname\s*=\s*"([^"]+)"',
-            cargo_text,
-            re.DOTALL,
-        )
-        if not pkg_match:
+        cargo = load_toml(cargo_toml)
+        pkg_table = cargo.get("package")
+        if not isinstance(pkg_table, dict) or not isinstance(pkg_table.get("name"), str):
             raise RuntimeError("Could not parse `[package].name` from {}".format(cargo_toml))
-        lib_crates.append(pkg_match.group(1))
+        lib_crates.append(str(pkg_table["name"]))
 
     return sorted(lib_crates)
 
 
 def check_unreachable_pub(root: pathlib.Path) -> int:
-    """Runs `cargo clippy --lib -- -D warnings -D unreachable-pub` on every clean library crate."""
+    """Runs `cargo clippy --lib --no-deps -- -D warnings -D unreachable-pub` on every clean library crate."""
     rust_dir = root / "rust"
     lib_crates = parse_workspace_library_crates(rust_dir)
     lib_crate_set = set(lib_crates)
@@ -334,9 +694,160 @@ def check_unreachable_pub(root: pathlib.Path) -> int:
     return 0
 
 
+def scan_source_file_sizes(
+    source: str,
+    max_file_lines: int = MAX_PROD_FILE_LINES,
+    max_fn_lines: int = MAX_PROD_FN_LINES,
+) -> Tuple[int, List[Tuple[int, str, int]]]:
+    """Returns `(prod_line_count, [(start_line, fn_name, fn_line_count), ...])` for
+    production functions exceeding `max_fn_lines`.
+    """
+    prod_lines, _ = split_prod_and_test_lines(source)
+    prod_count = len(prod_lines)
+
+    long_fns: List[Tuple[int, str, int]] = []
+    # Stack of active functions: (name, start_line, brace_depth_at_entry, waiting_open_brace)
+    active_fns: List[Tuple[str, int, int, bool]] = []
+    brace_depth = 0
+    pending_cfg_test_fn = False
+
+    for lineno, code in prod_lines:
+        stripped = code.strip()
+        if CFG_TEST_RE.match(stripped):
+            pending_cfg_test_fn = True
+            continue
+
+        fn_match = FN_DECL_RE.match(code)
+        if fn_match:
+            fn_name = fn_match.group(1)
+            if pending_cfg_test_fn:
+                pending_cfg_test_fn = False
+            else:
+                # Ignore trait method signatures without bodies (`fn foo();`).
+                opens = code.count("{")
+                closes = code.count("}")
+                if ";" in code and opens == 0:
+                    pass
+                else:
+                    entry_depth = brace_depth
+                    brace_depth += opens - closes
+                    if opens > 0:
+                        if brace_depth <= entry_depth:
+                            fn_len = 1
+                            if fn_len > max_fn_lines:
+                                long_fns.append((lineno, fn_name, fn_len))
+                        else:
+                            active_fns.append((fn_name, lineno, entry_depth, False))
+                    else:
+                        active_fns.append((fn_name, lineno, entry_depth, True))
+                    continue
+        elif stripped != "" and not stripped.startswith("#["):
+            pending_cfg_test_fn = False
+
+        opens = code.count("{")
+        closes = code.count("}")
+        brace_depth += opens - closes
+
+        next_active: List[Tuple[str, int, int, bool]] = []
+        for fn_name, start_line, entry_depth, waiting in active_fns:
+            if waiting:
+                if opens > 0:
+                    if brace_depth <= entry_depth:
+                        fn_len = lineno - start_line + 1
+                        if fn_len > max_fn_lines:
+                            long_fns.append((start_line, fn_name, fn_len))
+                    else:
+                        next_active.append((fn_name, start_line, entry_depth, False))
+                elif ";" in code:
+                    # Multi-line trait signature ending in `;`, no body.
+                    pass
+                else:
+                    next_active.append((fn_name, start_line, entry_depth, True))
+            else:
+                if brace_depth <= entry_depth:
+                    fn_len = lineno - start_line + 1
+                    if fn_len > max_fn_lines:
+                        long_fns.append((start_line, fn_name, fn_len))
+                else:
+                    next_active.append((fn_name, start_line, entry_depth, False))
+        active_fns = next_active
+
+    return prod_count, long_fns
+
+
+def check_file_sizes(root: pathlib.Path) -> int:
+    """Checks hand-written production Rust files against the #14410 2,000-line file
+    and 300-line function ceilings.
+    """
+    scan_roots = [
+        root / "rust" / "crates",
+        root / "rust" / "bins",
+    ]
+    ee_root = root / "ee" / "Rust"
+    if ee_root.is_dir():
+        scan_roots.append(ee_root)
+
+    checked_files = 0
+    oversized_files: List[Tuple[str, int]] = []
+    oversized_fns: List[Tuple[str, int, str, int]] = []
+
+    for base in scan_roots:
+        if not base.is_dir():
+            continue
+        for src_dir in sorted(base.glob("*/src")):
+            if not src_dir.is_dir():
+                continue
+            for rs_file in sorted(src_dir.rglob("*.rs")):
+                if is_test_only_path(rs_file):
+                    continue
+                rel = rs_file.relative_to(root).as_posix()
+                if rel in STATIC_DATA_FILE_ALLOWLIST:
+                    continue
+                text = rs_file.read_text(encoding="utf-8", errors="replace")
+                header = "\n".join(text.splitlines()[:10])
+                if "@generated" in header or "DO NOT EDIT" in header:
+                    continue
+                checked_files += 1
+                prod_lines, long_fns = scan_source_file_sizes(text)
+                if prod_lines > MAX_PROD_FILE_LINES:
+                    oversized_files.append((rel, prod_lines))
+                for start_line, fn_name, fn_len in long_fns:
+                    oversized_fns.append((rel, start_line, fn_name, fn_len))
+
+    if oversized_files or oversized_fns:
+        if oversized_files:
+            print(
+                "FAIL: {} production file(s) exceed {} lines:".format(
+                    len(oversized_files), MAX_PROD_FILE_LINES
+                ),
+                file=sys.stderr,
+            )
+            for rel, count in sorted(oversized_files, key=lambda x: -x[1]):
+                print("  {}: {} prod lines".format(rel, count), file=sys.stderr)
+        if oversized_fns:
+            print(
+                "FAIL: {} production function(s) exceed {} lines:".format(
+                    len(oversized_fns), MAX_PROD_FN_LINES
+                ),
+                file=sys.stderr,
+            )
+            for rel, line, fn_name, count in sorted(oversized_fns, key=lambda x: -x[3]):
+                print("  {}:{}: fn {} ({} lines)".format(rel, line, fn_name, count), file=sys.stderr)
+        return 1
+
+    print(
+        "ok  0 files > {} prod lines and 0 functions > {} lines across {} source files.".format(
+            MAX_PROD_FILE_LINES, MAX_PROD_FN_LINES, checked_files
+        )
+    )
+    return 0
+
+
 def run_self_test() -> int:
-    """Verifies the `dead_code` scanner handles comments, multi-line attributes, and cfg(test)."""
-    cases: Sequence[Tuple[str, str, List[int]]] = [
+    """Runs unit tests for dead_code, unused-deps, TOML fallback, and file/fn size scanners."""
+    total_tests = 0
+
+    dead_code_cases: Sequence[Tuple[str, str, List[int]]] = [
         (
             "single-line allow",
             "#[allow(dead_code)]\nfn unused() {}\n",
@@ -401,17 +912,118 @@ def run_self_test() -> int:
             [2],
         ),
     ]
-    for name, src, expected_lines in cases:
+    for name, src, expected_lines in dead_code_cases:
+        total_tests += 1
         actual_lines = [line for line, _ in scan_source_for_dead_code_allows(src)]
         if actual_lines != expected_lines:
             print(
-                "FAIL self-test {!r}: expected lines {}, got {}".format(
+                "FAIL dead_code self-test {!r}: expected lines {}, got {}".format(
                     name, expected_lines, actual_lines
                 ),
                 file=sys.stderr,
             )
             return 1
-    print("ok  {} self-tests passed.".format(len(cases)))
+
+    dep_cases: Sequence[Tuple[str, str, object, str, bool]] = [
+        ("hyphenated crate via use", "serde-json", {}, "use serde_json::Value;", True),
+        ("md-5 alias resolves to md5", "md-5", {}, "use md5::Digest;", True),
+        (
+            "renamed package uses TOML key",
+            "my-http",
+            {"package": "http"},
+            "use my_http::StatusCode;",
+            True,
+        ),
+        (
+            "local variable name does not count as crate use",
+            "bytes",
+            {},
+            "fn work(bytes: &[u8]) { let _ = bytes.len(); }",
+            False,
+        ),
+        (
+            "comment mentioning crate does not count",
+            "hmac",
+            {},
+            strip_line_comment_and_strings("// uses hmac::Hmac in another crate"),
+            False,
+        ),
+        (
+            "proc-macro attribute counts as crate use",
+            "async-trait",
+            {},
+            "#[async_trait]\nimpl Foo for Bar {}",
+            True,
+        ),
+        (
+            "qualified path counts as crate use",
+            "ou-crypto",
+            {},
+            "let h = ou_crypto::hmac_sha256_hex(k, d);",
+            True,
+        ),
+    ]
+    for name, dep_key, spec, code, expected in dep_cases:
+        total_tests += 1
+        actual = dependency_referenced_in_code(dep_key, spec, code)
+        if actual != expected:
+            print(
+                "FAIL unused_deps self-test {!r}: expected {}, got {}".format(
+                    name, expected, actual
+                ),
+                file=sys.stderr,
+            )
+            return 1
+
+    # Verify fallback TOML parser handles workspace & target dependency sections.
+    total_tests += 1
+    sample_toml = (
+        '[package]\nname = "demo"\n\n'
+        "[dependencies]\n"
+        "bytes.workspace = true\n"
+        'my-http = { package = "http", optional = true }\n'
+        "[target.'cfg(unix)'.dependencies]\n"
+        "libc.workspace = true\n"
+    )
+    parsed = parse_toml_fallback(sample_toml)
+    deps, _, _, ws_used = collect_crate_dependencies(parsed)
+    if set(deps.keys()) != {"bytes", "my-http", "libc"} or ws_used != {"bytes", "libc"}:
+        print(
+            "FAIL fallback TOML self-test: deps={}, ws_used={}".format(
+                sorted(deps.keys()), sorted(ws_used)
+            ),
+            file=sys.stderr,
+        )
+        return 1
+
+    # Verify file-size and function-length scanner excludes #[cfg(test)] mod blocks.
+    total_tests += 1
+    body_ok = "\n".join("    let x = {};".format(i) for i in range(4))
+    body_long = "\n".join("    let x = {};".format(i) for i in range(10))
+    size_src = (
+        "fn short_prod() {\n"
+        + body_ok
+        + '\n    let _ = "}"; // ignored brace\n}\n'
+        + "pub async fn long_prod(\n    arg: u32,\n) {\n"
+        + body_long
+        + "\n}\n"
+        + "#[cfg(test)]\nmod tests {\n    fn huge_test() {\n"
+        + body_long
+        + "\n"
+        + body_long
+        + "\n    }\n}\n"
+    )
+    prod_count, long_fns = scan_source_file_sizes(size_src, max_file_lines=100, max_fn_lines=8)
+    if prod_count != 21 or len(long_fns) != 1 or long_fns[0] != (8, "long_prod", 14):
+        print(
+            "FAIL file_sizes self-test: prod_count={}, long_fns={}".format(
+                prod_count, long_fns
+            ),
+            file=sys.stderr,
+        )
+        return 1
+
+    print("ok  {} self-tests passed.".format(total_tests))
     return 0
 
 
@@ -423,19 +1035,32 @@ def main(argv: Sequence[str]) -> int:
         help="Fail on production `allow(dead_code)` suppressions.",
     )
     parser.add_argument(
+        "--check-unused-deps",
+        action="store_true",
+        help="Fail on unused, test-only, or orphaned Cargo dependencies.",
+    )
+    parser.add_argument(
         "--check-unreachable-pub",
         action="store_true",
-        help="Run `cargo clippy --lib -- -D unreachable-pub` on clean workspace library crates.",
+        help="Run `cargo clippy --lib --no-deps -- -D unreachable-pub` on clean library crates.",
+    )
+    parser.add_argument(
+        "--check-file-sizes",
+        action="store_true",
+        help="Check hand-written production files <= 2,000 lines and functions <= 300 lines.",
     )
     parser.add_argument(
         "--self-test",
         action="store_true",
-        help="Run built-in unit tests for the scanner.",
+        help="Run built-in unit tests for all scanners.",
     )
     args = parser.parse_args(argv)
 
     run_dead_code = args.check_dead_code or (
-        not args.check_unreachable_pub and not args.self_test
+        not args.check_unused_deps
+        and not args.check_unreachable_pub
+        and not args.check_file_sizes
+        and not args.self_test
     )
 
     root = repo_root()
@@ -447,8 +1072,16 @@ def main(argv: Sequence[str]) -> int:
         rc = check_dead_code(root)
         if rc != 0:
             return rc
+    if args.check_unused_deps:
+        rc = check_unused_deps(root)
+        if rc != 0:
+            return rc
     if args.check_unreachable_pub:
         rc = check_unreachable_pub(root)
+        if rc != 0:
+            return rc
+    if args.check_file_sizes:
+        rc = check_file_sizes(root)
         if rc != 0:
             return rc
     return 0

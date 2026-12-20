@@ -49,7 +49,7 @@ pub(crate) struct Retry {
 impl Retry {
     /// Sends `request`, again while `passing` says its answer may pass, and hands back the last
     /// answer with how many times it was asked. `asking` is told of each request.
-    pub async fn send(
+    pub(crate) async fn send(
         &self,
         transport: &dyn ConnectorTransport,
         request: &HttpRequest,

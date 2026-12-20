@@ -25,14 +25,14 @@ const USUAL_TOKEN_SECONDS: f64 = 300.0;
 /// The most of a refusal that is quoted.
 const MAX_QUOTED_LENGTH: usize = 1000;
 /// The step a refused sign-in is named by.
-pub const TOKEN_STEP: &str = "token request";
+pub(crate) const TOKEN_STEP: &str = "token request";
 
 /// The addresses people sign in at: Azure's public cloud, and the US Government's.
-pub const PUBLIC_LOGIN: &str = "https://login.microsoftonline.com";
-pub const GOVERNMENT_LOGIN: &str = "https://login.microsoftonline.us";
+pub(crate) const PUBLIC_LOGIN: &str = "https://login.microsoftonline.com";
+pub(crate) const GOVERNMENT_LOGIN: &str = "https://login.microsoftonline.us";
 
 /// An app registration of a tenant.
-pub struct App {
+pub(crate) struct App {
     pub login_host: &'static str,
     pub tenant_id: String,
     pub client_id: String,
@@ -41,7 +41,7 @@ pub struct App {
 
 /// What Microsoft Entra ID said of a sign-in it refused: its `error`, and the numbers of its
 /// `AADSTS` errors.
-pub struct RefusedSignIn {
+pub(crate) struct RefusedSignIn {
     pub status: u16,
     pub error: String,
     pub codes: Vec<i64>,
@@ -49,21 +49,21 @@ pub struct RefusedSignIn {
 
 impl RefusedSignIn {
     /// Whether it is about the secret: wrong, expired, another app's, or none.
-    pub fn is_of_the_secret(&self) -> bool {
+    pub(crate) fn is_of_the_secret(&self) -> bool {
         self.error == "invalid_client" || self.has(&[7_000_215, 7_000_216])
     }
 
     /// Whether the tenant has no such app.
-    pub fn is_of_the_app(&self) -> bool {
+    pub(crate) fn is_of_the_app(&self) -> bool {
         self.error == "unauthorized_client" || self.has(&[700_016])
     }
 
     /// Whether there is no such tenant.
-    pub fn is_of_the_tenant(&self) -> bool {
+    pub(crate) fn is_of_the_tenant(&self) -> bool {
         self.error == "invalid_tenant" || self.has(&[90_002])
     }
 
-    pub fn has(&self, codes: &[i64]) -> bool {
+    pub(crate) fn has(&self, codes: &[i64]) -> bool {
         codes.iter().any(|code| self.codes.contains(code))
     }
 
@@ -92,11 +92,11 @@ impl RefusedSignIn {
 }
 
 /// What a product says a refused sign-in means.
-pub type SignInHint = fn(&RefusedSignIn) -> &'static str;
+pub(crate) type SignInHint = fn(&RefusedSignIn) -> &'static str;
 
 /// A client of one app registration, for one read or one test: its tokens never outlive the
 /// settings they were given for.
-pub struct MicrosoftClient {
+pub(crate) struct MicrosoftClient {
     /// What its errors are named after: the product it reads.
     product: &'static str,
     app: App,
@@ -139,7 +139,7 @@ fn error_code(response: &HttpResponse) -> Option<String> {
 }
 
 impl MicrosoftClient {
-    pub fn new(
+    pub(crate) fn new(
         product: &'static str,
         app: App,
         hint: SignInHint,
@@ -158,17 +158,17 @@ impl MicrosoftClient {
     }
 
     /// How many requests it sent, those for a token among them.
-    pub fn request_count(&self) -> u64 {
+    pub(crate) fn request_count(&self) -> u64 {
         self.request_count.load(Ordering::Relaxed)
     }
 
     /// The tenant, as an address names it.
-    pub fn tenant(&self) -> String {
+    pub(crate) fn tenant(&self) -> String {
         url::form_urlencoded::byte_serialize(self.app.tenant_id.as_bytes()).collect()
     }
 
     /// A request of its own timeout.
-    pub fn request(&self, method: Method, url: impl Into<String>) -> HttpRequest {
+    pub(crate) fn request(&self, method: Method, url: impl Into<String>) -> HttpRequest {
         HttpRequest::new(method, url, self.timeout)
     }
 
@@ -193,12 +193,17 @@ impl MicrosoftClient {
     }
 
     /// The error `what` happened at `step`.
-    pub fn error(&self, step: &str, what: &str) -> ConnectorError {
+    pub(crate) fn error(&self, step: &str, what: &str) -> ConnectorError {
         ConnectorError::new(format!("{} {step} {what}", self.product))
     }
 
     /// The error a refusal of `step` is, with what it most likely means.
-    pub fn refused(&self, step: &str, response: &HttpResponse, hint: &str) -> ConnectorError {
+    pub(crate) fn refused(
+        &self,
+        step: &str,
+        response: &HttpResponse,
+        hint: &str,
+    ) -> ConnectorError {
         let code = error_code(response);
         let named = code
             .as_deref()
@@ -234,7 +239,7 @@ impl MicrosoftClient {
     /// # Errors
     ///
     /// When Microsoft Entra ID refuses the app, or cannot be asked.
-    pub async fn token(&self, resource: &str) -> Result<String, ConnectorError> {
+    pub(crate) async fn token(&self, resource: &str) -> Result<String, ConnectorError> {
         let held = self.tokens.lock().get(resource).cloned();
         if let Some((token, _)) = held.filter(|(_, until)| Instant::now() < *until) {
             return Ok(token);
@@ -278,7 +283,7 @@ impl MicrosoftClient {
     /// # Errors
     ///
     /// When the app cannot sign in, or no answer came back.
-    pub async fn ask(
+    pub(crate) async fn ask(
         &self,
         step: &str,
         resource: &str,
@@ -304,7 +309,7 @@ impl MicrosoftClient {
     /// # Errors
     ///
     /// When it holds none.
-    pub fn object<'a>(
+    pub(crate) fn object<'a>(
         &self,
         step: &str,
         response: &'a HttpResponse,
@@ -319,7 +324,11 @@ impl MicrosoftClient {
     /// # Errors
     ///
     /// When it has none.
-    pub fn values(&self, step: &str, body: &JsObject) -> Result<Vec<JsObject>, ConnectorError> {
+    pub(crate) fn values(
+        &self,
+        step: &str,
+        body: &JsObject,
+    ) -> Result<Vec<JsObject>, ConnectorError> {
         match body.get("value") {
             Some(JsValue::Array(values)) => Ok(values
                 .iter()
@@ -338,7 +347,12 @@ impl MicrosoftClient {
     /// # Errors
     ///
     /// When it is no address, or leads anywhere else: the token would go there.
-    pub fn followed(&self, step: &str, host: &str, link: &str) -> Result<String, ConnectorError> {
+    pub(crate) fn followed(
+        &self,
+        step: &str,
+        host: &str,
+        link: &str,
+    ) -> Result<String, ConnectorError> {
         let link = Url::parse(link).map_err(|_| self.error(step, "returned an unusable link."))?;
         let stays = Url::parse(host).is_ok_and(|host| host.origin() == link.origin());
         if stays && link.scheme() == "https" {
@@ -355,7 +369,7 @@ impl MicrosoftClient {
 }
 
 /// Whether `text` is a GUID, as Azure writes ids.
-pub fn is_guid(text: &str) -> bool {
+pub(crate) fn is_guid(text: &str) -> bool {
     text.len() == 36
         && text.bytes().enumerate().all(|(index, byte)| match index {
             8 | 13 | 18 | 23 => byte == b'-',
@@ -365,7 +379,7 @@ pub fn is_guid(text: &str) -> bool {
 
 /// Whether `text` can name a tenant: its GUID, or one of its verified domains. Anything else would
 /// only be told by a sign-in that fails.
-pub fn is_tenant(text: &str) -> bool {
+pub(crate) fn is_tenant(text: &str) -> bool {
     (1..=255).contains(&text.len())
         && text.starts_with(|first: char| first.is_ascii_alphanumeric())
         && text

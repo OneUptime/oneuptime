@@ -119,7 +119,7 @@ fn failure_in(line: &JsObject) -> Option<String> {
 
 impl SplunkClient {
     /// A client of the search head at `url`, whose searches are of what `search` selects.
-    pub fn new(
+    pub(super) fn new(
         url: String,
         credentials: Credentials,
         search: String,
@@ -137,12 +137,12 @@ impl SplunkClient {
         }
     }
 
-    pub fn request_count(&self) -> u64 {
+    pub(super) fn request_count(&self) -> u64 {
         self.request_count.load(Ordering::Relaxed)
     }
 
     /// Whether the search head is of before 9.0.
-    pub fn is_old(&self) -> bool {
+    pub(super) fn is_old(&self) -> bool {
         self.is_old.load(Ordering::Relaxed)
     }
 
@@ -193,7 +193,7 @@ impl SplunkClient {
     /// # Errors
     ///
     /// When Splunk refuses them, or cannot be asked.
-    pub async fn context(&self) -> Result<Context, ConnectorError> {
+    pub(super) async fn context(&self) -> Result<Context, ConnectorError> {
         let step = "authentication request";
         let url = format!(
             "{}/services/authentication/current-context?output_mode=json",
@@ -230,7 +230,7 @@ impl SplunkClient {
     /// # Errors
     ///
     /// When Splunk refuses the search, or cannot be asked.
-    pub async fn export(
+    pub(super) async fn export(
         &self,
         window: FetchWindow,
         most: usize,
@@ -255,7 +255,7 @@ impl SplunkClient {
     /// # Errors
     ///
     /// When Splunk refuses the search, or cannot be asked.
-    pub async fn count(&self, window: FetchWindow) -> Result<u64, ConnectorError> {
+    pub(super) async fn count(&self, window: FetchWindow) -> Result<u64, ConnectorError> {
         let step = "count search";
         let search = format!("search {} | stats count", self.search);
         let rows = self.run(step, &search, window).await?;

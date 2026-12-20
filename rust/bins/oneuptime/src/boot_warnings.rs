@@ -11,22 +11,22 @@ use ou_config::{is_shipped_secret_value, js, ConfigWarning, EnvSource};
 
 /// Where the Docker Compose guide shows how to change PostgreSQL's password
 /// (Node's `ChangeDatabasePasswordDocsUrl`).
-pub const CHANGE_DATABASE_PASSWORD_DOCS_URL: &str =
+pub(crate) const CHANGE_DATABASE_PASSWORD_DOCS_URL: &str =
     "https://oneuptime.com/docs/installation/docker-compose#change-the-database-password";
 
 /// Node's `EncryptionSecretWarning`.
-pub const ENCRYPTION_SECRET_WARNING: &str = "ENCRYPTION_SECRET is unset or still one of the placeholder values shipped in this repository (\"secret\", or the \"please-change-this-to-random-value\" that config.example.env sets). Every encrypted database column (integration tokens, SMTP credentials, on-call calendar feed tokens) is protected only by a key that is public in the OneUptime repository. Set ENCRYPTION_SECRET to a long random value in config.env (or the Helm chart) before storing anything sensitive. Once anything is stored, rotate it with npm run rotate-encryption-secret (Docker Compose) or the rotation Job (Kubernetes): changing the value alone makes values encrypted with the old key unreadable. Sign-in and other tokens are not signed with it: until it is set, OneUptime signs them with a random key it generated for this installation and keeps in the database.";
+pub(crate) const ENCRYPTION_SECRET_WARNING: &str = "ENCRYPTION_SECRET is unset or still one of the placeholder values shipped in this repository (\"secret\", or the \"please-change-this-to-random-value\" that config.example.env sets). Every encrypted database column (integration tokens, SMTP credentials, on-call calendar feed tokens) is protected only by a key that is public in the OneUptime repository. Set ENCRYPTION_SECRET to a long random value in config.env (or the Helm chart) before storing anything sensitive. Once anything is stored, rotate it with npm run rotate-encryption-secret (Docker Compose) or the rotation Job (Kubernetes): changing the value alone makes values encrypted with the old key unreadable. Sign-in and other tokens are not signed with it: until it is set, OneUptime signs them with a random key it generated for this installation and keeps in the database.";
 
 /// Node's `ClusterKeyWarning`.
-pub const CLUSTER_KEY_WARNING: &str = "ONEUPTIME_SECRET is unset or still a value shipped in the OneUptime repository (\"secret\", or a \"please-change-this-to-random-value\" placeholder from config.example.env). OneUptime refuses that value from any caller. Its own services call each other with a key this installation derives for itself instead, so nothing needs changing for them. Anything else that calls OneUptime with ONEUPTIME_SECRET needs a long random value: npm start and npm run update put one in config.env for Docker Compose; with Helm, set oneuptimeSecret to one.";
+pub(crate) const CLUSTER_KEY_WARNING: &str = "ONEUPTIME_SECRET is unset or still a value shipped in the OneUptime repository (\"secret\", or a \"please-change-this-to-random-value\" placeholder from config.example.env). OneUptime refuses that value from any caller. Its own services call each other with a key this installation derives for itself instead, so nothing needs changing for them. Anything else that calls OneUptime with ONEUPTIME_SECRET needs a long random value: npm start and npm run update put one in config.env for Docker Compose; with Helm, set oneuptimeSecret to one.";
 
 /// Node's `RegisterProbeKeyWarning`.
-pub const REGISTER_PROBE_KEY_WARNING: &str = "REGISTER_PROBE_KEY is unset or still a value shipped in the OneUptime repository (\"secret\", or a \"please-change-this-to-random-value\" placeholder from config.example.env). OneUptime refuses that value, so no probe can register as a global probe until REGISTER_PROBE_KEY is a long random value, the same on the app and on every global probe. npm start and npm run update put one in config.env for Docker Compose; with Helm, leave registerProbeKey empty to have the chart generate one, or set it to one.";
+pub(crate) const REGISTER_PROBE_KEY_WARNING: &str = "REGISTER_PROBE_KEY is unset or still a value shipped in the OneUptime repository (\"secret\", or a \"please-change-this-to-random-value\" placeholder from config.example.env). OneUptime refuses that value, so no probe can register as a global probe until REGISTER_PROBE_KEY is a long random value, the same on the app and on every global probe. npm start and npm run update put one in config.env for Docker Compose; with Helm, leave registerProbeKey empty to have the chart generate one, or set it to one.";
 
 /// Node's `InboundEmailWebhookSecretWarning`, with its
 /// `InboundEmailSetupDocsUrl`: names the setting and what to set it to, never
 /// a value.
-pub const INBOUND_EMAIL_WEBHOOK_SECRET_WARNING: &str = "INBOUND_EMAIL_DOMAIN is set, but INBOUND_EMAIL_WEBHOOK_SECRET is unset, blank or a placeholder from the OneUptime repository or its docs, so nothing proves an email was delivered by SendGrid. OneUptime refuses every email delivered to the inbound domain until it is set (with 503, which SendGrid retries for up to three days), and none reaches an Incoming Email monitor or a workflow. If the Destination URL in SendGrid's Inbound Parse settings already ends with a long random value of your own, set INBOUND_EMAIL_WEBHOOK_SECRET to that value. Otherwise change that URL first, to end with a new long random value (https://<your OneUptime host>/incoming-email/sendgrid/<the new value>), and then set INBOUND_EMAIL_WEBHOOK_SECRET to the same value, so that SendGrid retries the emails sent in between instead of having them refused for a wrong secret. With Docker Compose, set it in config.env and run npm start; with Helm, set inboundEmail.webhookSecret and upgrade the release. See https://oneuptime.com/docs/self-hosted/sendgrid-inbound-email#configure-oneuptime.";
+pub(crate) const INBOUND_EMAIL_WEBHOOK_SECRET_WARNING: &str = "INBOUND_EMAIL_DOMAIN is set, but INBOUND_EMAIL_WEBHOOK_SECRET is unset, blank or a placeholder from the OneUptime repository or its docs, so nothing proves an email was delivered by SendGrid. OneUptime refuses every email delivered to the inbound domain until it is set (with 503, which SendGrid retries for up to three days), and none reaches an Incoming Email monitor or a workflow. If the Destination URL in SendGrid's Inbound Parse settings already ends with a long random value of your own, set INBOUND_EMAIL_WEBHOOK_SECRET to that value. Otherwise change that URL first, to end with a new long random value (https://<your OneUptime host>/incoming-email/sendgrid/<the new value>), and then set INBOUND_EMAIL_WEBHOOK_SECRET to the same value, so that SendGrid retries the emails sent in between instead of having them refused for a wrong secret. With Docker Compose, set it in config.env and run npm start; with Helm, set inboundEmail.webhookSecret and upgrade the release. See https://oneuptime.com/docs/self-hosted/sendgrid-inbound-email#configure-oneuptime.";
 
 /// Whether incoming email is on (INBOUND_EMAIL_DOMAIN) with no webhook secret
 /// the server may use (Node's `InboundEmailWebhookSecretWarning` condition):
@@ -91,7 +91,7 @@ fn describe_shipped_datastore_passwords(settings: &[&str]) -> Option<String> {
 
 /// What the server says once at its start of the secrets in `env` that still
 /// hold a value the repository ships, in the order Node's app said them.
-pub fn shipped_secret_warnings(env: &EnvSource) -> Vec<ConfigWarning> {
+pub(crate) fn shipped_secret_warnings(env: &EnvSource) -> Vec<ConfigWarning> {
     let warning = |key: &str, message: &str| ConfigWarning {
         key: key.to_string(),
         message: message.to_string(),
@@ -120,7 +120,7 @@ pub fn shipped_secret_warnings(env: &EnvSource) -> Vec<ConfigWarning> {
 }
 
 /// Says [`shipped_secret_warnings`] in the log, each once, as warnings.
-pub fn log_shipped_secret_warnings(env: &EnvSource) {
+pub(crate) fn log_shipped_secret_warnings(env: &EnvSource) {
     for warning in shipped_secret_warnings(env) {
         tracing::warn!(key = warning.key.as_str(), "{}", warning.message);
     }
