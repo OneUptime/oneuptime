@@ -42,12 +42,15 @@ use crate::queues::{QueueName, SCHEDULE_CLAIMED_QUEUES};
 use crate::{JobProcessOutcome, WorkerConfig, WorkerError, WorkerRuntime};
 use chrono::{DateTime, Utc};
 use ou_jobs::ClaimedJob;
+use ou_runtime::app_metrics::database::{
+    observe_queue_job_connections, QueueJobConnectionsSnapshot,
+};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch, Notify, OwnedSemaphorePermit, Semaphore};
@@ -313,7 +316,18 @@ impl WorkerRuntime {
         let counts = Arc::new(Counts::default());
         let global_slots = settings
             .max_concurrent_jobs
-            .map(|cap| Arc::new(Semaphore::new(cap.max(1))));
+            .map(|cap| Arc::new(QueueJobSlots::new(cap.max(1))));
+        let _slots_active = global_slots.as_ref().map(|slots| {
+            let active = Arc::new(AtomicBool::new(true));
+            let reader_slots = Arc::clone(slots);
+            let reader_active = Arc::clone(&active);
+            observe_queue_job_connections(move || {
+                reader_active
+                    .load(Ordering::Acquire)
+                    .then(|| reader_slots.snapshot())
+            });
+            ActiveGuard(active)
+        });
         let (claimed_tx, claimed_rx) = mpsc::unbounded_channel::<(String, Option<DateTime<Utc>>)>();
         let mut tasks = JoinSet::new();
         match self.queue_backend.job_wakeups().await {
@@ -523,7 +537,7 @@ impl WorkerRuntime {
         wake: Arc<Notify>,
         mut stop: Stop,
         counts: Arc<Counts>,
-        global_slots: Option<Arc<Semaphore>>,
+        global_slots: Option<Arc<QueueJobSlots>>,
         claimed_tx: mpsc::UnboundedSender<(String, Option<DateTime<Utc>>)>,
     ) -> Vec<String> {
         let at_once = self.config.concurrency_for(queue).max(1);
@@ -628,7 +642,7 @@ impl WorkerRuntime {
         wake: Arc<Notify>,
         mut stop: Stop,
         counts: Arc<Counts>,
-        global_slots: Option<Arc<Semaphore>>,
+        global_slots: Option<Arc<QueueJobSlots>>,
     ) -> Vec<String> {
         let queue = binding.parent_queue;
         let at_once = self.config.concurrency_for(queue).max(1);
@@ -986,15 +1000,63 @@ impl WorkerRuntime {
 
 /// Acquires a process-wide concurrency permit when `global_slots` is enabled,
 /// returning `None` if shutdown begins before a permit becomes available.
+struct ActiveGuard(Arc<AtomicBool>);
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct QueueJobSlots {
+    semaphore: Arc<Semaphore>,
+    capacity: usize,
+    waiting: AtomicUsize,
+}
+
+struct WaitingSlotGuard<'a>(&'a AtomicUsize);
+
+impl Drop for WaitingSlotGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl QueueJobSlots {
+    fn new(capacity: usize) -> Self {
+        Self {
+            semaphore: Arc::new(Semaphore::new(capacity)),
+            capacity,
+            waiting: AtomicUsize::new(0),
+        }
+    }
+
+    fn snapshot(&self) -> QueueJobConnectionsSnapshot {
+        let running = self
+            .capacity
+            .saturating_sub(self.semaphore.available_permits());
+        let waiting = self.waiting.load(Ordering::Acquire);
+        QueueJobConnectionsSnapshot {
+            running: u64::try_from(running).unwrap_or(u64::MAX),
+            waiting: u64::try_from(waiting).unwrap_or(u64::MAX),
+        }
+    }
+}
+
 async fn acquire_global_slot(
-    global_slots: &Option<Arc<Semaphore>>,
+    global_slots: &Option<Arc<QueueJobSlots>>,
     stop: &mut Stop,
 ) -> Option<Option<OwnedSemaphorePermit>> {
-    let Some(sem) = global_slots else {
+    let Some(slots) = global_slots else {
         return Some(None);
     };
+    if let Ok(permit) = Arc::clone(&slots.semaphore).try_acquire_owned() {
+        return Some(Some(permit));
+    }
+    slots.waiting.fetch_add(1, Ordering::AcqRel);
+    let _waiting = WaitingSlotGuard(&slots.waiting);
     tokio::select! {
-        res = Arc::clone(sem).acquire_owned() => res.ok().map(Some),
+        res = Arc::clone(&slots.semaphore).acquire_owned() => res.ok().map(Some),
         _ = stop.changed() => None,
     }
 }
@@ -1166,4 +1228,87 @@ pub(crate) fn stalled_count(payload: &Value) -> i64 {
         .get("stalledCounter")
         .and_then(Value::as_i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_runtime::app_metrics::database::{
+        QUEUE_JOB_CONNECTIONS_RUNNING, QUEUE_JOB_CONNECTIONS_WAITING,
+    };
+
+    #[tokio::test]
+    async fn queue_job_slots_reports_running_and_waiting_connections() {
+        let slots = Arc::new(QueueJobSlots::new(1));
+        let slots_for_gauge = Arc::clone(&slots);
+        ou_runtime::app_metrics::database::observe_queue_job_connections(move || {
+            Some(slots_for_gauge.snapshot())
+        });
+        let (_stop_tx, mut stop_rx) = watch::channel(None);
+
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_RUNNING.read_now(),
+            vec![(0.0, vec![])]
+        );
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_WAITING.read_now(),
+            vec![(0.0, vec![])]
+        );
+
+        let first = acquire_global_slot(&Some(Arc::clone(&slots)), &mut stop_rx)
+            .await
+            .flatten();
+        assert!(first.is_some());
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_RUNNING.read_now(),
+            vec![(1.0, vec![])]
+        );
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_WAITING.read_now(),
+            vec![(0.0, vec![])]
+        );
+
+        let waiting_slots = Arc::clone(&slots);
+        let mut waiter_stop = stop_rx.clone();
+        let waiter = tokio::spawn(async move {
+            acquire_global_slot(&Some(waiting_slots), &mut waiter_stop)
+                .await
+                .flatten()
+        });
+        tokio::task::yield_now().await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while slots.snapshot().waiting == 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_RUNNING.read_now(),
+            vec![(1.0, vec![])]
+        );
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_WAITING.read_now(),
+            vec![(1.0, vec![])]
+        );
+
+        drop(first);
+        let second = waiter.await.ok().flatten();
+        assert!(second.is_some());
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_RUNNING.read_now(),
+            vec![(1.0, vec![])]
+        );
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_WAITING.read_now(),
+            vec![(0.0, vec![])]
+        );
+
+        drop(second);
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_RUNNING.read_now(),
+            vec![(0.0, vec![])]
+        );
+        assert_eq!(
+            QUEUE_JOB_CONNECTIONS_WAITING.read_now(),
+            vec![(0.0, vec![])]
+        );
+    }
 }

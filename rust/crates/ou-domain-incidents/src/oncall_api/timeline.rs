@@ -1,0 +1,740 @@
+//! `OnCallScheduleTimelineAPI`.
+
+use super::*;
+
+// ============================================================================
+// 7. OnCallScheduleTimelineAPI
+// ============================================================================
+
+/// How far back the timeline reads (`TIMELINE_MAX_PAST_DAYS`).
+pub(super) const TIMELINE_MAX_PAST_DAYS: i64 = 180;
+/// How far ahead the timeline reads (`TIMELINE_MAX_FUTURE_DAYS`).
+pub(super) const TIMELINE_MAX_FUTURE_DAYS: i64 = 365;
+/// The widest window the timeline serves (`TIMELINE_MAX_SPAN_DAYS`).
+pub(super) const TIMELINE_MAX_SPAN_DAYS: i64 = 45;
+/// Default span when `to` is absent (`TIMELINE_DEFAULT_SPAN_DAYS`).
+pub(super) const TIMELINE_DEFAULT_SPAN_DAYS: i64 = 7;
+/// Maximum schedules returned in one timeline response (`TIMELINE_MAX_SCHEDULES`).
+pub(super) const TIMELINE_MAX_SCHEDULES: usize = 250;
+/// Fallback display name when a shift's user has no resolved name or email
+/// (`OnCallCalendarFeedUtil.FALLBACK_USER_NAME`).
+pub(super) const TIMELINE_FALLBACK_USER_NAME: &str = "Unnamed user";
+/// Fallback team name when an owner team row has an empty name (`OnCallScheduleTimelineAPI`).
+pub(super) const TIMELINE_FALLBACK_TEAM_NAME: &str = "Unnamed team";
+
+/// `OnCallDutyPolicySchedule` table permissions (`ModelPermissions`).
+pub(super) const ONCALL_SCHEDULE_MODEL: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE);
+
+/// `OnCallDutyPolicyScheduleLayerUser` table permissions (`ModelPermissions`).
+pub(super) const ONCALL_SCHEDULE_LAYER_USER_MODEL: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE_LAYER_USER);
+
+/// `OnCallDutyPolicyScheduleOwnerTeam` table permissions (`ModelPermissions`).
+pub(super) const ONCALL_SCHEDULE_OWNER_TEAM_MODEL: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE_OWNER_TEAM);
+
+/// `OnCallDutyPolicyUserOverride` table permissions (`ModelPermissions`).
+pub(super) const ONCALL_USER_OVERRIDE_MODEL: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::ON_CALL_DUTY_POLICY_USER_OVERRIDE);
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ScheduleTimelineOverrideJson {
+    original_user_id: String,
+    original_user_name: String,
+    override_starts_at: String,
+    override_ends_at: String,
+    on_call_duty_policy_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_skip: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ScheduleTimelineShiftJson {
+    shift_key: String,
+    user_id: String,
+    user_name: String,
+    start: String,
+    end: String,
+    layer_id: Option<String>,
+    layer_name: Option<String>,
+    #[serde(rename = "override")]
+    override_info: Option<ScheduleTimelineOverrideJson>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ScheduleTimelineIntervalJson {
+    start: String,
+    end: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ScheduleTimelineScheduleJson {
+    schedule_id: String,
+    schedule_name: String,
+    schedule_timezone: Option<String>,
+    owner_team_ids: Vec<String>,
+    is_current_user_on_roster: bool,
+    truncated: bool,
+    shifts: Vec<ScheduleTimelineShiftJson>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    on_call_hours: Option<Vec<ScheduleTimelineIntervalJson>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    off_hours_until: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ScheduleTimelineTeamJson {
+    team_id: String,
+    team_name: String,
+    is_current_user_member: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    team_created_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ScheduleTimelineResponse {
+    from: String,
+    to: String,
+    generated_at: String,
+    truncated: bool,
+    total_schedule_count: usize,
+    schedules_truncated: bool,
+    schedules: Vec<ScheduleTimelineScheduleJson>,
+    teams: Vec<ScheduleTimelineTeamJson>,
+}
+
+/// Formats a UTC timestamp in JavaScript `Date.prototype.toISOString()` format (`.sssZ`).
+pub(super) fn iso_millis(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// Parses URL query parameters, keeping the first occurrence of any repeated key
+/// (matching Express `Array.isArray(raw) ? raw[0] : raw` in `OnCallScheduleTimelineAPI.ts`).
+pub(super) fn parse_first_query_params(raw_query: Option<&str>) -> HashMap<String, String> {
+    let mut params = HashMap::new();
+    if let Some(raw) = raw_query {
+        for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
+            params
+                .entry(key.into_owned())
+                .or_insert_with(|| value.into_owned());
+        }
+    }
+    params
+}
+
+/// Parses an ISO-8601 date/time query parameter (`ScheduleTimelineUtil.readDate`).
+pub(super) fn parse_timeline_date_param(
+    value: Option<&str>,
+    name: &str,
+    required: bool,
+) -> Result<Option<DateTime<Utc>>, DomainError> {
+    let Some(raw) = value.filter(|s| !s.is_empty()) else {
+        if required {
+            return Err(DomainError::BadData(format!("{name} is required.")));
+        }
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(DomainError::BadData(format!(
+            "{name} must be an ISO 8601 date."
+        )));
+    }
+    if let Ok(dt) = trimmed.parse::<DateTime<Utc>>() {
+        return Ok(Some(dt));
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Ok(Some(dt.with_timezone(&Utc)));
+    }
+    if let Ok(naive_dt) = NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f") {
+        return Ok(Some(DateTime::<Utc>::from_naive_utc_and_offset(
+            naive_dt, Utc,
+        )));
+    }
+    if let Some(naive_dt) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+        .ok()
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+    {
+        return Ok(Some(DateTime::<Utc>::from_naive_utc_and_offset(
+            naive_dt, Utc,
+        )));
+    }
+    Err(DomainError::BadData(format!(
+        "{name} must be an ISO 8601 date."
+    )))
+}
+
+/// The window the timeline serves for the one asked (`ScheduleTimelineUtil.clampWindow`): one
+/// too wide or too far away is pulled back in rather than refused - at most 45 days, from 180
+/// days back to 365 ahead - and one wholly outside that range is the one day at its edge.
+pub(super) fn clamp_timeline_window(
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> (DateTime<Utc>, DateTime<Utc>) {
+    let span_cap = from
+        .checked_add_signed(Duration::days(TIMELINE_MAX_SPAN_DAYS))
+        .unwrap_or(DateTime::<Utc>::MAX_UTC);
+    let to = to.min(span_cap);
+    let addressable_from = now - Duration::days(TIMELINE_MAX_PAST_DAYS);
+    let addressable_to = now + Duration::days(TIMELINE_MAX_FUTURE_DAYS);
+    let clamped_from = from.max(addressable_from);
+    let clamped_to = to.min(addressable_to);
+    if clamped_to > clamped_from {
+        (clamped_from, clamped_to)
+    } else if to <= addressable_from {
+        (addressable_from, addressable_from + Duration::days(1))
+    } else {
+        (addressable_to - Duration::days(1), addressable_to)
+    }
+}
+
+/// Validates and clamps the requested `[from, to)` window (`readTimelineWindow`).
+pub(super) fn read_timeline_window(
+    params: &HashMap<String, String>,
+    now: DateTime<Utc>,
+) -> Result<(DateTime<Utc>, DateTime<Utc>), DomainError> {
+    let from = parse_timeline_date_param(params.get("from").map(String::as_str), "from", true)?
+        .ok_or_else(|| DomainError::BadData("from is required.".to_string()))?;
+    let to = match parse_timeline_date_param(params.get("to").map(String::as_str), "to", false)? {
+        Some(dt) => dt,
+        None => from
+            .checked_add_signed(Duration::days(TIMELINE_DEFAULT_SPAN_DAYS))
+            .unwrap_or(DateTime::<Utc>::MAX_UTC),
+    };
+    if to <= from {
+        return Err(DomainError::BadData("to must be after from.".to_string()));
+    }
+    Ok(clamp_timeline_window(from, to, now))
+}
+
+/// Validates the optional `?teamId=` filter (`readTimelineTeamFilter`).
+pub(super) fn read_timeline_team_filter(
+    params: &HashMap<String, String>,
+) -> Result<Option<String>, DomainError> {
+    let Some(raw) = params.get("teamId") else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    parse_uuid(trimmed, "teamId must be a valid id.").map(Some)
+}
+
+/// Midnight UTC at the start of `at`'s calendar day.
+pub(super) fn start_of_utc_day(at: DateTime<Utc>) -> DateTime<Utc> {
+    at.date_naive().and_hms_opt(0, 0, 0).map_or(at, |naive| {
+        DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc)
+    })
+}
+
+/// Widens `[from, to)` to whole UTC days for shift expansion (`ScheduleTimelineUtil.getCacheWindow`),
+/// keeping shift boundaries and `shiftKey`s stable across client timezones.
+pub(super) fn timeline_cache_window(
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> (DateTime<Utc>, DateTime<Utc>) {
+    let window_start = start_of_utc_day(from);
+    let end_day_start = start_of_utc_day(to);
+    let window_end = if to > end_day_start {
+        end_day_start
+            .checked_add_signed(Duration::days(1))
+            .unwrap_or(DateTime::<Utc>::MAX_UTC)
+    } else {
+        end_day_start
+    };
+    (window_start, window_end)
+}
+
+/// Clips on-call hours intervals to `[window_from, window_to)` in chronological order
+/// (`ScheduleTimelineUtil.toTimelineIntervals`).
+pub(super) fn clip_timeline_intervals(
+    intervals: Vec<UtcInterval>,
+    window_from: DateTime<Utc>,
+    window_to: DateTime<Utc>,
+) -> Vec<ScheduleTimelineIntervalJson> {
+    let mut clipped: Vec<UtcInterval> = intervals
+        .into_iter()
+        .filter_map(|(s, e)| {
+            let cs = s.max(window_from);
+            let ce = e.min(window_to);
+            (ce > cs).then_some((cs, ce))
+        })
+        .collect();
+    clipped.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    clipped
+        .into_iter()
+        .map(|(s, e)| ScheduleTimelineIntervalJson {
+            start: iso_millis(s),
+            end: iso_millis(e),
+        })
+        .collect()
+}
+
+/// Checks `BillingPermissions.checkFeatureIsOnPlan(OnCallDutyPolicySchedule, props, Read)`:
+/// working out who is on call over time requires the Growth plan or above (or self-hosted
+/// without billing enabled).
+pub(super) fn check_schedule_timeline_billing_plan(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+) -> Result<(), DomainError> {
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    if props.is_subscription_unpaid {
+        return Err(DomainError::PaymentRequired(
+            SUBSCRIPTION_UNPAID_MESSAGE.to_string(),
+        ));
+    }
+    match props.current_plan {
+        Some(current) if current.satisfies(PlanType::Growth) => Ok(()),
+        Some(_) => Err(DomainError::PaymentRequired(plan_required_message(
+            PlanType::Growth,
+        ))),
+        None if state.is_billing_enabled() => {
+            Err(DomainError::NotAuthorized(PLAN_UNKNOWN_MESSAGE.to_string()))
+        }
+        None => Ok(()),
+    }
+}
+
+/// `CommonAPI.assertCanReadTable`: requires an allow grant from `model`'s read list and no
+/// unlabelled team block on any of them; root and master admins pass.
+pub(super) fn assert_can_read_table(
+    model: &ModelPermissions,
+    props: &InteractionProps,
+    message: &str,
+) -> Result<(), DomainError> {
+    if props.is_root {
+        return Ok(());
+    }
+    assert_can_operate_on_table(model, props, DatabaseRequestType::Read, message)
+        .map_err(DomainError::from)
+}
+
+/// Whether the caller may read user overrides (`canReadUserOverrides`).
+pub(super) fn can_read_user_overrides(props: &InteractionProps) -> bool {
+    assert_can_read_table(&ONCALL_USER_OVERRIDE_MODEL, props, "").is_ok()
+}
+
+pub(super) fn empty_timeline_response(
+    window_from: DateTime<Utc>,
+    window_to: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> ScheduleTimelineResponse {
+    ScheduleTimelineResponse {
+        from: iso_millis(window_from),
+        to: iso_millis(window_to),
+        generated_at: iso_millis(now),
+        truncated: false,
+        total_schedule_count: 0,
+        schedules_truncated: false,
+        schedules: Vec::new(),
+        teams: Vec::new(),
+    }
+}
+
+/// Pre-projection data resolved for one schedule before batching user display name lookups.
+pub(super) struct ResolvedTimelineSchedule {
+    schedule: OnCallScheduleRecord,
+    owner_team_ids: Vec<String>,
+    is_current_user_on_roster: bool,
+    truncated: bool,
+    shifts: Vec<TimelineShift>,
+    layer_names: HashMap<String, String>,
+    on_call_hours: Option<Vec<ScheduleTimelineIntervalJson>>,
+    off_hours_until: Option<String>,
+}
+
+/// Resolves display name for `user_id`, falling back to [`TIMELINE_FALLBACK_USER_NAME`].
+pub(super) fn timeline_user_display_name(
+    user_names: &HashMap<String, String>,
+    user_id: &str,
+) -> String {
+    user_names
+        .get(&user_id.to_lowercase())
+        .filter(|name| !name.trim().is_empty())
+        .cloned()
+        .unwrap_or_else(|| TIMELINE_FALLBACK_USER_NAME.to_string())
+}
+
+pub(super) async fn get_schedule_timeline(
+    State(state): State<Arc<IncidentsDomainState>>,
+    RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
+) -> Result<Response, DomainError> {
+    let props = resolve_auth(&state, &headers).await?;
+    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+
+    // Plan check (`BillingPermissions.checkFeatureIsOnPlan(OnCallDutyPolicySchedule, Read)`).
+    check_schedule_timeline_billing_plan(&state, &props)?;
+
+    // The rosters are layer-user data: reading them takes what reading those takes.
+    assert_can_read_table(
+        &ONCALL_SCHEDULE_LAYER_USER_MODEL,
+        &props,
+        "You do not have permission to read this project's on-call schedule layers.",
+    )?;
+
+    let include_overrides = can_read_user_overrides(&props);
+
+    let now = state.clock.now();
+    let params = parse_first_query_params(raw_query.as_deref());
+    let (window_from, window_to) = read_timeline_window(&params, now)?;
+    let team_filter = read_timeline_team_filter(&params)?;
+
+    // When filtering by `?teamId=`, reading owner-team rows respects the caller's permission
+    // on `OnCallDutyPolicyScheduleOwnerTeam` and short-circuits to an empty timeline when the
+    // team owns no schedules.
+    let candidates: Vec<OnCallScheduleRecord> = if let Some(ref tid) = team_filter {
+        check_model_permissions(
+            &ONCALL_SCHEDULE_OWNER_TEAM_MODEL,
+            &props,
+            DatabaseRequestType::Read,
+        )
+        .map_err(DomainError::from)?;
+        let team_schedules: Vec<OnCallScheduleRecord> = state
+            .oncall_store
+            .list_schedules(&project_id)
+            .await?
+            .into_iter()
+            .filter(|s| s.owner_team_ids.iter().any(|t| t.eq_ignore_ascii_case(tid)))
+            .collect();
+        if team_schedules.is_empty() {
+            return Ok(json_no_cache(&empty_timeline_response(
+                window_from,
+                window_to,
+                now,
+            )));
+        }
+        check_model_permissions(&ONCALL_SCHEDULE_MODEL, &props, DatabaseRequestType::Read)
+            .map_err(DomainError::from)?;
+        team_schedules
+    } else {
+        check_model_permissions(&ONCALL_SCHEDULE_MODEL, &props, DatabaseRequestType::Read)
+            .map_err(DomainError::from)?;
+        state.oncall_store.list_schedules(&project_id).await?
+    };
+
+    if candidates.is_empty() {
+        return Ok(json_no_cache(&empty_timeline_response(
+            window_from,
+            window_to,
+            now,
+        )));
+    }
+
+    let project_teams = state.oncall_store.list_teams(&project_id).await?;
+    let mut caller_teams: HashSet<String> = props
+        .user_team_ids
+        .iter()
+        .map(|t| t.to_lowercase())
+        .collect();
+    for team in &project_teams {
+        if team
+            .member_user_ids
+            .iter()
+            .any(|m| m.eq_ignore_ascii_case(&user_id))
+        {
+            caller_teams.insert(team.id.to_lowercase());
+        }
+    }
+
+    let readable: Vec<OnCallScheduleRecord> = candidates
+        .into_iter()
+        .filter(|s| {
+            schedule_reached_by_access(&props, &project_id, &ONCALL_SCHEDULE_READ, s, &caller_teams)
+        })
+        .collect();
+
+    if readable.is_empty() {
+        return Ok(json_no_cache(&empty_timeline_response(
+            window_from,
+            window_to,
+            now,
+        )));
+    }
+
+    let total_schedule_count = readable.len();
+    let schedules_truncated = total_schedule_count > TIMELINE_MAX_SCHEDULES;
+    let page_schedules: Vec<OnCallScheduleRecord> =
+        readable.into_iter().take(TIMELINE_MAX_SCHEDULES).collect();
+
+    // A caller who can read schedules but not their owner-team rows gets an ungrouped timeline.
+    let can_read_owner_teams = check_model_permissions(
+        &ONCALL_SCHEDULE_OWNER_TEAM_MODEL,
+        &props,
+        DatabaseRequestType::Read,
+    )
+    .is_ok();
+
+    let teams_by_id: HashMap<String, &TeamRecord> = if can_read_owner_teams {
+        project_teams
+            .iter()
+            .map(|t| (t.id.to_lowercase(), t))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+
+    let overrides: Vec<UserOverrideRecord> = if page_schedules.iter().any(|s| !s.layers.is_empty())
+    {
+        state
+            .oncall_store
+            .list_overrides(&project_id)
+            .await?
+            .into_iter()
+            .map(|o| o.record)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let (cache_start, cache_end) = timeline_cache_window(window_from, window_to);
+    let mut used_team_ids: HashSet<String> = HashSet::new();
+    let mut needed_user_ids: BTreeSet<String> = BTreeSet::new();
+    let mut any_truncated = false;
+    let mut resolved_schedules: Vec<ResolvedTimelineSchedule> =
+        Vec::with_capacity(page_schedules.len());
+
+    for schedule in page_schedules {
+        let mut owner_team_ids = Vec::new();
+        if can_read_owner_teams {
+            let mut seen_teams = HashSet::new();
+            for raw_tid in &schedule.owner_team_ids {
+                let key = raw_tid.to_lowercase();
+                if let Some(team) = teams_by_id
+                    .get(&key)
+                    .filter(|_| seen_teams.insert(key.clone()))
+                {
+                    owner_team_ids.push(team.id.clone());
+                    used_team_ids.insert(key);
+                }
+            }
+        }
+
+        let is_current_user_on_roster = schedule.layers.iter().any(|layer| {
+            layer
+                .layer_users
+                .iter()
+                .any(|lu| lu.user_id.eq_ignore_ascii_case(&user_id))
+        });
+
+        let layer_names: HashMap<String, String> = schedule
+            .layers
+            .iter()
+            .map(|l| (l.id.to_lowercase(), l.name.clone()))
+            .collect();
+
+        let layers = state
+            .escalation_engine
+            .build_layer_inputs(&schedule)
+            .await?;
+        let resolved = ScheduleResolution::resolve(
+            &layers,
+            &overrides,
+            None,
+            cache_start,
+            cache_end,
+            SimulationCaps::calendar_feed(),
+        );
+        any_truncated |= resolved.truncated;
+
+        let shifts: Vec<TimelineShift> = group_events_into_timeline_shifts(&resolved.events)
+            .into_iter()
+            .filter(|shift| shift.end > window_from && shift.start < window_to)
+            .collect();
+
+        for shift in &shifts {
+            needed_user_ids.insert(shift.user_id.to_lowercase());
+            if let Some(meta) = include_overrides
+                .then_some(shift.override_meta.as_ref())
+                .flatten()
+            {
+                needed_user_ids.insert(meta.original_user_id.to_lowercase());
+            }
+        }
+
+        let (on_call_hours, off_hours_until) = if schedule.covers_only_active_hours {
+            let raw_hours = schedule_on_call_hours(&layers, cache_start, cache_end);
+            let clipped = clip_timeline_intervals(raw_hours, window_from, window_to);
+            let until = schedule
+                .roster_off_hours_until
+                .filter(|&dt| dt > now)
+                .map(iso_millis);
+            (Some(clipped), until)
+        } else {
+            (None, None)
+        };
+
+        resolved_schedules.push(ResolvedTimelineSchedule {
+            schedule,
+            owner_team_ids,
+            is_current_user_on_roster,
+            truncated: resolved.truncated,
+            shifts,
+            layer_names,
+            on_call_hours,
+            off_hours_until,
+        });
+    }
+
+    let user_names: HashMap<String, String> = if needed_user_ids.is_empty() {
+        HashMap::new()
+    } else {
+        let user_id_list: Vec<String> = needed_user_ids.into_iter().collect();
+        state
+            .oncall_store
+            .resolve_user_display_names(&project_id, &user_id_list)
+            .await?
+    };
+
+    let (schedules_json, teams_json) = serialize_timeline_schedules_and_teams(
+        resolved_schedules,
+        &user_names,
+        include_overrides,
+        used_team_ids,
+        &teams_by_id,
+        &user_id,
+    );
+
+    let returned_count = schedules_json.len();
+    let payload = ScheduleTimelineResponse {
+        from: iso_millis(window_from),
+        to: iso_millis(window_to),
+        generated_at: iso_millis(now),
+        truncated: any_truncated,
+        total_schedule_count: total_schedule_count.max(returned_count),
+        schedules_truncated,
+        schedules: schedules_json,
+        teams: teams_json,
+    };
+
+    Ok(json_no_cache(&payload))
+}
+
+fn serialize_timeline_schedules_and_teams(
+    resolved_schedules: Vec<ResolvedTimelineSchedule>,
+    user_names: &HashMap<String, String>,
+    include_overrides: bool,
+    used_team_ids: HashSet<String>,
+    teams_by_id: &HashMap<String, &TeamRecord>,
+    user_id: &str,
+) -> (
+    Vec<ScheduleTimelineScheduleJson>,
+    Vec<ScheduleTimelineTeamJson>,
+) {
+    let schedules_json: Vec<ScheduleTimelineScheduleJson> = resolved_schedules
+        .into_iter()
+        .map(|item| {
+            let schedule_id = item.schedule.id.clone();
+            let schedule_timezone = item
+                .schedule
+                .timezone
+                .as_deref()
+                .map(str::trim)
+                .filter(|tz| !tz.is_empty())
+                .map(str::to_string);
+
+            let mut shifts_with_sort: Vec<(DateTime<Utc>, ScheduleTimelineShiftJson)> = item
+                .shifts
+                .into_iter()
+                .map(|shift| {
+                    let shift_key = format!("{schedule_id}:{}", shift.start.timestamp());
+                    let layer_name = shift
+                        .layer_id
+                        .as_deref()
+                        .and_then(|lid| item.layer_names.get(&lid.to_lowercase()))
+                        .filter(|name| !name.is_empty())
+                        .cloned();
+                    let override_info = if include_overrides {
+                        shift
+                            .override_meta
+                            .map(|meta| ScheduleTimelineOverrideJson {
+                                original_user_name: timeline_user_display_name(
+                                    user_names,
+                                    &meta.original_user_id,
+                                ),
+                                original_user_id: meta.original_user_id,
+                                override_starts_at: iso_millis(
+                                    meta.override_starts_at.unwrap_or(shift.start),
+                                ),
+                                override_ends_at: iso_millis(
+                                    meta.override_ends_at.unwrap_or(shift.end),
+                                ),
+                                on_call_duty_policy_id: meta.on_call_duty_policy_id,
+                                is_skip: meta.is_skip.then_some(true),
+                            })
+                    } else {
+                        None
+                    };
+                    let start_dt = shift.start;
+                    let json_shift = ScheduleTimelineShiftJson {
+                        shift_key,
+                        user_name: timeline_user_display_name(user_names, &shift.user_id),
+                        user_id: shift.user_id,
+                        start: iso_millis(shift.start),
+                        end: iso_millis(shift.end),
+                        layer_id: shift.layer_id,
+                        layer_name,
+                        override_info,
+                    };
+                    (start_dt, json_shift)
+                })
+                .collect();
+            shifts_with_sort.sort_by_key(|a| a.0);
+            let shifts = shifts_with_sort.into_iter().map(|(_, s)| s).collect();
+
+            ScheduleTimelineScheduleJson {
+                schedule_id,
+                schedule_name: item.schedule.name,
+                schedule_timezone,
+                owner_team_ids: item.owner_team_ids,
+                is_current_user_on_roster: item.is_current_user_on_roster,
+                truncated: item.truncated,
+                shifts,
+                on_call_hours: item.on_call_hours,
+                off_hours_until: item.off_hours_until,
+            }
+        })
+        .collect();
+
+    let mut teams_json: Vec<ScheduleTimelineTeamJson> = used_team_ids
+        .into_iter()
+        .filter_map(|key| teams_by_id.get(&key).copied())
+        .map(|team| {
+            let team_name = if team.name.trim().is_empty() {
+                TIMELINE_FALLBACK_TEAM_NAME.to_string()
+            } else {
+                team.name.clone()
+            };
+            let is_current_user_member = team
+                .member_user_ids
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case(user_id));
+            ScheduleTimelineTeamJson {
+                team_id: team.id.clone(),
+                team_name,
+                is_current_user_member,
+                team_created_at: Some(iso_millis(team.created_at)),
+            }
+        })
+        .collect();
+    teams_json.sort_by(|a, b| {
+        a.team_name
+            .to_lowercase()
+            .cmp(&b.team_name.to_lowercase())
+            .then_with(|| a.team_name.cmp(&b.team_name))
+            .then_with(|| a.team_id.cmp(&b.team_id))
+    });
+
+    (schedules_json, teams_json)
+}

@@ -1,0 +1,9 @@
+//! Consolidated integration tests for `ou-base-api` (#15509).
+
+mod base_api_security_matrix;
+mod markdown_files_pg;
+mod node_error_answers;
+mod notification_method_adds;
+mod pg_auth_node;
+mod record_ownership_node;
+mod unnamed_and_server_columns;

@@ -1,0 +1,35 @@
+//! Consolidated integration tests for `ou-sandbox` (#15509).
+
+mod assignment;
+mod axios;
+mod console;
+mod coverage_saturation;
+mod crypto;
+mod dates;
+mod errors;
+mod es_parity_vmrunner;
+mod globals;
+mod host_api;
+mod json;
+mod large_values;
+mod literals;
+mod memory_accounting;
+mod methods;
+mod numbers;
+mod oneuptime_api;
+mod operators;
+mod parser_hardening;
+mod reference_semantics;
+mod regexp_modifiers;
+mod request_guard;
+mod request_proxy;
+mod result_limits;
+mod runtime_isolation;
+mod sandbox_suite;
+mod statements;
+mod timers;
+mod transport_answers;
+mod value_nesting;
+mod vmrunner_answers;
+mod vmrunner_limits;
+mod wave4_js_parity;

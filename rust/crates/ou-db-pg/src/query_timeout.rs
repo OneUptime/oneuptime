@@ -28,6 +28,8 @@
 //!      rather than returned to the pool, so PostgreSQL automatically rolls back any
 //!      open transaction and no later request ever inherits a wedged or dirty session.
 
+use crate::metrics::PgPoolWaiters;
+use ou_runtime::app_metrics::database::DbPoolRole;
 use parking_lot::Mutex;
 use sqlx::pool::PoolConnection;
 use sqlx::{PgConnection, PgPool, Postgres};
@@ -184,6 +186,8 @@ pub struct CancelOnTimeoutPool {
     idle: Arc<Mutex<VecDeque<CheckedConnection>>>,
     close_watcher_started: Arc<AtomicBool>,
     pid_lookups: Arc<AtomicU64>,
+    waiters: PgPoolWaiters,
+    role: DbPoolRole,
 }
 
 impl fmt::Debug for CancelOnTimeoutPool {
@@ -206,6 +210,8 @@ impl CancelOnTimeoutPool {
             idle: Arc::new(Mutex::new(VecDeque::new())),
             close_watcher_started: Arc::new(AtomicBool::new(false)),
             pid_lookups: Arc::new(AtomicU64::new(0)),
+            waiters: PgPoolWaiters::new(),
+            role: DbPoolRole::Primary,
         }
     }
 
@@ -219,7 +225,17 @@ impl CancelOnTimeoutPool {
             idle: Arc::new(Mutex::new(VecDeque::new())),
             close_watcher_started: Arc::new(AtomicBool::new(false)),
             pid_lookups: Arc::new(AtomicU64::new(0)),
+            waiters: PgPoolWaiters::new(),
+            role: DbPoolRole::Primary,
         }
+    }
+
+    /// Shares `waiters` with the pool gauge observer for `role` so
+    /// `db.client.connection.count{state="pending"}` reflects blocked acquires.
+    pub fn with_waiters(mut self, waiters: PgPoolWaiters, role: DbPoolRole) -> Self {
+        self.waiters = waiters;
+        self.role = role;
+        self
     }
 
     /// Overrides the per-statement query timeout on this wrapper (`None` disables).
@@ -335,7 +351,7 @@ impl CancelOnTimeoutPool {
         if let Some(cached) = self.pop_fresh_idle() {
             return Ok(cached);
         }
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.waiters.acquire(&self.pool, self.role).await?;
         let pid_query =
             sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()").fetch_one(&mut *conn);
         let backend_pid = match self.effective_query_timeout() {
@@ -507,7 +523,7 @@ impl CancelOnTimeoutPool {
         F: for<'c> FnOnce(&'c mut PgConnection) -> PgConnFuture<'c, T>,
     {
         if self.effective_query_timeout().is_none() {
-            let mut conn = self.pool.acquire().await?;
+            let mut conn = self.waiters.acquire(&self.pool, self.role).await?;
             return op(&mut conn).await;
         }
         let mut checked = self.checkout().await?;

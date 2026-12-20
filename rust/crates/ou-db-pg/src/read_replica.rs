@@ -39,12 +39,16 @@
 //! primary's. Without a read replica none of this runs: no mark is written or
 //! read, and no read moves.
 
+use crate::metrics::{record_pg_query_result, PgPoolWaiters};
 use crate::props::InteractionProps;
 use crate::query_timeout::{is_query_read_timeout, CancelOnTimeoutPool, PgConnFuture};
 use crate::service::{PgRow, RealtimeEvent, RealtimeEventEmitter, RealtimeWriteDecision};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::{CacheBackend, CacheError};
+use ou_runtime::app_metrics::database::{
+    self as db_metrics, DbPoolRole, PostgresPoolSnapshot, ReadReplicaOutcome,
+};
 use ou_schema_ir::PgTableDescriptor;
 use parking_lot::Mutex;
 use sqlx::pool::PoolConnection;
@@ -217,13 +221,16 @@ pub struct ReadReplicaStats {
 
 impl ReadReplicaStats {
     fn count(&self, outcome: Outcome) {
-        let counter = match outcome {
-            Outcome::Replica => &self.served,
-            Outcome::RecentWrite => &self.for_writes,
-            Outcome::ReplicaBehind => &self.for_lag,
-            Outcome::MarksUnavailable => &self.for_marks,
+        let (counter, metric_outcome) = match outcome {
+            Outcome::Replica => (&self.served, ReadReplicaOutcome::Replica),
+            Outcome::RecentWrite => (&self.for_writes, ReadReplicaOutcome::PrimaryRecentWrite),
+            Outcome::ReplicaBehind => (&self.for_lag, ReadReplicaOutcome::PrimaryReplicaBehind),
+            Outcome::MarksUnavailable => {
+                (&self.for_marks, ReadReplicaOutcome::PrimaryMarksUnavailable)
+            }
         };
         counter.fetch_add(1, Ordering::Relaxed);
+        db_metrics::record_read_replica_read(metric_outcome);
     }
 
     /// A read the primary served because the replica failed it, for `error`,
@@ -627,17 +634,21 @@ pub struct ReplicaReads {
     pool: PgPool,
     timed: CancelOnTimeoutPool,
     stats: Arc<ReadReplicaStats>,
+    waiters: PgPoolWaiters,
     left_alone_until: Arc<Mutex<Option<Instant>>>,
 }
 
 impl ReplicaReads {
     /// Reads from the replica `pool` connects to, counted in `stats`.
     pub fn new(pool: PgPool, stats: Arc<ReadReplicaStats>) -> Self {
-        let timed = CancelOnTimeoutPool::from_process_default(pool.clone());
+        let waiters = PgPoolWaiters::new();
+        let timed = CancelOnTimeoutPool::from_process_default(pool.clone())
+            .with_waiters(waiters.clone(), DbPoolRole::Replica);
         Self {
             pool,
             timed,
             stats,
+            waiters,
             left_alone_until: Arc::new(Mutex::new(None)),
         }
     }
@@ -651,6 +662,11 @@ impl ReplicaReads {
     /// The replica's pool.
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// Live connection counts (`used`, `idle`, `pending`) for the replica pool.
+    pub fn pool_snapshot(&self) -> PostgresPoolSnapshot {
+        self.waiters.snapshot(&self.pool, DbPoolRole::Replica)
     }
 
     /// Runs a read on the replica when it answers and is caught up (asked on the
@@ -719,7 +735,9 @@ impl ReplicaReads {
                 return Ok(None);
             }
         }
+        let started = Instant::now();
         let (read, read_timed_out) = self.timed.run_on_checked(&mut checked, op).await;
+        record_pg_query_result("SELECT", DbPoolRole::Replica, started.elapsed(), &read);
         if read_timed_out {
             if read.as_ref().is_err_and(is_query_read_timeout) {
                 checked.close_and_drop();
@@ -763,7 +781,7 @@ impl ReplicaReads {
             self.stats.fell_back(None);
             return None;
         }
-        let mut connection = match self.pool.acquire().await {
+        let mut connection = match self.waiters.acquire(&self.pool, DbPoolRole::Replica).await {
             Ok(connection) => connection,
             Err(error) => {
                 self.fell_back(&error);
