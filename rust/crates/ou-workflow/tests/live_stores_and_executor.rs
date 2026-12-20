@@ -27,7 +27,9 @@ use ou_db_pg::{
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_jobs::PgJobQueue;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::messaging_push::TelegramClient;
+use ou_notifications::project_messaging::{MessagingCostConfig, ProjectSendChecks};
 use ou_notifications::voice_sms::TwilioClient;
 use ou_sandbox::{DnsLookup, SandboxError};
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
@@ -1036,8 +1038,6 @@ async fn a_workflow_s_texts_and_calls_are_counted_for_delivery() -> TestResult {
 async fn a_workflow_s_texts_and_calls_are_held_to_its_project_and_paid_for() -> TestResult {
     use ou_cache::{CacheBackend as _, ValkeyCacheBackend};
     use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryLedger, HOUR_MS};
-    use ou_notifications::email_store::PgEmailStore;
-    use ou_notifications::project_messaging::{MessagingCostConfig, ProjectSendChecks};
 
     let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
         return Ok(());
@@ -1197,5 +1197,87 @@ async fn a_workflow_s_texts_and_calls_are_held_to_its_project_and_paid_for() -> 
             ("sms|server|0|sent|".to_string(), 1),
         ]
     );
+    Ok(())
+}
+
+/// Regression (#15935): a billed workflow SMS or call whose configured cost is `0` cents is held
+/// back as Low Balance when the project's balance is `0`, and goes out when balance is positive.
+#[tokio::test]
+async fn a_billed_workflow_sms_or_call_with_zero_cost_is_held_back_on_zero_balance() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let checks = Arc::new(ProjectSendChecks::new(
+        pool.clone(),
+        Arc::new(PgEmailStore::new(service)),
+        true,
+        MessagingCostConfig::default(),
+    ));
+    let (twilio_base, twilio_requests) = start_capture_server(r#"{"sid":"SM99999"}"#).await?;
+    let backend = LiveIntegrationBackend::new()
+        .with_twilio_client(Arc::new(TwilioClient::new(
+            "AC123",
+            "tok",
+            "+15550001111",
+            Some(twilio_base),
+        )))
+        .with_project_send_checks(checks);
+
+    let project_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "isBlocked",
+               "enableSmsNotifications", "enableCallNotifications",
+               "smsOrCallCurrentBalanceInUSDCents", "version")
+           VALUES ($1::uuid, 'Acme', $1, FALSE, TRUE, TRUE, 0, 1)"#,
+    )
+    .bind(&project_id)
+    .execute(&pool)
+    .await?;
+
+    let sms = json_map(json!({ "to": "+15559990000", "message": "Checkout incident" }));
+    let call = json_map(json!({ "to": "+15559990000", "message": "Checkout incident" }));
+
+    let sms_err = backend
+        .execute_integration("send-sms", &project_id, &sms)
+        .await
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    assert!(
+        sms_err.contains("SMS not sent: Cannot send SMS because of low balance."),
+        "{sms_err}"
+    );
+    let call_err = backend
+        .execute_integration("make-call", &project_id, &call)
+        .await
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    assert!(
+        call_err.contains("Call not placed: Cannot make a call because of low balance."),
+        "{call_err}"
+    );
+    assert!(twilio_requests.lock().is_empty());
+
+    // Once the balance is positive, zero-cost workflow messages go out and keep balance unchanged.
+    sqlx::query(
+        r#"UPDATE "Project" SET "smsOrCallCurrentBalanceInUSDCents" = 1 WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&project_id)
+    .execute(&pool)
+    .await?;
+    let sent = backend
+        .execute_integration("send-sms", &project_id, &sms)
+        .await?;
+    assert_eq!(sent["sid"], "SM99999");
+    let called = backend
+        .execute_integration("make-call", &project_id, &call)
+        .await?;
+    assert_eq!(called["sid"], "SM99999");
+    assert_eq!(twilio_requests.lock().len(), 2);
     Ok(())
 }

@@ -1263,6 +1263,396 @@ async fn a_block_is_checked_before_it_is_made_as_the_block_would_be_told() -> Te
     Ok(())
 }
 
+/// A connection of `project` to `provider`, with `config` and its blocking settings and status.
+async fn seed_connection(
+    pool: &PgPool,
+    project: Uuid,
+    (name, provider): (&str, &str),
+    config: Value,
+    (blocking_settings, blocking_status): (Value, Value),
+) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityEventConnection" ("_id", "version", "projectId", "name", "provider",
+               "config", "secrets", "blockingSettings", "blockingStatus", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, $5, '{}', $6, $7, NOW(), NOW())"#,
+    )
+    .bind(id)
+    .bind(project)
+    .bind(name)
+    .bind(provider)
+    .bind(config)
+    .bind(blocking_settings)
+    .bind(blocking_status)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// A project that enforces its blocklist at Cloudflare, an AWS WAF web ACL, a feed of IPv4,
+/// Microsoft Defender and CrowdStrike Falcon; a Defender connection with blocking off and a WAF
+/// whose connection is gone enforce nothing.
+async fn seed_destinations(pool: &PgPool, project: Uuid) -> TestResult<(Uuid, Uuid)> {
+    let cloudflare = seed_connection(
+        pool,
+        project,
+        ("Edge", "cloudflare"),
+        json!({}),
+        (
+            json!({ "isEnabled": true, "zoneIds": [] }),
+            json!({
+                "checkedAt": "2026-12-19T08:00:00.000Z",
+                "accountId": "a",
+                "plan": "pro",
+                "actions": [{ "action": "Block", "choice": { "mechanism": "Lists" }, "isInPlace": true }],
+                "zones": [],
+                "usage": { "items": 0, "limit": 10000 },
+            }),
+        ),
+    )
+    .await?;
+    let defender = seed_connection(
+        pool,
+        project,
+        ("Defender prod", "microsoft-defender-xdr"),
+        json!({ "blockIndicators": true }),
+        (Value::Null, Value::Null),
+    )
+    .await?;
+    seed_connection(
+        pool,
+        project,
+        ("Defender alerts", "microsoft-defender-xdr"),
+        json!({ "blockIndicators": false }),
+        (Value::Null, Value::Null),
+    )
+    .await?;
+    seed_connection(
+        pool,
+        project,
+        ("Falcon", "crowdstrike-falcon"),
+        json!({ "blockIndicators": true }),
+        (Value::Null, Value::Null),
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlocklistFeed" ("_id", "version", "projectId", "name", "family", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Edge firewall', 'IPv4', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .execute(pool)
+    .await?;
+    // A web ACL's row keeps its connection (the foreign key deletes it with a deleted connection),
+    // so a connection that is gone is one deleted softly: reads leave it out, as Node's did.
+    let (cloud, gone) = (Uuid::new_v4(), Uuid::new_v4());
+    for (connection, name, deleted_at) in [
+        (cloud, "AWS prod", None),
+        (gone, "AWS old", Some(Utc::now())),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "secrets", "createdAt", "updatedAt", "deletedAt")
+               VALUES ($1, 1, $2, $3, 'aws', '{}', NOW(), NOW(), $4)"#,
+        )
+        .bind(connection)
+        .bind(project)
+        .bind(name)
+        .bind(deleted_at)
+        .execute(pool)
+        .await?;
+    }
+    for (connection, name) in [(cloud, "prod-alb"), (gone, "gone")] {
+        sqlx::query(
+            r#"INSERT INTO "SecurityBlockCloudWaf" ("_id", "version", "projectId", "cloudConnectionId",
+                   "cloudProvider", "wafId", "name", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'aws', $4, $5, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(connection)
+        .bind(format!(
+            "arn:aws:wafv2:us-east-1:123456789012:regional/webacl/{name}/a1b2c3d4-5678-90ab-cdef-111111111111"
+        ))
+        .bind(name)
+        .execute(pool)
+        .await?;
+    }
+    Ok((cloudflare, defender))
+}
+
+#[tokio::test]
+async fn the_blocklist_page_is_told_where_the_blocklist_is_enforced_and_what_each_place_holds(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool, "", false).await?;
+    let project_id = Uuid::parse_str(&project)?;
+    let (cloudflare, defender) = seed_destinations(&pool, project_id).await?;
+    let state = pg_state(&pool);
+    let path = "/api/security-block/destinations";
+    let answered = ask(&state, (&project, "SecurityViewer"), path, json!({})).await?;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.text()?);
+    let body: Value = answered.json()?;
+    assert_eq!(body["cannotTell"], false);
+    let destinations = body["destinations"].as_array().ok_or("destinations")?;
+    let names: Vec<&str> = destinations
+        .iter()
+        .filter_map(|destination| destination["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Cloudflare",
+            "AWS WAF (prod-alb)",
+            "Edge firewall",
+            "Microsoft Defender",
+            "CrowdStrike Falcon"
+        ]
+    );
+    assert_eq!(
+        destinations[0],
+        json!({
+            "key": format!("Cloudflare:{cloudflare}"),
+            "name": "Cloudflare",
+            "provider": "Cloudflare",
+            "enforcesOnEveryMachine": false,
+            "blocks": ["IpAddress", "IpRange", "Asn"],
+            "quarantinesFiles": false,
+            "canChallenge": true,
+        })
+    );
+    assert_eq!(destinations[1]["provider"], "AwsWaf");
+    assert_eq!(destinations[1]["blocks"], json!(["IpAddress", "IpRange"]));
+    assert_eq!(destinations[2]["provider"], "Feed");
+    assert_eq!(destinations[2]["canChallenge"], false);
+    assert_eq!(
+        destinations[3],
+        json!({
+            "key": format!("MicrosoftDefender:{defender}"),
+            "name": "Microsoft Defender",
+            "provider": "MicrosoftDefender",
+            "enforcesOnEveryMachine": true,
+            "blocks": ["IpAddress", "Domain", "Url", "FileSha256", "FileSha1", "FileMd5"],
+            "quarantinesFiles": true,
+            "canChallenge": false,
+        })
+    );
+    assert_eq!(destinations[4]["blocks"], json!(["FileSha256", "FileMd5"]));
+
+    // One who may not read the blocklist is refused in Node's words.
+    let refused = ask(&state, (&project, "StatusPageAdmin"), path, json!({})).await?;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.text()?
+    );
+    assert_eq!(
+        refused.json()?["error"],
+        "Reading where the blocklist is enforced takes a role that can read the blocklist."
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cases_plan_reads_the_blocks_in_force_on_its_values_and_where_each_holds() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool, "", false).await?;
+    let project_id = Uuid::parse_str(&project)?;
+    let (cloudflare, _) = seed_destinations(&pool, project_id).await?;
+    let block = Uuid::new_v4();
+    for (id, value, expires) in [
+        (block, "198.51.100.7", "NOW() + INTERVAL '1 hour'"),
+        (Uuid::new_v4(), "198.51.100.8", "NOW() - INTERVAL '1 hour'"),
+    ] {
+        let sql = format!(
+            r#"INSERT INTO "SecurityBlock" ("_id", "version", "projectId", "indicatorType", "value",
+                   "action", "state", "reach", "expiresAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'IpAddress', $3, 'Block', 'Active', 'Edge', {expires}, NOW(), NOW())"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(id)
+            .bind(project_id)
+            .bind(value)
+            .execute(&pool)
+            .await?;
+    }
+    for (name, state, confirmed) in [
+        ("Cloudflare", "Applied", "NOW()"),
+        ("Edge firewall", "Pending", "NULL"),
+        ("AWS WAF (prod-alb)", "Applied", "NOW() - INTERVAL '1 hour'"),
+    ] {
+        let sql = format!(
+            r#"INSERT INTO "SecurityBlockEnforcement" ("_id", "version", "projectId", "securityBlockId",
+                   "destinationKey", "provider", "destinationName", "state", "lastConfirmedAt",
+                   "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, 'Test', $5, $6, {confirmed}, NOW(), NOW())"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(block)
+            .bind(format!("key:{name}"))
+            .bind(name)
+            .bind(state)
+            .execute(&pool)
+            .await?;
+    }
+    let state = pg_state(&pool);
+    let answered = ask(
+        &state,
+        (&project, "SecurityMember"),
+        "/api/security-block/for-values",
+        json!({ "values": [" 198.51.100.7 ", "198.51.100.8", "evil.example", 42] }),
+    )
+    .await?;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.text()?);
+    let body: Value = answered.json()?;
+    // Only where a destination holds it now: the WAF's confirmation is an hour old.
+    assert_eq!(
+        body["blocks"],
+        json!([{ "value": "198.51.100.7", "reach": "Edge", "action": "Block", "enforcedAt": ["Cloudflare"] }])
+    );
+    let holders = body["holders"].as_array().ok_or("holders")?;
+    assert_eq!(holders.len(), 5);
+    assert_eq!(holders[0]["connectionId"], cloudflare.to_string());
+    assert_eq!(holders[1].get("connectionId"), None);
+    assert_eq!(body["cannotTell"], false);
+    Ok(())
+}
+
+/// A block of `value` of `project`, made `days_ago`, in `state`, for `case` when given.
+async fn seed_block(
+    pool: &PgPool,
+    project: Uuid,
+    (kind, value, state): (&str, &str, &str),
+    days_ago: i32,
+    case: Option<Uuid>,
+) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlock" ("_id", "version", "projectId", "indicatorType", "value",
+               "action", "state", "source", "reach", "securityCaseId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, 'Block', $5, 'Person', 'Edge', $6,
+                   NOW() - make_interval(days => $7), NOW())"#,
+    )
+    .bind(id)
+    .bind(project)
+    .bind(kind)
+    .bind(value)
+    .bind(state)
+    .bind(case)
+    .bind(days_ago)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn a_case_is_told_which_of_its_addresses_were_blocked_before_it_opened() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool, "", false).await?;
+    let project_id = Uuid::parse_str(&project)?;
+    let case = seed_case(&pool, project_id).await?;
+    // The case opened a day ago.
+    sqlx::query(
+        r#"UPDATE "SecurityCase" SET "createdAt" = NOW() - INTERVAL '1 day' WHERE "_id" = $1"#,
+    )
+    .bind(case)
+    .execute(&pool)
+    .await?;
+    let earlier = seed_block(
+        &pool,
+        project_id,
+        ("IpAddress", "198.51.100.7", "Expired"),
+        3,
+        None,
+    )
+    .await?;
+    seed_block(
+        &pool,
+        project_id,
+        ("IpAddress", "198.51.100.7", "Lifted"),
+        2,
+        None,
+    )
+    .await?;
+    seed_block(
+        &pool,
+        project_id,
+        ("IpRange", "198.51.100.0/24", "Expired"),
+        5,
+        None,
+    )
+    .await?;
+    seed_block(
+        &pool,
+        project_id,
+        ("IpAddress", "198.51.100.7", "Expired"),
+        40,
+        None,
+    )
+    .await?;
+    // The case's own block is no sign the address came back.
+    seed_block(
+        &pool,
+        project_id,
+        ("IpAddress", "198.51.100.7", "Active"),
+        0,
+        Some(case),
+    )
+    .await?;
+    let state = pg_state(&pool);
+    let path = "/api/security-block/repeat-offenders";
+    let answered = ask(
+        &state,
+        (&project, "SecurityViewer"),
+        path,
+        json!({ "values": ["198.51.100.7", "203.0.113.5"], "securityCaseId": case.to_string() }),
+    )
+    .await?;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.text()?);
+    let body: Value = answered.json()?;
+    let offenders = body["offenders"].as_array().ok_or("offenders")?;
+    assert_eq!(offenders.len(), 1, "{body}");
+    assert_eq!(offenders[0]["value"], "198.51.100.7");
+    assert_eq!(offenders[0]["offenceCount"], 2);
+    assert_eq!(offenders[0]["suggestedDuration"], "SevenDays");
+    assert_eq!(offenders[0]["last"]["value"], "198.51.100.7");
+    assert_eq!(offenders[0]["last"]["action"], "Block");
+    assert_eq!(offenders[0]["last"]["securityCaseId"], Value::Null);
+    let _ = earlier;
+
+    // Without a case: before now, its own block counted too.
+    let body: Value = ask(
+        &state,
+        (&project, "SecurityViewer"),
+        path,
+        json!({ "values": ["198.51.100.7"] }),
+    )
+    .await?
+    .json()?;
+    assert_eq!(body["offenders"][0]["offenceCount"], 3);
+
+    // A case that is not the project's is not found; an id that is none is refused.
+    let missing = ask(
+        &state,
+        (&project, "SecurityViewer"),
+        path,
+        json!({ "values": ["198.51.100.7"], "securityCaseId": Uuid::new_v4().to_string() }),
+    )
+    .await?;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.text()?);
+    let bad = ask(
+        &state,
+        (&project, "SecurityViewer"),
+        path,
+        json!({ "values": ["198.51.100.7"], "securityCaseId": "case-1" }),
+    )
+    .await?;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{}", bad.text()?);
+    Ok(())
+}
+
 /// A project with an incident on the host web-1 ("Web 1"), the Docker host docker-2 and the
 /// cluster prod-eu ("Prod"), and its security cases: one that declared the incident, closed since;
 /// open ones naming web-1 (in another case), prod-eu, or nothing the incident affects; a closed
@@ -1591,6 +1981,242 @@ async fn a_case_s_entities_are_told_how_active_they_were_in_the_events_the_reade
         StatusCode::UNPROCESSABLE_ENTITY,
         "{}",
         member.text()?
+    );
+    Ok(())
+}
+
+/// An automatic response policy's action on `value`, made `minutes_ago`.
+async fn seed_action(
+    pool: &PgPool,
+    (project, policy): (Uuid, Uuid),
+    (value, outcome, is_trial_run): (&str, &str, bool),
+    minutes_ago: i32,
+    time_to_block: Option<i32>,
+) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "SecurityAutomaticResponseAction" ("_id", "version", "projectId",
+               "securityAutomaticResponsePolicyId", "value", "outcome", "isTrialRun", "appliedAt",
+               "timeToBlockInSeconds", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, $5, $6,
+                   CASE WHEN $7::integer IS NULL THEN NULL ELSE NOW() - make_interval(mins => $8) END,
+                   $7, NOW() - make_interval(mins => $8), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(policy)
+    .bind(value)
+    .bind(outcome)
+    .bind(is_trial_run)
+    .bind(time_to_block)
+    .bind(minutes_ago)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_automatic_response_page_reads_each_policy_what_it_did_and_where_it_blocks(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool, "", false).await?;
+    let project_id = Uuid::parse_str(&project)?;
+    seed_destinations(&pool, project_id).await?;
+    // The project's own copy of a library rule Password Guessing acts on, in real time.
+    let rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DetectionRule" ("_id", "version", "projectId", "name", "sigmaRuleYaml",
+               "isEnabled", "isRealTime", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Our brute force rule', 'title: x
+id: acf2a37e-301a-46de-87c7-d4343f3a8445
+', TRUE, TRUE, NOW(), NOW())"#,
+    )
+    .bind(rule)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    // Password Guessing in its trial run, two days in; a policy of the project's own, on.
+    let ana = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug", "name", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'Ana', NOW(), NOW())"#,
+    )
+    .bind(ana)
+    .bind(format!("ana-{ana}@example.com"))
+    .bind(format!("ana-{ana}"))
+    .execute(&pool)
+    .await?;
+    let guessing = Uuid::new_v4();
+    let own = Uuid::new_v4();
+    for (id, kind, name, mode, ago, turned_on_by) in [
+        (
+            guessing,
+            "PasswordGuessing",
+            "Password Guessing",
+            "TrialRun",
+            3,
+            None,
+        ),
+        (own, "Custom", "Admin probes", "On", 5, Some(ana)),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "SecurityAutomaticResponsePolicy" ("_id", "version", "projectId", "kind",
+                   "name", "mode", "matchConditions", "trialStartedAt", "trialEndsAt",
+                   "turnedOnByUserId", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, $5, '{"mitreTechniques": ["t1110", "nope"]}',
+                       NOW() - INTERVAL '2 days', NOW() + INTERVAL '5 days', $6,
+                       NOW() - make_interval(days => $7), NOW())"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(kind)
+        .bind(name)
+        .bind(mode)
+        .bind(turned_on_by)
+        .bind(ago)
+        .execute(&pool)
+        .await?;
+    }
+    seed_action(
+        &pool,
+        (project_id, guessing),
+        ("198.51.100.7", "Blocked", true),
+        60,
+        None,
+    )
+    .await?;
+    seed_action(
+        &pool,
+        (project_id, guessing),
+        ("198.51.100.8", "SparedSignedIn", true),
+        60,
+        None,
+    )
+    .await?;
+    seed_action(
+        &pool,
+        (project_id, own),
+        ("198.51.100.9", "Blocked", false),
+        10,
+        Some(42),
+    )
+    .await?;
+    seed_action(
+        &pool,
+        (project_id, own),
+        ("10.0.0.1", "SparedProtected", false),
+        10,
+        None,
+    )
+    .await?;
+
+    let state = pg_state(&pool);
+    let path = "/api/security-automatic-response-policy/overview";
+    let answered = ask(&state, (&project, "ProjectOwner"), path, json!({})).await?;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.text()?);
+    let body: Value = answered.json()?;
+    let policies = body["policies"].as_array().ok_or("policies")?;
+    let kinds: Vec<&str> = policies
+        .iter()
+        .filter_map(|policy| policy["kind"].as_str())
+        .collect();
+    // The ready ones first, made Off the first time they are read; then the project's own.
+    assert_eq!(
+        kinds,
+        [
+            "Scanners",
+            "PasswordGuessing",
+            "KnownBadAddresses",
+            "Custom"
+        ]
+    );
+    assert_eq!(policies[0]["mode"], "Off");
+    assert_eq!(policies[0]["trialState"], "NotStarted");
+    assert_eq!(
+        policies[0]["description"],
+        "Challenges an address that probes your app for weaknesses, such as /.env, /wp-admin or path traversal, while every request it sent was turned away."
+    );
+    assert_eq!(policies[0]["rules"].as_array().map(Vec::len), Some(5));
+    let made: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "SecurityAutomaticResponsePolicy" WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(made, 4);
+
+    let guessing_json = &policies[1];
+    assert_eq!(guessing_json["_id"], guessing.to_string());
+    assert_eq!(guessing_json["trialState"], "Running");
+    assert_eq!(guessing_json["trialDaysLeft"], 5);
+    assert_eq!(guessing_json["trialSummary"]["wouldActOn"], 1);
+    assert_eq!(guessing_json["trialSummary"]["sparedSignedIn"], 1);
+    assert_eq!(
+        guessing_json["matchConditions"]["mitreTechniques"],
+        json!(["T1110"])
+    );
+    assert_eq!(
+        guessing_json["rules"][0],
+        json!({
+            "libraryRuleId": "acf2a37e-301a-46de-87c7-d4343f3a8445",
+            "title": "Our brute force rule",
+            "detectionRuleId": rule.to_string(),
+            "state": "RealTime",
+        })
+    );
+    assert_eq!(guessing_json["rules"][1]["state"], "Missing");
+
+    let own_json = &policies[3];
+    assert_eq!(own_json["turnedOnBy"], "Ana");
+    assert_eq!(own_json["trialState"], "Skipped");
+    assert_eq!(own_json["lastWeek"], json!({ "acted": 1, "spared": 1 }));
+    assert_eq!(own_json["timeToBlock"]["count"], 1);
+    assert_eq!(own_json["timeToBlock"]["p50InSeconds"], 42);
+    assert_eq!(
+        own_json["timeToBlock"]["days"].as_array().map(Vec::len),
+        Some(30)
+    );
+    assert_eq!(own_json["rules"], json!([]));
+
+    // Where a policy's blocks are enforced: an endpoint product holds an address only when it is
+    // blocked everywhere, which a policy never asks.
+    let destinations: Vec<&str> = body["destinations"]
+        .as_array()
+        .ok_or("destinations")?
+        .iter()
+        .filter_map(|destination| destination["name"].as_str())
+        .collect();
+    assert_eq!(
+        destinations,
+        ["Cloudflare", "AWS WAF (prod-alb)", "Edge firewall"]
+    );
+    assert_eq!(body["destinations"][0]["canChallenge"], true);
+    assert_eq!(body["destinations"][2]["canChallenge"], false);
+    assert_eq!(body["destinationsCannotTell"], false);
+    assert_eq!(body["blocksThisHour"], 1);
+    assert_eq!(body["maxBlocksPerHour"], 50);
+    assert_eq!(body["pagedThisHour"], false);
+
+    // Read again, the ready policies are not made twice.
+    ask(&state, (&project, "ProjectOwner"), path, json!({})).await?;
+    let made: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "SecurityAutomaticResponsePolicy" WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(made, 4);
+
+    // One who may not read the policies is refused in Node's words.
+    let refused = ask(&state, (&project, "StatusPageAdmin"), path, json!({})).await?;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.text()?
+    );
+    assert_eq!(
+        refused.json()?["error"],
+        "Reading automatic response policies takes a role that can read playbooks."
     );
     Ok(())
 }

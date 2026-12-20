@@ -37,6 +37,15 @@ pub const ROWS_REFUSED: &str = "rowsRefused";
 /// Where a writer takes inserts (`TELEMETRY_WRITER_INSERT_ROUTE`).
 pub const TELEMETRY_WRITER_INSERT_ROUTE: &str = "/telemetry-writer/insert";
 
+/// Where a replica takes the rows another hands it as it stops, into its own write-ahead log
+/// (#14872): the insert route inserts into ClickHouse before it answers, so it takes nothing
+/// while ClickHouse is away, which is when a stopping replica has rows left.
+pub const TELEMETRY_WAL_HANDOFF_ROUTE: &str = "/telemetry-writer/handoff";
+
+/// The header a handoff names the process that sends it with, so that a replica refuses the
+/// rows it would hand itself as it stops.
+pub const TELEMETRY_WAL_HANDOFF_FROM_HEADER: &str = "x-oneuptime-handoff-from";
+
 /// How long one post may take by default: the writer holds it until ClickHouse
 /// took the rows.
 const DEFAULT_REQUEST_TIMEOUT_MS: i64 = 90_000;
@@ -70,7 +79,22 @@ pub struct TelemetryWriterSettings {
 impl TelemetryWriterSettings {
     /// The settings `env` gives, when `TELEMETRY_WRITER_URL` names writers.
     pub fn from_env(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Option<Self> {
-        let url = env.get_non_empty("TELEMETRY_WRITER_URL")?;
+        Self::from_env_at("TELEMETRY_WRITER_URL", env, warnings)
+    }
+
+    /// The settings a replica hands what its log holds with as it stops, when
+    /// `TELEMETRY_WAL_HANDOFF_URL` names the replicas (#14872): posted as the writers'
+    /// inserts are (`TELEMETRY_WRITER_*`).
+    pub fn handoff_from_env(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Option<Self> {
+        Self::from_env_at("TELEMETRY_WAL_HANDOFF_URL", env, warnings)
+    }
+
+    fn from_env_at(
+        url_key: &str,
+        env: &EnvSource,
+        warnings: &mut Vec<ConfigWarning>,
+    ) -> Option<Self> {
+        let url = env.get_non_empty(url_key)?;
         let mut whole = |key: &str, default: i64| {
             let value = env.parse_int(key, default, Some(1), None, warnings);
             u64::try_from(value).unwrap_or(1)
@@ -129,22 +153,61 @@ impl TelemetryWriterClient {
                     continue;
                 }
             }
-            self.post(table, &rows).await?;
+            self.post(TELEMETRY_WRITER_INSERT_ROUTE, None, table, &rows)
+                .await?;
         }
         Ok(())
     }
 
-    async fn post(&self, table: &str, rows: &[u8]) -> Result<(), ClickHouseError> {
+    /// Hands `rows`, the JSONEachRow lines of `table`, to another replica, which keeps them in
+    /// its own write-ahead log and writes them to ClickHouse once it can (#14872). `from` names
+    /// this process: a replica refuses rows from itself, and the post is sent again, to another.
+    /// `Ok` once that replica holds them on its disk.
+    pub async fn hand_off(
+        &self,
+        table: &str,
+        rows: &[u8],
+        from: &str,
+    ) -> Result<(), ClickHouseError> {
+        let mut posts = vec![rows.to_vec()];
+        while let Some(rows) = posts.pop() {
+            if rows.len() > self.settings.max_body_bytes {
+                if let Some((first, second)) = split_ndjson_bytes(&rows) {
+                    posts.push(second);
+                    posts.push(first);
+                    continue;
+                }
+            }
+            self.post(TELEMETRY_WAL_HANDOFF_ROUTE, Some(from), table, &rows)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn post(
+        &self,
+        route: &str,
+        from: Option<&str>,
+        table: &str,
+        rows: &[u8],
+    ) -> Result<(), ClickHouseError> {
         let (content_type, body) = if self.settings.posts_ndjson {
             ("application/x-ndjson", ndjson_body(table, rows)?)
         } else {
             ("application/json", envelope_body(table, rows)?)
         };
-        let endpoint = format!("{}{TELEMETRY_WRITER_INSERT_ROUTE}", self.settings.url);
+        let endpoint = format!("{}{route}", self.settings.url);
         let mut request = self
             .http
             .post(&endpoint)
             .header("Content-Type", content_type);
+        if let Some(from) = from {
+            // Each handoff on a connection of its own: one a replica refused is posted again,
+            // and the Service may send the next connection to another replica.
+            request = request
+                .header(TELEMETRY_WAL_HANDOFF_FROM_HEADER, from)
+                .header("Connection", "close");
+        }
         // The bytes handed to the writers, as written and, gzipped, as sent.
         let collection = collection_name(table);
         telemetry_ingest::WRITER_FORWARD_BYTES.add(

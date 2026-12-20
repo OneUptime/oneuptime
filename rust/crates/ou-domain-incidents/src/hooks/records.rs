@@ -28,6 +28,8 @@ use crate::grouping::{
     GROUPING_RULE_REOPEN_KEY,
 };
 use crate::monitor_pause::apply_monitors_on_incident_create;
+use crate::paging_feed::runs::tell_runs_created;
+use crate::paging_feed::PagingFeedDeps;
 use crate::record_on_call::{
     on_record_state_changed, reevaluate_waiting_runs_on_record_change,
     schedule_on_call_policies_for_record,
@@ -1337,6 +1339,13 @@ impl ModelHooks for RecordHooks {
                         rec_uuid,
                     )
                     .await;
+                    if let Ok(scheduled) = &scheduled {
+                        tell_runs_created(
+                            run_feed(pool, ctx, &self.feeds),
+                            &scheduled.execution_log_ids,
+                        )
+                        .await;
+                    }
                     or_logged(
                         scheduled.map(|_| ()),
                         (),
@@ -1425,6 +1434,13 @@ impl ModelHooks for RecordHooks {
                             rec_uuid,
                         )
                         .await;
+                        if let Ok(scheduled) = &scheduled {
+                            tell_runs_created(
+                                run_feed(pool, ctx, &self.feeds),
+                                &scheduled.execution_log_ids,
+                            )
+                            .await;
+                        }
                         or_logged(
                             scheduled.map(|_| ()),
                             (),
@@ -3465,6 +3481,7 @@ impl ModelHooks for TimelineHooks {
                 };
                 if let Err(err) = on_record_state_changed(
                     pool,
+                    Some(run_feed(pool, ctx, &self.feeds)),
                     kind,
                     proj_uuid,
                     rec_uuid,
@@ -3936,6 +3953,13 @@ impl ModelHooks for EpisodeHooks {
                 rec_uuid,
             )
             .await;
+            if let Ok(scheduled) = &scheduled {
+                tell_runs_created(
+                    run_feed(pool, ctx, &self.feeds),
+                    &scheduled.execution_log_ids,
+                )
+                .await;
+            }
             or_logged(
                 scheduled.map(|_| ()),
                 (),
@@ -4507,6 +4531,7 @@ impl ModelHooks for EpisodeTimelineHooks {
                 };
                 if let Err(err) = on_record_state_changed(
                     pool,
+                    Some(run_feed(pool, ctx, &self.feeds)),
                     kind,
                     proj_uuid,
                     ep_uuid,
@@ -5297,6 +5322,21 @@ async fn cancel_active_on_call_runs_for_records(
                 "Failed to cancel active OnCallDutyPolicyExecutionLog rows for deleted record"
             );
         }
+    }
+}
+
+/// What the on-call runs a record's change writes tell its feed with
+/// ([`crate::paging_feed::runs`]): the records' service the hook runs through.
+fn run_feed<'a>(
+    pool: &'a PgPool,
+    ctx: HookContext<'a>,
+    feeds: &'a RecordFeeds,
+) -> PagingFeedDeps<'a> {
+    PagingFeedDeps {
+        pool,
+        service: ctx.service,
+        dashboard_url: &feeds.dashboard_url,
+        run_messages: None,
     }
 }
 

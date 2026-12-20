@@ -3,7 +3,7 @@
 
 use super::connectors::{
     census_sync, read_bi_tool, read_census, read_hightouch, read_looker, read_metabase,
-    read_superset, read_tableau, BiDashboardRead, BiReadInput, POWER_BI_NOT_READ,
+    read_superset, read_tableau, BiDashboardRead, BiReadInput,
 };
 use super::matching::build_bi_dashboard_upstream;
 use super::sync::warning_text;
@@ -42,11 +42,7 @@ fn input<'a>(
     credentials: &'a Map<String, Value>,
     transport: &'a dyn ConnectorTransport,
 ) -> BiReadInput<'a> {
-    BiReadInput {
-        base_url,
-        credentials,
-        transport,
-    }
+    BiReadInput::basic(base_url, credentials, transport)
 }
 
 /// Each table as `database.schema.table`, what it has of them.
@@ -608,12 +604,14 @@ async fn a_refused_sign_in_says_which_tool_and_why() {
 }
 
 #[tokio::test]
-async fn power_bi_is_refused_saying_this_server_does_not_read_it_yet() {
+async fn power_bi_requires_credentials_and_reads_via_read_bi_tool() {
     let api = fake(&[]);
-    let keys = credentials(json!({ "tenantId": "t", "clientId": "c", "clientSecret": "s" }));
+    let keys = credentials(json!({ "tenantId": "t" }));
     let read = read_bi_tool("Power BI", &input("", &keys, api.as_ref())).await;
-    assert_eq!(read.err().as_deref(), Some(POWER_BI_NOT_READ));
-    // Nothing was asked of Microsoft.
+    assert_eq!(
+        read.err().map(|error| error.message().to_string()),
+        Some("The Power BI credentials need \"clientId\".".to_string())
+    );
     assert!(api.requests().is_empty());
 }
 

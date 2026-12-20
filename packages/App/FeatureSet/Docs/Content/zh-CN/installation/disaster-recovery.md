@@ -26,6 +26,7 @@ Docker Compose 把每个数据存储保存在一个以项目命名的 Docker 卷
 | `oneuptime_valkey` | 什么都没有，除非设置了 `VALKEY_APPEND_ONLY=yes`：此时是 OneUptime 的缓存。 | 没有必须保留的内容：等待运行的作业保存在 PostgreSQL 中。 | 无需恢复。OneUptime 会重新填充缓存。 | 不会。在 Valkey 没有响应期间：**Valkey**（`valkey`）。无法写入卷时：**Valkey 持久化**（`valkey-persistence-failed`）。 |
 | `oneuptime_clamav` | ClamAV 的恶意软件特征库（当 `COMPOSE_PROFILES=clamav` 运行它时）。 | 重新下载特征库。在 ClamAV 响应之前，上传会被拒绝。 | 无需恢复：ClamAV 启动时会下载它们。 | 不会。 |
 | `oneuptime_sip-voice-gateway-voices` | 为 SIP 语音网关放入其中的 Piper 语音（当 `COMPOSE_PROFILES=sip-voice-gateway` 运行它时）。 | 这些语音。在重新放入之前，网关会用其镜像自带的 eSpeak-NG 播报通话。 | 重新放入 Piper 的 `.onnx` 文件及对应的 `.onnx.json` 文件（参见 [离线隔离网络短信与语音通话](/docs/self-hosted/air-gapped-sms-and-calls)）。 | 不会。 |
+| `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
 
 `oneuptime` 文件夹中有两样东西同样重要：
 
@@ -46,6 +47,8 @@ chart 把每个数据存储保存在一个 PersistentVolumeClaim 上，其中 `<
 | `data-<release>-clickhouse-keeper-0`、`-1`、`-2` | 使用 Altinity operator 时：ClickHouse Keeper，它保存复制表的记录。 | 丢失一个：没有损失，因为另外两个仍能达成一致。丢失多个：ClickHouse 的表可能变为只读，新的遥测数据不会被保存。 | 丢失一个：新的 Keeper 会从另外两个赶上进度。丢失多个：Keeper 运行后，对每个只读的表运行 [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica)。 | **OneUptime 健康状况 > ClickHouse** 会显示只读副本和 Keeper 连接（企业版）。 |
 
 密钥不在卷上：chart 把它们保存在 `<release>-secrets` Secret 中，除非你在 values 中设置了它们。`helm uninstall` 会保留该 Secret 和这些卷，而删除命名空间会把两者都删除。请在集群之外保留一份密钥副本：请参阅[保管你的密钥](/docs/installation/kubernetes#保管你的密钥)。
+
+The telemetry the app's and the ingest's pods accepted and have not yet written to ClickHouse is on no volume either: a Deployment's pods keep no disk. As a pod stops while ClickHouse is away, it hands those rows to another pod of its Deployment, which keeps them in its own log and writes them to ClickHouse once it can. A pod that stops with no other running, or that is stopped before it is done, loses them.
 
 ## 一次备份可能丢失多少数据
 

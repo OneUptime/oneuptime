@@ -21,6 +21,7 @@ use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::domain_jobs;
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::not_ported;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use sqlx::Row;
@@ -423,15 +424,15 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     .await?
             }
 
-            // SecurityCases (9)
+            // SecurityCases (9; CheckResponseSteps and CheckResponseStepsNow are not run yet)
+            "SecurityCases:CheckResponseSteps" | "SecurityCases:CheckResponseStepsNow" => {
+                return Err(not_run_here(spec.name));
+            }
             "SecurityCases:ReviewAiHolds" => {
                 review_security_case_ai_holds(&self.deps, &ctx.deadline).await?
             }
             "SecurityCases:CheckResponseTargets" => {
                 check_security_case_response_targets(&self.deps, &ctx.deadline).await?
-            }
-            "SecurityCases:CheckResponseSteps" | "SecurityCases:CheckResponseStepsNow" => {
-                check_security_case_response_steps(&self.deps, &ctx.deadline).await?
             }
             // The pull requests linked to security cases are read from their code hosts by
             // `ou_domain_platform`'s follower, which the server registers over this one.
@@ -1969,34 +1970,15 @@ async fn check_security_case_response_targets(
     Ok(ack.rows_affected().saturating_add(contain.rows_affected()))
 }
 
-async fn check_security_case_response_steps(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let next_check = now + ChronoDuration::minutes(15);
-    let res = sqlx::query(
-        r#"UPDATE "SecurityCaseStepCheck"
-           SET "checkedAt" = $1,
-               "nextCheckAt" = $2,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "SecurityCaseStepCheck"
-               WHERE "deletedAt" IS NULL
-                 AND ("nextCheckAt" IS NULL OR "nextCheckAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(next_check)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
+/// A job the not-ported register says is not run (it is never scheduled or taken), run anyway:
+/// it does nothing and refuses, in the register's words and with the issue that tracks it, rather
+/// than write what it did not do.
+fn not_run_here(job: &str) -> HandlerError {
+    HandlerError::Failed(match not_ported::not_ported_job(job) {
+        Some(entry) => format!(
+            "{job} is not run by this OneUptime server yet (#{}): {}",
+            entry.issue, entry.missing
+        ),
+        None => format!("{job} is not run by this OneUptime server yet."),
+    })
 }

@@ -1334,6 +1334,7 @@ impl PgProbeStore {
                     probe_id,
                     pending_work_feature::MONITORS,
                     !claim.monitors.is_empty(),
+                    Some(now),
                     None,
                 )
                 .await;
@@ -1794,7 +1795,8 @@ impl PgProbeStore {
         let Some(probe) = parse_id(probe_id) else {
             return Ok((Vec::new(), Vec::new()));
         };
-        let stale_before = now_in_ms() - Duration::minutes(STALE_TEST_CLAIM_TIMEOUT_IN_MINUTES);
+        let poll_started_at = now_in_ms();
+        let stale_before = poll_started_at - Duration::minutes(STALE_TEST_CLAIM_TIMEOUT_IN_MINUTES);
         let claimed: Vec<Uuid> = sqlx::query_scalar(
             r#"WITH "pending" AS (
                  SELECT mt."_id", mt."createdAt", mt."isInQueue" AS "wasQueued"
@@ -1832,6 +1834,17 @@ impl PgProbeStore {
         .fetch_all(&self.pool)
         .await?;
         if claimed.is_empty() {
+            if let Some(hints) = &self.pending_work_hints {
+                hints
+                    .record_poll_outcome(
+                        probe_id,
+                        pending_work_feature::MONITOR_TESTS,
+                        false,
+                        Some(poll_started_at),
+                        None,
+                    )
+                    .await;
+            }
             return Ok((Vec::new(), Vec::new()));
         }
 
@@ -1863,6 +1876,7 @@ impl PgProbeStore {
                     probe_id,
                     pending_work_feature::MONITOR_TESTS,
                     !tests.is_empty(),
+                    Some(poll_started_at),
                     None,
                 )
                 .await;

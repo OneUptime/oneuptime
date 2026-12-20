@@ -45,8 +45,12 @@ use crate::cloud_parity::{
     CloudResourceMetricsContext, CloudResourceSibling, StreamKeyRotationOutcome,
     AZURE_ONLY_STREAMING_MESSAGE,
 };
+use crate::cloud_reads::added_metric_readers::{readers_of_pg, CloudAddedMetricReaders};
 use crate::cloud_reads::collection::{CollectionConnection, CollectionTarget};
-use crate::shown_image_access::{enrich_props_for_project, extract_row_uuid, is_access_refusal};
+use crate::cloud_reads::unreported::{UnreportedConnection, UnreportedTarget};
+use crate::shown_image_access::{
+    build_pg_service, enrich_props_for_project, extract_row_uuid, is_access_refusal,
+};
 use crate::state::{
     CloudConnectionRecord, HostLogSessionRecord, HostRecord, NetworkDeviceRecord,
     NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord, NetworkInventoryStore,
@@ -1861,6 +1865,102 @@ impl NetworkInventoryStore for PgCoreStore {
             telemetry_attributes: row.try_get("telemetryAttributes").map_err(failed)?,
             connection,
         }))
+    }
+
+    async fn get_cloud_resource_unreported_target(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+    ) -> Result<Option<UnreportedTarget>, DomainError> {
+        let (Some(pid), Some(rid)) = (id_of(project_id), id_of(resource_id)) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT r."createdAt",
+                      COALESCE(r."cloudProvider", '')::text AS "cloudProvider",
+                      COALESCE(r."cloudResourceType", '')::text AS "cloudResourceType",
+                      COALESCE(r."cloudAccountId", '')::text AS "cloudAccountId",
+                      COALESCE(r."cloudRegion", '')::text AS "cloudRegion",
+                      r."providerResourceId",
+                      r."telemetryAttributes",
+                      c."_id" AS "connectionId",
+                      COALESCE(c."provider", '')::text AS "connectionProvider",
+                      COALESCE(c."isEnabled", FALSE) AS "isEnabled",
+                      c."lastPullResult",
+                      c."pullState",
+                      c."streamKeyCreatedAt",
+                      c."streamSummary"
+               FROM "CloudResource" r
+               LEFT JOIN "CloudConnection" c
+                 ON c."_id" = r."cloudConnectionId"
+                AND c."projectId" = r."projectId"
+                AND c."deletedAt" IS NULL
+               WHERE r."_id" = $1
+                 AND r."projectId" = $2
+                 AND r."deletedAt" IS NULL"#,
+        )
+        .bind(rid)
+        .bind(pid)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let connection_id: Option<Uuid> = row.try_get("connectionId").map_err(failed)?;
+        let connection = match connection_id {
+            Some(_) => Some(UnreportedConnection {
+                provider: row.try_get("connectionProvider").map_err(failed)?,
+                is_enabled: row.try_get("isEnabled").map_err(failed)?,
+                last_pull_result: row.try_get("lastPullResult").map_err(failed)?,
+                pull_state: row.try_get("pullState").map_err(failed)?,
+                stream_key_created_at: row.try_get("streamKeyCreatedAt").map_err(failed)?,
+                stream_summary: row.try_get("streamSummary").map_err(failed)?,
+            }),
+            None => None,
+        };
+        Ok(Some(UnreportedTarget {
+            provider: row.try_get("cloudProvider").map_err(failed)?,
+            resource_type: row.try_get("cloudResourceType").map_err(failed)?,
+            account_id: row.try_get("cloudAccountId").map_err(failed)?,
+            region: row.try_get("cloudRegion").map_err(failed)?,
+            created_at: row.try_get("createdAt").map_err(failed)?,
+            provider_resource_id: row.try_get("providerResourceId").map_err(failed)?,
+            telemetry_attributes: row.try_get("telemetryAttributes").map_err(failed)?,
+            connection,
+        }))
+    }
+
+    async fn find_cloud_added_metric_readers_as_caller(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+        key: &str,
+        props: &InteractionProps,
+        records: Option<Arc<PgService>>,
+        billing_enabled: bool,
+    ) -> Result<CloudAddedMetricReaders, DomainError> {
+        let Some(pid) = id_of(project_id) else {
+            return Err(DomainError::BadData(
+                crate::cloud_reads::added_metric_readers::CLOUD_RESOURCE_NOT_FOUND_MESSAGE
+                    .to_string(),
+            ));
+        };
+        let Some(rid) = id_of(resource_id) else {
+            return Err(DomainError::BadData(
+                crate::cloud_reads::added_metric_readers::CLOUD_RESOURCE_NOT_FOUND_MESSAGE
+                    .to_string(),
+            ));
+        };
+        let service = records.unwrap_or_else(|| {
+            Arc::new(build_pg_service(
+                self.pool(),
+                self.encryption_secret.as_deref().unwrap_or_default(),
+                self.previous_encryption_secret.as_deref(),
+                billing_enabled,
+            ))
+        });
+        readers_of_pg(self.pool(), &service, pid, rid, key, props).await
     }
 
     async fn get_cloud_resource_metrics_context_as_caller(

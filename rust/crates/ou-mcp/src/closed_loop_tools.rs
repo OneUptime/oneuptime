@@ -56,7 +56,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::ai_outcomes::{AiOutcomeRecordsAsk, AiOutcomesReadError, McpAiOutcomes};
-use crate::api_client::McpApiClient;
+use crate::api_client::{McpApiClient, McpApiResponse};
 use crate::caller::{
     encode_uri_component, js_trim, parse_node_uuid, refusal, resolve_caller, status_of, ToolCaller,
     ToolFamily,
@@ -164,6 +164,8 @@ pub fn is_closed_loop_tool(name: &str) -> bool {
             | GET_AI_OUTCOMES_TOOL_NAME
             | TRIGGER_RUNBOOK_TOOL_NAME
             | TRIGGER_WORKFLOW_TOOL_NAME
+            | GET_PULL_REQUEST_PRODUCTION_VERDICT_TOOL_NAME
+            | WATCH_PULL_REQUEST_IN_PRODUCTION_TOOL_NAME
     )
 }
 
@@ -340,6 +342,44 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         required_permissions: Vec::new(),
         readable_columns: Vec::new(),
         is_analytics: false,
+    }, McpToolDescriptor {
+        name: GET_PULL_REQUEST_PRODUCTION_VERDICT_TOOL_NAME.to_owned(),
+        description: "Poll live production verification status (NotStarted, WaitingForDeploy, Watching, Verified, Regressed, Unverifiable), deploy details, and verdict summary for a tracked pull request.".to_owned(),
+        input_schema: production_verdict_input_schema(),
+        // `readOnlyToolAnnotations({ idempotent: true })`.
+        annotations: ToolAnnotations {
+            title: "Get Pull Request Production Verdict".to_owned(),
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        access: McpToolAccess::Read,
+        operation: McpOperation::Custom,
+        table_name: None,
+        crud_api_path: None,
+        required_permissions: Vec::new(),
+        readable_columns: Vec::new(),
+        is_analytics: false,
+    }, McpToolDescriptor {
+        name: WATCH_PULL_REQUEST_IN_PRODUCTION_TOOL_NAME.to_owned(),
+        description: "Register any GitHub/GitLab/Forgejo pull request for automated post-deploy production verification (exception, p99 latency, recurrence, telemetry, profile, log, metric, or deploy guardrails) and optional PR verdict comments.".to_owned(),
+        input_schema: watch_pull_request_input_schema(),
+        // `writeToolAnnotations({ idempotent: true, openWorld: true })`.
+        annotations: ToolAnnotations {
+            title: "Watch Pull Request in Production".to_owned(),
+            read_only_hint: false,
+            destructive_hint: true,
+            idempotent_hint: true,
+            open_world_hint: true,
+        },
+        access: McpToolAccess::Write,
+        operation: McpOperation::Custom,
+        table_name: None,
+        crud_api_path: None,
+        required_permissions: Vec::new(),
+        readable_columns: Vec::new(),
+        is_analytics: false,
     }]
 }
 
@@ -428,6 +468,13 @@ impl ClosedLoopTools<'_> {
             GET_AI_OUTCOMES_TOOL_NAME => Some(self.get_ai_outcomes(ctx, arguments).await),
             TRIGGER_RUNBOOK_TOOL_NAME => Some(self.trigger_runbook(ctx, arguments).await),
             TRIGGER_WORKFLOW_TOOL_NAME => Some(self.trigger_workflow(ctx, arguments).await),
+            GET_PULL_REQUEST_PRODUCTION_VERDICT_TOOL_NAME => Some(
+                self.get_pull_request_production_verdict(ctx, arguments)
+                    .await,
+            ),
+            WATCH_PULL_REQUEST_IN_PRODUCTION_TOOL_NAME => {
+                Some(self.watch_pull_request_in_production(ctx, arguments).await)
+            }
             _ => None,
         }
     }
@@ -2602,6 +2649,389 @@ impl ClosedLoopTools<'_> {
 }
 
 // ============================================================================
+// get_pull_request_production_verdict and watch_pull_request_in_production
+// (`ExternalPullRequestWatch`, through its routes)
+// ============================================================================
+
+/// The tool that reads a followed pull request's production verdict.
+pub const GET_PULL_REQUEST_PRODUCTION_VERDICT_TOOL_NAME: &str =
+    "get_pull_request_production_verdict";
+
+/// The tool that registers a pull request to be followed through its deploy to a verdict.
+pub const WATCH_PULL_REQUEST_IN_PRODUCTION_TOOL_NAME: &str = "watch_pull_request_in_production";
+
+/// The route `get_pull_request_production_verdict` reads through
+/// (`ExternalPullRequestWatch.getPullRequestVerdict`).
+pub const PRODUCTION_VERDICT_ROUTE: &str = "/api/ai-agent-task-pull-request/get-production-verdict";
+
+/// The route `watch_pull_request_in_production` registers through
+/// (`ExternalPullRequestWatch.watchPullRequest`).
+pub const WATCH_PULL_REQUEST_ROUTE: &str = "/api/ai-agent-task-pull-request/watch-pull-request";
+
+/// The arguments `get_pull_request_production_verdict` takes (`assertAllowedKeys`).
+const PRODUCTION_VERDICT_ARGUMENTS: [&str; 4] = [
+    "pullRequestId",
+    "pullRequestUrl",
+    "codeRepositoryId",
+    "pullRequestNumber",
+];
+
+/// The arguments `watch_pull_request_in_production` takes (`assertAllowedKeys`).
+const WATCH_PULL_REQUEST_ARGUMENTS: [&str; 29] = [
+    "pullRequestUrl",
+    "codeRepositoryId",
+    "pullRequestNumber",
+    "checkType",
+    "exceptionId",
+    "exceptionFingerprint",
+    "serviceId",
+    "spanName",
+    "incidentId",
+    "alertId",
+    "monitorIds",
+    "insightId",
+    "profileFunction",
+    "profileFileName",
+    "profileType",
+    "logKind",
+    "logPattern",
+    "logSearchText",
+    "metricKind",
+    "metricName",
+    "attributeKey",
+    "namePattern",
+    "telemetrySignals",
+    "telemetryCandidates",
+    "title",
+    "mergeCommitSha",
+    "postVerdictComment",
+    "guardrailWatchHours",
+    "source",
+];
+
+/// `ExternalPullRequestCheckType`.
+const EXTERNAL_CHECK_TYPES: [&str; 8] = [
+    "Exception",
+    "Performance",
+    "Recurrence",
+    "Telemetry",
+    "Profile",
+    "LogPattern",
+    "MetricHealth",
+    "DeployGuardrail",
+];
+
+/// `LogPatternFixKind`.
+const LOG_PATTERN_FIX_KINDS: [&str; 5] = [
+    "ErrorPattern",
+    "NoisyPattern",
+    "ErrorLogSpike",
+    "NoTraceContext",
+    "SilentFailures",
+];
+
+/// `MetricHealthFixKind`.
+const METRIC_HEALTH_FIX_KINDS: [&str; 6] = [
+    "HighCardinalityAttribute",
+    "HighCardinalityName",
+    "HistogramBuckets",
+    "MissingMetrics",
+    "MissingRequestMetrics",
+    "MetricDrift",
+];
+
+/// `TelemetryFixSignal`.
+const TELEMETRY_FIX_SIGNALS: [&str; 2] = ["Spans", "Logs"];
+
+fn production_verdict_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "pullRequestId": { "type": "string", "description": "Tracked PR UUID." },
+            "pullRequestUrl": { "type": "string", "description": "GitHub/GitLab/Forgejo PR URL." },
+            "codeRepositoryId": { "type": "string", "description": "CodeRepository UUID." },
+            "pullRequestNumber": { "type": "number", "minimum": 1, "description": "PR number." },
+        },
+        "additionalProperties": false,
+    })
+}
+
+fn watch_pull_request_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "pullRequestUrl": { "type": "string", "description": "GitHub/GitLab/Forgejo PR URL." },
+            "codeRepositoryId": { "type": "string", "description": "CodeRepository UUID." },
+            "pullRequestNumber": { "type": "number", "minimum": 1, "description": "PR number." },
+            "checkType": { "type": "string", "enum": EXTERNAL_CHECK_TYPES },
+            "exceptionId": { "type": "string", "description": "TelemetryException UUID." },
+            "exceptionFingerprint": { "type": "string" },
+            "serviceId": { "type": "string", "description": "Service UUID." },
+            "spanName": { "type": "string", "description": "Span/operation name." },
+            "incidentId": { "type": "string", "description": "Incident UUID." },
+            "alertId": { "type": "string", "description": "Alert UUID." },
+            "monitorIds": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Monitor UUIDs.",
+            },
+            "insightId": { "type": "string", "description": "AIInsight UUID." },
+            "profileFunction": { "type": "string" },
+            "profileFileName": { "type": "string" },
+            "profileType": { "type": "string" },
+            "logKind": { "type": "string", "enum": LOG_PATTERN_FIX_KINDS },
+            "logPattern": { "type": "string" },
+            "logSearchText": { "type": "string" },
+            "metricKind": { "type": "string", "enum": METRIC_HEALTH_FIX_KINDS },
+            "metricName": { "type": "string" },
+            "attributeKey": { "type": "string" },
+            "namePattern": { "type": "string" },
+            "telemetrySignals": {
+                "type": "array",
+                "items": { "type": "string", "enum": TELEMETRY_FIX_SIGNALS },
+            },
+            "telemetryCandidates": { "type": "array", "items": { "type": "string" } },
+            "title": { "type": "string", "maxLength": 100 },
+            "mergeCommitSha": { "type": "string" },
+            "postVerdictComment": { "type": "boolean" },
+            "guardrailWatchHours": { "type": "number", "minimum": 1, "maximum": 168 },
+            "source": { "type": "string", "maxLength": 100 },
+        },
+        "additionalProperties": false,
+    })
+}
+
+/// Whether JavaScript takes `value` for true: an absent value, `null`, `false`, `0` and `""`
+/// are false.
+fn js_truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => {
+            let number = js_number(number);
+            number != 0.0 && !number.is_nan()
+        }
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Array(_) | Value::Object(_)) => true,
+    }
+}
+
+/// `value` as a JavaScript template literal writes it.
+fn js_template_text(value: Option<&Value>) -> String {
+    match value {
+        None => "undefined".to_owned(),
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Number(number)) => number_to_js_string(js_number(number)),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// Copies `key` from `from` when it is there (`key: result.key`).
+fn copy_present(to: &mut Map<String, Value>, from: &Map<String, Value>, key: &str) {
+    if let Some(value) = from.get(key) {
+        to.insert(key.to_owned(), value.clone());
+    }
+}
+
+/// Copies `key` from `from` when JavaScript takes it for true
+/// (`...(result.key ? { key: result.key } : {})`).
+fn copy_truthy(to: &mut Map<String, Value>, from: &Map<String, Value>, key: &str) {
+    if js_truthy(from.get(key)) {
+        copy_present(to, from, key);
+    }
+}
+
+impl ClosedLoopTools<'_> {
+    /// Sends `arguments` to `route` as the caller of `tool`, and answers with the caller and the
+    /// route's answer, or with the route's refusal as `mapErrorToApiError` tells it. The tool's
+    /// family says whether a read-only credential may run it.
+    async fn ask_route(
+        &self,
+        (tool, family): (&str, ToolFamily),
+        ctx: &ToolExecutionContext,
+        route: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<(ToolCaller, Map<String, Value>), McpToolFailure> {
+        let (Some(auth), Some(api)) = (self.auth, self.api) else {
+            return Err(McpToolFailure::from(not_run_message(tool)));
+        };
+        let caller = resolve_caller(auth, ctx, family).await?;
+        // `ServerProducts.assertProductIsOn(ProductKey.Code)`, which the watch checks first.
+        if family.makes_changes {
+            if let Some(products) = self.products {
+                if let Some(off) = products.first_off(&[ProductKey::Code]).await {
+                    return Err(refusal(403, product_off_message(off)));
+                }
+            }
+        }
+        let response = api
+            .post_json(route, Value::Object(arguments.clone()), &caller.headers)
+            .await
+            .map_err(|error| redacted_refusal(500, &error))?;
+        if !response.is_success() {
+            return Err(route_refusal(&response));
+        }
+        match response.body {
+            Value::Object(answer) => Ok((caller, answer)),
+            _ => Err(redacted_refusal(500, "Closed-loop tool execution failed.")),
+        }
+    }
+
+    /// `get_pull_request_production_verdict` (`handleGetPullRequestProductionVerdict`): where
+    /// a pull request followed to production stands, read through its route as the caller.
+    async fn get_pull_request_production_verdict(
+        &self,
+        ctx: &ToolExecutionContext,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, McpToolFailure> {
+        assert_allowed_arguments(
+            GET_PULL_REQUEST_PRODUCTION_VERDICT_TOOL_NAME,
+            &PRODUCTION_VERDICT_ARGUMENTS,
+            arguments,
+        )?;
+        let (caller, result) = self
+            .ask_route(
+                (GET_PULL_REQUEST_PRODUCTION_VERDICT_TOOL_NAME, READ_FAMILY),
+                ctx,
+                PRODUCTION_VERDICT_ROUTE,
+                arguments,
+            )
+            .await?;
+        let summary = redact_text(
+            result.get("productionSummary").and_then(Value::as_str),
+            Some(MAX_SUMMARY_SNIPPET_LENGTH),
+        );
+        let sub_path = match result.get("codeRepositoryId") {
+            repository if js_truthy(repository) => format!(
+                "code/repository/{}",
+                encode_uri_component(&js_template_text(repository))
+            ),
+            _ => "code".to_owned(),
+        };
+        let mut answer = Map::new();
+        answer.insert("success".to_owned(), json!(true));
+        answer.insert(
+            "tool".to_owned(),
+            json!(GET_PULL_REQUEST_PRODUCTION_VERDICT_TOOL_NAME),
+        );
+        copy_present(&mut answer, &result, "pullRequestId");
+        copy_truthy(&mut answer, &result, "codeRepositoryId");
+        copy_present(&mut answer, &result, "pullRequestNumber");
+        copy_truthy(&mut answer, &result, "pullRequestUrl");
+        copy_present(&mut answer, &result, "pullRequestState");
+        copy_present(&mut answer, &result, "status");
+        for key in ["productionStatus", "productionCheck", "watchMode"] {
+            copy_truthy(&mut answer, &result, key);
+        }
+        if !summary.text.is_empty() {
+            answer.insert("productionSummary".to_owned(), json!(summary.text));
+        }
+        for key in [
+            "mergedAt",
+            "mergeCommitSha",
+            "deployedAt",
+            "deployedVersion",
+            "deployedCommitSha",
+            "productionCheckedAt",
+            "verdictCommentUrl",
+        ] {
+            copy_truthy(&mut answer, &result, key);
+        }
+        copy_present(&mut answer, &result, "isFinal");
+        answer.insert("redactionCount".to_owned(), json!(summary.count));
+        // `result.pullRequestNumber ?? result.pullRequestId`.
+        let number = match result.get("pullRequestNumber") {
+            None | Some(Value::Null) => result.get("pullRequestId"),
+            number => number,
+        };
+        let mut citation = Map::from_iter([(
+            "label".to_owned(),
+            json!(format!(
+                "PR #{} verdict: {}",
+                js_template_text(number),
+                js_template_text(result.get("status"))
+            )),
+        )]);
+        if let Some(url) = dashboard_url(self.dashboard_base_url, &caller.project_id, &sub_path) {
+            citation.insert("url".to_owned(), json!(url));
+        }
+        answer.insert("citation".to_owned(), Value::Object(citation));
+        Ok(Value::Object(answer))
+    }
+
+    /// `watch_pull_request_in_production` (`handleWatchPullRequestInProduction`): a pull
+    /// request registered through its route, as the caller, to be followed through its merge and
+    /// deploy to a production verdict.
+    async fn watch_pull_request_in_production(
+        &self,
+        ctx: &ToolExecutionContext,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, McpToolFailure> {
+        assert_allowed_arguments(
+            WATCH_PULL_REQUEST_IN_PRODUCTION_TOOL_NAME,
+            &WATCH_PULL_REQUEST_ARGUMENTS,
+            arguments,
+        )?;
+        let (caller, result) = self
+            .ask_route(
+                (WATCH_PULL_REQUEST_IN_PRODUCTION_TOOL_NAME, FAMILY),
+                ctx,
+                WATCH_PULL_REQUEST_ROUTE,
+                arguments,
+            )
+            .await?;
+        let summary = redact_text(
+            result.get("productionSummary").and_then(Value::as_str),
+            Some(MAX_SUMMARY_SNIPPET_LENGTH),
+        );
+        let mut answer = Map::new();
+        answer.insert("success".to_owned(), json!(true));
+        answer.insert(
+            "tool".to_owned(),
+            json!(WATCH_PULL_REQUEST_IN_PRODUCTION_TOOL_NAME),
+        );
+        for key in ["pullRequestId", "codeRepositoryId", "pullRequestNumber"] {
+            copy_present(&mut answer, &result, key);
+        }
+        copy_truthy(&mut answer, &result, "pullRequestUrl");
+        copy_present(&mut answer, &result, "pullRequestState");
+        copy_present(&mut answer, &result, "status");
+        copy_truthy(&mut answer, &result, "productionStatus");
+        for key in [
+            "productionCheck",
+            "watchMode",
+            "postVerdictComment",
+            "alreadyRegistered",
+        ] {
+            copy_present(&mut answer, &result, key);
+        }
+        if !summary.text.is_empty() {
+            answer.insert("productionSummary".to_owned(), json!(summary.text));
+        }
+        copy_truthy(&mut answer, &result, "mergedAt");
+        copy_truthy(&mut answer, &result, "mergeCommitSha");
+        answer.insert("redactionCount".to_owned(), json!(summary.count));
+        let mut citation = Map::from_iter([(
+            "label".to_owned(),
+            json!(format!(
+                "Watching PR #{} ({})",
+                js_template_text(result.get("pullRequestNumber")),
+                js_template_text(result.get("productionCheck"))
+            )),
+        )]);
+        let sub_path = format!(
+            "code/repository/{}",
+            encode_uri_component(&js_template_text(result.get("codeRepositoryId")))
+        );
+        if let Some(url) = dashboard_url(self.dashboard_base_url, &caller.project_id, &sub_path) {
+            citation.insert("url".to_owned(), json!(url));
+        }
+        answer.insert("citation".to_owned(), Value::Object(citation));
+        Ok(Value::Object(answer))
+    }
+}
+
+// ============================================================================
 // Arguments (`assertAllowedKeys`, `readOptionalEnum`, `readOptionalUuid`, `readOptionalString`)
 // ============================================================================
 
@@ -2901,14 +3331,19 @@ async fn create_change_event(
     if response.is_success() {
         return Ok(response.body);
     }
-    // The route answers a refused permission with OneUptime's 422, which a closed-loop tool
-    // tells as a 403 (`NotAuthorizedException`).
+    Err(route_refusal(&response))
+}
+
+/// What a route refused, as `mapErrorToApiError` tells what the service threw: the route
+/// answers a refused permission with OneUptime's 422, which a closed-loop tool tells as a 403
+/// (`NotAuthorizedException`).
+fn route_refusal(response: &McpApiResponse) -> McpToolFailure {
     let status = if response.status == 422 {
         403
     } else {
         response.status
     };
-    Err(redacted_refusal(status, &response.error_message()))
+    redacted_refusal(status, &response.error_message())
 }
 
 /// A link to `sub_path` of the project's dashboard (`buildDashboardUrl`); none without a
@@ -2959,7 +3394,7 @@ mod tests {
 
     #[test]
     fn each_schema_names_the_arguments_its_tool_takes() {
-        let tools: [(&str, Value, &[&str]); 9] = [
+        let tools: [(&str, Value, &[&str]); 11] = [
             (
                 RECORD_DEPLOYMENT_TOOL_NAME,
                 record_deployment_input_schema(),
@@ -3001,6 +3436,16 @@ mod tests {
                 &TRIGGER_RUNBOOK_ARGUMENTS,
             ),
             (
+                GET_PULL_REQUEST_PRODUCTION_VERDICT_TOOL_NAME,
+                production_verdict_input_schema(),
+                &PRODUCTION_VERDICT_ARGUMENTS,
+            ),
+            (
+                WATCH_PULL_REQUEST_IN_PRODUCTION_TOOL_NAME,
+                watch_pull_request_input_schema(),
+                &WATCH_PULL_REQUEST_ARGUMENTS,
+            ),
+            (
                 TRIGGER_WORKFLOW_TOOL_NAME,
                 trigger_workflow_input_schema(),
                 &TRIGGER_WORKFLOW_ARGUMENTS,
@@ -3022,7 +3467,7 @@ mod tests {
             .into_iter()
             .map(|tool| tool.name)
             .collect();
-        assert_eq!(listed.len(), 9);
+        assert_eq!(listed.len(), 11);
         assert!(listed.iter().all(|name| is_closed_loop_tool(name)));
     }
 

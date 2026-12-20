@@ -162,6 +162,8 @@ const RUN_HERE: &[&str] = &[
     "get_ai_outcomes",
     "trigger_runbook",
     "trigger_workflow",
+    "get_pull_request_production_verdict",
+    "watch_pull_request_in_production",
     "search_docs",
     "read_docs",
     "lookup_context",

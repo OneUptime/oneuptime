@@ -13,6 +13,12 @@ use std::sync::LazyLock;
 pub const AZURE_FIVE_MINUTE_GRAIN: &str = "PT5M";
 /// How often the five-minute call is made.
 pub const AZURE_FIVE_MINUTE_READ_MINUTES: i64 = 15;
+/// The grain a key metric is marked with when Azure Monitor keeps it at an hour at its finest
+/// (`AZURE_HOURLY_GRAIN`).
+pub const AZURE_HOURLY_GRAIN: &str = "PT1H";
+/// The grain a key metric is marked with when Azure Monitor keeps it at six hours at its finest
+/// (`AZURE_SIX_HOURLY_GRAIN`).
+pub const AZURE_SIX_HOURLY_GRAIN: &str = "PT6H";
 /// The prefix of a split series' dimension attribute (`metadata_entityname`).
 pub const AZURE_DIMENSION_ATTRIBUTE_PREFIX: &str = "metadata_";
 
@@ -21,9 +27,15 @@ pub const AZURE_DIMENSION_ATTRIBUTE_PREFIX: &str = "metadata_";
 pub struct AzureKeyMetric {
     /// Azure Monitor's name.
     pub name: String,
+    /// What it is about, for a resource's Metrics card (`CloudKeyMetricGroup`).
+    #[serde(default)]
+    pub group: String,
     /// The grain the catalog marks it with, when it does.
     #[serde(default)]
     pub grain: Option<String>,
+    /// Only some resources of the type report it (`CloudKeyMetricCondition`).
+    #[serde(default, rename = "onlyWhen")]
+    pub only_when: Option<String>,
     /// The dimension it alone is read split by.
     #[serde(default, rename = "splitBy")]
     pub split_by: Option<String>,
@@ -80,6 +92,11 @@ pub fn key_metric_split_top() -> usize {
 /// Series a namespace's metric is split into at most (`AZURE_MAX_SPLIT_SERIES_PER_METRIC`).
 pub fn max_split_series_per_metric() -> usize {
     CATALOG.max_split_series_per_metric
+}
+
+/// Every Azure resource type's key metrics in catalog order (`AZURE_KEY_METRICS`).
+pub fn all_types() -> &'static [AzureTypeKeyMetrics] {
+    &CATALOG.types
 }
 
 /// A type's key metrics, whatever case it is spelled in (`getAzureKeyMetrics`).

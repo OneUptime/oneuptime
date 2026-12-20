@@ -32,16 +32,13 @@ const CLIENT_SECRET: &str = "s3cr3t-client-value-0123";
 const SITE: &str = "/subscriptions/0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e/resourceGroups/shop/providers/Microsoft.Web/sites/shop-api";
 const VM: &str = "/subscriptions/0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/vm-1";
 const IP: &str = "/subscriptions/0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e/resourceGroups/shop/providers/Microsoft.Network/publicIPAddresses/ip-1";
-// How the answer names each resource. The generic base64 rule an agent's output goes through
-// reads the subscription's last group, the resource group and the provider namespace
-// ("9f0a1b2c3d4e/resourceGroups/shop/providers/Microsoft") as one long base64 run and masks it, as
-// Node's live reads did: the model asked with the full id, so it still knows which resource.
-const SITE_SAID: &str =
-    "/subscriptions/0b1c2d3e-4f5a-4b6c-8d7e-[redacted-base64].Web/sites/shop-api";
-const VM_SAID: &str =
-    "/subscriptions/0b1c2d3e-4f5a-4b6c-8d7e-[redacted-base64].Compute/virtualMachines/vm-1";
-const IP_SAID: &str =
-    "/subscriptions/0b1c2d3e-4f5a-4b6c-8d7e-[redacted-base64].Network/publicIPAddresses/ip-1";
+// How the answer names each resource: whole. The generic base64 rule an agent's output goes
+// through reads the subscription's last group, the resource group and the provider namespace
+// ("9f0a1b2c3d4e/resourceGroups/shop/providers/Microsoft") as a path of words, not as base64
+// (#15701); Node's live reads masked them.
+const SITE_SAID: &str = SITE;
+const VM_SAID: &str = VM;
+const IP_SAID: &str = IP;
 
 /// One call Azure was asked.
 #[derive(Debug, Clone)]

@@ -520,8 +520,11 @@ impl ObservabilityToolExecutor for TurnTools {
         }
         // The reads a workflow's draft is written with are Ask AI's own, read as the person.
         let is_workflow_read = is_workflow_read(tool_name);
+        let incidents_read = self.run_incidents_read(tool_name, &tool_arguments).await;
         let executed = if is_workflow_read {
             Ok(self.run_workflow_read(tool_name, arguments).await)
+        } else if let Some(read) = incidents_read {
+            read
         } else {
             match self
                 .mcp
@@ -641,6 +644,21 @@ impl TurnTools {
         })
         .await;
         Instant::now()
+    }
+
+    /// Setup Health or who is told, read as the person asking may see it
+    /// (`SetupHealthService.getForCaller`, `WhoIsToldService.getForMonitor`), or `None` for
+    /// another tool ([`crate::incidents_tool_reads`]).
+    async fn run_incidents_read(
+        &self,
+        tool_name: &str,
+        arguments: &Value,
+    ) -> Option<Result<ToolExecutionOutcome, String>> {
+        let request = &self.turn.request;
+        let mut props = request.props.clone();
+        props.tenant_id = Some(request.project_id.to_string());
+        crate::incidents_tool_reads::run(None, request.project_id, &props, tool_name, arguments)
+            .await
     }
 
     /// Runs one of the reads a workflow's draft is written with, as the person

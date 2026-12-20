@@ -1,5 +1,6 @@
 //! The feed of an on-call run's pages over Node's tables (`ou_domain_incidents::paging_feed`),
-//! and a direct page's run, pages and notifications (`EscalationEngine::start_direct_page`):
+//! and a direct page's run, pages and notifications (`EscalationEngine::start_direct_page`) and
+//! how the worker ends it (`endDirectPageIfItsPagesAreOver`):
 //! what Node's `OnCallDutyPolicyExecutionLogTimelineService` and `UserOnCallLogTimelineService`
 //! hooks told beyond their own rows - the incident's feed entries and each step's channel list -
 //! with every input made the way production makes it: a run paged by the escalation engine
@@ -32,11 +33,17 @@ use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
+use ou_domain_incidents::policy_runs::execute_pending::{
+    execute_pending_runs, ExecutePendingDeps, PendingRunsExecuted,
+};
 use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
 use ou_domain_incidents::policy_runs::undelivered_level::{
     UndeliveredLevels, UndeliveredLevelsRelay,
 };
-use ou_domain_incidents::policy_runs::user_on_call_pending::run_stuck_notification_check;
+use ou_domain_incidents::policy_runs::user_on_call_pending::{
+    execute_pending_user_on_call_logs, run_stuck_notification_check, UserOnCallPendingDeps,
+    UserOnCallPendingReport,
+};
 use ou_domain_incidents::state::{
     DomainError, EscalationRuleRecord, IncidentsDomainState, IncidentsSharedParts, ManualClock,
     NotificationDispatcher, OnCallPolicyRecord, OnCallStore, UnconfiguredAiDraftProvider,
@@ -151,6 +158,8 @@ struct World {
     transports: MockMailTransports,
     engine: EscalationEngine,
     store: Arc<dyn OnCallStore>,
+    /// The live dispatcher, which the person-page job sends through.
+    live: Arc<LiveNotificationDispatcher>,
     dispatcher: Arc<dyn NotificationDispatcher>,
     undelivered_levels: UndeliveredLevelsRelay,
     state: Arc<IncidentsDomainState>,
@@ -259,7 +268,7 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
     ));
     let feed = PagingFeed::new(pool.clone(), Arc::clone(&service), dashboard);
     let (mail, transports) = mail_service(&service);
-    let dispatcher: Arc<dyn NotificationDispatcher> = Arc::new(
+    let live = Arc::new(
         LiveNotificationDispatcher::new(
             pool.clone(),
             Some(mail),
@@ -269,6 +278,7 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
         )
         .with_paging_feed(feed.clone()),
     );
+    let dispatcher: Arc<dyn NotificationDispatcher> = live.clone();
     let store: Arc<dyn OnCallStore> =
         Arc::new(PgOnCallStore::new(pool.clone(), "test-secret", None).with_paging_feed(feed));
     store
@@ -348,6 +358,7 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
         transports,
         engine,
         store,
+        live,
         dispatcher,
         undelivered_levels,
         state: Arc::clone(&state),
@@ -530,7 +541,8 @@ async fn a_page_tells_the_incident_whom_it_is_paging_by_what_and_who_answered() 
     );
     assert_eq!(w.channels_of_line(&run, ADA).await?, Some(json!(["Email"])));
 
-    // Ada acknowledges the page through the page route: one more entry, in her name.
+    // Ada acknowledges the page through the page route: the run stops, and says so once
+    // (#15908, `addRunStatusToFeed`), and one more entry is in her name.
     let (status, body) = w
         .post_as_ada(
             &format!("/on-call-page/acknowledge/incident/{INC_1}"),
@@ -540,9 +552,19 @@ async fn a_page_tells_the_incident_whom_it_is_paging_by_what_and_who_answered() 
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, json!({ "acknowledged": 1 }));
     let feed = w.feed().await?;
-    assert_eq!(feed.len(), 2, "{feed:?}");
+    assert_eq!(feed.len(), 3, "{feed:?}");
     assert_eq!(
         feed[1],
+        (
+            format!(
+                "On-call policy **{}** stopped paging.\n\nAcknowledged by Ada Lovelace.",
+                policy_link()
+            ),
+            GREEN.to_string()
+        )
+    );
+    assert_eq!(
+        feed[2],
         (
             format!(
                 "**{}** acknowledged the page from on-call policy **{}** at **Level 1 of 2**.",
@@ -1706,5 +1728,203 @@ async fn a_policys_page_of_somebody_a_workflow_paged_names_the_workflow() -> Tes
         )),
         "{lines:?}"
     );
+    Ok(())
+}
+
+// How the worker ends a direct page nobody answers (Node's `endDirectPageIfItsPagesAreOver`).
+
+impl World {
+    /// A minute of `OnCallDutyPolicyExecutionLog:ExecutePendingExecutions` at `now`, as the
+    /// worker runs it.
+    async fn tick_runs(&self, now: DateTime<Utc>) -> Result<PendingRunsExecuted, DomainError> {
+        let cache = LocalCacheBackend::new(100);
+        let run_messages = RunMessageConfig::default();
+        execute_pending_runs(
+            ExecutePendingDeps {
+                pool: &self.pool,
+                cache: &cache,
+                oncall_store: Arc::clone(&self.store),
+                dispatcher: Arc::clone(&self.dispatcher),
+                run_message_config: &run_messages,
+            },
+            now,
+            &|| false,
+        )
+        .await
+    }
+
+    /// A minute of `UserOnCallLog:ExecutePendingExecutions` at `now`: the notifications each
+    /// person's rules have due by then go out.
+    async fn tick_pages(&self, now: DateTime<Utc>) -> Result<UserOnCallPendingReport, DomainError> {
+        let cache = LocalCacheBackend::new(100);
+        execute_pending_user_on_call_logs(
+            UserOnCallPendingDeps {
+                pool: &self.pool,
+                service: &self.service,
+                cache: &cache,
+                dispatcher: &self.live,
+            },
+            now,
+            &|| false,
+        )
+        .await
+    }
+
+    /// When the run's paging started, as it recorded it.
+    async fn paging_started_at(
+        &self,
+        run_id: &str,
+    ) -> Result<DateTime<Utc>, Box<dyn std::error::Error>> {
+        let at: Option<DateTime<Utc>> = sqlx::query_scalar(
+            r#"SELECT "lastEscalationRuleExecutedAt" FROM "OnCallDutyPolicyExecutionLog"
+               WHERE "_id" = $1::uuid"#,
+        )
+        .bind(run_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(at.ok_or("the run recorded no paging start")?)
+    }
+
+    /// The run's status and status message.
+    async fn run_status(&self, run_id: &str) -> Result<(String, String), sqlx::Error> {
+        let (_, status, message, ..) = self.run_row(run_id).await?;
+        Ok((status, message))
+    }
+
+    /// Whom each of the run's pages is for, and its status.
+    async fn page_statuses(&self, run_id: &str) -> Result<Vec<(Uuid, String)>, sqlx::Error> {
+        Ok(self
+            .pages_of(run_id)
+            .await?
+            .into_iter()
+            .map(|(user, status, ..)| (user, status))
+            .collect())
+    }
+}
+
+fn paging(people: &str) -> (String, String) {
+    ("Executing".to_string(), people.to_string())
+}
+
+fn ended_with_nobody_acknowledging() -> (String, String) {
+    (
+        "Execution Completed".to_string(),
+        "Execution completed.".to_string(),
+    )
+}
+
+#[tokio::test]
+async fn a_direct_page_nobody_answers_ends_half_an_hour_in_once_its_pages_are_over() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let run = w.page_directly(users(&[ADA])).await?;
+    let id = run.execution_log_id;
+    // Her one rule emailed her at once: her page is over.
+    assert_eq!(
+        w.page_statuses(&id).await?,
+        vec![(Uuid::parse_str(ADA)?, "Completed".to_string())]
+    );
+    let started_at = w.paging_started_at(&id).await?;
+
+    // Nobody has had half an hour to acknowledge yet: the run goes on paging.
+    let tick = w
+        .tick_runs(started_at + Duration::minutes(30) - Duration::seconds(1))
+        .await?;
+    assert_eq!(
+        (tick.ended, tick.skipped, tick.failed),
+        (0, 1, 0),
+        "{tick:?}"
+    );
+    assert_eq!(w.run_status(&id).await?, paging("1 person was paged."));
+
+    // Half an hour in, nobody has: it ends, in the words of a policy's run that went through
+    // every rule.
+    let tick = w.tick_runs(started_at + Duration::minutes(30)).await?;
+    assert_eq!((tick.ended, tick.failed), (1, 0), "{tick:?}");
+    assert_eq!(w.run_status(&id).await?, ended_with_nobody_acknowledging());
+    // The incident's feed says so, naming the workflow that started the page (#15908,
+    // `getDirectPageStatusMarkdown`): once, after the entry of Ada's page.
+    let stopped = (
+        "Workflow **Escalate outages** stopped paging: nobody acknowledged.".to_string(),
+        GREEN.to_string(),
+    );
+    let feed = w.feed().await?;
+    assert_eq!(feed.last(), Some(&stopped), "{feed:?}");
+
+    // It is over: the next minute does not read it again, and nobody was paged twice.
+    let tick = w.tick_runs(started_at + Duration::minutes(31)).await?;
+    assert_eq!(tick, PendingRunsExecuted::default());
+    assert_eq!(w.transports.sent.lock().len(), 1);
+    assert_eq!(
+        w.feed()
+            .await?
+            .iter()
+            .filter(|entry| **entry == stopped)
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_direct_page_stays_open_while_a_page_of_it_is_still_going_out() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    // Ada's rules email her again an hour after she is paged; Grace's one rule emails her at once.
+    w.email_again_after(ADA, 60).await?;
+    let run = w.page_directly(users(&[ADA, GRACE])).await?;
+    let id = run.execution_log_id;
+    let (ada, grace) = (Uuid::parse_str(ADA)?, Uuid::parse_str(GRACE)?);
+    let mut pages = w.page_statuses(&id).await?;
+    pages.sort();
+    assert_eq!(
+        pages,
+        vec![
+            (ada, "Executing".to_string()),
+            (grace, "Completed".to_string())
+        ]
+    );
+    let started_at = w.paging_started_at(&id).await?;
+
+    // Half an hour in, Ada's page is still going out: the run stays open.
+    let tick = w.tick_runs(started_at + Duration::minutes(30)).await?;
+    assert_eq!((tick.ended, tick.failed), (0, 0), "{tick:?}");
+    assert_eq!(w.run_status(&id).await?, paging("2 people were paged."));
+
+    // An hour in, her rules send their second email, and her page is over: so is the run.
+    let sent = w.tick_pages(started_at + Duration::minutes(61)).await?;
+    assert_eq!(sent.completed, 1, "{sent:?}");
+    assert_eq!(w.transports.sent.lock().len(), 3);
+    assert_eq!(
+        w.page_statuses(&id)
+            .await?
+            .into_iter()
+            .find(|(user, _)| *user == ada),
+        Some((ada, "Completed".to_string()))
+    );
+    let tick = w.tick_runs(started_at + Duration::minutes(61)).await?;
+    assert_eq!((tick.ended, tick.failed), (1, 0), "{tick:?}");
+    assert_eq!(w.run_status(&id).await?, ended_with_nobody_acknowledging());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_direct_page_merged_into_an_open_page_stays_open_while_that_page_is() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    // Ada's rules email her again an hour after she is paged, so the policy's page of her is open
+    // that long; her page here is merged into it, and waits on it.
+    w.email_again_after(ADA, 60).await?;
+    w.start().await?;
+    let run = w.page_directly(users(&[ADA])).await?;
+    let id = run.execution_log_id;
+    assert_eq!(
+        w.page_statuses(&id).await?,
+        vec![(Uuid::parse_str(ADA)?, "Already Paged".to_string())]
+    );
+    let started_at = w.paging_started_at(&id).await?;
+
+    // Half an hour in, it still waits on the policy's page - it pages her itself should that one
+    // end without her answer - so the run stays open.
+    let tick = w.tick_runs(started_at + Duration::minutes(30)).await?;
+    assert_eq!(tick.failed, 0, "{tick:?}");
+    assert_eq!(w.run_status(&id).await?, paging("1 person was paged."));
     Ok(())
 }

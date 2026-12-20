@@ -123,11 +123,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14927,
         "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources, key metrics and the metrics people added to them from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics and the metrics people added to them from Azure Monitor - in regional batches, asked again while Azure is busy, and leaving out for a day the metrics Azure said it does not serve - and a Google Cloud connection's projects' resources, key metrics and the metrics people added to them from Cloud Monitoring - split by a label for each resource's busiest values, learned by PromQL - and every resource of an Azure connection's subscriptions with its tags, properties, relationships and endpoints from Resource Graph, and of a Google Cloud connection's projects from Cloud Asset Inventory, and of an AWS account's from Cloud Control and its services' own lists, ties the project's apps to the resources they run as, keeps on each resource the readings that say whether it is well, keeps what changed in the accounts - CloudTrail and AWS Health, the Azure Activity Log, Google Cloud's audit log and Service Health - as change events, each written once and filed under the resource it names, reads, of the resources they read, the metrics their clouds deprecate that a monitor or a chart still reads, leaves out of what it writes the metrics an Azure connection's event hubs, or a collector reading a Service Bus or Event Hubs namespace's queues, deliver in its place, and once a day keeps the ways to spend less their cloud recommends - AWS Cost Optimization Hub, Azure Advisor, Google Cloud's Recommender - in step, with each account's summary of them and of what its commitments cover; Node also left out of what a read writes the metrics an AWS account's metric stream delivers in its place (#15723), so none was written twice, marked the changes OneUptime AI or OneUptime's own AWS session made (#15657), kept the accounts' audit records as security events while the project's Cloud audit logs were on (#15658), listed the accounts' commitments themselves, as the rows their alerts are judged on (#15767), worked out OneUptime's own right-sizing from the resources' metrics (#15768), and had OneUptime AI propose the ways to spend less a project lets it make (#15769).",
     ),
-    not_run(
-        "DataObservability:CheckBiRefreshes",
-        14516,
-        "Wrote a failed-refresh metric per Power BI dataset from what reading the BI dashboards saved; it is not run while that read is not ported.",
-    ),
     partial(
         "DataObservability:CollectDueStores",
         14516,
@@ -137,11 +132,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "DataObservability:DiscoverTableUsage",
         14516,
         "Reads which services read and write each table from their database spans; Node also read the jobs that ran - Kubernetes Jobs and functions on a timer - from their traces, with the tables each touched.",
-    ),
-    partial(
-        "DataObservability:SyncBiDashboards",
-        14516,
-        "Reads Metabase, Superset, Tableau, Looker, Hightouch and Census dashboards and the watched tables behind them every hour, but not Power BI's - its datasets, views and refresh history - which Node read: a Power BI tool's read fails saying so, and keeps what the last read left.",
     ),
     partial(
         "DataSecurity:AiEvaluateIssue",
@@ -239,11 +229,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name and AI triage.",
     ),
     partial(
-        "SecurityAutomaticResponse:Decide",
-        14511,
-        "Stops the project's policies at its hourly limit and says so on the case, but does not page its security owners: Node raised an alert and paged each of them directly through their own rules, which this server does not do yet.",
-    ),
-    partial(
         "SecurityBlocklist:ReconcileProject",
         14511,
         "Applies blocks on Cloudflare only; Node also applied and removed them on AWS WAF, Azure WAF, Cloud Armor, Defender, CrowdStrike and CrowdSec.",
@@ -294,11 +279,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Blanks a user in the security events only; Node also rewrote the vault token and the user's alerts, incidents, fingerprints and threat-intel stamps.",
     ),
     partial(
-        "SecurityEvents:ForwardSecurityEvents",
-        14511,
-        "Sends security events to Splunk, Microsoft Sentinel and Elastic Security as Node did, but not to Google SecOps: a destination of it says so and keeps its place.",
-    ),
-    partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
         "Of the alerts CrowdSec and NeuVector send through their connection (never polled, as in Node), a ban CrowdSec took on one of the project's own addresses is not told.",
@@ -321,7 +301,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ThreatIntel:PollThreatIntelFeeds",
         14511,
-        "Polls TAXII collections and lists at an address as Node did; Google SecOps and CrowdSec feeds are not read: each says so on its page, and holds no indicators.",
+        "Polls TAXII collections, lists at an address and Google SecOps feeds as Node did; CrowdSec feeds are not read: each says so on its page, and holds no indicators.",
     ),
 ];
 

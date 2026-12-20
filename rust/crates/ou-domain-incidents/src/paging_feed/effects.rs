@@ -21,6 +21,7 @@ use super::channels::{
     is_out_or_sending, notification_news, OnCallPageChannel, OnCallPageNotification,
     OnCallPageNotificationEvent, PageAnswer, CHANNEL_COLUMNS,
 };
+use super::runs::{news_of_status_change, tell_run, RunFeedNews};
 use super::text::{
     direct_page_step_markdown, direct_page_step_notification_markdown,
     is_level_skipped_by_escalation, is_machine_answered, is_passed_on_skip_line, read_call_outcome,
@@ -138,6 +139,26 @@ impl PagingFeed {
             _ => true,
         };
         step_written(self.deps(), step_id, changed).await;
+    }
+
+    /// Tells the feed of the record the run `run_id` pages about what became of it
+    /// ([`super::runs`]).
+    pub async fn tell_run(&self, run_id: Uuid, news: RunFeedNews) {
+        tell_run(self.deps(), run_id, news).await;
+    }
+
+    /// The run `run_id` was written with status `after`, having had `before` (none: it was
+    /// created): a run that waited started paging, or how a run ended, told in its record's
+    /// feed ([`super::runs::news_of_status_change`]).
+    pub async fn run_status_written(
+        &self,
+        run_id: Uuid,
+        before: Option<&str>,
+        after: Option<&str>,
+    ) {
+        if let Some(news) = news_of_status_change(before, after) {
+            tell_run(self.deps(), run_id, news).await;
+        }
     }
 
     /// The notifications `ids` were written.
@@ -551,7 +572,11 @@ async fn count_policy_levels(pool: &PgPool, policy_id: Uuid) -> Option<i64> {
 
 /// A person, as a feed entry names them (`UserService.getUserMarkdownString`); none when they
 /// cannot be read.
-async fn person(deps: PagingFeedDeps<'_>, user_id: Uuid, project_id: Uuid) -> Option<MarkdownText> {
+pub(super) async fn person(
+    deps: PagingFeedDeps<'_>,
+    user_id: Uuid,
+    project_id: Uuid,
+) -> Option<MarkdownText> {
     let project = project_id.to_string();
     match user_markdown(
         deps.service,

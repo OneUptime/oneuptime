@@ -432,19 +432,36 @@ async fn settings_never_saved_are_tested_as_a_save_would_check_them_and_a_refusa
             ),
             "HEC URL must start with https://: the HEC token travels with every request.",
         ),
-        // Held to Google SecOps's rules, then said not to be sent to yet rather than tested.
+        // Held to Google SecOps's rules before anything is sent.
         (
             secops("{\"client_email\":\"a@b.c\"}"),
             "Service account JSON must contain client_email and private_key as strings.",
-        ),
-        (
-            secops(&service_account_json()?),
-            "Security events are not sent to Google SecOps by this OneUptime server yet.",
         ),
     ] {
         let response = server.test_as(&admin, &body).await?;
         assert_eq!(refused(&response)?, bad_data(words), "{body}");
     }
     assert_eq!(siem.asked().len(), 2);
+
+    // Valid Google SecOps settings exchange a service account token and import one GENERIC_EVENT.
+    *siem.answer.lock() = (
+        200,
+        json!({ "access_token": "secops-token", "expires_in": 3600 }),
+    );
+    let valid_key = service_account_json()?;
+    let response = server.test_as(&admin, &secops(&valid_key)).await?;
+    assert_eq!(answered(&response)?, (true, TEST_EVENT_SENT.to_string()));
+    let asked = siem.asked();
+    assert_eq!(asked.len(), 4);
+    assert_eq!(asked[2].0, "https://oauth2.googleapis.com/token");
+    assert_eq!(
+        asked[3].0,
+        "https://us-chronicle.googleapis.com/v1alpha/projects/p/locations/us/instances/i/events:import"
+    );
+    assert_eq!(asked[3].1, "Bearer secops-token");
+    assert!(asked[3].2.contains("\"eventType\":\"GENERIC_EVENT\""));
+    assert!(asked[3].2.contains(
+        "OneUptime connection test: this destination can send security events to Google SecOps."
+    ));
     Ok(())
 }
