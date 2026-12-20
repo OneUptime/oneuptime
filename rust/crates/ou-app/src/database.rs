@@ -72,6 +72,7 @@ use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploysR
 use ou_model_hooks::{
     DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay, StatusPageSubscriberMessagesRelay,
 };
+use ou_notifications::operator_slack::OperatorSlackWebhooks;
 use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
@@ -1678,6 +1679,7 @@ impl AppDatabase {
             subscription_plans: subscription_plans.clone(),
             billing_provider: Some(Arc::clone(&billing_provider)),
             cache: Some(datastores.cache_backend()),
+            operator_slack: OperatorSlackWebhooks::from_lookup(|name| env.get_non_empty(name)),
         };
         let encryption_secret = keys::encryption_secret(env);
         let previous_encryption_secret = env.previous_encryption_secret();

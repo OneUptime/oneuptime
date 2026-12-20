@@ -48,6 +48,9 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::operator_slack::{
+    OperatorSlackWebhooks, ProjectCreatedNotice, ProjectDeletedNotice,
+};
 use ou_notifications::smtp_egress::EgressPolicy;
 use ou_security::malware_scan::MalwareScanner;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
@@ -180,6 +183,8 @@ pub struct ProjectBillingConfig {
     pub billing_provider: Option<Arc<dyn BillingProvider>>,
     /// Shared cache backend (Valkey or single-node local cache).
     pub cache: Option<Arc<dyn CacheBackend>>,
+    /// Operator Slack incoming webhooks (`NOTIFICATION_SLACK_WEBHOOK_ON_*`, #14691).
+    pub operator_slack: OperatorSlackWebhooks,
 }
 
 impl std::fmt::Debug for ProjectBillingConfig {
@@ -190,6 +195,7 @@ impl std::fmt::Debug for ProjectBillingConfig {
             .field("plans_count", &self.subscription_plans.plans().len())
             .field("has_billing_provider", &self.billing_provider.is_some())
             .field("has_cache", &self.cache.is_some())
+            .field("operator_slack", &self.operator_slack)
             .finish()
     }
 }
@@ -220,6 +226,7 @@ pub fn register_model_hooks_with_billing(
     access_changes: AccessChangeRelay,
     billing: ProjectBillingConfig,
 ) -> Result<(), HookRegistryError> {
+    let operator_slack = billing.operator_slack.clone();
     registry.register("File", Arc::new(FileHooks::from_process_env()))?;
     registry.register(
         "Project",
@@ -235,7 +242,10 @@ pub fn register_model_hooks_with_billing(
         Arc::new(MonitorStatusTimelineHooks),
     )?;
     registry.register_additional("MonitorTemplate", Arc::new(MonitorTemplateHooks))?;
-    registry.register_additional("User", Arc::new(AccountEmailHooks::default()))?;
+    registry.register_additional(
+        "User",
+        Arc::new(AccountEmailHooks::default().with_operator_slack(operator_slack)),
+    )?;
     registry.register(
         "TeamMember",
         Arc::new(TeamMemberHooks::default().with_permissions(permissions.clone())),
@@ -401,6 +411,7 @@ pub struct ProjectHooks {
     cache: Option<Arc<dyn CacheBackend>>,
     permissions: PermissionRefreshRelay,
     access_changes: AccessChangeRelay,
+    operator_slack: OperatorSlackWebhooks,
 }
 
 impl std::fmt::Debug for ProjectHooks {
@@ -411,6 +422,7 @@ impl std::fmt::Debug for ProjectHooks {
             .field("plans_count", &self.subscription_plans.plans().len())
             .field("has_billing_provider", &self.billing_provider.is_some())
             .field("has_cache", &self.cache.is_some())
+            .field("operator_slack", &self.operator_slack)
             .finish()
     }
 }
@@ -433,6 +445,7 @@ impl ProjectHooks {
             subscription_plans: SubscriptionPlans::default(),
             billing_provider,
             cache,
+            operator_slack: OperatorSlackWebhooks::default(),
         })
     }
 
@@ -447,7 +460,15 @@ impl ProjectHooks {
             cache: config.cache,
             permissions: PermissionRefreshRelay::new(),
             access_changes: AccessChangeRelay::new(),
+            operator_slack: config.operator_slack,
         }
+    }
+
+    /// Wires operator Slack webhooks (`NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT`,
+    /// `NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT`, #14691).
+    pub fn with_operator_slack(mut self, operator_slack: OperatorSlackWebhooks) -> Self {
+        self.operator_slack = operator_slack;
+        self
     }
 
     /// Attaches a `PermissionRefreshRelay` so new project creators immediately see
@@ -470,14 +491,10 @@ impl ProjectHooks {
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) {
-        if !self.billing_enabled {
-            return;
-        }
-        let Some(provider) = self.billing_provider.as_ref() else {
-            return;
-        };
-        let Some(DeletedProjectBillingCarry(snapshots)) =
-            on_delete.carry_forward.take::<DeletedProjectBillingCarry>()
+        let Some(DeletedProjectBillingCarry {
+            snapshots,
+            deletion_reason,
+        }) = on_delete.carry_forward.take::<DeletedProjectBillingCarry>()
         else {
             return;
         };
@@ -485,10 +502,54 @@ impl ProjectHooks {
             .iter()
             .map(|id| id.to_string().to_ascii_lowercase())
             .collect();
+        let notify_slack = self.operator_slack.on_deleted_project.is_some();
+        let provider = self
+            .billing_enabled
+            .then_some(self.billing_provider.as_ref())
+            .flatten();
+
         for snapshot in snapshots {
             if !deleted_set.contains(&snapshot.id.to_ascii_lowercase()) {
                 continue;
             }
+            if notify_slack {
+                // Read subscription status BEFORE cancelling so Slack sees what the customer was
+                // paying for (`ProjectService.sendProjectDeletedSlackNotification`, #14691).
+                let mut subscription_status = snapshot.subscription_status.clone();
+                if let (Some(provider), Some(sub_id)) =
+                    (provider, snapshot.subscription_id.as_deref())
+                {
+                    match provider.get_subscription_status(sub_id).await {
+                        Ok(status) => {
+                            let s = status.as_str();
+                            if !s.is_empty() {
+                                subscription_status = Some(s.to_owned());
+                            }
+                        }
+                        Err(err) => {
+                            warn!(
+                                project_id = %snapshot.id,
+                                error = %err,
+                                "Could not read the subscription status of deleted project for its Slack message"
+                            );
+                        }
+                    }
+                }
+                self.operator_slack
+                    .notify_project_deleted(&ProjectDeletedNotice {
+                        project_id: Some(snapshot.id.clone()),
+                        project_name: snapshot.name.clone(),
+                        created_at: snapshot.created_at,
+                        plan_name: snapshot.plan_name.clone(),
+                        subscription_status,
+                        created_by_name: snapshot.created_by_name.clone(),
+                        created_by_email: snapshot.created_by_email.clone(),
+                        deletion_reason: deletion_reason.clone(),
+                    });
+            }
+            let Some(provider) = provider else {
+                continue;
+            };
             if let Some(sub_id) = snapshot.subscription_id.as_deref() {
                 if let Err(err) = provider.cancel_subscription(sub_id).await {
                     warn!(
@@ -539,12 +600,21 @@ impl ServerMeteredPlan for InitialMeteredPlan {
 #[derive(Debug, Clone)]
 struct DeletedProjectBillingSnapshot {
     id: String,
+    name: Option<String>,
+    created_at: Option<DateTime<Utc>>,
+    plan_name: Option<String>,
     subscription_id: Option<String>,
     metered_subscription_id: Option<String>,
+    subscription_status: Option<String>,
+    created_by_name: Option<String>,
+    created_by_email: Option<String>,
 }
 
 #[derive(Debug)]
-struct DeletedProjectBillingCarry(Vec<DeletedProjectBillingSnapshot>);
+struct DeletedProjectBillingCarry {
+    snapshots: Vec<DeletedProjectBillingSnapshot>,
+    deletion_reason: Option<String>,
+}
 
 fn billing_error_to_db_error(err: BillingError) -> DbError {
     match err {
@@ -1476,13 +1546,10 @@ impl ModelHooks for ProjectHooks {
                 created.insert(k, v);
             }
         }
-        if let (Some(project_id), Some(creator_id)) = (project_id, creator_id) {
-            if let Err(err) = seed_default_notification_settings_via_service(
-                ctx.service,
-                &project_id,
-                &creator_id,
-            )
-            .await
+        if let (Some(ref project_id), Some(ref creator_id)) = (&project_id, &creator_id) {
+            if let Err(err) =
+                seed_default_notification_settings_via_service(ctx.service, project_id, creator_id)
+                    .await
             {
                 warn!(
                     project_id = %project_id,
@@ -1492,22 +1559,71 @@ impl ModelHooks for ProjectHooks {
                 );
             }
         }
+        if self.operator_slack.on_created_project.is_some() {
+            let mut owner_name = read_text_field(&created, "createdOwnerName");
+            let mut owner_email = read_text_field(&created, "createdOwnerEmail");
+            let owner_user_id =
+                creator_id
+                    .as_deref()
+                    .or(on_create.create_by.props.user_id.as_deref());
+            if let (true, Some(uid), Some(user_table)) = (
+                owner_name.is_none() || owner_email.is_none(),
+                owner_user_id,
+                find_table("User"),
+            ) {
+                if let Ok(user_uuid) = Uuid::parse_str(uid) {
+                    let mut uselect = Map::new();
+                    uselect.insert("email".to_string(), Value::Bool(true));
+                    uselect.insert("name".to_string(), Value::Bool(true));
+                    if let Ok(Some(user_row)) = ctx
+                        .service
+                        .find_one_by_id(user_table, user_uuid, Some(&uselect), &root_no_hooks())
+                        .await
+                    {
+                        if owner_name.is_none() {
+                            owner_name = read_text_field(&user_row, "name");
+                        }
+                        if owner_email.is_none() {
+                            owner_email = read_text_field(&user_row, "email");
+                        }
+                    }
+                }
+            }
+            self.operator_slack
+                .notify_project_created(&ProjectCreatedNotice {
+                    project_id: project_id.clone(),
+                    project_name: read_text_field(&created, "name"),
+                    created_owner_name: owner_name,
+                    created_owner_email: owner_email,
+                    plan_name: read_text_field(&created, "planName"),
+                    subscription_status: read_text_field(
+                        &created,
+                        "paymentProviderSubscriptionStatus",
+                    ),
+                    is_billing_enabled: self.billing_enabled,
+                });
+        }
         Ok(created)
     }
 
-    /// Snapshots subscription IDs on projects about to be deleted so
-    /// [`Self::on_delete_success`] can cancel their Stripe subscriptions
+    /// Snapshots subscription IDs and project metadata on projects about to be deleted so
+    /// [`Self::on_delete_success`] can notify Slack and cancel their Stripe subscriptions
     /// (`ProjectService.onBeforeDelete`).
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
         mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        if !self.billing_enabled || self.billing_provider.is_none() {
+        let needs_billing = self.billing_enabled && self.billing_provider.is_some();
+        let needs_slack = self.operator_slack.on_deleted_project.is_some();
+        if !needs_billing && !needs_slack {
             return Ok(OnDelete::new(delete_by));
         }
         let select: Map<String, Value> = [
             ("_id".to_string(), Value::Bool(true)),
+            ("name".to_string(), Value::Bool(true)),
+            ("createdAt".to_string(), Value::Bool(true)),
+            ("planName".to_string(), Value::Bool(true)),
             (
                 "paymentProviderSubscriptionId".to_string(),
                 Value::Bool(true),
@@ -1516,6 +1632,13 @@ impl ModelHooks for ProjectHooks {
                 "paymentProviderMeteredSubscriptionId".to_string(),
                 Value::Bool(true),
             ),
+            (
+                "paymentProviderSubscriptionStatus".to_string(),
+                Value::Bool(true),
+            ),
+            ("createdByUserId".to_string(), Value::Bool(true)),
+            ("createdOwnerName".to_string(), Value::Bool(true)),
+            ("createdOwnerEmail".to_string(), Value::Bool(true)),
         ]
         .into_iter()
         .collect();
@@ -1523,29 +1646,83 @@ impl ModelHooks for ProjectHooks {
             .service
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
-        let snapshots: Vec<DeletedProjectBillingSnapshot> = rows
-            .into_iter()
-            .filter_map(|row| {
-                let id = row.get("_id").and_then(ou_db_pg::relation_id::read)?;
-                let subscription_id = read_text_field(&row, "paymentProviderSubscriptionId");
-                let metered_subscription_id =
-                    read_text_field(&row, "paymentProviderMeteredSubscriptionId");
-                if subscription_id.is_none() && metered_subscription_id.is_none() {
-                    return None;
-                }
-                Some(DeletedProjectBillingSnapshot {
-                    id,
-                    subscription_id,
-                    metered_subscription_id,
-                })
+        let deletion_reason: Option<String> = delete_by
+            .misc_data_props
+            .get("deletionReason")
+            .and_then(Value::as_str)
+            .map(|s| {
+                s.replace('\0', "")
+                    .trim()
+                    .chars()
+                    .take(5_000)
+                    .collect::<String>()
             })
-            .collect();
+            .filter(|s| !s.is_empty());
+        let user_table = find_table("User");
+        let mut snapshots = Vec::new();
+        for row in rows {
+            let Some(id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
+                continue;
+            };
+            let subscription_id = read_text_field(&row, "paymentProviderSubscriptionId");
+            let metered_subscription_id =
+                read_text_field(&row, "paymentProviderMeteredSubscriptionId");
+            if !needs_slack && subscription_id.is_none() && metered_subscription_id.is_none() {
+                continue;
+            }
+            let created_at = row
+                .get("createdAt")
+                .and_then(Value::as_str)
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.with_timezone(&Utc));
+            let mut created_by_name = read_text_field(&row, "createdOwnerName");
+            let mut created_by_email = read_text_field(&row, "createdOwnerEmail");
+            if needs_slack {
+                if let (Some(uid), Some(user_table)) = (
+                    row.get("createdByUserId")
+                        .and_then(ou_db_pg::relation_id::read),
+                    user_table,
+                ) {
+                    if let Ok(user_uuid) = Uuid::parse_str(&uid) {
+                        let mut uselect = Map::new();
+                        uselect.insert("name".to_string(), Value::Bool(true));
+                        uselect.insert("email".to_string(), Value::Bool(true));
+                        if let Ok(Some(user_row)) = ctx
+                            .service
+                            .find_one_by_id(user_table, user_uuid, Some(&uselect), &root_no_hooks())
+                            .await
+                        {
+                            if let Some(name) = read_text_field(&user_row, "name") {
+                                created_by_name = Some(name);
+                            }
+                            if let Some(email) = read_text_field(&user_row, "email") {
+                                created_by_email = Some(email);
+                            }
+                        }
+                    }
+                }
+            }
+            snapshots.push(DeletedProjectBillingSnapshot {
+                id,
+                name: read_text_field(&row, "name"),
+                created_at,
+                plan_name: read_text_field(&row, "planName"),
+                subscription_id,
+                metered_subscription_id,
+                subscription_status: read_text_field(&row, "paymentProviderSubscriptionStatus"),
+                created_by_name,
+                created_by_email,
+            });
+        }
         if snapshots.is_empty() {
             Ok(OnDelete::new(delete_by))
         } else {
             Ok(OnDelete::with_carry_forward(
                 delete_by,
-                CarryForward::new(DeletedProjectBillingCarry(snapshots)),
+                CarryForward::new(DeletedProjectBillingCarry {
+                    snapshots,
+                    deletion_reason,
+                }),
             ))
         }
     }

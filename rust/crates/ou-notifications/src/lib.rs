@@ -32,6 +32,7 @@ pub mod model_hooks;
 pub mod node_url;
 pub mod notification_records;
 pub mod on_call_answers;
+pub mod operator_slack;
 pub mod playbook_approval;
 pub mod project_messaging;
 pub mod push_support;

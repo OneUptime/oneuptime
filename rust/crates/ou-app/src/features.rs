@@ -1874,6 +1874,8 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         ),
         slack_client: Some(Arc::new(SlackClient::default())),
         slack_signing_secret: env.get_non_empty("SLACK_APP_SIGNING_SECRET"),
+        notification_slack_webhook_on_ai_feedback: env
+            .get_non_empty("NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK"),
         teams_client,
         teams_app,
         bot_verifier,
