@@ -3669,8 +3669,20 @@ values are set. Secrets can come from an existing Kubernetes secret.
   {{- end }}
 {{- end }}
 
+- name: NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER
+  value: {{ include "oneuptime.envValue" $.Values.notifications.webhooks.slack.onCreateUser }}
+
+- name: NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT
+  value: {{ include "oneuptime.envValue" $.Values.notifications.webhooks.slack.onCreateProject }}
+
+- name: NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT
+  value: {{ include "oneuptime.envValue" $.Values.notifications.webhooks.slack.onDeleteProject }}
+
 - name: NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE
   value: {{ include "oneuptime.envValue" $.Values.notifications.webhooks.slack.onSubscriptionUpdate }}
+
+- name: NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK
+  value: {{ include "oneuptime.envValue" $.Values.notifications.webhooks.slack.onAiFeedback }}
 
 - name: LETS_ENCRYPT_NOTIFICATION_EMAIL
   value: {{ include "oneuptime.envValue" $.Values.letsEncrypt.email }}

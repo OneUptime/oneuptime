@@ -61,6 +61,7 @@ use ou_model_hooks::DashboardUrl;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_security::mitre::describe_mitre_id;
+use ou_workers::owner_words::{PUSH_DATA_VAR, PUSH_REQUIRE_INTERACTION_VAR, PUSH_TAG_VAR};
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService,
@@ -539,6 +540,8 @@ struct Message {
     call: String,
     push_title: String,
     push_body: String,
+    push_type: &'static str,
+    require_interaction: bool,
     force_immediate: bool,
 }
 
@@ -837,6 +840,8 @@ fn priority_reached_message(facts: &Facts, is_new: bool, minimum: &NotificationC
         ),
         push_title: headline,
         push_body: format!("{title} ({})", facts.project_name),
+        push_type: "security-case-opened",
+        require_interaction: facts.is_critical,
         // A Critical case is never held back in an email rollup.
         force_immediate: facts.is_critical,
     }
@@ -885,6 +890,8 @@ fn assigned_message(facts: &Facts, team_name: Option<&str>, assigned_by: Option<
         ),
         push_title: format!("Security case {number} assigned to {to_whom}"),
         push_body: format!("{priority}: {title}"),
+        push_type: "security-case-assigned",
+        require_interaction: facts.is_critical,
         force_immediate: facts.is_critical,
     }
 }
@@ -1021,6 +1028,8 @@ fn target_alert_message(
         } else {
             format!("{time_left} left. {priority}: {title}")
         },
+        push_type: "security-case-target",
+        require_interaction: true,
         // A deadline: never held back.
         force_immediate: true,
     }
@@ -1067,6 +1076,8 @@ fn task_assigned_message(
         ),
         push_title: format!("Task for you on {number}"),
         push_body: task_title.to_string(),
+        push_type: "security-case-task-assigned",
+        require_interaction: false,
         force_immediate: facts.is_critical,
     }
 }
@@ -1170,6 +1181,8 @@ fn approval_requested_message(
         ),
         push_title: format!("Approval needed: {playbook}"),
         push_body: format!("{step} on {number}: {}", facts.title),
+        push_type: "security-playbook-approval",
+        require_interaction: true,
         // The run waits for them.
         force_immediate: true,
     }
@@ -1214,6 +1227,8 @@ fn ai_handed_off_message(facts: &Facts, reason: &str, is_on_case: bool, ai_name:
         ),
         push_title: format!("{ai_name} handed {number} to people"),
         push_body: reason.to_string(),
+        push_type: "security-case-ai-handed-off",
+        require_interaction: facts.is_critical,
         force_immediate: true,
     }
 }
@@ -2361,9 +2376,28 @@ impl<'a> Notifier<'a> {
                 continue;
             }
             let mut vars = message.email_vars;
+            let case_url = url.unwrap_or(&facts.url);
             // The push opens the case (or its Tasks page) in the app (`createSecurityCaseNotification`).
             vars.insert("pushEntityType".into(), json!("security-case"));
             vars.insert("pushEntityId".into(), json!(facts.case_id.to_string()));
+            vars.insert(
+                PUSH_DATA_VAR.into(),
+                json!({
+                    "type": message.push_type,
+                    "entityType": "security-case",
+                    "entityId": facts.case_id.to_string(),
+                    "projectId": facts.project_id.to_string(),
+                    "url": case_url,
+                }),
+            );
+            vars.insert(
+                PUSH_TAG_VAR.into(),
+                json!(format!("security-case-{}", facts.case_id)),
+            );
+            vars.insert(
+                PUSH_REQUIRE_INTERACTION_VAR.into(),
+                json!(message.require_interaction),
+            );
             let request = SendUserNotificationRequest {
                 project_id: facts.project_id,
                 user_id: recipient.user_id,

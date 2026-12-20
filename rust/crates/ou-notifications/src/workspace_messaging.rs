@@ -19,8 +19,8 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
     WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage,
-    WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord,
-    WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
+    WorkspaceMessageBlocks, WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspacePostedMessage,
+    WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
 };
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_http_kit::SsrfPolicy;
@@ -39,7 +39,8 @@ use crate::playbook_approval::{
     PlaybookApprovalEvidenceReader, Progress, Standing, StoredRun, APPROVE, BUTTON_OPEN_CASE,
     OPEN_CASE,
 };
-use crate::record_channels::live::find;
+use crate::record_channels::live::{blocks_of, find};
+use crate::record_channels::post::appended_blocks_drawn_in;
 use crate::record_channels::record::channels_of;
 use crate::record_channels::RecordChannels;
 use crate::slack::SlackClient;
@@ -1194,6 +1195,62 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                         "a security playbook's approval message could not be updated"
                     );
                 }
+            }
+        }
+    }
+
+    async fn refresh_kept_message_blocks(
+        &self,
+        project_id: &str,
+        message_key: &str,
+        blocks: &[WorkspaceMessageBlocks],
+    ) {
+        let Ok(pid) = Uuid::try_parse(project_id) else {
+            return;
+        };
+        let Some(_lock) = self.records.lock(message_key).await else {
+            return;
+        };
+        let kept = match find(&self.records.pool, pid, message_key, None).await {
+            Ok(kept) => kept,
+            Err(error) => {
+                tracing::error!(
+                    project_id,
+                    message_key,
+                    error = %error,
+                    "kept workspace messages could not be read for refresh"
+                );
+                return;
+            }
+        };
+        if kept.is_empty() {
+            return;
+        }
+        let connections = self.records.connections(project_id).await;
+        for copy in &kept {
+            let Some(connection) = connections
+                .iter()
+                .find(|connection| connection.workspace_type == copy.workspace_type)
+            else {
+                continue;
+            };
+            let appended = appended_blocks_drawn_in(blocks, copy.workspace_type);
+            if appended.is_empty() {
+                continue;
+            }
+            let mut full = blocks_of(copy.data.get("leadBlocks"));
+            full.extend(appended);
+            if let Err(error) = self
+                .records
+                .update_kept(pid, connection, copy, &full, &copy.data)
+                .await
+            {
+                tracing::error!(
+                    project_id,
+                    message_key,
+                    error = %error,
+                    "a kept workspace message could not be updated in place"
+                );
             }
         }
     }

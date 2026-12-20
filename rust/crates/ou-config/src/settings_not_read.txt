@@ -47,10 +47,6 @@ MONITOR_SWEEP_INLINE_ONLY	18.7.0	OneUptime checks the monitors a sweep finds ins
 MQTT_BATCH_MAX_PENDING_MIB	18.7.0	OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688).
 MQTT_BATCH_MAX_WAIT_MS	18.7.0	OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688).
 NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS	18.7.0	OneUptime reads the server's notification settings for each message it sends, and its email event webhook secrets once at start, so there is no cache to size.
-NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK	18.7.0	OneUptime does not post feedback on its AI answers to this Slack webhook yet (#14691).
-NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT	18.7.0	OneUptime does not post new projects to this Slack webhook yet (#14691).
-NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER	18.7.0	OneUptime does not post new users to this Slack webhook yet (#14691).
-NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT	18.7.0	OneUptime does not post deleted projects to this Slack webhook yet (#14691).
 OPENTELEMETRY_TRACE_PROPAGATION_HOSTS	18.7.0	OneUptime's server sends no traces of its own, so there are no trace headers to propagate.
 OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL	18.7.0	OneUptime records the deployment reports self-hosted installations send, and does not forward them to this address yet (#14695).
 PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS	18.7.0	OneUptime does not time the requests probes send yet, so it logs no slow ones (#14693).

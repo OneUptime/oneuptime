@@ -509,7 +509,16 @@ async fn create_account(
         magic_link_token: None,
         magic_link_expires_at: None,
     };
-    state.store.upsert_user(account).await
+    let saved = state.store.upsert_user(account).await?;
+    state.notify_user_created(crate::router::CreatedUserEvent {
+        user_id: saved.id.clone(),
+        email: saved.email.clone(),
+        name: saved.name.clone(),
+        company_phone_number: None,
+        company_name: None,
+        attribution: None,
+    });
+    Ok(saved)
 }
 
 /// What adding someone to a provider's teams comes to, when it does not add

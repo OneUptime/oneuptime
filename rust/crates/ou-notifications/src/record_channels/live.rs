@@ -104,7 +104,7 @@ pub(crate) fn blocks_json(blocks: &[PostBlock]) -> Value {
 }
 
 /// The text blocks a kept message holds.
-fn blocks_of(json: Option<&Value>) -> Vec<PostBlock> {
+pub(crate) fn blocks_of(json: Option<&Value>) -> Vec<PostBlock> {
     json.and_then(Value::as_array)
         .into_iter()
         .flatten()

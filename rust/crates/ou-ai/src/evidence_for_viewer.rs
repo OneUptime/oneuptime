@@ -612,8 +612,22 @@ pub(crate) async fn run_for_viewer(
         executor = executor.with_viewer_resource_access(Arc::clone(service), scoped_viewer);
     }
     if !holding.telemetry.is_empty() && !sees_everything(viewer) {
-        executor = executor
-            .with_telemetry_scopes(telemetry_scopes(state, viewer, holding.telemetry).await?);
+        let mut scopes = telemetry_scopes(state, viewer, holding.telemetry).await?;
+        // Feature flag impact optionally enriches cohorts with RUM sessions when the viewer may
+        // read `RumSessionV1` too (fail-closed: absent means RUM is left out, matching Node's
+        // `QueryFeatureFlagImpactTool`).
+        if tool_name == "query_feature_flag_impact" {
+            let held =
+                RbacEngine::held_permissions_for(viewer, viewer.normalized_tenant_id().as_deref());
+            if Reads::Table("RumSessionV1").admits(&held, args) {
+                if let Some(reader) = state.telemetry_read_scopes() {
+                    if let Ok(rum_scope) = reader.read_scope(viewer, "RumSessionV1").await {
+                        scopes.insert("RumSessionV1".to_string(), rum_scope);
+                    }
+                }
+            }
+        }
+        executor = executor.with_telemetry_scopes(scopes);
     }
     // The company AI tools' chats, for whoever may read them; left out for anyone else.
     if crate::telemetry_read_scope::reads_company_ai_chats(viewer, project) {

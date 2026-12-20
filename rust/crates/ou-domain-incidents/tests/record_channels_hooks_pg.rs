@@ -18,6 +18,7 @@ use axum::{Json, Router};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::props::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_db_pg::workspace_messaging::{WorkspaceMessaging, WorkspaceMessagingRelay};
 use ou_db_pg::SqlxPgExecutor;
 use ou_db_pg::{CreateBy, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig};
@@ -1460,6 +1461,129 @@ async fn an_on_call_policy_opens_its_channel_and_posts_its_created_message() -> 
             |said| said.contains("On-Call Policy Created") && said.contains("Payments primary")
         ),
         "{posts:?}"
+    );
+    Ok(())
+}
+
+/// A person creating an on-call policy is made its owner before its follow-up job is released
+/// (`PgService::auto_owner_on_create` -> `PolicyHooks::after_create_owners`, #14706), so a Slack
+/// rule filtering on `On-Call Policy Owner` matches the creator, opens the channel, posts
+/// "On-Call Policy Created" once before any held update, and invites the creator.
+#[tokio::test]
+async fn an_on_call_policy_made_by_a_person_matches_a_rule_on_its_creator_owner_and_posts_once(
+) -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    let ana = world.person("ana", "U_ANA").await?;
+    world
+        .rule_for(
+            "On-Call Duty Policy",
+            "Slack",
+            json!({
+                "filterCondition": "All",
+                "filters": [{
+                    "checkOn": "On-Call Policy Owner",
+                    "conditionType": "Contains Any",
+                    "value": [ana.to_string()],
+                }],
+                "shouldCreateNewChannel": true,
+                "shouldInviteOwnersToNewChannel": true,
+            }),
+        )
+        .await?;
+
+    let mut props = InteractionProps::for_user(ana.to_string(), Some(world.project.to_string()));
+    props.current_plan = Some(PlanType::Enterprise);
+    props.user_tenant_access_permission.insert(
+        world.project.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let table = find_table("OnCallDutyPolicy").ok_or("no OnCallDutyPolicy table")?;
+    let created = world
+        .service
+        .create_with(
+            table,
+            CreateBy::new(
+                json!({
+                    "projectId": world.project,
+                    "name": "Creator owned policy",
+                    "description": "Created by Ana"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+                props,
+            ),
+        )
+        .await?;
+    let policy = created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("no id")?
+        .to_string();
+
+    // Creator was added as owner before the follow-up job is released.
+    let owners: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "userId" FROM "OnCallDutyPolicyOwnerUser"
+           WHERE "onCallDutyPolicyId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&policy)
+    .fetch_all(&world.pool)
+    .await?;
+    assert_eq!(owners, vec![ana], "creator should already be an owner");
+
+    // Nothing was posted before the follow-up opens the channel and sends the Created card.
+    assert!(
+        world.sent("chat.postMessage").is_empty(),
+        "nothing is posted before the follow-up"
+    );
+
+    // Exactly one RecordCreatedFollowUp job was queued for this policy.
+    let queued: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ou_jobs"
+           WHERE "queue" = 'RecordCreatedFollowUp'
+             AND "payload"->>'jobName' = 'RecordCreatedFollowUp'
+             AND "payload"->'data'->>'recordId' ILIKE $1"#,
+    )
+    .bind(&policy)
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(queued, 1, "expected exactly one RecordCreatedFollowUp job");
+
+    world.run_follow_up(&policy).await?;
+
+    let created_channels = world.sent("conversations.create");
+    assert_eq!(created_channels.len(), 1, "{created_channels:?}");
+    let posts = world.sent_soon("chat.postMessage", 1).await;
+    let created_posts: Vec<_> = posts
+        .iter()
+        .filter(|post| {
+            let text = words(post);
+            text.contains("On-Call Policy Created") && text.contains("Creator owned policy")
+        })
+        .collect();
+    assert_eq!(
+        created_posts.len(),
+        1,
+        "On-Call Policy Created must be posted once: {posts:?}"
+    );
+    let first = words(&posts[0]);
+    assert!(
+        first.contains("On-Call Policy Created") && first.contains("Creator owned policy"),
+        "Created card must be first: {first}"
+    );
+    let invites = world.sent_soon("conversations.invite", 1).await;
+    assert!(
+        invites
+            .iter()
+            .any(|call| call["users"].as_str().unwrap_or_default().contains("U_ANA")),
+        "creator should be invited as owner: {invites:?}"
     );
     Ok(())
 }

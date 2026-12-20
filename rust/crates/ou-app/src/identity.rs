@@ -21,13 +21,18 @@ use ou_auth::oidc::{GoogleSignInConfig, MicrosoftSignInConfig, SsrfGuardedOidcHt
 use ou_auth::passkeys::CacheChallengeStore;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::private_user_invitations::IdentityPrivateUserInvitations;
-use ou_auth::router::{build_identity_router, IdentityAppState};
+use ou_auth::router::{
+    build_identity_router, CreatedUserEvent, IdentityAppState, UserCreatedObserver,
+};
 use ou_auth::server_sending::SeatLimitChecker;
 use ou_auth::two_factor_wrong_codes::{TwoFactorWrongCodes, WrongCodeCache};
 use ou_auth::{exposes_verification_code_for_e2e, AuthConfig, AuthError, HttpProtocol};
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_config::{AppConfig, EnvSource};
 use ou_db_pg::DbError;
+use ou_notifications::operator_slack::{
+    post_operator_slack, user_created_text, OperatorSlackWebhooks, UserCreatedNotice,
+};
 use ou_security::{
     CacheRateLimitStore, CaptchaVerifier, ClientIpResolver, IdentityRateLimit,
     IdentityRateLimitConfig,
@@ -173,7 +178,8 @@ where
     let mut store = PgIdentityStore::new(context.datastores.postgres.clone(), &auth)
         .with_first_account_setup_token(first_account_setup_token(env, &auth))
         .with_free_custom_domain_certificates(issues_free_custom_domain_certificates(env))
-        .with_access_changes(resolver.clone());
+        .with_access_changes(resolver.clone())
+        .with_milestones(context.database.milestones());
     // Who records sign-ins and failed ones: the Enterprise Edition's audit log, where there is
     // one. Failed attempts are counted in the cache every server shares (issue #6788).
     let mut failed_sign_ins = None;
@@ -219,6 +225,12 @@ where
     if let Some(licensing) = licensing {
         state = state.with_seat_limit_checker(Arc::new(EnterpriseSeatLimitAdapter(licensing)));
     }
+    let operator_slack = OperatorSlackWebhooks::from_lookup(|name| env.get_non_empty(name));
+    if operator_slack.on_created_user.is_some() {
+        state = state.with_user_created_observer(Arc::new(OperatorSlackUserObserver {
+            webhooks: operator_slack,
+        }));
+    }
     // A new private user's invitation, sent and counted as the routes send a private user's links.
     context.database.private_user_invitations().fill(Arc::new(
         IdentityPrivateUserInvitations::new(
@@ -229,6 +241,56 @@ where
         ),
     ));
     Ok(Arc::new(state))
+}
+
+/// Bridges [`OperatorSlackWebhooks`] into `ou-auth`'s [`UserCreatedObserver`] so
+/// `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER` hears of every sign-up and SSO account (#14691).
+#[derive(Debug, Clone)]
+struct OperatorSlackUserObserver {
+    webhooks: OperatorSlackWebhooks,
+}
+
+#[async_trait]
+impl UserCreatedObserver for OperatorSlackUserObserver {
+    async fn on_user_created(&self, event: CreatedUserEvent) {
+        let Some(webhook_url) = self.webhooks.on_created_user.as_deref() else {
+            return;
+        };
+        let (utm_source, utm_medium, utm_campaign, gad_source, gad_campaign_id, click_ids) =
+            match event.attribution {
+                Some(attr) => (
+                    attr.utm.utm_source,
+                    attr.utm.utm_medium,
+                    attr.utm.utm_campaign,
+                    attr.utm.gad_source,
+                    attr.utm.gad_campaign_id,
+                    attr.click_ids,
+                ),
+                None => (None, None, None, None, None, None),
+            };
+        let text = user_created_text(&UserCreatedNotice {
+            email: Some(event.email),
+            name: (!event.name.is_empty()).then_some(event.name),
+            company_phone_number: event.company_phone_number,
+            company_name: event.company_name,
+            utm_source,
+            utm_medium,
+            utm_campaign,
+            gad_source,
+            gad_campaign_id,
+            click_ids,
+        });
+        let client = self.webhooks.client();
+        post_operator_slack(
+            &client,
+            webhook_url,
+            &text,
+            "user creation",
+            None,
+            Some(&event.user_id),
+        )
+        .await;
+    }
 }
 
 /// Bridges [`EnterpriseLicensing`] into `ou-auth`'s [`SeatLimitChecker`] so

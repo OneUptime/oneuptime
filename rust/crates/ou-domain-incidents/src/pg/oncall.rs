@@ -34,7 +34,11 @@ use chrono::{DateTime, Datelike, Duration, NaiveDate, Offset, TimeZone, Timelike
 use ou_db_pg::enterprise_features::{
     custom_channels_are_active, CommunityEditionFeatures, EnterpriseFeatures,
 };
-use ou_db_pg::Slug;
+use ou_db_pg::milestones::{
+    is_notification_delivered_status, ActivationMilestone, ProjectMilestones,
+    ProjectMilestonesRelay,
+};
+use ou_db_pg::{AccessChangeRelay, Slug};
 use ou_tz::Tz;
 use parking_lot::RwLock;
 use serde::Deserialize;
@@ -263,6 +267,7 @@ pub struct PgOnCallStore {
     setup_reminders: SetupReminderMap,
     paging_feed: Option<PagingFeed>,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
+    milestones: ProjectMilestonesRelay,
 }
 
 /// The secrets are not printed.
@@ -288,7 +293,34 @@ impl PgOnCallStore {
             setup_reminders: Arc::new(RwLock::new(HashMap::new())),
             paging_feed: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
+            milestones: ProjectMilestonesRelay::new(),
         }
+    }
+
+    /// Wires a shared [`ProjectMilestones`] recorder (`#14805`).
+    #[must_use]
+    pub fn with_milestones(self, milestones: Arc<ProjectMilestones>) -> Self {
+        self.milestones.fill(milestones);
+        self
+    }
+
+    fn milestones(&self) -> Arc<ProjectMilestones> {
+        if let Some(existing) = self.milestones.get() {
+            return Arc::clone(existing);
+        }
+        let created = Arc::new(ProjectMilestones::new(
+            self.pool.clone(),
+            AccessChangeRelay::new(),
+            None,
+        ));
+        let _ = self.milestones.fill(created);
+        self.milestones.get().cloned().unwrap_or_else(|| {
+            Arc::new(ProjectMilestones::new(
+                self.pool.clone(),
+                AccessChangeRelay::new(),
+                None,
+            ))
+        })
     }
 
     /// The same store, asking `features` whether custom channels are active before readiness
@@ -3006,14 +3038,35 @@ impl OnCallStore for PgOnCallStore {
                     .map(|name| fit(name, 100)),
             );
         let written = query.fetch_one(&self.pool).await.map_err(failed)?;
+        let status_before = written
+            .try_get::<Option<String>, _>("statusBefore")
+            .ok()
+            .flatten();
+        let status_now = written
+            .try_get::<Option<String>, _>("status")
+            .ok()
+            .flatten();
+        if status_before.is_none()
+            && !is_test_page
+            && !log.on_call_duty_policy_id.trim().is_empty()
+            && log.status != OnCallDutyPolicyStatus::Error
+        {
+            self.milestones().reach_in_background(
+                log.project_id.clone(),
+                ActivationMilestone::FirstOnCallPolicyExecuted,
+                None,
+            );
+        }
+        if is_test_page && log.acknowledged_at.is_some() {
+            self.milestones().reach_in_background(
+                log.project_id.clone(),
+                ActivationMilestone::FirstTestPageAcknowledged,
+                log.acknowledged_at,
+            );
+        }
         if let (Some(feed), Some(id)) = (&self.paging_feed, uuid_of(&log.id)) {
-            let status = |column: &str| written.try_get::<Option<String>, _>(column).ok().flatten();
-            feed.run_status_written(
-                id,
-                status("statusBefore").as_deref(),
-                status("status").as_deref(),
-            )
-            .await;
+            feed.run_status_written(id, status_before.as_deref(), status_now.as_deref())
+                .await;
         }
         Ok(())
     }
@@ -3347,6 +3400,13 @@ impl OnCallStore for PgOnCallStore {
                 "A notification is written after the page it is part of.".to_string(),
             ));
         };
+        if is_notification_delivered_status(&row.status) {
+            self.milestones().reach_in_background(
+                row.project_id.clone(),
+                ActivationMilestone::FirstNotificationDelivered,
+                None,
+            );
+        }
         if let Some(feed) = &self.paging_feed {
             if is_new {
                 feed.notifications_created(&[notification_id]).await;
@@ -3373,7 +3433,7 @@ impl OnCallStore for PgOnCallStore {
             return Ok(false);
         };
         let allowed: Vec<String> = from_statuses.iter().map(|s| (*s).to_string()).collect();
-        let done = sqlx::query(
+        let claimed_project: Option<Uuid> = sqlx::query_scalar(
             r#"UPDATE "UserOnCallLogTimeline"
                SET "status" = 'Acknowledged',
                    "statusMessage" = $3,
@@ -3383,16 +3443,24 @@ impl OnCallStore for PgOnCallStore {
                    "updatedAt" = now()
                WHERE "_id" = $1
                  AND "deletedAt" IS NULL
-                 AND "status" = ANY($2)"#,
+                 AND "status" = ANY($2)
+               RETURNING "projectId""#,
         )
         .bind(row_id)
         .bind(&allowed)
         .bind(status_message)
         .bind(acknowledged_at)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(failed)?;
-        let claimed = done.rows_affected() > 0;
+        let claimed = claimed_project.is_some();
+        if let Some(pid) = claimed_project {
+            self.milestones().reach_in_background(
+                pid.to_string(),
+                ActivationMilestone::FirstNotificationDelivered,
+                None,
+            );
+        }
         if let (true, Some(feed)) = (claimed, &self.paging_feed) {
             feed.notification_status_written(row_id, "Acknowledged", None)
                 .await;
@@ -3411,7 +3479,7 @@ impl OnCallStore for PgOnCallStore {
             return Ok(0);
         };
         let allowed: Vec<String> = from_statuses.iter().map(|s| (*s).to_string()).collect();
-        let written: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+        let written: Vec<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
             r#"UPDATE "UserOnCallLogTimeline" AS t
                SET "status" = $3,
                    "statusMessage" = $4,
@@ -3422,7 +3490,7 @@ impl OnCallStore for PgOnCallStore {
                        AND "status" = ANY($2)
                      FOR UPDATE) AS before
                WHERE t."_id" = before."_id"
-               RETURNING t."_id", before."status""#,
+               RETURNING t."_id", t."projectId", before."status""#,
         )
         .bind(log_id)
         .bind(&allowed)
@@ -3431,8 +3499,18 @@ impl OnCallStore for PgOnCallStore {
         .fetch_all(&self.pool)
         .await
         .map_err(failed)?;
+        if is_notification_delivered_status(to_status) {
+            let milestones = self.milestones();
+            for (_, pid, _) in &written {
+                milestones.reach_in_background(
+                    pid.to_string(),
+                    ActivationMilestone::FirstNotificationDelivered,
+                    None,
+                );
+            }
+        }
         if let Some(feed) = &self.paging_feed {
-            for (id, before) in &written {
+            for (id, _, before) in &written {
                 feed.notification_status_written(*id, to_status, before.as_deref())
                     .await;
             }
@@ -3803,6 +3881,16 @@ impl OnCallStore for PgOnCallStore {
             .map_err(failed)?;
 
         tx.commit().await.map_err(failed)?;
+        if matches!(
+            record_kind,
+            TriggeredRecordKind::Incident | TriggeredRecordKind::Alert
+        ) {
+            self.milestones().reach_in_background(
+                proj_uuid.to_string(),
+                ActivationMilestone::FirstIncidentOrAlertAcknowledged,
+                Some(at),
+            );
+        }
         Ok(true)
     }
 

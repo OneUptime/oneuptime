@@ -43,6 +43,7 @@ use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_code_host::hosts::http::GuardedTransport;
 use ou_code_host::linked_pull_requests::{LinkedPullRequestReader, LinkedPullRequestsRelay};
 use ou_config::EnvSource;
+use ou_db_pg::milestones::{MilestoneAnalyticsSink, ProjectMilestones};
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{
@@ -72,6 +73,7 @@ use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploysR
 use ou_model_hooks::{
     DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay, StatusPageSubscriberMessagesRelay,
 };
+use ou_notifications::operator_slack::OperatorSlackWebhooks;
 use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
@@ -1775,6 +1777,9 @@ pub struct AppDatabase {
     trial_gate: Arc<dyn TrialFeatureGate>,
     /// Pay-as-you-go billing's admission of a project, where billing is on.
     payg_admission: Option<Arc<PgBillingProjectAdmission>>,
+    /// Per-project activation milestone recorder shared across PG hooks, ClickHouse ingest,
+    /// identity invitations, on-call execution, and subscribers (`#14805`).
+    milestones: Arc<ProjectMilestones>,
 }
 
 impl AppDatabase {
@@ -1832,6 +1837,7 @@ impl AppDatabase {
             subscription_plans: subscription_plans.clone(),
             billing_provider: Some(Arc::clone(&billing_provider)),
             cache: Some(datastores.cache_backend()),
+            operator_slack: OperatorSlackWebhooks::from_lookup(|name| env.get_non_empty(name)),
         };
         let encryption_secret = keys::encryption_secret(env);
         let previous_encryption_secret = env.previous_encryption_secret();
@@ -1912,12 +1918,33 @@ impl AppDatabase {
             datastores.postgres.clone(),
             datastores.read_replica.clone(),
         ));
+        let analytics: Option<Arc<dyn MilestoneAnalyticsSink>> =
+            crate::milestones::PostHogMilestoneAnalytics::from_env(
+                env,
+                billing_enabled,
+                module.is_some(),
+            )
+            .map(|sink| Arc::new(sink) as Arc<dyn MilestoneAnalyticsSink>);
+        let milestones = Arc::new(ProjectMilestones::new(
+            datastores.postgres.clone(),
+            deps.access_changes.clone(),
+            analytics,
+        ));
+        {
+            let ch_milestones = Arc::clone(&milestones);
+            datastores.clickhouse.set_insert_observer(Arc::new(
+                move |table: &str, bytes: &[u8]| {
+                    ch_milestones.note_clickhouse_insert(table, bytes);
+                },
+            ));
+        }
         // WorkflowLog rows are written through a service whose writes start no
         // workflow (preventing any circular reference while keeping hooks and
         // emitters consistent).
         let runs_service = Arc::new(
             PgService::new(Arc::clone(&executor), base_config.clone())
-                .with_access_changes(deps.access_changes.clone()),
+                .with_access_changes(deps.access_changes.clone())
+                .with_milestones(Arc::clone(&milestones)),
         );
         let standing_settings = PgAuthSettings {
             encryption_secret: Some(encryption_secret),
@@ -1958,7 +1985,8 @@ impl AppDatabase {
         };
         let service = Arc::new(
             PgService::new(executor, config.clone())
-                .with_access_changes(deps.access_changes.clone()),
+                .with_access_changes(deps.access_changes.clone())
+                .with_milestones(Arc::clone(&milestones)),
         );
         let http_protocol = env
             .get_non_empty("HTTP_PROTOCOL")
@@ -2024,7 +2052,14 @@ impl AppDatabase {
             approval_signing_key,
             trial_gate,
             payg_admission,
+            milestones,
         })
+    }
+
+    /// The shared [`ProjectMilestones`] recorder wired to Postgres, `AccessChangeRelay`,
+    /// ClickHouse ingest, and optional PostHog analytics (`#14805`).
+    pub fn milestones(&self) -> Arc<ProjectMilestones> {
+        Arc::clone(&self.milestones)
     }
 
     /// The admission every ingest path holds a project to (`ProjectAdmission`): a project a
