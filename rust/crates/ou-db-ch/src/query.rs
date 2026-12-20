@@ -893,17 +893,7 @@ fn js_digits_in_radix(digits: &str, radix: u32) -> f64 {
 
 /// White space as JavaScript's `Number()` and `trim()` read it.
 fn is_js_white_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-    )
+    ou_config::js::is_whitespace(c)
 }
 
 /// Compiles one serialized attribute filter operator into a case-insensitive

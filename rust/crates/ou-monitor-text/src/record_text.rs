@@ -412,7 +412,7 @@ fn merge_object_scopes(base: &Json, overlay: &Json) -> Json {
 }
 
 fn is_js_whitespace(ch: char) -> bool {
-    ch == '\u{FEFF}' || (ch.is_whitespace() && ch != '\u{85}')
+    ou_config::js::is_whitespace(ch)
 }
 
 fn is_word_char(ch: char) -> bool {

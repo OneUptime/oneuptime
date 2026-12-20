@@ -1,23 +1,9 @@
 //! JavaScript's own readings of text, where Node's server leaned on them: what counts as
 //! space, and how `parseFloat` and `parseInt` read a number.
 
-/// What JavaScript's `\s` and `String.prototype.trim` take for space: its white space and
-/// line terminators.
+/// What JavaScript's `\s` and `String.prototype.trim` take for space (`ou_config::js::is_whitespace`).
 pub fn is_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t'..='\r'
-            | ' '
-            | '\u{A0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
-            | '\u{FEFF}'
-    )
+    ou_config::js::is_whitespace(c)
 }
 
 /// What a JavaScript regular expression's `.` does not match.
@@ -25,55 +11,19 @@ pub fn is_line_terminator(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 
-/// `String.prototype.trim`.
+/// `String.prototype.trim` (`ou_config::js::trim`).
 pub fn trim(text: &str) -> &str {
-    text.trim_matches(is_space)
+    ou_config::js::trim(text)
 }
 
-/// The end of the run of ASCII digits in `text` that starts at byte `from`.
-fn digits_end(text: &str, from: usize) -> usize {
-    from + text[from..]
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(text.len() - from)
-}
-
-/// `text` without its leading space, split into its sign and what follows it.
-fn signed(text: &str) -> (f64, &str) {
-    let text = text.trim_start_matches(is_space);
-    let sign = if text.starts_with('-') { -1.0 } else { 1.0 };
-    (sign, text.strip_prefix(['+', '-']).unwrap_or(text))
-}
-
-/// `parseFloat`: the longest decimal number (or `Infinity`) the text starts with, after its
-/// leading space; `NaN` when it starts with none, as it does for `undefined`.
+/// `parseFloat` (`ou_config::js::parse_float`).
 pub fn parse_float(text: Option<&str>) -> f64 {
-    let (sign, unsigned) = signed(text.unwrap_or("undefined"));
-    if unsigned.starts_with("Infinity") {
-        return sign * f64::INFINITY;
-    }
-    let integer_end = digits_end(unsigned, 0);
-    let mut end = match unsigned[integer_end..].strip_prefix('.') {
-        Some(_) => digits_end(unsigned, integer_end + 1),
-        None => integer_end,
-    };
-    if !unsigned[..end].contains(|c: char| c.is_ascii_digit()) {
-        return f64::NAN;
-    }
-    if let Some(exponent) = unsigned[end..].strip_prefix(['e', 'E']) {
-        let exponent_digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
-        if exponent_digits.starts_with(|c: char| c.is_ascii_digit()) {
-            end = digits_end(unsigned, unsigned.len() - exponent_digits.len());
-        }
-    }
-    sign * unsigned[..end].parse::<f64>().unwrap_or(f64::NAN)
+    ou_config::js::parse_float(text.unwrap_or("undefined"))
 }
 
-/// `parseInt(text, 10)`: the decimal digits the text starts with, after its leading space
-/// and sign; `NaN` when it starts with none.
+/// `parseInt(text, 10)` (`ou_config::js::parse_int`).
 pub fn parse_int(text: &str) -> f64 {
-    let (sign, unsigned) = signed(text);
-    let digits = &unsigned[..digits_end(unsigned, 0)];
-    sign * digits.parse::<f64>().unwrap_or(f64::NAN)
+    ou_config::js::parse_int(text, Some(10))
 }
 
 #[cfg(test)]

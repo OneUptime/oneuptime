@@ -159,17 +159,7 @@ enum Tok {
 
 /// JavaScript's `\s`: its white space and line terminators.
 fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-    )
+    ou_config::js::is_whitespace(c)
 }
 
 /// JavaScript's `\w`, whose edges `\b` matches.
@@ -1045,7 +1035,7 @@ pub fn trim_js(text: &str) -> &str {
 /// Whether JavaScript's `\s` and `trim()` take a character as white space:
 /// Unicode's, but for U+0085, and U+FEFF.
 pub fn is_js_whitespace(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+    ou_config::js::is_whitespace(c)
 }
 
 /// The pattern a rule's own regular expression holds: the key denylist of a Sensitive Attribute

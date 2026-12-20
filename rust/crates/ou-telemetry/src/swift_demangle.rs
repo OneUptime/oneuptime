@@ -4299,7 +4299,7 @@ fn is_mangled_name(name: &str) -> bool {
 
 /// JavaScript's `String.prototype.trim`: white space and line terminators off both ends.
 pub(crate) fn js_trim(text: &str) -> &str {
-    text.trim_matches(crate::apple_symbols::is_js_space)
+    ou_config::js::trim(text)
 }
 
 /// The simplified form `swift-demangle --simplified` prints (Node's `demangleSwiftSymbol`), or

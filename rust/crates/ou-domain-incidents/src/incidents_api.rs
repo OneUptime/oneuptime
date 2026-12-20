@@ -1509,17 +1509,7 @@ const LIMIT_PER_PROJECT: usize = 10_000;
 /// JavaScript's `parseInt(text, 10)`: leading white space, a sign, then the digits up to the
 /// first that is not one; no digit at all is NaN (`None`).
 fn js_parse_int(text: &str) -> Option<i64> {
-    let text = text.trim_start();
-    let (negative, unsigned) = match text.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, text.strip_prefix('+').unwrap_or(text)),
-    };
-    let digits: String = unsigned.chars().take_while(char::is_ascii_digit).collect();
-    if digits.is_empty() {
-        return None;
-    }
-    let magnitude = digits.parse::<i64>().unwrap_or(i64::MAX);
-    Some(if negative { -magnitude } else { magnitude })
+    ou_config::js::parse_int_i64(text)
 }
 
 /// `BaseAPI.getList`'s page: `skip` and `limit` from the query string, else from the body,

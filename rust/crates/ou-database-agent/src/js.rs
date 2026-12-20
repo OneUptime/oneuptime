@@ -4,41 +4,24 @@
 use serde_json::Value;
 use std::cmp::Ordering;
 
-/// Whether `c` is white space to JavaScript's `trim` (WhiteSpace and LineTerminator).
+/// Whether `c` is white space to JavaScript's `trim` (`ou_config::js::is_whitespace`).
 pub fn is_js_white_space(c: char) -> bool {
-    matches!(
-        c,
-        '\u{9}' | '\u{a}' | '\u{b}' | '\u{c}' | '\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-    )
+    ou_config::js::is_whitespace(c)
 }
 
-/// `text.trim()`.
+/// `text.trim()` (`ou_config::js::trim`).
 pub fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_white_space)
+    ou_config::js::trim(text)
 }
 
-/// `text.length`: UTF-16 code units.
+/// `text.length`: UTF-16 code units (`ou_config::js::utf16_len`).
 pub fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
+    ou_config::js::utf16_len(text)
 }
 
 /// `text.slice(0, max)`, never splitting a character that takes two code units.
 pub fn utf16_prefix(text: &str, max: usize) -> &str {
-    let mut units = 0usize;
-    for (index, c) in text.char_indices() {
-        units += c.len_utf16();
-        if units > max {
-            return &text[..index];
-        }
-    }
-    text
+    ou_config::js::utf16_prefix(text, max)
 }
 
 /// `Number(value)` of a JSON value: `NaN` for what is not a number.
@@ -52,32 +35,9 @@ pub fn js_number(value: Option<&Value>) -> f64 {
     }
 }
 
-/// `Number(text)`: the trimmed text as a decimal, `0` for none.
+/// `Number(text)` (`ou_config::js::number`).
 pub fn js_string_to_number(text: &str) -> f64 {
-    let trimmed = js_trim(text);
-    if trimmed.is_empty() {
-        return 0.0;
-    }
-    match trimmed {
-        "Infinity" | "+Infinity" => return f64::INFINITY,
-        "-Infinity" => return f64::NEG_INFINITY,
-        _ => {}
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
-        if let Some(digits) = lower.strip_prefix(prefix) {
-            return u64::from_str_radix(digits, radix).map_or(f64::NAN, |n| n as f64);
-        }
-    }
-    // Rust reads "inf", "nan" and "1e" differently from JavaScript: only digits, a sign,
-    // a point and an exponent are a number.
-    let is_decimal = trimmed
-        .chars()
-        .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | 'e' | 'E'));
-    if !is_decimal {
-        return f64::NAN;
-    }
-    trimmed.parse::<f64>().unwrap_or(f64::NAN)
+    ou_config::js::number(text)
 }
 
 /// `/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i`.

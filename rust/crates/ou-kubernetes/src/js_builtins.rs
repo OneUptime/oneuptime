@@ -11,92 +11,19 @@ use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 
-/// Whether JavaScript's `trim` drops `c`: TAB, VT, FF, SP, U+00A0, U+FEFF, the
-/// Unicode space separators, LF, CR, U+2028 and U+2029. Unlike Rust's `trim`, it
-/// drops U+FEFF and keeps U+0085.
+/// Whether JavaScript's `trim` drops `c` (`ou_config::js::is_whitespace`).
 pub fn is_js_white_space(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+    ou_config::js::is_whitespace(c)
 }
 
-/// `text.trim()`, as JavaScript trims it.
+/// `text.trim()`, as JavaScript trims it (`ou_config::js::trim`).
 pub fn trim(text: &str) -> &str {
-    text.trim_matches(is_js_white_space)
+    ou_config::js::trim(text)
 }
 
-/// JavaScript's `Number(text)`: a decimal (`" 12 "`, `"1e3"`, `".5"`), a `0x`,
-/// `0o` or `0b` integer, `Infinity`, 0 for blank text, and NaN for anything else.
+/// JavaScript's `Number(text)` (`ou_config::js::number`).
 pub fn string_to_number(text: &str) -> f64 {
-    let text = trim(text);
-    if text.is_empty() {
-        return 0.0;
-    }
-    let bytes = text.as_bytes();
-    if bytes.len() > 2 && bytes[0] == b'0' {
-        let radix = match bytes[1] {
-            b'x' | b'X' => Some(16),
-            b'o' | b'O' => Some(8),
-            b'b' | b'B' => Some(2),
-            _ => None,
-        };
-        if let Some(radix) = radix {
-            return radix_integer(&text[2..], radix);
-        }
-    }
-    match text {
-        "Infinity" | "+Infinity" => return f64::INFINITY,
-        "-Infinity" => return f64::NEG_INFINITY,
-        _ => {}
-    }
-    if !is_decimal_literal(text) {
-        return f64::NAN;
-    }
-    text.parse::<f64>().unwrap_or(f64::NAN)
-}
-
-/// The digits of a `0x`/`0o`/`0b` literal as a number, NaN when one is not a digit.
-fn radix_integer(digits: &str, radix: u32) -> f64 {
-    let mut exact: Option<u128> = Some(0);
-    let mut approximate = 0.0_f64;
-    for c in digits.chars() {
-        let Some(digit) = c.to_digit(radix) else {
-            return f64::NAN;
-        };
-        exact = exact
-            .and_then(|value| value.checked_mul(u128::from(radix)))
-            .and_then(|value| value.checked_add(u128::from(digit)));
-        approximate = approximate * f64::from(radix) + f64::from(digit);
-    }
-    // Exact below 2^128, then rounded once, as JavaScript rounds it.
-    exact.map_or(approximate, |value| value as f64)
-}
-
-/// ECMAScript's `StrDecimalLiteral` without its `Infinity`: a sign, digits with
-/// a point among or before them, and an exponent.
-fn is_decimal_literal(text: &str) -> bool {
-    let unsigned = text
-        .strip_prefix('+')
-        .or_else(|| text.strip_prefix('-'))
-        .unwrap_or(text);
-    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
-        Some(index) => (&unsigned[..index], Some(&unsigned[index + 1..])),
-        None => (unsigned, None),
-    };
-    let (whole, fraction) = match mantissa.split_once('.') {
-        Some((whole, fraction)) => (whole, Some(fraction)),
-        None => (mantissa, None),
-    };
-    let all_digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
-    let mantissa_ok = all_digits(whole)
-        && fraction.is_none_or(all_digits)
-        && (!whole.is_empty() || fraction.is_some_and(|fraction| !fraction.is_empty()));
-    let exponent_ok = exponent.is_none_or(|exponent| {
-        let digits = exponent
-            .strip_prefix('+')
-            .or_else(|| exponent.strip_prefix('-'))
-            .unwrap_or(exponent);
-        !digits.is_empty() && all_digits(digits)
-    });
-    mantissa_ok && exponent_ok
+    ou_config::js::number(text)
 }
 
 /// `Number(value)` of a JSON value: `null` is 0, a boolean 1 or 0, a text as

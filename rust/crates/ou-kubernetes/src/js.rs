@@ -2,28 +2,11 @@
 //! the rows written here say what Node's said: `parseInt`, how a number is written
 //! into JSON, and how a value turns into text.
 
-use serde_json::{Number, Value};
+use serde_json::Value;
 
-/// JavaScript's `parseInt(text)` (radix 10): leading whitespace, an optional sign,
-/// then the longest run of digits. `None` where JavaScript gives `NaN`.
+/// JavaScript's `parseInt(text)` (radix 10) (`ou_config::js::parse_int_i64`).
 pub fn parse_int(text: &str) -> Option<i64> {
-    let trimmed = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
-    let (negative, rest) = match trimmed.as_bytes().first() {
-        Some(b'-') => (true, &trimmed[1..]),
-        Some(b'+') => (false, &trimmed[1..]),
-        _ => (false, trimmed),
-    };
-    let digits: &str = rest
-        .char_indices()
-        .find(|(_, c)| !c.is_ascii_digit())
-        .map_or(rest, |(index, _)| &rest[..index]);
-    if digits.is_empty() {
-        return None;
-    }
-    // A run too long for an i64 saturates; JavaScript's would lose precision instead,
-    // and no Kubernetes count is that large.
-    let magnitude = digits.parse::<i64>().unwrap_or(i64::MAX);
-    Some(if negative { -magnitude } else { magnitude })
+    ou_config::js::parse_int_i64(text)
 }
 
 /// `parseInt(text) || 0`: the count, or 0 when the text holds none.
@@ -31,75 +14,29 @@ pub fn parse_int_or_zero(text: &str) -> i64 {
     parse_int(text).unwrap_or(0)
 }
 
-/// A number as `JSON.stringify` writes it: a whole number without a fraction.
+/// A number as `JSON.stringify` writes it (`ou_config::js::json_number`).
 pub fn number_value(value: f64) -> Value {
-    if value.is_finite() && value.fract() == 0.0 && value.abs() < 9.007_199_254_740_992e15 {
-        // Exact: within the safe-integer range a whole f64 is an exact i64.
-        #[allow(clippy::cast_possible_truncation)]
-        return Value::Number(Number::from(value as i64));
-    }
-    Number::from_f64(value).map_or(Value::Null, Value::Number)
+    ou_config::js::json_number(value)
 }
 
-/// `String(value)` of a JSON scalar, as JavaScript writes it.
+/// `String(value)` of a JSON scalar (`ou_config::js::value_to_string`).
 pub fn to_js_string(value: &Value) -> String {
-    match value {
-        Value::Null => "null".to_string(),
-        Value::Bool(flag) => flag.to_string(),
-        Value::Number(number) => {
-            if let Some(whole) = number.as_i64() {
-                whole.to_string()
-            } else if let Some(whole) = number.as_u64() {
-                whole.to_string()
-            } else {
-                let float = number.as_f64().unwrap_or(0.0);
-                if float.fract() == 0.0 && float.abs() < 1e21 {
-                    format!("{float:.0}")
-                } else {
-                    float.to_string()
-                }
-            }
-        }
-        Value::String(text) => text.clone(),
-        Value::Array(items) => items
-            .iter()
-            .map(|item| match item {
-                Value::Null => String::new(),
-                other => to_js_string(other),
-            })
-            .collect::<Vec<_>>()
-            .join(","),
-        Value::Object(_) => "[object Object]".to_string(),
-    }
+    ou_config::js::value_to_string(value)
 }
 
-/// JavaScript's truthiness of a JSON value.
+/// JavaScript's truthiness of a JSON value (`ou_config::js::truthy`).
 pub fn is_truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Array(_) | Value::Object(_)) => true,
-    }
+    value.is_some_and(ou_config::js::truthy)
 }
 
-/// `text.substring(0, max)` by UTF-16 units, never splitting a character.
+/// `text.substring(0, max)` by UTF-16 units (`ou_config::js::utf16_prefix`).
 pub fn utf16_prefix(text: &str, max_units: usize) -> &str {
-    let mut units = 0usize;
-    for (index, ch) in text.char_indices() {
-        let width = ch.len_utf16();
-        if units + width > max_units {
-            return &text[..index];
-        }
-        units += width;
-    }
-    text
+    ou_config::js::utf16_prefix(text, max_units)
 }
 
-/// The length of `text` in UTF-16 units (JavaScript's `length`).
+/// The length of `text` in UTF-16 units (`ou_config::js::utf16_len`).
 pub fn utf16_len(text: &str) -> usize {
-    text.chars().map(char::len_utf16).sum()
+    ou_config::js::utf16_len(text)
 }
 
 #[cfg(test)]

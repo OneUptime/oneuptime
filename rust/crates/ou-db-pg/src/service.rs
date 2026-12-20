@@ -177,7 +177,7 @@ fn slugify_char_map() -> &'static HashMap<char, String> {
 /// JavaScript's `\s`, which `trim()` also takes off: Unicode's white space less U+0085, and
 /// U+FEFF.
 fn is_js_space(c: char) -> bool {
-    c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace())
+    ou_config::js::is_whitespace(c)
 }
 
 /// `Faker.generateName()`: 10 characters picked from `a-z`, `A-Z` and `0-9`.

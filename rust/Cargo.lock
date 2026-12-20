@@ -3588,6 +3588,7 @@ name = "ou-command-redaction"
 version = "18.8.0"
 dependencies = [
  "fancy-regex",
+ "ou-config",
  "ou-resource-policy",
  "serde",
  "serde_json",
@@ -3628,6 +3629,7 @@ dependencies = [
  "flate2",
  "hmac 0.12.1",
  "icu_properties",
+ "ou-config",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3639,6 +3641,7 @@ name = "ou-database-agent"
 version = "18.8.0"
 dependencies = [
  "chrono",
+ "ou-config",
  "ou-testkit",
  "serde",
  "serde_json",
@@ -3653,6 +3656,7 @@ version = "18.8.0"
 dependencies = [
  "chrono",
  "flate2",
+ "ou-config",
  "regex-automata",
  "serde_json",
 ]
@@ -4069,6 +4073,7 @@ dependencies = [
  "http-body-util",
  "md-5 0.10.6",
  "minijinja",
+ "ou-config",
  "ou-http-kit",
  "ou-markdown",
  "ou-runtime",
@@ -4103,6 +4108,7 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "hyper",
+ "ou-config",
  "ou-http-kit",
  "rcgen",
  "reqwest",
@@ -4249,6 +4255,7 @@ dependencies = [
 name = "ou-kubectl-policy"
 version = "18.8.0"
 dependencies = [
+ "ou-config",
  "serde_json",
 ]
 
@@ -4257,6 +4264,7 @@ name = "ou-kubernetes"
 version = "18.8.0"
 dependencies = [
  "chrono",
+ "ou-config",
  "serde",
  "serde_json",
 ]
@@ -4265,6 +4273,7 @@ dependencies = [
 name = "ou-log-redaction"
 version = "18.8.0"
 dependencies = [
+ "ou-config",
  "regex-automata",
  "serde_json",
 ]
@@ -4274,6 +4283,7 @@ name = "ou-markdown"
 version = "18.8.0"
 dependencies = [
  "base64 0.22.1",
+ "ou-config",
  "pulldown-cmark",
  "serde",
  "serde_json",
@@ -4301,6 +4311,7 @@ dependencies = [
  "ou-base-api",
  "ou-cache",
  "ou-code-host",
+ "ou-config",
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
@@ -4339,6 +4350,7 @@ dependencies = [
 name = "ou-message-queues"
 version = "18.8.0"
 dependencies = [
+ "ou-config",
  "serde_json",
 ]
 
@@ -4445,6 +4457,7 @@ name = "ou-network-events"
 version = "18.8.0"
 dependencies = [
  "chrono",
+ "ou-config",
  "regex-automata",
  "serde",
  "serde_json",
@@ -4520,6 +4533,7 @@ version = "18.8.0"
 dependencies = [
  "chrono",
  "flate2",
+ "ou-config",
  "ou-kubernetes",
  "ou-markdown",
  "ou-monitor-text",
@@ -4666,6 +4680,7 @@ dependencies = [
 name = "ou-resource-policy"
 version = "18.8.0"
 dependencies = [
+ "ou-config",
  "serde",
  "serde_json",
 ]
@@ -4756,6 +4771,7 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "md-5 0.10.6",
+ "ou-config",
  "ou-http-kit",
  "parking_lot",
  "percent-encoding",

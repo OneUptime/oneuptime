@@ -135,9 +135,9 @@ fn describe_wait(wait: Duration) -> String {
 }
 
 /// `text` without the white space around it, as JavaScript's `String.prototype.trim` leaves it
-/// out: Unicode's white space and line ends, and the byte-order mark, but not U+0085.
+/// out (`ou_config::js::trim`).
 pub(crate) fn js_trim(text: &str) -> &str {
-    text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+    ou_config::js::trim(text)
 }
 
 /// The wait a `Retry-After` value asks for at `now`, in milliseconds held to 1 second through
