@@ -1189,6 +1189,20 @@ async fn keep_savings(
         );
     }
 
+    // OneUptime AI on the savings just kept (#15769): each it could act on proposed to its
+    // resource's owner, made without asking where an AI rule for savings allows it, or left;
+    // a proposal of a saving no longer made expires. Never fails the read.
+    let read_account_ids: Vec<Uuid> = read
+        .accounts
+        .iter()
+        .filter(|outcome| outcome.state == CostState::Reading)
+        .filter_map(|outcome| {
+            rows.get(&js::trim(&outcome.account_id).to_lowercase())
+                .map(|row| row.id)
+        })
+        .collect();
+    crate::cloud_savings::ai::evaluate_accounts(pool, project_id, &read_account_ids, now).await;
+
     Ok((written.created + written.updated, right_sizing.kept))
 }
 
