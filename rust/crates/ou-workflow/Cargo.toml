@@ -18,7 +18,6 @@ chrono.workspace = true
 flate2.workspace = true
 fred.workspace = true
 hex.workspace = true
-hmac.workspace = true
 http.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true
@@ -58,6 +57,7 @@ unicode-normalization.workspace = true
 testing = []
 
 [dev-dependencies]
+hmac.workspace = true
 http-body-util.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true

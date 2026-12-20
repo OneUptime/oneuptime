@@ -82,7 +82,7 @@ fn hint(status: u16) -> &'static str {
 
 impl KibanaClient {
     /// A client of `space` of the Kibana at `url`; the default space has no name of its own.
-    pub fn new(
+    pub(super) fn new(
         url: &str,
         space: &str,
         api_key: String,
@@ -103,7 +103,7 @@ impl KibanaClient {
         }
     }
 
-    pub fn request_count(&self) -> u64 {
+    pub(super) fn request_count(&self) -> u64 {
         self.request_count.load(Ordering::Relaxed)
     }
 
@@ -165,7 +165,7 @@ impl KibanaClient {
     /// # Errors
     ///
     /// When it refuses the key, or cannot be asked.
-    pub async fn status(&self) -> Result<Status, ConnectorError> {
+    pub(super) async fn status(&self) -> Result<Status, ConnectorError> {
         let url = format!("{}/api/status", self.base_url);
         let request = HttpRequest::new(Method::GET, url, self.timeout);
         let response = self.ask(STATUS_STEP, request).await?;
@@ -185,7 +185,7 @@ impl KibanaClient {
     /// # Errors
     ///
     /// When Kibana refuses the search, or cannot be asked.
-    pub async fn alerts(
+    pub(super) async fn alerts(
         &self,
         from: &str,
         until: &str,
@@ -209,7 +209,7 @@ impl KibanaClient {
     /// # Errors
     ///
     /// When Kibana refuses the search, or cannot be asked.
-    pub async fn count(&self, window: FetchWindow) -> Result<(u64, bool), ConnectorError> {
+    pub(super) async fn count(&self, window: FetchWindow) -> Result<(u64, bool), ConnectorError> {
         let range = json!({ "gte": iso(window.start), "lt": iso(window.end) });
         let body = json!({
             "query": { "range": { "@timestamp": range } },

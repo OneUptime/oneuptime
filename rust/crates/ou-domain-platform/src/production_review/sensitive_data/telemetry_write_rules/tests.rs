@@ -3,8 +3,14 @@
 //! AI provider, an exception and a recorded session's identity and tags - in each language a
 //! service is written in.
 
+use super::super::candidate::SensitiveDataCandidate;
+use super::super::code::code_language;
 use super::super::patch::read_patch_lines;
 use super::*;
+use crate::data_security::risk::Sensitivity;
+use ou_ai::production_review::sensitive_report::{
+    ProductionReviewLeakSuggestionJson, SensitiveDataLeakKind,
+};
 
 fn writes_in(path: &str, lines: &[&str]) -> Vec<SensitiveDataCandidate> {
     let mut patch = vec![format!("@@ -0,0 +1,{} @@", lines.len())];

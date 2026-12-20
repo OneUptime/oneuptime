@@ -32,7 +32,7 @@ const L1_TTL_MS: i64 = 30_000;
 const PERMISSION_SET_TTL_SECONDS: f64 = 18.0 * 60.0 * 60.0;
 /// `PERMISSION_ROWS_VERSION`: the last of `PERMISSION_ROW_MIGRATIONS`. A set Valkey keeps from
 /// before is read again from the rows.
-pub const PERMISSION_ROWS_VERSION: i64 = 1_809_186_970_000;
+pub(crate) const PERMISSION_ROWS_VERSION: i64 = 1_809_186_970_000;
 /// How long a person's teams in a project are kept.
 const TEAM_IDS_TTL_MS: i64 = 60_000;
 /// `LIMIT_MAX`.

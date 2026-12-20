@@ -42,7 +42,7 @@ pub(super) enum Application {
 
 impl Application {
     /// As the API has it.
-    pub fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Admin => "admin",
             Self::Login => "login",
@@ -107,7 +107,7 @@ fn reason_of(response: &HttpResponse) -> Option<String> {
 
 impl WorkspaceClient {
     /// A client that signs in for `scope` with `account`, acting as `admin`.
-    pub fn new(
+    pub(super) fn new(
         account: ServiceAccount,
         admin: String,
         scope: &'static str,
@@ -125,7 +125,7 @@ impl WorkspaceClient {
         }
     }
 
-    pub fn request_count(&self) -> u64 {
+    pub(super) fn request_count(&self) -> u64 {
         self.request_count.load(Ordering::Relaxed)
     }
 
@@ -166,7 +166,7 @@ impl WorkspaceClient {
     ///
     /// When Google refuses the account - its client ID has no delegation for the scope, or the
     /// administrator is no user of the domain - or cannot be asked.
-    pub async fn token(&self) -> Result<String, ConnectorError> {
+    pub(super) async fn token(&self) -> Result<String, ConnectorError> {
         let held = self.token.lock().clone();
         if let Some((token, _)) = held.filter(|(_, until)| Instant::now() < *until) {
             return Ok(token);
@@ -212,7 +212,7 @@ impl WorkspaceClient {
     /// # Errors
     ///
     /// When Google refuses it, or cannot be asked.
-    pub async fn activities(
+    pub(super) async fn activities(
         &self,
         application: Application,
         event: Option<&str>,

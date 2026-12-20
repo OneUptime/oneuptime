@@ -6,10 +6,10 @@
 use crate::monitors::snmp::SnmpError;
 
 /// DES block size in bytes (64 bits).
-pub const DES_BLOCK_SIZE: usize = 8;
+pub(crate) const DES_BLOCK_SIZE: usize = 8;
 /// Required localized privacy key length for RFC 3414 §8.1.1.1 DES privacy:
 /// 8-byte DES key (`key[0..8]`) + 8-byte pre-IV (`key[8..16]`).
-pub const SNMP_DES_KEY_LEN: usize = 16;
+pub(crate) const SNMP_DES_KEY_LEN: usize = 16;
 
 /// Initial Permutation (IP), 1-indexed MSB-first bit positions (FIPS 46-3).
 const IP: [u8; 64] = [
@@ -183,7 +183,7 @@ pub fn des_decrypt_block(key: [u8; 8], block: [u8; 8]) -> [u8; 8] {
 }
 
 /// Encrypts `plaintext` using FIPS 46-3 DES-CBC with PKCS#7 padding to an 8-byte boundary.
-pub fn des_cbc_encrypt(key: [u8; 8], iv: [u8; 8], plaintext: &[u8]) -> Vec<u8> {
+pub(crate) fn des_cbc_encrypt(key: [u8; 8], iv: [u8; 8], plaintext: &[u8]) -> Vec<u8> {
     let subkeys = key_schedule(key);
     let pad_len = DES_BLOCK_SIZE - (plaintext.len() % DES_BLOCK_SIZE);
     let mut padded = Vec::with_capacity(plaintext.len() + pad_len);
@@ -210,7 +210,7 @@ pub fn des_cbc_encrypt(key: [u8; 8], iv: [u8; 8], plaintext: &[u8]) -> Vec<u8> {
 /// SNMPv3 devices may zero-pad or PKCS#7-pad the ScopedPDU (RFC 3414 §8.1.1.2); because the
 /// inner BER SEQUENCE is self-delimiting, leaving trailing padding bytes intact works with
 /// every compliant agent.
-pub fn des_cbc_decrypt_raw(
+pub(crate) fn des_cbc_decrypt_raw(
     key: [u8; 8],
     iv: [u8; 8],
     ciphertext: &[u8],
@@ -261,7 +261,7 @@ fn split_snmp_des_key(key: &[u8], salt: &[u8]) -> Result<([u8; 8], [u8; 8]), Snm
 
 /// Encrypts an SNMPv3 ScopedPDU using RFC 3414 §8.1.1.1 CBC-DES (`key[0..8]` = DES key,
 /// `key[8..16]` = `preIv`, `iv = preIv XOR salt`).
-pub fn snmp_des_cbc_encrypt(
+pub(crate) fn snmp_des_cbc_encrypt(
     key: &[u8],
     salt: &[u8; 8],
     plaintext: &[u8],
@@ -271,7 +271,7 @@ pub fn snmp_des_cbc_encrypt(
 }
 
 /// Decrypts an SNMPv3 ScopedPDU using RFC 3414 §8.1.1.1 CBC-DES without stripping padding.
-pub fn snmp_des_cbc_decrypt(
+pub(crate) fn snmp_des_cbc_decrypt(
     key: &[u8],
     salt: &[u8],
     ciphertext: &[u8],

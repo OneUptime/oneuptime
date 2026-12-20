@@ -10,13 +10,11 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
-base64.workspace = true
 chrono.workspace = true
 flate2.workspace = true
 fred.workspace = true
 futures.workspace = true
 hex.workspace = true
-hmac.workspace = true
 ou-admin.workspace = true
 ou-auth.workspace = true
 ou-cache.workspace = true
@@ -57,6 +55,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 ou-db-ch = { workspace = true, features = ["testing"] }

@@ -184,7 +184,7 @@ fn host_of(region: &str) -> String {
 }
 
 impl SecurityHubClient {
-    pub fn new(
+    pub(super) fn new(
         region: String,
         key: AccessKey,
         transport: Arc<dyn ConnectorTransport>,
@@ -199,7 +199,7 @@ impl SecurityHubClient {
         }
     }
 
-    pub fn request_count(&self) -> u64 {
+    pub(super) fn request_count(&self) -> u64 {
         self.request_count.load(Ordering::Relaxed)
     }
 
@@ -213,7 +213,7 @@ impl SecurityHubClient {
     /// # Errors
     ///
     /// When AWS or Security Hub refuses it, or cannot be asked.
-    pub async fn findings(
+    pub(super) async fn findings(
         &self,
         window: FetchWindow,
         size: usize,

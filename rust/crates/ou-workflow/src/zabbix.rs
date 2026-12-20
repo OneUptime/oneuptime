@@ -21,10 +21,10 @@ const ZABBIX_ACTION_ACKNOWLEDGE: u32 = 2;
 const ZABBIX_ACTION_MESSAGE: u32 = 4;
 
 /// Maximum Zabbix problem message length (`ZABBIX_MESSAGE_MAX_LENGTH`).
-pub const ZABBIX_MESSAGE_MAX_LENGTH: usize = 2_048;
+pub(crate) const ZABBIX_MESSAGE_MAX_LENGTH: usize = 2_048;
 
 /// Sentence appended when a Zabbix trigger forbids manual close (`ZABBIX_CANNOT_CLOSE_SENTENCE`).
-pub const ZABBIX_CANNOT_CLOSE_SENTENCE: &str =
+pub(crate) const ZABBIX_CANNOT_CLOSE_SENTENCE: &str =
     "Its trigger does not allow closing problems by hand, so the problem stays open until Zabbix sees it recover.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -22,7 +22,7 @@ use url::Url;
 /// The most events a page holds.
 pub const MAX_PAGE_SIZE: usize = 1000;
 /// What every failure of a request says it was.
-pub const LOGS_STEP: &str = "Okta System Log events request";
+pub(super) const LOGS_STEP: &str = "Okta System Log events request";
 /// The most of a shape nobody expected that is quoted.
 const MAX_QUOTED_SHAPE_LENGTH: usize = 300;
 

@@ -104,12 +104,12 @@ impl GraphLog {
     }
 
     /// When a record of it was created: the time it is listed by.
-    pub fn created(self, record: &JsObject) -> Option<String> {
+    pub(super) fn created(self, record: &JsObject) -> Option<String> {
         Some(read_string(record, self.list().1)).filter(|created| !created.is_empty())
     }
 
     /// What its requests are called in an error.
-    pub fn step(self) -> &'static str {
+    pub(super) fn step(self) -> &'static str {
         match self {
             Self::DirectoryAudits => "audit logs request",
             Self::SignIns => "sign-ins request",
@@ -129,7 +129,7 @@ pub(super) struct Page {
 
 impl Page {
     /// How many records there are, as far as one page tells.
-    pub fn count(&self) -> String {
+    pub(super) fn count(&self) -> String {
         let more = if self.next.is_some() { "+" } else { "" };
         format!("{}{more}", self.records.len())
     }
@@ -174,7 +174,7 @@ fn management_time(at: DateTime<Utc>) -> String {
 }
 
 impl EntraClient {
-    pub fn new(
+    pub(super) fn new(
         cloud: Cloud,
         tenant_id: String,
         client_id: String,
@@ -201,12 +201,12 @@ impl EntraClient {
         }
     }
 
-    pub fn request_count(&self) -> u64 {
+    pub(super) fn request_count(&self) -> u64 {
         self.microsoft.request_count()
     }
 
     /// Signs in for Graph.
-    pub async fn sign_in(&self) -> Result<(), ConnectorError> {
+    pub(super) async fn sign_in(&self) -> Result<(), ConnectorError> {
         self.microsoft.token(self.cloud.graph).await.map(|_| ())
     }
 
@@ -235,7 +235,7 @@ impl EntraClient {
     }
 
     /// The newest page of `log`'s records of `window`.
-    pub async fn first_page(
+    pub(super) async fn first_page(
         &self,
         log: GraphLog,
         window: FetchWindow,
@@ -262,7 +262,7 @@ impl EntraClient {
     }
 
     /// The page of `log` at `url`, which the one before it gave.
-    pub async fn page_at(&self, log: GraphLog, url: String) -> Result<Page, ConnectorError> {
+    pub(super) async fn page_at(&self, log: GraphLog, url: String) -> Result<Page, ConnectorError> {
         let (step, graph) = (log.step(), self.cloud.graph);
         let response = self.ask(step, graph, Method::GET, url).await?;
         let body = self.microsoft.object(step, &response)?;
@@ -311,7 +311,7 @@ impl EntraClient {
     }
 
     /// The content types the app has a subscription to.
-    pub async fn subscribed(&self) -> Result<Vec<&'static str>, ConnectorError> {
+    pub(super) async fn subscribed(&self) -> Result<Vec<&'static str>, ConnectorError> {
         let step = "subscriptions request";
         let url = self.management_url("subscriptions/list", &[]);
         let response = self.ask(step, self.cloud.manage, Method::GET, url).await?;
@@ -331,7 +331,7 @@ impl EntraClient {
     }
 
     /// Subscribes the app to `content_type`.
-    pub async fn subscribe(&self, content_type: &str) -> Result<(), ConnectorError> {
+    pub(super) async fn subscribe(&self, content_type: &str) -> Result<(), ConnectorError> {
         let url = self.management_url("subscriptions/start", &[("contentType", content_type)]);
         self.ask("subscription start", self.cloud.manage, Method::POST, url)
             .await
@@ -339,7 +339,7 @@ impl EntraClient {
     }
 
     /// The address of the first page of the content of `window`, at most a day of it.
-    pub fn content_url(&self, content_type: &str, window: FetchWindow) -> String {
+    pub(super) fn content_url(&self, content_type: &str, window: FetchWindow) -> String {
         let (start, end) = (management_time(window.start), management_time(window.end));
         self.management_url(
             "subscriptions/content",
@@ -352,7 +352,7 @@ impl EntraClient {
     }
 
     /// The page of content at `url`, and the address of the next one.
-    pub async fn content_at(
+    pub(super) async fn content_at(
         &self,
         url: String,
     ) -> Result<(Vec<Content>, Option<String>), ConnectorError> {
@@ -377,7 +377,10 @@ impl EntraClient {
     }
 
     /// The records of an item of content.
-    pub async fn records_of(&self, content: &Content) -> Result<Vec<JsObject>, ConnectorError> {
+    pub(super) async fn records_of(
+        &self,
+        content: &Content,
+    ) -> Result<Vec<JsObject>, ConnectorError> {
         let step = "content blob request";
         let manage = self.cloud.manage;
         let url = self.microsoft.followed(step, manage, &content.uri)?;

@@ -21,7 +21,7 @@ pub(super) struct Certificates {
 }
 
 impl Certificates {
-    pub fn read(settings: &ConnectorSettings) -> Self {
+    pub(super) fn read(settings: &ConnectorSettings) -> Self {
         let secret = |key: &str| setting_text(&settings.secrets, key);
         Self {
             ca: secret(CA),
@@ -30,26 +30,26 @@ impl Certificates {
         }
     }
 
-    pub fn has_ca(&self) -> bool {
+    pub(super) fn has_ca(&self) -> bool {
         !self.ca.is_empty()
     }
 
     /// Whether a machine's certificate is given, or its key.
-    pub fn has_client(&self) -> bool {
+    pub(super) fn has_client(&self) -> bool {
         !(self.client_certificate.is_empty() && self.client_key.is_empty())
     }
 
     /// Whether the machine signs in with its certificate.
-    pub fn signs_in(&self) -> bool {
+    pub(super) fn signs_in(&self) -> bool {
         !(self.client_certificate.is_empty() || self.client_key.is_empty())
     }
 
-    pub fn client_key(&self) -> &str {
+    pub(super) fn client_key(&self) -> &str {
         &self.client_key
     }
 
     /// Checks that each one given is one OneUptime can use.
-    pub fn check(&self, is_https: bool) -> Result<(), ConnectorError> {
+    pub(super) fn check(&self, is_https: bool) -> Result<(), ConnectorError> {
         let title = |key: &str| Provider::CrowdSec.definition().field_title(key);
         let refuse = |said: String| Err(ConnectorError::new(said));
         if !self.has_ca() && !self.has_client() {
@@ -100,7 +100,7 @@ impl Certificates {
         )
     }
 
-    pub fn to_tls(&self) -> TlsOptions {
+    pub(super) fn to_tls(&self) -> TlsOptions {
         let mut tls = TlsOptions::default();
         if self.has_ca() {
             tls.ca_pems = Some(vec![self.ca.clone()]);

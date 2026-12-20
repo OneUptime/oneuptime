@@ -37,7 +37,6 @@ ou-security.workspace = true
 ou-tz.workspace = true
 ou-wire.workspace = true
 rand.workspace = true
-regex-automata.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -74,7 +74,7 @@ pub(super) struct Failure {
 }
 
 impl Failure {
-    pub fn new(kind: FailureKind, said: impl AsRef<str>) -> Self {
+    pub(super) fn new(kind: FailureKind, said: impl AsRef<str>) -> Self {
         Self {
             error: Box::new(ConnectorError::new(said)),
             kind,
@@ -169,7 +169,7 @@ impl Zone {
     }
 
     /// Its plan as Cloudflare's pricing page names it: `Business Website` is Business.
-    pub fn plan(&self) -> &str {
+    pub(super) fn plan(&self) -> &str {
         match self.plan_legacy_id.as_str() {
             "free" => "Free",
             "pro" => "Pro",
@@ -340,7 +340,11 @@ fn zones_named(message: &str) -> impl Iterator<Item = String> + '_ {
 
 impl CloudflareClient {
     /// A client that signs in with `token`.
-    pub fn new(token: String, transport: Arc<dyn ConnectorTransport>, timeout: Duration) -> Self {
+    pub(super) fn new(
+        token: String,
+        transport: Arc<dyn ConnectorTransport>,
+        timeout: Duration,
+    ) -> Self {
         Self {
             token,
             transport,
@@ -351,7 +355,7 @@ impl CloudflareClient {
     }
 
     /// Requests sent, the ones asked again counted each time.
-    pub fn request_count(&self) -> u64 {
+    pub(super) fn request_count(&self) -> u64 {
         self.request_count.load(Ordering::Relaxed)
     }
 
@@ -595,7 +599,7 @@ impl CloudflareClient {
 
     /// Whether the token is active. One that `account` owns is not known where a user's are, so
     /// it is asked for there when the first place refuses it.
-    pub async fn verify_token(&self, account: &str) -> Result<TokenStatus, Failure> {
+    pub(super) async fn verify_token(&self, account: &str) -> Result<TokenStatus, Failure> {
         let refused = match self.token_status("/user/tokens/verify", "user").await {
             Err(refused)
                 if matches!(
@@ -614,7 +618,7 @@ impl CloudflareClient {
 
     /// The zones the token reads, of `account` or of them all, by name; at most `max_pages` of
     /// fifty.
-    pub async fn zones(&self, account: &str, max_pages: u64) -> Result<Vec<Zone>, Failure> {
+    pub(super) async fn zones(&self, account: &str, max_pages: u64) -> Result<Vec<Zone>, Failure> {
         let mut zones = Vec::new();
         let (mut page, mut pages) = (1, 1);
         while page <= pages && page <= max_pages {
@@ -645,7 +649,10 @@ impl CloudflareClient {
     }
 
     /// The account's lists, of every kind (`CloudflareClient.listLists`).
-    pub async fn list_lists(&self, account_id: &str) -> Result<Vec<CloudflareList>, Failure> {
+    pub(super) async fn list_lists(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<CloudflareList>, Failure> {
         let url = format!("{API}/accounts/{}/rules/lists", encode_segment(account_id));
         let response = self.rest(LISTS_STEP, &url).await?;
         let Some(JsValue::Array(items)) =
@@ -676,7 +683,7 @@ impl CloudflareClient {
 
     /// The zone's entry point of the custom rules phase, or `None` on 404
     /// (`CloudflareClient.getCustomRulesEntrypoint`).
-    pub async fn get_custom_rules_entrypoint(
+    pub(super) async fn get_custom_rules_entrypoint(
         &self,
         zone_id: &str,
     ) -> Result<Option<CloudflareRuleset>, Failure> {
@@ -720,7 +727,10 @@ impl CloudflareClient {
 
     /// Probes whether the token holds a write permission without creating anything
     /// (`CloudflareClient.probeWriteAccess`).
-    pub async fn probe_write_access(&self, probe: WriteProbe<'_>) -> Result<WriteAccess, Failure> {
+    pub(super) async fn probe_write_access(
+        &self,
+        probe: WriteProbe<'_>,
+    ) -> Result<WriteAccess, Failure> {
         let (url, body, step) = match probe {
             WriteProbe::Lists { account_id } => (
                 format!("{API}/accounts/{}/rules/lists", encode_segment(account_id)),
