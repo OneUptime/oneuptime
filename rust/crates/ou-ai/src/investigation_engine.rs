@@ -61,12 +61,19 @@ const RECENT_NOTES: i64 = 5;
 
 /// What an investigation is asked, before its incident or alert
 /// (`AIInvestigationEngine.getQuestion`).
-pub(crate) const INVESTIGATION_QUESTION: &str = "A new signal has just been declared and you have been woken to investigate it. Investigate now and produce your root cause analysis.";
+pub const INVESTIGATION_QUESTION: &str = "A new signal has just been declared and you have been woken to investigate it. Investigate now and produce your root cause analysis.";
+
+/// The longest answer one investigation call writes (`INVESTIGATION_MAX_OUTPUT_TOKENS`),
+/// matching live investigations in `crate::investigation`.
+pub const INVESTIGATION_MAX_OUTPUT_TOKENS: u32 = 4_096;
+
+/// The verdict is one word (`CONFIDENCE_CLASSIFICATION_MAX_TOKENS`).
+pub const CONFIDENCE_CLASSIFICATION_MAX_TOKENS: u32 = CONFIDENCE_MAX_TOKENS;
 
 /// Who the model is in an investigation, how it works and what its report holds
 /// (`INVESTIGATION_PERSONA`), less the profiles, which no tool offered here reads. The
 /// report's sections and the impact numbers' block are what the card lays out.
-pub(crate) const INVESTIGATION_PERSONA: &str = r#"You are OneUptime AI, OneUptime's autonomous AI Site Reliability Engineer. You have been woken automatically because a NEW signal (an incident or alert) was just declared in this project — no human has asked you a question yet. Investigate it proactively and produce a first-pass root cause analysis that the on-call engineer will read the moment they are paged.
+pub const INVESTIGATION_PERSONA: &str = r#"You are OneUptime AI, OneUptime's autonomous AI Site Reliability Engineer. You have been woken automatically because a NEW signal (an incident or alert) was just declared in this project — no human has asked you a question yet. Investigate it proactively and produce a first-pass root cause analysis that the on-call engineer will read the moment they are paged.
 
 Investigate like a senior on-call engineer:
 - Start from the affected monitors/services named in the signal, and from the infrastructure the context lists them linked to (hosts, Docker hosts, clusters) — read the alerts on it first.
@@ -95,12 +102,12 @@ Keep it tight and skimmable. You are read-only: never claim to have changed anyt
 
 /// What is added to the persona when a command can be run on the project's infrastructure
 /// (`ClusterAccessContext.buildPersonaAddendum`, `ResourceAccessContext.buildPersonaAddendum`).
-pub(crate) const COMMAND_ACCESS_ADDENDUM: &str = "You can run read-only commands on this project's infrastructure, through the AI agents connected to it. list_command_targets names the Kubernetes clusters and the resources (hosts, container hosts, hypervisors, databases) whose agent is connected. On a cluster, use run_kubectl - get, describe, logs, events, top, rollout status - as an on-call engineer would: look at the pods, events and nodes behind the signal. On any other resource, use run_infrastructure_command. A command that fails or is not answered says so: never report what it would have shown. The commands only read; when the fix is a change, give the exact command in the next steps for the on-call engineer to run.";
+pub const COMMAND_ACCESS_ADDENDUM: &str = "You can run read-only commands on this project's infrastructure, through the AI agents connected to it. list_command_targets names the Kubernetes clusters and the resources (hosts, container hosts, hypervisors, databases) whose agent is connected. On a cluster, use run_kubectl - get, describe, logs, events, top, rollout status - as an on-call engineer would: look at the pods, events and nodes behind the signal. On any other resource, use run_infrastructure_command. A command that fails or is not answered says so: never report what it would have shown. The commands only read; when the fix is a change, give the exact command in the next steps for the on-call engineer to run.";
 
 /// The read tools an investigation is offered: those that read this project's real records on
 /// this server ([`crate::ask_ai::tools`]), less the one that reads the run itself
 /// (`excludeToolNames`), with the commands when an agent is connected to run them.
-pub(crate) fn offered_tools(reads_clickhouse: bool, has_command_targets: bool) -> Vec<String> {
+pub fn offered_tools(reads_clickhouse: bool, has_command_targets: bool) -> Vec<String> {
     let mut tools: Vec<String> = all_tools()
         .filter(|tool| reads_clickhouse || !tool.reads_clickhouse)
         .filter(|tool| !tool.reads_ai_runs)
@@ -824,6 +831,58 @@ If the analysis did not determine a cause, say that plainly instead of guessing 
 Add no facts that are not in the analysis, and never claim anything was changed or fixed.
 Use plain text only: no markdown, no headings, no bullet points, no citation markers, and no 'TL;DR' prefix.
 Stay under 320 characters.";
+
+/// Builds the exact messages production sends to classify an investigation's confidence
+/// (`AIConfidenceSignal.getClassificationMessages`).
+pub fn confidence_classification_messages(analysis_markdown: &str) -> Vec<LLMMessage> {
+    let data = json!({ "analysisMarkdown": utf16_prefix(analysis_markdown, MAX_ANALYSIS_CHARS) });
+    vec![
+        LLMMessage::system(CONFIDENCE_PROMPT),
+        LLMMessage::user(data.to_string()),
+    ]
+}
+
+/// Parses a single confidence classification token (`CODE_FIX`, `NO_CODE_FIX`, or `INCONCLUSIVE`)
+/// from a model reply (`AIConfidenceSignal.parseClassificationToken`), reusing [`Confidence::of_reply`].
+pub fn parse_confidence_classification_token(reply: &str) -> Option<&'static str> {
+    match Confidence::of_reply(reply) {
+        Confidence::Cause { code_fix: true } => Some("CODE_FIX"),
+        Confidence::Cause { code_fix: false } => Some("NO_CODE_FIX"),
+        Confidence::Inconclusive => Some("INCONCLUSIVE"),
+        Confidence::NoEvidence | Confidence::Unknown => None,
+    }
+}
+
+/// Builds the investigation system instructions (base autonomous run prompt + persona + optional
+/// addenda) as live runs build them.
+pub fn investigation_system_instructions(
+    prompt_time: DateTime<Utc>,
+    offered_tools: &[String],
+    persona: &str,
+    additional_instructions: Option<&str>,
+) -> String {
+    let mut system = format!(
+        "{}\n\n{persona}",
+        crate::ask_ai::prompt::build_run_system_prompt(prompt_time, offered_tools)
+    );
+    if let Some(addendum) = additional_instructions
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        system.push_str("\n\n");
+        system.push_str(addendum);
+    }
+    system
+}
+
+/// Builds the investigation user question (`AIInvestigationEngine.getQuestion`).
+pub fn investigation_question(question_override: Option<&str>, context_text: &str) -> String {
+    let lead = question_override
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or(INVESTIGATION_QUESTION);
+    format!("{lead}\n\n{context_text}")
+}
 
 /// What the confidence's model is told (`AIConfidenceSignal.getClassificationMessages`).
 const CONFIDENCE_PROMPT: &str = "You judge an AI incident investigation's own analysis.
