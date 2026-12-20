@@ -1592,7 +1592,8 @@ async fn the_steps_that_hand_the_case_on_send_it_and_start_the_workflow() -> Tes
     // The project's webhook log: each by its address's scheme and host, the rest left out,
     // and the first 2,000 characters of the endpoint's answer kept with Node's mark.
     let logged = format!("{base}/•••");
-    let logs: Vec<(String, String, String, Option<i32>, Option<String>)> = sqlx::query_as(
+    type PlaybookWebhookLogRow = (String, String, String, Option<i32>, Option<String>);
+    let logs: Vec<PlaybookWebhookLogRow> = sqlx::query_as(
         r#"SELECT "webhookUrl", "status", "statusMessage", "responseStatusCode", "responseBody"
            FROM "WebhookLog" WHERE "projectId" = $1 ORDER BY "createdAt""#,
     )

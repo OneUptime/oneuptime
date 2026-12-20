@@ -1407,6 +1407,10 @@ fn compress_insert_body(
     }
 }
 
+/// Process-shared observer invoked whenever ClickHouse accepts a `JSONEachRow` insert
+/// (`TelemetryMilestones`, #14805).
+pub type ClickHouseInsertObserver = Arc<dyn Fn(&str, &[u8]) + Send + Sync>;
+
 /// Async ClickHouse HTTP client supporting parameterized `Statement` execution,
 /// gzip-compressed batch inserts, `JSONEachRow` queries, lightweight row deletion
 /// with mutation fallback, schema verification, and idempotent data migrations.
@@ -1423,7 +1427,7 @@ pub struct ClickHouseClient {
     writer: Option<Arc<TelemetryWriterClient>>,
     // Optional callback notified once ClickHouse accepts a `JSONEachRow` batch (used for
     // per-project activation milestones, `TelemetryMilestones.ts`, #14805).
-    insert_observer: Arc<OnceLock<Arc<dyn Fn(&str, &[u8]) + Send + Sync>>>,
+    insert_observer: Arc<OnceLock<ClickHouseInsertObserver>>,
 }
 
 impl std::fmt::Debug for ClickHouseClient {
@@ -1461,7 +1465,7 @@ impl ClickHouseClient {
 
     /// Registers a process-shared observer invoked whenever ClickHouse accepts a `JSONEachRow`
     /// insert (`TelemetryMilestones`, #14805). Shared across all clones of this client.
-    pub fn set_insert_observer(&self, observer: Arc<dyn Fn(&str, &[u8]) + Send + Sync>) -> bool {
+    pub fn set_insert_observer(&self, observer: ClickHouseInsertObserver) -> bool {
         self.insert_observer.set(observer).is_ok()
     }
 

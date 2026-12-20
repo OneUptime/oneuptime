@@ -120,7 +120,8 @@ async fn a_webhook_is_kept_in_the_log_with_nodes_words_and_its_body_cut() -> Tes
     // A status worth sending again for is sent again, twice.
     assert_eq!(busy_asked.load(Ordering::SeqCst), 3);
 
-    let rows: Vec<(Option<i32>, String, Option<String>, String, String, i32)> = sqlx::query_as(
+    type WebhookLogRow = (Option<i32>, String, Option<String>, String, String, i32);
+    let rows: Vec<WebhookLogRow> = sqlx::query_as(
         r#"SELECT "responseStatusCode", "requestBody", "responseBody", "status", "statusMessage", "attempts"
            FROM "WebhookLog" WHERE "projectId" = $1 ORDER BY "responseStatusCode""#,
     )
