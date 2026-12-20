@@ -15,17 +15,21 @@
 
 use super::decision::{DecisionEntry, DecisionReason};
 use super::facts::sha256_hex;
+use super::finding_verdicts::apply_confirm_findings;
 use super::group_fix_actions::apply_fix_group_in_code;
 use super::jobs::queue_owner_rule_proposals;
+use super::owners::actions::Maker;
 use super::plan::{AskReason, ChangeSafety, ProposalKind, WithoutAskingVerdict, WorkDecision};
 use super::scrub_action::{apply_scrub_telemetry, on_scrub_telemetry_made_without_asking};
+use super::telemetry_fixes::apply_telemetry_leak_fix;
 use crate::data_security::ai::analysis::PURPLE_500;
 use crate::data_security::feed::{DATA_STORE_FEED, GREEN_500, ISSUE_FEED, RED_500};
 use crate::data_security::group_fix::GroupFixDesk;
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::code_task::CodeTaskApiState;
 use ou_database_agent::js::utf16_prefix;
-use ou_db_pg::{find_table, InteractionProps};
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::{find_table, DbError, InteractionProps};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable};
@@ -295,9 +299,37 @@ async fn write_timelines(
     }
 }
 
+fn error_message_of(error: &DbError) -> String {
+    let message = match error {
+        DbError::BadData(message)
+        | DbError::NotFound(message)
+        | DbError::NotAuthorized(message)
+        | DbError::Database(message) => message.clone(),
+        other => other.to_string(),
+    };
+    let message = utf16_prefix(&message, 500).to_string();
+    if message.is_empty() {
+        "The change could not be made.".to_string()
+    } else {
+        message
+    }
+}
+
 /// `DataSecurityAiProposals.propose`: a change an action planned, recorded as a proposal. What
 /// happened is the entry Why AI did not act reads.
 pub async fn propose(deps: &ExecutorDeps, proposal: Proposal<'_>) -> Result<DecisionEntry, String> {
+    let code_tasks = proposal.code_tasks;
+    propose_with_code_tasks(deps, deps.clickhouse.as_ref(), code_tasks, proposal).await
+}
+
+/// `DataSecurityAiProposals.propose`, carrying `clickhouse` and `code_tasks` for actions that open
+/// pull requests without asking when the project's AI rules allow.
+pub async fn propose_with_code_tasks(
+    deps: &ExecutorDeps,
+    clickhouse: Option<&ClickHouseClient>,
+    code_tasks: Option<&CodeTaskApiState>,
+    proposal: Proposal<'_>,
+) -> Result<DecisionEntry, String> {
     let kind = proposal.kind;
     let entry = |reason: DecisionReason, proposal_id: Option<String>| {
         let mut entry = DecisionEntry::new(
@@ -459,8 +491,27 @@ pub async fn propose(deps: &ExecutorDeps, proposal: Proposal<'_>) -> Result<Deci
 
     if proposal.verdict.run_without_asking {
         if let Ok(proposal_uuid) = Uuid::parse_str(&proposal_id) {
-            return make_without_asking(deps, &proposal, proposal_uuid, &title, entry).await;
+            if matches!(
+                kind,
+                ProposalKind::ConfirmFindings
+                    | ProposalKind::FixTelemetryLeaksInCode
+                    | ProposalKind::ScrubTelemetry
+                    | ProposalKind::FixIssueGroupInCode
+            ) {
+                return make_without_asking(
+                    deps,
+                    clickhouse,
+                    code_tasks,
+                    &proposal,
+                    proposal_uuid,
+                    &title,
+                    entry,
+                )
+                .await;
+            }
         }
+        // A change that always asks waits for a person even if a caller passes run_without_asking.
+        tracing::error!("DataSecurity AI: proposal {proposal_id} of a change that always asks was let run without asking; it waits for a person instead");
     }
     let markdown = FeedMarkdown::template(
         &[
@@ -476,7 +527,7 @@ pub async fn propose(deps: &ExecutorDeps, proposal: Proposal<'_>) -> Result<Deci
         "AiProposed",
         PURPLE_500,
         markdown.as_str(),
-        Some(&proposal.change.change_markdown),
+        Some(proposal.change.change_markdown.as_str()),
     )
     .await;
     let mut proposed = entry(DecisionReason::Proposed, Some(proposal_id));
@@ -488,6 +539,8 @@ pub async fn propose(deps: &ExecutorDeps, proposal: Proposal<'_>) -> Result<Deci
 /// applies it as OneUptime (root), writes timelines and containment notices, or records failure.
 async fn make_without_asking<F>(
     deps: &ExecutorDeps,
+    clickhouse: Option<&ClickHouseClient>,
+    code_tasks: Option<&CodeTaskApiState>,
     proposal: &Proposal<'_>,
     proposal_id: Uuid,
     title: &str,
@@ -514,7 +567,32 @@ where
     }
 
     let root = InteractionProps::root();
+    let maker = Maker {
+        service: &deps.service,
+        pool: &deps.pool,
+        project_id: proposal.project_id,
+        props: &root,
+        user_id: "",
+    };
+    let effective_code_tasks = code_tasks.or(proposal.code_tasks);
     let applied: Result<(Value, String, Option<String>), String> = match proposal.kind {
+        ProposalKind::ConfirmFindings => {
+            apply_confirm_findings(&maker, Some(&proposal.change.plan), proposal.now)
+                .await
+                .map(|made| (made.result, made.summary_markdown, None))
+                .map_err(|err| error_message_of(&err))
+        }
+        ProposalKind::FixTelemetryLeaksInCode => apply_telemetry_leak_fix(
+            &maker,
+            clickhouse,
+            effective_code_tasks,
+            Some(&proposal.change.plan),
+            None,
+            proposal.now,
+        )
+        .await
+        .map(|made| (made.result, made.summary_markdown, None))
+        .map_err(|err| error_message_of(&err)),
         ProposalKind::ScrubTelemetry => apply_scrub_telemetry(
             &deps.service,
             &deps.pool,
@@ -525,14 +603,14 @@ where
         )
         .await
         .map(|made| (made.result, made.summary_markdown, made.details_markdown))
-        .map_err(|err| err.to_string()),
+        .map_err(|err| error_message_of(&err)),
         ProposalKind::FixIssueGroupInCode => {
             let dashboard = DashboardUrl::from_env(&deps.env);
             let previous = deps.env.previous_encryption_secret();
             let desk = GroupFixDesk {
                 service: &deps.service,
                 pool: &deps.pool,
-                code_tasks: proposal.code_tasks,
+                code_tasks: effective_code_tasks,
                 clouds: proposal.clouds,
                 secrets: (deps.service.encryption_secret(), previous.as_deref()),
                 dashboard: &dashboard,
@@ -548,7 +626,7 @@ where
             )
             .await
             .map(|made| (made.result, made.summary_markdown, None))
-            .map_err(|err| err.to_string())
+            .map_err(|err| error_message_of(&err))
         }
         other => Err(format!(
             "{} cannot be applied without asking.",
@@ -696,7 +774,6 @@ pub async fn expire_waiting_in_lane(
     .await?;
     Ok(res.rows_affected())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

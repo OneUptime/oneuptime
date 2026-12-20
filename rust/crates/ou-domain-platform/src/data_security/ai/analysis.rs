@@ -142,6 +142,34 @@ pub fn project_language_of(member_languages: &[String]) -> String {
         )
 }
 
+/// `UserLanguage.getLanguage`: the language a person picked for their account, else English.
+pub async fn user_language(pool: &PgPool, user_id: &str) -> String {
+    let Ok(user_id) = Uuid::parse_str(user_id) else {
+        return DEFAULT_LANGUAGE.to_string();
+    };
+    let language: Result<Option<Option<String>>, sqlx::Error> = sqlx::query_scalar(
+        r#"SELECT "language" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await;
+    language
+        .ok()
+        .flatten()
+        .flatten()
+        .and_then(|language| ou_i18n::to_supported_language(language.trim()))
+        .unwrap_or(DEFAULT_LANGUAGE)
+        .to_string()
+}
+
+/// The language of the person who asked, else the project's.
+pub async fn language_of_caller(pool: &PgPool, project_id: Uuid, user_id: Option<&str>) -> String {
+    match user_id {
+        Some(user_id) => user_language(pool, user_id).await,
+        None => project_language(pool, project_id).await,
+    }
+}
+
 /// `ProjectLanguage.getLanguage`: the language a project's people read in - the one more than
 /// half of its members picked for their account, else English. A read that fails is English.
 pub async fn project_language(pool: &PgPool, project_id: Uuid) -> String {
@@ -182,22 +210,6 @@ pub async fn project_language(pool: &PgPool, project_id: Uuid) -> String {
             tracing::debug!("Could not read the language of project {project_id}; what is written for it is in English: {error}");
             DEFAULT_LANGUAGE.to_string()
         }
-    }
-}
-
-/// `UserLanguage.getLanguage`: the language a person chose for their account, else English.
-pub async fn user_language(pool: &PgPool, user_id: Uuid) -> String {
-    let row: Result<Option<Option<String>>, sqlx::Error> = sqlx::query_scalar(
-        r#"SELECT "language" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await;
-    match row {
-        Ok(Some(Some(lang))) => ou_i18n::to_supported_language(&lang)
-            .unwrap_or(DEFAULT_LANGUAGE)
-            .to_string(),
-        _ => DEFAULT_LANGUAGE.to_string(),
     }
 }
 
@@ -368,7 +380,7 @@ pub async fn analyze_for_person(
     let language = match &stored {
         Some(stored) if keeps_language => stored.record.language.clone(),
         _ => match user_id {
-            Some(user_id) => user_language(pool, user_id).await,
+            Some(user_id) => user_language(pool, &user_id.to_string()).await,
             None => project_language(pool, project_id).await,
         },
     };

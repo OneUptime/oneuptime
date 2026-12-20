@@ -14,10 +14,12 @@ use crate::security_data_hooks::network_address_block::{
 };
 use crate::security_data_hooks::security_blocklist_jobs::SECURITY_BLOCKLIST_RECONCILE_JOB;
 use crate::security_data_hooks::security_case::RUN_PLAYBOOK_JOB_NAME;
+use crate::security_data_hooks::security_case_step_checks::request_check as request_case_step_check;
 use crate::security_data_hooks::security_record_hooks::{
     blocklist_feed_secret_hint, generate_blocklist_feed_secret,
 };
-use crate::security_playbook_decision::{decide_step, StepDecision};
+use crate::security_playbook_containment::{undo_containment_target, ContainmentAction};
+use crate::security_playbook_decision::{decide_step, nudge_ai_look_now, StepDecision};
 use crate::security_protected_addresses::ProtectedAddressGroup;
 use crate::state::{
     BlocklistFeedEntry, CallerPrincipal, DataSourceQueryRequest, DataSourceRecord,
@@ -43,11 +45,13 @@ use chrono::{DateTime, Duration, Utc};
 use md5::{Digest as _, Md5};
 use ou_analytics_api::scope::TelemetryServiceFilter;
 use ou_analytics_api::AnalyticsApiError;
+use ou_config::EnvSource;
 use ou_crypto::{legacy_hash_bare, timing_safe_equal};
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::trial_features::{assert_may_use, TrialHeldBackFeature};
 use ou_db_pg::{find_table, DatabaseRequestType};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_security::{
     RateLimitDecision, SecurityBlocklistFeedRateLimit, SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE,
 };
@@ -869,22 +873,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         .merge(crate::data_security::routes::routes())
         .merge(crate::data_security::response::routes::router())
         .route(
-            "/data-security/audit-evidence/{action}",
-            refusing_actions(MethodFilter::POST, &AUDIT_EVIDENCE_ACTIONS),
-        )
-        .route(
-            "/data-security/{action}",
-            refusing_actions(MethodFilter::POST, &DATA_SECURITY_ACTIONS),
-        )
-        .route(
-            "/data-store/{id}/impact-assessment/{action}",
-            refusing_actions(MethodFilter::POST, &IMPACT_ASSESSMENT_ACTIONS),
-        )
-        .route(
-            "/data-store/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DATA_STORE_ACTIONS),
-        )
-        .route(
             "/data-store-finding/{id}/occurrences",
             post(crate::data_security::telemetry::routes::finding_occurrences),
         )
@@ -913,10 +901,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         .route(
             "/data-security-actions/run",
             post(crate::data_security::actions::route::post_run_data_security_action),
-        )
-        .route(
-            "/data-security-custom-data-type/draft-with-ai",
-            refusing(MethodFilter::POST, &DESCRIBE_DATA_TYPE),
         )
         // -- DataSourceAPI --
         .route("/data-source/test", post(data_source_test))
@@ -2572,64 +2556,168 @@ async fn playbook_run_undo(
         Uuid::parse_str(project_id.trim()),
         Uuid::parse_str(run_id.trim()),
     ) {
-        // Inspect raw JSONB step to determine the action and perform real release.
-        let raw_step_results: Option<Value> = sqlx::query_scalar(
-            r#"SELECT "stepResults" FROM "SecurityPlaybookRun"
+        // Read raw JSONB steps + stepResults + metadata so undo knows the exact action,
+        // connectionId, playbookName, and case.
+        let run_row = sqlx::query(
+            r#"SELECT "steps", "stepResults", "playbookName", "securityCaseId"
+               FROM "SecurityPlaybookRun"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
         .bind(run_uuid)
         .bind(project_uuid)
         .fetch_optional(pool)
         .await
-        .map_err(|e| PlatformError::Internal(e.to_string()))?
-        .flatten();
+        .map_err(|e| PlatformError::Internal(e.to_string()))?;
 
-        let step_action = raw_step_results
+        let raw_steps: Option<Value> = run_row
+            .as_ref()
+            .and_then(|r| r.try_get::<Option<Value>, _>("steps").ok().flatten());
+        let raw_step_results: Option<Value> = run_row
+            .as_ref()
+            .and_then(|r| r.try_get::<Option<Value>, _>("stepResults").ok().flatten());
+        let playbook_name: String = run_row
+            .as_ref()
+            .and_then(|r| {
+                r.try_get::<Option<String>, _>("playbookName")
+                    .ok()
+                    .flatten()
+            })
+            .unwrap_or_default();
+        let db_case_uuid: Option<Uuid> = run_row
+            .as_ref()
+            .and_then(|r| {
+                r.try_get::<Option<Uuid>, _>("securityCaseId")
+                    .ok()
+                    .flatten()
+            })
+            .or_else(|| {
+                run.security_case_id
+                    .as_deref()
+                    .and_then(|s| Uuid::parse_str(s).ok())
+            });
+
+        let step_def: Option<&Value> = raw_steps
             .as_ref()
             .and_then(|v| match v {
-                Value::Array(arr) => arr.get(step_index),
-                Value::Object(obj) => obj
-                    .get("stepResults")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| arr.get(step_index)),
+                Value::Array(arr) => Some(arr),
+                Value::Object(obj) => obj.get("steps").and_then(Value::as_array),
                 _ => None,
             })
-            .and_then(|s| s.get("action"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_ascii_lowercase();
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|s| s.get("id").and_then(Value::as_str) == Some(step_id))
+                    .or_else(|| arr.get(step_index))
+            });
+        let step_res_val: Option<&Value> = raw_step_results.as_ref().and_then(|v| match v {
+            Value::Array(arr) => arr.get(step_index),
+            Value::Object(obj) => obj
+                .get("stepResults")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.get(step_index)),
+            _ => None,
+        });
 
-        let is_block_action = step_action.is_empty()
-            || step_action.contains("block")
-            || target.kind.eq_ignore_ascii_case("ip")
-            || target.kind.eq_ignore_ascii_case("ip address")
-            || parse_address_block(&released).is_some();
+        let raw_action = step_def
+            .and_then(|s| s.get("action").and_then(Value::as_str))
+            .or_else(|| step_res_val.and_then(|s| s.get("action").and_then(Value::as_str)))
+            .unwrap_or("");
+        let step_connection_id: Option<Uuid> = step_def
+            .and_then(|s| s.get("config"))
+            .and_then(|c| c.get("connectionId"))
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id.trim()).ok());
 
         let actor_uuid = Uuid::parse_str(&user_id).ok();
 
-        if is_block_action {
+        let (undo_title, step_title, undo_detail): (String, String, String) = if let Some(
+            containment_action,
+        ) =
+            ContainmentAction::parse(raw_action)
+        {
+            let undo_action = containment_action.undo_action().ok_or_else(|| {
+                PlatformError::BadData(format!(
+                    "Nothing undoes \"{}\": what it did cannot be taken back.",
+                    containment_action.title()
+                ))
+            })?;
+            let case_number: String = match db_case_uuid {
+                Some(case_uuid) => sqlx::query_scalar::<_, Option<String>>(
+                    r#"SELECT "caseNumberWithPrefix" FROM "SecurityCase"
+                           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+                )
+                .bind(case_uuid)
+                .bind(project_uuid)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| PlatformError::Internal(e.to_string()))?
+                .flatten()
+                .unwrap_or_default(),
+                None => String::new(),
+            };
+            let service = state
+                .hooked_service
+                .clone()
+                .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
+            let env = EnvSource::from_process_env().unwrap_or_default();
+            let transport = state
+                .security_connections
+                .as_ref()
+                .map(|conns| conns.transport());
+            let outcome = undo_containment_target(
+                &service,
+                &env,
+                state.config.is_billing_enabled,
+                project_uuid,
+                step_connection_id,
+                containment_action,
+                &released,
+                &case_number,
+                transport,
+            )
+            .await
+            .map_err(PlatformError::BadData)?;
+            (
+                undo_action.title().to_owned(),
+                containment_action.title().to_owned(),
+                outcome.detail,
+            )
+        } else {
+            let lowered = raw_action.to_ascii_lowercase();
+            let is_block_action = raw_action.is_empty()
+                || raw_action == "Block Address"
+                || lowered.contains("block")
+                || target.kind.eq_ignore_ascii_case("ip")
+                || target.kind.eq_ignore_ascii_case("ip address")
+                || parse_address_block(&released).is_some();
+
+            if !is_block_action {
+                return Err(PlatformError::BadData(format!(
+                    "Nothing undoes \"{raw_action}\": what it did cannot be taken back."
+                )));
+            }
+
             // Lift any active SecurityBlock matching this address/value and queue reconciler.
             let lifted = sqlx::query(
-                r#"UPDATE "SecurityBlock"
-                   SET "state" = 'Lifted',
-                       "liftedAt" = NOW(),
-                       "liftedByUserId" = COALESCE("liftedByUserId", $3),
-                       "liftReason" = 'Released by playbook undo',
-                       "updatedAt" = NOW(),
-                       "version" = "version" + 1
-                   WHERE "projectId" = $1
-                     AND lower("value") = lower($2)
-                     AND "state" = 'Active'
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(project_uuid)
-            .bind(&released)
-            .bind(actor_uuid)
-            .execute(pool)
-            .await
-            .map_err(|e| PlatformError::Internal(e.to_string()))?;
+                    r#"UPDATE "SecurityBlock"
+                       SET "state" = 'Lifted',
+                           "liftedAt" = NOW(),
+                           "liftedByUserId" = COALESCE("liftedByUserId", $3),
+                           "liftReason" = 'Lift the block on the address, from the case''s playbook run.',
+                           "updatedAt" = NOW(),
+                           "version" = "version" + 1
+                       WHERE "projectId" = $1
+                         AND lower("value") = lower($2)
+                         AND "state" = 'Active'
+                         AND "deletedAt" IS NULL"#,
+                )
+                .bind(project_uuid)
+                .bind(&released)
+                .bind(actor_uuid)
+                .execute(pool)
+                .await
+                .map_err(|e| PlatformError::Internal(e.to_string()))?;
 
-            if lifted.rows_affected() > 0 {
+            let detail = if lifted.rows_affected() > 0 {
                 enqueue_platform_worker_job(
                     pool,
                     SECURITY_BLOCKLIST_RECONCILE_JOB,
@@ -2637,12 +2725,16 @@ async fn playbook_run_undo(
                     Some(format!("security-blocklist-reconcile-{project_id}")),
                 )
                 .await;
-            }
-        } else {
-            return Err(PlatformError::BadData(format!(
-                "Releasing {released} for step action \"{step_action}\" requires the external product connector, which cannot be undone automatically from this server yet. Release it in the source product."
-            )));
-        }
+                "block lifted".to_owned()
+            } else {
+                "was not blocked".to_owned()
+            };
+            (
+                "Lift the block on the address".to_owned(),
+                "Block the address".to_owned(),
+                detail,
+            )
+        };
 
         // Preserve every step & target field in raw JSONB via atomic CAS.
         for _ in 0..UNDO_WRITE_ATTEMPTS {
@@ -2692,6 +2784,7 @@ async fn playbook_run_undo(
                             if tv == wanted {
                                 tobj.insert("status".to_string(), json!("Undone"));
                                 tobj.insert("state".to_string(), json!("Undone"));
+                                tobj.insert("detail".to_string(), json!(undo_detail));
                                 tobj.insert("undoneAt".to_string(), json!(now_iso));
                                 tobj.insert("undoneByUserId".to_string(), json!(user_id));
                             }
@@ -2721,26 +2814,53 @@ async fn playbook_run_undo(
             .map_err(|e| PlatformError::Internal(e.to_string()))?;
 
             if res.rows_affected() == 1 {
-                if let Some(case_uuid) = run
-                    .security_case_id
-                    .as_deref()
-                    .and_then(|s| Uuid::parse_str(s).ok())
-                {
+                if let Some(messaging) = state.workspace_messaging.as_ref() {
+                    let messaging = Arc::clone(messaging);
+                    let (pid, rid) = (project_id.clone(), run_id.clone());
+                    tokio::spawn(async move {
+                        messaging.refresh_playbook_approvals(&pid, &rid).await;
+                    });
+                }
+                if let Some(case_uuid) = db_case_uuid {
+                    let step_num = (step_index + 1).to_string();
+                    let code_val = FeedMarkdown::code(&released);
+                    let timeline = FeedMarkdown::template(
+                        &[
+                            "↩️ ",
+                            ": ",
+                            " ",
+                            ", undoing step ",
+                            " (",
+                            ") of playbook **",
+                            "**.",
+                        ],
+                        &[
+                            MarkdownArg::Text(&undo_title),
+                            MarkdownArg::Markdown(&code_val),
+                            MarkdownArg::Text(&undo_detail),
+                            MarkdownArg::Text(&step_num),
+                            MarkdownArg::Text(&step_title),
+                            MarkdownArg::Text(&playbook_name),
+                        ],
+                    );
                     write_case_feed_pg(
                         pool,
                         project_uuid,
                         case_uuid,
                         "ResponseAction",
-                        &format!("Released `{released}` (playbook step `{step_id}` undone)."),
+                        timeline.as_str(),
                         actor_uuid,
                     )
                     .await;
+                    request_case_step_check(Some(pool), &project_id, &case_uuid.to_string()).await;
+                    nudge_ai_look_now(pool, project_uuid, case_uuid).await;
                 }
                 return Ok(Json(json!({
                     "runId": run_id,
                     "stepId": step_id,
                     "value": released,
                     "state": "Undone",
+                    "detail": undo_detail,
                 })));
             }
         }
@@ -3855,23 +3975,6 @@ pub(crate) const DS_AI_PROPOSAL: Unserved = data_security_route!(
     "ReadDataSecurityAiProposal",
 );
 
-/// `/data-security/:action`.
-static DATA_SECURITY_ACTIONS: [(&str, Unserved); 1] = [("audit-evidence", DS_READ_ISSUES)];
-
-/// `/data-security/audit-evidence/:action`.
-static AUDIT_EVIDENCE_ACTIONS: [(&str, Unserved); 2] =
-    [("draft", DS_WORK_ISSUES), ("edit", DS_WORK_ISSUES)];
-
-/// `/data-store/:id/impact-assessment/:action`.
-static IMPACT_ASSESSMENT_ACTIONS: [(&str, Unserved); 2] =
-    [("draft", DS_OPERATE), ("edit", DS_OPERATE)];
-
-/// `/data-store/:id/:action`.
-static DATA_STORE_ACTIONS: [(&str, Unserved); 2] = [
-    ("draft-record", DS_OPERATE),
-    ("impact-assessment", DS_READ_ISSUES),
-];
-
 /// `fix-with-ai` on a Data Security issue: starts a task in Code too.
 pub(crate) const DS_FIX_WITH_AI: Unserved = Unserved::thrown(
     &[
@@ -3976,7 +4079,7 @@ pub(crate) static DATA_SECURITY_ACTION_RUN: Unserved = Unserved::thrown(
 );
 
 /// `DataSecurityCustomDataTypeAPI`'s draft.
-static DESCRIBE_DATA_TYPE: Unserved = Unserved::thrown(
+pub(crate) const DESCRIBE_DATA_TYPE: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
         Check::ProductOn(ProductKey::DataSecurity),

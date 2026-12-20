@@ -22,6 +22,7 @@ use chrono::{DateTime, Utc};
 use ou_model_hooks::packet_capture::{
     self, CompletionRecordResult, PacketCaptureDbError, SanitizedCapability,
 };
+use ou_model_hooks::xcp_ng_events;
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::network_device_hydration::{build_snmp_monitor_config, SnmpCredentialCarrier};
 use ou_monitor::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
@@ -1613,19 +1614,49 @@ impl PgProbeWorkStore {
         Ok((collections, tests))
     }
 
-    /// Claims due `"XcpNgConnection"` collections + pending `"XcpNgConnectionTest"` rows.
+    /// Claims due `"XcpNgConnection"` collections + pending `"XcpNgConnectionTest"` rows,
+    /// attaching per-pool events cursor state (`events`) for Xen Orchestra connections with an
+    /// API token and for XAPI connections (`XcpNgProbeEvents.attachEventsJobs`).
     pub async fn claim_xcp_ng_work(
         &self,
         probe_id: &str,
         running_ids: &[Uuid],
         now: DateTime<Utc>,
     ) -> Result<(Vec<Value>, Vec<Value>), sqlx::Error> {
+        self.claim_xcp_ng_work_inner(probe_id, running_ids, now, true)
+            .await
+    }
+
+    /// Claims only pending `"XcpNgConnectionTest"` rows (used when telemetry ingestion is
+    /// disabled so collections are skipped while connection tests still run).
+    pub async fn claim_xcp_ng_tests_only(
+        &self,
+        probe_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Value>, sqlx::Error> {
+        let (_, tests) = self
+            .claim_xcp_ng_work_inner(probe_id, &[], now, false)
+            .await?;
+        Ok(tests)
+    }
+
+    async fn claim_xcp_ng_work_inner(
+        &self,
+        probe_id: &str,
+        running_ids: &[Uuid],
+        now: DateTime<Utc>,
+        include_collections: bool,
+    ) -> Result<(Vec<Value>, Vec<Value>), sqlx::Error> {
         let Some(probe_uuid) = parse_uuid(probe_id) else {
             return Ok((Vec::new(), Vec::new()));
         };
-        let col_limit =
-            (AGENTLESS_COLLECTION_CLAIM_CAP - i64::try_from(running_ids.len()).unwrap_or(0)).max(0);
+        let col_limit = if include_collections {
+            (AGENTLESS_COLLECTION_CLAIM_CAP - i64::try_from(running_ids.len()).unwrap_or(0)).max(0)
+        } else {
+            0
+        };
         let mut collections = Vec::new();
+        let mut project_id_by_connection_id: HashMap<String, Uuid> = HashMap::new();
         if col_limit > 0 {
             let rows = sqlx::query(
                 r#"WITH "due" AS (
@@ -1674,6 +1705,7 @@ impl PgProbeWorkStore {
                 let name: Option<String> = row.try_get("name")?;
                 let address: Option<String> = row.try_get("address")?;
                 let interval_mins: i32 = row.try_get("collectionIntervalInMinutes")?;
+                project_id_by_connection_id.insert(id.to_string(), project_id);
                 collections.push(json!({
                     "id": id.to_string(),
                     "xcpNgConnectionId": id.to_string(),
@@ -1695,6 +1727,16 @@ impl PgProbeWorkStore {
                     "xapiPoolHosts": row.try_get::<Option<Value>, _>("xapiPoolHosts")?,
                     "messageWatermark": row.try_get::<Option<Value>, _>("messageWatermark")?,
                 }));
+            }
+
+            if !collections.is_empty() {
+                xcp_ng_events::attach_events_jobs_pg(
+                    &self.pool,
+                    &mut collections,
+                    &project_id_by_connection_id,
+                    now,
+                )
+                .await;
             }
         }
 

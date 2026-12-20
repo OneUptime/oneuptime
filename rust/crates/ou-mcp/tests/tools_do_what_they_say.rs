@@ -148,7 +148,14 @@ const RUN_HERE: &[&str] = &[
     "set_up_monitor",
     "set_up_service_monitor",
     "set_up_slo",
+    "apply_setup_health_fix",
+    "set_up_paging",
+    "add_to_on_call_policy",
+    "invite_people",
+    "set_how_to_reach_me",
     "publish_status_page",
+    "add_monitors_to_status_page",
+    "who_is_told",
     "get_public_status_page_overview",
     "get_public_status_page_incidents",
     "get_public_status_page_scheduled_maintenance",
@@ -737,14 +744,45 @@ async fn rpc(
 }
 
 #[tokio::test]
-async fn inviting_over_mcp_is_refused_in_words_and_not_audited_as_done() -> TestResult {
+async fn retired_tool_names_and_unwired_setup_tools_are_refused_and_not_audited_as_done(
+) -> TestResult {
     let (state, _) = state();
     let app = build_router(Arc::clone(&state));
 
-    let (status, body) = rpc(
+    // A retired earlier tool name is refused in words and not recorded as done.
+    let (status, retired) = rpc(
         &app,
         json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "sre_trace_waterfall", "arguments": {} }
+        }),
+        Some(RW_KEY),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let retired_result = &retired["result"];
+    assert_eq!(retired_result["isError"], true, "{retired}");
+    assert_eq!(retired_result["structuredContent"]["success"], false);
+    let retired_error = retired_result["structuredContent"]["error"]
+        .as_str()
+        .ok_or("error")?;
+    assert!(
+        retired_error
+            .contains("'sre_trace_waterfall' tool is not available on this OneUptime server:"),
+        "{retired_error}"
+    );
+    assert!(retired_error.contains("Nothing was done"));
+    assert_eq!(
+        retired_result["structuredContent"]["suggestion"],
+        NOT_OFFERED_YET_SUGGESTION
+    );
+
+    // `invite_people` is offered now; on the in-memory backend (with no API route wired), it is
+    // refused cleanly as nothing done and never recorded as done.
+    let (status, body) = rpc(
+        &app,
+        json!({
+            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
             "params": { "name": "invite_people", "arguments": { "emails": ["dana@example.test"] } }
         }),
         Some(RW_KEY),
@@ -757,12 +795,7 @@ async fn inviting_over_mcp_is_refused_in_words_and_not_audited_as_done() -> Test
     let error = result["structuredContent"]["error"]
         .as_str()
         .ok_or("error")?;
-    assert!(error.contains("'invite_people' tool is not available on this OneUptime server yet"));
-    assert!(error.contains("Nothing was done"));
-    assert_eq!(
-        result["structuredContent"]["suggestion"],
-        NOT_OFFERED_YET_SUGGESTION
-    );
+    assert!(error.contains("Nothing was done"), "{error}");
     assert!(
         !state.audit_entries().iter().any(|e| e.success),
         "a refused call is never recorded as done"
@@ -907,13 +940,14 @@ async fn call_read_tool_runs_reads_and_refuses_the_rest_as_node_did() -> TestRes
         assert_eq!(refused(&body), (true, error.to_owned(), suggestion.to_owned()), "{body}");
     }
 
-    // A tool not offered yet is refused through it in the same words as directly.
+    // A tool not offered yet (a retired legacy alias) is refused through it in the same words as
+    // directly.
     let (_, body) = rpc(
         &app,
         call(
             3,
             "oneuptime_call_read_tool",
-            json!({ "tool": "who_is_told" }),
+            json!({ "tool": "sre_trace_waterfall" }),
         ),
         Some(RW_KEY),
     )
@@ -921,7 +955,9 @@ async fn call_read_tool_runs_reads_and_refuses_the_rest_as_node_did() -> TestRes
     let (is_error, error, suggestion) = refused(&body);
     assert!(
         is_error
-            && error.contains("'who_is_told' tool is not available on this OneUptime server yet")
+            && error
+                .contains("'sre_trace_waterfall' tool is not available on this OneUptime server:"),
+        "{body}"
     );
     assert_eq!(suggestion, NOT_OFFERED_YET_SUGGESTION);
 
@@ -955,6 +991,63 @@ async fn call_read_tool_runs_reads_and_refuses_the_rest_as_node_did() -> TestRes
             "Do not retry write tools through 'oneuptime_call_read_tool'. Connect with ?toolsets=all (when write tools are enabled on this server) to call 'record_deployment' directly.".to_owned(),
         ),
         "{body}"
+    );
+
+    // A mutating setup tool outside `core` (`apply_setup_health_fix`) is refused as a write,
+    // while read-only `who_is_told` is never refused as mutating.
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp?toolsets=core")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json")
+                .header(HEADER_X_API_KEY, RW_KEY)
+                .body(Body::from(
+                    call(
+                        5,
+                        "oneuptime_call_read_tool",
+                        json!({ "tool": "apply_setup_health_fix", "arguments": {} }),
+                    )
+                    .to_string(),
+                ))?,
+        )
+        .await?;
+    let body: Value = serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+    assert_eq!(
+        refused(&body),
+        (
+            true,
+            "Tool 'apply_setup_health_fix' modifies data and cannot be invoked through 'oneuptime_call_read_tool', which is strictly read-only.".to_owned(),
+            "Do not retry write tools through 'oneuptime_call_read_tool'. Connect with ?toolsets=all (when write tools are enabled on this server) to call 'apply_setup_health_fix' directly.".to_owned(),
+        ),
+        "{body}"
+    );
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp?toolsets=core")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json")
+                .header(HEADER_X_API_KEY, RW_KEY)
+                .body(Body::from(
+                    call(
+                        6,
+                        "oneuptime_call_read_tool",
+                        json!({ "tool": "who_is_told", "arguments": { "monitor": "example.com" } }),
+                    )
+                    .to_string(),
+                ))?,
+        )
+        .await?;
+    let body: Value = serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+    let (_, error, _) = refused(&body);
+    assert!(
+        !error.contains("modifies data"),
+        "who_is_told is read-only and must never be refused as mutating: {body}"
     );
     Ok(())
 }

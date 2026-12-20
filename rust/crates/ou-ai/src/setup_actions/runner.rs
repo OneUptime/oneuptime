@@ -22,13 +22,17 @@
 //! connection authorized as read-only, before anything is read for it. A caller hands an action
 //! only what its schema takes ([`arguments_the_schema_takes`]).
 
+use ou_db_pg::server_products::{product_off_message, ProductKey};
+use ou_db_pg::RbacEngine;
 use serde_json::{json, Map, Value};
 
 use super::words::Sentence;
 use super::{
-    arguments_the_schema_takes, check_before_approval, execute, setup_action, ActionOutcome,
+    arg_string, arguments_the_schema_takes, check_before_approval, execute, holds_any_of,
+    is_scoped_to_project, permission_refusal, read_permissions, setup_action, ActionOutcome,
     PlannedCall, SetupActionContext, ToolRefusal,
 };
+use crate::incidents_tool_reads::{read as read_incidents_tool, WHO_IS_TOLD};
 
 /// The route that runs one of them, under the API's base (`SETUP_ACTION_RUN_ROUTE`).
 pub const SETUP_ACTION_RUN_ROUTE: &str = "/setup-actions/run";
@@ -60,9 +64,6 @@ pub const READ_ONLY_CONNECTION_REFUSAL: &str = "This connection was authorized a
 
 /// What a caller is told to do instead of a project API key.
 const SIGN_IN_INSTEAD: &str = "Connect this MCP client by signing in to OneUptime (OAuth)";
-
-/// Where the setup actions this server does not run yet are tracked.
-const NOT_PORTED_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/15674";
 
 /// Whether `action` is one of the setup actions run outside the chat
 /// (`isSetupActionRunOutsideChat`).
@@ -191,6 +192,66 @@ fn record_of(target: &Value) -> Option<Value> {
     Some(json!({ "type": kind, "params": params }))
 }
 
+/// Runs read-only `who_is_told` outside Ask AI's chat: checks project scope, Monitor read
+/// permissions, and the Monitors product, allowing read-only OAuth credentials and project API
+/// keys alike.
+async fn run_who_is_told(
+    args: &Map<String, Value>,
+    ctx: &SetupActionContext,
+) -> Result<RunResult, RunRefusal> {
+    if !is_scoped_to_project(ctx) {
+        return Err(RunRefusal::Forbidden(format!(
+            "Error: {WHO_IS_TOLD} can only run inside the single project this request is authorized for. Answer with the data you already have."
+        )));
+    }
+    if !(ctx.props.is_root || ctx.props.is_master_admin) {
+        let held = RbacEngine::held_permissions_for(&ctx.props, Some(&ctx.project_id.to_string()));
+        let groups = vec![read_permissions("Monitor")];
+        let permitted = groups.iter().all(|group| holds_any_of(&held, group));
+        if !permitted {
+            let (text, _refusal) = permission_refusal(WHO_IS_TOLD, &held, &groups);
+            return Err(RunRefusal::Forbidden(text));
+        }
+    }
+    if let Some(products) = &ctx.products {
+        if let Some(off) = products.first_off(&[ProductKey::Monitors]).await {
+            let message = product_off_message(off);
+            return Err(RunRefusal::Forbidden(format!(
+                "Not done: {message} Do not retry it, and do not offer to set it up another way. Tell the user plainly that it was not done, and who can switch it on."
+            )));
+        }
+    }
+
+    let monitor = arg_string(args, "monitor").unwrap_or_default();
+    let mut props = ctx.props.clone();
+    props.tenant_id = Some(ctx.project_id.to_string());
+    let answer = read_incidents_tool(
+        None,
+        ctx.project_id,
+        &props,
+        WHO_IS_TOLD,
+        &json!({ "monitor": monitor }),
+    )
+    .await
+    .unwrap_or_else(|| Err(crate::incidents_tool_reads::NOT_READ_HERE.to_string()));
+
+    match answer {
+        Ok(read) => Ok(RunResult {
+            action: WHO_IS_TOLD.to_owned(),
+            title: None,
+            details: Vec::new(),
+            message: read.text,
+            record: read.found_monitor.map(|id| {
+                json!({
+                    "type": "MonitorView",
+                    "params": { "monitorId": id.to_string() }
+                })
+            }),
+        }),
+        Err(message) => Err(RunRefusal::BadData(message)),
+    }
+}
+
 /// Runs the setup action `action` with `args`, as the person `ctx` acts for (`run`): its prepare,
 /// the checks before a card, then the action. `is_read_only_credential` is a connection
 /// authorized to read and not to write.
@@ -206,18 +267,21 @@ pub async fn run(
             SETUP_ACTIONS_RUN_OUTSIDE_CHAT.join(", ")
         )));
     }
-    // One of Node's, which this server does not run yet: refused, with nothing read or made.
-    let Some(tool) = setup_action(action) else {
-        return Err(RunRefusal::BadData(format!(
-            "{action} cannot run on this server yet: it has not been ported. Nothing was set up. It is tracked in {NOT_PORTED_ISSUE}."
-        )));
-    };
     let Some(args) = args.as_object() else {
         return Err(RunRefusal::BadData(format!(
             "The arguments of {action} must be a JSON object."
         )));
     };
-    // Every action this server runs makes something (`isMutation`).
+    if action == WHO_IS_TOLD {
+        return run_who_is_told(args, ctx).await;
+    }
+    let Some(tool) = setup_action(action) else {
+        return Err(RunRefusal::BadData(format!(
+            "Unknown setup action \"{action}\". It is one of: {}.",
+            SETUP_ACTIONS_RUN_OUTSIDE_CHAT.join(", ")
+        )));
+    };
+    // Every other action makes something (`isMutation`).
     if is_read_only_credential {
         return Err(RunRefusal::Forbidden(
             READ_ONLY_CONNECTION_REFUSAL.to_owned(),

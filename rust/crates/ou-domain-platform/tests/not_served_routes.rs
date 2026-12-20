@@ -1232,10 +1232,10 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         );
     }
 
-    // An action none of Node's routes is: a path Node does not serve. Every Data Observability
-    // and Security Setup action is served, so a path of none of them is the app's to answer as
-    // Node's 404.
-    for uri in [format!("/api/data-store/{id}/everything")] {
+    // An action none of Node's routes is: a path Node does not serve. Every Data Observability,
+    // `/api/data-store/:id/*`, and Security Setup action is served, so a path of none of them is
+    // the app's to answer as Node's 404.
+    for uri in [format!("/api/data-security-issue/{id}/everything")] {
         assert_eq!(
             ask(&router, Method::POST, &uri, &who.owner, None).await?,
             sent(StatusCode::NOT_FOUND, &format!("Page not found - {uri}")),
