@@ -2864,6 +2864,7 @@ fn finalize_sample(sample: StoreSample, setup: &ScanSetup) -> ContentScanResult 
         estimated_records: (total_window_records > 0).then_some(total_window_records as i64),
         is_complete,
         next_state,
+        posture: None,
     }
 }
 

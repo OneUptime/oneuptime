@@ -169,21 +169,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Had OneUptime AI propose fixes for sensitive data found in telemetry; nothing here does.",
     ),
     not_run(
-        "DataSecurity:ReadConnection",
-        14516,
-        "Read one cloud connection's stores and data; nothing here calls a cloud.",
-    ),
-    not_run(
-        "DataSecurity:ReadDueConnections",
-        14516,
-        "Queued a read for each cloud connection due; nothing here reads them.",
-    ),
-    partial(
-        "DataSecurity:ScanDueStores",
-        14516,
-        "Samples the PostgreSQL, MySQL, MariaDB and SQL Server databases that are due with Node's classifiers; Node also read buckets and BigQuery datasets through their cloud connection and Elasticsearch and OpenSearch, and ran its names-and-addresses model on free text.",
-    ),
-    not_run(
         "DataSecurity:SuggestFieldTypes",
         14516,
         "Had OneUptime AI suggest field types for a store; nothing here does.",

@@ -92,7 +92,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/data-security-issue-group/{}/fix-plan", "#14516"),
     ("POST", "/api/data-security-issue/{}/analysis", "#14516"),
     ("POST", "/api/data-security-issue/{}/code-fix", "#14516"),
-    ("POST", "/api/data-security-issue/{}/containment", "#14516"),
     ("POST", "/api/data-security-issue/{}/explain", "#14516"),
     ("POST", "/api/data-security-issue/{}/fix-plan", "#14516"),
     ("POST", "/api/data-security-issue/{}/fix-with-ai", "#14516"),
@@ -103,8 +102,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/data-store/{}/impact-assessment", "#14516"),
     ("POST", "/api/data-store/{}/impact-assessment/draft", "#14516"),
     ("POST", "/api/data-store/{}/impact-assessment/edit", "#14516"),
-    ("POST", "/api/data-store/{}/respond", "#14516"),
-    ("POST", "/api/data-store/{}/response-actions", "#14516"),
 ];
 
 /// The routes the clients call that the Enterprise Edition's module serves

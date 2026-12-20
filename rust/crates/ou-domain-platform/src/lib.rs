@@ -678,8 +678,6 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     let data_stores: Arc<dyn DomainJobExecutor> =
         Arc::new(data_observability::store_scanner::DataStoreScannerExecutor::new(deps.clone()));
     for job_name in [
-        "DataSecurity:ReadDueConnections",
-        "DataSecurity:ReadConnection",
         "DataObservability:CollectDueStores",
         "DataObservability:CollectStore",
         "DataObservability:SyncBiDashboards",
