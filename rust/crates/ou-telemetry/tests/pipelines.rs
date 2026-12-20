@@ -5286,3 +5286,132 @@ fn a_custom_rule_reads_a_lists_or_a_maps_json_text_and_a_number_it_names() {
         json!({"employee.id": SCRUB_REDACTED_TEXT, "door": 4712})
     );
 }
+
+#[test]
+fn metric_pipeline_regex_uses_js_linear_regexp_with_lookarounds_and_other_readings() {
+    // Lookaround pattern of the shape `build_scrub_pattern_for_data_type` produces
+    // (negative lookbehind + lookahead + inline case-insensitive modifier group).
+    let iban_lookaround = r"(?<![A-Za-z0-9])(?i:DE)\d{2}(?:[ -]\d{4}){4}[ -]\d{2}(?![A-Za-z0-9])";
+
+    let mut redact_iban = metric_rule(MetricPipelineRuleType::RedactAttribute, 1);
+    redact_iban.add_attribute_key = Some("payment.ref".into());
+    redact_iban.filters = vec![MetricRuleFilter {
+        check_on: MetricFilterCheckOn::Attribute,
+        attribute_key: Some("payment.ref".into()),
+        condition_type: MetricFilterConditionType::MatchesRegex,
+        value: Some(iban_lookaround.into()),
+    }];
+
+    // Plain match via lookbehind/lookahead + inline modifier group.
+    let plain = make_metric(
+        "checkout.total",
+        "svc-1",
+        &[("payment.ref", "iban=de89 3704 0044 0532 0130 00&ok=1")],
+    );
+    let out = MetricPipelineRuleService::apply_rules(plain, &[redact_iban.clone()], || 0.0);
+    assert_eq!(
+        out.as_ref()
+            .and_then(|row| row.attributes.get("payment.ref"))
+            .map(String::as_str),
+        Some(SCRUB_REDACTED_TEXT)
+    );
+
+    // Adjacent alphanumeric breaks the lookbehind -> does not match.
+    let adjacent = make_metric(
+        "checkout.total",
+        "svc-1",
+        &[("payment.ref", "XDE89 3704 0044 0532 0130 00")],
+    );
+    let out = MetricPipelineRuleService::apply_rules(adjacent, &[redact_iban.clone()], || 0.0);
+    assert_eq!(
+        out.as_ref()
+            .and_then(|row| row.attributes.get("payment.ref"))
+            .map(String::as_str),
+        Some("XDE89 3704 0044 0532 0130 00")
+    );
+
+    // Hiding rules (`Drop`, `RedactAttribute`, `RemoveAttribute`) also check alternate
+    // readings (percent-encoded, `+`-as-space, non-ASCII digits, fullwidth letters).
+    for encoded in [
+        "DE89%203704%200044%200532%200130%2000",
+        "DE89+3704+0044+0532+0130+00",
+        "\u{ff24}\u{ff25}89 3704 0044 0532 0130 00",
+    ] {
+        let row = make_metric("checkout.total", "svc-1", &[("payment.ref", encoded)]);
+        let out = MetricPipelineRuleService::apply_rules(row, &[redact_iban.clone()], || 0.0);
+        assert_eq!(
+            out.as_ref()
+                .and_then(|r| r.attributes.get("payment.ref"))
+                .map(String::as_str),
+            Some(SCRUB_REDACTED_TEXT),
+            "expected hiding rule to match alternate reading of {encoded}"
+        );
+    }
+
+    // Non-hiding rule (`AddAttribute`) evaluates only the value as written.
+    let mut tag_non_hiding = metric_rule(MetricPipelineRuleType::AddAttribute, 2);
+    tag_non_hiding.add_attribute_key = Some("tagged".into());
+    tag_non_hiding.add_attribute_value = Some("yes".into());
+    tag_non_hiding.filters = redact_iban.filters.clone();
+    let encoded_row = make_metric(
+        "checkout.total",
+        "svc-1",
+        &[("payment.ref", "DE89%203704%200044%200532%200130%2000")],
+    );
+    let out = MetricPipelineRuleService::apply_rules(encoded_row, &[tag_non_hiding], || 0.0);
+    assert!(
+        out.as_ref()
+            .is_some_and(|r| !r.attributes.contains_key("tagged")),
+        "non-hiding rule must not match alternate reading"
+    );
+
+    // `DoesNotMatchRegex` works with lookarounds too, and rejects backreferences/invalid patterns
+    // by treating them as non-matching (matching Node's `MetricPipelineEngine`).
+    let mut keep_non_iban = metric_rule(MetricPipelineRuleType::Drop, 3);
+    keep_non_iban.filters = vec![MetricRuleFilter {
+        check_on: MetricFilterCheckOn::Attribute,
+        attribute_key: Some("payment.ref".into()),
+        condition_type: MetricFilterConditionType::DoesNotMatchRegex,
+        value: Some(iban_lookaround.into()),
+    }];
+    assert!(MetricPipelineRuleService::apply_rules(
+        make_metric("m", "svc-1", &[("payment.ref", "hello")]),
+        &[keep_non_iban.clone()],
+        || 0.0
+    )
+    .is_none());
+    assert!(MetricPipelineRuleService::apply_rules(
+        make_metric(
+            "m",
+            "svc-1",
+            &[("payment.ref", "DE89 3704 0044 0532 0130 00")]
+        ),
+        &[keep_non_iban],
+        || 0.0
+    )
+    .is_some());
+
+    for bad_pattern in [r"([a-z]+)-\1", "[unclosed"] {
+        for condition in [
+            MetricFilterConditionType::MatchesRegex,
+            MetricFilterConditionType::DoesNotMatchRegex,
+        ] {
+            let mut drop_bad = metric_rule(MetricPipelineRuleType::Drop, 4);
+            drop_bad.filters = vec![MetricRuleFilter {
+                check_on: MetricFilterCheckOn::Attribute,
+                attribute_key: Some("k".into()),
+                condition_type: condition,
+                value: Some(bad_pattern.into()),
+            }];
+            assert!(
+                MetricPipelineRuleService::apply_rules(
+                    make_metric("m", "svc-1", &[("k", "abc-abc")]),
+                    &[drop_bad],
+                    || 0.0
+                )
+                .is_some(),
+                "pattern {bad_pattern} with {condition:?} must be treated as non-matching"
+            );
+        }
+    }
+}

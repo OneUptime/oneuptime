@@ -33,6 +33,7 @@ use sqlx::{PgPool, Row};
 
 use super::command_plan::{
     CommandPlan, CommandRunStatus, CommandStepType, PlanCommand, PlanExecutionStatus,
+    RollbackStatus,
 };
 use super::command_rollback::{interrupted, undo_commands};
 use super::feed::{say, FixNote};
@@ -42,6 +43,7 @@ use super::lasting_fix;
 use super::mcp_compensation::RollbackOutcome;
 use super::mcp_plan::{McpCallPlan, McpCallStatus};
 use super::mcp_rollback::undo_mcp_changes;
+use super::resource_type::AiResourceType;
 use super::runbook_rollback::{roll_back_runbook, ForwardRun};
 use super::stored_plan::change;
 use super::suggestion::{
@@ -173,9 +175,12 @@ async fn take_up_undos(
         let undone = undo_commands(services, &suggestion).await;
         // Its lasting pull request waited for the undo: withdrawn if it undid the change.
         lasting_fix::after_verification(services, &suggestion).await;
-        if let Some(summary) = undone.and_then(|undone| undone.status.map(|_| undone.summary)) {
-            let note = suggestion.verification_note.as_deref().unwrap_or_default();
-            add_to_note(&services.pool, &suggestion, note, &summary).await;
+        if let Some(undone) = undone {
+            if let Some(rollback_status) = undone.status {
+                let note = suggestion.verification_note.as_deref().unwrap_or_default();
+                add_to_note(&services.pool, &suggestion, note, &undone.summary).await;
+                follow_up_after_command_undo(services, &suggestion, rollback_status).await;
+            }
         }
         taken_up += 1;
     }
@@ -877,7 +882,14 @@ async fn undo(
         SuggestionType::CommandPlan => {
             let undone = undo_commands(services, suggestion).await;
             lasting_fix::after_verification(services, suggestion).await;
-            undone.and_then(|undone| undone.status.map(|_| undone.summary))
+            if let Some(undone) = undone {
+                if let Some(rollback_status) = undone.status {
+                    add_to_note(&services.pool, suggestion, &outcome.note, &undone.summary).await;
+                    follow_up_after_command_undo(services, suggestion, rollback_status).await;
+                    return;
+                }
+            }
+            return;
         }
         // Its changes are undone by the undo tools its servers name; the note no longer says
         // that nothing was undone. Once the undo settled, OneUptime AI tries again through the
@@ -907,6 +919,54 @@ async fn undo(
     };
     if let Some(undone) = undone {
         add_to_note(&services.pool, suggestion, &outcome.note, &undone).await;
+    }
+}
+
+/// Starts a follow-up cluster or resource remediation round once a failed `CommandPlan`'s
+/// rollback has settled (`rollBackAndFollowUp`). When rollback failed, forces Suggest mode so a
+/// human reviews before anything else changes on top of a partially rolled-back state.
+async fn follow_up_after_command_undo(
+    services: &RemediationServices,
+    suggestion: &Suggestion,
+    rollback_status: RollbackStatus,
+) {
+    let force_suggest = rollback_status == RollbackStatus::Failed;
+    let force_reason = force_suggest.then_some(
+        "the previous fix's rollback did not complete, so its change may still be applied",
+    );
+
+    if suggestion.kubernetes_cluster_id.is_none() {
+        if let (Some(kind_raw), Some(resource_id)) =
+            (suggestion.resource_type.as_deref(), suggestion.resource_id)
+        {
+            if let Some(resource_type) = AiResourceType::from_value(kind_raw) {
+                crate::fix_rules::start_follow_up_resource_remediation(
+                    &services.pool,
+                    suggestion.project_id,
+                    resource_type,
+                    resource_id,
+                    suggestion.incident_id,
+                    suggestion.alert_id,
+                    force_suggest,
+                    force_reason,
+                )
+                .await;
+                return;
+            }
+        }
+    }
+
+    if let Some(cluster_id) = suggestion.kubernetes_cluster_id {
+        crate::fix_rules::start_follow_up_cluster_remediation(
+            &services.pool,
+            suggestion.project_id,
+            cluster_id,
+            suggestion.incident_id,
+            suggestion.alert_id,
+            force_suggest,
+            force_reason,
+        )
+        .await;
     }
 }
 

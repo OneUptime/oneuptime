@@ -9,12 +9,10 @@
 //! its issue's store calls for, it writes itself. What is linked and taken off is on the issue's
 //! timeline.
 //!
-//! Node then started following it (`DataSecurityLinkedFixes.startFollowing`): a leak's baseline
-//! taken at once, a pull request merged already set waiting for the deploy that ships it and
-//! checked at once, and its timeline line said OneUptime follows it to production. Nothing on
-//! this server follows a Data Security issue's linked fixes yet (`SecurityCases:
-//! FollowLinkedPullRequests`, `AIAgent:VerifyFixesInProduction`), so none of that is done, nor
-//! said; the hook's register entry names it.
+//! Linked, it is on the issue's timeline, and OneUptime starts following it
+//! (`DataSecurityLinkedFixes::start_following`): a leak's baseline taken at once, a pull request
+//! merged already set waiting for the deploy that ships it and checked at once, and its timeline
+//! line says OneUptime follows it to production. Taken off, the timeline says so.
 
 use super::common::{date_text, id_of, now, object, select, table, text_of, SecurityDataHookDeps};
 use super::pull_request_links::{
@@ -24,6 +22,7 @@ use super::pull_request_links::{
 use super::security_case_task::changed;
 use crate::data_security::feed::{write_issue_line, IssueLine, GRAY_500};
 use crate::data_security::kinds::TELEMETRY_KINDS;
+use crate::data_security::linked_fixes::{linked_fix_markdown, production_fields_when_merged};
 use crate::data_security::reconciler::status;
 use async_trait::async_trait;
 use ou_code_host::pull_request_link::{parse_pull_request_link, pull_request_link_name};
@@ -102,22 +101,11 @@ pub fn linked_fix_name(row: &PgRow) -> String {
     }
 }
 
-/// `linkedFixMarkdown`: the pull request one click away when it has a page (`describeLink`).
-/// Node's line went on to say OneUptime follows it to production and when the issue counts as
-/// fixed; nothing on this server follows a Data Security issue's linked fixes yet, so the line
-/// does not say so.
-pub fn linked_fix_line(name: &str, url: &str) -> String {
-    let literals = ["🔗 Linked the pull request ", " as this issue's fix."];
-    if url.starts_with("https://") || url.starts_with("http://") {
-        let link = FeedMarkdown::link(MarkdownArg::Text(name), url);
-        FeedMarkdown::template(&literals, &[MarkdownArg::Markdown(&link)]).into_string()
-    } else {
-        FeedMarkdown::template(
-            &["🔗 Linked the pull request **", "** as this issue's fix."],
-            &[MarkdownArg::Text(name)],
-        )
-        .into_string()
-    }
+/// `linkedFixMarkdown`: the pull request one click away when it has a page (`describeLink`),
+/// plus what OneUptime does next for its production check (`TelemetryLeak` vs
+/// `StoreConfiguration`).
+pub fn linked_fix_line(name: &str, url: &str, check: Option<&str>) -> String {
+    linked_fix_markdown(name, url, check)
 }
 
 /// `unlinkedFixMarkdown`.
@@ -332,9 +320,15 @@ impl ModelHooks for DataSecurityIssuePullRequestHooks {
             if let Some(sha) = read.merge_commit_sha.filter(|sha| !sha.is_empty()) {
                 data.insert("mergeCommitSha".to_string(), json!(sha));
             }
-            // Node set its check waiting for the deploy that ships it here
-            // (`productionFieldsWhenMerged`); nothing here waits for that deploy yet, so its
-            // production status is left unsaid, as the register entry says.
+            // Merged already: its check waits for the deploy that ships it, as an AI fix's does.
+            if let Some(start) = production_fields_when_merged(Some(check), None, at) {
+                data.insert("productionStatus".to_string(), json!(start.status.as_str()));
+                data.insert(
+                    "productionStatusAt".to_string(),
+                    json!(date_text(start.status_at)),
+                );
+                data.insert("productionSummary".to_string(), json!(start.summary));
+            }
         }
         Ok(OnCreate::new(create_by))
     }
@@ -345,7 +339,8 @@ impl ModelHooks for DataSecurityIssuePullRequestHooks {
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let (Some(project_id), Some(issue_id)) = (
+        let (Some(created_id), Some(project_id), Some(issue_id)) = (
+            id_of(&created, "_id").and_then(|id| Uuid::parse_str(&id).ok()),
             id_of(&created, "projectId").and_then(|id| Uuid::parse_str(&id).ok()),
             id_of(&created, "dataSecurityIssueId").and_then(|id| Uuid::parse_str(&id).ok()),
         ) else {
@@ -356,6 +351,7 @@ impl ModelHooks for DataSecurityIssuePullRequestHooks {
         let line = linked_fix_line(
             &linked_fix_name(&created),
             address_of(&created).unwrap_or_default(),
+            text_of(&created, "productionCheck"),
         );
         // The link is kept; what is said about it never undoes that.
         write_issue_line(
@@ -370,6 +366,10 @@ impl ModelHooks for DataSecurityIssuePullRequestHooks {
             author.as_deref(),
         )
         .await;
+        // A leak's baseline now, and a merged one's check at once. Never fails.
+        if let Some(starter) = &self.deps.data_security_linked_fixes {
+            starter.start_following(project_id, created_id).await;
+        }
         Ok(created)
     }
 
@@ -491,13 +491,18 @@ mod tests {
         assert_eq!(
             linked_fix_line(
                 "acme/checkout#482",
-                "https://github.com/acme/checkout/pull/482"
+                "https://github.com/acme/checkout/pull/482",
+                Some(CHECK_TELEMETRY_LEAK),
             ),
-            "🔗 Linked the pull request [acme/checkout#482](https://github.com/acme/checkout/pull/482) as this issue's fix."
+            "🔗 Linked the pull request [acme/checkout#482](https://github.com/acme/checkout/pull/482) as this issue's fix. OneUptime follows it to production: once it ships, the issue counts as fixed in code when the new version no longer writes the data."
         );
         assert_eq!(
-            linked_fix_line("acme/checkout#482", "acme/checkout#482"),
-            "🔗 Linked the pull request **acme/checkout#482** as this issue's fix."
+            linked_fix_line(
+                "acme/checkout#482",
+                "acme/checkout#482",
+                Some(CHECK_STORE_CONFIGURATION),
+            ),
+            "🔗 Linked the pull request **acme/checkout#482** as this issue's fix. OneUptime follows it: once it merges and the change is applied, the issue counts as fixed in infrastructure code when the store passes its check."
         );
         assert_eq!(
             unlinked_fix_line("acme/checkout#482"),

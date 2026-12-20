@@ -81,12 +81,16 @@ async fn a_silent_run_is_tried_again_once_then_ends_and_lets_its_fixes_go_on() -
             json!({"outcome": "GaveUp", "failureKind": "ServerStopped", "attempt": 2, "maxAttempts": 2})
         )]
     );
-    // The rules that fix waited for the investigation; with none set up, nothing is fixed.
+    // The rules that fix waited for the investigation; with none set up and no linked
+    // clusters or resources, the AI lanes record none linked and nothing is fixed.
     assert_eq!(
         f.decisions(incident).await?,
         vec![(
             "Evaluated".to_string(),
-            vec!["NoRulesConfigured".to_string()]
+            vec![
+                "ClusterNoneLinked".to_string(),
+                "ResourceNoneLinked".to_string(),
+            ]
         )]
     );
     Ok(())

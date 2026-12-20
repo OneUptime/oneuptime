@@ -6,7 +6,7 @@ use axum::body::{to_bytes, Body, Bytes};
 use axum::http::{header, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::prelude::{Builder, ClientLike, Config, KeysInterface};
 use hmac::{Hmac, Mac};
 use ou_blob::{BlobBackendConfig, BlobStore};
@@ -1569,5 +1569,351 @@ async fn dbt_and_openlineage_reach_the_watched_table_of_the_store_they_name() ->
         .collect::<Result<_, sqlx::Error>>()?;
     // The host the dataset names picks staging's table; a topic is no watched table.
     assert_eq!(edges, vec![(None, staging_orders)]);
+    Ok(())
+}
+
+/// Parity regression: HTTP OpenLineage / dbt / Fivetran / Airbyte pipeline ingest
+/// learns schedule (`expectedRunIntervalInSeconds`, `typicalRunDurationInSeconds`,
+/// `lateAt`), persists `scheduledAt` / `attemptNumber` / `traceId`, clears
+/// circuit-breaker stops only for runs starting after the stop, and writes
+/// `oneuptime.data.pipeline.*` metric rows to `MetricItemV3`.
+#[tokio::test]
+async fn pipeline_feeds_learn_schedules_clear_circuit_breaker_and_emit_metrics() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = insert_project(&pool, false).await?;
+    let project_str = project_id.to_string();
+    let key_id = Uuid::new_v4().to_string();
+    let secret = "pipeline-parity-secret";
+    let key_store = Arc::new(InMemoryTelemetryKeyStore::new());
+    key_store.upsert_key(TelemetryKeyPolicy::server(
+        key_id.clone(),
+        project_str.clone(),
+        secret,
+    ));
+    let buffer = Arc::new(MemoryIngestBuffer::new());
+    let app = secondary::router(TelemetryState::postgres(
+        key_store,
+        Arc::clone(&buffer) as Arc<dyn ou_db_ch::wal::IngestBuffer>,
+        pool.clone(),
+        None,
+        Arc::new(BasicJwtOidcVerifier::new()),
+        Arc::new(SheddingController::new()),
+    ));
+
+    // Seed a watched table in schema `salesforce_raw` for Fivetran schema-table matching.
+    let ft_tables = insert_watched_store(
+        &pool,
+        project_id,
+        "Warehouse",
+        "PostgreSQL",
+        json!({ "databaseName": "dw", "host": "dw-host" }),
+        &[("salesforce_raw", "accounts", None)],
+    )
+    .await?;
+    let sf_accounts = ft_tables[0];
+
+    // 1. Send 5 hourly OpenLineage runs (each lasting 120s). Put COMPLETE before START in the
+    //    first batch to verify chronological sorting, plus nominalTime, airflow try_number, traceId.
+    let base = Utc::now() - ChronoDuration::hours(6);
+    for i in 0..5_i64 {
+        let start = base + ChronoDuration::hours(i);
+        let end = start + ChronoDuration::seconds(120);
+        let sched = start - ChronoDuration::minutes(2);
+        let run_id = Uuid::new_v4().to_string();
+        let trace_id = format!("trace-hourly-{i}");
+        let payload = json!([
+            {
+                "eventType": "COMPLETE",
+                "eventTime": end.to_rfc3339(),
+                "run": {
+                    "runId": run_id,
+                    "facets": {
+                        "nominalTime": { "nominalStartTime": sched.to_rfc3339() },
+                        "airflow": { "taskInstance": { "try_number": i + 1 } },
+                        "trace": { "traceId": trace_id }
+                    }
+                },
+                "job": { "namespace": "airflow://prod", "name": "hourly_ledger" }
+            },
+            {
+                "eventType": "START",
+                "eventTime": start.to_rfc3339(),
+                "run": {
+                    "runId": run_id,
+                    "facets": {
+                        "nominalTime": { "nominalStartTime": sched.to_rfc3339() }
+                    }
+                },
+                "job": { "namespace": "airflow://prod", "name": "hourly_ledger" }
+            }
+        ]);
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/telemetry/openlineage/api/v1/lineage")
+                    .header("x-oneuptime-token", secret)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))?,
+            )
+            .await?;
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    // Verify learned schedule + run facets on DataPipeline and DataPipelineRun.
+    let pipe_row = sqlx::query(
+        r#"SELECT "_id", "runCount", "expectedRunIntervalInSeconds",
+                  "typicalRunDurationInSeconds", "lateAt", "lastRunStartedAt"
+           FROM "DataPipeline"
+           WHERE "projectId" = $1 AND "pipelineKey" = 'airflow://prod/hourly_ledger'"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let pipeline_id: Uuid = pipe_row.try_get("_id")?;
+    assert_eq!(pipe_row.try_get::<Option<i32>, _>("runCount")?, Some(5));
+    assert_eq!(
+        pipe_row.try_get::<Option<i32>, _>("expectedRunIntervalInSeconds")?,
+        Some(3600)
+    );
+    assert_eq!(
+        pipe_row.try_get::<Option<i32>, _>("typicalRunDurationInSeconds")?,
+        Some(120)
+    );
+    let last_start: DateTime<Utc> = pipe_row
+        .try_get::<Option<DateTime<Utc>>, _>("lastRunStartedAt")?
+        .ok_or("missing lastRunStartedAt")?;
+    let late_at: DateTime<Utc> = pipe_row
+        .try_get::<Option<DateTime<Utc>>, _>("lateAt")?
+        .ok_or("missing lateAt")?;
+    // 3600s interval + 25% slack (900s = 15m minimum) = 4500s.
+    assert_eq!((late_at - last_start).num_seconds(), 4500);
+
+    let last_run = sqlx::query(
+        r#"SELECT "scheduledAt", "attemptNumber", "traceId", "durationInSeconds"
+           FROM "DataPipelineRun"
+           WHERE "dataPipelineId" = $1
+           ORDER BY "startedAt" DESC LIMIT 1"#,
+    )
+    .bind(pipeline_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(last_run
+        .try_get::<Option<DateTime<Utc>>, _>("scheduledAt")?
+        .is_some());
+    assert_eq!(
+        last_run.try_get::<Option<i32>, _>("attemptNumber")?,
+        Some(5)
+    );
+    assert_eq!(
+        last_run.try_get::<Option<String>, _>("traceId")?.as_deref(),
+        Some("trace-hourly-4")
+    );
+    assert_eq!(
+        last_run.try_get::<Option<i32>, _>("durationInSeconds")?,
+        Some(120)
+    );
+
+    // 2. Arm a circuit-breaker stop on the pipeline at T_stop.
+    let stop_at = base + ChronoDuration::hours(5) - ChronoDuration::minutes(10);
+    sqlx::query(
+        r#"UPDATE "DataPipeline"
+           SET "circuitBreakerStoppedAt" = $2,
+               "circuitBreakerReasons" = '[{"reason":"upstream late"}]'::jsonb
+           WHERE "_id" = $1"#,
+    )
+    .bind(pipeline_id)
+    .bind(stop_at)
+    .execute(&pool)
+    .await?;
+
+    // A late event for a run started BEFORE the stop must NOT clear the circuit breaker.
+    let pre_stop_start = stop_at - ChronoDuration::minutes(5);
+    let pre_stop_payload = json!([{
+        "eventType": "START",
+        "eventTime": pre_stop_start.to_rfc3339(),
+        "run": { "runId": Uuid::new_v4().to_string() },
+        "job": { "namespace": "airflow://prod", "name": "hourly_ledger" }
+    }]);
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/telemetry/openlineage/api/v1/lineage")
+                .header("x-oneuptime-token", secret)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(pre_stop_payload.to_string()))?,
+        )
+        .await?;
+    assert_eq!(res.status(), StatusCode::OK);
+    let cb_after_pre: Option<DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT "circuitBreakerStoppedAt" FROM "DataPipeline" WHERE "_id" = $1"#,
+    )
+    .bind(pipeline_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        cb_after_pre.is_some(),
+        "pre-stop run must keep circuitBreakerStoppedAt"
+    );
+
+    // 3. A 6th run started AFTER the stop (lasting 240s = 2.0x typical 120s) clears the
+    //    circuit breaker and emits run_failed=0, run_duration=240, run_duration_ratio=2.
+    let before_metrics = buffer.rows_for_table("MetricItemV3").len();
+    let run6_start = base + ChronoDuration::hours(5);
+    let run6_end = run6_start + ChronoDuration::seconds(240);
+    let run6_id = Uuid::new_v4().to_string();
+    let run6_payload = json!([
+        {
+            "eventType": "START",
+            "eventTime": run6_start.to_rfc3339(),
+            "run": { "runId": run6_id },
+            "job": { "namespace": "airflow://prod", "name": "hourly_ledger" }
+        },
+        {
+            "eventType": "COMPLETE",
+            "eventTime": run6_end.to_rfc3339(),
+            "run": { "runId": run6_id },
+            "job": { "namespace": "airflow://prod", "name": "hourly_ledger" }
+        }
+    ]);
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/telemetry/openlineage/api/v1/lineage")
+                .header("x-oneuptime-token", secret)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(run6_payload.to_string()))?,
+        )
+        .await?;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let cb_row = sqlx::query(
+        r#"SELECT "circuitBreakerStoppedAt", "circuitBreakerReasons"
+           FROM "DataPipeline" WHERE "_id" = $1"#,
+    )
+    .bind(pipeline_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(cb_row
+        .try_get::<Option<DateTime<Utc>>, _>("circuitBreakerStoppedAt")?
+        .is_none());
+    assert!(cb_row
+        .try_get::<Option<Value>, _>("circuitBreakerReasons")?
+        .is_none());
+
+    let run6_metrics: Vec<Value> = buffer.rows_for_table("MetricItemV3")[before_metrics..].to_vec();
+    let metric_val = |name: &str| {
+        run6_metrics
+            .iter()
+            .find(|r| r["name"] == name)
+            .and_then(|r| r["value"].as_f64())
+    };
+    assert_eq!(metric_val("oneuptime.data.pipeline.run_failed"), Some(0.0));
+    assert_eq!(
+        metric_val("oneuptime.data.pipeline.run_duration"),
+        Some(240.0)
+    );
+    assert_eq!(
+        metric_val("oneuptime.data.pipeline.run_duration_ratio"),
+        Some(2.0)
+    );
+    assert!(run6_metrics
+        .iter()
+        .all(|r| r["primaryEntityType"] == "DataPipeline"
+            && r["attributes"]["oneuptime.data.pipeline.name"] == "hourly_ledger"));
+
+    // 4. Fivetran RESCHEDULED sync: emits run_failed=0 only (no run_duration) and matches
+    //    schema tables into DataAssetLineage.
+    let before_ft = buffer.rows_for_table("MetricItemV3").len();
+    let ft_body = json!({
+        "event": "sync_end",
+        "connector_id": "sf_conn_1",
+        "connector_name": "salesforce_raw",
+        "destination_group_id": "grp_dw",
+        "sync_id": "sync-resched-1",
+        "created": Utc::now().to_rfc3339(),
+        "data": { "status": "RESCHEDULED", "reason": "API quota hit" }
+    })
+    .to_string();
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())?;
+    mac.update(ft_body.as_bytes());
+    let ft_sig = hex::encode(mac.finalize().into_bytes());
+    let r_ft = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/telemetry/fivetran/v1/webhook/{key_id}"))
+                .header("x-fivetran-signature-256", ft_sig)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(ft_body))?,
+        )
+        .await?;
+    assert_eq!(r_ft.status(), StatusCode::OK);
+    let ft_metrics = &buffer.rows_for_table("MetricItemV3")[before_ft..];
+    assert_eq!(ft_metrics.len(), 1);
+    assert_eq!(ft_metrics[0]["name"], "oneuptime.data.pipeline.run_failed");
+    assert_eq!(ft_metrics[0]["value"], json!(0));
+    let ft_edge: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "downstreamDataAssetId" FROM "DataAssetLineage"
+           WHERE "projectId" = $1 AND "downstreamDataAssetId" = $2 AND "upstreamDataAssetId" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(sf_accounts)
+    .fetch_optional(&pool)
+    .await?;
+    assert_eq!(ft_edge, Some(sf_accounts));
+
+    // 5. Airbyte failure with `durationInSeconds` (no `startedAt`) + errorType/errorOrigin:
+    //    computes 90s duration and emits run_failed=1 + run_duration=90.
+    let before_ab = buffer.rows_for_table("MetricItemV3").len();
+    let ab_body = json!({
+        "data": {
+            "workspace": { "id": "ws-ab" },
+            "connection": { "id": "conn-ab", "name": "hubspot_sync" },
+            "jobId": "404",
+            "finishedAt": Utc::now().to_rfc3339(),
+            "durationInSeconds": 90,
+            "success": false,
+            "errorMessage": "rate limited",
+            "errorType": "transient_error",
+            "errorOrigin": "source"
+        }
+    });
+    let r_ab = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/telemetry/airbyte/v1/webhook/{secret}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(ab_body.to_string()))?,
+        )
+        .await?;
+    assert_eq!(r_ab.status(), StatusCode::OK);
+    let ab_metrics = &buffer.rows_for_table("MetricItemV3")[before_ab..];
+    assert_eq!(ab_metrics.len(), 2);
+    assert!(ab_metrics
+        .iter()
+        .any(|r| r["name"] == "oneuptime.data.pipeline.run_failed" && r["value"] == json!(1)));
+    assert!(ab_metrics
+        .iter()
+        .any(|r| r["name"] == "oneuptime.data.pipeline.run_duration" && r["value"] == json!(90)));
+    let ab_err: Option<String> = sqlx::query_scalar(
+        r#"SELECT "lastErrorMessage" FROM "DataPipeline"
+           WHERE "projectId" = $1 AND "pipelineKey" = 'airbyte://ws-ab/hubspot_sync'"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        ab_err.as_deref(),
+        Some("rate limited (transient_error, source)")
+    );
     Ok(())
 }

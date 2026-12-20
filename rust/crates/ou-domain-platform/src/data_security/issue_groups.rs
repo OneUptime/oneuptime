@@ -317,7 +317,7 @@ pub async fn readable_members(
 }
 
 /// The stores of `ids`, as grouping reads them, in their names' order (`getFactsOfMembers`).
-async fn stores_of(
+pub(crate) async fn stores_of(
     pool: &PgPool,
     project_id: Uuid,
     ids: &[Uuid],
@@ -471,7 +471,10 @@ fn telemetry_leak_fix_issue_ids(value: Option<&Value>) -> Vec<String> {
 /// `DataSecurityFixTarget.readTask` and `issueIdsOfTask`: the Data Security issues the Code task
 /// `task_id` - itself, or the first turn of the task it replies in - is for: the issue that asked
 /// for it, and those an infrastructure or a telemetry fix lists.
-async fn issue_ids_of_task(pool: &PgPool, task_id: Uuid) -> Result<Vec<String>, sqlx::Error> {
+pub(crate) async fn issue_ids_of_task(
+    pool: &PgPool,
+    task_id: Uuid,
+) -> Result<Vec<String>, sqlx::Error> {
     type TaskRow = (
         Uuid,
         Option<Uuid>,
@@ -537,7 +540,7 @@ async fn issue_ids_of_task(pool: &PgPool, task_id: Uuid) -> Result<Vec<String>, 
 /// `isFixOfAnyOf`: whether the group's pull request fixes one of these issues - its task lists
 /// the issues it fixes. A reader held to labels sees the pull request of a group cut down for them
 /// only then. A task that cannot be read fixes none.
-async fn is_fix_of_any_of(pool: &PgPool, task_id: Uuid, issue_ids: &[String]) -> bool {
+pub(crate) async fn is_fix_of_any_of(pool: &PgPool, task_id: Uuid, issue_ids: &[String]) -> bool {
     match issue_ids_of_task(pool, task_id).await {
         Ok(fixed) => {
             let fixed: HashSet<String> = fixed.into_iter().map(|id| id.to_lowercase()).collect();
@@ -707,6 +710,56 @@ impl IssueGroups<'_> {
             "groups": listed.into_iter().map(|group| group.json).collect::<Vec<_>>(),
             "largestGroupSize": largest,
         }))
+    }
+
+    /// `DataSecurityIssueGroups.forIssue`: the group an issue is one of, for the reader.
+    /// `None` for an issue the reader may not read, one in no group, a reader who reads no groups,
+    /// or a group of which they may read fewer than two issues.
+    pub async fn for_issue(
+        &self,
+        project_id: Uuid,
+        issue_id: Uuid,
+        props: &InteractionProps,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Value>, DbError> {
+        if !can_read_any(props) {
+            return Ok(None);
+        }
+        let table = find_table("DataSecurityIssue").ok_or_else(|| {
+            DbError::Database("DataSecurityIssue is not in the schema.".to_string())
+        })?;
+        let mut query = Map::new();
+        query.insert("_id".to_string(), json!(issue_id.to_string()));
+        query.insert("projectId".to_string(), json!(project_id.to_string()));
+        let mut select = Map::new();
+        select.insert("_id".to_string(), json!(true));
+        select.insert("dataSecurityIssueGroupId".to_string(), json!(true));
+        let found = match self
+            .service
+            .find_by(table, query, Some(&select), None, 0, 1, props, false)
+            .await
+        {
+            Ok(found) => found,
+            Err(DbError::NotAuthorized(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let Some(group_id) = found
+            .rows
+            .first()
+            .and_then(|row| row.get("dataSecurityIssueGroupId"))
+            .and_then(ou_db_pg::relation_id::read)
+            .filter(|id| !id.is_empty())
+        else {
+            return Ok(None);
+        };
+        let listed = self
+            .list(project_id, props, Some(&json!([group_id])), now)
+            .await?;
+        Ok(listed
+            .get("groups")
+            .and_then(Value::as_array)
+            .and_then(|groups| groups.first())
+            .cloned())
     }
 
     /// `toCutDownGroup`: a group cut down to the issues a reader held to labels may read - their

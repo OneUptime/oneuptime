@@ -60,6 +60,7 @@ use ou_db_pg::{
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PostgresErrorTranslator,
     UpdateBy,
 };
+use ou_delivery_ledger::timing as on_call_timing;
 use ou_model_hooks::column_value::to_stored_boolean;
 use ou_model_hooks::edit_entries::select_to_tell;
 use ou_model_hooks::feed::{BLUE_500, GREEN_500, RED_500};
@@ -1361,6 +1362,12 @@ impl ModelHooks for RecordHooks {
                     )
                     .await;
                     if let Ok(scheduled) = &scheduled {
+                        remember_created_record_runs_page_start(
+                            self.cache.as_deref(),
+                            &created,
+                            &scheduled.immediate_execution_log_ids,
+                        )
+                        .await;
                         tell_runs_created(
                             run_feed(pool, ctx, &self.feeds, self.cache.as_deref()),
                             &scheduled.execution_log_ids,
@@ -1456,6 +1463,12 @@ impl ModelHooks for RecordHooks {
                         )
                         .await;
                         if let Ok(scheduled) = &scheduled {
+                            remember_created_record_runs_page_start(
+                                self.cache.as_deref(),
+                                &created,
+                                &scheduled.immediate_execution_log_ids,
+                            )
+                            .await;
                             tell_runs_created(
                                 run_feed(pool, ctx, &self.feeds, self.cache.as_deref()),
                                 &scheduled.execution_log_ids,
@@ -3975,6 +3988,12 @@ impl ModelHooks for EpisodeHooks {
             )
             .await;
             if let Ok(scheduled) = &scheduled {
+                remember_created_record_runs_page_start(
+                    self.cache.as_deref(),
+                    &created,
+                    &scheduled.immediate_execution_log_ids,
+                )
+                .await;
                 tell_runs_created(
                     run_feed(pool, ctx, &self.feeds, self.cache.as_deref()),
                     &scheduled.execution_log_ids,
@@ -5365,6 +5384,31 @@ fn run_feed<'a>(
         dashboard_url: &feeds.dashboard_url,
         run_messages: None,
         cache,
+    }
+}
+
+/// Keeps the record-creation page start (`monitor_data_received` when inside a monitor trigger
+/// with an arrival timestamp `<= createdAt`, else `record_created`) for each immediately-scheduled
+/// policy run so the escalation worker that promotes `Scheduled` -> `Executing` times its first
+/// notifications from the true trigger (`OnCallPageTiming.runAsRecordIsCreated`).
+async fn remember_created_record_runs_page_start(
+    cache: Option<&dyn CacheBackend>,
+    created: &PgRow,
+    immediate_run_ids: &[Uuid],
+) {
+    let Some(cache) = cache else {
+        return;
+    };
+    if immediate_run_ids.is_empty() {
+        return;
+    }
+    let record_created_at = created
+        .get("createdAt")
+        .and_then(moment_of)
+        .unwrap_or_else(Utc::now);
+    let moment = on_call_timing::record_creation_page_start(record_created_at);
+    for run_id in immediate_run_ids {
+        on_call_timing::remember_run_page_start(cache, &run_id.to_string(), moment).await;
     }
 }
 

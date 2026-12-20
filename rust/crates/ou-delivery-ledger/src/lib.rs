@@ -25,6 +25,7 @@ pub mod dispatch;
 pub mod ledger;
 pub mod provider;
 pub mod reason;
+pub mod timing;
 
 pub use dispatch::{
     count_complaint, count_delivery, count_failed_before_send, count_not_sent,

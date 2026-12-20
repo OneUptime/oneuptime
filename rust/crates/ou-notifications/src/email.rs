@@ -2259,6 +2259,36 @@ pub fn sign_aws_sigv4(
     body: &[u8],
     now: DateTime<Utc>,
 ) -> Result<HeaderMap, EmailError> {
+    sign_aws_sigv4_with_headers(
+        method,
+        url,
+        region,
+        service,
+        access_key_id,
+        secret_access_key,
+        session_token,
+        &[],
+        body,
+        now,
+    )
+}
+
+/// Computes AWS Signature Version 4 headers while also signing `extra_headers`
+/// (such as `x-amz-expected-bucket-owner`, `x-amz-account-id`, `x-amz-target`,
+/// or `content-type`) and returning them in the resulting [`HeaderMap`].
+#[allow(clippy::too_many_arguments)]
+pub fn sign_aws_sigv4_with_headers(
+    method: &str,
+    url: &str,
+    region: &str,
+    service: &str,
+    access_key_id: &str,
+    secret_access_key: &str,
+    session_token: Option<&str>,
+    extra_headers: &[(&str, &str)],
+    body: &[u8],
+    now: DateTime<Utc>,
+) -> Result<HeaderMap, EmailError> {
     let parsed = Url::parse(url).map_err(|e| EmailError::Validation(e.to_string()))?;
     let host = parsed
         .host_str()
@@ -2290,6 +2320,27 @@ pub fn sign_aws_sigv4(
     let payload_hash = hex::encode(Sha256::digest(body));
 
     let mut signed_headers_map: BTreeMap<String, String> = BTreeMap::new();
+    let mut forwarded_headers: Vec<(HeaderName, HeaderValue)> = Vec::new();
+    for (name, value) in extra_headers {
+        let lower = name.trim().to_ascii_lowercase();
+        if lower.is_empty()
+            || matches!(
+                lower.as_str(),
+                "host"
+                    | "authorization"
+                    | "x-amz-date"
+                    | "x-amz-content-sha256"
+                    | "x-amz-security-token"
+            )
+        {
+            continue;
+        }
+        let header_name = HeaderName::from_bytes(lower.as_bytes())
+            .map_err(|e| EmailError::Validation(e.to_string()))?;
+        let trimmed = value.trim();
+        forwarded_headers.push((header_name, header_value(trimmed)?));
+        signed_headers_map.insert(lower, trimmed.to_owned());
+    }
     signed_headers_map.insert("host".to_owned(), host_header.clone());
     signed_headers_map.insert("x-amz-content-sha256".to_owned(), payload_hash.clone());
     signed_headers_map.insert("x-amz-date".to_owned(), amz_date.clone());
@@ -2331,6 +2382,9 @@ pub fn sign_aws_sigv4(
     );
 
     let mut headers = HeaderMap::new();
+    for (name, value) in forwarded_headers {
+        headers.insert(name, value);
+    }
     headers.insert(
         HeaderName::from_static("x-amz-date"),
         header_value(&amz_date)?,

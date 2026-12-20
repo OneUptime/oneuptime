@@ -16,6 +16,7 @@
 //! identity the stores' grants name is worked out from them.
 
 use super::access::{read_access, AccessRow};
+use super::ai::jobs::queue_telemetry_fixes;
 use super::checks::{
     custom_data_type_id, evaluate_checks, telemetry_check_of_data_type, CheckInput, CheckedFinding,
     FINDING_FRESHNESS_IN_DAYS,
@@ -221,6 +222,8 @@ pub async fn evaluate_project(
     }
     // The issues one mistake made, grouped by what made them, a little after.
     queue_issue_grouping(pool, project_id).await;
+    // Services still leaking sensitive data to telemetry get one combined code-fix proposal each.
+    queue_telemetry_fixes(pool, project_id).await;
     Ok(EvaluationResult {
         stores: evaluated.len(),
         opened: opened.len(),

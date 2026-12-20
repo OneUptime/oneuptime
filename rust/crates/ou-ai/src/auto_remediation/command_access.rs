@@ -197,8 +197,20 @@ pub async fn refusal(
         ou_kubectl_policy::refusal_unattended(text, &access.allowlist, bypasses_approval)?
     } else if bypasses_approval {
         return None;
+    } else if let Some(kind) = command.resource_type {
+        let verdict = ou_resource_policy::evaluate_for_auto_execution(
+            kind.to_policy_type(),
+            text,
+            &access.allowlist,
+            false,
+        );
+        match verdict.verdict {
+            ou_resource_policy::AutoExecutionVerdict::AutoApproved => return None,
+            ou_resource_policy::AutoExecutionVerdict::RequiresApproval
+            | ou_resource_policy::AutoExecutionVerdict::Denied => verdict.reason,
+        }
     } else {
-        "Requires human approval: OneUptime cannot tell here whether the resource's own rules let it run unattended.".to_string()
+        "the resource command names no valid resource".to_string()
     };
     Some(format!(
         "{label} no longer allows this change unattended (its AI remediation mode is now {}): {}",

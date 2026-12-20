@@ -2,17 +2,14 @@
 //! `FixProductionCheckPicker`; [`super::super::fix_pull_request_read`] writes it).
 //!
 //! Its recipe picks most ([`FixProductionCheck::for_task_type`]): an exception's fix, a slow
-//! operation's, an incident's root cause, a telemetry improvement. A request in Code is told
-//! apart by what its task names: an AI insight (`AIRun.triggeredByAiInsightId`, the check
-//! matching the insight's type), a fix of a fix that regressed (its follow-up's check), or an
-//! exception. A reply turn reads its task's first turn. A task's read that fails falls back to
-//! its recipe's check: the fix is still followed when its recipe has one, never lost.
-//!
-//! Not ported: a task that names a Data Security issue (`DataSecurityFixTarget`), watched with
-//! the leak or the store configuration check by its issue's store. Neither check is ported
-//! ([`FixProductionCheck::is_checked_here`]), so such a fix is not watched here either way: a
-//! request in Code asked from an issue names no insight, follow-up or exception, and the
-//! recipes of a group's or a service's Data Security fix pick those checks themselves.
+//! operation's, an incident's root cause, a telemetry improvement, an LLM quality fix. A task
+//! that names a Data Security issue ([`super::data_security_target`]) is watched with the
+//! telemetry leak or the store configuration check by its issue's store, however the task was
+//! asked. A request in Code is told apart by what its task names: a Data Security issue, an AI
+//! insight (`AIRun.triggeredByAiInsightId`, the check matching the insight's type), a fix of a
+//! fix that regressed (its follow-up's check), or an exception. A reply turn reads its task's
+//! first turn. A task's read that fails falls back to its recipe's check: the fix is still
+//! followed when its recipe has one, never lost.
 
 use ou_code_host::task_type::CodeFixTaskType;
 use serde_json::Value;
@@ -20,6 +17,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::check::FixProductionCheck;
+use super::data_security_target::read_data_security_fix_target;
 
 /// What picks a merged fix's check: the database its runs and insights are read from.
 #[derive(Debug, Clone)]
@@ -86,6 +84,15 @@ impl FixProductionCheckPicker {
         ai_run_id: Uuid,
         task_type: CodeFixTaskType,
     ) -> Option<FixProductionCheck> {
+        match read_data_security_fix_target(&self.pool, ai_run_id).await {
+            Ok(Some(target)) => return Some(target.check),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::error!(
+                    "Fix verification: could not read which Data Security issues run {ai_run_id} fixes; it is watched by its recipe: {error}"
+                );
+            }
+        }
         if let Some(check) = FixProductionCheck::for_task_type(task_type) {
             return Some(check);
         }

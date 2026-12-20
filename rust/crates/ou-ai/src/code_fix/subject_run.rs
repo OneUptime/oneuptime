@@ -298,6 +298,8 @@ pub struct SubjectRun {
     pub incident_id: Option<Uuid>,
     /// The alert it is of.
     pub alert_id: Option<Uuid>,
+    /// The security case it is of, when a playbook started it (`triggeredBySecurityCaseId`).
+    pub security_case_id: Option<Uuid>,
     /// Who asked for it: none when OneUptime AI did on its own.
     pub user_id: Option<Uuid>,
     /// What it is made from.
@@ -331,6 +333,7 @@ pub async fn enqueue(db: &PgService, pool: &PgPool, run: SubjectRun) -> Result<U
     let optional = [
         ("triggeredByIncidentId", run.incident_id),
         ("triggeredByAlertId", run.alert_id),
+        ("triggeredBySecurityCaseId", run.security_case_id),
         ("userId", run.user_id),
         ("codeRepositoryId", run.code_repository_id),
         ("llmProviderId", run.llm_provider_id),

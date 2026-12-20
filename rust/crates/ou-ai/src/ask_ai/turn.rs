@@ -521,9 +521,16 @@ impl ObservabilityToolExecutor for TurnTools {
         // The reads a workflow's draft is written with are Ask AI's own, read as the person.
         let is_workflow_read = is_workflow_read(tool_name);
         let incidents_read = self.run_incidents_read(tool_name, &tool_arguments).await;
+        let code_read = if incidents_read.is_none() && !is_workflow_read {
+            self.run_code_read(tool_name, arguments).await
+        } else {
+            None
+        };
         let executed = if is_workflow_read {
             Ok(self.run_workflow_read(tool_name, arguments).await)
         } else if let Some(read) = incidents_read {
+            read
+        } else if let Some(read) = code_read {
             read
         } else {
             match self
@@ -659,6 +666,20 @@ impl TurnTools {
         props.tenant_id = Some(request.project_id.to_string());
         crate::incidents_tool_reads::run(None, request.project_id, &props, tool_name, arguments)
             .await
+    }
+
+    /// Connected code reads (`find_code_for_exception`, `search_code`, `read_code_file`), read as
+    /// the person asking may see their repositories and exceptions ([`crate::code_reads`]), or
+    /// `None` for another tool.
+    async fn run_code_read(
+        &self,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Option<Result<ToolExecutionOutcome, String>> {
+        let request = &self.turn.request;
+        let mut props = request.props.clone();
+        props.tenant_id = Some(request.project_id.to_string());
+        crate::code_reads::run(None, request.project_id, &props, tool_name, arguments).await
     }
 
     /// Runs one of the reads a workflow's draft is written with, as the person

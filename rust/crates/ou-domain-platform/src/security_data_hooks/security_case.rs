@@ -1,37 +1,50 @@
-//! `SecurityCase` model hooks (`SecurityCaseService.ts` parity, `#14475`):
-//! - `on_before_create`: defaults `securityCaseStatusId` (project's New status),
-//!   `securityCasePriorityId` (project's Medium/default priority), `source` (`Manual`),
-//!   stamps `acknowledgedAt` / `containedAt` / `closedAt` / `closedByUserId` / `verdict`
-//!   when opened in those stages, calculates SLA targets (`acknowledgeDueAt`, `containDueAt`,
-//!   `nextDueAt`, `nextTargetCheckAt`, `nextStepCheckAt`), and atomically allocates
-//!   `caseNumber` and `caseNumberWithPrefix` via `Project.securityCaseCounter`.
-//! - `on_create_success`: queues the notices of a new case - to the people whose chosen
-//!   priority it reaches, and to whoever it was opened assigned to
-//!   (`security_case_notifications`) - writes the initial `SecurityCaseFeed` timeline entry and
+//! `SecurityCase` model hooks (`SecurityCaseService.ts` parity, `#14475`, `#14834`):
+//! - `on_before_create` / `on_create_permitted`: defaults `securityCaseStatusId` (project's New
+//!   status), `securityCasePriorityId` (project's Medium/default priority), `source` (`Manual`),
+//!   stamps `acknowledgedAt` / `containedAt` / `closedAt` / `closedByUserId` / `verdict` when
+//!   opened in those stages (`SecurityCaseStatuses.getCreatedStatusChange`), computes response
+//!   targets (`getDueTimesForNewCase` + `getTargetBookkeeping`), sets `nextStepCheckAt`, and
+//!   atomically allocates `caseNumber` and `caseNumberWithPrefix` via `Project.securityCaseCounter`.
+//! - `on_create_success`: decides whether OneUptime AI holds the case's alerts
+//!   (`security_case_ai_hold::on_case_opened`), queues the notices of a new case
+//!   (`security_case_notifications`), writes the initial `SecurityCaseFeed` timeline entry, and
 //!   launches matching enabled `SecurityPlaybook`s (`trigger = 'Case Opened'`).
 //! - `on_before_update` / `on_update_success`: tracks status, priority, assignee and team
-//!   changes, stamping `acknowledgedAt`, `containedAt`, `closedAt`, `closedByUserId`,
-//!   updating SLA target due times, writing `SecurityCaseFeed` timeline lines, and queueing
-//!   the notices of a rise in priority and of an assignment.
+//!   changes, applies close/reopen/ack/contain/target stamps via hookless update
+//!   (`getDueTimesAfterPriorityChange`, `getContainTargetAfterReopen`, `getTargetBookkeeping`),
+//!   marks AI closes undone on reopen (`SecurityCaseResponseEvents.closeWasReopened`), queues
+//!   source alert closing and notices, writes Node's exact `SecurityCaseFeed` timeline lines and
+//!   colors, and notifies `security_case_ai_hold::on_case_changed` when a held case changes.
 
 use super::common::{
-    date_of, date_text, enqueue, id_of, now, object, person_of, select, table, text_of,
-    truthy_text_of, SecurityDataHookDeps,
+    date_of, date_text, enqueue, id_of, now, object, select, table, text_of, truthy_text_of,
+    SecurityDataHookDeps,
 };
 use super::security_case_feed::{create_security_case_feed_item, SecurityCaseFeedItem};
+use super::security_case_lines::{
+    assignee_changed, case_opened_by_person, priority_changed, status_changed,
+};
+use crate::security_case_ai_hold::{self, AiHoldOutcome, ORANGE_500, PURPLE_500};
 use crate::security_case_notifications::{case_assigned_job, case_reached_priority_job};
-use crate::security_case_values::CaseValues;
+use crate::security_case_targets::{
+    due_times_for_new_case, target_bookkeeping, target_changes_after_update, PriorityTargets,
+    TargetMoments, TargetWrite,
+};
+use crate::security_case_values::{CaseValues, StatusChange};
 use crate::security_connections::source_alerts::case_closed_job;
 use crate::security_signals::entities::{merge_security_entities, SecurityEntity};
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, HookContext, InteractionProps, ModelHooks,
-    OnCreate, OnUpdate, PgRow, UpdateBy,
+    OnCreate, OnUpdate, PgRow, PgService, UpdateBy,
 };
+use ou_model_hooks::feed::{team_name, user_text, BLUE_500, GRAY_500, GREEN_500};
 use ou_security::log_parsers::js::{js_number_to_string, js_trim};
 use ou_security::mitre::{normalize_mitre_ids, MitreIdKind};
 use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Postgres, QueryBuilder};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 /// `SecurityCaseFeedEventType.CaseOpened`.
@@ -45,10 +58,20 @@ pub const EVENT_ASSIGNEE_CHANGED: &str = "AssigneeChanged";
 /// Worker job name that runs a queued security playbook.
 pub const RUN_PLAYBOOK_JOB_NAME: &str = "SecurityPlaybooks:RunPlaybook";
 
+/// What an update a playbook made carries as its name (`SECURITY_CASE_PLAYBOOK_NAME_KEY`).
+pub const PLAYBOOK_NAME_KEY: &str = "playbookName";
+/// Set in `misc_data_props` when OneUptime AI makes the update (`SECURITY_CASE_AI_ACTOR_KEY`).
+pub const AI_ACTOR_KEY: &str = "byOneUptimeAi";
+/// Set in `misc_data_props` when step checks move the case to Contained
+/// (`SECURITY_CASE_CONTAINED_BY_CHECKS_KEY`).
+pub const CONTAINED_BY_CHECKS_KEY: &str = "containedByStepChecks";
+
 const STATUS_KEYS: [&str; 2] = ["securityCaseStatusId", "securityCaseStatus"];
 const PRIORITY_KEYS: [&str; 2] = ["securityCasePriorityId", "securityCasePriority"];
 const ASSIGNEE_KEYS: [&str; 2] = ["assignedToUserId", "assignedToUser"];
 const ASSIGNED_TEAM_KEYS: [&str; 2] = ["assignedToTeamId", "assignedToTeam"];
+const CREATE_STAMPS_KEY: &str = "__ou_security_case_create_stamps";
+const LIMIT_PER_PROJECT: u32 = 200;
 
 /// What a closed case may turn out to be (`SecurityCaseVerdict`), in the order the close dialog
 /// offers them.
@@ -66,6 +89,10 @@ pub const CASE_VERDICT_REFUSED: &str =
     "Verdict must be True Positive, Benign Positive, False Positive or Undetermined.";
 /// What a case given entities that are not a list is told.
 pub const CASE_ENTITIES_REFUSED: &str = "Entities must be a list of { type, value }.";
+
+fn is_valid_verdict(value: &str) -> bool {
+    VERDICTS.contains(&value)
+}
 
 /// JavaScript's `String(value)`, for a value a write names.
 fn js_string(value: &Value) -> String {
@@ -115,8 +142,6 @@ pub fn normalize_case_write(data: &mut PgRow) -> Result<(), DbError> {
         let title = title.to_string();
         data.insert("title".to_string(), Value::String(title));
     }
-    // A case always has a status and a priority: which ones a project has is the project
-    // reference check's and the archived value check's.
     for (keys, what) in [(&STATUS_KEYS, "status"), (&PRIORITY_KEYS, "priority")] {
         if keys.iter().any(|key| data.get(*key) == Some(&Value::Null)) {
             return Err(DbError::BadData(format!(
@@ -125,10 +150,7 @@ pub fn normalize_case_write(data: &mut PgRow) -> Result<(), DbError> {
         }
     }
     if let Some(verdict) = data.get("verdict").filter(|verdict| !verdict.is_null()) {
-        if !verdict
-            .as_str()
-            .is_some_and(|verdict| VERDICTS.contains(&verdict))
-        {
+        if !verdict.as_str().is_some_and(is_valid_verdict) {
             return Err(DbError::BadData(CASE_VERDICT_REFUSED.to_string()));
         }
     }
@@ -167,45 +189,6 @@ pub fn normalize_case_write(data: &mut PgRow) -> Result<(), DbError> {
     }
     Ok(())
 }
-/// What an update a playbook made carries as its name (`SECURITY_CASE_PLAYBOOK_NAME_KEY`).
-pub const PLAYBOOK_NAME_KEY: &str = "playbookName";
-/// Where an update carries OneUptime's stamps from `on_before_update` to `on_update_permitted`.
-/// Only this hook writes it: `on_before_update` drops a request's first, and the API never hands
-/// a request's one on, as its name begins with `__`.
-const STAMPS_KEY: &str = "__ou_security_case_stamps";
-
-/// Stamps `key` with `value` unless the update writes it already.
-fn stamp_once(data: &PgRow, stamps: &mut Map<String, Value>, key: &str, value: Value) {
-    if !data.contains_key(key) {
-        stamps.entry(key.to_string()).or_insert(value);
-    }
-}
-const LIMIT_PER_PROJECT: u32 = 200;
-
-/// Metadata of a project's `SecurityCaseStatus` row.
-#[derive(Debug, Clone)]
-struct StatusInfo {
-    id: String,
-    name: String,
-    order: i64,
-    is_new: bool,
-    is_acknowledged: bool,
-    is_contained: bool,
-    is_closed: bool,
-    is_archived: bool,
-}
-
-/// Metadata of a project's `SecurityCasePriority` row.
-#[derive(Debug, Clone)]
-struct PriorityInfo {
-    id: String,
-    name: String,
-    order: i64,
-    is_medium: bool,
-    is_archived: bool,
-    acknowledge_within_minutes: Option<i64>,
-    contain_within_minutes: Option<i64>,
-}
 
 /// Computed SLA due dates and check timestamps for a security case (`SecurityCaseTargets.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,59 +213,32 @@ pub fn compute_case_targets(
     contained_at: Option<DateTime<Utc>>,
     closed_at: Option<DateTime<Utc>>,
 ) -> CaseTargetDates {
-    if closed_at.is_some() {
-        return CaseTargetDates {
-            acknowledge_due_at: None,
-            contain_due_at: None,
-            next_due_at: None,
-            next_target_check_at: None,
-        };
-    }
-
-    let ack_due = if acknowledged_at.is_none() {
-        acknowledge_within_minutes
-            .filter(|m| *m > 0)
-            .map(|m| opened_at + Duration::minutes(m))
-    } else {
-        None
+    let priority = PriorityTargets {
+        acknowledge_within_in_minutes: acknowledge_within_minutes,
+        contain_within_in_minutes: contain_within_minutes,
     };
-
-    let contain_due = if contained_at.is_none() {
-        contain_within_minutes
-            .filter(|m| *m > 0)
-            .map(|m| opened_at + Duration::minutes(m))
-    } else {
-        None
+    let (acknowledge_due_at, contain_due_at) = due_times_for_new_case(
+        &priority,
+        opened_at,
+        acknowledged_at,
+        contained_at,
+        closed_at,
+    );
+    let moments = TargetMoments {
+        created_at: Some(opened_at),
+        acknowledged_at,
+        contained_at,
+        closed_at,
+        acknowledge_due_at,
+        contain_due_at,
+        ..TargetMoments::default()
     };
-
-    let next_due = match (ack_due, contain_due) {
-        (Some(a), Some(c)) => Some(a.min(c)),
-        (Some(a), None) => Some(a),
-        (None, Some(c)) => Some(c),
-        (None, None) => None,
-    };
-
-    // Warning fires in the last fifth (80% elapsed) of each target window.
-    let warn_time = |due: DateTime<Utc>| -> DateTime<Utc> {
-        let total_ms = (due - opened_at).num_milliseconds().max(0);
-        let warn_offset_ms = (total_ms * 4) / 5;
-        opened_at + Duration::milliseconds(warn_offset_ms)
-    };
-
-    let ack_check = ack_due.map(warn_time);
-    let contain_check = contain_due.map(warn_time);
-    let next_target_check = match (ack_check, contain_check) {
-        (Some(a), Some(c)) => Some(a.min(c)),
-        (Some(a), None) => Some(a),
-        (None, Some(c)) => Some(c),
-        (None, None) => None,
-    };
-
+    let (next_due_at, next_target_check_at) = target_bookkeeping(&moments, &priority);
     CaseTargetDates {
-        acknowledge_due_at: ack_due,
-        contain_due_at: contain_due,
-        next_due_at: next_due,
-        next_target_check_at: next_target_check,
+        acknowledge_due_at,
+        contain_due_at,
+        next_due_at,
+        next_target_check_at,
     }
 }
 
@@ -294,10 +250,34 @@ fn format_case_number_with_prefix(prefix: Option<&str>, counter: i64) -> String 
 }
 
 /// The setup test's case, which nobody is told about and whose targets are never set
-/// (`isSetupTestCase`): the one grouped by the setup test's documentation address.
+/// (`isSetupTestCase`).
 fn is_setup_test_case(record: &PgRow) -> bool {
     truthy_text_of(record, "groupingKey")
         .is_some_and(crate::security_case_notifications::is_setup_test_grouping_key)
+}
+
+/// Metadata of a project's `SecurityCaseStatus` row (used when no PG pool is attached).
+#[derive(Debug, Clone)]
+struct StatusInfo {
+    id: String,
+    order: i64,
+    is_new: bool,
+    is_acknowledged: bool,
+    is_contained: bool,
+    is_closed: bool,
+    is_archived: bool,
+}
+
+/// Metadata of a project's `SecurityCasePriority` row (used when no PG pool is attached).
+#[derive(Debug, Clone)]
+struct PriorityInfo {
+    id: String,
+    name: String,
+    order: i64,
+    is_medium: bool,
+    is_archived: bool,
+    acknowledge_within_minutes: Option<i64>,
+    contain_within_minutes: Option<i64>,
 }
 
 async fn load_project_statuses(
@@ -308,7 +288,6 @@ async fn load_project_statuses(
     let query = object([("projectId", json!(project_id))]);
     let cols = select(&[
         "_id",
-        "name",
         "order",
         "isNewStatus",
         "isAcknowledgedStatus",
@@ -340,7 +319,6 @@ async fn load_project_statuses(
         };
         out.push(StatusInfo {
             id,
-            name: text_of(&row, "name").unwrap_or("New").to_string(),
             order: row.get("order").and_then(Value::as_i64).unwrap_or(0),
             is_new: row
                 .get("isNewStatus")
@@ -448,20 +426,216 @@ fn pick_default_priority(priorities: &[PriorityInfo]) -> Option<&PriorityInfo> {
         .or_else(|| priorities.first())
 }
 
-/// Carried across `on_before_update` -> `on_update_success` for timeline entries.
+/// Stamps written hooklessly to one `SecurityCase` row after an update (`SecurityCaseService.recordChanges`).
+#[derive(Debug, Default)]
+struct CaseStamps {
+    verdict: Option<Option<String>>,
+    acknowledged_at: Option<Option<DateTime<Utc>>>,
+    contained_at: Option<Option<DateTime<Utc>>>,
+    closed_at: Option<Option<DateTime<Utc>>>,
+    closed_by_user_id: Option<Option<Uuid>>,
+    next_step_check_at: Option<Option<DateTime<Utc>>>,
+    ai_response_state: Option<Option<String>>,
+    ai_next_look_at: Option<Option<DateTime<Utc>>>,
+    ai_closed_at: Option<Option<DateTime<Utc>>>,
+    targets: TargetWrite,
+}
+
+impl CaseStamps {
+    fn is_empty(&self) -> bool {
+        self.verdict.is_none()
+            && self.acknowledged_at.is_none()
+            && self.contained_at.is_none()
+            && self.closed_at.is_none()
+            && self.closed_by_user_id.is_none()
+            && self.next_step_check_at.is_none()
+            && self.ai_response_state.is_none()
+            && self.ai_next_look_at.is_none()
+            && self.ai_closed_at.is_none()
+            && self.targets.is_empty()
+    }
+}
+
+async fn apply_case_stamps_without_hooks(pool: &PgPool, case_id: Uuid, stamps: &CaseStamps) {
+    if stamps.is_empty() {
+        return;
+    }
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(r#"UPDATE "SecurityCase" SET "#);
+    let mut sep = qb.separated(", ");
+
+    if let Some(ref v) = stamps.verdict {
+        sep.push(r#""verdict" = "#).push_bind_unseparated(v.clone());
+    }
+    if let Some(v) = stamps.acknowledged_at {
+        sep.push(r#""acknowledgedAt" = "#).push_bind_unseparated(v);
+    }
+    if let Some(v) = stamps.contained_at {
+        sep.push(r#""containedAt" = "#).push_bind_unseparated(v);
+    }
+    if let Some(v) = stamps.closed_at {
+        sep.push(r#""closedAt" = "#).push_bind_unseparated(v);
+    }
+    if let Some(v) = stamps.closed_by_user_id {
+        sep.push(r#""closedByUserId" = "#).push_bind_unseparated(v);
+    }
+    if let Some(v) = stamps.next_step_check_at {
+        sep.push(r#""nextStepCheckAt" = "#).push_bind_unseparated(v);
+    }
+    if let Some(ref v) = stamps.ai_response_state {
+        sep.push(r#""aiResponseState" = "#)
+            .push_bind_unseparated(v.clone());
+    }
+    if let Some(v) = stamps.ai_next_look_at {
+        sep.push(r#""aiNextLookAt" = "#).push_bind_unseparated(v);
+    }
+    if let Some(v) = stamps.ai_closed_at {
+        sep.push(r#""aiClosedAt" = "#).push_bind_unseparated(v);
+    }
+    if let Some(v) = stamps.targets.acknowledge_due_at {
+        sep.push(r#""acknowledgeDueAt" = "#)
+            .push_bind_unseparated(v);
+    }
+    if let Some(v) = stamps.targets.contain_due_at {
+        sep.push(r#""containDueAt" = "#).push_bind_unseparated(v);
+    }
+    if let Some(v) = stamps.targets.acknowledge_warned_at {
+        sep.push(r#""acknowledgeWarnedAt" = "#)
+            .push_bind_unseparated(v);
+    }
+    if let Some(v) = stamps.targets.contain_warned_at {
+        sep.push(r#""containWarnedAt" = "#).push_bind_unseparated(v);
+    }
+    if let Some(v) = stamps.targets.contain_missed_at {
+        sep.push(r#""containMissedAt" = "#).push_bind_unseparated(v);
+    }
+    if let Some(v) = stamps.targets.next_due_at {
+        sep.push(r#""nextDueAt" = "#).push_bind_unseparated(v);
+    }
+    if let Some(v) = stamps.targets.next_target_check_at {
+        sep.push(r#""nextTargetCheckAt" = "#)
+            .push_bind_unseparated(v);
+    }
+
+    qb.push(r#" WHERE "_id" = "#).push_bind(case_id);
+    if let Err(error) = qb.build().execute(pool).await {
+        tracing::error!(
+            %error,
+            "SecurityCaseService: could not write stamps for case {case_id}"
+        );
+    }
+}
+
+/// Marks OneUptime AI's latest `CloseCase` action on `case_id` as undone when a person reopens
+/// the case (`SecurityCaseResponseEvents.closeWasReopened`). Never fails the caller.
+async fn record_ai_close_reopened(
+    pool: &PgPool,
+    project_id: Uuid,
+    case_id: Uuid,
+    user_id: Option<Uuid>,
+    now: DateTime<Utc>,
+) {
+    let latest_id: Option<Uuid> = match sqlx::query_scalar(
+        r#"SELECT "_id"
+           FROM "SecurityCaseAiAction"
+           WHERE "projectId" = $1
+             AND "securityCaseId" = $2
+             AND "kind" = 'CloseCase'
+             AND "status" = 'Done'
+             AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(case_id)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(id) => id,
+        Err(error) => {
+            tracing::error!(
+                %error,
+                "SecurityCaseResponseEvents: could not look up AI close action for case {case_id}"
+            );
+            return;
+        }
+    };
+    let Some(action_id) = latest_id else {
+        return;
+    };
+    if let Err(error) = sqlx::query(
+        r#"UPDATE "SecurityCaseAiAction"
+           SET "status" = 'Undone',
+               "reason" = 'UndoneByPerson',
+               "undoneAt" = $1,
+               "undoneByUserId" = $2
+           WHERE "_id" = $3"#,
+    )
+    .bind(now)
+    .bind(user_id)
+    .bind(action_id)
+    .execute(pool)
+    .await
+    {
+        tracing::error!(
+            %error,
+            "SecurityCaseResponseEvents: could not record that case {case_id}, which OneUptime AI closed, was reopened"
+        );
+    }
+}
+
+fn moments_of(row: &PgRow) -> TargetMoments {
+    let dt = |col: &str| row.get(col).and_then(date_of);
+    TargetMoments {
+        created_at: dt("createdAt"),
+        acknowledged_at: dt("acknowledgedAt"),
+        contained_at: dt("containedAt"),
+        closed_at: dt("closedAt"),
+        acknowledge_due_at: dt("acknowledgeDueAt"),
+        contain_due_at: dt("containDueAt"),
+        acknowledge_warned_at: dt("acknowledgeWarnedAt"),
+        acknowledge_missed_at: dt("acknowledgeMissedAt"),
+        contain_warned_at: dt("containWarnedAt"),
+        contain_missed_at: dt("containMissedAt"),
+    }
+}
+
+fn parse_uuid(value: Option<&str>) -> Option<Uuid> {
+    value.and_then(|s| Uuid::parse_str(s.trim()).ok())
+}
+
+fn same_id(a: Option<&str>, b: Option<&str>) -> bool {
+    a.map(str::to_ascii_lowercase) == b.map(str::to_ascii_lowercase)
+}
+
+async fn resolve_user_name(service: &PgService, user_id: &str, project_id: &str) -> String {
+    user_text(service, user_id, Some(project_id))
+        .await
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "a user".to_string())
+}
+
+async fn resolve_team_name(service: &PgService, team_id: &str) -> String {
+    team_name(service, team_id)
+        .await
+        .ok()
+        .flatten()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "a team".to_string())
+}
+
+/// Carried across `on_before_update` -> `on_update_success`.
 #[derive(Debug)]
 struct CaseUpdateCarry {
     prior_rows: Vec<PgRow>,
-    new_status_name: Option<String>,
-    /// The status the update moves the cases to, when it moves them.
     new_status_id: Option<String>,
-    new_priority_name: Option<String>,
     new_priority_id: Option<String>,
     new_assignee_id: Option<Option<String>>,
     new_team_id: Option<Option<String>>,
+    requested_verdict: Option<String>,
+    closing_note: Option<String>,
+    /// `props.user_id` of the update, matching Node's `onUpdate.updateBy.props.userId`.
     actor_user_id: Option<String>,
-    /// Who made the update, as Node's `props.userId` names them: who is not told of it.
-    notified_actor_id: Option<String>,
 }
 
 /// Model hooks for `SecurityCase` (`SecurityCaseService.ts`).
@@ -476,27 +650,27 @@ impl SecurityCaseHooks {
         Self { deps }
     }
 
+    /// Atomically increments `Project.securityCaseCounter` and formats `caseNumberWithPrefix`.
     async fn allocate_case_number(&self, project_id: &str) -> Result<(i64, String), DbError> {
         let Some(pool) = self.deps.postgres.as_ref() else {
             return Ok((1, "#1".to_string()));
         };
-        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
-            return Ok((1, "#1".to_string()));
-        };
-        let row: Option<(i32, Option<String>)> = sqlx::query_as(
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| DbError::BadData("Invalid projectId.".to_string()))?;
+        let row: Option<(Option<i64>, Option<String>)> = sqlx::query_as(
             r#"UPDATE "Project"
                SET "securityCaseCounter" = COALESCE("securityCaseCounter", 0) + 1
                WHERE "_id" = $1 AND "deletedAt" IS NULL
-               RETURNING "securityCaseCounter", "securityCaseNumberPrefix""#,
+               RETURNING "securityCaseCounter"::bigint, "securityCaseNumberPrefix""#,
         )
         .bind(project_uuid)
         .fetch_optional(pool)
         .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
+        .map_err(|e| DbError::Database(format!("Failed to allocate security case number: {e}")))?;
 
         match row {
             Some((counter, prefix)) => {
-                let c = i64::from(counter);
+                let c = counter.unwrap_or(1);
                 let formatted = format_case_number_with_prefix(prefix.as_deref(), c);
                 Ok((c, formatted))
             }
@@ -504,8 +678,6 @@ impl SecurityCaseHooks {
         }
     }
 
-    /// Queues the case's notice that it reached somebody's priority, a moment from now
-    /// (`SecurityCaseNotifications.caseReachedPriority`). Never fails the write.
     async fn queue_reached_priority(&self, project_id: &str, case_id: &str, actor: Option<&str>) {
         let job = case_reached_priority_job(project_id, case_id, actor);
         let what = format!(
@@ -514,8 +686,6 @@ impl SecurityCaseHooks {
         enqueue(self.deps.postgres.as_ref(), &job, &what).await;
     }
 
-    /// Queues the case's notice that it was assigned to `user_id`, `team_id` or both
-    /// (`SecurityCaseNotifications.caseAssigned`). Never fails the write.
     async fn queue_assigned(
         &self,
         project_id: &str,
@@ -536,126 +706,361 @@ impl SecurityCaseHooks {
         enqueue(self.deps.postgres.as_ref(), &job, &what).await;
     }
 
-    /// The case closed with this update - its new status is closed, its old one was not: its
-    /// alerts are closed where they came from, on a job of their own, never waited on
-    /// (`SecurityCaseSourceAlerts.caseClosed`). Never fails the write.
-    async fn queue_source_alerts_closing(
+    async fn read_values<'a>(
         &self,
-        prior: &PgRow,
         project_id: &str,
-        case_id: &str,
-        carry: &CaseUpdateCarry,
-        values_by_project: &mut std::collections::HashMap<String, CaseValues>,
-    ) {
-        let uuid = |id: Option<&str>| id.and_then(|id| Uuid::parse_str(id.trim()).ok());
-        let Some(new_status) = uuid(carry.new_status_id.as_deref()) else {
-            return;
-        };
-        let old_status = uuid(id_of(prior, "securityCaseStatusId").as_deref());
-        let (Some(pool), Some(project)) = (self.deps.postgres.as_ref(), uuid(Some(project_id)))
+        values_by_project: &'a mut HashMap<String, CaseValues>,
+    ) -> Option<&'a CaseValues> {
+        let (Some(pool), Some(project_uuid)) =
+            (self.deps.postgres.as_ref(), parse_uuid(Some(project_id)))
         else {
-            return;
+            return None;
         };
-        if old_status == Some(new_status) {
-            return;
-        }
         if !values_by_project.contains_key(project_id) {
-            match CaseValues::read(pool, project).await {
+            match CaseValues::read(pool, project_uuid).await {
                 Ok(values) => {
                     values_by_project.insert(project_id.to_string(), values);
                 }
                 Err(error) => {
                     tracing::error!(
                         %error,
-                        "SecurityCaseService: could not read the case statuses of project {project_id}"
+                        "SecurityCaseService: could not read case values of project {project_id}"
                     );
-                    return;
+                    return None;
                 }
             }
         }
-        let closes = values_by_project.get(project_id).is_some_and(|values| {
-            values.is_closed(Some(new_status)) && !values.is_closed(old_status)
-        });
-        if closes {
-            let what = format!(
-                "SecurityCaseSourceAlerts: could not queue the closing of case {case_id}'s alerts:"
-            );
-            enqueue(Some(pool), &case_closed_job(project_id, case_id), &what).await;
-        }
+        values_by_project.get(project_id)
     }
 
-    /// One updated case's notices (`recordChanges`): its priority went up - it may reach
-    /// somebody's chosen priority now, where a fall tells nobody - and it went to another
-    /// person or team, who are told.
-    async fn queue_notices(
+    /// Records one updated case's stamps, target updates, timeline lines, notices, source alert
+    /// closing, and AI-hold reaction (`SecurityCaseService.recordChanges`).
+    #[allow(clippy::too_many_arguments)]
+    async fn record_case_changes(
         &self,
-        prior: &PgRow,
+        service: &PgService,
+        row: &PgRow,
         project_id: &str,
         case_id: &str,
         carry: &CaseUpdateCarry,
         playbook_name: Option<&str>,
-        values_by_project: &mut std::collections::HashMap<String, CaseValues>,
+        by_oneuptime_ai: bool,
+        by_step_checks: bool,
+        values_by_project: &mut HashMap<String, CaseValues>,
     ) {
-        let actor = carry.notified_actor_id.as_deref();
-        let same = |a: Option<&str>, b: Option<&str>| {
-            a.map(str::to_ascii_lowercase) == b.map(str::to_ascii_lowercase)
-        };
-        let uuid = |id: Option<&str>| id.and_then(|id| Uuid::parse_str(id.trim()).ok());
-        let old_priority = id_of(prior, "securityCasePriorityId");
-        if let Some(new_priority) = carry.new_priority_id.as_deref() {
-            if !same(Some(new_priority), old_priority.as_deref()) {
-                if let (Some(pool), Some(project)) =
-                    (self.deps.postgres.as_ref(), uuid(Some(project_id)))
-                {
-                    if !values_by_project.contains_key(project_id) {
-                        match CaseValues::read(pool, project).await {
-                            Ok(values) => {
-                                values_by_project.insert(project_id.to_string(), values);
-                            }
-                            Err(error) => tracing::error!(
-                                %error,
-                                "SecurityCaseService: could not read the case priorities of project {project_id}"
-                            ),
+        let current_now = now();
+        let ai_name = by_oneuptime_ai.then_some("OneUptime AI");
+        let actor_str = carry.actor_user_id.as_deref().filter(|s| !s.is_empty());
+        let actor_uuid = parse_uuid(actor_str);
+        let project_uuid = parse_uuid(Some(project_id));
+        let case_uuid = parse_uuid(Some(case_id));
+        let values = self
+            .read_values(project_id, values_by_project)
+            .await
+            .cloned();
+
+        let mut stamps = CaseStamps::default();
+        let old_status_id = id_of(row, "securityCaseStatusId");
+        let old_priority_id = id_of(row, "securityCasePriorityId");
+        let old_verdict = text_of(row, "verdict").map(str::to_string);
+        let old_user_id = id_of(row, "assignedToUserId");
+        let old_team_id = id_of(row, "assignedToTeamId");
+        let old_acked_at = row.get("acknowledgedAt").and_then(date_of);
+        let old_contained_at = row.get("containedAt").and_then(date_of);
+        let old_ai_response_state = truthy_text_of(row, "aiResponseState").map(str::to_string);
+        let old_ai_closed_at = row.get("aiClosedAt").and_then(date_of);
+        let old_ai_hold_outcome = truthy_text_of(row, "aiHoldOutcome").map(str::to_string);
+        let is_setup_test = is_setup_test_case(row);
+
+        let status_changed_now = carry
+            .new_status_id
+            .as_deref()
+            .is_some_and(|new_id| !same_id(Some(new_id), old_status_id.as_deref()));
+
+        if status_changed_now {
+            if let Some(new_status_str) = carry.new_status_id.as_deref() {
+                let old_uuid = parse_uuid(old_status_id.as_deref());
+                let new_uuid = parse_uuid(Some(new_status_str));
+                let change = values
+                    .as_ref()
+                    .map(|v| v.status_change(old_uuid, new_uuid))
+                    .unwrap_or_default();
+                let is_closed_now = values.as_ref().is_some_and(|v| v.is_closed(new_uuid));
+                let mut verdict_for_line: Option<String> = None;
+
+                if change.closes {
+                    let verdict = carry
+                        .requested_verdict
+                        .as_deref()
+                        .filter(|v| is_valid_verdict(v))
+                        .map(str::to_string)
+                        .or_else(|| old_verdict.clone())
+                        .unwrap_or_else(|| "Undetermined".to_string());
+                    stamps.verdict = Some(Some(verdict.clone()));
+                    stamps.closed_at = Some(Some(current_now));
+                    stamps.closed_by_user_id = Some(actor_uuid);
+                    stamps.next_step_check_at = Some(None);
+                    if old_ai_response_state.is_some() {
+                        stamps.ai_response_state = Some(Some("Finished".to_string()));
+                    }
+                    stamps.ai_next_look_at = Some(None);
+                    if by_oneuptime_ai {
+                        stamps.ai_closed_at = Some(Some(current_now));
+                    }
+                    verdict_for_line = Some(verdict);
+                } else if change.reopens {
+                    stamps.verdict = Some(None);
+                    stamps.closed_at = Some(None);
+                    stamps.closed_by_user_id = Some(None);
+                    if old_ai_closed_at.is_some() {
+                        stamps.ai_closed_at = Some(None);
+                        if let (Some(pool), Some(p), Some(c)) =
+                            (self.deps.postgres.as_ref(), project_uuid, case_uuid)
+                        {
+                            record_ai_close_reopened(pool, p, c, actor_uuid, current_now).await;
                         }
                     }
-                    let rose = values_by_project.get(project_id).is_some_and(|values| {
-                        values
-                            .is_more_urgent(uuid(Some(new_priority)), uuid(old_priority.as_deref()))
-                    });
-                    if rose {
-                        self.queue_reached_priority(project_id, case_id, actor)
-                            .await;
+                    if !is_setup_test {
+                        stamps.next_step_check_at = Some(Some(current_now));
+                    }
+                } else if is_closed_now {
+                    verdict_for_line = carry
+                        .requested_verdict
+                        .as_deref()
+                        .filter(|v| is_valid_verdict(v))
+                        .map(str::to_string)
+                        .or_else(|| old_verdict.clone());
+                }
+
+                if change.acknowledges && old_acked_at.is_none() {
+                    stamps.acknowledged_at = Some(Some(current_now));
+                }
+                if change.contains && old_contained_at.is_none() {
+                    stamps.contained_at = Some(Some(current_now));
+                }
+
+                let from_name = values
+                    .as_ref()
+                    .and_then(|v| v.status(old_uuid))
+                    .map(|s| s.name.as_str())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or("an earlier one");
+                let to_name = values
+                    .as_ref()
+                    .and_then(|v| v.status(new_uuid))
+                    .map(|s| s.name.as_str())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or("an earlier one");
+
+                let md = status_changed(
+                    from_name,
+                    to_name,
+                    verdict_for_line.as_deref(),
+                    Some(change.reopens),
+                    playbook_name,
+                    ai_name,
+                    by_step_checks && change.contains,
+                );
+                let more_info = if change.closes {
+                    carry.closing_note.as_deref()
+                } else {
+                    None
+                };
+                create_security_case_feed_item(
+                    service,
+                    &SecurityCaseFeedItem {
+                        project_id,
+                        security_case_id: case_id,
+                        feed_info_in_markdown: &md,
+                        event_type: EVENT_STATUS_CHANGED,
+                        more_information_in_markdown: more_info,
+                        display_color: Some(if is_closed_now { GREEN_500 } else { PURPLE_500 }),
+                        user_id: actor_str,
+                        posted_at: None,
+                    },
+                )
+                .await;
+
+                if change.closes {
+                    if let Some(pool) = self.deps.postgres.as_ref() {
+                        let what = format!(
+                            "SecurityCaseSourceAlerts: could not queue the closing of case {case_id}'s alerts:"
+                        );
+                        enqueue(Some(pool), &case_closed_job(project_id, case_id), &what).await;
                     }
                 }
             }
         }
-        let old_user = id_of(prior, "assignedToUserId");
-        let old_team = id_of(prior, "assignedToTeamId");
+
+        let priority_changed_now = carry
+            .new_priority_id
+            .as_deref()
+            .is_some_and(|new_id| !same_id(Some(new_id), old_priority_id.as_deref()));
+        let mut priority_rose = false;
+
+        if priority_changed_now {
+            if let Some(new_priority_str) = carry.new_priority_id.as_deref() {
+                let old_uuid = parse_uuid(old_priority_id.as_deref());
+                let new_uuid = parse_uuid(Some(new_priority_str));
+                priority_rose = values
+                    .as_ref()
+                    .is_some_and(|v| v.is_more_urgent(new_uuid, old_uuid));
+                if priority_rose {
+                    self.queue_reached_priority(project_id, case_id, actor_str)
+                        .await;
+                }
+                let from_name = values
+                    .as_ref()
+                    .and_then(|v| v.priority(old_uuid))
+                    .map(|p| p.name.as_str())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or("an earlier one");
+                let to_name = values
+                    .as_ref()
+                    .and_then(|v| v.priority(new_uuid))
+                    .map(|p| p.name.as_str())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or("an earlier one");
+                let md = priority_changed(from_name, to_name, playbook_name, ai_name);
+                create_security_case_feed_item(
+                    service,
+                    &SecurityCaseFeedItem {
+                        project_id,
+                        security_case_id: case_id,
+                        feed_info_in_markdown: &md,
+                        event_type: EVENT_PRIORITY_CHANGED,
+                        more_information_in_markdown: None,
+                        display_color: Some(ORANGE_500),
+                        user_id: actor_str,
+                        posted_at: None,
+                    },
+                )
+                .await;
+            }
+        }
+
         let user_changed = carry
             .new_assignee_id
             .as_ref()
-            .is_some_and(|new| !same(new.as_deref(), old_user.as_deref()));
+            .is_some_and(|new| !same_id(new.as_deref(), old_user_id.as_deref()));
         let team_changed = carry
             .new_team_id
             .as_ref()
-            .is_some_and(|new| !same(new.as_deref(), old_team.as_deref()));
+            .is_some_and(|new| !same_id(new.as_deref(), old_team_id.as_deref()));
+        let assigned_to_person_now =
+            user_changed && carry.new_assignee_id.as_ref().is_some_and(Option::is_some);
+
         if user_changed || team_changed {
-            // Told: the person it now is, or the team it moved to.
-            let user = carry
-                .new_assignee_id
-                .clone()
-                .flatten()
-                .filter(|_| user_changed);
-            let team = carry.new_team_id.clone().flatten().filter(|_| team_changed);
+            let effective_user = if user_changed {
+                carry.new_assignee_id.clone().flatten()
+            } else {
+                old_user_id.clone()
+            };
+            let effective_team = if team_changed {
+                carry.new_team_id.clone().flatten()
+            } else {
+                old_team_id.clone()
+            };
+
+            if user_changed && effective_user.is_some() && old_acked_at.is_none() {
+                stamps.acknowledged_at = Some(Some(current_now));
+            }
+
+            let notify_user = effective_user.as_deref().filter(|_| user_changed);
+            let notify_team = effective_team.as_deref().filter(|_| team_changed);
             self.queue_assigned(
                 project_id,
                 case_id,
-                user.as_deref(),
-                team.as_deref(),
-                actor,
+                notify_user,
+                notify_team,
+                actor_str,
                 playbook_name,
             )
             .await;
+
+            let resolved_user = match effective_user.as_deref() {
+                Some(uid) => Some(resolve_user_name(service, uid, project_id).await),
+                None => None,
+            };
+            let resolved_team = match effective_team.as_deref() {
+                Some(tid) => Some(resolve_team_name(service, tid).await),
+                None => None,
+            };
+            let md = assignee_changed(
+                resolved_user.as_deref(),
+                resolved_team.as_deref(),
+                playbook_name,
+            );
+            create_security_case_feed_item(
+                service,
+                &SecurityCaseFeedItem {
+                    project_id,
+                    security_case_id: case_id,
+                    feed_info_in_markdown: &md,
+                    event_type: EVENT_ASSIGNEE_CHANGED,
+                    more_information_in_markdown: None,
+                    display_color: Some(GRAY_500),
+                    user_id: actor_str,
+                    posted_at: None,
+                },
+            )
+            .await;
+        }
+
+        // Compute response target updates (`getTargetChanges`).
+        if let Some(ref v) = values {
+            let effective_priority_id = parse_uuid(
+                carry
+                    .new_priority_id
+                    .as_deref()
+                    .or(old_priority_id.as_deref()),
+            );
+            let priority_targets =
+                v.priority(effective_priority_id)
+                    .map_or_else(PriorityTargets::default, |p| PriorityTargets {
+                        acknowledge_within_in_minutes: p.acknowledge_within_in_minutes,
+                        contain_within_in_minutes: p.contain_within_in_minutes,
+                    });
+            let held = moments_of(row);
+            stamps.targets = target_changes_after_update(
+                &held,
+                row.get("nextDueAt").and_then(date_of),
+                row.get("nextTargetCheckAt").and_then(date_of),
+                stamps.acknowledged_at,
+                stamps.contained_at,
+                stamps.closed_at,
+                priority_changed_now.then_some(priority_rose),
+                &priority_targets,
+                is_setup_test,
+                current_now,
+            );
+        }
+
+        if let (Some(pool), Some(c)) = (self.deps.postgres.as_ref(), case_uuid) {
+            apply_case_stamps_without_hooks(pool, c, &stamps).await;
+        }
+
+        if old_ai_hold_outcome.as_deref() == Some(AiHoldOutcome::Holding.as_str()) {
+            if let (Some(pool), Some(p), Some(c)) =
+                (self.deps.postgres.as_ref(), project_uuid, case_uuid)
+            {
+                let is_persons_change = actor_uuid.is_some()
+                    && playbook_name.is_none()
+                    && !by_oneuptime_ai
+                    && !by_step_checks;
+                security_case_ai_hold::on_case_changed(
+                    pool,
+                    service,
+                    p,
+                    c,
+                    is_persons_change.then_some(actor_uuid).flatten(),
+                    assigned_to_person_now,
+                    status_changed_now,
+                    priority_rose,
+                    current_now,
+                )
+                .await;
+            }
         }
     }
 }
@@ -667,6 +1072,7 @@ impl ModelHooks for SecurityCaseHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        create_by.misc_data_props.remove(CREATE_STAMPS_KEY);
         let project_id = id_of(&create_by.data, "projectId")
             .or_else(|| create_by.props.normalized_tenant_id())
             .ok_or_else(|| DbError::BadData("A case needs a project.".to_string()))?;
@@ -680,7 +1086,6 @@ impl ModelHooks for SecurityCaseHooks {
         }
         normalize_case_write(&mut create_by.data)?;
 
-        // Normalize relation ID keys (accept either `*Id` or nested relation object).
         if let Some(uid) =
             relation_id::read_consistent(&create_by.data, &ASSIGNEE_KEYS, "Assignee")?
         {
@@ -698,36 +1103,95 @@ impl ModelHooks for SecurityCaseHooks {
             create_by.data.remove("assignedToTeam");
         }
 
-        let statuses = load_project_statuses(ctx, &project_id).await?;
-        let priorities = load_project_priorities(ctx, &project_id).await?;
+        let requested_status =
+            relation_id::read_consistent(&create_by.data, &STATUS_KEYS, "Status")?;
+        let requested_priority =
+            relation_id::read_consistent(&create_by.data, &PRIORITY_KEYS, "Priority")?;
 
-        let status_id = match relation_id::read_consistent(&create_by.data, &STATUS_KEYS, "Status")?
+        let (status_id, priority_id, status_change, priority_targets) = if let (
+            Some(pool),
+            Some(project_uuid),
+        ) =
+            (self.deps.postgres.as_ref(), parse_uuid(Some(&project_id)))
         {
-            Some(id) => id,
-            None => pick_default_status(&statuses)
-                .map(|s| s.id.clone())
-                .ok_or_else(|| {
-                    DbError::BadData(
-                        "This project has no case status to open a case at. Add one under Security Events > Settings.".to_string(),
-                    )
-                })?,
+            let values = CaseValues::read(pool, project_uuid)
+                .await
+                .map_err(DbError::Database)?;
+            let status_id = match requested_status {
+                    Some(id) => id,
+                    None => values
+                        .new_status()
+                        .map(|id| id.to_string())
+                        .ok_or_else(|| {
+                            DbError::BadData(
+                                "This project has no case status to open a case at. Add one under Security Events > Settings.".to_string(),
+                            )
+                        })?,
+                };
+            let priority_id = match requested_priority {
+                    Some(id) => id,
+                    None => values
+                        .priority_for_severity("Medium")
+                        .or_else(|| values.highest_priority().map(|p| p.id))
+                        .map(|id| id.to_string())
+                        .ok_or_else(|| {
+                            DbError::BadData(
+                                "This project has no case priority to open a case at. Add one under Security Events > Settings.".to_string(),
+                            )
+                        })?,
+                };
+            let change = values.created_status_change(parse_uuid(Some(&status_id)));
+            let p_targets = values.priority(parse_uuid(Some(&priority_id))).map_or_else(
+                PriorityTargets::default,
+                |p| PriorityTargets {
+                    acknowledge_within_in_minutes: p.acknowledge_within_in_minutes,
+                    contain_within_in_minutes: p.contain_within_in_minutes,
+                },
+            );
+            (status_id, priority_id, change, p_targets)
+        } else {
+            let statuses = load_project_statuses(ctx, &project_id).await?;
+            let priorities = load_project_priorities(ctx, &project_id).await?;
+            let status_id = match requested_status {
+                    Some(id) => id,
+                    None => pick_default_status(&statuses)
+                        .map(|s| s.id.clone())
+                        .ok_or_else(|| {
+                            DbError::BadData(
+                                "This project has no case status to open a case at. Add one under Security Events > Settings.".to_string(),
+                            )
+                        })?,
+                };
+            let priority_id = match requested_priority {
+                    Some(id) => id,
+                    None => pick_default_priority(&priorities)
+                        .map(|p| p.id.clone())
+                        .ok_or_else(|| {
+                            DbError::BadData(
+                                "This project has no case priority to open a case at. Add one under Security Events > Settings.".to_string(),
+                            )
+                        })?,
+                };
+            let s_info = statuses.iter().find(|s| s.id == status_id);
+            let change = StatusChange {
+                acknowledges: s_info
+                    .is_some_and(|s| s.is_acknowledged || s.is_contained || s.is_closed),
+                contains: s_info.is_some_and(|s| s.is_contained && !s.is_closed),
+                closes: s_info.is_some_and(|s| s.is_closed),
+                reopens: false,
+            };
+            let p_info = priorities.iter().find(|p| p.id == priority_id);
+            let p_targets = PriorityTargets {
+                acknowledge_within_in_minutes: p_info.and_then(|p| p.acknowledge_within_minutes),
+                contain_within_in_minutes: p_info.and_then(|p| p.contain_within_minutes),
+            };
+            (status_id, priority_id, change, p_targets)
         };
+
         create_by
             .data
             .insert("securityCaseStatusId".to_string(), json!(status_id));
         create_by.data.remove("securityCaseStatus");
-
-        let priority_id =
-            match relation_id::read_consistent(&create_by.data, &PRIORITY_KEYS, "Priority")? {
-                Some(id) => id,
-                None => pick_default_priority(&priorities)
-                    .map(|p| p.id.clone())
-                    .ok_or_else(|| {
-                        DbError::BadData(
-                            "This project has no case priority to open a case at. Add one under Security Events > Settings.".to_string(),
-                        )
-                    })?,
-            };
         create_by
             .data
             .insert("securityCasePriorityId".to_string(), json!(priority_id));
@@ -738,84 +1202,83 @@ impl ModelHooks for SecurityCaseHooks {
         }
 
         let current_now = now();
-        let status_info = statuses.iter().find(|s| s.id == status_id);
-        let priority_info = priorities.iter().find(|p| p.id == priority_id);
-
-        let is_closed = status_info.is_some_and(|s| s.is_closed);
-        let is_contained = status_info.is_some_and(|s| s.is_contained || s.is_closed);
-        let is_acked = status_info
-            .is_some_and(|s| s.is_acknowledged || s.is_contained || s.is_closed)
-            || id_of(&create_by.data, "assignedToUserId").is_some();
-
+        let is_acked =
+            status_change.acknowledges || id_of(&create_by.data, "assignedToUserId").is_some();
         let ack_at = is_acked.then_some(current_now);
-        let contain_at = is_contained.then_some(current_now);
-        let close_at = is_closed.then_some(current_now);
+        let contain_at = status_change.contains.then_some(current_now);
+        let close_at = status_change.closes.then_some(current_now);
 
+        let mut create_stamps = Map::new();
         if let Some(at) = ack_at {
-            create_by
-                .data
-                .entry("acknowledgedAt".to_string())
-                .or_insert_with(|| json!(date_text(at)));
+            if !create_by.data.contains_key("acknowledgedAt") {
+                create_stamps.insert("acknowledgedAt".to_string(), json!(date_text(at)));
+            }
         }
         if let Some(at) = contain_at {
-            create_by
-                .data
-                .entry("containedAt".to_string())
-                .or_insert_with(|| json!(date_text(at)));
+            if !create_by.data.contains_key("containedAt") {
+                create_stamps.insert("containedAt".to_string(), json!(date_text(at)));
+            }
         }
         if let Some(at) = close_at {
-            create_by
+            if !create_by.data.contains_key("closedAt") {
+                create_stamps.insert("closedAt".to_string(), json!(date_text(at)));
+            }
+            if !create_by
                 .data
-                .entry("closedAt".to_string())
-                .or_insert_with(|| json!(date_text(at)));
-            create_by
-                .data
-                .entry("verdict".to_string())
-                .or_insert_with(|| json!("Undetermined"));
-            if let Some(uid) = person_of(&create_by.props) {
-                create_by
-                    .data
-                    .entry("closedByUserId".to_string())
-                    .or_insert_with(|| json!(uid));
+                .get("verdict")
+                .and_then(Value::as_str)
+                .is_some_and(is_valid_verdict)
+            {
+                create_stamps.insert("verdict".to_string(), json!("Undetermined"));
+            }
+            if let Some(uid) = create_by.props.user_id.as_deref().filter(|u| !u.is_empty()) {
+                if !create_by.data.contains_key("closedByUserId") {
+                    create_stamps.insert("closedByUserId".to_string(), json!(uid));
+                }
             }
         } else {
             create_by.data.remove("verdict");
         }
 
         if !is_setup_test_case(&create_by.data) {
-            let targets = compute_case_targets(
+            let (ack_due, contain_due) = due_times_for_new_case(
+                &priority_targets,
                 current_now,
-                priority_info.and_then(|p| p.acknowledge_within_minutes),
-                priority_info.and_then(|p| p.contain_within_minutes),
                 ack_at,
                 contain_at,
                 close_at,
             );
-            if let Some(at) = targets.acknowledge_due_at {
-                create_by
-                    .data
-                    .insert("acknowledgeDueAt".to_string(), json!(date_text(at)));
+            let moments = TargetMoments {
+                created_at: Some(current_now),
+                acknowledged_at: ack_at,
+                contained_at: contain_at,
+                closed_at: close_at,
+                acknowledge_due_at: ack_due,
+                contain_due_at: contain_due,
+                ..TargetMoments::default()
+            };
+            let (next_due, next_check) = target_bookkeeping(&moments, &priority_targets);
+            if let Some(at) = ack_due {
+                create_stamps.insert("acknowledgeDueAt".to_string(), json!(date_text(at)));
             }
-            if let Some(at) = targets.contain_due_at {
-                create_by
-                    .data
-                    .insert("containDueAt".to_string(), json!(date_text(at)));
+            if let Some(at) = contain_due {
+                create_stamps.insert("containDueAt".to_string(), json!(date_text(at)));
             }
-            if let Some(at) = targets.next_due_at {
-                create_by
-                    .data
-                    .insert("nextDueAt".to_string(), json!(date_text(at)));
+            if let Some(at) = next_due {
+                create_stamps.insert("nextDueAt".to_string(), json!(date_text(at)));
             }
-            if let Some(at) = targets.next_target_check_at {
-                create_by
-                    .data
-                    .insert("nextTargetCheckAt".to_string(), json!(date_text(at)));
+            if let Some(at) = next_check {
+                create_stamps.insert("nextTargetCheckAt".to_string(), json!(date_text(at)));
             }
-            if !is_closed {
-                create_by
-                    .data
-                    .insert("nextStepCheckAt".to_string(), json!(date_text(current_now)));
+            if !status_change.closes {
+                create_stamps.insert("nextStepCheckAt".to_string(), json!(date_text(current_now)));
             }
+        }
+
+        if !create_stamps.is_empty() {
+            create_by
+                .misc_data_props
+                .insert(CREATE_STAMPS_KEY.to_string(), Value::Object(create_stamps));
         }
 
         Ok(OnCreate::new(create_by))
@@ -826,7 +1289,13 @@ impl ModelHooks for SecurityCaseHooks {
         _ctx: HookContext<'_>,
         on_create: &mut OnCreate,
     ) -> Result<(), DbError> {
-        // Populate computed columns after client permission validation.
+        if let Some(Value::Object(stamps)) = on_create
+            .create_by
+            .misc_data_props
+            .remove(CREATE_STAMPS_KEY)
+        {
+            on_create.create_by.data.extend(stamps);
+        }
         if let Some(project_id) = id_of(&on_create.create_by.data, "projectId") {
             let (counter, formatted) = self.allocate_case_number(&project_id).await?;
             on_create
@@ -860,10 +1329,30 @@ impl ModelHooks for SecurityCaseHooks {
         let Some(case_id) = id_of(&created, "_id") else {
             return Ok(created);
         };
-        // Whoever's chosen priority the new case reaches is told, a moment from now, and
-        // whoever it was opened assigned to. The person who opened it is not told about it, and
-        // nobody is told about the setup test's case.
+        let opened_by_detection = on_create
+            .create_by
+            .misc_data_props
+            .get(crate::security_case_ingest::OPENED_BY_DETECTION_KEY)
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
         if !is_setup_test_case(&created) {
+            if let (Some(pool), Some(p), Some(c)) = (
+                self.deps.postgres.as_ref(),
+                parse_uuid(Some(&project_id)),
+                parse_uuid(Some(&case_id)),
+            ) {
+                security_case_ai_hold::on_case_opened(
+                    pool,
+                    ctx.service,
+                    p,
+                    c,
+                    opened_by_detection,
+                    now(),
+                )
+                .await;
+            }
+
             let actor = on_create.create_by.props.user_id.clone();
             self.queue_reached_priority(&project_id, &case_id, actor.as_deref())
                 .await;
@@ -878,39 +1367,36 @@ impl ModelHooks for SecurityCaseHooks {
             .await;
         }
 
-        // A case the detection ingest opened has its first detection attached right after: the
-        // ingest - not this hook - writes its line and starts the Case Opened playbooks, once
-        // the case has the detection their conditions read (`openedByDetection`).
-        let opened_by_detection = on_create
-            .create_by
-            .misc_data_props
-            .get(crate::security_case_ingest::OPENED_BY_DETECTION_KEY)
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
         if opened_by_detection {
             return Ok(created);
         }
 
+        let opened_line = case_opened_by_person();
         create_security_case_feed_item(
             ctx.service,
             &SecurityCaseFeedItem {
                 project_id: &project_id,
                 security_case_id: &case_id,
-                feed_info_in_markdown: "🗂️ Opened this case.",
+                feed_info_in_markdown: &opened_line,
                 event_type: EVENT_CASE_OPENED,
                 more_information_in_markdown: None,
-                display_color: None,
-                user_id: person_of(&on_create.create_by.props),
+                display_color: Some(BLUE_500),
+                user_id: on_create
+                    .create_by
+                    .props
+                    .user_id
+                    .as_deref()
+                    .filter(|u| !u.is_empty()),
                 posted_at: None,
             },
         )
         .await;
 
         if !is_setup_test_case(&created) {
-            if let (Some(pool), Ok(project), Ok(case)) = (
+            if let (Some(pool), Some(project), Some(case)) = (
                 self.deps.postgres.as_ref(),
-                Uuid::parse_str(project_id.trim()),
-                Uuid::parse_str(case_id.trim()),
+                parse_uuid(Some(&project_id)),
+                parse_uuid(Some(&case_id)),
             ) {
                 crate::security_case_ingest::launch_playbooks_for_case(
                     ctx.service,
@@ -932,8 +1418,6 @@ impl ModelHooks for SecurityCaseHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        // Only this hook names the stamps it writes a stage later: never the request.
-        update_by.misc_data_props.remove(STAMPS_KEY);
         normalize_case_write(&mut update_by.data)?;
         let new_status_id = relation_id::read_consistent(&update_by.data, &STATUS_KEYS, "Status")?;
         if let Some(ref sid) = new_status_id {
@@ -954,24 +1438,15 @@ impl ModelHooks for SecurityCaseHooks {
             || update_by.data.contains_key("assignedToUser");
         let new_assignee_id = if assignee_written {
             let uid = relation_id::read_consistent(&update_by.data, &ASSIGNEE_KEYS, "Assignee")?;
-            match &uid {
-                Some(u) => {
-                    update_by
-                        .data
-                        .insert("assignedToUserId".to_string(), json!(u));
-                }
-                None => {
-                    update_by
-                        .data
-                        .insert("assignedToUserId".to_string(), Value::Null);
-                }
-            }
+            update_by.data.insert(
+                "assignedToUserId".to_string(),
+                uid.as_ref().map_or(Value::Null, |u| json!(u)),
+            );
             update_by.data.remove("assignedToUser");
             Some(uid)
         } else {
             None
         };
-
         let team_written = update_by.data.contains_key("assignedToTeamId")
             || update_by.data.contains_key("assignedToTeam");
         let new_team_id = if team_written {
@@ -997,195 +1472,62 @@ impl ModelHooks for SecurityCaseHooks {
         let sel = select(&[
             "_id",
             "projectId",
+            "groupingKey",
             "createdAt",
             "securityCaseStatusId",
             "securityCasePriorityId",
+            "verdict",
             "assignedToUserId",
             "assignedToTeamId",
             "acknowledgedAt",
             "containedAt",
             "closedAt",
+            "acknowledgeDueAt",
+            "containDueAt",
+            "acknowledgeWarnedAt",
+            "acknowledgeMissedAt",
+            "containWarnedAt",
+            "containMissedAt",
+            "nextDueAt",
+            "nextTargetCheckAt",
+            "aiResponseState",
+            "aiClosedAt",
+            "aiHoldOutcome",
         ]);
         let prior_rows = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &sel)
             .await?;
 
-        let Some(first_project_id) = prior_rows.first().and_then(|r| id_of(r, "projectId")) else {
+        if prior_rows.is_empty() {
             return Ok(OnUpdate::new(update_by));
-        };
-
-        let current_now = now();
-        // What OneUptime stamps on the case: written once the update has passed the checks a
-        // person's write goes through (`on_update_permitted`), which refuse a person's write
-        // of these columns - as Node wrote them after the update.
-        let mut stamps: Map<String, Value> = Map::new();
-        let mut new_status_name = None;
-        let mut new_priority_name = None;
-
-        if let Some(ref sid) = new_status_id {
-            let statuses = load_project_statuses(ctx, &first_project_id).await?;
-            if let Some(st) = statuses.iter().find(|s| s.id == *sid) {
-                new_status_name = Some(st.name.clone());
-                let any_unacked = prior_rows
-                    .iter()
-                    .any(|r| r.get("acknowledgedAt").is_none_or(Value::is_null));
-                let any_uncontained = prior_rows
-                    .iter()
-                    .any(|r| r.get("containedAt").is_none_or(Value::is_null));
-
-                if (st.is_acknowledged || st.is_contained || st.is_closed) && any_unacked {
-                    stamp_once(
-                        &update_by.data,
-                        &mut stamps,
-                        "acknowledgedAt",
-                        json!(date_text(current_now)),
-                    );
-                }
-                if (st.is_contained || st.is_closed) && any_uncontained {
-                    stamp_once(
-                        &update_by.data,
-                        &mut stamps,
-                        "containedAt",
-                        json!(date_text(current_now)),
-                    );
-                }
-                if st.is_closed {
-                    stamp_once(
-                        &update_by.data,
-                        &mut stamps,
-                        "closedAt",
-                        json!(date_text(current_now)),
-                    );
-                    if let Some(uid) = person_of(&update_by.props) {
-                        stamp_once(&update_by.data, &mut stamps, "closedByUserId", json!(uid));
-                    }
-                    stamps.insert("nextDueAt".to_string(), Value::Null);
-                    stamps.insert("nextTargetCheckAt".to_string(), Value::Null);
-                } else {
-                    // Reopening clears closedAt.
-                    let any_was_closed = prior_rows
-                        .iter()
-                        .any(|r| r.get("closedAt").is_some_and(|v| !v.is_null()));
-                    if any_was_closed {
-                        stamps.insert("closedAt".to_string(), Value::Null);
-                        stamps.insert("closedByUserId".to_string(), Value::Null);
-                    }
-                }
-            }
         }
 
-        if matches!(new_assignee_id, Some(Some(_))) {
-            let any_unacked = prior_rows
-                .iter()
-                .any(|r| r.get("acknowledgedAt").is_none_or(Value::is_null));
-            if any_unacked {
-                stamp_once(
-                    &update_by.data,
-                    &mut stamps,
-                    "acknowledgedAt",
-                    json!(date_text(current_now)),
-                );
-            }
-        }
+        let requested_verdict = update_by
+            .data
+            .get("verdict")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let closing_note = update_by
+            .data
+            .get("closingNote")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let actor_user_id = update_by.props.user_id.clone();
 
-        if let Some(ref pid) = new_priority_id {
-            let priorities = load_project_priorities(ctx, &first_project_id).await?;
-            if let Some(pr) = priorities.iter().find(|p| p.id == *pid) {
-                new_priority_name = Some(pr.name.clone());
-                if prior_rows.len() == 1 {
-                    let row = &prior_rows[0];
-                    let opened_at = row
-                        .get("createdAt")
-                        .and_then(date_of)
-                        .unwrap_or(current_now);
-                    let ack_at = stamps
-                        .get("acknowledgedAt")
-                        .or_else(|| update_by.data.get("acknowledgedAt"))
-                        .and_then(date_of)
-                        .or_else(|| row.get("acknowledgedAt").and_then(date_of));
-                    let contain_at = stamps
-                        .get("containedAt")
-                        .or_else(|| update_by.data.get("containedAt"))
-                        .and_then(date_of)
-                        .or_else(|| row.get("containedAt").and_then(date_of));
-                    let close_at = stamps
-                        .get("closedAt")
-                        .or_else(|| update_by.data.get("closedAt"))
-                        .and_then(date_of)
-                        .or_else(|| row.get("closedAt").and_then(date_of));
-                    let targets = compute_case_targets(
-                        opened_at,
-                        pr.acknowledge_within_minutes,
-                        pr.contain_within_minutes,
-                        ack_at,
-                        contain_at,
-                        close_at,
-                    );
-                    stamps.insert(
-                        "acknowledgeDueAt".to_string(),
-                        targets
-                            .acknowledge_due_at
-                            .map(|d| json!(date_text(d)))
-                            .unwrap_or(Value::Null),
-                    );
-                    stamps.insert(
-                        "containDueAt".to_string(),
-                        targets
-                            .contain_due_at
-                            .map(|d| json!(date_text(d)))
-                            .unwrap_or(Value::Null),
-                    );
-                    stamps.insert(
-                        "nextDueAt".to_string(),
-                        targets
-                            .next_due_at
-                            .map(|d| json!(date_text(d)))
-                            .unwrap_or(Value::Null),
-                    );
-                    stamps.insert(
-                        "nextTargetCheckAt".to_string(),
-                        targets
-                            .next_target_check_at
-                            .map(|d| json!(date_text(d)))
-                            .unwrap_or(Value::Null),
-                    );
-                }
-            }
-        }
-
-        if !stamps.is_empty() {
-            update_by
-                .misc_data_props
-                .insert(STAMPS_KEY.to_string(), Value::Object(stamps));
-        }
-        let actor_user_id = person_of(&update_by.props).map(ToString::to_string);
-        let notified_actor_id = update_by.props.user_id.clone();
         Ok(OnUpdate::with_carry_forward(
             update_by,
             CarryForward::new(CaseUpdateCarry {
                 prior_rows,
-                new_status_name,
                 new_status_id,
-                new_priority_name,
                 new_priority_id,
                 new_assignee_id,
                 new_team_id,
+                requested_verdict,
+                closing_note,
                 actor_user_id,
-                notified_actor_id,
             }),
         ))
-    }
-
-    async fn on_update_permitted(
-        &self,
-        _ctx: HookContext<'_>,
-        update_by: &mut UpdateBy,
-    ) -> Result<(), DbError> {
-        if let Some(Value::Object(stamps)) = update_by.misc_data_props.remove(STAMPS_KEY) {
-            update_by.data.extend(stamps);
-        }
-        Ok(())
     }
 
     async fn on_update_success(
@@ -1204,84 +1546,38 @@ impl ModelHooks for SecurityCaseHooks {
             .and_then(Value::as_str)
             .filter(|name| !name.is_empty())
             .map(str::to_string);
-        // Each project's priorities, read once for the update's cases, to tell a rise.
-        let mut values_by_project: std::collections::HashMap<String, CaseValues> =
-            std::collections::HashMap::new();
+        let by_oneuptime_ai = on_update
+            .update_by
+            .misc_data_props
+            .get(AI_ACTOR_KEY)
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let by_step_checks = on_update
+            .update_by
+            .misc_data_props
+            .get(CONTAINED_BY_CHECKS_KEY)
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let mut values_by_project: HashMap<String, CaseValues> = HashMap::new();
 
         for row in &carry.prior_rows {
             let (Some(project_id), Some(case_id)) = (id_of(row, "projectId"), id_of(row, "_id"))
             else {
                 continue;
             };
-            self.queue_notices(
+            self.record_case_changes(
+                ctx.service,
                 row,
                 &project_id,
                 &case_id,
                 &carry,
                 playbook_name.as_deref(),
+                by_oneuptime_ai,
+                by_step_checks,
                 &mut values_by_project,
             )
             .await;
-            self.queue_source_alerts_closing(
-                row,
-                &project_id,
-                &case_id,
-                &carry,
-                &mut values_by_project,
-            )
-            .await;
-            if let Some(ref st_name) = carry.new_status_name {
-                create_security_case_feed_item(
-                    ctx.service,
-                    &SecurityCaseFeedItem {
-                        project_id: &project_id,
-                        security_case_id: &case_id,
-                        feed_info_in_markdown: &format!("Case status changed to **{st_name}**."),
-                        event_type: EVENT_STATUS_CHANGED,
-                        more_information_in_markdown: None,
-                        display_color: None,
-                        user_id: carry.actor_user_id.as_deref(),
-                        posted_at: None,
-                    },
-                )
-                .await;
-            }
-            if let Some(ref pr_name) = carry.new_priority_name {
-                create_security_case_feed_item(
-                    ctx.service,
-                    &SecurityCaseFeedItem {
-                        project_id: &project_id,
-                        security_case_id: &case_id,
-                        feed_info_in_markdown: &format!("Case priority changed to **{pr_name}**."),
-                        event_type: EVENT_PRIORITY_CHANGED,
-                        more_information_in_markdown: None,
-                        display_color: None,
-                        user_id: carry.actor_user_id.as_deref(),
-                        posted_at: None,
-                    },
-                )
-                .await;
-            }
-            if let Some(ref assignee) = carry.new_assignee_id {
-                let text = match assignee {
-                    Some(uid) => format!("Case assigned to user `{uid}`."),
-                    None => "Case unassigned.".to_string(),
-                };
-                create_security_case_feed_item(
-                    ctx.service,
-                    &SecurityCaseFeedItem {
-                        project_id: &project_id,
-                        security_case_id: &case_id,
-                        feed_info_in_markdown: &text,
-                        event_type: EVENT_ASSIGNEE_CHANGED,
-                        more_information_in_markdown: None,
-                        display_color: None,
-                        user_id: carry.actor_user_id.as_deref(),
-                        posted_at: None,
-                    },
-                )
-                .await;
-            }
         }
 
         Ok(())

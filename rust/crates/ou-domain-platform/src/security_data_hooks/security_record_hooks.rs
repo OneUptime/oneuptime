@@ -290,6 +290,20 @@ impl ModelHooks for SecurityUserErasureRequestHooks {
         }
         Ok(())
     }
+
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if let Some(project_id) =
+            id_of(&created, "projectId").and_then(|s| Uuid::parse_str(&s).ok())
+        {
+            crate::security_user_erasure::erased_tokens::forget_project(project_id);
+        }
+        Ok(created)
+    }
 }
 
 // ============================================================================

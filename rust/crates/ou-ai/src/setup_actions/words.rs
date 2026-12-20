@@ -30,6 +30,10 @@ pub enum SentenceValue {
     List(Vec<Sentence>),
     /// A word the reader's language says its own way (`AIActionTerm`): "Untitled".
     Term(&'static str),
+    /// A word the reader's language says in the middle of a sentence (`AIActionTerm` with
+    /// `inSentence: true`): "phone call" inside a sentence, "Phone call" at its start, "SMS"
+    /// and proper nouns kept as written.
+    TermInSentence(&'static str),
 }
 
 /// One sentence of a card (`AIActionSentence`).
@@ -101,6 +105,9 @@ impl Sentence {
                             json!({ "list": items.iter().map(Sentence::to_json).collect::<Vec<_>>() })
                         }
                         SentenceValue::Term(term) => json!({ "term": term }),
+                        SentenceValue::TermInSentence(term) => {
+                            json!({ "term": term, "inSentence": true })
+                        }
                     };
                     ((*name).to_string(), value)
                 })
@@ -121,6 +128,8 @@ impl Sentence {
             text = text.replace("{{count}}", &english_number(count));
         }
         for (name, value) in &self.values {
+            let placeholder = format!("{{{{{name}}}}}");
+            let starts_sentence = template.starts_with(&placeholder) && ends_as_sentence(template);
             let written = match value {
                 SentenceValue::Text(text) => text.clone(),
                 SentenceValue::Figure(figure) => english_number(*figure),
@@ -136,8 +145,16 @@ impl Sentence {
                     .collect::<Vec<_>>()
                     .join(", "),
                 SentenceValue::Term(term) => (*term).to_string(),
+                SentenceValue::TermInSentence(term) => {
+                    let lowered = english_in_sentence(term);
+                    if starts_sentence {
+                        english_label_term(&lowered)
+                    } else {
+                        lowered
+                    }
+                }
             };
-            text = text.replace(&format!("{{{{{name}}}}}"), &written);
+            text = text.replace(&placeholder, &written);
         }
         text
     }
@@ -180,10 +197,99 @@ pub fn percent(value: f64) -> SentenceValue {
     SentenceValue::Percent(value)
 }
 
+/// Proper nouns that keep their capital in the middle of an English sentence (`PROPER_NOUNS`).
+const PROPER_NOUNS: &[&str] = &["Mattermost", "Microsoft", "Slack", "Telegram"];
+
+/// Proper noun pairs whose second word keeps its capital after the first (`PROPER_NOUN_PAIRS`).
+const PROPER_NOUN_PAIRS: &[(&str, &str)] = &[("Microsoft", "Teams")];
+
+fn keeps_its_case(part: &str) -> bool {
+    let mut consecutive_upper = 0usize;
+    let mut has_inner_upper = false;
+    for (idx, ch) in part.chars().enumerate() {
+        if ch.is_uppercase() {
+            consecutive_upper += 1;
+            if consecutive_upper >= 2 {
+                return true;
+            }
+            if idx > 0 {
+                has_inner_upper = true;
+            }
+        } else {
+            consecutive_upper = 0;
+        }
+    }
+    has_inner_upper || PROPER_NOUNS.contains(&part)
+}
+
+/// An English term cased for the middle of a sentence (`toSentenceTerm`).
+fn english_in_sentence(term: &str) -> String {
+    let words: Vec<&str> = term.split_whitespace().collect();
+    words
+        .iter()
+        .enumerate()
+        .map(|(index, word)| {
+            let previous = index.checked_sub(1).and_then(|i| words.get(i)).copied();
+            word.split('-')
+                .enumerate()
+                .map(|(part_index, part)| {
+                    let follows_pair = part_index == 0
+                        && previous.is_some_and(|prev| PROPER_NOUN_PAIRS.contains(&(prev, part)));
+                    if keeps_its_case(part) || follows_pair {
+                        part.to_string()
+                    } else {
+                        part.to_lowercase()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("-")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether a template ends as a sentence (`.`, `!`, `?`, `…`, `:`), matching `ENDS_AS_A_SENTENCE`
+/// in Node's `Translator.ts` so a bare `"{{name}}"` item inside a list stays lower-cased.
+fn ends_as_sentence(template: &str) -> bool {
+    let trimmed = template.trim_end();
+    trimmed.ends_with(['.', '!', '?', '…', ':'])
+}
+
+/// Raises a lower-case first letter at the start of a sentence (`toLabelTerm`).
+fn english_label_term(text: &str) -> String {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    if !first.is_lowercase() {
+        return text.to_string();
+    }
+    let first_word = text.split([' ', '-']).next().unwrap_or_default();
+    if keeps_its_case(first_word) {
+        return text.to_string();
+    }
+    format!("{}{}", first.to_uppercase(), chars.as_str())
+}
+
 /// A word that fills a placeholder, which the reader's language says its own way
 /// (`aiActionTerm`).
 pub fn term(value: &'static str) -> SentenceValue {
     SentenceValue::Term(value)
+}
+
+/// A word that fills a placeholder in the middle of a sentence (`aiActionTerm(..., { inSentence: true })`).
+pub fn term_in_sentence(value: &'static str) -> SentenceValue {
+    SentenceValue::TermInSentence(value)
+}
+
+/// A name in a card's list, as written (`plainName`).
+pub fn plain_name(name: &str) -> Sentence {
+    Sentence::of("{{name}}", vec![("name", text(name))])
+}
+
+/// A name in a card's list, in quotes (`quotedName`).
+pub fn quoted_name(name: &str) -> Sentence {
+    Sentence::of("{{name}}", vec![("name", json_text(name))])
 }
 
 /// Sentences that fill a placeholder as a list (`aiActionList`).
@@ -371,6 +477,48 @@ mod tests {
         assert_eq!(
             words.english("set_up_website_monitoring"),
             ("set_up_website_monitoring".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn term_in_sentence_preserves_acronyms_proper_nouns_and_sentence_start() {
+        let mid = Sentence::of(
+            "Turn on {{channel}} notifications.",
+            vec![("channel", term_in_sentence("Phone call"))],
+        );
+        assert_eq!(
+            mid.to_json()["values"]["channel"],
+            json!({ "term": "Phone call", "inSentence": true })
+        );
+        assert_eq!(mid.english(), "Turn on phone call notifications.");
+
+        let start = Sentence::of(
+            "{{channel}} notifications turned on.",
+            vec![("channel", term_in_sentence("Phone call"))],
+        );
+        assert_eq!(start.english(), "Phone call notifications turned on.");
+
+        let proper = Sentence::of(
+            "At once: {{methods}}.",
+            vec![(
+                "methods",
+                list(vec![
+                    Sentence::of("{{name}}", vec![("name", term_in_sentence("SMS"))]),
+                    Sentence::of(
+                        "{{name}}",
+                        vec![("name", term_in_sentence("Microsoft Teams"))],
+                    ),
+                    Sentence::of("{{name}}", vec![("name", term_in_sentence("WhatsApp"))]),
+                    Sentence::of(
+                        "{{name}}",
+                        vec![("name", term_in_sentence("Push notification"))],
+                    ),
+                ]),
+            )],
+        );
+        assert_eq!(
+            proper.english(),
+            "At once: SMS, Microsoft Teams, WhatsApp, push notification."
         );
     }
 }

@@ -86,7 +86,7 @@ fn span(project: Uuid, service: Uuid, trace: &str, name: &str, at: DateTime<Utc>
             "isRootSpan": true,
             "events": "[]",
             "links": "[]",
-            "attributes": {},
+            "attributes": { "resource.host.name": "app-1" },
             "entityKeys": [],
         }),
     )
@@ -166,6 +166,13 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
     .await?;
     let checkout = seed_service(&pool, project, "checkout").await?;
     let assistant = seed_service(&pool, project, "assistant").await?;
+    let host_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Host" (version, "projectId", name, slug, "hostIdentifier")
+           VALUES (1, $1, 'app-1', 'app-1', 'app-1') RETURNING "_id""#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
     // The company AI tool's chats are kept under its connection's service, for admins alone.
     sqlx::query(
         r#"INSERT INTO "LlmObservabilityConnection" (version, "projectId", name, provider, secrets,
@@ -409,17 +416,40 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
     .await?;
     assert_eq!(chat["count"], json!(0), "{chat}");
     assert_eq!(chat["spans"], json!([]));
-    for (tool, arguments, key) in [
-        ("query_feature_flag_impact", json!({}), "featureFlagImpact"),
-        (
+    let read = answer(&tools, project, "query_feature_flag_impact", json!({})).await?;
+    assert_eq!(
+        names(&read, "featureFlagImpact"),
+        vec!["GET /checkout"],
+        "query_feature_flag_impact: {read}"
+    );
+    let resource_traces = tools
+        .execute_observability_tool(
+            &project.to_string(),
             "query_resource_telemetry",
-            json!({ "signal": "traces" }),
-            "traces",
-        ),
-    ] {
-        let read = answer(&tools, project, tool, arguments).await?;
-        assert_eq!(names(&read, key), vec!["GET /checkout"], "{tool}: {read}");
-    }
+            &json!({
+                "resourceType": "Host",
+                "resourceId": host_id.to_string(),
+                "signal": "traces",
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        )
+        .await
+        .map_err(|error| format!("query_resource_telemetry: {error}"))?;
+    assert!(resource_traces.success, "{resource_traces:?}");
+    assert!(
+        resource_traces.text.contains("operation=GET /checkout"),
+        "{}",
+        resource_traces.text
+    );
+    assert!(
+        !resource_traces
+            .text
+            .contains("chat: what is the refund policy"),
+        "{}",
+        resource_traces.text
+    );
     // ... as Ask AI's and the investigations' tools leave it out ...
     let shared = ProjectScopedToolExecutor::new(pool.clone(), Some(Arc::clone(&reads)));
     let traces = answer(&shared, project, "query_traces", json!({})).await?;

@@ -696,9 +696,25 @@ async fn a_merged_fix_is_watched_from_its_merge_only_with_a_check_this_server_ru
         (Some("Recurrence"), Some("AwaitingDeploy"))
     );
 
-    // A regression test changes nothing production shows; an LLM quality fix is watched with a
-    // check this server does not run: neither is said to be watched.
-    for task_type in ["WriteRegressionTest", "FixLlmQuality", "CodeRequest"] {
+    // An LLM quality fix: watched for its LLM quality metrics & latency guardrail.
+    let llm_fix = h
+        .open_fix(h.run("FixLlmQuality", None, None).await?)
+        .await?;
+    reads
+        .record(&llm_fix, merged(FIX_SHA), None, &mut task_types)
+        .await?;
+    let row = h.fix_row(llm_fix.id).await?;
+    assert_eq!(
+        (
+            row.production_check.as_deref(),
+            row.production_status.as_deref()
+        ),
+        (Some("LlmQuality"), Some("AwaitingDeploy"))
+    );
+
+    // A regression test changes nothing production shows; a bare CodeRequest with no
+    // Data Security issue, insight, follow-up or exception is not watched either.
+    for task_type in ["WriteRegressionTest", "CodeRequest"] {
         let fix = h.open_fix(h.run(task_type, None, None).await?).await?;
         reads
             .record(&fix, merged(FIX_SHA), None, &mut task_types)
@@ -1078,11 +1094,13 @@ async fn a_fix_watched_with_a_check_this_server_does_not_run_is_left_as_it_is() 
     let Some(h) = harness().await? else {
         return Ok(());
     };
+    // A TelemetryLeak fix when no DataSecurityFixVerifier is wired on this verifier, plus an
+    // unknown check written by a newer server: both are left as they are.
     let fix_id = h
         .merged_fix(
-            Some(h.run("FixLlmQuality", None, None).await?),
+            Some(h.run("FixSensitiveDataInTelemetry", None, None).await?),
             Duration::days(20),
-            Some("LlmQuality"),
+            Some("TelemetryLeak"),
             Some(FIX_SHA),
         )
         .await?;
@@ -3618,5 +3636,565 @@ async fn a_funnel_fix_is_verified_once_its_step_recovers_and_regressed_while_it_
     assert_eq!(kept["savedViewId"], json!(saved_view.to_string()));
     assert_eq!(kept["funnelSource"], json!("saved-funnel"));
     assert_eq!(h.insight_status(saved_insight).await?, "ActionRequired");
+    Ok(())
+}
+
+impl Harness {
+    /// Inserts one `SpanItemV3Local` LLM answer span for `service_id`.
+    #[allow(clippy::too_many_arguments)]
+    async fn llm_answer_span(
+        &self,
+        service_id: Uuid,
+        at: DateTime<Utc>,
+        conversation_id: &str,
+        model: &str,
+        operation: &str,
+        milliseconds: i64,
+        is_bad: bool,
+        cost_usd: f64,
+        tokens: i64,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let nanos = at.timestamp_nanos_opt().unwrap_or_default();
+        let row = json!({
+            "_id": Uuid::new_v4().to_string(),
+            "projectId": self.project_id.to_string(),
+            "primaryEntityId": service_id.to_string(),
+            "primaryEntityType": "OpenTelemetry",
+            "startTime": precise(at),
+            "endTime": precise(at + Duration::milliseconds(milliseconds)),
+            "startTimeUnixNano": nanos,
+            "endTimeUnixNano": nanos + milliseconds * 1_000_000,
+            "durationUnixNano": milliseconds * 1_000_000,
+            "traceId": Uuid::new_v4().simple().to_string(),
+            "spanId": format!("{:016x}", Uuid::new_v4().as_u128() as u64),
+            "parentSpanId": "",
+            "statusCode": if is_bad { 2 } else { 1 },
+            "name": operation,
+            "kind": "SPAN_KIND_CLIENT",
+            "isRootSpan": false,
+            "isLlmSpan": 1,
+            "llmCallKind": "answer",
+            "llmRequestModel": model,
+            "llmResponseModel": model,
+            "llmOperation": operation,
+            "llmConversationId": conversation_id,
+            "llmCost": cost_usd,
+            "llmInputTokens": tokens / 2,
+            "llmOutputTokens": tokens - (tokens / 2),
+            "llmTotalTokens": tokens,
+            "llmIssues": if is_bad { json!(["error"]) } else { json!([]) },
+            "attributes": {},
+            "retentionDate": to_the_second(at + Duration::days(30)),
+            "createdAt": to_the_second(at),
+        });
+        self.clickhouse
+            .insert_json_each_row_bytes("SpanItemV3Local", format!("{row}\n").as_bytes())
+            .await?;
+        Ok(())
+    }
+
+    /// Inserts one `SpanItemV3Local` LLM tool call span for `service_id`.
+    async fn llm_tool_span(
+        &self,
+        service_id: Uuid,
+        at: DateTime<Utc>,
+        conversation_id: &str,
+        tool_name: &str,
+        args_json: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let nanos = at.timestamp_nanos_opt().unwrap_or_default();
+        let row = json!({
+            "_id": Uuid::new_v4().to_string(),
+            "projectId": self.project_id.to_string(),
+            "primaryEntityId": service_id.to_string(),
+            "primaryEntityType": "OpenTelemetry",
+            "startTime": precise(at),
+            "endTime": precise(at + Duration::milliseconds(50)),
+            "startTimeUnixNano": nanos,
+            "endTimeUnixNano": nanos + 50_000_000,
+            "durationUnixNano": 50_000_000,
+            "traceId": Uuid::new_v4().simple().to_string(),
+            "spanId": format!("{:016x}", Uuid::new_v4().as_u128() as u64),
+            "parentSpanId": "",
+            "statusCode": 1,
+            "name": tool_name,
+            "kind": "SPAN_KIND_INTERNAL",
+            "isRootSpan": false,
+            "isLlmSpan": 1,
+            "llmCallKind": "tool",
+            "llmToolName": tool_name,
+            "llmConversationId": conversation_id,
+            "attributes": {
+                "gen_ai.tool.call.arguments": args_json,
+            },
+            "retentionDate": to_the_second(at + Duration::days(30)),
+            "createdAt": to_the_second(at),
+        });
+        self.clickhouse
+            .insert_json_each_row_bytes("SpanItemV3Local", format!("{row}\n").as_bytes())
+            .await?;
+        Ok(())
+    }
+
+    /// Inserts a second telemetry service for isolating multiple LLM fixes in one test.
+    async fn extra_service(&self, name: &str) -> Result<Uuid, Box<dyn std::error::Error>> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(id)
+        .bind(self.project_id)
+        .bind(name)
+        .bind(format!("{name}-{id}"))
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// Inserts an `AIRun` with explicit `taskContext` JSON.
+    async fn run_with_context(
+        &self,
+        task_type: &str,
+        insight_id: Option<Uuid>,
+        task_context: Value,
+    ) -> Result<Uuid, Box<dyn std::error::Error>> {
+        let id = Uuid::new_v4();
+        let mut run = AiRunRecord::new(
+            id.to_string(),
+            self.project_id.to_string(),
+            "CodeFix",
+            "Completed",
+        );
+        run.code_fix_task_type = Some(task_type.to_string());
+        run.triggered_by_ai_insight_id = insight_id.map(|id| id.to_string());
+        run.task_context = Some(task_context);
+        self.store.create_run(run).await?;
+        Ok(id)
+    }
+}
+
+/// An LLM bad-answer fix (`LlmBadAnswerSpike` insight -> `LlmQuality`):
+/// - When bad-answer rate drops from 30% to 5% and p99 latency stays steady, the fix is `Verified`
+///   and the originating `AIInsight` resolves.
+/// - When bad-answer rate drops from 30% to 5% but p99 latency spikes from 500ms to 2,000ms,
+///   the latency non-regression guardrail marks it `Regressed` and reopens the insight.
+#[tokio::test]
+async fn an_llm_bad_answer_fix_is_verified_when_bad_answers_drop_and_regresses_when_p99_latency_spikes(
+) -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let slow_service = h.extra_service("support-bot").await?;
+    let now = Utc::now();
+    let merged_ago = Duration::hours(36);
+    let merged_at = now - merged_ago;
+    let deployed_at = merged_at + Duration::hours(1);
+
+    let insight_ok = h
+        .insight(
+            "LlmBadAnswerSpike",
+            json!({
+                "llmBadAnswer": {
+                    "serviceId": h.service_id.to_string(),
+                    "serviceName": "checkout",
+                    "model": "gpt-4o",
+                    "operationName": "chat",
+                }
+            }),
+        )
+        .await?;
+    let fix_ok = h
+        .merged_fix(
+            Some(h.run("CodeRequest", None, Some(insight_ok)).await?),
+            merged_ago,
+            Some("LlmQuality"),
+            Some(FIX_SHA),
+        )
+        .await?;
+
+    let insight_slow = h
+        .insight(
+            "LlmBadAnswerSpike",
+            json!({
+                "llmBadAnswer": {
+                    "serviceId": slow_service.to_string(),
+                    "serviceName": "support-bot",
+                    "model": "gpt-4o",
+                    "operationName": "chat",
+                }
+            }),
+        )
+        .await?;
+    let fix_slow = h
+        .merged_fix(
+            Some(h.run("CodeRequest", None, Some(insight_slow)).await?),
+            merged_ago,
+            Some("LlmQuality"),
+            Some(FIX_SHA),
+        )
+        .await?;
+
+    // Before merge: 40 calls each, 12 bad (30%), 500ms latency.
+    for i in 0..40_i64 {
+        let at = merged_at - Duration::hours(2) - Duration::minutes(i * 10);
+        h.llm_answer_span(
+            h.service_id,
+            at,
+            &format!("ok-pre-{i}"),
+            "gpt-4o",
+            "chat",
+            500,
+            i < 12,
+            0.02,
+            400,
+        )
+        .await?;
+        h.llm_answer_span(
+            slow_service,
+            at,
+            &format!("slow-pre-{i}"),
+            "gpt-4o",
+            "chat",
+            500,
+            i < 12,
+            0.02,
+            400,
+        )
+        .await?;
+    }
+
+    h.change(
+        deployed_at,
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA }),
+    )
+    .await?;
+    h.change(
+        deployed_at,
+        Some(slow_service),
+        json!({ "vcs.ref.head.revision": FIX_SHA }),
+    )
+    .await?;
+
+    // After deploy: both drop bad answers to 2/40 (5%), but support-bot spikes p99 to 2,000ms!
+    for i in 0..40_i64 {
+        let at = deployed_at + Duration::hours(2) + Duration::minutes(i * 10);
+        h.llm_answer_span(
+            h.service_id,
+            at,
+            &format!("ok-post-{i}"),
+            "gpt-4o",
+            "chat",
+            520,
+            i < 2,
+            0.02,
+            400,
+        )
+        .await?;
+        h.llm_answer_span(
+            slow_service,
+            at,
+            &format!("slow-post-{i}"),
+            "gpt-4o",
+            "chat",
+            2_000,
+            i < 2,
+            0.02,
+            400,
+        )
+        .await?;
+    }
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (2, 0), "{report:?}");
+
+    let row_ok = h.fix_row(fix_ok).await?;
+    assert_eq!(
+        row_ok.production_status.as_deref(),
+        Some("Verified"),
+        "{row_ok:?}"
+    );
+    assert_eq!(h.insight_status(insight_ok).await?, "Resolved");
+    assert_eq!(
+        row_ok.baseline.unwrap_or_default()["llmQuality"]["kind"],
+        json!("BadAnswerRate")
+    );
+
+    let row_slow = h.fix_row(fix_slow).await?;
+    assert_eq!(
+        row_slow.production_status.as_deref(),
+        Some("Regressed"),
+        "{row_slow:?}"
+    );
+    let slow_summary = row_slow.production_summary.unwrap_or_default();
+    assert!(
+        slow_summary.contains("p99 latency"),
+        "expected p99 latency guardrail in summary: {slow_summary}"
+    );
+    assert_eq!(h.insight_status(insight_slow).await?, "ActionRequired");
+    Ok(())
+}
+
+/// Tests `FixLlmQuality` (`taskContext.llmQualityFix`) for a tool loop (verified when loops drop
+/// to 0%), and `LlmCostRegression` (regressed when cost drops 60% by breaking answer quality).
+#[tokio::test]
+async fn an_llm_tool_loop_fix_is_verified_and_cost_fix_regresses_when_quality_drops() -> TestResult
+{
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let cost_service = h.extra_service("billing-ai").await?;
+    let now = Utc::now();
+    let merged_ago = Duration::hours(36);
+    let merged_at = now - merged_ago;
+    let deployed_at = merged_at + Duration::hours(1);
+
+    // Fix 1: FixLlmQuality with taskContext.llmQualityFix for repeated tool loops.
+    let loop_insight = h
+        .insight(
+            "LlmToolLoop",
+            json!({
+                "llmToolLoop": {
+                    "serviceId": h.service_id.to_string(),
+                    "serviceName": "checkout",
+                    "loopedToolName": "search_docs",
+                }
+            }),
+        )
+        .await?;
+    let loop_run = h
+        .run_with_context(
+            "FixLlmQuality",
+            Some(loop_insight),
+            json!({
+                "llmQualityFix": {
+                    "privacyRedacted": true,
+                    "primaryFailureMode": "tool_loop",
+                    "request": "Add loop guard around search_docs tool calls",
+                    "serviceId": h.service_id.to_string(),
+                    "serviceName": "checkout",
+                    "primaryInsightId": loop_insight.to_string(),
+                    "insightIds": [loop_insight.to_string()],
+                    "clusters": [{
+                        "clusterId": "c1",
+                        "failureMode": "tool_loop",
+                        "insightType": "LlmToolLoop",
+                        "loopedToolName": "search_docs",
+                        "toolLoopMode": "repeated_tool",
+                    }],
+                }
+            }),
+        )
+        .await?;
+    let fix_loop = h
+        .merged_fix(
+            Some(loop_run),
+            merged_ago,
+            Some("LlmQuality"),
+            Some(FIX_SHA),
+        )
+        .await?;
+
+    // Fix 2: CodeRequest from LlmCostRegression insight.
+    let cost_insight = h
+        .insight(
+            "LlmCostRegression",
+            json!({
+                "llmCostRegression": {
+                    "serviceId": cost_service.to_string(),
+                    "serviceName": "billing-ai",
+                    "model": "gpt-4o",
+                    "operationName": "chat",
+                }
+            }),
+        )
+        .await?;
+    let fix_cost = h
+        .merged_fix(
+            Some(h.run("CodeRequest", None, Some(cost_insight)).await?),
+            merged_ago,
+            Some("LlmQuality"),
+            Some(FIX_SHA),
+        )
+        .await?;
+
+    // Pre-merge tool loops: 15 conversations, 10 of them repeat search_docs 5 times with identical args.
+    for conv in 0..15_i64 {
+        let base = merged_at - Duration::hours(2) - Duration::minutes(conv * 15);
+        let conv_id = format!("loop-pre-{conv}");
+        h.llm_answer_span(
+            h.service_id,
+            base,
+            &conv_id,
+            "gpt-4o",
+            "chat",
+            300,
+            false,
+            0.01,
+            200,
+        )
+        .await?;
+        let repeats = if conv < 10 { 5 } else { 1 };
+        for step in 0..repeats {
+            h.llm_tool_span(
+                h.service_id,
+                base + Duration::seconds(step + 1),
+                &conv_id,
+                "search_docs",
+                r#"{"query":"pricing"}"#,
+            )
+            .await?;
+        }
+    }
+
+    // Pre-merge cost: 40 calls at $0.10/call, 1 bad answer (2.5%).
+    for i in 0..40_i64 {
+        let at = merged_at - Duration::hours(2) - Duration::minutes(i * 10);
+        h.llm_answer_span(
+            cost_service,
+            at,
+            &format!("cost-pre-{i}"),
+            "gpt-4o",
+            "chat",
+            400,
+            i == 0,
+            0.10,
+            1_000,
+        )
+        .await?;
+    }
+
+    h.change(
+        deployed_at,
+        Some(h.service_id),
+        json!({ "vcs.ref.head.revision": FIX_SHA }),
+    )
+    .await?;
+    h.change(
+        deployed_at,
+        Some(cost_service),
+        json!({ "vcs.ref.head.revision": FIX_SHA }),
+    )
+    .await?;
+
+    // Post-deploy tool loops: 15 conversations, 0 repeated loops (1 tool call each).
+    for conv in 0..15_i64 {
+        let base = deployed_at + Duration::hours(2) + Duration::minutes(conv * 15);
+        let conv_id = format!("loop-post-{conv}");
+        h.llm_answer_span(
+            h.service_id,
+            base,
+            &conv_id,
+            "gpt-4o",
+            "chat",
+            300,
+            false,
+            0.01,
+            200,
+        )
+        .await?;
+        h.llm_tool_span(
+            h.service_id,
+            base + Duration::seconds(1),
+            &conv_id,
+            "search_docs",
+            r#"{"query":"pricing"}"#,
+        )
+        .await?;
+    }
+
+    // Post-deploy cost: 40 calls at $0.04/call (60% cheaper!), BUT 8 bad answers (20% -> quality guardrail trips!).
+    for i in 0..40_i64 {
+        let at = deployed_at + Duration::hours(2) + Duration::minutes(i * 10);
+        h.llm_answer_span(
+            cost_service,
+            at,
+            &format!("cost-post-{i}"),
+            "gpt-4o",
+            "chat",
+            400,
+            i < 8,
+            0.04,
+            400,
+        )
+        .await?;
+    }
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (2, 0), "{report:?}");
+
+    let row_loop = h.fix_row(fix_loop).await?;
+    assert_eq!(
+        row_loop.production_status.as_deref(),
+        Some("Verified"),
+        "{row_loop:?}"
+    );
+    assert_eq!(h.insight_status(loop_insight).await?, "Resolved");
+
+    let row_cost = h.fix_row(fix_cost).await?;
+    assert_eq!(
+        row_cost.production_status.as_deref(),
+        Some("Regressed"),
+        "{row_cost:?}"
+    );
+    let cost_summary = row_cost.production_summary.unwrap_or_default();
+    assert!(
+        cost_summary.contains("bad-answer rate"),
+        "expected quality guardrail in cost fix summary: {cost_summary}"
+    );
+    assert_eq!(h.insight_status(cost_insight).await?, "ActionRequired");
+    Ok(())
+}
+
+/// Fail-closed privacy guard: when `LlmObservabilityConnection` restricts a company tool's
+/// conversations for the service, automated post-deploy `LlmQuality` verification skips it as
+/// `Unverifiable` without reading or resolving the insight.
+#[tokio::test]
+async fn an_llm_quality_fix_skips_services_with_restricted_conversations() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    sqlx::query(
+        r#"INSERT INTO "LlmObservabilityConnection"
+               ("_id", "version", "projectId", "name", "provider", "secrets", "serviceId", "conversationReaders")
+           VALUES ($1, 1, $2, 'Claude Enterprise', 'claude-enterprise', '{}', $3, 'owners')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(h.project_id)
+    .bind(h.service_id)
+    .execute(&h.pool)
+    .await?;
+
+    let insight = h
+        .insight(
+            "LlmBadAnswerSpike",
+            json!({
+                "llmBadAnswer": {
+                    "serviceId": h.service_id.to_string(),
+                    "serviceName": "checkout",
+                    "model": "claude-sonnet-4-5",
+                }
+            }),
+        )
+        .await?;
+    let fix_id = h
+        .merged_fix(
+            Some(h.run("CodeRequest", None, Some(insight)).await?),
+            Duration::hours(36),
+            Some("LlmQuality"),
+            Some(FIX_SHA),
+        )
+        .await?;
+
+    let report = h.verify(&h.verifier()).await?;
+    assert_eq!((report.checked, report.failed), (1, 0), "{report:?}");
+    let row = h.fix_row(fix_id).await?;
+    assert_eq!(row.production_status.as_deref(), Some("Unverifiable"));
+    assert_eq!(
+        row.production_summary.as_deref(),
+        Some("This service's AI conversations are restricted, so automated post-deploy LLM quality verification was skipped.")
+    );
+    assert_eq!(h.insight_status(insight).await?, "FixOpened");
     Ok(())
 }

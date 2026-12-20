@@ -64,6 +64,7 @@ pub mod cloud_live_read;
 pub mod code_connect;
 pub mod code_fix;
 pub mod code_host_commits;
+pub mod code_reads;
 pub mod code_task;
 pub mod code_webhooks;
 mod command_switches;
@@ -83,6 +84,7 @@ pub mod insight_triage;
 pub mod insights_api;
 pub mod investigation;
 pub mod investigation_card;
+pub mod investigation_coverage;
 pub(crate) mod investigation_engine;
 pub mod investigation_fix;
 pub mod investigation_grading;
@@ -112,6 +114,7 @@ pub mod redaction;
 pub(crate) mod redaction_readings;
 pub mod rejected_parameter;
 pub mod remediation;
+pub mod resource_telemetry;
 pub mod run_attempts;
 pub mod run_limits;
 pub mod run_queue;
@@ -128,6 +131,7 @@ pub mod telemetry_ai;
 pub mod telemetry_read_scope;
 pub mod tokens;
 pub(crate) mod tool_frame;
+pub mod tool_serialize;
 pub mod toolbox;
 pub mod unified_approval;
 pub mod usage;
@@ -178,12 +182,14 @@ pub use governance::{
     GovernanceError, LlmLogEntry, LlmLogStatus, LlmLogStore, PagedToolOutput, ProjectBillingState,
     ReadAudience, ToolOutputPage, ToolOutputPager, AI_ALERT_INVESTIGATION_FEATURE,
     AI_AUTO_RECHARGE_FAILED_MESSAGE, AI_BALANCE_INSUFFICIENT_MESSAGE, AI_CODE_FIX_FEATURE,
-    AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_DATA_SECURITY_DATA_TYPE_DRAFT_FEATURE,
+    AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_DATA_SECURITY_AUDIT_EVIDENCE_FEATURE,
+    AI_DATA_SECURITY_DATA_TYPE_DESCRIBE_FEATURE, AI_DATA_SECURITY_DATA_TYPE_DRAFT_FEATURE,
     AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
     AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_REQUEST_FEATURE,
     AI_DATA_SECURITY_FIELD_SUGGESTION_FEATURE, AI_DATA_SECURITY_FINDING_VERDICTS_FEATURE,
-    AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE, AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE,
-    AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE, AI_DATA_SECURITY_RECORD_DRAFT_FEATURE,
+    AI_DATA_SECURITY_IMPACT_ASSESSMENT_FEATURE, AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE,
+    AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE, AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE,
+    AI_DATA_SECURITY_RECORD_DRAFT_FEATURE, AI_DATA_SECURITY_RECORD_DRAFT_REQUEST_FEATURE,
     AI_DATA_SECURITY_SCRUB_RULES_FEATURE, AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
     AI_DETECTION_RULE_DRAFT_FEATURE, AI_DISABLED_MESSAGE, AI_INCIDENT_CALL_SUMMARY_FEATURE,
     AI_INCIDENT_INVESTIGATION_FEATURE, AI_INSIGHT_TRIAGE_FEATURE, AI_INVESTIGATION_GRADING_FEATURE,

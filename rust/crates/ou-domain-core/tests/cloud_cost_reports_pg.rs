@@ -1318,3 +1318,117 @@ async fn the_preview_and_a_copy_are_read_as_the_person_asking() -> TestResult {
     assert_eq!(w.outbox.count(), 1);
     Ok(())
 }
+
+/// #14600: A role limited to labels previews a cost report with only the costs of the accounts
+/// carrying those labels.
+#[tokio::test]
+async fn a_label_limited_role_previews_the_costs_of_accounts_carrying_its_labels() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let now = Utc::now();
+    let w = world(&pool, &clickhouse, now).await?;
+
+    // Label the existing Prod account ($40 this week, $30 before), and add a second account
+    // without the label ($100 this week) that must stay hidden from the prod-labelled role.
+    let prod_label = Uuid::new_v4();
+    let staging_account = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'prod', 'prod', '#111111', NOW(), NOW())"#,
+    )
+    .bind(prod_label)
+    .bind(w.project)
+    .execute(&pool)
+    .await?;
+    let prod_account: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "CloudAccount" WHERE "projectId" = $1 AND "name" = 'Prod'"#,
+    )
+    .bind(w.project)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "CloudAccountLabel" ("cloudAccountId", "labelId") VALUES ($1, $2)"#)
+        .bind(prod_account)
+        .bind(prod_label)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudAccount" ("_id", "version", "projectId", "name", "accountId", "provider", "costSummary", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Staging', '222222222222', 'aws', $3, NOW(), NOW())"#,
+    )
+    .bind(staging_account)
+    .bind(w.project)
+    .bind(json!({"currency": "USD", "monthToDate": 100}))
+    .execute(&pool)
+    .await?;
+    let (week, _) = weeks_of(now);
+    let extra = format!(
+        "{}\n",
+        cost_row(
+            w.project,
+            staging_account,
+            week.start + Duration::days(1),
+            S3,
+            100.0
+        )
+    );
+    clickhouse
+        .insert_json_each_row_bytes("CloudCostV1", extra.as_bytes())
+        .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new(SIGNING));
+    resolver.add_project(ProjectAuthState {
+        project_id: w.project.to_string(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let scoped_user = Uuid::new_v4();
+    resolver.set_user_global_permissions(
+        scoped_user.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![w.project.to_string()],
+            global_permissions: Vec::new(),
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        scoped_user.to_string(),
+        w.project.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission {
+                permission: "CloudViewer".to_string(),
+                label_ids: vec![prod_label.to_string()],
+                is_block_permission: false,
+                scope: Some(PermissionScope::Labels),
+                team_id: None,
+                team_name: None,
+            }],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let token = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: scoped_user.to_string(),
+        session_id: None,
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let auth = format!("Bearer {token}");
+
+    let router = routes(Arc::new(ReportRoutesState {
+        auth: resolver,
+        reader: ReportReader::new(
+            pool.clone(),
+            clickhouse.clone(),
+            "https://oneuptime.example.com/dashboard",
+        ),
+        mail: Arc::clone(&w.mail),
+        products: Arc::new(ServerProducts::new(Arc::clone(&w.service), "", false)),
+    }));
+    let preview = format!("/cloud-cost-report/{}/preview", w.report);
+    let (status, content) = post(&router, &preview, &auth, w.project).await?;
+    assert_eq!(status, StatusCode::OK, "{content}");
+    assert_eq!(content["section"]["total"], 40.0, "{content}");
+    assert_eq!(content["section"]["previousTotal"], 30.0, "{content}");
+    Ok(())
+}

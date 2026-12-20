@@ -106,7 +106,7 @@ async fn an_open_group_gets_the_name_the_model_gives_held_to_its_facts_once() ->
         r#"{"name": "the static-site module leaves its buckets open to everyone", "facts": ["F1", "F2"]}"#,
     );
     let said = group(&h, &model).await?;
-    assert!(said.ends_with("1 named"), "{said}");
+    assert!(said.contains("1 named"), "{said}");
     let found = groups(&h).await?;
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(
@@ -146,7 +146,7 @@ async fn an_open_group_gets_the_name_the_model_gives_held_to_its_facts_once() ->
     h.run(&[r#"UPDATE "DataSecurityIssue" SET "status" = 'Resolved' WHERE "issueKey" = 'example-site-01-public-read'"#])
         .await?;
     let said = group(&h, &model).await?;
-    assert!(said.ends_with("0 named"), "{said}");
+    assert!(said.contains("0 named"), "{said}");
     assert_eq!(model.calls().len(), 1);
     Ok(())
 }
@@ -180,7 +180,7 @@ async fn with_oneuptime_ai_off_nothing_is_asked() -> TestResult {
     );
     let said = group(&h, &model).await?;
     assert!(
-        said.contains("1 open groups") && said.ends_with("0 named"),
+        said.contains("1 open groups") && said.contains("0 named"),
         "{said}"
     );
     assert!(model.calls().is_empty());

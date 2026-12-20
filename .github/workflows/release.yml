@@ -4012,6 +4012,12 @@ jobs:
             arch: arm64
             bin_name: oneuptime-agent
             native_smoke: "true"
+          - target: x86_64-unknown-freebsd
+            runner: ubuntu-latest
+            os: freebsd
+            arch: amd64
+            bin_name: oneuptime-agent
+            native_smoke: "false"
           - target: x86_64-pc-windows-msvc
             runner: windows-latest
             os: windows
@@ -4048,8 +4054,53 @@ jobs:
             ${{ runner.os }}-${{ matrix.target }}-agent-
 
       - name: Install musl toolchain (Linux)
-        if: runner.os == 'Linux'
+        if: matrix.os == 'linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Install FreeBSD cross-compilation toolchain and sysroot
+        if: matrix.target == 'x86_64-unknown-freebsd'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends clang lld llvm xz-utils
+          sysroot="$RUNNER_TEMP/freebsd-sysroot"
+          mkdir -p "$sysroot"
+          curl -fsSL "https://download.freebsd.org/releases/amd64/14.4-RELEASE/base.txz" -o "$RUNNER_TEMP/base.txz"
+          echo "769f60a6eea2938ad6b7943cfbcc17dfaf7d1f7ba59a32b869a00349302df853  $RUNNER_TEMP/base.txz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/base.txz" -C "$sysroot" ./usr/include ./usr/lib ./lib
+          rm -f "$RUNNER_TEMP/base.txz"
+          python3 - "$sysroot" <<'PY'
+          import os, sys
+          root = sys.argv[1]
+          for base, _, files in os.walk(os.path.join(root, "usr", "lib")):
+              for name in files:
+                  path = os.path.join(base, name)
+                  if os.path.islink(path):
+                      target = os.readlink(path)
+                      if target.startswith("/"):
+                          rel = os.path.relpath(os.path.join(root, target.lstrip("/")), base)
+                          os.unlink(path)
+                          os.symlink(rel, path)
+          PY
+          wrapper="$RUNNER_TEMP/freebsd-cc.sh"
+          cat >"$wrapper" <<EOF
+          #!/bin/sh
+          exec clang --target=x86_64-unknown-freebsd14.4 --sysroot="$sysroot" -fuse-ld=lld "\$@"
+          EOF
+          chmod 0755 "$wrapper"
+          cxx_wrapper="$RUNNER_TEMP/freebsd-cxx.sh"
+          cat >"$cxx_wrapper" <<EOF
+          #!/bin/sh
+          exec clang++ --target=x86_64-unknown-freebsd14.4 --sysroot="$sysroot" -fuse-ld=lld "\$@"
+          EOF
+          chmod 0755 "$cxx_wrapper"
+          {
+            echo "CC_x86_64_unknown_freebsd=$wrapper"
+            echo "CXX_x86_64_unknown_freebsd=$cxx_wrapper"
+            echo "AR_x86_64_unknown_freebsd=llvm-ar"
+            echo "CARGO_TARGET_X86_64_UNKNOWN_FREEBSD_LINKER=$wrapper"
+          } >> "$GITHUB_ENV"
 
       - name: Build native oneuptime-agent binary
         working-directory: rust

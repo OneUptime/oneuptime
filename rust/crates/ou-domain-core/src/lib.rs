@@ -50,6 +50,7 @@ pub mod network_rules;
 pub mod network_site_assignment;
 pub mod network_site_rollup;
 pub mod not_served;
+pub mod openstack_across_products;
 pub mod openstack_notice_writer;
 pub mod openstack_notices;
 pub mod openstack_reach;

@@ -726,6 +726,7 @@ async fn postgres_stats(pool: Option<&PgPool>) -> Value {
 
 async fn clickhouse_stats(
     client: Option<&ClickHouseClient>,
+    pool: Option<&PgPool>,
     cluster_name: &str,
     now: DateTime<Utc>,
 ) -> Value {
@@ -853,6 +854,15 @@ async fn clickhouse_stats(
             total_sum += total_in_bytes;
             free_sum += free_in_bytes;
         }
+        // Each disk's forecast and its last 30 days (#12799, #15614).
+        crate::clickhouse_growth::add_clickhouse_disk_outlooks(
+            client,
+            cluster_name,
+            pool,
+            &mut nodes,
+            now,
+        )
+        .await;
         result["diskTotalInBytes"] = if nodes.is_empty() {
             Value::Null
         } else {
@@ -1305,7 +1315,7 @@ pub async fn components(state: &AdminState, now: DateTime<Utc>) -> Value {
 
     let (pg, ch_stats, redis, queues) = tokio::join!(
         postgres_stats(pool),
-        clickhouse_stats(ch, cluster, now),
+        clickhouse_stats(ch, pool, cluster, now),
         redis_stats(valkey),
         queue_stats(pool, now),
     );

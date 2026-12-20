@@ -578,5 +578,95 @@ async fn a_maintenance_event_on_a_zone_writes_down_one_notice_a_project() -> Tes
         lines,
         vec!["**OpenStack project notices:**\n\n- Will tell web: 1 recipient.\n- Will not tell 1 project: Notices Off.\n- Will not tell 1 project: Project Gone.".to_string()]
     );
+
+    // OpenStackMaintenanceReach.nameInFeed also writes a ScheduledMaintenanceUpdated (Indigo 500)
+    // feed item saying what the event affects, with project & domain markers.
+    let reach_feed: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "feedInfoInMarkdown", "displayColor"
+           FROM "ScheduledMaintenanceFeed"
+           WHERE "scheduledMaintenanceId" = $1::uuid
+             AND "scheduledMaintenanceFeedEventType" = 'ScheduledMaintenanceUpdated'
+           ORDER BY "createdAt""#,
+    )
+    .bind(&maintenance_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(reach_feed.len(), 1, "{reach_feed:?}");
+    assert_eq!(reach_feed[0].1, "#6366f1");
+    assert!(
+        reach_feed[0]
+            .0
+            .contains("**What this affects:** 5 instances in 3 projects."),
+        "{}",
+        reach_feed[0].0
+    );
+    assert!(
+        reach_feed[0]
+            .0
+            .contains("web: 2 instances (OpenStack project `p1`, OpenStack domain `d1`)"),
+        "{}",
+        reach_feed[0].0
+    );
+    assert!(
+        reach_feed[0]
+            .0
+            .contains("batch: 1 instance (OpenStack project `p2`, OpenStack domain `d1`)"),
+        "{}",
+        reach_feed[0].0
+    );
+
+    // A maintenance event on an empty hypervisor writes the explicit empty-parts sentence.
+    resource(
+        &pool,
+        &cloud,
+        "Hypervisor",
+        "RegionOne/compute-empty",
+        json!({ "name": "compute-empty", "hypervisor": "compute-empty", "zone": "empty-zone", "status": "up" }),
+    )
+    .await?;
+    let mut empty_data = Map::new();
+    empty_data.insert("projectId".to_string(), json!(cloud.project_id.to_string()));
+    empty_data.insert("title".to_string(), json!("Patch compute-empty"));
+    empty_data.insert(
+        "currentScheduledMaintenanceStateId".to_string(),
+        json!(cloud.scheduled.to_string()),
+    );
+    empty_data.insert("startsAt".to_string(), json!(starts.to_rfc3339()));
+    empty_data.insert("endsAt".to_string(), json!(ends.to_rfc3339()));
+    empty_data.insert(
+        "openStackParts".to_string(),
+        json!([{
+            "openStackCloudId": cloud.id.to_string(),
+            "kind": "Hypervisor",
+            "name": "compute-empty",
+            "regionName": "RegionOne",
+        }]),
+    );
+    let empty_created = service
+        .create_with(table, CreateBy::new(empty_data, InteractionProps::root()))
+        .await?;
+    let empty_id = empty_created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("the empty maintenance id")?;
+    let empty_reach_feed: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "feedInfoInMarkdown", "displayColor"
+           FROM "ScheduledMaintenanceFeed"
+           WHERE "scheduledMaintenanceId" = $1::uuid
+             AND "scheduledMaintenanceFeedEventType" = 'ScheduledMaintenanceUpdated'
+           ORDER BY "createdAt""#,
+    )
+    .bind(empty_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        empty_reach_feed,
+        vec![(
+            "**What this affects:** OpenStack holds nothing of any project on these parts now."
+                .to_string(),
+            "#6366f1".to_string(),
+        )]
+    );
     Ok(())
 }

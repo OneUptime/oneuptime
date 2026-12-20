@@ -17,11 +17,11 @@
 //! Once the lock is given back, every detection recorded - opened, joined or repeated - is
 //! screened by the project's automatic response policies first, before its playbooks start: a
 //! policy acts as the detection is made ([`crate::security_automatic_response::decide::screen`]).
-//!
-//! Not here yet: OneUptime AI's triage of a new case (Node's `SecurityCaseTriage`, which the AI
-//! triage route of this server refuses too).
+//! Newly opened non-setup-test cases are also queued for automatic OneUptime AI triage when the
+//! project has AI triage enabled ([`crate::security_case_triage::triage_new_case`]).
 
 use crate::security_automatic_response::decide::{screen, RecordedDetection};
+use crate::security_case_triage::triage_new_case;
 use crate::security_case_values::CaseValues;
 use crate::security_data_hooks::common::table;
 use crate::security_data_hooks::security_case_feed::{
@@ -38,6 +38,7 @@ use crate::security_signals::{
     worse_severity,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_ai::ProjectLlm;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_db_pg::{CreateBy, InteractionProps, PgRow, PgService};
 use ou_markdown::FeedMarkdown;
@@ -118,6 +119,8 @@ pub struct SecurityDetectionSignal {
     pub firing_key: Option<String>,
     /// The names the same firing had before (#11130).
     pub former_firing_keys: Vec<String>,
+    /// True for a setup-test detection, which sends nothing outside OneUptime (skips AI triage).
+    pub is_setup_test: bool,
 }
 
 /// What [`record_detections`] did (`SecurityCaseIngestResult`).
@@ -175,6 +178,17 @@ pub async fn record_detections(
     deps: &ExecutorDeps,
     signals: Vec<SecurityDetectionSignal>,
 ) -> SecurityCaseIngestResult {
+    record_detections_with_ai(deps, None, signals).await
+}
+
+/// Records `signals` as detections of cases and queues automatic OneUptime AI triage for newly
+/// opened non-setup-test cases using `project_llm` (or direct DB provider/limit checks when
+/// `None`).
+pub async fn record_detections_with_ai(
+    deps: &ExecutorDeps,
+    project_llm: Option<&dyn ProjectLlm>,
+    signals: Vec<SecurityDetectionSignal>,
+) -> SecurityCaseIngestResult {
     let mut by_project: BTreeMap<Uuid, Vec<SecurityDetectionSignal>> = BTreeMap::new();
     for signal in signals {
         by_project
@@ -184,7 +198,8 @@ pub async fn record_detections(
     }
     let mut result = SecurityCaseIngestResult::default();
     for (project_id, project_signals) in by_project {
-        let project = record_project_detections(deps, project_id, project_signals).await;
+        let project =
+            record_project_detections(deps, project_llm, project_id, project_signals).await;
         result.cases_opened += project.cases_opened;
         result.detections_added += project.detections_added;
         result.detections_repeated += project.detections_repeated;
@@ -193,17 +208,19 @@ pub async fn record_detections(
     result
 }
 
-/// A playbook launch to do once the project's lock is given back.
+/// A playbook launch (and optional AI triage) to run once the project's lock is given back.
 #[derive(Debug, Clone)]
 struct Launch {
     case_id: Uuid,
     trigger: &'static str,
     source: String,
     detection_rule_id: Option<Uuid>,
+    triage_with_ai: bool,
 }
 
 async fn record_project_detections(
     deps: &ExecutorDeps,
+    project_llm: Option<&dyn ProjectLlm>,
     project_id: Uuid,
     signals: Vec<SecurityDetectionSignal>,
 ) -> SecurityCaseIngestResult {
@@ -230,7 +247,7 @@ async fn record_project_detections(
     }
     // Automatic response first: a policy acts as the detection is made (never fails).
     screen(deps, project_id, &recorded).await;
-    // Playbooks start once the lock is given back, as Node starts them.
+    // Playbooks and AI triage start once the lock is given back, as Node starts them.
     for launch in launches {
         launch_playbooks_for_case(
             &deps.service,
@@ -241,6 +258,9 @@ async fn record_project_detections(
             Some((&launch.source, launch.detection_rule_id)),
         )
         .await;
+        if launch.triage_with_ai {
+            let _ = triage_new_case(&deps.pool, project_llm, project_id, launch.case_id).await;
+        }
     }
     result
 }
@@ -497,6 +517,7 @@ async fn record_signal(
             trigger: TRIGGER_DETECTION_ADDED,
             source: signal.source.clone(),
             detection_rule_id: signal.detection_rule_id,
+            triage_with_ai: false,
         });
         return Ok(());
     }
@@ -514,6 +535,7 @@ async fn record_signal(
         trigger: TRIGGER_CASE_OPENED,
         source: signal.source.clone(),
         detection_rule_id: signal.detection_rule_id,
+        triage_with_ai: !signal.is_setup_test,
     });
     Ok(())
 }
@@ -532,7 +554,7 @@ fn recorded_detection(
         detection_rule_id: signal.detection_rule_id,
         mitre_techniques: normalize_mitre_ids(&signal.mitre_techniques, MitreIdKind::Technique),
         group_value: signal.group_value.clone(),
-        is_setup_test: false,
+        is_setup_test: signal.is_setup_test,
     }
 }
 

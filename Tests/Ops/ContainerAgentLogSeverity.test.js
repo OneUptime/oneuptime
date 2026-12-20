@@ -1423,6 +1423,38 @@ describe("issue #10972: what the chain as shipped in 17.0.0 did", () => {
   });
 });
 
+describe("issue #14348: Docker Compose stderr corpus never escalates benign logs into Error", () => {
+  const composeCases = CASES.filter((entry) => {
+    return entry.name.startsWith("#14348 ");
+  });
+
+  test("pins the Docker Compose benign stderr corpus across all four agent configs", () => {
+    expect(composeCases).toHaveLength(12);
+    for (const [source, operators] of CONFIGS.entries()) {
+      for (const entry of composeCases) {
+        const result = classify(operators, entry.body, entry.stream);
+
+        expect([source, entry.name, result.severity]).not.toEqual([
+          source,
+          entry.name,
+          "Error",
+        ]);
+        expect([source, entry.name, result.severity]).not.toEqual([
+          source,
+          entry.name,
+          "Fatal",
+        ]);
+        expect([source, entry.name, result.reader, result.severity]).toEqual([
+          source,
+          entry.name,
+          entry.reader,
+          entry.severity,
+        ]);
+      }
+    }
+  });
+});
+
 describe("the severity chain is identical everywhere it ships", () => {
   /*
    * Three agent images and a Helm ConfigMap carry this chain. They were written

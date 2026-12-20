@@ -12,6 +12,7 @@
 //!   it for them. The record it was asked about is not found when they may not read it.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
 
 use ou_db_pg::{find_table, DbError, HeldPermissions, InteractionProps, PgService, RbacEngine};
 use serde_json::{json, Map, Value};
@@ -73,6 +74,8 @@ const RESOURCE_KINDS: &[(&str, &str)] = &[
     ("CloudResource", "CloudResource"),
     ("NetworkDevice", "NetworkDevice"),
     ("StorageArray", "StorageArray"),
+    ("ServerlessFunction", "ServerlessFunction"),
+    ("IoTFleet", "IoTFleet"),
 ];
 
 /// The tables `query_telemetry_resources` reads (`RESOURCE_DESCRIPTORS`).
@@ -91,6 +94,8 @@ const RESOURCE_TABLES: &[&str] = &[
     "CloudResource",
     "NetworkDevice",
     "StorageArray",
+    "ServerlessFunction",
+    "IoTFleet",
 ];
 
 /// Who may run a tool (Node's `requiredPermissions`, or its `getRequiredPermissionGroups`).
@@ -104,6 +109,8 @@ enum Reads {
     AnyOf(&'static [&'static str]),
     /// Whoever may read the telemetry the arguments' `signal` names: metrics, logs or traces.
     Signal,
+    /// Whoever may read the parent infrastructure table named by `args["resourceType"]`.
+    ResourceType,
 }
 
 /// What of a tool's answer is the project's records, held to what the viewer may read.
@@ -140,8 +147,6 @@ enum Records {
 enum NotFound {
     /// This sentence, `{id}` the record's id, as Node's tool answered (`dataForLlm`).
     Sentence(&'static str),
-    /// The answer's field is null, and no longer counted.
-    Field(&'static str),
 }
 
 /// How one or more tools are held to what the viewer may read.
@@ -263,7 +268,7 @@ static HOLDINGS: &[Holding] = &[
     ),
     telemetry(
         &["query_resource_telemetry"],
-        &[Reads::Signal],
+        &[Reads::ResourceType, Reads::Signal],
         &["MetricItemV3", "LogItemV3", "SpanItemV3"],
     ),
     telemetry(
@@ -469,19 +474,12 @@ static HOLDINGS: &[Holding] = &[
     rows_of(
         &["find_code_for_exception"],
         &[Reads::AnyTable(&["TelemetryException", "CodeRepository"])],
-        &[
-            Records::Asked {
-                args: &["exceptionId", "id"],
-                table: "TelemetryException",
-                not_found: NotFound::Field("exception"),
-            },
-            Records::List("repositories", "CodeRepository"),
-        ],
+        &[],
     ),
     rows_of(
         &["search_code", "read_code_file"],
         &[Reads::Table("CodeRepository")],
-        &[Records::List("repositories", "CodeRepository")],
+        &[],
     ),
     // The Builder's components and a draft's check: nothing of the project's here.
     rows_of(
@@ -548,6 +546,17 @@ impl Reads {
             }
             Self::AnyOf(permissions) => opens(held, permissions, None),
             Self::Signal => table_opens(signal_table(args)),
+            Self::ResourceType => match args
+                .get("resourceType")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .and_then(crate::resource_telemetry::find_resource_kind)
+            {
+                Some(kind) => table_opens(kind.table),
+                // Let `resource_telemetry::execute` reject missing/unknown `resourceType` before
+                // touching any datastore.
+                None => true,
+            },
         }
     }
 }
@@ -561,7 +570,7 @@ fn sees_everything(props: &InteractionProps) -> bool {
 /// or why it is not loaded, in the words the viewer is told.
 pub(crate) async fn run_for_viewer(
     state: &AiState,
-    service: &PgService,
+    service: &Arc<PgService>,
     pool: &PgPool,
     viewer: &InteractionProps,
     project: Uuid,
@@ -581,6 +590,9 @@ pub(crate) async fn run_for_viewer(
     if let Some(read) = read_incidents_for_viewer(service, viewer, project, tool_name, args).await {
         return read;
     }
+    if let Some(read) = read_code_for_viewer(viewer, project, tool_name, args).await {
+        return read;
+    }
 
     let mut executor = PgClickHouseToolExecutor::new(
         pool.clone(),
@@ -594,6 +606,11 @@ pub(crate) async fn run_for_viewer(
             shared_report_of: None,
         },
     );
+    if !sees_everything(viewer) {
+        let mut scoped_viewer = viewer.clone();
+        scoped_viewer.tenant_id = Some(project.to_string());
+        executor = executor.with_viewer_resource_access(Arc::clone(service), scoped_viewer);
+    }
     if !holding.telemetry.is_empty() && !sees_everything(viewer) {
         executor = executor
             .with_telemetry_scopes(telemetry_scopes(state, viewer, holding.telemetry).await?);
@@ -609,6 +626,20 @@ pub(crate) async fn run_for_viewer(
         return Ok(outcome);
     }
     hold_records(service, viewer, holding.records, args, outcome).await
+}
+
+/// Connected code reads (`find_code_for_exception`, `search_code`, `read_code_file`), read as
+/// the viewer themselves through `PgService` so only repositories and exceptions they may read
+/// are opened. `None` for any other tool.
+async fn read_code_for_viewer(
+    viewer: &InteractionProps,
+    project: Uuid,
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Option<Result<ToolExecutionOutcome, String>> {
+    let mut props = viewer.clone();
+    props.tenant_id = Some(project.to_string());
+    crate::code_reads::run(None, project, &props, tool_name, args).await
 }
 
 /// `who_is_told` and `get_setup_health`, read by the incidents domain as the viewer, as Node ran
@@ -849,12 +880,6 @@ async fn hold_records(
                             error_message: None,
                         });
                     }
-                    NotFound::Field(field) => {
-                        if answer.get(field).is_some_and(|value| !value.is_null()) {
-                            answer.insert(field.to_string(), Value::Null);
-                            left_out += 1;
-                        }
-                    }
                 }
             }
         }
@@ -933,6 +958,7 @@ mod tests {
                     Reads::Table(table) => vec![table],
                     Reads::AnyTable(tables) => tables.to_vec(),
                     Reads::AnyOf(_) | Reads::Signal => Vec::new(),
+                    Reads::ResourceType => RESOURCE_TABLES.to_vec(),
                 };
                 for table in tables {
                     assert!(read_permissions_of(table).is_some(), "{table}");

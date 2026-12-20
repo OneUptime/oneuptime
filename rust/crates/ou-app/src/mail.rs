@@ -8,6 +8,7 @@ use std::sync::Arc;
 use ou_auth::account_mail::AccountMailer;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::{AppConfig, EnvSource};
+use ou_db_pg::PgService;
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
 use ou_notifications::email_settings::{
     read_server_email_environment, ServerEmailEnvironmentReading,
@@ -39,11 +40,11 @@ pub fn server_email_environment(env: &EnvSource) -> ServerEmailEnvironmentReadin
 /// Builds Node's `MailService` over PostgreSQL (`PgEmailStore`) and the live
 /// mail transports (`ProviderMailTransports`), caching SMTP/Graph OAuth tokens
 /// in `cache` (Valkey in HA mode, or [`LocalCacheBackend`] in single-node mode).
-pub fn mail_service(
-    config: &AppConfig,
+pub fn mail_service_from_parts(
     env: &EnvSource,
-    database: &AppDatabase,
+    pg_service: Arc<PgService>,
     cache: Option<Arc<dyn CacheBackend>>,
+    public_base_url: &str,
 ) -> MailService {
     let billing_enabled = crate::billing_enabled(env);
     let mut warnings = Vec::new();
@@ -58,7 +59,7 @@ pub fn mail_service(
     }
     let cache: Arc<dyn CacheBackend> =
         cache.unwrap_or_else(|| Arc::new(LocalCacheBackend::new(LOCAL_OAUTH_CACHE_CAPACITY)));
-    let store = Arc::new(PgEmailStore::new(database.service()));
+    let store = Arc::new(PgEmailStore::new(pg_service));
     let transports = Arc::new(ProviderMailTransports::new(
         cache,
         EgressPolicy::new(block_private),
@@ -69,7 +70,7 @@ pub fn mail_service(
         server_support_email: None,
         year: None,
     };
-    let admin_dashboard_url = format!("{}/admin", config.base_url());
+    let admin_dashboard_url = format!("{public_base_url}/admin");
     MailService::new(
         store,
         transports,
@@ -77,6 +78,18 @@ pub fn mail_service(
         render_settings,
         admin_dashboard_url,
     )
+}
+
+/// Builds Node's `MailService` over PostgreSQL (`PgEmailStore`) and the live
+/// mail transports (`ProviderMailTransports`), caching SMTP/Graph OAuth tokens
+/// in `cache` (Valkey in HA mode, or [`LocalCacheBackend`] in single-node mode).
+pub fn mail_service(
+    config: &AppConfig,
+    env: &EnvSource,
+    database: &AppDatabase,
+    cache: Option<Arc<dyn CacheBackend>>,
+) -> MailService {
+    mail_service_from_parts(env, database.service(), cache, &config.base_url())
 }
 
 /// Builds the real [`AccountMailer`] (`NotificationAccountMailer`) delivering

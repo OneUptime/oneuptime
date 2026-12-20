@@ -8,8 +8,15 @@ use std::sync::Arc;
 use crate::support::{composition, Services, TestResult};
 use ou_ai::agentic::ObservabilityToolExecutor;
 use ou_ai::toolbox::{PgClickHouseToolExecutor, ToolCallerContext, TOOL_CREATES_NOT_WIRED_MESSAGE};
+use ou_base_api::InMemoryAuthResolver;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{InteractionProps, UserPermission, UserTenantAccessPermission, UserType};
+use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
+use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
+use ou_domain_incidents::state::{
+    IncidentsDomainState, IncidentsSharedParts, ReferenceAiDraftProvider,
+    ReferenceTranscriptProvider, SystemClock, UndeliveredNotificationDispatcher,
+};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -275,6 +282,299 @@ async fn the_ai_setup_tools_create_through_the_service_so_every_create_hook_runs
         )
         .await?,
         0
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_remaining_setup_actions_run_end_to_end_with_all_domain_hooks() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let composition = composition(&services, &[]).await?;
+    let service = composition.database.service();
+    let pool = composition.datastores.postgres.clone();
+
+    let owner = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "email", "slug", "isEmailVerified", "createdAt", "updatedAt", "version")
+           VALUES ($1, 'owner2@ai-tools.test', $2, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(owner)
+    .bind(format!("usr-{}", owner.simple()))
+    .execute(&pool)
+    .await?;
+    let as_owner = InteractionProps {
+        user_id: Some(owner.to_string()),
+        ..InteractionProps::root()
+    };
+    let project = service
+        .create(
+            find_table("Project").ok_or("the Project table")?,
+            object(json!({ "name": "Setup Parity Co", "createdByUserId": owner.to_string() })),
+            &as_owner,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let project_id = Uuid::parse_str(
+        &project
+            .get("_id")
+            .and_then(ou_db_pg::relation_id::read)
+            .ok_or("the project's id")?,
+    )?;
+    let project_text = project_id.to_string();
+
+    let mut as_person = InteractionProps::root();
+    as_person.is_root = false;
+    as_person.user_type = UserType::User;
+    as_person.user_id = Some(owner.to_string());
+    as_person.tenant_id = Some(project_text.clone());
+    as_person.user_tenant_access_permission = HashMap::from([(
+        project_text.clone(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    )]);
+    let incidents_state = IncidentsDomainState::new(
+        Arc::new(InMemoryAuthResolver::new("ai-tool-creates-secret")),
+        Arc::new(PgIncidentsStore::new(pool.clone())),
+        Arc::new(PgOnCallStore::new(
+            pool.clone(),
+            "ai-tool-creates-secret",
+            None,
+        )),
+        Arc::new(ReferenceAiDraftProvider),
+        Arc::new(ReferenceTranscriptProvider::default()),
+        Arc::new(UndeliveredNotificationDispatcher),
+        "ai-tool-creates-secret",
+        Arc::new(SystemClock),
+        IncidentsSharedParts {
+            cache: composition.datastores.cache_backend(),
+            atomic_cache: composition.datastores.atomic_cache(),
+            audit_log: composition.database.emitters().audit,
+        },
+    );
+    incidents_state.set_record_service(Arc::clone(&service));
+    let tools = PgClickHouseToolExecutor::new(pool.clone(), None, caller(project_id, owner, true))
+        .with_record_writer(Arc::clone(&service), as_person.clone())
+        .with_incidents_tool_reader(Arc::new(IncidentsAiToolReader::new(incidents_state)));
+    let run = |tool: &'static str, args: Value| {
+        let tools = tools.clone();
+        let project_text = project_text.clone();
+        async move {
+            tools
+                .execute_observability_tool(&project_text, tool, &object(args))
+                .await
+        }
+    };
+
+    // 1. invite_people: TeamMemberHooks creates placeholder User + pending TeamMember on Members.
+    let outcome = run("invite_people", json!({ "emails": ["ana@ai-tools.test"] })).await?;
+    assert!(outcome.success, "{outcome:?}");
+    let ana_id: Uuid = sqlx::query_scalar(
+        r#"SELECT u."_id" FROM "User" u
+             JOIN "TeamMember" tm ON tm."userId" = u."_id"
+            WHERE tm."projectId" = $1 AND u."email" = 'ana@ai-tools.test' AND tm."deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+
+    // 2. set_up_paging: PolicyHooks creates Level 1 + catch-all incident/alert rules, and
+    //    set_up_paging adds Level 2 for invited ana@ai-tools.test + sets repeatTimes.
+    let outcome = run(
+        "set_up_paging",
+        json!({
+            "includeMe": true,
+            "escalateTo": ["ana@ai-tools.test"],
+            "afterMinutes": 10,
+            "repeatTimes": 2
+        }),
+    )
+    .await?;
+    assert!(outcome.success, "{outcome:?}");
+    let policy_row = sqlx::query(
+        r#"SELECT "_id", "name", "repeatPolicyIfNoOneAcknowledges", "repeatPolicyIfNoOneAcknowledgesNoOfTimes"
+             FROM "OnCallDutyPolicy"
+            WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let policy_id: Uuid = policy_row.try_get("_id")?;
+    let policy_name: String = policy_row.try_get("name")?;
+    assert_eq!(
+        policy_row.try_get::<Option<bool>, _>("repeatPolicyIfNoOneAcknowledges")?,
+        Some(true)
+    );
+    assert_eq!(
+        policy_row.try_get::<Option<i32>, _>("repeatPolicyIfNoOneAcknowledgesNoOfTimes")?,
+        Some(2)
+    );
+    // Both escalation rules exist (Level 1 with owner + 10 min wait, Level 2 with ana).
+    let level_count = count(
+        &pool,
+        r#"SELECT COUNT(*) FROM "OnCallDutyPolicyEscalationRule"
+            WHERE "onCallDutyPolicyId" = $1 AND "deletedAt" IS NULL"#,
+        policy_id,
+    )
+    .await?;
+    assert_eq!(level_count, 2);
+    let level2_ana: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "OnCallDutyPolicyEscalationRuleUser" u
+             JOIN "OnCallDutyPolicyEscalationRule" r ON r."_id" = u."onCallDutyPolicyEscalationRuleId"
+            WHERE r."onCallDutyPolicyId" = $1 AND r."order" = 2 AND u."userId" = $2 AND u."deletedAt" IS NULL"#,
+    )
+    .bind(policy_id)
+    .bind(ana_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(level2_ana, 1);
+    // Both catch-all IncidentOnCallRule and AlertOnCallRule were created by PolicyHooks.
+    assert_eq!(
+        count(
+            &pool,
+            r#"SELECT COUNT(*) FROM "IncidentOnCallRuleOnCallDutyPolicy"
+                WHERE "onCallDutyPolicyId" = $1"#,
+            policy_id,
+        )
+        .await?,
+        1
+    );
+    assert_eq!(
+        count(
+            &pool,
+            r#"SELECT COUNT(*) FROM "AlertOnCallRuleOnCallDutyPolicy"
+                WHERE "onCallDutyPolicyId" = $1"#,
+            policy_id,
+        )
+        .await?,
+        1
+    );
+
+    // 3. add_to_on_call_policy: adds a team to Level 1.
+    let sre_team = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", version, "projectId", name, slug)
+           VALUES ($1, 1, $2, 'SRE', $3)"#,
+    )
+    .bind(sre_team)
+    .bind(project_id)
+    .bind(format!("sre-{}", sre_team.simple()))
+    .execute(&pool)
+    .await?;
+    let outcome = run(
+        "add_to_on_call_policy",
+        json!({ "policy": policy_name, "teams": ["SRE"] }),
+    )
+    .await?;
+    assert!(outcome.success, "{outcome:?}");
+    let team_links: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "OnCallDutyPolicyEscalationRuleTeam" t
+             JOIN "OnCallDutyPolicyEscalationRule" r ON r."_id" = t."onCallDutyPolicyEscalationRuleId"
+            WHERE r."onCallDutyPolicyId" = $1 AND t."teamId" = $2 AND t."deletedAt" IS NULL"#,
+    )
+    .bind(policy_id)
+    .bind(sre_team)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(team_links, 1);
+
+    // 4. set_how_to_reach_me: saves verified email ladder for owner.
+    sqlx::query(
+        r#"INSERT INTO "UserEmail" ("_id", version, "projectId", "userId", email, "isVerified", "isAddedByAdmin", "verificationCode", "verificationFailedAttempts")
+           VALUES ($1, 1, $2, $3, 'owner2@ai-tools.test', TRUE, FALSE, '000000', 0)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(owner)
+    .execute(&pool)
+    .await?;
+    let outcome = run(
+        "set_how_to_reach_me",
+        json!({ "steps": [{ "by": "email", "afterMinutes": 0 }] }),
+    )
+    .await?;
+    assert!(outcome.success, "{outcome:?}");
+    assert!(
+        count(
+            &pool,
+            r#"SELECT COUNT(*) FROM "UserNotificationRule"
+                WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            project_id,
+        )
+        .await?
+            >= 4
+    );
+
+    // 5. apply_setup_health_fix: enables SMS notifications on the project.
+    sqlx::query(r#"UPDATE "Project" SET "enableSmsNotifications" = FALSE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let outcome = run(
+        "apply_setup_health_fix",
+        json!({ "fix": "turn_on_channel", "channel": "sms" }),
+    )
+    .await?;
+    assert!(outcome.success, "{outcome:?}");
+    let sms_enabled: bool =
+        sqlx::query_scalar(r#"SELECT "enableSmsNotifications" FROM "Project" WHERE "_id" = $1"#)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(sms_enabled);
+
+    // 6. Create monitor + status page, then add_monitors_to_status_page, then who_is_told.
+    let outcome = run(
+        "set_up_website_monitoring",
+        json!({ "address": "https://checkout.ai-tools.test" }),
+    )
+    .await?;
+    assert!(outcome.success, "{outcome:?}");
+    let page_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" ("_id", version, "projectId", name, slug)
+           VALUES ($1, 1, $2, 'Public Status', $3)"#,
+    )
+    .bind(page_id)
+    .bind(project_id)
+    .bind(format!("public-status-{}", page_id.simple()))
+    .execute(&pool)
+    .await?;
+    let outcome = run(
+        "add_monitors_to_status_page",
+        json!({
+            "statusPage": "Public Status",
+            "monitors": ["checkout.ai-tools.test"]
+        }),
+    )
+    .await?;
+    assert!(outcome.success, "{outcome:?}");
+    assert_eq!(
+        count(
+            &pool,
+            r#"SELECT COUNT(*) FROM "StatusPageResource"
+                WHERE "statusPageId" = $1 AND "deletedAt" IS NULL"#,
+            page_id,
+        )
+        .await?,
+        1
+    );
+
+    // 7. who_is_told runs through the real ou-domain-incidents reader installed by composition!
+    let outcome = run(
+        "who_is_told",
+        json!({ "monitor": "checkout.ai-tools.test" }),
+    )
+    .await?;
+    assert!(outcome.success, "{outcome:?}");
+    assert!(
+        outcome.text.contains(&policy_name),
+        "who_is_told should trace to the newly created policy {policy_name:?}: {}",
+        outcome.text
     );
     Ok(())
 }

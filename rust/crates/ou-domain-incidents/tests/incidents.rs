@@ -1079,7 +1079,9 @@ async fn subscriber_audience_is_for_callers_who_may_post_about_the_incident() ->
         .await?;
     assert_refused(&answer, StatusCode::UNPROCESSABLE_ENTITY, "You do not have permission to see who this incident's status page notifications would reach. You need one of these permissions: Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Create Incident, Edit Incident, Create Incident Public Note.");
 
-    let poster = w.sign_in(MEMBER, &["CreateIncidentPublicNote"])?;
+    // A caller with CreateIncidentPublicNote + ReadProjectIncident cannot see a private incident
+    // they do not own (404), and cannot read StatusPage (hiddenStatusPageCount counts it).
+    let poster = w.sign_in(MEMBER, &["CreateIncidentPublicNote", "ReadProjectIncident"])?;
     let answer = w.post(uri, &poster, json!({ "incidentId": INC_1 })).await?;
     assert_refused(&answer, StatusCode::NOT_FOUND, "Incident not found");
     let answer = w
@@ -1099,17 +1101,32 @@ async fn subscriber_audience_is_for_callers_who_may_post_about_the_incident() ->
         "One or more of these status pages were not found in this project.",
     );
 
+    // Without StatusPage read permission, the page is counted in hiddenStatusPageCount, never named.
     let (status, body) = w
         .post(uri, &poster, json!({ "monitorIds": [MON_1] }))
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["totalSubscribers"], 6);
-    assert_eq!(body["statusPages"][0]["statusPageId"], SP_1);
+    assert_eq!(body["hasMonitors"], true);
+    assert_eq!(body["isScoped"], false);
+    assert_eq!(body["isHiddenFromStatusPages"], false);
+    assert_eq!(body["statusPages"], json!([]));
+    assert_eq!(body["hiddenStatusPageCount"], 1);
+
+    // ProjectOwner sees the private incident's audience with isHiddenFromStatusPages = true and
+    // per-channel subscriberCounts.
     let (status, body) = w
         .post(uri, &w.owner()?, json!({ "incidentId": INC_1 }))
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["emailSubscribers"], 3);
+    assert_eq!(body["hasMonitors"], true);
+    assert_eq!(body["isScoped"], false);
+    assert_eq!(body["isHiddenFromStatusPages"], true);
+    assert_eq!(body["hiddenStatusPageCount"], 0);
+    assert_eq!(body["statusPages"][0]["statusPageId"], SP_1);
+    assert_eq!(
+        body["statusPages"][0]["subscriberCounts"],
+        json!({ "email": 3, "sms": 2, "slack": 0, "microsoftTeams": 0, "webhook": 1 })
+    );
     Ok(())
 }
 
@@ -3419,27 +3436,48 @@ async fn subscriber_audience_reads_ids_as_node_does() -> TestResult {
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["totalSubscribers"], 6);
+    assert_eq!(
+        body,
+        json!({
+            "hasMonitors": true,
+            "isScoped": false,
+            "isHiddenFromStatusPages": false,
+            "statusPages": [{
+                "statusPageId": SP_1,
+                "name": "Acme Status",
+                "subscriberCounts": { "email": 3, "sms": 2, "slack": 0, "microsoftTeams": 0, "webhook": 1 }
+            }],
+            "hiddenStatusPageCount": 0,
+            "excludedStatusPages": [],
+            "selectedStatusPagesNotListingMonitors": []
+        })
+    );
     Ok(())
 }
 
 /// `IncidentAPI.parseSubscriberAudienceRequest`: an incident, or a draft's monitors and
-/// status pages, never both and never neither; lists of at most 100 IDs. An incident reaches
-/// its own status pages and its monitors' (a Retry of its 'created' notification leaves out
-/// the pages told on creation, only for a real `true`); a page with notifications off is
-/// listed but tells nobody.
+/// status pages, never both and never neither; lists of at most 1000 IDs. A scoped incident
+/// reaches only pages that both list its monitors and are in its scope; a Retry of its 'created'
+/// notification excludes pages told on creation (only for a real `true`) with reason
+/// `AlreadyNotified`; a page with notifications off is excluded with `NotificationsOff`; and a
+/// picked page listing none of its monitors is named in `selectedStatusPagesNotListingMonitors`.
 async fn subscriber_audience_counts_who_the_pages_tell() -> TestResult {
     let w = World::new().await?;
-    w.put_status_page(status_page(SP_1, PROJ, (3, 2, 1)))
-        .await?;
+    let mut sp1 = status_page(SP_1, PROJ, (3, 2, 1));
+    sp1.name = "Alpha Status".to_string();
+    w.put_status_page(sp1).await?;
+    let mut sp2 = status_page(SP_2, PROJ, (1, 0, 0));
+    sp2.name = "Beta Unlinked".to_string();
+    w.put_status_page(sp2).await?;
     let mut quiet = status_page(SP_3, PROJ, (4, 0, 0));
+    quiet.name = "Gamma Quiet".to_string();
     quiet.enable_notifications = false;
     w.put_status_page(quiet).await?;
     w.store
-        .upsert_monitor(monitor(MON_1, PROJ, &[SP_3]))
+        .upsert_monitor(monitor(MON_1, PROJ, &[SP_1, SP_3]))
         .await?;
     let mut inc = incident(INC_1);
-    inc.status_page_ids = vec![SP_1.to_string()];
+    inc.status_page_ids = vec![SP_1.to_string(), SP_2.to_string(), SP_3.to_string()];
     inc.monitor_ids = vec![MON_1.to_string(), MON_2.to_string()];
     inc.status_pages_notified_on_creation = vec![SP_1.to_string()];
     w.store.upsert_incident(inc).await?;
@@ -3468,7 +3506,7 @@ async fn subscriber_audience_counts_who_the_pages_tell() -> TestResult {
             "Send incidentId, or monitorIds and statusPageIds.",
         );
     }
-    let too_many: Vec<String> = (0..101)
+    let too_many: Vec<String> = (0..1001)
         .map(|i| format!("81111111-1111-4111-8111-{i:012}"))
         .collect();
     for (body, message) in [
@@ -3478,7 +3516,7 @@ async fn subscriber_audience_counts_who_the_pages_tell() -> TestResult {
         ),
         (
             json!({ "monitorIds": too_many }),
-            "monitorIds can list at most 100 IDs.",
+            "monitorIds can list at most 1000 IDs.",
         ),
         (
             json!({ "statusPageIds": [5] }),
@@ -3500,10 +3538,9 @@ async fn subscriber_audience_counts_who_the_pages_tell() -> TestResult {
         .await?;
     assert_refused(&answer, StatusCode::NOT_FOUND, "Incident not found");
 
-    let page = |id: &str, on: bool, count: usize| json!({ "statusPageId": id, "name": "Acme Status", "enableNotifications": on, "subscriberCount": count });
     let mut told = Vec::new();
     for exclude in [json!(false), json!("yes"), json!(true)] {
-        let (status, mut body) = w
+        let (status, body) = w
             .post(
                 uri,
                 &owner,
@@ -3511,21 +3548,54 @@ async fn subscriber_audience_counts_who_the_pages_tell() -> TestResult {
             )
             .await?;
         assert_eq!(status, StatusCode::OK);
-        if let Some(pages) = body["statusPages"].as_array_mut() {
-            pages.sort_by(|a, b| a["statusPageId"].as_str().cmp(&b["statusPageId"].as_str()));
-        }
         told.push(body);
     }
-    let everyone = json!({ "totalSubscribers": 6, "emailSubscribers": 3, "smsSubscribers": 2, "webhookSubscribers": 1, "statusPages": [page(SP_1, true, 6), page(SP_3, false, 4)] });
-    assert_eq!(
-        told,
-        vec![
-            everyone.clone(),
-            everyone,
-            json!({ "totalSubscribers": 0, "emailSubscribers": 0, "smsSubscribers": 0, "webhookSubscribers": 0, "statusPages": [page(SP_3, false, 4)] })
-        ]
-    );
+    let before_retry = json!({
+        "hasMonitors": true,
+        "isScoped": true,
+        "isHiddenFromStatusPages": false,
+        "statusPages": [{
+            "statusPageId": SP_1,
+            "name": "Alpha Status",
+            "subscriberCounts": { "email": 3, "sms": 2, "slack": 0, "microsoftTeams": 0, "webhook": 1 }
+        }],
+        "hiddenStatusPageCount": 0,
+        "excludedStatusPages": [{
+            "statusPageId": SP_3,
+            "name": "Gamma Quiet",
+            "reason": "NotificationsOff"
+        }],
+        "selectedStatusPagesNotListingMonitors": [{
+            "statusPageId": SP_2,
+            "name": "Beta Unlinked"
+        }]
+    });
+    let on_retry = json!({
+        "hasMonitors": true,
+        "isScoped": true,
+        "isHiddenFromStatusPages": false,
+        "statusPages": [],
+        "hiddenStatusPageCount": 0,
+        "excludedStatusPages": [
+            {
+                "statusPageId": SP_1,
+                "name": "Alpha Status",
+                "reason": "AlreadyNotified"
+            },
+            {
+                "statusPageId": SP_3,
+                "name": "Gamma Quiet",
+                "reason": "NotificationsOff"
+            }
+        ],
+        "selectedStatusPagesNotListingMonitors": [{
+            "statusPageId": SP_2,
+            "name": "Beta Unlinked"
+        }]
+    });
+    assert_eq!(told, vec![before_retry.clone(), before_retry, on_retry]);
 
+    // Draft with monitorIds and no statusPageIds (unscoped): reaches SP_1 (notified) and SP_3 (NotificationsOff).
     let (status, body) = w
         .post(
             uri,
@@ -3534,7 +3604,52 @@ async fn subscriber_audience_counts_who_the_pages_tell() -> TestResult {
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["statusPages"], json!([page(SP_3, false, 4)]));
+    assert_eq!(
+        body,
+        json!({
+            "hasMonitors": true,
+            "isScoped": false,
+            "isHiddenFromStatusPages": false,
+            "statusPages": [{
+                "statusPageId": SP_1,
+                "name": "Alpha Status",
+                "subscriberCounts": { "email": 3, "sms": 2, "slack": 0, "microsoftTeams": 0, "webhook": 1 }
+            }],
+            "hiddenStatusPageCount": 0,
+            "excludedStatusPages": [{
+                "statusPageId": SP_3,
+                "name": "Gamma Quiet",
+                "reason": "NotificationsOff"
+            }],
+            "selectedStatusPagesNotListingMonitors": []
+        })
+    );
+
+    // Draft with NO monitors and picked status pages: every picked page is named in
+    // `selectedStatusPagesNotListingMonitors`.
+    let (status, body) = w
+        .post(
+            uri,
+            &owner,
+            json!({ "monitorIds": [], "statusPageIds": [SP_2, SP_1] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({
+            "hasMonitors": false,
+            "isScoped": true,
+            "isHiddenFromStatusPages": false,
+            "statusPages": [],
+            "hiddenStatusPageCount": 0,
+            "excludedStatusPages": [],
+            "selectedStatusPagesNotListingMonitors": [
+                { "statusPageId": SP_1, "name": "Alpha Status" },
+                { "statusPageId": SP_2, "name": "Beta Unlinked" }
+            ]
+        })
+    );
     Ok(())
 }
 
