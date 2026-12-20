@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
+use ou_domain_core::saas_analytics::PaidInvoiceInfo;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -305,6 +306,96 @@ impl StripeBillingProvider {
             status,
             message: stripe_error_message(&body_text),
         })
+    }
+
+    /// Lists paid invoices for `customer_id`, newest first (up to 20 pages of 100,
+    /// matching `BillingMarketingEvents.visitPaidInvoices`).
+    pub async fn list_paid_invoices(
+        &self,
+        customer_id: &str,
+    ) -> Result<Vec<PaidInvoiceInfo>, BillingError> {
+        let mut out = Vec::new();
+        let mut starting_after: Option<String> = None;
+        for _ in 0..20 {
+            let path = {
+                let mut query = url::form_urlencoded::Serializer::new(String::new());
+                query.append_pair("customer", customer_id);
+                query.append_pair("status", "paid");
+                query.append_pair("limit", "100");
+                if let Some(cursor) = starting_after.as_deref() {
+                    query.append_pair("starting_after", cursor);
+                }
+                format!("/invoices?{}", query.finish())
+            };
+            let body = self.get_with_429_retry(&path).await?;
+            let items = body["data"].as_array().cloned().unwrap_or_default();
+            let last_id = items
+                .last()
+                .and_then(|item| item["id"].as_str())
+                .map(ToString::to_string);
+            for item in items {
+                let id = item["id"].as_str().unwrap_or_default().to_string();
+                let amount_paid = item["amount_paid"].as_i64().unwrap_or(0);
+                let currency = item["currency"]
+                    .as_str()
+                    .unwrap_or("usd")
+                    .to_ascii_lowercase();
+                let paid_at = item["status_transitions"]["paid_at"]
+                    .as_i64()
+                    .or_else(|| item["created"].as_i64())
+                    .unwrap_or(0);
+                out.push(PaidInvoiceInfo {
+                    id,
+                    amount_paid,
+                    currency,
+                    paid_at,
+                });
+            }
+            if !body["has_more"].as_bool().unwrap_or(false) || last_id.is_none() {
+                break;
+            }
+            starting_after = last_id;
+        }
+        Ok(out)
+    }
+
+    /// Returns whether another subscription for `customer_id` carries
+    /// `metadata.replacedSubscriptionId == subscription_id` (`BillingMarketingEvents.wasReplaced`).
+    pub async fn was_subscription_replaced(
+        &self,
+        customer_id: &str,
+        subscription_id: &str,
+    ) -> Result<bool, BillingError> {
+        let mut starting_after: Option<String> = None;
+        for _ in 0..20 {
+            let path = {
+                let mut query = url::form_urlencoded::Serializer::new(String::new());
+                query.append_pair("customer", customer_id);
+                query.append_pair("status", "all");
+                query.append_pair("limit", "100");
+                if let Some(cursor) = starting_after.as_deref() {
+                    query.append_pair("starting_after", cursor);
+                }
+                format!("/subscriptions?{}", query.finish())
+            };
+            let body = self.get_with_429_retry(&path).await?;
+            let items = body["data"].as_array().cloned().unwrap_or_default();
+            let last_id = items
+                .last()
+                .and_then(|item| item["id"].as_str())
+                .map(ToString::to_string);
+            if items.iter().any(|other| {
+                other["id"].as_str() != Some(subscription_id)
+                    && other["metadata"]["replacedSubscriptionId"].as_str() == Some(subscription_id)
+            }) {
+                return Ok(true);
+            }
+            if !body["has_more"].as_bool().unwrap_or(false) || last_id.is_none() {
+                break;
+            }
+            starting_after = last_id;
+        }
+        Ok(false)
     }
 
     /// Stripe, asked as Node's provider asks it ([`StripeApi`]).

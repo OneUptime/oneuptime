@@ -34,6 +34,9 @@ use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_core::saas_analytics::{
+    BillingInvoicePaidReport, BillingSubscriptionEndedReport, SaasAnalytics,
+};
 use ou_notifications::email_address::to_email;
 use ou_notifications::email_service::{
     EmailSendOptions, MailService, OutgoingEmail, ProviderMailTransports,
@@ -570,6 +573,19 @@ pub enum BillingMarketingEvent {
 pub trait MarketingEventSink: Send + Sync + fmt::Debug {
     /// Records one marketing event.
     async fn record(&self, event: BillingMarketingEvent);
+
+    /// Reports a verified Stripe webhook event (`BillingMarketingEvents.report`).
+    async fn report_stripe_webhook(
+        &self,
+        event: &StripeWebhookEvent,
+        event_created: Option<i64>,
+        project_id: Option<Uuid>,
+    ) {
+        let _ = event_created;
+        if let Some(derived) = derive_marketing_event(event, project_id) {
+            self.record(derived).await;
+        }
+    }
 }
 
 /// Default sink logging marketing events via `tracing`.
@@ -580,6 +596,198 @@ pub struct LoggingMarketingEventSink;
 impl MarketingEventSink for LoggingMarketingEventSink {
     async fn record(&self, event: BillingMarketingEvent) {
         tracing::info!(?event, "Recorded billing marketing event");
+    }
+}
+
+/// Returns whether a `customer.subscription.updated` event just transitioned a subscription
+/// into a non-billing terminal status (`BillingMarketingEvents.hasJustStoppedBilling`).
+pub fn has_just_stopped_billing(event: &StripeWebhookEvent) -> bool {
+    let status = event.data["object"]["status"].as_str().unwrap_or_default();
+    let prev = event.data["previous_attributes"]["status"].as_str();
+    matches!(status, "unpaid" | "incomplete_expired")
+        && prev.is_some_and(|p| !matches!(p, "canceled" | "unpaid" | "incomplete_expired"))
+}
+
+fn stripe_customer_id(val: &Value) -> Option<String> {
+    val.as_str()
+        .or_else(|| val["id"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+/// Production [`MarketingEventSink`] implementing Node's `BillingMarketingEvents`:
+/// emits `server/first_payment` & `server/subscription_ended` to PostHog, queues outbound
+/// `MarketingEvent` webhooks, and sends GA4 Measurement Protocol `purchase` conversions on
+/// trial-ending first payments (`#14695`, `#15568`).
+pub struct SaasBillingMarketingSink {
+    pool: PgPool,
+    plans: SubscriptionPlans,
+    stripe: Option<Arc<StripeBillingProvider>>,
+    analytics: Arc<SaasAnalytics>,
+}
+
+impl fmt::Debug for SaasBillingMarketingSink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SaasBillingMarketingSink")
+            .field("has_stripe", &self.stripe.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SaasBillingMarketingSink {
+    /// Creates a new [`SaasBillingMarketingSink`].
+    pub fn new(
+        pool: PgPool,
+        plans: SubscriptionPlans,
+        stripe: Option<Arc<StripeBillingProvider>>,
+        analytics: Arc<SaasAnalytics>,
+    ) -> Self {
+        Self {
+            pool,
+            plans,
+            stripe,
+            analytics,
+        }
+    }
+}
+
+#[async_trait]
+impl MarketingEventSink for SaasBillingMarketingSink {
+    async fn record(&self, event: BillingMarketingEvent) {
+        tracing::info!(?event, "Recorded billing marketing event");
+    }
+
+    async fn report_stripe_webhook(
+        &self,
+        event: &StripeWebhookEvent,
+        event_created: Option<i64>,
+        _project_id: Option<Uuid>,
+    ) {
+        let obj = &event.data["object"];
+        let fallback_ts = event_created.unwrap_or_else(|| Utc::now().timestamp());
+        match event.event_type.as_str() {
+            "invoice.paid" => {
+                let (Some(invoice_id), Some(customer_id)) = (
+                    obj["id"].as_str().filter(|s| !s.is_empty()),
+                    stripe_customer_id(&obj["customer"]),
+                ) else {
+                    return;
+                };
+                let amount_paid_minor = obj["amount_paid"].as_i64().unwrap_or(0);
+                if amount_paid_minor <= 0 {
+                    return;
+                }
+                let paid_invoices = match self.stripe.as_deref() {
+                    Some(stripe) => match stripe.list_paid_invoices(&customer_id).await {
+                        Ok(list) => list,
+                        Err(err) => {
+                            tracing::error!(
+                                event_id = %event.id,
+                                error = %err,
+                                "MarketingEvent: could not read Stripe invoices for first_payment"
+                            );
+                            return;
+                        }
+                    },
+                    None => Vec::new(),
+                };
+                let paid_ts = obj["status_transitions"]["paid_at"]
+                    .as_i64()
+                    .unwrap_or(fallback_ts);
+                let paid_at = DateTime::from_timestamp(paid_ts, 0).unwrap_or_else(Utc::now);
+                let report = BillingInvoicePaidReport {
+                    invoice_id: invoice_id.to_string(),
+                    customer_id,
+                    amount_paid_minor,
+                    currency: obj["currency"].as_str().unwrap_or("usd").to_string(),
+                    billing_reason: obj["billing_reason"].as_str().map(ToString::to_string),
+                    invoice_created: obj["created"].as_i64().unwrap_or(fallback_ts),
+                    paid_at,
+                    customer_paid_invoices: paid_invoices,
+                };
+                self.analytics
+                    .report_billing_first_payment(&self.pool, &self.plans, &report)
+                    .await;
+            }
+            "customer.subscription.deleted" | "customer.subscription.updated"
+                if event.event_type == "customer.subscription.deleted"
+                    || has_just_stopped_billing(event) =>
+            {
+                let (Some(subscription_id), Some(customer_id)) = (
+                    obj["id"].as_str().filter(|s| !s.is_empty()),
+                    stripe_customer_id(&obj["customer"]),
+                ) else {
+                    return;
+                };
+                let (was_replaced, paid_invoices) = match self.stripe.as_deref() {
+                    Some(stripe) => {
+                        let replaced = match stripe
+                            .was_subscription_replaced(&customer_id, subscription_id)
+                            .await
+                        {
+                            Ok(flag) => flag,
+                            Err(err) => {
+                                tracing::error!(
+                                    event_id = %event.id,
+                                    error = %err,
+                                    "MarketingEvent: could not read Stripe subscriptions for subscription_ended"
+                                );
+                                return;
+                            }
+                        };
+                        let invoices = match stripe.list_paid_invoices(&customer_id).await {
+                            Ok(list) => list,
+                            Err(err) => {
+                                tracing::error!(
+                                    event_id = %event.id,
+                                    error = %err,
+                                    "MarketingEvent: could not read Stripe invoices for subscription_ended"
+                                );
+                                return;
+                            }
+                        };
+                        (replaced, invoices)
+                    }
+                    None => (false, Vec::new()),
+                };
+                let plan_price_ids = obj["items"]["data"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| item["price"]["id"].as_str().map(ToString::to_string))
+                    .collect();
+                let ended_ts = if event.event_type == "customer.subscription.deleted" {
+                    obj["ended_at"]
+                        .as_i64()
+                        .or_else(|| obj["canceled_at"].as_i64())
+                        .unwrap_or(fallback_ts)
+                } else {
+                    fallback_ts
+                };
+                let ended_at = DateTime::from_timestamp(ended_ts, 0).unwrap_or_else(Utc::now);
+                let trial_ends_at = obj["trial_end"]
+                    .as_i64()
+                    .and_then(|ts| DateTime::from_timestamp(ts, 0));
+                let report = BillingSubscriptionEndedReport {
+                    subscription_id: subscription_id.to_string(),
+                    customer_id,
+                    status: obj["status"].as_str().unwrap_or_default().to_string(),
+                    cancellation_reason: obj["cancellation_details"]["reason"]
+                        .as_str()
+                        .map(ToString::to_string),
+                    plan_price_ids,
+                    currency: obj["currency"].as_str().map(ToString::to_string),
+                    trial_ends_at,
+                    ended_at,
+                    was_replaced,
+                    customer_paid_invoices: paid_invoices,
+                };
+                self.analytics
+                    .report_billing_subscription_ended(&self.pool, &self.plans, &report)
+                    .await;
+            }
+            _ => {}
+        }
     }
 }
 
@@ -5118,10 +5326,15 @@ async fn pg_billing_webhook(
         None => None,
     };
 
+    let raw_created = serde_json::from_slice::<Value>(&raw_body)
+        .ok()
+        .and_then(|v| v["created"].as_i64());
+
     // Report marketing events without ever failing the webhook.
-    if let Some(marketing_event) = derive_marketing_event(&event, project_id_for_event) {
-        state.marketing_events.record(marketing_event).await;
-    }
+    state
+        .marketing_events
+        .report_stripe_webhook(&event, raw_created, project_id_for_event)
+        .await;
 
     match event.event_type.as_str() {
         t if SUBSCRIPTION_STATUS_WEBHOOK_EVENTS.contains(&t) => {
