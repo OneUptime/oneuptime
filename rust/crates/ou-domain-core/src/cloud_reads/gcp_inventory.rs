@@ -1413,6 +1413,65 @@ async fn list_assets(
     Ok((assets, false))
 }
 
+/// Every asset of one type in one project, page by page, each as its resource's own data
+/// (`GcpInventoryClient.listAssetsOfType`): a project's Compute Engine commitments
+/// (`compute.googleapis.com/Commitment`), read with the Cloud Asset Viewer role the connection
+/// already holds. `complete` is false when it stopped at its page limit.
+pub(crate) async fn list_assets_of_type(
+    clouds: &Clouds,
+    token: &str,
+    project_id: &str,
+    asset_type: &str,
+    budget: &ReadBudget,
+) -> Result<(Vec<Map<String, Value>>, bool), ReadError> {
+    let mut resources = Vec::new();
+    let mut page_token = String::new();
+    for _ in 0..MAX_PAGES {
+        let mut query = vec![
+            "contentType=RESOURCE".to_string(),
+            format!("assetTypes={}", encode(asset_type)),
+            format!("pageSize={PAGE_SIZE}"),
+        ];
+        if !page_token.is_empty() {
+            query.push(format!("pageToken={}", encode(&page_token)));
+        }
+        let url = format!(
+            "{}/projects/{}/assets?{}",
+            clouds.endpoints.gcp_asset(),
+            encode(project_id),
+            query.join("&")
+        );
+        let answer = request(
+            clouds,
+            token,
+            &url,
+            None,
+            "assets request",
+            ASSET_API,
+            budget,
+        )
+        .await?;
+        for asset in read_array(answer.get("assets")) {
+            let Some(data) = asset
+                .get("resource")
+                .and_then(|resource| resource.get("data"))
+                .and_then(Value::as_object)
+            else {
+                continue;
+            };
+            if !data.is_empty() {
+                resources.push(data.clone());
+            }
+        }
+        let next = read_text(answer.get("nextPageToken"));
+        if next.is_empty() || next == page_token {
+            return Ok((resources, true));
+        }
+        page_token = next;
+    }
+    Ok((resources, false))
+}
+
 /// What the project is called, or "" when Resource Manager does not say (`getProjectName`).
 async fn project_name(
     clouds: &Clouds,
