@@ -171,13 +171,15 @@ async fn a_forged_forwarded_for_buys_no_fresh_budget() -> TestResult {
     .await?;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 
-    // A request naming no credential shares the "none" bucket (60 on the license page).
+    // A request naming no credential shares the "none" bucket (60 on the license page);
+    // blank email exercises the LicensePage "none" bucket without triggering the tighter
+    // per-contact / per-IP email link limits (`EnterpriseLicensePageLink`, #14689).
     for _ in 0..60 {
         let (status, _) = post(
             &router,
             "/enterprise-license-page/request-link",
             &["198.51.100.10"],
-            json!({"email": "a@example.com"}),
+            json!({"email": ""}),
         )
         .await?;
         assert_eq!(status, StatusCode::OK);
@@ -186,6 +188,27 @@ async fn a_forged_forwarded_for_buys_no_fresh_budget() -> TestResult {
         &router,
         "/enterprise-license-page/request-link",
         &["198.51.100.10"],
+        json!({"email": ""}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+    // Valid email requests are additionally bounded by EnterpriseLicensePageLink (5 per contact).
+    for i in 0..5 {
+        let from = format!("198.51.100.{}", 30 + i);
+        let (status, _) = post(
+            &router,
+            "/enterprise-license-page/request-link",
+            &[from.as_str()],
+            json!({"email": "a@example.com"}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, _) = post(
+        &router,
+        "/enterprise-license-page/request-link",
+        &["198.51.100.39"],
         json!({"email": "a@example.com"}),
     )
     .await?;

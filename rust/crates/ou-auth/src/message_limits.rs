@@ -76,11 +76,15 @@ pub enum MessageKind {
     /// an invitation's link - and the verification link a sign-in to an
     /// address not verified yet sends.
     SignUpEmail,
+    /// A form's follow-up inviting another person to follow a request.
+    FormFollowUpInvite,
+    /// A fresh access link emailed for the Enterprise license page.
+    EnterpriseLicensePageLink,
 }
 
 impl MessageKind {
     /// Every kind, in Node's order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::StatusPagePasswordReset,
         Self::StatusPageMagicLink,
         Self::PrivateUserPasswordReset,
@@ -88,6 +92,8 @@ impl MessageKind {
         Self::MagicLink,
         Self::SsoSignInLinks,
         Self::SignUpEmail,
+        Self::FormFollowUpInvite,
+        Self::EnterpriseLicensePageLink,
     ];
 
     /// Its name in the keys and the log.
@@ -100,6 +106,8 @@ impl MessageKind {
             Self::MagicLink => "magic-link",
             Self::SsoSignInLinks => "sso-sign-in-links",
             Self::SignUpEmail => "sign-up-email",
+            Self::FormFollowUpInvite => "form-follow-up-invite",
+            Self::EnterpriseLicensePageLink => "enterprise-license-page-link",
         }
     }
 
@@ -114,6 +122,8 @@ impl MessageKind {
             Self::MagicLink => ("MAGIC_LINKS", 30, 10),
             Self::SsoSignInLinks => ("SSO_SIGN_IN_LINKS", 30, 5),
             Self::SignUpEmail => ("SIGN_UP_EMAILS", 60, 5),
+            Self::FormFollowUpInvite => ("FORM_FOLLOW_UP_INVITES", 60, 10),
+            Self::EnterpriseLicensePageLink => ("ENTERPRISE_LICENSE_PAGE_LINKS", 20, 5),
         }
     }
 
@@ -128,6 +138,12 @@ impl MessageKind {
             }
             Self::SignUpEmail => {
                 "Too many sign-ups from your network. Please wait a few minutes and try again."
+            }
+            Self::FormFollowUpInvite => {
+                "Too many people added from your network. Please wait a few minutes and try again."
+            }
+            Self::EnterpriseLicensePageLink => {
+                "Too many license page links asked for from your network. Please wait a few minutes and try again."
             }
         }
     }
@@ -148,6 +164,12 @@ impl MessageKind {
             }
             Self::SignUpEmail => {
                 "Too many sign-up emails asked for this email address in the last hour. Please use the link in the latest one, or try again later."
+            }
+            Self::FormFollowUpInvite => {
+                "Too many requests added this email address in the last hour. Please try again later."
+            }
+            Self::EnterpriseLicensePageLink => {
+                "Too many license page links asked for this email address in the last hour. Please use the link in the latest email, or try again later."
             }
         }
     }

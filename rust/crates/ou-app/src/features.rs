@@ -1756,7 +1756,10 @@ pub(crate) fn project_send_checks(
 ) -> ProjectSendChecks {
     ProjectSendChecks::new(
         datastores.postgres.clone(),
-        Arc::new(PgEmailStore::new(database.service())),
+        Arc::new(
+            PgEmailStore::new(database.service())
+                .with_enterprise_features(database.enterprise_features()),
+        ),
         crate::billing_enabled(env),
         MessagingCostConfig::from_settings(|key| env.get_non_empty(key)),
     )
@@ -3355,7 +3358,8 @@ fn frontend(context: &Context<'_>, builder: &mut Builder) {
     let mut host = FrontendHost::new(
         settings,
         FrontendEnvironment::new(env, context.env_names, postgres.clone())
-            .with_edition(env, context.edition),
+            .with_edition(env, context.edition)
+            .with_enterprise_features(context.database.enterprise_features()),
         FirstAccount::new(postgres, billing_enabled),
         AdminPageAccess::new(sessions, context.signing_key.clone())
             .with_session_lengths(session_lengths),
@@ -3454,10 +3458,10 @@ fn docs_site_links(context: &Context<'_>) -> Arc<dyn DocsSiteLinksReader> {
             host: context.config.host.clone(),
         },
     );
-    Arc::new(AppDocsSiteLinks::new(
-        context.edition.module().cloned(),
-        Arc::new(sessions),
-    ))
+    Arc::new(
+        AppDocsSiteLinks::new(context.edition.module().cloned(), Arc::new(sessions))
+            .with_enterprise_features(context.database.enterprise_features()),
+    )
 }
 
 fn api_reference(context: &Context<'_>, builder: &mut Builder) {

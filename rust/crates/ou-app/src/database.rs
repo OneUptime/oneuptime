@@ -31,6 +31,7 @@ use chrono::{DateTime, Utc};
 use ou_ai::code_fix::fix_production::verifier::FixProductionVerifier;
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::{ProjectLlm, ProjectLlmRelay};
+use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_billing::{
     BillingError, BillingProvider, BillingService, BillingSettings, BillingSubscription, Invoice,
@@ -78,6 +79,7 @@ use ou_notifications::operator_slack::OperatorSlackWebhooks;
 use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
+use ou_security::{CacheRateLimitStore, ClientIpResolver};
 use ou_telemetry::team_label_budget::TeamLabelBudgetHooks;
 use ou_telemetry::validation::{
     validate_drop_filter, validate_log_pipeline_processor, validate_log_scrub_rule,
@@ -1455,6 +1457,8 @@ struct HookRelays {
     /// OneUptime's own host (`HOST`) and the host status pages point their DNS at
     /// (`STATUS_PAGE_CNAME_RECORD`), which no block of a domain may touch.
     oneuptime_hosts: (String, String),
+    /// Public & team message rate limits for `TeamMember` invitations.
+    message_limits: Option<Arc<MessageLimits>>,
 }
 
 fn register_model_hooks_inner(
@@ -1485,11 +1489,12 @@ fn register_model_hooks_inner(
     ou_domain_incidents::hooks::register_model_hooks(registry, &incidents)?;
     ou_ai::hooks::register_model_hooks(registry, &deps.server_products)?;
     ou_notifications::model_hooks::register_model_hooks(registry)?;
-    ou_domain_core::hooks::register_model_hooks_with_billing(
+    ou_domain_core::hooks::register_model_hooks_with_billing_and_limits(
         registry,
         deps.permissions.clone(),
         deps.access_changes.clone(),
         project_billing,
+        relays.message_limits.clone(),
     )?;
     // A network alert policy's monitors are held to the project's plan, as Node's engine holds them.
     register_network_hooks_with_plans(registry, Arc::new(monitor_plans))?;
@@ -1764,6 +1769,7 @@ pub struct AppDatabase {
     access_changes: AccessChangeRelay,
     permissions: PermissionRefreshRelay,
     licensing: LicensingRelay,
+    enterprise_features: Arc<dyn ou_db_pg::enterprise_features::EnterpriseFeatures>,
     billing_provider: BillingProviderRelay,
     workspace_messaging: WorkspaceMessagingRelay,
     /// What counts and sends a new private user's invitation: filled once the identity routes,
@@ -1850,6 +1856,11 @@ impl AppDatabase {
         let previous_encryption_secret = env.previous_encryption_secret();
         let mut hooks = PgHookRegistry::new();
         let workflow = workflow_hook_deps(env, &datastores.postgres);
+        let message_limits = Arc::new(MessageLimits::new(
+            Arc::new(CacheRateLimitStore::new(datastores.app_cache())),
+            MessageLimitConfig::from_env(env),
+            ClientIpResolver::from_env(env),
+        ));
         let relays = HookRelays {
             ip_whitelist: env.get_non_empty("IP_WHITELIST").unwrap_or_default(),
             oneuptime_hosts: (
@@ -1857,6 +1868,7 @@ impl AppDatabase {
                 env.get_non_empty("STATUS_PAGE_CNAME_RECORD")
                     .unwrap_or_default(),
             ),
+            message_limits: Some(message_limits),
             ..HookRelays::default()
         };
         let monitor_plans = MonitorPlanCheck::from_env(env, billing_enabled);
@@ -1905,6 +1917,8 @@ impl AppDatabase {
             Arc::clone(&realtime_model_emitter) as Arc<dyn RealtimeEventEmitter>;
         let realtime_bus = Some(bus);
         let licensing = LicensingRelay::new();
+        let enterprise_features =
+            crate::licensing::server_features(module.is_some(), billing_enabled, licensing.clone());
         let edition_gate = Arc::new(AppEditionWriteGate::new(
             module.is_some(),
             licensing.clone(),
@@ -2053,6 +2067,7 @@ impl AppDatabase {
             access_changes: deps.access_changes,
             permissions: deps.permissions,
             licensing,
+            enterprise_features,
             billing_provider: billing_relay,
             workspace_messaging,
             private_user_invitations,
@@ -2173,6 +2188,15 @@ impl AppDatabase {
     /// ([`crate::licensing::LicensedFeatures`]).
     pub fn licensing(&self) -> LicensingRelay {
         self.licensing.clone()
+    }
+
+    /// Which Enterprise Edition features are currently active on this server
+    /// (`CommunityEditionFeatures` on Community Edition, [`crate::licensing::LicensedFeatures`]
+    /// reading the live license relay on Enterprise Edition, `#14825`).
+    pub fn enterprise_features(
+        &self,
+    ) -> Arc<dyn ou_db_pg::enterprise_features::EnterpriseFeatures> {
+        Arc::clone(&self.enterprise_features)
     }
 
     /// Installs the server's shared [`BillingProvider`] into the live billing
