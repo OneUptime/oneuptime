@@ -198,6 +198,15 @@ pub fn read_key(settings: &ConnectionSettings) -> Result<GcpKey, CloudError> {
     Ok(key)
 }
 
+/// Broad scope for Google Cloud APIs whose IAM role gates permissions (such as Cloud Armor +
+/// Network Security + Resource Manager `testIamPermissions`).
+pub const CLOUD_PLATFORM_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
+
+/// Returns the service account `client_email` from a GCP connection's settings.
+pub fn service_account_email(settings: &ConnectionSettings) -> Result<String, CloudError> {
+    Ok(read_key(settings)?.client_email)
+}
+
 async fn sign_in(
     clouds: &Clouds,
     settings: &ConnectionSettings,
@@ -211,6 +220,15 @@ pub async fn sign_in_with_scope(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     key: &GcpKey,
+    scope: &str,
+) -> Result<String, CloudError> {
+    sign_in_with_scope(clouds, settings, key, COMPUTE_SCOPE).await
+}
+
+async fn sign_in_with_scope(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    key: &Key,
     scope: &str,
 ) -> Result<String, CloudError> {
     let cache_key = format!(
@@ -284,6 +302,82 @@ pub async fn sign_in_with_scope(
         .unwrap_or(3600);
     clouds.keep_token(cache_key, &token, expires_in);
     Ok(token)
+}
+
+/// Sends one authenticated Google Cloud API request using the `cloud-platform` scope, retrying
+/// transient `429`/`5xx` answers.
+#[allow(clippy::too_many_arguments)]
+pub async fn request_json(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    method: Method,
+    url: &str,
+    body: Option<&Value>,
+    step: &str,
+    provider_title: &str,
+) -> Result<Value, CloudError> {
+    let key = read_key(settings)?;
+    let token = sign_in_with_scope(clouds, settings, &key, CLOUD_PLATFORM_SCOPE).await?;
+    let payload = body.map(Value::to_string);
+    let secrets: [&str; 2] = [&key.private_key, &token];
+    let safe_to_repeat = method == Method::GET;
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        let mut req = clouds
+            .http
+            .request(method.clone(), url)
+            .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(reqwest::header::ACCEPT, "application/json");
+        if let Some(payload) = &payload {
+            req = req
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(payload.clone());
+        }
+        let sent = req.send().await;
+        let response = match sent {
+            Ok(response) => response,
+            Err(error) => {
+                if safe_to_repeat && attempt < clouds.attempts {
+                    clouds.pause(attempt).await;
+                    continue;
+                }
+                return Err(CloudError::unreachable(provider_title, step, &error));
+            }
+        };
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        if (200..300).contains(&status) {
+            let parsed = if text.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({}))
+            };
+            return Ok(parsed);
+        }
+        if (status == 429 || matches!(status, 500 | 502 | 503 | 504)) && attempt < clouds.attempts {
+            clouds.pause(attempt).await;
+            continue;
+        }
+        let detail = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(Value::as_str)
+                    .map(|m| m.trim().to_string())
+            })
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| text.chars().take(500).collect());
+        return Err(CloudError::from_status(
+            scrub(
+                &format!("{provider_title} {step} failed with HTTP {status}: {detail}"),
+                &secrets,
+            ),
+            status,
+            scrub(&text, &secrets),
+        ));
+    }
 }
 
 /// The resource a change is made to, in a project the connection reads, and a token of

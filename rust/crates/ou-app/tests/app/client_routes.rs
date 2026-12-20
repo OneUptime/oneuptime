@@ -61,13 +61,6 @@ const INGRESS: &str = include_str!("../../../../../packages/Nginx/default.conf.t
 #[rustfmt::skip]
 const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14511: the Security product's routes that refuse (ou_app::not_ported).
-    ("POST", "/api/detection-rule/draft-with-ai", "#14511"),
-    ("POST", "/api/detection-rule/retrohunt", "#14511"),
-    ("POST", "/api/security-block-cloud-waf/candidates", "#14511"),
-    ("POST", "/api/security-block-cloud-waf/check-access", "#14511"),
-    ("POST", "/api/security-block-cloud-waf/{}/check", "#14511"),
-    ("POST", "/api/security-block-cloud-waf/{}/put-back", "#14511"),
-    ("POST", "/api/security-block-cloud-waf/{}/remove", "#14511"),
     ("POST", "/api/security-case-context/impact", "#14511"),
     ("POST", "/api/security-case-context/matches", "#14511"),
     ("POST", "/api/security-case-context/story", "#14511"),
@@ -79,13 +72,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-case/{}/ai-response/actions/{}/decline", "#14511"),
     ("POST", "/api/security-case/{}/ai-response/start", "#14511"),
     ("POST", "/api/security-case/{}/ai-triage/start", "#14511"),
-    ("POST", "/api/security-event/attack-campaigns", "#14511"),
-    ("POST", "/api/security-event/attack-campaigns/block", "#14511"),
-    ("POST", "/api/security-event/attack-campaigns/block-check", "#14511"),
-    ("POST", "/api/security-event/attack-campaigns/network-challenge", "#14511"),
-    ("POST", "/api/security-event/attack-campaigns/network-check", "#14511"),
-    ("POST", "/api/security-event/attack-campaigns/of-case-address", "#14511"),
-    ("POST", "/api/security-trusted-proxies/automatic", "#14511"),
     // #14516: Data Security, which refuses (ou_app::not_ported).
     ("POST", "/api/data-security-custom-data-type/draft-with-ai", "#14516"),
     ("POST", "/api/data-security-issue-group/{}/fix", "#14516"),

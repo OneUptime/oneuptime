@@ -23,12 +23,26 @@ use crate::data_security;
 use crate::discovery::{
     execute_and_report_discovery_scan, expand_scan_targets_bounded, DiscoveryRunOverrides,
 };
+use crate::host::{
+    parse_collection_job as parse_host_collection_job,
+    parse_connection_test_job as parse_host_connection_test_job, HostCollectorDeps,
+    HostCollectorRouter, HostCollectorState, HOST_PROBE_COLLECTION_CONCURRENCY,
+};
 use crate::monitors::MonitorExecutor;
 use crate::packet_capture::PacketCaptures;
 use crate::pending_work::{ProbePendingWorkFeature, ProbePendingWorkGate};
 use crate::server_busy::{
     ServerBusyTracker, WORK_DATA_OBSERVABILITY, WORK_DATA_SECURITY, WORK_DISCOVERY_SCANS,
     WORK_HOST, WORK_OPENSTACK, WORK_OPENSTACK_CHECKS, WORK_STORAGE_ARRAY, WORK_VMWARE, WORK_XCP_NG,
+};
+use crate::vmware::{
+    parse_collection_job as parse_vmware_collection_job,
+    parse_connection_test_job as parse_vmware_connection_test_job, soap::VSphereSessionCache,
+    VMwareCollector, VMwareCollectorDeps, VMWARE_PROBE_COLLECTION_CONCURRENCY,
+};
+use crate::xcp_ng::{
+    parse_collection_job, parse_connection_test_job, XcpNgCollector, XcpNgCollectorDeps,
+    XcpNgCollectorState, XCP_NG_PROBE_COLLECTION_CONCURRENCY,
 };
 use chrono::{SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
@@ -38,6 +52,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::task::JoinHandle;
 
 struct AtomicFlagGuard(Arc<AtomicBool>);
 
@@ -55,6 +70,23 @@ impl Drop for AtomicFlagGuard {
     }
 }
 
+struct RunningSetGuard {
+    set: Arc<Mutex<BTreeSet<String>>>,
+    id: String,
+}
+
+impl RunningSetGuard {
+    fn new(set: Arc<Mutex<BTreeSet<String>>>, id: String) -> Self {
+        Self { set, id }
+    }
+}
+
+impl Drop for RunningSetGuard {
+    fn drop(&mut self) {
+        self.set.lock().remove(&self.id);
+    }
+}
+
 /// Tracks in-flight auxiliary & agentless jobs across a `ProbeDaemon` instance.
 #[derive(Debug, Clone)]
 pub struct AgentlessCoordinator {
@@ -68,8 +100,20 @@ pub struct AgentlessCoordinator {
     packet_captures: PacketCaptures,
     data_security_in_progress: Arc<AtomicBool>,
     running_host_ids: Arc<Mutex<BTreeSet<String>>>,
+    running_host_test_ids: Arc<Mutex<BTreeSet<String>>>,
+    host_fetch_in_progress: Arc<AtomicBool>,
+    host_state: HostCollectorState,
+    host_tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
     running_vmware_ids: Arc<Mutex<BTreeSet<String>>>,
+    running_vmware_test_ids: Arc<Mutex<BTreeSet<String>>>,
+    vmware_fetch_in_progress: Arc<AtomicBool>,
+    vmware_sessions: VSphereSessionCache,
+    vmware_tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
     running_xcp_ng_ids: Arc<Mutex<BTreeSet<String>>>,
+    running_xcp_ng_test_ids: Arc<Mutex<BTreeSet<String>>>,
+    xcp_ng_fetch_in_progress: Arc<AtomicBool>,
+    xcp_ng_state: XcpNgCollectorState,
+    xcp_ng_tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
     running_storage_array_ids: Arc<Mutex<BTreeSet<String>>>,
     running_openstack_ids: Arc<Mutex<BTreeSet<String>>>,
     running_openstack_api_checks: Arc<Mutex<BTreeSet<String>>>,
@@ -103,8 +147,20 @@ impl AgentlessCoordinator {
             packet_captures,
             data_security_in_progress: Arc::new(AtomicBool::new(false)),
             running_host_ids: Arc::default(),
+            running_host_test_ids: Arc::default(),
+            host_fetch_in_progress: Arc::new(AtomicBool::new(false)),
+            host_state: HostCollectorState::default(),
+            host_tasks: Arc::default(),
             running_vmware_ids: Arc::default(),
+            running_vmware_test_ids: Arc::default(),
+            vmware_fetch_in_progress: Arc::new(AtomicBool::new(false)),
+            vmware_sessions: VSphereSessionCache::new(),
+            vmware_tasks: Arc::default(),
             running_xcp_ng_ids: Arc::default(),
+            running_xcp_ng_test_ids: Arc::default(),
+            xcp_ng_fetch_in_progress: Arc::new(AtomicBool::new(false)),
+            xcp_ng_state: XcpNgCollectorState::default(),
+            xcp_ng_tasks: Arc::default(),
             running_storage_array_ids: Arc::default(),
             running_openstack_ids: Arc::default(),
             running_openstack_api_checks: Arc::default(),
@@ -236,15 +292,56 @@ impl AgentlessCoordinator {
         Ok(count)
     }
 
-    /// Polls `POST /probe/host/work` and executes host collections and connection tests.
+    /// Returns the host IDs currently being collected by this coordinator.
+    pub fn running_host_ids(&self) -> Vec<String> {
+        self.running_host_ids.lock().iter().cloned().collect()
+    }
+
+    /// Awaits all currently spawned agentless host collection and connection-test tasks.
+    pub async fn wait_for_host_tasks(&self) {
+        loop {
+            let handles: Vec<JoinHandle<()>> = {
+                let mut guard = self.host_tasks.lock();
+                std::mem::take(&mut *guard)
+            };
+            if handles.is_empty() {
+                break;
+            }
+            for handle in handles {
+                let _ = handle.await;
+            }
+        }
+    }
+
+    /// Polls `POST /probe/host/work`, runs up to [`HOST_PROBE_COLLECTION_CONCURRENCY`] (16)
+    /// concurrent agentless host collections (SSH, WinRM, SNMP, Redfish) and concurrent
+    /// on-demand connection tests, and reports gzip-compressed OTLP metrics to
+    /// `POST /probe/host/collection` and test results to `POST /probe/host/test`.
     pub async fn poll_host_work_once(&self, now_ms: u64) -> Result<usize, ProbeClientError> {
+        let deps = Arc::new(HostCollectorDeps::production(
+            self.config.trusted_cas.clone(),
+        ));
+        self.poll_host_work_once_with_deps(now_ms, deps).await
+    }
+
+    /// Same as [`Self::poll_host_work_once`], with injectable protocol dependencies for tests.
+    pub async fn poll_host_work_once_with_deps(
+        &self,
+        now_ms: u64,
+        deps: Arc<HostCollectorDeps>,
+    ) -> Result<usize, ProbeClientError> {
         if !self.is_agentless_allowed() {
             return Ok(0);
         }
-        let running: Vec<String> = self.running_host_ids.lock().iter().cloned().collect();
+        let Some(fetch_guard) = AtomicFlagGuard::try_acquire(&self.host_fetch_in_progress) else {
+            tracing::debug!("Previous agentless host work request is still in flight.");
+            return Ok(0);
+        };
+        let running = self.running_host_ids();
+        let has_local_work = !running.is_empty() || !self.running_host_test_ids.lock().is_empty();
         if !self.pending_work.should_poll(
             ProbePendingWorkFeature::HostCollection,
-            !running.is_empty(),
+            has_local_work,
             None,
             now_ms,
         ) {
@@ -264,34 +361,145 @@ impl AgentlessCoordinator {
             }
             Err(err) => return Err(err),
         };
+        drop(fetch_guard);
+
+        self.host_tasks.lock().retain(|h| !h.is_finished());
 
         let collections = extract_array(&body, "collections");
         let tests = extract_array(&body, "tests");
-        let total = collections.len() + tests.len();
+        let mut started = 0usize;
 
-        for job in collections {
-            let Some(host_id) = extract_string_id(&job, &["hostId", "id"]) else {
+        for raw_job in collections {
+            let Some(job) = parse_host_collection_job(&raw_job) else {
                 continue;
             };
-            if !self.running_host_ids.lock().insert(host_id.clone()) {
-                continue;
+            {
+                let mut guard = self.running_host_ids.lock();
+                if guard.contains(&job.host_id) {
+                    continue;
+                }
+                if guard.len() >= HOST_PROBE_COLLECTION_CONCURRENCY {
+                    tracing::warn!(
+                        host_id = %job.host_id,
+                        limit = HOST_PROBE_COLLECTION_CONCURRENCY,
+                        "Agentless host collection skipped: concurrency limit already reached"
+                    );
+                    continue;
+                }
+                guard.insert(job.host_id.clone());
             }
-            let report = execute_host_collection(&job, &host_id);
-            self.running_host_ids.lock().remove(&host_id);
-            if let Err(err) = self.client.ingest_host_collection(report).await {
-                tracing::warn!(host_id, error = %err, "failed to report host collection");
-            }
+
+            let client = self.client.clone();
+            let state = self.host_state.clone();
+            let deps = Arc::clone(&deps);
+            let running_set = Arc::clone(&self.running_host_ids);
+            let handle = tokio::spawn(async move {
+                let host_id = job.host_id.clone();
+                let _running_guard = RunningSetGuard::new(running_set, host_id.clone());
+                let report = HostCollectorRouter::collect_with_deps(&job, &state, &deps).await;
+                let label = if job.host_name.is_empty() {
+                    host_id.as_str()
+                } else {
+                    job.host_name.as_str()
+                };
+                tracing::debug!(
+                    host = %label,
+                    succeeded = report.succeeded,
+                    error_code = ?report.error_code,
+                    duration_ms = report.duration_ms,
+                    "Agentless host collection finished"
+                );
+                match serde_json::to_value(&report) {
+                    Ok(payload) => match client.ingest_host_collection(payload).await {
+                        Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                            let reason = answer
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .unwrap_or("no reason given");
+                            tracing::warn!(
+                                host_id = %host_id,
+                                reason = %reason,
+                                "Agentless host collection report was not accepted"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::warn!(
+                                host_id = %host_id,
+                                error = %err,
+                                "failed to report host collection"
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!(
+                            host_id = %host_id,
+                            error = %err,
+                            "failed to serialize host collection report"
+                        );
+                    }
+                }
+            });
+            self.host_tasks.lock().push(handle);
+            started += 1;
         }
-        for job in tests {
-            let Some(test_id) = extract_string_id(&job, &["hostConnectionTestId", "id"]) else {
+
+        // Connection tests run immediately alongside scheduled collections.
+        for raw_job in tests {
+            let Some(job) = parse_host_connection_test_job(&raw_job) else {
                 continue;
             };
-            let report = execute_host_test(&job, &test_id);
-            if let Err(err) = self.client.ingest_host_test(report).await {
-                tracing::warn!(test_id, error = %err, "failed to report host test");
+            if !self
+                .running_host_test_ids
+                .lock()
+                .insert(job.host_connection_test_id.clone())
+            {
+                continue;
             }
+
+            let client = self.client.clone();
+            let deps = Arc::clone(&deps);
+            let running_tests = Arc::clone(&self.running_host_test_ids);
+            let handle = tokio::spawn(async move {
+                let test_id = job.host_connection_test_id.clone();
+                let _running_guard = RunningSetGuard::new(running_tests, test_id.clone());
+                let report = HostCollectorRouter::test_with_deps(&job, &deps).await;
+                match serde_json::to_value(&report) {
+                    Ok(payload) => match client.ingest_host_test(payload).await {
+                        Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                            let reason = answer
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .unwrap_or("no reason given");
+                            tracing::warn!(
+                                host_connection_test_id = %test_id,
+                                reason = %reason,
+                                "Agentless host connection test report was not accepted"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::warn!(
+                                test_id = %test_id,
+                                error = %err,
+                                "failed to report host test"
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!(
+                            test_id = %test_id,
+                            error = %err,
+                            "failed to serialize host test report"
+                        );
+                    }
+                }
+            });
+            self.host_tasks.lock().push(handle);
+            started += 1;
         }
-        Ok(total)
+
+        Ok(started)
     }
 
     /// Polls `POST /probe/data-observability/work`, validates environment variable names,
@@ -438,15 +646,53 @@ impl AgentlessCoordinator {
         Ok(scanned)
     }
 
-    /// Polls `POST /probe/vmware/work` and reports collections and connection tests.
+    /// Returns the IDs of VMware vCenters currently being collected in background tasks.
+    pub fn running_vmware_vcenter_ids(&self) -> Vec<String> {
+        self.running_vmware_ids.lock().iter().cloned().collect()
+    }
+
+    /// Awaits every spawned VMware collection and connection-test task (used in tests and shutdown).
+    pub async fn wait_for_vmware_tasks(&self) {
+        loop {
+            let handles: Vec<JoinHandle<()>> = {
+                let mut guard = self.vmware_tasks.lock();
+                std::mem::take(&mut *guard)
+            };
+            if handles.is_empty() {
+                break;
+            }
+            for handle in handles {
+                let _ = handle.await;
+            }
+        }
+    }
+
+    /// Polls `POST /probe/vmware/work`, spawns claimed vCenter collections (capped at
+    /// [`VMWARE_PROBE_COLLECTION_CONCURRENCY`]) and connection tests concurrently, and reports
+    /// gzip-compressed metrics to `/probe/vmware/collection` and test results to `/probe/vmware/test`
+    /// (`packages/Probe/Jobs/VMware/FetchVMwareWork.ts`).
     pub async fn poll_vmware_work_once(&self, now_ms: u64) -> Result<usize, ProbeClientError> {
+        let deps = Arc::new(VMwareCollectorDeps::production(
+            self.config.trusted_cas.clone(),
+            self.config.probe_version.clone(),
+        ));
+        self.poll_vmware_work_once_with_deps(now_ms, deps).await
+    }
+
+    /// Same as [`Self::poll_vmware_work_once`] with injectable [`VMwareCollectorDeps`] for tests.
+    pub async fn poll_vmware_work_once_with_deps(
+        &self,
+        now_ms: u64,
+        deps: Arc<VMwareCollectorDeps>,
+    ) -> Result<usize, ProbeClientError> {
         if !self.is_agentless_allowed() {
             return Ok(0);
         }
         let running: Vec<String> = self.running_vmware_ids.lock().iter().cloned().collect();
+        let has_running_tests = !self.running_vmware_test_ids.lock().is_empty();
         if !self.pending_work.should_poll(
             ProbePendingWorkFeature::VMware,
-            !running.is_empty(),
+            !running.is_empty() || has_running_tests,
             None,
             now_ms,
         ) {
@@ -455,6 +701,11 @@ impl AgentlessCoordinator {
         if self.server_busy.is_backing_off(WORK_VMWARE) {
             return Ok(0);
         }
+        let Some(_fetch_guard) = AtomicFlagGuard::try_acquire(&self.vmware_fetch_in_progress)
+        else {
+            tracing::debug!("Previous VMware work request is still in flight.");
+            return Ok(0);
+        };
         self.pending_work
             .mark_polled(ProbePendingWorkFeature::VMware, now_ms);
 
@@ -466,55 +717,186 @@ impl AgentlessCoordinator {
             }
             Err(err) => return Err(err),
         };
+        drop(_fetch_guard);
+
+        // Prune finished background task handles so the vector stays tiny.
+        self.vmware_tasks.lock().retain(|h| !h.is_finished());
+
         let collections = extract_array(&body, "collections");
         let tests = extract_array(&body, "tests");
-        let total = collections.len() + tests.len();
+        let mut started = 0usize;
 
-        for job in collections {
-            let Some(id) = extract_string_id(&job, &["vmwareVCenterId", "id"]) else {
+        for raw in collections {
+            let Some(job) = parse_vmware_collection_job(&raw) else {
                 continue;
             };
-            if !self.running_vmware_ids.lock().insert(id.clone()) {
-                continue;
+            {
+                let mut guard = self.running_vmware_ids.lock();
+                if guard.contains(&job.vmware_vcenter_id) {
+                    continue;
+                }
+                if guard.len() >= VMWARE_PROBE_COLLECTION_CONCURRENCY {
+                    tracing::warn!(
+                        vmware_vcenter_id = %job.vmware_vcenter_id,
+                        concurrency = VMWARE_PROBE_COLLECTION_CONCURRENCY,
+                        "VMware collection skipped: maximum concurrent collections already running"
+                    );
+                    continue;
+                }
+                guard.insert(job.vmware_vcenter_id.clone());
             }
-            let report = unsupported_platform_collection(
-                &job,
-                "vmwareVCenterId",
-                &id,
-                "Internal",
-                "VMware vCenter collection is not yet supported by the Rust probe.",
-            );
-            self.running_vmware_ids.lock().remove(&id);
-            if let Err(err) = self.client.ingest_vmware_collection(report).await {
-                tracing::warn!(vmware_vcenter_id = %id, error = %err, "failed to report VMware collection");
-            }
+            started += 1;
+            let client = self.client.clone();
+            let sessions = self.vmware_sessions.clone();
+            let running_set = Arc::clone(&self.running_vmware_ids);
+            let deps = Arc::clone(&deps);
+            let handle = tokio::spawn(async move {
+                let vcenter_id = job.vmware_vcenter_id.clone();
+                let vcenter_label = if job.vcenter_name.is_empty() {
+                    vcenter_id.clone()
+                } else {
+                    job.vcenter_name.clone()
+                };
+                let report = VMwareCollector::collect_with_deps(&job, &sessions, &deps).await;
+                tracing::debug!(
+                    vcenter = %vcenter_label,
+                    status = %report.status,
+                    error_code = ?report.error_code,
+                    duration_ms = report.duration_in_ms,
+                    "VMware collection finished"
+                );
+                match serde_json::to_value(&report) {
+                    Ok(payload) => match client.ingest_vmware_collection(payload).await {
+                        Ok(answer) => {
+                            if answer.get("accepted").and_then(Value::as_bool) == Some(false) {
+                                let reason = answer
+                                    .get("reason")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("no reason given");
+                                tracing::warn!(
+                                    vmware_vcenter_id = %vcenter_id,
+                                    reason,
+                                    "The collection report of vCenter was not accepted"
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                vmware_vcenter_id = %vcenter_id,
+                                error = %err,
+                                "failed to report VMware collection"
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!(
+                            vmware_vcenter_id = %vcenter_id,
+                            error = %err,
+                            "failed to serialize VMware collection report"
+                        );
+                    }
+                }
+                running_set.lock().remove(&vcenter_id);
+            });
+            self.vmware_tasks.lock().push(handle);
         }
-        for job in tests {
-            let Some(id) = extract_string_id(&job, &["vmwareConnectionTestId", "id"]) else {
+
+        // Connection tests run immediately alongside collections so dashboard users do not wait.
+        for raw in tests {
+            let Some(job) = parse_vmware_connection_test_job(&raw) else {
                 continue;
             };
-            let report = unsupported_platform_test(
-                "vmwareConnectionTestId",
-                &id,
-                "Internal",
-                "VMware vCenter connection testing is not yet supported by the Rust probe.",
-            );
-            if let Err(err) = self.client.ingest_vmware_test(report).await {
-                tracing::warn!(vmware_test_id = %id, error = %err, "failed to report VMware test");
+            if !self
+                .running_vmware_test_ids
+                .lock()
+                .insert(job.vmware_vcenter_connection_test_id.clone())
+            {
+                continue;
             }
+            started += 1;
+            let client = self.client.clone();
+            let running_tests = Arc::clone(&self.running_vmware_test_ids);
+            let deps = Arc::clone(&deps);
+            let handle = tokio::spawn(async move {
+                let test_id = job.vmware_vcenter_connection_test_id.clone();
+                let report = VMwareCollector::test_with_deps(&job, &deps).await;
+                match serde_json::to_value(&report) {
+                    Ok(payload) => {
+                        if let Err(err) = client.ingest_vmware_test(payload).await {
+                            tracing::warn!(
+                                vmware_test_id = %test_id,
+                                error = %err,
+                                "failed to report VMware test"
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            vmware_test_id = %test_id,
+                            error = %err,
+                            "failed to serialize VMware test report"
+                        );
+                    }
+                }
+                running_tests.lock().remove(&test_id);
+            });
+            self.vmware_tasks.lock().push(handle);
         }
-        Ok(total)
+
+        Ok(started)
     }
 
-    /// Polls `POST /probe/xcp-ng/work` and reports collections and connection tests.
+    /// Returns the XCP-ng connection IDs currently being collected by this coordinator.
+    pub fn running_xcp_ng_connection_ids(&self) -> Vec<String> {
+        self.running_xcp_ng_ids.lock().iter().cloned().collect()
+    }
+
+    /// Awaits all currently spawned XCP-ng collection and connection test background tasks.
+    pub async fn wait_for_xcp_ng_tasks(&self) {
+        loop {
+            let handles: Vec<JoinHandle<()>> = {
+                let mut guard = self.xcp_ng_tasks.lock();
+                std::mem::take(&mut *guard)
+            };
+            if handles.is_empty() {
+                break;
+            }
+            for handle in handles {
+                let _ = handle.await;
+            }
+        }
+    }
+
+    /// Polls `POST /probe/xcp-ng/work`, runs up to [`XCP_NG_PROBE_COLLECTION_CONCURRENCY`]
+    /// concurrent XCP-ng collections (Xen Orchestra OpenMetrics + REST events or direct XAPI
+    /// JSON-RPC + RRD) and on-demand connection tests, and posts gzip-compressed collection
+    /// reports to `POST /probe/xcp-ng/collection` and test reports to `POST /probe/xcp-ng/test`.
     pub async fn poll_xcp_ng_work_once(&self, now_ms: u64) -> Result<usize, ProbeClientError> {
+        let deps = Arc::new(XcpNgCollectorDeps::production(
+            self.config.trusted_cas.clone(),
+            self.config.probe_version.clone(),
+        ));
+        self.poll_xcp_ng_work_once_with_deps(now_ms, deps).await
+    }
+
+    /// Same as [`Self::poll_xcp_ng_work_once`], with injectable transport/DNS dependencies for tests.
+    pub async fn poll_xcp_ng_work_once_with_deps(
+        &self,
+        now_ms: u64,
+        deps: Arc<XcpNgCollectorDeps>,
+    ) -> Result<usize, ProbeClientError> {
         if !self.is_agentless_allowed() {
             return Ok(0);
         }
-        let running: Vec<String> = self.running_xcp_ng_ids.lock().iter().cloned().collect();
+        let Some(fetch_guard) = AtomicFlagGuard::try_acquire(&self.xcp_ng_fetch_in_progress) else {
+            tracing::debug!("Previous XCP-ng work request is still in flight.");
+            return Ok(0);
+        };
+        let running = self.running_xcp_ng_connection_ids();
+        let has_local_work = !running.is_empty() || !self.running_xcp_ng_test_ids.lock().is_empty();
         if !self.pending_work.should_poll(
             ProbePendingWorkFeature::XcpNg,
-            !running.is_empty(),
+            has_local_work,
             None,
             now_ms,
         ) {
@@ -534,44 +916,145 @@ impl AgentlessCoordinator {
             }
             Err(err) => return Err(err),
         };
+        drop(fetch_guard);
+
+        self.xcp_ng_tasks.lock().retain(|h| !h.is_finished());
+
         let collections = extract_array(&body, "collections");
         let tests = extract_array(&body, "tests");
-        let total = collections.len() + tests.len();
+        let mut started = 0usize;
 
-        for job in collections {
-            let Some(id) = extract_string_id(&job, &["xcpNgConnectionId", "id"]) else {
+        for raw_job in collections {
+            let Some(job) = parse_collection_job(&raw_job) else {
                 continue;
             };
-            if !self.running_xcp_ng_ids.lock().insert(id.clone()) {
-                continue;
+            {
+                let mut guard = self.running_xcp_ng_ids.lock();
+                if guard.contains(&job.xcp_ng_connection_id) {
+                    continue;
+                }
+                if guard.len() >= XCP_NG_PROBE_COLLECTION_CONCURRENCY {
+                    tracing::warn!(
+                        xcp_ng_connection_id = %job.xcp_ng_connection_id,
+                        limit = XCP_NG_PROBE_COLLECTION_CONCURRENCY,
+                        "XCP-ng collection skipped: concurrency limit already reached"
+                    );
+                    continue;
+                }
+                guard.insert(job.xcp_ng_connection_id.clone());
             }
-            let report = unsupported_platform_collection(
-                &job,
-                "xcpNgConnectionId",
-                &id,
-                "Internal",
-                "XCP-ng collection is not yet supported by the Rust probe.",
-            );
-            self.running_xcp_ng_ids.lock().remove(&id);
-            if let Err(err) = self.client.ingest_xcp_ng_collection(report).await {
-                tracing::warn!(xcp_ng_connection_id = %id, error = %err, "failed to report XCP-ng collection");
-            }
+
+            let client = self.client.clone();
+            let state = self.xcp_ng_state.clone();
+            let deps = Arc::clone(&deps);
+            let running_set = Arc::clone(&self.running_xcp_ng_ids);
+            let handle = tokio::spawn(async move {
+                let conn_id = job.xcp_ng_connection_id.clone();
+                let _running_guard = RunningSetGuard::new(running_set, conn_id.clone());
+                let report = XcpNgCollector::collect_with_deps(&job, &state, &deps).await;
+                let label = if job.connection_name.is_empty() {
+                    conn_id.as_str()
+                } else {
+                    job.connection_name.as_str()
+                };
+                tracing::debug!(
+                    connection = %label,
+                    status = %report.status,
+                    error_code = ?report.error_code,
+                    duration_in_ms = report.duration_in_ms,
+                    "XCP-ng collection finished"
+                );
+                match serde_json::to_value(&report) {
+                    Ok(payload) => match client.ingest_xcp_ng_collection(payload).await {
+                        Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                            let reason = answer
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .unwrap_or("no reason given");
+                            tracing::warn!(
+                                xcp_ng_connection_id = %conn_id,
+                                reason = %reason,
+                                "The collection report of XCP-ng connection was not accepted"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::warn!(
+                                xcp_ng_connection_id = %conn_id,
+                                error = %err,
+                                "failed to report XCP-ng collection"
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!(
+                            xcp_ng_connection_id = %conn_id,
+                            error = %err,
+                            "failed to serialize XCP-ng collection report"
+                        );
+                    }
+                }
+            });
+            self.xcp_ng_tasks.lock().push(handle);
+            started += 1;
         }
-        for job in tests {
-            let Some(id) = extract_string_id(&job, &["xcpNgConnectionTestId", "id"]) else {
+
+        // Tests are a person waiting in the dashboard: run concurrently alongside collections.
+        for raw_job in tests {
+            let Some(job) = parse_connection_test_job(&raw_job) else {
                 continue;
             };
-            let report = unsupported_platform_test(
-                "xcpNgConnectionTestId",
-                &id,
-                "Internal",
-                "XCP-ng connection testing is not yet supported by the Rust probe.",
-            );
-            if let Err(err) = self.client.ingest_xcp_ng_test(report).await {
-                tracing::warn!(xcp_ng_test_id = %id, error = %err, "failed to report XCP-ng test");
+            if !self
+                .running_xcp_ng_test_ids
+                .lock()
+                .insert(job.xcp_ng_connection_test_id.clone())
+            {
+                continue;
             }
+
+            let client = self.client.clone();
+            let deps = Arc::clone(&deps);
+            let running_tests = Arc::clone(&self.running_xcp_ng_test_ids);
+            let handle = tokio::spawn(async move {
+                let test_id = job.xcp_ng_connection_test_id.clone();
+                let _running_guard = RunningSetGuard::new(running_tests, test_id.clone());
+                let report = XcpNgCollector::test_with_deps(&job, &deps).await;
+                match serde_json::to_value(&report) {
+                    Ok(payload) => match client.ingest_xcp_ng_test(payload).await {
+                        Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                            let reason = answer
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .unwrap_or("no reason given");
+                            tracing::warn!(
+                                xcp_ng_test_id = %test_id,
+                                reason = %reason,
+                                "The XCP-ng connection test report was not accepted"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::warn!(
+                                xcp_ng_test_id = %test_id,
+                                error = %err,
+                                "failed to report XCP-ng test"
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!(
+                            xcp_ng_test_id = %test_id,
+                            error = %err,
+                            "failed to serialize XCP-ng test report"
+                        );
+                    }
+                }
+            });
+            self.xcp_ng_tasks.lock().push(handle);
+            started += 1;
         }
-        Ok(total)
+
+        Ok(started)
     }
 
     /// Polls `POST /probe/storage-array/work` and reports collections and connection tests.
@@ -811,54 +1294,6 @@ pub fn expand_scan_targets(raw: &str, max_hosts: usize) -> Vec<String> {
     expand_scan_targets_bounded(raw, max_hosts)
 }
 
-fn execute_host_collection(job: &Value, host_id: &str) -> Value {
-    let start = Instant::now();
-    let settings_version = job.get("settingsVersion").cloned().unwrap_or(json!(1));
-    let protocol = job
-        .get("protocol")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("configured protocol");
-
-    // Agentless host collectors (SSH, WinRM, Redfish, SNMP) are tracked in #14256-#14263.
-    // Never mark a host healthy or collected when no metrics were actually collected (#14427).
-    json!({
-        "hostId": host_id,
-        "settingsVersion": settings_version,
-        "succeeded": false,
-        "collectionStatus": "Failed",
-        "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        "durationMs": start.elapsed().as_millis() as u64,
-        "resourceMetrics": [],
-        "errorCode": "ProtocolError",
-        "errorMessage": format!(
-            "Agentless host collection over {protocol} is not yet supported by the Rust probe."
-        ),
-    })
-}
-
-fn execute_host_test(job: &Value, test_id: &str) -> Value {
-    let start = Instant::now();
-    let protocol = job
-        .get("protocol")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("configured protocol");
-
-    json!({
-        "hostConnectionTestId": test_id,
-        "succeeded": false,
-        "status": "Failed",
-        "durationMs": start.elapsed().as_millis() as u64,
-        "errorCode": "ProtocolError",
-        "errorMessage": format!(
-            "Agentless host connection testing over {protocol} is not yet supported by the Rust probe."
-        ),
-    })
-}
-
 #[cfg(test)]
 async fn collect_data_observability_store(
     store: &Value,
@@ -974,10 +1409,20 @@ fn extract_string_id(obj: &Value, keys: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::serve;
+    use crate::host::ssh::{SshCommandExecutor, SshExecResult};
+    use crate::host::types::HostCollectionCredentials;
+    use crate::test_support::{decode_json_body, serve};
+    use crate::vmware::tls::{
+        VSphereHttpRequest, VSphereHttpResponse, VSphereTransport, VSphereTransportError,
+    };
+    use crate::xcp_ng::http::{
+        XcpNgHttpRequest, XcpNgHttpResponse, XcpNgTransport, XcpNgTransportError,
+    };
+    use async_trait::async_trait;
     use axum::{
+        body::Bytes,
         extract::State,
-        http::{HeaderValue, StatusCode},
+        http::{header::CONTENT_ENCODING, HeaderMap, HeaderValue, StatusCode},
         response::IntoResponse,
         routing::{get, post},
         Json, Router,
@@ -986,6 +1431,7 @@ mod tests {
     use parking_lot::Mutex;
     use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection};
     use std::collections::BTreeMap;
+    use std::net::{IpAddr, Ipv4Addr};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::Notify;
     use uuid::Uuid;
@@ -1077,13 +1523,16 @@ mod tests {
             )
             .route(
                 "/probe-ingest/probe/host/collection",
-                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
-                    s.reported_routes.lock().push("host-collection".to_string());
-                    s.reported_payloads
-                        .lock()
-                        .insert("host-collection".to_string(), body);
-                    Json(json!({ "accepted": true }))
-                }),
+                post(
+                    |State(s): State<MockCp>, headers: HeaderMap, body: Bytes| async move {
+                        let parsed = decode_json_body(&headers, &body);
+                        s.reported_routes.lock().push("host-collection".to_string());
+                        s.reported_payloads
+                            .lock()
+                            .insert("host-collection".to_string(), parsed);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
             )
             .route(
                 "/probe-ingest/probe/host/test",
@@ -1142,13 +1591,16 @@ mod tests {
             )
             .route(
                 "/probe-ingest/probe/vmware/collection",
-                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
-                    s.reported_routes.lock().push("vmware-collection".to_string());
-                    s.reported_payloads
-                        .lock()
-                        .insert("vmware-collection".to_string(), body);
-                    Json(json!({ "accepted": true }))
-                }),
+                post(
+                    |State(s): State<MockCp>, headers: HeaderMap, body: Bytes| async move {
+                        let parsed = decode_json_body(&headers, &body);
+                        s.reported_routes.lock().push("vmware-collection".to_string());
+                        s.reported_payloads
+                            .lock()
+                            .insert("vmware-collection".to_string(), parsed);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
             )
             .route(
                 "/probe-ingest/probe/vmware/test",
@@ -1171,13 +1623,16 @@ mod tests {
             )
             .route(
                 "/probe-ingest/probe/xcp-ng/collection",
-                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
-                    s.reported_routes.lock().push("xcp-collection".to_string());
-                    s.reported_payloads
-                        .lock()
-                        .insert("xcp-collection".to_string(), body);
-                    Json(json!({ "accepted": true }))
-                }),
+                post(
+                    |State(s): State<MockCp>, headers: HeaderMap, body: Bytes| async move {
+                        let parsed = decode_json_body(&headers, &body);
+                        s.reported_routes.lock().push("xcp-collection".to_string());
+                        s.reported_payloads
+                            .lock()
+                            .insert("xcp-collection".to_string(), parsed);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
             )
             .route(
                 "/probe-ingest/probe/storage-array/work",
@@ -1259,6 +1714,7 @@ mod tests {
         let _ = coord.report_packet_capture_capability_once().await?;
         assert_eq!(coord.poll_discovery_scans_once(1_000).await?, 1);
         assert_eq!(coord.poll_host_work_once(1_000).await?, 2);
+        coord.wait_for_host_tasks().await;
         let search_url = target_base.clone();
         assert_eq!(
             coord
@@ -1273,7 +1729,9 @@ mod tests {
             1
         );
         assert_eq!(coord.poll_vmware_work_once(1_000).await?, 2);
+        coord.wait_for_vmware_tasks().await;
         assert_eq!(coord.poll_xcp_ng_work_once(1_000).await?, 1);
+        coord.wait_for_xcp_ng_tasks().await;
         assert_eq!(coord.poll_storage_array_work_once(1_000).await?, 1);
         assert_eq!(coord.poll_openstack_work_once(1_000).await?, 1);
         assert_eq!(coord.poll_openstack_checks_once(1_000).await?, 1);
@@ -1304,11 +1762,6 @@ mod tests {
         // checks healthy/succeeded when nothing was actually collected.
         let payloads = cp_state.reported_payloads.lock().clone();
         for route in [
-            "host-collection",
-            "host-test",
-            "vmware-collection",
-            "vmware-test",
-            "xcp-collection",
             "storage-collection",
             "openstack-collection",
             "openstack-checks",
@@ -1331,6 +1784,32 @@ mod tests {
                 "{route} must report an honest unsupported message, got: {body}"
             );
         }
+        // Host (#14259) runs the real agentless collector (failing missing Redfish credentials).
+        let host_col = payloads
+            .get("host-collection")
+            .ok_or("missing payload for host-collection")?;
+        assert_eq!(host_col["hostId"], json!("h-1"));
+        assert_eq!(host_col["succeeded"], json!(false));
+        assert_eq!(host_col["errorCode"], json!("AuthenticationFailed"));
+        let host_test = payloads
+            .get("host-test")
+            .ok_or("missing payload for host-test")?;
+        assert_eq!(host_test["hostConnectionTestId"], json!("ht-1"));
+        assert_eq!(host_test["succeeded"], json!(false));
+        assert_eq!(host_test["errorCode"], json!("AuthenticationFailed"));
+        // VMware (#14257) runs the real vCenter collector & connection tester (refusing http://).
+        let vmware_col = payloads
+            .get("vmware-collection")
+            .ok_or("missing payload for vmware-collection")?;
+        assert_eq!(vmware_col["vmwareVCenterId"], json!("vc-1"));
+        assert_eq!(vmware_col["status"], json!("Failed"));
+        assert_eq!(vmware_col["errorCode"], json!("InvalidAddress"));
+        let vmware_test = payloads
+            .get("vmware-test")
+            .ok_or("missing payload for vmware-test")?;
+        assert_eq!(vmware_test["vmwareVCenterConnectionTestId"], json!("vct-1"));
+        assert_eq!(vmware_test["status"], json!("Failed"));
+        assert_eq!(vmware_test["errorCode"], json!("InvalidAddress"));
         // Data Security (#14262) now runs a real scan and posts Node's DataSecurityProbeResultReport.
         let ds_body = payloads
             .get("data-security")
@@ -1352,6 +1831,13 @@ mod tests {
             payloads["storage-collection"]["errorCode"],
             json!("PlatformNotSupported")
         );
+        // XCP-ng (#14258) now runs the real collector and refuses non-HTTPS addresses honestly.
+        let xcp_body = payloads
+            .get("xcp-collection")
+            .ok_or("missing payload for xcp-collection")?;
+        assert_eq!(xcp_body["xcpNgConnectionId"], json!("xcp-1"));
+        assert_eq!(xcp_body["status"], json!("Failed"));
+        assert_eq!(xcp_body["errorCode"], json!("InvalidAddress"));
         Ok(())
     }
 
@@ -1971,6 +2457,713 @@ mod tests {
         );
         let serialized = serde_json::to_string(report)?;
         assert!(!serialized.contains(&pg_url));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn vmware_poll_enforces_concurrency_cap_sends_gzip_and_reports_running_ids() -> TestResult
+    {
+        #[derive(Debug)]
+        struct GatedSoapTransport {
+            entered: Arc<AtomicUsize>,
+            four_entered: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl VSphereTransport for GatedSoapTransport {
+            async fn send(
+                &self,
+                request: VSphereHttpRequest,
+            ) -> Result<VSphereHttpResponse, VSphereTransportError> {
+                if request.path == "/sdk/vimServiceVersions.xml" {
+                    let n = self.entered.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == VMWARE_PROBE_COLLECTION_CONCURRENCY {
+                        self.four_entered.notify_waiters();
+                    }
+                    // Gate collections until the second tick has observed all 4 running IDs.
+                    if request
+                        .headers
+                        .get("user-agent")
+                        .is_some_and(|ua| ua.contains("VMware collection"))
+                    {
+                        self.release.notified().await;
+                    }
+                    return Ok(VSphereHttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: r#"<namespaces version="1.0"><namespace><name>urn:vim25</name><version>8.0.2.0</version></namespace></namespaces>"#.to_string(),
+                    });
+                }
+                let body = request.body.as_deref().unwrap_or_default();
+                let soap = |inner: &str| VSphereHttpResponse {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: format!(
+                        r#"<?xml version="1.0" encoding="UTF-8"?><soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"><soapenv:Body>{inner}</soapenv:Body></soapenv:Envelope>"#
+                    ),
+                };
+                if body.contains("<RetrieveServiceContent") {
+                    return Ok(soap(
+                        r#"<RetrieveServiceContentResponse xmlns="urn:vim25"><returnval><rootFolder type="Folder">group-d1</rootFolder><propertyCollector type="PropertyCollector">pc</propertyCollector><viewManager type="ViewManager">vm</viewManager><sessionManager type="SessionManager">sm</sessionManager><about><name>VMware vCenter Server</name><version>8.0.2</version></about></returnval></RetrieveServiceContentResponse>"#,
+                    ));
+                }
+                if body.contains("<Login ") {
+                    let mut headers = BTreeMap::new();
+                    headers.insert(
+                        "set-cookie".to_string(),
+                        vec!["vmware_soap_session=\"s-conc\"; Path=/".to_string()],
+                    );
+                    return Ok(VSphereHttpResponse {
+                        status: 200,
+                        headers,
+                        body: r#"<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"><soapenv:Body><LoginResponse xmlns="urn:vim25"><returnval><key>k</key></returnval></LoginResponse></soapenv:Body></soapenv:Envelope>"#.to_string(),
+                    });
+                }
+                if body.contains("<CreateContainerView") {
+                    return Ok(soap(
+                        r#"<CreateContainerViewResponse xmlns="urn:vim25"><returnval type="ContainerView">cv-1</returnval></CreateContainerViewResponse>"#,
+                    ));
+                }
+                if body.contains("<RetrievePropertiesEx")
+                    && body.contains("<type>Datacenter</type>")
+                {
+                    return Ok(soap(
+                        r#"<RetrievePropertiesExResponse xmlns="urn:vim25"><returnval><objects><obj type="Datacenter">dc-1</obj><propSet><name>name</name><val>DC-1</val></propSet></objects></returnval></RetrievePropertiesExResponse>"#,
+                    ));
+                }
+                Ok(soap(
+                    r#"<RetrievePropertiesExResponse xmlns="urn:vim25"><returnval/></RetrievePropertiesExResponse>"#,
+                ))
+            }
+        }
+
+        #[derive(Clone, Default)]
+        struct VmwareCp {
+            work_requests: Arc<Mutex<Vec<Value>>>,
+            collection_encodings: Arc<Mutex<Vec<Option<String>>>>,
+            collection_reports: Arc<Mutex<Vec<Value>>>,
+            test_reports: Arc<Mutex<Vec<Value>>>,
+        }
+
+        let state = VmwareCp::default();
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/vmware/work",
+                post(
+                    |State(s): State<VmwareCp>, Json(body): Json<Value>| async move {
+                        let call_idx = {
+                            let mut reqs = s.work_requests.lock();
+                            reqs.push(body);
+                            reqs.len()
+                        };
+                        if call_idx == 1 {
+                            // Return 6 collections (> concurrency 4) to verify cap enforcement.
+                            let cols: Vec<Value> = (1..=6)
+                                .map(|i| {
+                                    json!({
+                                        "vmwareVCenterId": format!("vc-{i}"),
+                                        "vcenterName": format!("vCenter {i}"),
+                                        "vcenterUrl": format!("https://vcsa-{i}.lab.internal"),
+                                        "username": "ro@vsphere.local",
+                                        "password": "secret-vmware-password",
+                                        "collectionIntervalInMinutes": 2,
+                                        "settingsVersion": i
+                                    })
+                                })
+                                .collect();
+                            Json(json!({ "collections": cols, "tests": [] }))
+                        } else {
+                            // Second tick while 4 collections are still running hands out an urgent connection test.
+                            Json(json!({
+                                "collections": [],
+                                "tests": [{
+                                    "vmwareVCenterConnectionTestId": "vct-urgent",
+                                    "vcenterUrl": "http://bad-scheme.lab.internal",
+                                    "username": "ro@vsphere.local",
+                                    "password": "secret-vmware-password"
+                                }]
+                            }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/vmware/collection",
+                post(
+                    |State(s): State<VmwareCp>, headers: HeaderMap, body: Bytes| async move {
+                        let encoding = headers
+                            .get(CONTENT_ENCODING)
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        s.collection_encodings.lock().push(encoding);
+                        let parsed = decode_json_body(&headers, &body);
+                        s.collection_reports.lock().push(parsed);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/vmware/test",
+                post(
+                    |State(s): State<VmwareCp>, Json(body): Json<Value>| async move {
+                        s.test_reports.lock().push(body);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .with_state(state.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-vmware-e2e"),
+            ("PROBE_KEY", "a-strong-random-key-vmware-e2e"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+
+        let transport = Arc::new(GatedSoapTransport {
+            entered: Arc::new(AtomicUsize::new(0)),
+            four_entered: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+        });
+        let transport_dyn: Arc<dyn VSphereTransport> = transport.clone();
+        let deps = Arc::new(VMwareCollectorDeps {
+            resolve: Arc::new(|_, _| {
+                Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::new(10, 10, 0, 5))]) })
+            }),
+            create_transport: Arc::new(move |_, _, _| Arc::clone(&transport_dyn)),
+            now: Arc::new(Utc::now),
+            scope_version: "10.0.0".to_string(),
+            collect_vsan: false,
+            max_payload_bytes: crate::vmware::VMWARE_COLLECTION_MAX_PAYLOAD_BYTES,
+            collection_timeout: Some(Duration::from_secs(10)),
+            test_timeout: Some(Duration::from_secs(10)),
+        });
+
+        // Tick 1 claims 6 from server but caps active collections at 4.
+        let started = coord
+            .poll_vmware_work_once_with_deps(1_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started, VMWARE_PROBE_COLLECTION_CONCURRENCY);
+
+        // Wait until all 4 background tasks have entered the SOAP transport.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while transport.entered.load(Ordering::SeqCst) < VMWARE_PROBE_COLLECTION_CONCURRENCY {
+                transport.four_entered.notified().await;
+            }
+        })
+        .await
+        .map_err(|_| "timed out waiting for 4 VMware collections to start")?;
+
+        // Tick 2 while 4 collections are still running reports all 4 IDs in `runningVMwareVCenterIds`
+        // AND starts the urgent connection test immediately!
+        let started_2 = coord
+            .poll_vmware_work_once_with_deps(12_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_2, 1);
+
+        let reqs = state.work_requests.lock().clone();
+        assert_eq!(reqs.len(), 2);
+        let running_sent: Vec<String> = reqs[1]["runningVMwareVCenterIds"]
+            .as_array()
+            .ok_or("missing runningVMwareVCenterIds")?
+            .iter()
+            .filter_map(|v| v.as_str().map(ToString::to_string))
+            .collect();
+        assert_eq!(running_sent, vec!["vc-1", "vc-2", "vc-3", "vc-4"]);
+
+        // Release all 4 collections and await completion.
+        transport.release.notify_waiters();
+        coord.wait_for_vmware_tasks().await;
+        assert!(coord.running_vmware_vcenter_ids().is_empty());
+
+        let reports = state.collection_reports.lock().clone();
+        assert_eq!(reports.len(), 4);
+        for report in &reports {
+            assert_eq!(report["status"], json!("Succeeded"));
+            assert!(report["resourceMetrics"].is_array());
+            let wire = serde_json::to_string(report)?;
+            assert!(!wire.contains("secret-vmware-password"));
+        }
+
+        // Every collection upload used gzip compression (ProbeUploadCompression.Always).
+        let encodings = state.collection_encodings.lock().clone();
+        assert_eq!(encodings.len(), 4);
+        assert!(
+            encodings.iter().all(|e| e.as_deref() == Some("gzip")),
+            "expected Content-Encoding: gzip on every VMware collection upload, got {encodings:?}"
+        );
+
+        let tests = state.test_reports.lock().clone();
+        assert_eq!(tests.len(), 1);
+        assert_eq!(
+            tests[0]["vmwareVCenterConnectionTestId"],
+            json!("vct-urgent")
+        );
+        assert_eq!(tests[0]["status"], json!("Failed"));
+        assert_eq!(tests[0]["errorCode"], json!("InvalidAddress"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn host_poll_enforces_concurrency_cap_sends_gzip_and_reports_running_ids() -> TestResult {
+        #[derive(Debug)]
+        struct GatedSshExecutor {
+            started: Arc<AtomicUsize>,
+            cap_reached: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl SshCommandExecutor for GatedSshExecutor {
+            async fn execute(
+                &self,
+                address: &str,
+                _port: u16,
+                _credentials: &HostCollectionCredentials,
+                _trusted_identity_fingerprint: Option<&str>,
+                _command: &str,
+            ) -> SshExecResult {
+                if !address.contains("urgent-test") {
+                    let count = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+                    if count == HOST_PROBE_COLLECTION_CONCURRENCY {
+                        self.cap_reached.notify_waiters();
+                    }
+                    self.release.notified().await;
+                }
+                SshExecResult {
+                    succeeded: true,
+                    stdout: Some(
+                        "===ONEUPTIME_SECTION:UNAME===\nLinux\nx86_64\n6.6.0\n===ONEUPTIME_SECTION:HOSTNAME===\napp-01\n===ONEUPTIME_SECTION:NPROC===\n2\n===ONEUPTIME_SECTION:PROC_STAT===\ncpu 100 0 50 350 0 0 0 0\n===ONEUPTIME_SECTION:PROC_MEMINFO===\nMemTotal: 4000000 kB\nMemFree: 2000000 kB\n"
+                            .to_string(),
+                    ),
+                    error_code: None,
+                    error_message: None,
+                    presented_identity: None,
+                }
+            }
+        }
+
+        #[derive(Clone, Default)]
+        struct HostCp {
+            work_requests: Arc<Mutex<Vec<Value>>>,
+            collection_encodings: Arc<Mutex<Vec<Option<String>>>>,
+            collection_reports: Arc<Mutex<Vec<Value>>>,
+            test_reports: Arc<Mutex<Vec<Value>>>,
+        }
+
+        let state = HostCp::default();
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/host/work",
+                post(
+                    |State(s): State<HostCp>, Json(body): Json<Value>| async move {
+                        let call_idx = {
+                            let mut reqs = s.work_requests.lock();
+                            reqs.push(body);
+                            reqs.len()
+                        };
+                        if call_idx == 1 {
+                            // Hand out 18 hosts (> concurrency cap 16): probe must start only 16.
+                            let cols: Vec<Value> = (1..=18)
+                                .map(|i| {
+                                    json!({
+                                        "hostId": format!("host-{i:02}"),
+                                        "hostIdentifier": format!("app-{i:02}.prod"),
+                                        "hostName": format!("App {i}"),
+                                        "protocol": "SSH",
+                                        "address": format!("10.0.10.{i}"),
+                                        "port": 22,
+                                        "useTls": false,
+                                        "credentials": {
+                                            "protocol": "SSH",
+                                            "authMethod": "SshPassword",
+                                            "username": "monitor",
+                                            "password": "ultra-secret-ssh-password"
+                                        },
+                                        "collectionIntervalInMinutes": 1,
+                                        "settingsVersion": i
+                                    })
+                                })
+                                .collect();
+                            Json(json!({ "collections": cols, "tests": [] }))
+                        } else {
+                            Json(json!({
+                                "collections": [],
+                                "tests": [{
+                                    "hostConnectionTestId": "ht-urgent-1",
+                                    "protocol": "SSH",
+                                    "address": "urgent-test.internal",
+                                    "port": 22,
+                                    "useTls": false,
+                                    "credentials": {
+                                        "protocol": "SSH",
+                                        "authMethod": "SshPassword",
+                                        "username": "monitor",
+                                        "password": "ultra-secret-test-password"
+                                    }
+                                }]
+                            }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/host/collection",
+                post(
+                    |State(s): State<HostCp>, headers: HeaderMap, body: Bytes| async move {
+                        let enc = headers
+                            .get(axum::http::header::CONTENT_ENCODING)
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        s.collection_encodings.lock().push(enc);
+                        let parsed = decode_json_body(&headers, &body);
+                        s.collection_reports.lock().push(parsed);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/host/test",
+                post(
+                    |State(s): State<HostCp>, Json(body): Json<Value>| async move {
+                        s.test_reports.lock().push(body);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .with_state(state.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-host-e2e"),
+            ("PROBE_KEY", "a-strong-random-key-host-e2e"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+
+        let ssh_exec = Arc::new(GatedSshExecutor {
+            started: Arc::new(AtomicUsize::new(0)),
+            cap_reached: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+        });
+        let prod_deps = HostCollectorDeps::production(crate::trusted_ca::TrustedCas::default());
+        let deps = Arc::new(HostCollectorDeps {
+            create_http_client: prod_deps.create_http_client,
+            ssh_executor: ssh_exec.clone(),
+            create_snmp_client: prod_deps.create_snmp_client,
+            now: Arc::new(Utc::now),
+            max_payload_bytes: crate::host::HOST_COLLECTION_MAX_PAYLOAD_BYTES,
+        });
+
+        let started_1 = coord
+            .poll_host_work_once_with_deps(1_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_1, HOST_PROBE_COLLECTION_CONCURRENCY);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while ssh_exec.started.load(Ordering::SeqCst) < HOST_PROBE_COLLECTION_CONCURRENCY {
+                ssh_exec.cap_reached.notified().await;
+            }
+        })
+        .await
+        .map_err(|_| "timed out waiting for 16 host collections to start")?;
+
+        assert_eq!(coord.running_host_ids().len(), 16);
+
+        // Second tick while 16 collections are running reports all 16 IDs AND executes the urgent test immediately!
+        let started_2 = coord
+            .poll_host_work_once_with_deps(11_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_2, 1);
+
+        let reqs = state.work_requests.lock().clone();
+        assert_eq!(reqs.len(), 2);
+        let running_sent = reqs[1]["runningHostIds"]
+            .as_array()
+            .ok_or("missing runningHostIds")?;
+        assert_eq!(running_sent.len(), 16);
+
+        ssh_exec.release.notify_waiters();
+        coord.wait_for_host_tasks().await;
+        assert!(coord.running_host_ids().is_empty());
+
+        let reports = state.collection_reports.lock().clone();
+        assert_eq!(reports.len(), 16);
+        for report in &reports {
+            assert_eq!(report["succeeded"], json!(true));
+            assert!(report["resourceMetrics"].is_array());
+            let wire = serde_json::to_string(report)?;
+            assert!(!wire.contains("ultra-secret-ssh-password"));
+        }
+
+        let encodings = state.collection_encodings.lock().clone();
+        assert_eq!(encodings.len(), 16);
+        assert!(
+            encodings.iter().all(|e| e.as_deref() == Some("gzip")),
+            "expected Content-Encoding: gzip on every host collection upload, got {encodings:?}"
+        );
+
+        let tests = state.test_reports.lock().clone();
+        assert_eq!(tests.len(), 1);
+        assert_eq!(tests[0]["hostConnectionTestId"], json!("ht-urgent-1"));
+        assert_eq!(tests[0]["succeeded"], json!(true));
+        let wire_test = serde_json::to_string(&tests[0])?;
+        assert!(!wire_test.contains("ultra-secret-test-password"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn xcp_ng_poll_enforces_concurrency_cap_sends_gzip_and_reports_running_ids() -> TestResult
+    {
+        type CapturedCollectionReport = (Option<String>, Value);
+
+        #[derive(Clone)]
+        struct XcpCpState {
+            work_calls: Arc<AtomicUsize>,
+            work_running_ids: Arc<Mutex<Vec<Vec<String>>>>,
+            collection_reports: Arc<Mutex<Vec<CapturedCollectionReport>>>,
+            test_reports: Arc<Mutex<Vec<Value>>>,
+        }
+
+        let cp_state = XcpCpState {
+            work_calls: Arc::new(AtomicUsize::new(0)),
+            work_running_ids: Arc::default(),
+            collection_reports: Arc::default(),
+            test_reports: Arc::default(),
+        };
+
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/xcp-ng/work",
+                post(
+                    |State(s): State<XcpCpState>, Json(body): Json<Value>| async move {
+                        let call = s.work_calls.fetch_add(1, Ordering::SeqCst);
+                        let running: Vec<String> = body
+                            .get("runningXcpNgConnectionIds")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(ToString::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        s.work_running_ids.lock().push(running);
+                        if call == 0 {
+                            // Hand out 6 connections (exceeds cap of 4): probe must only start 4.
+                            let collections: Vec<Value> = (1..=6)
+                                .map(|i| {
+                                    json!({
+                                        "xcpNgConnectionId": format!("xcp-conn-{i}"),
+                                        "connectionName": format!("XO {i}"),
+                                        "connectionType": "XenOrchestra",
+                                        "address": format!("https://xo-{i}.lab.internal"),
+                                        "openMetricsSecret": "super-secret-xo-token",
+                                        "collectionIntervalInMinutes": 1,
+                                        "settingsVersion": i,
+                                    })
+                                })
+                                .collect();
+                            Json(json!({ "collections": collections, "tests": [] }))
+                        } else {
+                            // Second tick hands out an urgent connection test while 4 reads are running.
+                            Json(json!({
+                                "collections": [],
+                                "tests": [{
+                                    "xcpNgConnectionTestId": "xcp-test-1",
+                                    "connectionType": "XenOrchestra",
+                                    "address": "https://xo-test.lab.internal",
+                                    "openMetricsSecret": "super-secret-test-token",
+                                }]
+                            }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/xcp-ng/collection",
+                post(
+                    |State(s): State<XcpCpState>, headers: HeaderMap, body: Bytes| async move {
+                        let enc = headers
+                            .get(CONTENT_ENCODING)
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        let parsed = decode_json_body(&headers, &body);
+                        s.collection_reports.lock().push((enc, parsed));
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/xcp-ng/test",
+                post(
+                    |State(s): State<XcpCpState>, Json(body): Json<Value>| async move {
+                        s.test_reports.lock().push(body);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .with_state(cp_state.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-xcp-conc"),
+            ("PROBE_KEY", "probe-xcp-conc-strong-key-123456"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+
+        let started_collections = Arc::new(AtomicUsize::new(0));
+        let all_four_started = Arc::new(Notify::new());
+        let release_collections = Arc::new(Notify::new());
+
+        #[derive(Debug)]
+        struct GatedXoTransport {
+            is_test: bool,
+            started: Arc<AtomicUsize>,
+            all_four_started: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl XcpNgTransport for GatedXoTransport {
+            async fn send(
+                &self,
+                req: XcpNgHttpRequest,
+            ) -> Result<XcpNgHttpResponse, XcpNgTransportError> {
+                if !self.is_test && req.path == "/openmetrics/metrics" {
+                    let count = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+                    if count == XCP_NG_PROBE_COLLECTION_CONCURRENCY {
+                        self.all_four_started.notify_waiters();
+                    }
+                    self.release.notified().await;
+                }
+                if req.path == "/openmetrics/health" {
+                    return Ok(XcpNgHttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: r#"{"status":"ok"}"#.to_string(),
+                    });
+                }
+                if req.path == "/openmetrics/metrics" {
+                    return Ok(XcpNgHttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: "# TYPE xcp_pool_connected gauge\nxcp_pool_connected{pool_id=\"11111111-1111-1111-1111-111111111111\",pool_name=\"Prod\"} 1 1700000000\n# EOF\n"
+                            .to_string(),
+                    });
+                }
+                Ok(XcpNgHttpResponse {
+                    status: 404,
+                    headers: BTreeMap::new(),
+                    body: String::new(),
+                })
+            }
+        }
+
+        let started_c = Arc::clone(&started_collections);
+        let four_c = Arc::clone(&all_four_started);
+        let release_c = Arc::clone(&release_collections);
+        let deps = Arc::new(XcpNgCollectorDeps {
+            resolve: Arc::new(|_, _, _| {
+                Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))]) })
+            }),
+            create_transport: Arc::new(move |addr, _, _, _| {
+                let is_test = addr.host.starts_with("xo-test");
+                Arc::new(GatedXoTransport {
+                    is_test,
+                    started: Arc::clone(&started_c),
+                    all_four_started: Arc::clone(&four_c),
+                    release: Arc::clone(&release_c),
+                })
+            }),
+            now: Arc::new(Utc::now),
+            scope_version: "test".to_string(),
+            max_payload_bytes: crate::xcp_ng::XCP_NG_COLLECTION_MAX_PAYLOAD_BYTES,
+            collection_timeout: None,
+            test_timeout: None,
+            token_check_interval: None,
+        });
+
+        // Tick 1: server returns 6 jobs, probe starts only XCP_NG_PROBE_COLLECTION_CONCURRENCY (4).
+        let started_first = coord
+            .poll_xcp_ng_work_once_with_deps(1_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_first, XCP_NG_PROBE_COLLECTION_CONCURRENCY);
+
+        // Wait until all 4 collections are mid-flight inside the transport.
+        if started_collections.load(Ordering::SeqCst) < XCP_NG_PROBE_COLLECTION_CONCURRENCY {
+            all_four_started.notified().await;
+        }
+        assert_eq!(coord.running_xcp_ng_connection_ids().len(), 4);
+
+        // Tick 2 while 4 reads are running: must report all 4 runningXcpNgConnectionIds and run test concurrently.
+        let started_second = coord
+            .poll_xcp_ng_work_once_with_deps(11_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_second, 1);
+
+        // Release the 4 collections and await all background tasks.
+        release_collections.notify_waiters();
+        coord.wait_for_xcp_ng_tasks().await;
+        assert!(coord.running_xcp_ng_connection_ids().is_empty());
+
+        let running_sent = cp_state.work_running_ids.lock().clone();
+        assert_eq!(running_sent.len(), 2);
+        assert!(running_sent[0].is_empty());
+        assert_eq!(running_sent[1].len(), 4);
+
+        let col_reports = cp_state.collection_reports.lock().clone();
+        assert_eq!(col_reports.len(), 4);
+        for (enc, body) in &col_reports {
+            assert_eq!(
+                enc.as_deref(),
+                Some("gzip"),
+                "XCP-ng collection uploads must always be gzip-compressed"
+            );
+            assert_eq!(body["status"], json!("Succeeded"));
+            let serialized = serde_json::to_string(body)?;
+            assert!(!serialized.contains("super-secret-xo-token"));
+        }
+
+        let test_reports = cp_state.test_reports.lock().clone();
+        assert_eq!(test_reports.len(), 1);
+        assert_eq!(
+            test_reports[0]["xcpNgConnectionTestId"],
+            json!("xcp-test-1")
+        );
+        assert_eq!(test_reports[0]["status"], json!("Succeeded"));
+        let serialized_test = serde_json::to_string(&test_reports[0])?;
+        assert!(!serialized_test.contains("super-secret-test-token"));
         Ok(())
     }
 }

@@ -43,6 +43,7 @@ pub mod rules;
 pub mod sending_health;
 pub mod server_aws_identity;
 pub mod slack;
+pub mod slack_home;
 pub mod smpp_encoding;
 pub mod smpp_session;
 pub mod smpp_snpp;
