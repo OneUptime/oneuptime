@@ -7,6 +7,7 @@ mod common;
 
 mod ai_input;
 mod ai_proposals;
+mod alert_explanation;
 mod alerts;
 mod bi;
 mod check_from_sentence;

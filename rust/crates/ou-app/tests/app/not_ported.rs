@@ -66,6 +66,10 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "production converts with LiveImportQueryConverter",
     ),
     (
+        "Data Observability is not served by this OneUptime server yet.",
+        "only a store without a PostgreSQL pool answers it",
+    ),
+    (
         "Data product badges are not served by this OneUptime server yet.",
         "only a store without a PostgreSQL pool answers it",
     ),
