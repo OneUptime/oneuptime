@@ -28,8 +28,12 @@ use super::changes::{
     attribute, closes_exposure, store_changes, StoreChangeMatcher, StoreForChange, CLOUD_SOURCE,
 };
 use super::checklist::{checklist_answers, ChecklistAnswer, ChecklistTask};
-use super::log_reads::LogRead;
+use super::log_reads::{LogRead, LogUnreadReason};
 use super::reads::{exposure_reads, Grant, ReadsFacts, EXPOSURE_CHECK_IDS};
+use super::s3_access_logs::{
+    connection_data_security_level, read_s3_access_logs_for_window, unread_logs, AwsS3LogReader,
+    S3LogReadLimits, S3LogReadLimitsInTime, WindowLogReadParams,
+};
 use super::stored::{read_stored, StoredAssessment};
 use super::view::{build_view, AssessmentView, IssueView, StoreView, ViewFacts};
 use super::whose::{whose_data, DataType, Secret, WhoseFacts, MAX_EXPOSURE_SECRETS};
@@ -50,9 +54,13 @@ use ou_db_ch::{
     Statement,
 };
 use ou_db_pg::{find_table, DatabaseRequestType, DbError, InteractionProps, PgRow, PgService};
+use ou_domain_core::cloud_savings::cloud::ConnectionSettings;
+use ou_domain_core::cloud_savings::clouds::Clouds;
+use ou_domain_core::cloud_savings::target::AWS;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 use uuid::Uuid;
 
 /// `READ_REFUSED_MESSAGE`.
@@ -853,6 +861,245 @@ async fn read_store_changes(
             Vec::new()
         }
     }
+}
+
+/// Connected cloud account IDs for `project_id` and `provider` (`DataSecurityRunner.connectedAccounts`).
+pub async fn connected_accounts(
+    pool: &PgPool,
+    project_id: Uuid,
+    provider: &str,
+) -> Result<Vec<String>, DbError> {
+    let rows: Vec<Option<String>> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "accountId" FROM "CloudAccount"
+           WHERE "projectId" = $1 AND "provider" = $2 AND "deletedAt" IS NULL
+           LIMIT 5000"#,
+    )
+    .bind(project_id)
+    .bind(provider)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    Ok(rows
+        .into_iter()
+        .flatten()
+        .filter(|account_id| !account_id.is_empty())
+        .collect())
+}
+
+/// What `read_access_logs` reads from `DataStore`.
+type StoreForLogsRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<Value>,
+    Option<Uuid>,
+    Option<String>,
+);
+
+/// What `read_access_logs` reads from `CloudConnection`.
+type CloudConnectionForLogsRow = (Uuid, String, Option<Value>, Option<String>);
+
+/// `readAccessLogs`: what the store's server access logs say of the exposure's window (#10951),
+/// read as far as `limits` let it, never failing — a store whose logs cannot be read says why.
+#[allow(clippy::too_many_arguments)]
+pub async fn read_access_logs(
+    pool: &PgPool,
+    clouds: Option<&Clouds>,
+    secrets: (&str, Option<&str>),
+    project_id: Uuid,
+    data_store_id: Uuid,
+    window: Option<&Window>,
+    limits: S3LogReadLimitsInTime,
+    now: DateTime<Utc>,
+) -> LogRead {
+    let Some(window) = window else {
+        return unread_logs(LogUnreadReason::NoWindow, now, None, None, None);
+    };
+
+    let window_start_str = window.start.clone();
+    let window_end_str = window
+        .end
+        .clone()
+        .unwrap_or_else(|| to_iso(now.timestamp_millis()));
+
+    let fail_unreadable = |error: &str| {
+        tracing::error!(
+            "DataSecurity: could not read the access logs of store {data_store_id} for its exposure: {error}"
+        );
+        unread_logs(
+            LogUnreadReason::LogsUnreadable,
+            now,
+            None,
+            Some(window_start_str.clone()),
+            Some(window_end_str.clone()),
+        )
+    };
+
+    let (Ok(window_start), Ok(window_end)) = (
+        DateTime::parse_from_rfc3339(&window_start_str).map(|dt| dt.with_timezone(&Utc)),
+        DateTime::parse_from_rfc3339(&window_end_str).map(|dt| dt.with_timezone(&Utc)),
+    ) else {
+        return fail_unreadable("invalid exposure window timestamp");
+    };
+
+    let store: Option<StoreForLogsRow> = match sqlx::query_as(
+        r#"SELECT "kind", "name", "region", "posture", "cloudConnectionId", "cloudAccountNumber"
+           FROM "DataStore"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(data_store_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(row) => row,
+        Err(error) => return fail_unreadable(&error.to_string()),
+    };
+
+    let Some((kind, name, region, posture, cloud_connection_id, cloud_account_number)) = store
+    else {
+        return unread_logs(
+            LogUnreadReason::NotSupported,
+            now,
+            None,
+            Some(window_start_str),
+            Some(window_end_str),
+        );
+    };
+
+    let bucket_name = name.unwrap_or_default();
+    if kind.as_deref() != Some("AWS S3 Bucket") || bucket_name.is_empty() {
+        return unread_logs(
+            LogUnreadReason::NotSupported,
+            now,
+            None,
+            Some(window_start_str),
+            Some(window_end_str),
+        );
+    }
+
+    let access_logging = posture
+        .as_ref()
+        .and_then(|p| p.get("accessLogging"))
+        .and_then(Value::as_bool);
+    if access_logging != Some(true) {
+        return unread_logs(
+            LogUnreadReason::LoggingOff,
+            now,
+            None,
+            Some(window_start_str),
+            Some(window_end_str),
+        );
+    }
+
+    let Some(connection_id) = cloud_connection_id else {
+        return unread_logs(
+            LogUnreadReason::NoContentAccess,
+            now,
+            None,
+            Some(window_start_str),
+            Some(window_end_str),
+        );
+    };
+
+    let connection: Option<CloudConnectionForLogsRow> = match sqlx::query_as(
+        r#"SELECT "_id", "provider", "config", "secrets"::text AS "secretsText"
+           FROM "CloudConnection"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(connection_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(row) => row,
+        Err(error) => return fail_unreadable(&error.to_string()),
+    };
+
+    let Some((conn_id, provider, config, secrets_text)) = connection else {
+        return unread_logs(
+            LogUnreadReason::NoContentAccess,
+            now,
+            None,
+            Some(window_start_str),
+            Some(window_end_str),
+        );
+    };
+
+    if connection_data_security_level(config.as_ref()) != "content" {
+        return unread_logs(
+            LogUnreadReason::NoContentAccess,
+            now,
+            None,
+            Some(window_start_str),
+            Some(window_end_str),
+        );
+    }
+
+    let settings = match ConnectionSettings::from_row(
+        project_id,
+        conn_id,
+        &provider,
+        config.as_ref(),
+        secrets_text.as_deref().unwrap_or(""),
+        secrets.0,
+        secrets.1,
+    ) {
+        Ok(settings) => settings,
+        Err(error) => return fail_unreadable(&error.message),
+    };
+
+    let Some(clouds) = clouds else {
+        return fail_unreadable("cloud HTTP client is not configured");
+    };
+
+    let mut own_account_ids: HashSet<String> = match connected_accounts(pool, project_id, AWS).await
+    {
+        Ok(ids) => ids.into_iter().collect(),
+        Err(error) => return fail_unreadable(&error.to_string()),
+    };
+    let account_number = cloud_account_number.unwrap_or_default();
+    if !account_number.is_empty() {
+        own_account_ids.insert(account_number.clone());
+    }
+
+    let source_region = region
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .unwrap_or("us-east-1")
+        .to_string();
+
+    let reader = AwsS3LogReader::new(
+        clouds.clone(),
+        settings,
+        bucket_name.clone(),
+        source_region.clone(),
+        account_number.clone(),
+    );
+
+    let started = Instant::now();
+    let deadline_at = now.timestamp_millis().saturating_add(limits.time_in_ms);
+    read_s3_access_logs_for_window(
+        WindowLogReadParams {
+            reader: &reader,
+            source_bucket: &bucket_name,
+            source_account_id: &account_number,
+            source_region: &source_region,
+            window_start,
+            window_end,
+            own_account_ids,
+            limits: S3LogReadLimits {
+                deadline_at,
+                max_files: limits.max_files,
+                max_bytes: limits.max_bytes,
+                max_bytes_per_file: limits.max_bytes_per_file,
+                concurrency: limits.concurrency,
+            },
+        },
+        || now + Duration::from_std(started.elapsed()).unwrap_or_default(),
+    )
+    .await
 }
 
 /// `readGrants`: who can reach the store, but a service traces saw using it - the company's own.

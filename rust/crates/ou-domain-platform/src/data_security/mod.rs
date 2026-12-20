@@ -69,5 +69,6 @@ pub mod similar_findings;
 pub mod store;
 pub mod store_change_access;
 pub mod store_telemetry_retention;
+pub mod telemetry;
 pub mod telemetry_scrub_coverage;
 pub mod telemetry_scrub_target;

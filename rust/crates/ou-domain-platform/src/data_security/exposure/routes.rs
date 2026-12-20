@@ -6,13 +6,13 @@
 //!
 //! A person who may change it also says where the people the data is about live
 //! (`.../exposure-assessment/people`) and whether the organization holds the data for another
-//! (`.../exposure-assessment/held-for`), asks OneUptime AI to write it up
+//! (`.../exposure-assessment/held-for`), reads the store's own access logs for the window
+//! (`.../exposure-assessment/read-logs`), asks OneUptime AI to write it up
 //! (`.../exposure-assessment/draft`) and writes a part in their own words
-//! (`.../exposure-assessment/edit`). The store's access logs read (`.../read-logs`) is not served
-//! yet (#14516).
+//! (`.../exposure-assessment/edit`).
 
 use super::assessment::{
-    assess, draft_for_person, edit_part, read, set_data_held_for_person,
+    assess, draft_for_person, edit_part, read, read_logs_for_person, set_data_held_for_person,
     set_people_places_for_person, Desk,
 };
 use super::stored::DraftPart;
@@ -66,6 +66,8 @@ fn desk(call: &Call) -> Desk<'_> {
         pool: &call.pool,
         clickhouse: call.clickhouse.as_ref(),
         dashboard: &call.dashboard,
+        clouds: call.clouds.as_deref(),
+        secrets: (call.secrets.0.as_str(), call.secrets.1.as_deref()),
         project_id: call.project_id,
         now: call.now,
     }
@@ -226,6 +228,28 @@ pub(crate) async fn data_held_for(
         set_data_held_for_person(&desk(&call), security_case_id, &call.props, for_another).await
     }
     .await;
+    answer(result, request_id_of(&headers))
+}
+
+/// `/security-case/:id/exposure-assessment/read-logs`: reads the store's own server access logs
+/// for the exposure window (#10951), keeps what they show on the case, and returns the updated
+/// assessment.
+pub(crate) async fn read_logs(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(params): Path<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    let call = match Call::begin(&ASSESS_GUARD, &state, &headers, &params, &body).await {
+        Ok(call) => call,
+        Err(refused) => return refused,
+    };
+    let result = match case_id(&params) {
+        Ok(security_case_id) => {
+            read_logs_for_person(&desk(&call), security_case_id, &call.props).await
+        }
+        Err(error) => Err(error),
+    };
     answer(result, request_id_of(&headers))
 }
 

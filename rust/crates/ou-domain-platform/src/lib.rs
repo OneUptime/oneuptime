@@ -32,6 +32,7 @@ pub mod external_calendar_read_now;
 pub mod file_response;
 pub mod ical_shortlink_import_ops;
 pub mod live_data_source;
+pub mod maintenance_calendar;
 pub mod message_queue_topology;
 pub mod metric_label_attributes;
 pub mod network_address_names;
@@ -680,8 +681,6 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     let data_stores: Arc<dyn DomainJobExecutor> =
         Arc::new(data_observability::store_scanner::DataStoreScannerExecutor::new(deps.clone()));
     for job_name in [
-        "DataSecurity:ScanTelemetry",
-        "DataSecurity:ScanProjectTelemetry",
         "DataSecurity:ReadDueConnections",
         "DataSecurity:ReadConnection",
         "DataObservability:CollectDueStores",

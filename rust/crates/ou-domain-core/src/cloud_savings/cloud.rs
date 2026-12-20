@@ -319,6 +319,25 @@ impl Endpoints {
         }
     }
 
+    /// Savings Plans' endpoint and signing Region for `cost_region`
+    /// (`getAwsSavingsPlansEndpoint`): one global endpoint signed for `us-east-1` in the
+    /// commercial partition; the Region's own host elsewhere (China at
+    /// `savingsplans.cn-northwest-1.amazonaws.com.cn`).
+    pub fn aws_savings_plans(&self, cost_region: &str) -> (String, String) {
+        let trimmed = cost_region.trim();
+        let lower = trimmed.to_lowercase();
+        let is_commercial = !lower.starts_with("cn-") && !lower.starts_with("us-gov-");
+        if is_commercial {
+            let base = match &self.local_base {
+                Some(base) => format!("{base}/aws/savingsplans/us-east-1/"),
+                None => "https://savingsplans.amazonaws.com/".to_string(),
+            };
+            (base, "us-east-1".to_string())
+        } else {
+            (self.aws("savingsplans", trimmed), trimmed.to_string())
+        }
+    }
+
     /// Where Microsoft Entra ID hands out a token, for the cloud the connection names.
     pub fn azure_login(&self, us_government: bool) -> String {
         match &self.local_base {

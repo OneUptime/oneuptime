@@ -17,10 +17,12 @@
 //! savings are read again within the hour.
 
 use super::accounts::{load_account_rows, AccountRow};
+use super::commitment_inventory::{write_commitments, CommitmentInventoryRead};
 use super::lane::{CostLane, CLOUD_COSTS_RETRY_MINUTES};
 use super::records::{AccountOutcome, CostState, ReadBudget, CLOUD_COST_DEFAULT_CURRENCY};
 use super::summary::iso;
-use super::{aws_savings, azure_savings, gcp_savings};
+use super::{aws_savings, azure_savings, gcp_savings, right_sizing};
+use crate::cloud_budgets::commitments::CommitmentEvaluator;
 use crate::cloud_budgets::words::round_cost;
 use crate::cloud_savings::cloud::{CloudError, FailureKind};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -194,6 +196,9 @@ pub struct SavingsRead {
     /// What each account's commitments cover, by the account they are read from: an AWS
     /// organization's management account's are every account's ([`super::commitments`]).
     pub commitments: Vec<(String, Map<String, Value>)>,
+    /// The accounts' individual commitments themselves, kept as `CloudCommitment` rows so
+    /// commitment alerts can be judged against them ([`super::commitment_inventory`]).
+    pub commitment_inventory: Option<CommitmentInventoryRead>,
 }
 
 /// What the lane did (`CloudSavingsLaneOutcome`).
@@ -205,6 +210,8 @@ pub struct SavingsLaneOutcome {
     pub warnings: Vec<String>,
     /// Recommendations the accounts read now have.
     pub recommendations: usize,
+    /// OneUptime right-sizing recommendations kept beside them.
+    pub right_sized: usize,
 }
 
 /// A text off a cloud's JSON, trimmed; "" for anything else (`readText`).
@@ -1050,27 +1057,42 @@ fn read_accounts(outcomes: &[AccountOutcome]) -> HashSet<String> {
         .collect()
 }
 
-/// What was read, kept: the recommendations in step, and each account's summary. The
-/// recommendations the accounts read now have.
+/// What was read, kept: the recommendations in step, OneUptime's own right-sizing beside them,
+/// and each account's summary. Returns `(recommender_kept, right_sized_kept)`.
 async fn keep_savings(
     lane: &CostLane<'_>,
     read: &SavingsRead,
     now: DateTime<Utc>,
-) -> Result<usize, sqlx::Error> {
+) -> Result<(usize, usize), sqlx::Error> {
     let pool = &lane.deps.pool;
     let project_id = lane.settings.project_id;
     let provider = lane.settings.provider.as_str();
     let rows = load_account_rows(pool, project_id, provider).await?;
+    let account_row_ids = row_ids(&rows);
     let written = write_savings(
         pool,
         project_id,
         provider,
-        &row_ids(&rows),
+        &account_row_ids,
         &read_accounts(&read.accounts),
         &read.recommendations,
         now,
     )
     .await?;
+
+    // OneUptime's own right-sizing, from its readings of the CPU and memory of what no
+    // recommender speaks for: after the recommender, so a resource it now covers is left to it.
+    // Never fails the lane.
+    let right_sizing = right_sizing::run_right_sizing(
+        pool,
+        lane.deps.clickhouse.as_ref(),
+        project_id,
+        lane.settings.connection_id,
+        provider,
+        &account_row_ids,
+        now,
+    )
+    .await;
 
     let cloud_account_ids: Vec<Uuid> = read
         .accounts
@@ -1081,10 +1103,25 @@ async fn keep_savings(
         })
         .collect();
     let stored = load_savings_by_account(pool, project_id, &cloud_account_ids).await?;
-    let commitments: HashMap<String, &Map<String, Value>> = read
+    let commitments: HashMap<String, Map<String, Value>> = read
         .commitments
         .iter()
-        .map(|(account_id, summary)| (js::trim(account_id).to_lowercase(), summary))
+        .map(|(account_id, summary)| {
+            let mut summary = summary.clone();
+            if let Some(inventory) = &read.commitment_inventory {
+                let mut status = Map::new();
+                status.insert("state".to_string(), json!(inventory.state.as_str()));
+                if let Some(message) = inventory
+                    .message
+                    .as_deref()
+                    .filter(|message| !message.is_empty())
+                {
+                    status.insert("message".to_string(), json!(message));
+                }
+                summary.insert("inventory".to_string(), Value::Object(status));
+            }
+            (js::trim(account_id).to_lowercase(), summary)
+        })
         .collect();
 
     for outcome in &read.accounts {
@@ -1095,7 +1132,7 @@ async fn keep_savings(
         let mut summary =
             summarize_account_savings(stored.get(&row.id).map_or(&[][..], Vec::as_slice), now);
         if let Some(kept) = keep_commitments(
-            commitments.get(&account_key).copied(),
+            commitments.get(&account_key),
             stored_commitments(row.savings_summary.as_ref()),
         ) {
             summary.insert("commitments".to_string(), Value::Object(kept));
@@ -1112,7 +1149,47 @@ async fn keep_savings(
             .execute(pool)
             .await?;
     }
-    Ok(written.created + written.updated)
+
+    // Keep the accounts' commitments in step (`CloudCommitmentWriter`) and evaluate commitment
+    // alerts against them right away. A list that could not be read at all keeps what it had.
+    let evaluator = CommitmentEvaluator::new(lane.deps);
+    if let Some(inventory) = &read.commitment_inventory {
+        if inventory.state == CostState::Reading || !inventory.records.is_empty() {
+            let fallback_account_id = read
+                .commitments
+                .first()
+                .map(|(account_id, _)| account_id.as_str())
+                .filter(|id| !id.is_empty())
+                .or_else(|| {
+                    read.accounts
+                        .first()
+                        .map(|outcome| outcome.account_id.as_str())
+                        .filter(|id| !id.is_empty())
+                });
+            let kept = write_commitments(
+                pool,
+                project_id,
+                provider,
+                inventory,
+                &row_ids(&rows),
+                &read_accounts(&read.accounts),
+                fallback_account_id,
+                now,
+            )
+            .await?;
+            evaluator
+                .resolve_gone(project_id, &kept.orphaned_alert_ids)
+                .await;
+        }
+    }
+    if let Err(err) = evaluator.evaluate_project(project_id, now).await {
+        tracing::error!(
+            project_id = %project_id,
+            "Cloud commitments of project {project_id} could not be checked: {err}"
+        );
+    }
+
+    Ok((written.created + written.updated, right_sizing.kept))
 }
 
 /// `runSavings`: the ways to spend less the connection's cloud recommends, once a day - read
@@ -1149,6 +1226,7 @@ pub async fn run_savings(
                 ran: true,
                 warnings: vec![format!("{COULD_NOT_READ}{error}")],
                 recommendations: 0,
+                right_sized: 0,
             });
         }
     };
@@ -1161,17 +1239,19 @@ pub async fn run_savings(
                 ran: true,
                 warnings: vec![format!("{COULD_NOT_READ}{}", error.message)],
                 recommendations: 0,
+                right_sized: 0,
             });
         }
     };
     let mut warnings = read.warnings.clone();
     match keep_savings(lane, &read, now).await {
-        Ok(recommendations) => {
+        Ok((recommendations, right_sized)) => {
             state.insert("savingsReadAt".to_string(), json!(iso(now)));
             Ok(SavingsLaneOutcome {
                 ran: true,
                 warnings,
                 recommendations,
+                right_sized,
             })
         }
         Err(error) => {
@@ -1181,6 +1261,7 @@ pub async fn run_savings(
                 ran: true,
                 warnings,
                 recommendations: 0,
+                right_sized: 0,
             })
         }
     }

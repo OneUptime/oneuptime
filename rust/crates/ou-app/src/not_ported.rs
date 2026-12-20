@@ -117,13 +117,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Data Observability is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/data-observability/alerts/:id/explanation",
-        ],
-        issue: 14516,
-    },
-    NotPortedRoute {
         answer: "Data Security is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/data-security-custom-data-type/draft-with-ai",
@@ -138,18 +131,12 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-security/audit-evidence",
             "POST /api/data-security/audit-evidence/draft",
             "POST /api/data-security/audit-evidence/edit",
-            "POST /api/data-store-finding/:id/drop-metric",
-            "POST /api/data-store-finding/:id/drop-metric-impact",
-            "POST /api/data-store-finding/:id/occurrences",
-            "POST /api/data-store-finding/:id/scrub",
-            "POST /api/data-store-finding/:id/scrub-impact",
             "POST /api/data-store/:id/draft-record",
             "POST /api/data-store/:id/impact-assessment",
             "POST /api/data-store/:id/impact-assessment/draft",
             "POST /api/data-store/:id/impact-assessment/edit",
             "POST /api/data-store/:id/respond",
             "POST /api/data-store/:id/response-actions",
-            "POST /api/security-case/:caseId/exposure-assessment/read-logs",
         ],
         issue: 14516,
     },
@@ -166,20 +153,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/detection-rule/draft-with-ai",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Lifting CrowdSec's bans is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-event-connection/:connectionId/crowdsec/lift-ban",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-insight/deploy-regression-revert",
-        ],
-        issue: 14466,
     },
     NotPortedRoute {
         answer: "Reading how security is set up is not served by this OneUptime server yet.",
@@ -226,13 +199,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-triage/start",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Turning blocking on and off is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-event-connection/:connectionId/blocking/:action",
         ],
         issue: 14511,
     },

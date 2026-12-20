@@ -8,6 +8,7 @@
 //! Observability off, and a read is not.
 
 use crate::dashboards_integrations::count_data_observability_attention;
+use crate::data_observability::alert_explanation::{assert_can_read_alert, read_alert_explanation};
 use crate::data_observability::alert_feedback::{record_feedback, AlertFeedback};
 use crate::data_observability::attention::health_of_checks;
 use crate::data_observability::check_alerts::sync_data_check_alert;
@@ -562,6 +563,30 @@ route!(
 );
 
 route!(
+    /// `POST /data-observability/alerts/:id/explanation`: why a data alert most likely happened,
+    /// and what depends on it, scoped to what the caller may read.
+    explain_alert,
+    DO_READ,
+    |call| {
+        let alert_id = call.path_id("Not found.")?;
+        assert_can_read_alert(&call.service, call.project_id, alert_id, &call.props).await?;
+        let scope = call.scope()?;
+        let explanation = read_alert_explanation(
+            &call.service,
+            &call.pool,
+            call.clickhouse.as_ref(),
+            &scope,
+            alert_id,
+            call.now,
+        )
+        .await?;
+        Ok(json!({
+            "explanation": explanation.map(|item| item.to_json()),
+        }))
+    }
+);
+
+route!(
     /// `POST /data-observability/alerts/:id/feedback`: what the caller says of a data alert - it
     /// was useful, expected, or not an issue, and whether its likely cause was the real one - kept
     /// and acted on.
@@ -997,6 +1022,10 @@ pub fn routes() -> Router<SharedState> {
         .route(
             "/data-observability/checks/{id}/alert",
             post(sync_check_alert),
+        )
+        .route(
+            "/data-observability/alerts/{id}/explanation",
+            post(explain_alert),
         )
         .route(
             "/data-observability/alerts/{id}/feedback",

@@ -14,15 +14,16 @@
 //!   which are no detection of the product's.
 //!
 //! - and a vulnerability or compliance finding (a NeuVector CVE scan report) adds to the risk of
-//!   what it is about, without a case of its own.
+//!   what it is about, without a case of its own;
+//! - and a decision CrowdSec took on one of the project's own addresses (`CrowdSecOwnAddressBans`)
+//!   is stamped on its finding before storing, opens a High-severity case regardless of the
+//!   connection's Open Cases From, and emails the project's security owners.
 //!
 //! A connection that is not enabled keeps its alerts as events, and opens no case from them.
-//! What this server does not do yet (#14511): a ban CrowdSec took on one of the project's own
-//! addresses is not told (`CrowdSecOwnAddressBans`), and neither product's alerts are stamped with
-//! threat intel.
 
 use super::cases::{record_alerts, record_risk};
 use super::connection::Connection;
+use super::crowdsec_own_address::record_own_address_bans;
 use super::poller::store_new_events;
 use super::SecurityConnections;
 use ou_security::connector_normalizers::{crowdsec, neuvector};
@@ -77,6 +78,8 @@ pub struct PushedAlertsResult {
     pub duplicates: usize,
     /// The product's detections among those stored: what may open a case.
     pub detections: usize,
+    /// Decisions CrowdSec took on the project's own addresses (#11519).
+    pub own_address_bans: usize,
     /// The rows stored.
     pub rows: Vec<Value>,
 }
@@ -206,6 +209,20 @@ impl SecurityConnections {
 
         // Judged by the project's real-time rules a few seconds from now, once they can be read.
         real_time::screen(&self.deps.pool, project_id, &stored.rows).await;
+
+        // First, so the own-address case opens under its own title, whatever the connection's
+        // Open Cases From: everyone behind the address is cut off.
+        result.own_address_bans = stored.own_address_bans.len();
+        if !stored.own_address_bans.is_empty() && connection.is_enabled {
+            record_own_address_bans(
+                self,
+                project_id,
+                &connection,
+                &stored.own_address_bans,
+                &stored.rows,
+            )
+            .await;
+        }
 
         let (detections, detection_rows): (Vec<NormalizedEvent>, Vec<Value>) = stored
             .fresh

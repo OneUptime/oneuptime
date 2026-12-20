@@ -24,7 +24,7 @@ use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
 use ou_wire::ObjectType;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use uuid::Uuid;
 
 /// Example UUID cited in malformed UUID validation errors.
@@ -3311,12 +3311,29 @@ pub fn compile_update(
     patch: &Map<String, Value>,
     props: &InteractionProps,
 ) -> Result<CompiledSql, DbError> {
+    compile_update_with_row_sql(table, branches, patch, &BTreeMap::new(), props)
+}
+
+/// Compiles a parameterized `UPDATE "Table" t0 SET ... WHERE ...` with monotonic `"updatedAt"`,
+/// substituting server-supplied SQL expressions from `row_write_sql` (`DatabaseService.getRowWriteSql`)
+/// in place of literal values for those columns.
+pub fn compile_update_with_row_sql(
+    table: &PgTableDescriptor,
+    branches: &[ScopedQueryBranch],
+    patch: &Map<String, Value>,
+    row_write_sql: &BTreeMap<String, String>,
+    props: &InteractionProps,
+) -> Result<CompiledSql, DbError> {
     let q_table = quote_table_ident(table.table_name)?;
     let mut binder = ParamBinder::new();
     let mut sets = Vec::new();
 
     for (key, val) in patch {
-        if key == "updatedAt" {
+        if key == "updatedAt"
+            || row_write_sql
+                .get(key)
+                .is_some_and(|expr| !expr.trim().is_empty())
+        {
             continue;
         }
         let Some(col) = find_column(table, key) else {
@@ -3328,6 +3345,21 @@ pub fn compile_update(
         let qcol = quote_ident(col.name)?;
         let p = bind_column_value(col, val, &mut binder)?;
         sets.push(format!("{qcol} = {p}"));
+    }
+
+    for (key, expr) in row_write_sql {
+        let expr = expr.trim();
+        if key == "updatedAt" || expr.is_empty() {
+            continue;
+        }
+        let Some(col) = find_column(table, key) else {
+            continue;
+        };
+        if is_virtual_column(table.table_name, col.name) {
+            continue;
+        }
+        let qcol = quote_ident(col.name)?;
+        sets.push(format!("{qcol} = ({expr})"));
     }
 
     // Every table holds `updatedAt` and `version` (BaseModel): an update moves both on, as
@@ -5421,6 +5453,70 @@ mod tests {
         )?;
         assert!(!by_id.primary_sql.sql.contains("ORDER BY"));
         assert_eq!(by_id.sort_items[0].relations, ["currentIncidentState"]);
+        Ok(())
+    }
+
+    #[test]
+    fn compile_update_with_row_sql_overrides_literals_and_skips_virtual_or_blank(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let inv = find_pg_table("InventoryItem").ok_or("InventoryItem")?;
+        let props = InteractionProps::root();
+
+        let mut row_sql = BTreeMap::new();
+        row_sql.insert(
+            "isVisibleOnStatusPage".to_string(),
+            "(\"isPrivate\" IS NOT TRUE)".to_string(),
+        );
+        row_sql.insert("title".to_string(), "   ".to_string());
+        row_sql.insert("updatedAt".to_string(), "NOW()".to_string());
+
+        let compiled = compile_update_with_row_sql(
+            incident,
+            &[branch(json!({"_id": U1}))],
+            json!({
+                "title": "Still literal",
+                "isVisibleOnStatusPage": true,
+            })
+            .as_object()
+            .ok_or("obj")?,
+            &row_sql,
+            &props,
+        )?;
+        assert!(
+            compiled
+                .sql
+                .contains("\"isVisibleOnStatusPage\" = ((\"isPrivate\" IS NOT TRUE))"),
+            "{}",
+            compiled.sql
+        );
+        // Blank row_write_sql does not shadow the literal title; non-blank overrides the literal.
+        assert!(compiled.sql.contains("\"title\" = $1"), "{}", compiled.sql);
+        assert!(
+            !compiled.sql.contains("\"isVisibleOnStatusPage\" = $"),
+            "{}",
+            compiled.sql
+        );
+        assert!(
+            compiled.sql.contains(MONOTONIC_UPDATED_AT_SQL),
+            "{}",
+            compiled.sql
+        );
+
+        let mut virtual_sql = BTreeMap::new();
+        virtual_sql.insert("inventoryStatus".to_string(), "'live'".to_string());
+        let inv_compiled = compile_update_with_row_sql(
+            inv,
+            &[branch(json!({"_id": U1}))],
+            &Map::new(),
+            &virtual_sql,
+            &props,
+        )?;
+        assert!(
+            !inv_compiled.sql.contains("inventoryStatus"),
+            "{}",
+            inv_compiled.sql
+        );
         Ok(())
     }
 }

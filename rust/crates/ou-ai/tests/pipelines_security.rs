@@ -963,8 +963,19 @@ async fn ai_agent_routes_enforce_constant_time_key_auth_and_project_scope() -> T
     .await?;
     assert_eq!(st, StatusCode::OK);
 
-    // 3. Valid SHA-256 hashed key (via headers) -> 200 OK.
-    let (st, _) = send(
+    // 3. Valid SHA-256 hashed key (via headers) -> 200 OK on a claimed running CodeFix task,
+    //    and 400 "Task not found" when asking about Project B's task (cannot probe other projects).
+    let mut run_a = ou_ai::AiRunRecord::new(
+        Uuid::new_v4().to_string(),
+        f.project_a.clone(),
+        "CodeFix",
+        "Running",
+    );
+    run_a.ai_agent_id = Some(f.agent_hashed_id.clone());
+    run_a.code_fix_task_type = Some("FixException".to_string());
+    let run_a_id = f.store.create_run(run_a).await?.id;
+
+    let (st, list_body) = send(
         &f.app,
         Method::POST,
         "/api/ai-agent-data/get-telemetry-tools",
@@ -972,10 +983,26 @@ async fn ai_agent_routes_enforce_constant_time_key_auth_and_project_scope() -> T
             ("x-ai-agent-id", f.agent_hashed_id.as_str()),
             ("x-ai-agent-key", f.agent_hashed_key.as_str()),
         ],
-        Some(json!({})),
+        Some(json!({ "taskId": run_a_id })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::OK, "{list_body}");
+    assert!(list_body["limits"].is_object(), "{list_body}");
+    assert!(list_body["budget"].is_object(), "{list_body}");
+
+    let (st, cross_project) = send(
+        &f.app,
+        Method::POST,
+        "/api/ai-agent-data/get-telemetry-tools",
+        &[
+            ("x-ai-agent-id", f.agent_hashed_id.as_str()),
+            ("x-ai-agent-key", f.agent_hashed_key.as_str()),
+        ],
+        Some(json!({ "taskId": task_b.id })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{cross_project}");
+    assert_eq!(cross_project["message"], json!("Task not found"));
 
     // 4. Project A agent CANNOT access or mutate Project B's task -> 403 Forbidden!
     let (st, _) = send(

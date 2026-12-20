@@ -361,16 +361,15 @@ impl DomainJobExecutor for DataStoreScannerExecutor {
                 })
             }
             // Honest non-faking handlers: never advance cursors or stamp fake lastReadAt
-            "DataSecurity:ReadDueConnections"
-            | "DataSecurity:ReadConnection"
-            | "DataSecurity:ScanTelemetry"
-            | "DataSecurity:ScanProjectTelemetry" => Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!(
-                    "{}: no server-side external connector rows eligible; no cursors or timestamps fabricated",
-                    spec.name
-                ),
-            }),
+            "DataSecurity:ReadDueConnections" | "DataSecurity:ReadConnection" => {
+                Ok(JobExecutionResult {
+                    records_processed: 0,
+                    summary: format!(
+                        "{}: no server-side external connector rows eligible; no cursors or timestamps fabricated",
+                        spec.name
+                    ),
+                })
+            }
             other => Err(HandlerError::Failed(format!(
                 "DataStoreScannerExecutor does not handle `{other}`"
             ))),

@@ -7,6 +7,7 @@
 //! what committed use discounts cover, from the billing export ([`super::commitments`]). A
 //! refused service account fails the read.
 
+use super::commitment_inventory::read_gcp_commitment_inventory_live;
 use super::commitments::{
     build_gcp_commitment_query, commitment_window, each_project, summarize_gcp_commitment_rows,
     summary, GcpCommitmentRow, AWS_COMMITMENTS_BUDGET_SPENT,
@@ -535,6 +536,13 @@ pub async fn read_savings(
             );
         }
     }
+    // Each project's Compute Engine commitments (`GcpCommitmentInventory`), from Cloud Asset Inventory.
+    let inventory =
+        read_gcp_commitment_inventory_live(clouds, settings, &key, &projects, budget).await?;
+    if let Some(message) = inventory.message.as_ref().filter(|m| !m.is_empty()) {
+        result.warnings.push(message.clone());
+    }
+    result.commitment_inventory = Some(inventory);
     Ok(result)
 }
 

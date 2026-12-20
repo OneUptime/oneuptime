@@ -753,15 +753,27 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             "Checking an address takes a role that can block addresses.",
             "Checking an address is not served by this OneUptime server yet.",
         ),
-        for_members(
-            &format!("/api/security-event-connection/{id}/crowdsec/lift-ban"),
-            Some("Project Owners, Project Admins and Security Admins can lift CrowdSec's bans through a connection. Ask one of them, or lift it on the CrowdSec host."),
-            "Lifting CrowdSec's bans is not served by this OneUptime server yet.",
+        Route::post(format!("/api/security-event-connection/{id}/crowdsec/lift-ban")).answers(
+            thrown(
+                StatusCode::BAD_REQUEST,
+                "This server has no database to read connections from.",
+            ),
+            sign_in_required(),
+            not_authorized(
+                "Project Owners, Project Admins and Security Admins can lift CrowdSec's bans through a connection. Ask one of them, or lift it on the CrowdSec host.",
+            ),
+            not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
         ),
-        for_members(
-            &format!("/api/security-event-connection/{id}/blocking/turn-on"),
-            Some("Project Owners, Project Admins and Security Admins can turn blocking on and off."),
-            "Turning blocking on and off is not served by this OneUptime server yet.",
+        Route::post(format!("/api/security-event-connection/{id}/blocking/turn-on")).answers(
+            thrown(
+                StatusCode::BAD_REQUEST,
+                "This server has no database to read connections from.",
+            ),
+            sign_in_required(),
+            not_authorized(
+                "Project Owners, Project Admins and Security Admins can turn blocking on and off.",
+            ),
+            not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
         ),
         // Served since #15389: security_destination_test.rs sends the test event on
         // PostgreSQL. Here the store has no database to read a destination from, and who may

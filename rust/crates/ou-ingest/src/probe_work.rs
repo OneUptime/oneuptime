@@ -19,12 +19,16 @@
 //!   - Data Observability (`POST /probe/data-observability/work`)
 
 use chrono::{DateTime, Utc};
+use ou_model_hooks::packet_capture::{
+    self, CompletionRecordResult, PacketCaptureDbError, SanitizedCapability,
+};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::network_device_hydration::{build_snmp_monitor_config, SnmpCredentialCarrier};
 use ou_monitor::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
 use ou_monitor::snmp_tables::{to_walk_requests, MAX_SNMP_TABLES};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
@@ -109,7 +113,7 @@ pub fn parse_uuid_list(value: Option<&Value>, max_len: usize) -> Vec<Uuid> {
 
 /// Whether `id` is a UUID as OneUptime writes one: 8-4-4-4-12 hex digits
 /// (`ObjectID.isValidUUID`).
-fn is_canonical_uuid(id: &str) -> bool {
+pub(crate) fn is_canonical_uuid(id: &str) -> bool {
     id.len() == 36 && Uuid::try_parse(id).is_ok()
 }
 
@@ -694,13 +698,14 @@ impl PgProbeWorkStore {
     // 4. Packet Captures (`POST /probe/packet-capture/{capability,list}`)
     // ------------------------------------------------------------------------
 
-    /// Persists a project probe's packet capture capability (`PacketCaptureService.recordProbeCapability`).
-    /// Returns `Ok(false)` for global probes (which never run packet captures).
+    /// Persists a project probe's sanitized packet capture capability
+    /// (`PacketCaptureService.recordProbeCapability`).
+    /// Returns `Ok(false)` for global probes or probes without a project (which never capture).
     pub async fn record_packet_capture_capability(
         &self,
         probe_id: &str,
         is_global_probe: bool,
-        capability: &Value,
+        capability: &SanitizedCapability,
     ) -> Result<bool, sqlx::Error> {
         if is_global_probe {
             return Ok(false);
@@ -708,19 +713,44 @@ impl PgProbeWorkStore {
         let Some(probe_uuid) = parse_uuid(probe_id) else {
             return Ok(false);
         };
-        let done = sqlx::query(
-            r#"UPDATE "Probe"
-               SET "packetCaptureCapability" = $2,
-                   "updatedAt" = CURRENT_TIMESTAMP
-               WHERE "_id" = $1
-                 AND "isGlobalProbe" = false
-                 AND "deletedAt" IS NULL"#,
+        packet_capture::record_probe_capability_pg(&self.pool, probe_uuid, capability).await
+    }
+
+    /// Marks a Running capture Failed for `probe_id` (`PacketCaptureService.recordFailure`).
+    pub async fn record_packet_capture_failure(
+        &self,
+        probe_id: &str,
+        capture_id: Uuid,
+        status_message: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok(false);
+        };
+        packet_capture::record_failure_pg(&self.pool, probe_uuid, capture_id, status_message).await
+    }
+
+    /// Marks a Running capture Completed for `probe_id`, checking the pcap file, size limit,
+    /// and trailing packet boundary (`PacketCaptureService.recordCompletion`).
+    pub async fn record_packet_capture_completion(
+        &self,
+        probe_id: &str,
+        capture_id: Uuid,
+        pcap: Option<&[u8]>,
+        end_reason: Option<&str>,
+        status_message: Option<&str>,
+    ) -> Result<CompletionRecordResult, PacketCaptureDbError> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok(CompletionRecordResult::NotRunning);
+        };
+        packet_capture::record_completion_pg(
+            &self.pool,
+            probe_uuid,
+            capture_id,
+            pcap,
+            end_reason,
+            status_message,
         )
-        .bind(probe_uuid)
-        .bind(capability)
-        .execute(&self.pool)
-        .await?;
-        Ok(done.rows_affected() > 0)
+        .await
     }
 
     /// Hears from the captures a probe says it is running, and says which of them to stop
@@ -1404,7 +1434,8 @@ impl PgProbeWorkStore {
                      WHERE v."_id" = "due"."_id"
                      RETURNING v."_id", v."projectId", v."name", v."vcenterUrl",
                                v."vcenterUsername", v."vcenterPassword",
-                               v."trustedCertificateFingerprint", v."collectionSettingsVersion"
+                               v."trustedCertificateFingerprint", v."collectionSettingsVersion",
+                               "due"."intervalMins" AS "collectionIntervalInMinutes"
                    )
                    SELECT * FROM "claimed""#,
             )
@@ -1419,15 +1450,23 @@ impl PgProbeWorkStore {
             for row in rows {
                 let id: Uuid = row.try_get("_id")?;
                 let project_id: Uuid = row.try_get("projectId")?;
+                let name: Option<String> = row.try_get("name")?;
+                let username: Option<String> = row.try_get("vcenterUsername")?;
+                let password: Option<String> = self.reveal_opt(row.try_get("vcenterPassword")?);
+                let interval_mins: i32 = row.try_get("collectionIntervalInMinutes")?;
                 collections.push(json!({
                     "id": id.to_string(),
                     "vmwareVCenterId": id.to_string(),
                     "projectId": project_id.to_string(),
-                    "name": row.try_get::<Option<String>, _>("name")?,
+                    "name": name,
+                    "vcenterName": name,
                     "vcenterUrl": row.try_get::<Option<String>, _>("vcenterUrl")?,
-                    "vcenterUsername": row.try_get::<Option<String>, _>("vcenterUsername")?,
-                    "vcenterPassword": self.reveal_opt(row.try_get("vcenterPassword")?),
+                    "username": username,
+                    "vcenterUsername": username,
+                    "password": password,
+                    "vcenterPassword": password,
                     "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
+                    "collectionIntervalInMinutes": interval_mins,
                     "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?,
                 }));
             }
@@ -1471,14 +1510,19 @@ impl PgProbeWorkStore {
             let id: Uuid = row.try_get("_id")?;
             let project_id: Uuid = row.try_get("projectId")?;
             let vc_id: Option<Uuid> = row.try_get("vmwareVCenterId")?;
+            let username: Option<String> = row.try_get("vcenterUsername")?;
+            let password: Option<String> = self.reveal_opt(row.try_get("vcenterPassword")?);
             tests.push(json!({
                 "id": id.to_string(),
+                "vmwareVCenterConnectionTestId": id.to_string(),
                 "vmwareConnectionTestId": id.to_string(),
                 "projectId": project_id.to_string(),
                 "vmwareVCenterId": vc_id.map(|u| u.to_string()),
                 "vcenterUrl": row.try_get::<Option<String>, _>("vcenterUrl")?,
-                "vcenterUsername": row.try_get::<Option<String>, _>("vcenterUsername")?,
-                "vcenterPassword": self.reveal_opt(row.try_get("vcenterPassword")?),
+                "username": username,
+                "vcenterUsername": username,
+                "password": password,
+                "vcenterPassword": password,
                 "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
             }));
         }
@@ -2063,26 +2107,40 @@ impl PgProbeWorkStore {
     }
 
     /// Claims due self-managed `"DataStore"` rows for Data Security scanning
-    /// (`POST /probe/data-security/work`). Never sends raw connection strings — only
-    /// `probeConnectionVariable`.
+    /// (`POST /probe/data-security/work`), matching Node's `DataSecurity.ts::buildStoreWork`
+    /// and `DataSecurityProbeClaim.ts`. Never sends raw connection strings — only
+    /// `probeConnectionVariable` alongside project limits, custom data types,
+    /// disabled types, allowed values, HMAC fingerprint key, model resume cursor,
+    /// and proving shadow drafts.
     pub async fn claim_data_security_work(
         &self,
         probe_id: &str,
         now: DateTime<Utc>,
+        reads_search_clusters: bool,
     ) -> Result<Vec<Value>, sqlx::Error> {
         let Some(probe_uuid) = parse_uuid(probe_id) else {
             return Ok(Vec::new());
         };
+        let claimable_kinds = data_security_claimable_kinds(reads_search_clusters);
         let rows = sqlx::query(
             r#"WITH "due" AS (
                  SELECT ds."_id"
                  FROM "DataStore" ds
                  INNER JOIN "Project" p ON ds."projectId" = p."_id"
+                 INNER JOIN "Probe" pr ON ds."scanProbeId" = pr."_id"
+                 LEFT JOIN "DataSecuritySetting" s
+                   ON s."projectId" = ds."projectId" AND s."deletedAt" IS NULL
                  WHERE ds."scanProbeId" = $1
                    AND ds."isContentScanEnabled" = true
                    AND ds."isArchived" = false
                    AND ds."deletedAt" IS NULL
+                   AND ds."kind" = ANY($5::text[])
                    AND ds."probeConnectionVariable" IS NOT NULL
+                   AND ds."probeConnectionVariable" <> ''
+                   AND COALESCE(s."isContentScanEnabled", true) = true
+                   AND pr."isGlobalProbe" = false
+                   AND pr."projectId" = ds."projectId"
+                   AND pr."deletedAt" IS NULL
                    AND (ds."nextContentScanAt" IS NULL OR ds."nextContentScanAt" <= $2)
                    AND p."deletedAt" IS NULL
                    AND p."isBlocked" = false
@@ -2100,7 +2158,7 @@ impl PgProbeWorkStore {
                  WHERE ds."_id" = "due"."_id"
                  RETURNING ds."_id", ds."projectId", ds."name", ds."kind",
                            ds."probeConnectionVariable", ds."scanExclusions",
-                           ds."watchedTables", ds."watchedPaths"
+                           ds."contentScanState", ds."watchedTables", ds."watchedPaths"
                )
                SELECT * FROM "claimed""#,
         )
@@ -2108,25 +2166,261 @@ impl PgProbeWorkStore {
         .bind(now)
         .bind(DATA_STORE_CLAIM_LIMIT)
         .bind(active_statuses())
+        .bind(&claimable_kinds)
         .fetch_all(&self.pool)
         .await?;
 
-        rows.into_iter()
-            .map(|row| -> Result<Value, sqlx::Error> {
-                let id: Uuid = row.try_get("_id")?;
-                let project_id: Uuid = row.try_get("projectId")?;
-                Ok(json!({
-                    "dataStoreId": id.to_string(),
-                    "projectId": project_id.to_string(),
-                    "name": row.try_get::<Option<String>, _>("name")?,
-                    "kind": row.try_get::<Option<String>, _>("kind")?,
-                    "probeConnectionVariable": row.try_get::<Option<String>, _>("probeConnectionVariable")?,
-                    "scanExclusions": row.try_get::<Option<Value>, _>("scanExclusions")?,
-                    "watchedTables": row.try_get::<Option<Value>, _>("watchedTables")?,
-                    "watchedPaths": row.try_get::<Option<String>, _>("watchedPaths")?,
-                }))
-            })
-            .collect()
+        let mut stores = Vec::with_capacity(rows.len());
+        let mut settings_cache: HashMap<Uuid, DataSecurityProjectConfig> = HashMap::new();
+
+        for row in rows {
+            let id: Uuid = row.try_get("_id")?;
+            let project_id: Uuid = row.try_get("projectId")?;
+            let kind: Option<String> = row.try_get("kind")?;
+            let Some(engine) = data_security_engine_of_kind(kind.as_deref()) else {
+                continue;
+            };
+            let scan_exclusions: Option<Value> = row.try_get("scanExclusions")?;
+            let exclusions: Vec<String> = scan_exclusions
+                .as_ref()
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let content_scan_state: Option<Value> = row.try_get("contentScanState")?;
+            let model_resume_at = read_model_resume_at(content_scan_state.as_ref());
+
+            if let Entry::Vacant(entry) = settings_cache.entry(project_id) {
+                let loaded = self.load_data_security_project_config(project_id).await?;
+                entry.insert(loaded);
+            }
+            let Some(cfg) = settings_cache.get(&project_id) else {
+                continue;
+            };
+            let shadow_data_types = cfg.shadow_drafts_for_store(id);
+
+            let mut item = json!({
+                "dataStoreId": id.to_string(),
+                "projectId": project_id.to_string(),
+                "name": row.try_get::<Option<String>, _>("name")?,
+                "kind": kind.unwrap_or_default(),
+                "engine": engine,
+                "probeConnectionVariable": row.try_get::<Option<String>, _>("probeConnectionVariable")?,
+                "limits": {
+                    "maxRowsPerTable": cfg.max_rows_per_table,
+                    "maxTables": cfg.max_tables,
+                    "maxBytesTotal": cfg.max_bytes_total,
+                    "timeLimitInSeconds": DATA_SECURITY_PROBE_SCAN_TIME_LIMIT_SECS,
+                },
+                "exclusions": exclusions,
+                "scanExclusions": scan_exclusions,
+                "customDataTypes": cfg.custom_data_types,
+                "disabledDataTypeIds": cfg.disabled_data_type_ids,
+                "allowedValues": cfg.allowed_values,
+                "fingerprintKey": self.secrets.derive_data_security_fingerprint_key(project_id),
+                "findNamesAndAddresses": cfg.find_names_and_addresses,
+                "shadowDataTypes": shadow_data_types,
+                "watchedTables": row.try_get::<Option<Value>, _>("watchedTables")?,
+                "watchedPaths": row.try_get::<Option<String>, _>("watchedPaths")?,
+            });
+            if let Some(resume_at) = model_resume_at {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("modelResumeAt".to_string(), Value::String(resume_at));
+                }
+            }
+            stores.push(item);
+        }
+
+        Ok(stores)
+    }
+
+    /// Returns the soonest `nextContentScanAt > after` for scannable stores on `probe_id`
+    /// (`DataSecurityProbeClaim.getNextContentScanDueAt`).
+    pub async fn next_data_security_due_at(
+        &self,
+        probe_id: &str,
+        after: DateTime<Utc>,
+        reads_search_clusters: bool,
+    ) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok(None);
+        };
+        let claimable_kinds = data_security_claimable_kinds(reads_search_clusters);
+        sqlx::query_scalar(
+            r#"SELECT MIN(ds."nextContentScanAt")
+               FROM "DataStore" ds
+               INNER JOIN "Project" p ON ds."projectId" = p."_id"
+               INNER JOIN "Probe" pr ON ds."scanProbeId" = pr."_id"
+               LEFT JOIN "DataSecuritySetting" s
+                 ON s."projectId" = ds."projectId" AND s."deletedAt" IS NULL
+               WHERE ds."scanProbeId" = $1
+                 AND ds."isContentScanEnabled" = true
+                 AND ds."isArchived" = false
+                 AND ds."deletedAt" IS NULL
+                 AND ds."kind" = ANY($4::text[])
+                 AND ds."probeConnectionVariable" IS NOT NULL
+                 AND ds."probeConnectionVariable" <> ''
+                 AND COALESCE(s."isContentScanEnabled", true) = true
+                 AND pr."isGlobalProbe" = false
+                 AND pr."projectId" = ds."projectId"
+                 AND pr."deletedAt" IS NULL
+                 AND ds."nextContentScanAt" > $2
+                 AND p."deletedAt" IS NULL
+                 AND p."isBlocked" = false
+                 AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($3::text[]))
+                 AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($3::text[]))"#,
+        )
+        .bind(probe_uuid)
+        .bind(after)
+        .bind(active_statuses())
+        .bind(&claimable_kinds)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    async fn load_data_security_project_config(
+        &self,
+        project_id: Uuid,
+    ) -> Result<DataSecurityProjectConfig, sqlx::Error> {
+        let setting = sqlx::query(
+            r#"SELECT "maxRowsPerTable", "maxTablesPerScan", "maxBytesPerScan",
+                      "disabledDataTypeIds", "allowedValues", "isModelScanEnabled"
+               FROM "DataSecuritySetting"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let read_positive = |col: &str, fallback: i64| -> Result<i64, sqlx::Error> {
+            let v = match &setting {
+                Some(row) => row.try_get::<Option<i32>, _>(col)?.map(i64::from),
+                None => None,
+            };
+            Ok(v.filter(|n| *n > 0).unwrap_or(fallback))
+        };
+        let read_string_list = |col: &str| -> Result<Vec<String>, sqlx::Error> {
+            let v = match &setting {
+                Some(row) => row.try_get::<Option<Value>, _>(col)?,
+                None => None,
+            };
+            Ok(v.and_then(|val| val.as_array().cloned())
+                .map(|arr| {
+                    arr.into_iter()
+                        .filter_map(|v| v.as_str().map(ToString::to_string))
+                        .collect()
+                })
+                .unwrap_or_default())
+        };
+
+        let max_rows_per_table = read_positive("maxRowsPerTable", 1_000)?;
+        let max_tables = read_positive("maxTablesPerScan", 200)?;
+        let max_bytes_total = read_positive("maxBytesPerScan", 50 * 1024 * 1024)?;
+        let disabled_data_type_ids = read_string_list("disabledDataTypeIds")?;
+        let allowed_values = read_string_list("allowedValues")?;
+        let find_names_and_addresses = match &setting {
+            Some(row) => row.try_get::<Option<bool>, _>("isModelScanEnabled")? != Some(false),
+            None => true,
+        };
+
+        let custom_rows = sqlx::query(
+            r#"SELECT "_id", "pattern", "ignoreCase", "keywords",
+                      "requiresKeyword", "nameHints", "validator"
+               FROM "DataSecurityCustomDataType"
+               WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC, "_id" ASC
+               LIMIT 200"#,
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut custom_data_types = Vec::with_capacity(custom_rows.len());
+        for row in custom_rows {
+            let row_id: Uuid = row.try_get("_id")?;
+            let pattern: Option<String> = row.try_get("pattern")?;
+            let ignore_case = row
+                .try_get::<Option<bool>, _>("ignoreCase")?
+                .unwrap_or(false);
+            let keywords: Vec<String> = row
+                .try_get::<Option<Value>, _>("keywords")?
+                .and_then(|v| v.as_array().cloned())
+                .map(|arr| {
+                    arr.into_iter()
+                        .filter_map(|v| v.as_str().map(ToString::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let requires_keyword = row
+                .try_get::<Option<bool>, _>("requiresKeyword")?
+                .unwrap_or(false);
+            let name_hints: Vec<String> = row
+                .try_get::<Option<Value>, _>("nameHints")?
+                .and_then(|v| v.as_array().cloned())
+                .map(|arr| {
+                    arr.into_iter()
+                        .filter_map(|v| v.as_str().map(ToString::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let validator = row
+                .try_get::<Option<String>, _>("validator")?
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "None".to_string());
+            let mut def = json!({
+                "dataTypeId": format!("custom:{row_id}"),
+                "ignoreCase": ignore_case,
+                "keywords": keywords,
+                "requiresKeyword": requires_keyword,
+                "nameHints": name_hints,
+                "validator": validator,
+            });
+            if let Some(pat) = pattern.filter(|s| !s.is_empty()) {
+                if let Some(obj) = def.as_object_mut() {
+                    obj.insert("pattern".to_string(), Value::String(pat));
+                }
+            }
+            custom_data_types.push(def);
+        }
+
+        // Proving AI data-type proposals run in shadow on the stores in their group (#10371).
+        let proving_rows = sqlx::query(
+            r#"SELECT "_id", "plan"
+               FROM "DataSecurityAiProposal"
+               WHERE "projectId" = $1
+                 AND "kind" = 'AddDataType'
+                 AND "status" = 'Proving'
+                 AND "deletedAt" IS NULL
+               LIMIT 20"#,
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut proving_proposals = Vec::with_capacity(proving_rows.len());
+        for row in proving_rows {
+            let proposal_id: Uuid = row.try_get("_id")?;
+            let plan: Option<Value> = row.try_get("plan")?;
+            if let Some(plan) = plan {
+                proving_proposals.push((proposal_id, plan));
+            }
+        }
+
+        Ok(DataSecurityProjectConfig {
+            max_rows_per_table,
+            max_tables,
+            max_bytes_total,
+            disabled_data_type_ids,
+            allowed_values,
+            find_names_and_addresses,
+            custom_data_types,
+            proving_proposals,
+        })
     }
 
     /// Claims due self-managed `"DataStore"` rows for Data Observability table-health
@@ -2443,4 +2737,144 @@ fn resolve_snmp_carrier(
         current = parent;
     }
     None
+}
+
+/// Default scan time limit per store sent to the probe
+/// (`DATA_SECURITY_PROBE_SCAN_TIME_LIMIT_IN_SECONDS`).
+const DATA_SECURITY_PROBE_SCAN_TIME_LIMIT_SECS: i64 = 600;
+/// Maximum `model.resumeAt` length kept in `DataStore.contentScanState` (`MAX_RESUME_NAME_LENGTH`).
+const DATA_SECURITY_MAX_MODEL_RESUME_LEN: usize = 512;
+
+struct DataSecurityProjectConfig {
+    max_rows_per_table: i64,
+    max_tables: i64,
+    max_bytes_total: i64,
+    disabled_data_type_ids: Vec<String>,
+    allowed_values: Vec<String>,
+    find_names_and_addresses: bool,
+    custom_data_types: Vec<Value>,
+    proving_proposals: Vec<(Uuid, Value)>,
+}
+
+impl DataSecurityProjectConfig {
+    fn shadow_drafts_for_store(&self, store_id: Uuid) -> Vec<Value> {
+        let store_id_lower = store_id.to_string().to_ascii_lowercase();
+        let mut drafts = Vec::new();
+        for (proposal_id, plan) in &self.proving_proposals {
+            let belongs_to_store =
+                plan.get("fields")
+                    .and_then(Value::as_array)
+                    .is_some_and(|fields| {
+                        fields.iter().any(|field| {
+                            field
+                                .get("dataStoreId")
+                                .and_then(Value::as_str)
+                                .is_some_and(|id| id.eq_ignore_ascii_case(&store_id_lower))
+                        })
+                    });
+            if !belongs_to_store {
+                continue;
+            }
+            for variant in ["draft", "narrowed"] {
+                let Some(draft_obj) = plan.get(variant).and_then(Value::as_object) else {
+                    continue;
+                };
+                let Some(definition) = shadow_draft_definition(draft_obj) else {
+                    continue;
+                };
+                drafts.push(json!({
+                    "key": format!("{proposal_id}:{variant}"),
+                    "definition": definition,
+                }));
+            }
+        }
+        drafts
+    }
+}
+
+fn shadow_draft_definition(draft: &Map<String, Value>) -> Option<Value> {
+    let pattern = draft
+        .get("pattern")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    let ignore_case = draft
+        .get("ignoreCase")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let keywords: Vec<String> = draft
+        .get("keywords")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let requires_keyword = draft
+        .get("requiresKeyword")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let name_hints: Vec<String> = draft
+        .get("nameHints")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let validator = draft
+        .get("validator")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("None");
+    Some(json!({
+        "pattern": pattern,
+        "ignoreCase": ignore_case,
+        "keywords": keywords,
+        "requiresKeyword": requires_keyword,
+        "nameHints": name_hints,
+        "validator": validator,
+    }))
+}
+
+fn data_security_claimable_kinds(reads_search_clusters: bool) -> Vec<String> {
+    let mut kinds = vec![
+        "Postgres".to_string(),
+        "PostgreSQL".to_string(),
+        "MySQL".to_string(),
+        "MariaDB".to_string(),
+        "SQLServer".to_string(),
+        "SQL Server".to_string(),
+        "MSSQL".to_string(),
+    ];
+    if reads_search_clusters {
+        kinds.push("Elasticsearch".to_string());
+        kinds.push("OpenSearch".to_string());
+    }
+    kinds
+}
+
+fn data_security_engine_of_kind(kind: Option<&str>) -> Option<&'static str> {
+    match kind.map(str::trim) {
+        Some("Postgres" | "PostgreSQL") => Some("postgresql"),
+        Some("MySQL" | "MariaDB") => Some("mysql"),
+        Some("SQLServer" | "SQL Server" | "MSSQL") => Some("sqlserver"),
+        Some("Elasticsearch" | "OpenSearch") => Some("search"),
+        _ => None,
+    }
+}
+
+fn read_model_resume_at(state: Option<&Value>) -> Option<String> {
+    let resume = state?
+        .get("model")?
+        .as_object()?
+        .get("resumeAt")?
+        .as_str()?;
+    if resume.is_empty() || resume.len() > DATA_SECURITY_MAX_MODEL_RESUME_LEN {
+        return None;
+    }
+    Some(resume.to_string())
 }

@@ -29,6 +29,7 @@
 //! lists of [`stores`], the settings and changes of [`store_settings`], the [`overview`] and what
 //! needs someone ([`attention`]), within what the caller may read ([`read_scope`]).
 
+pub mod alert_explanation;
 pub mod alert_feedback;
 pub mod asset_facts;
 pub mod attention;
@@ -80,6 +81,7 @@ pub mod table_reads;
 pub mod table_usage;
 pub mod table_usage_jobs;
 pub mod table_usage_matching;
+pub mod trace_job_discovery;
 pub mod watched_tables;
 
 use crate::data_observability::metric_rows::MetricWriteError;

@@ -11,9 +11,13 @@
 //! by hand as `inline`, judged here by their readings.
 
 use chrono::{DateTime, SecondsFormat, Utc};
+pub use ou_telemetry::cloud_health_catalog::{
+    is_highest_of_its_series, is_reading_key_of_type, is_reading_of_type, reading_key,
+    HEALTH_CATALOG_JSON,
+};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 /// A period's requests a share of failures is judged from at least (`CLOUD_HEALTH_MIN_REQUESTS`).
@@ -53,8 +57,6 @@ struct Catalog {
     #[serde(default)]
     stale_ms: i64,
     #[serde(default)]
-    highest_of_their_series: Vec<(String, String)>,
-    #[serde(default)]
     types: Vec<TypeEntry>,
 }
 
@@ -64,8 +66,6 @@ struct TypeEntry {
     provider: String,
     #[serde(rename = "type")]
     resource_type: String,
-    #[serde(default)]
-    reading_keys: BTreeSet<String>,
     #[serde(default)]
     holds: BTreeMap<String, i64>,
     #[serde(default)]
@@ -91,11 +91,10 @@ pub struct Rule {
 }
 
 static CATALOG: LazyLock<(Catalog, HashMap<String, usize>)> = LazyLock::new(|| {
-    let catalog: Catalog = serde_json::from_str(include_str!("health_catalog.json"))
-        .unwrap_or_else(|error| {
-            tracing::error!("The cloud health catalog could not be read: {error}");
-            Catalog::default()
-        });
+    let catalog: Catalog = serde_json::from_str(HEALTH_CATALOG_JSON).unwrap_or_else(|error| {
+        tracing::error!("The cloud health catalog could not be read: {error}");
+        Catalog::default()
+    });
     let index = catalog
         .types
         .iter()
@@ -129,51 +128,6 @@ pub fn readings_stale_ms() -> i64 {
     } else {
         60 * 60 * 1000
     }
-}
-
-/// The key a metric's readings are kept and judged under, from the name its metrics are stored
-/// with (`getCloudReadingKey`): AWS's without "amazonaws.com/", Azure's without "azure_" and its
-/// aggregation, Google Cloud's metric type itself; lower case. `None` for a name of another
-/// cloud.
-pub fn reading_key(provider: &str, stored_metric_name: &str) -> Option<String> {
-    let name = stored_metric_name.trim().to_lowercase();
-    if name.is_empty() {
-        return None;
-    }
-    match provider.trim().to_lowercase().as_str() {
-        "aws" => name.strip_prefix("amazonaws.com/").map(str::to_string),
-        "azure" => {
-            let rest = name.strip_prefix("azure_")?;
-            for suffix in ["_average", "_total", "_maximum", "_minimum", "_count"] {
-                if rest.len() > suffix.len() {
-                    if let Some(key) = rest.strip_suffix(suffix) {
-                        return Some(key.to_string());
-                    }
-                }
-            }
-            Some(rest.to_string())
-        }
-        "gcp" => name.contains(".googleapis.com/").then_some(name),
-        _ => None,
-    }
-}
-
-/// Whether a resource of the type keeps the reading (`isCloudReadingKeyOfType`): one its rules
-/// judge, its page leads with, or a recommended monitor of its type reads.
-pub fn is_reading_key_of_type(provider: &str, resource_type: &str, key: &str) -> bool {
-    entry(provider, resource_type).is_some_and(|entry| entry.reading_keys.contains(key))
-}
-
-/// Whether a metric a resource reports as several series of one time reads as the highest of
-/// them (`isCloudReadingTheHighestOfItsSeries`): the Ops Agent's disk use, a series per disk.
-pub fn is_highest_of_its_series(provider: &str, key: &str) -> bool {
-    let provider = provider.trim().to_lowercase();
-    let key = key.trim().to_lowercase();
-    CATALOG
-        .0
-        .highest_of_their_series
-        .iter()
-        .any(|(of, kept)| *of == provider && *kept == key)
 }
 
 /// How long a reading is kept after the last read that brought it, by its datapoint's age, for

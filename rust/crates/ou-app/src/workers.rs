@@ -43,11 +43,14 @@ use ou_cache::{CacheBackend, DistributedLock};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
+use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::PgService;
 use ou_domain_incidents::call_transcripts::CallTranscripts;
 use ou_domain_incidents::escalation::TriggeredRecordKind;
+use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::policy_runs::jobs::undelivered_levels;
+use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
 use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
 use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
 use ou_domain_incidents::state::DomainError;
@@ -286,7 +289,8 @@ pub async fn start_with_auth(
     let mut evaluator = PgMonitorEvaluator::new(
         pool.clone(),
         Arc::new(CoreStatusWriter::new(core_state)),
-        MonitorRecords::new(pool.clone(), composition.database.service(), env),
+        MonitorRecords::new(pool.clone(), composition.database.service(), env)
+            .with_run_feed(composition.database.on_call_run_feed()),
         Arc::clone(&lock),
     )
     .with_clickhouse(composition.datastores.clickhouse.clone())
@@ -403,6 +407,21 @@ pub async fn start_with_auth(
         announces,
         scheduled_job_records(&runtime, &composition.datastores),
     );
+    // Ensure the shared on-call run feed relay is populated in workers-only processes too
+    // (a no-op if the incidents HTTP router already filled it).
+    composition.database.on_call_run_feed().fill(Arc::new(
+        PagingFeed::new(
+            pool.clone(),
+            composition.database.service(),
+            ou_model_hooks::DashboardUrl::from_env(env),
+        )
+        .with_run_messages(RunMessageConfig {
+            encryption_secret: crate::keys::encryption_secret(env),
+            previous_encryption_secret: env.previous_encryption_secret(),
+            ..RunMessageConfig::default()
+        })
+        .with_cache(Arc::clone(&cache)),
+    ));
     composition
         .database
         .set_undelivered_levels(Arc::new(undelivered_levels(&deps)));
@@ -893,9 +912,10 @@ fn executor_deps_watching(
     .with_enterprise_features(enterprise_features)
     .with_installation_health(installation_health)
     .with_mail_service(mail_service)
-    .with_on_call_policy_starter(Arc::new(DomainRecordOnCallPolicyStarter(
-        composition.datastores.postgres.clone(),
-    )))
+    .with_on_call_policy_starter(Arc::new(DomainRecordOnCallPolicyStarter {
+        pool: composition.datastores.postgres.clone(),
+        run_feed: composition.database.on_call_run_feed(),
+    }))
     .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()))
     .with_trial_gate(composition.database.trial_gate())
     // What a cloud connection's read reads of its cloud's metrics goes through the process's
@@ -935,7 +955,10 @@ fn executor_deps_watching(
 /// Starts real on-call policy executions for `RecordCreatedFollowUp` jobs
 /// (`Incident`, `Alert`, `IncidentEpisode`, `AlertEpisode`) via `ou-domain-incidents`
 /// before `onCallPoliciesStartedAt` is stamped (#14413).
-struct DomainRecordOnCallPolicyStarter(PgPool);
+struct DomainRecordOnCallPolicyStarter {
+    pool: PgPool,
+    run_feed: OnCallRunFeedRelay,
+}
 
 #[async_trait]
 impl RecordOnCallPolicyStarter for DomainRecordOnCallPolicyStarter {
@@ -952,10 +975,16 @@ impl RecordOnCallPolicyStarter for DomainRecordOnCallPolicyStarter {
             "AlertEpisode" => TriggeredRecordKind::AlertEpisode,
             _ => return Ok(()),
         };
-        schedule_on_call_policies_for_record(&self.0, kind, project_id, record_id)
-            .await
-            .map(|_| ())
-            .map_err(|err| err.to_string())
+        let scheduled =
+            schedule_on_call_policies_for_record(&self.pool, kind, project_id, record_id)
+                .await
+                .map_err(|err| err.to_string())?;
+        for run_id in scheduled.execution_log_ids {
+            self.run_feed
+                .tell_run(run_id, OnCallRunFeedNews::Created)
+                .await;
+        }
+        Ok(())
     }
 }
 

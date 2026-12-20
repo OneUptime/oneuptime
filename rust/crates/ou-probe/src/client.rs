@@ -45,6 +45,14 @@ pub const PROBE_CLOCK_SKEW_WARN_MS: i64 = 30_000;
 /// Maximum `x-oneuptime-monitors-due-in-ms` cap (24 hours, matching `MAX_PROBE_PENDING_WORK_DUE_IN_MS`).
 pub const MAX_MONITORS_DUE_IN_MS: u64 = 24 * 60 * 60 * 1000;
 
+/// Minimum upload timeout for Data Observability and Data Security result reports
+/// (`RESULT_UPLOAD_TIMEOUT_IN_MS` in `CollectTableHealth.ts` and `ScanDatabases.ts`: 2 minutes).
+pub const DATA_RESULT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+
+/// Minimum upload timeout for large agentless collection reports such as VMware / XCP-ng
+/// (`REPORT_UPLOAD_TIMEOUT_IN_MS` in `FetchVMwareWork.ts` and `FetchXcpNgWork.ts`: 5 minutes).
+pub const COLLECTION_REPORT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
 const GZIP_REFUSED_WARNING: &str =
     "control plane refused gzip-compressed probe upload; downgrading to uncompressed for 5 minutes";
 const CLOCK_SKEW_WARNING: &str =
@@ -218,6 +226,7 @@ pub struct ProbeApiClient {
     state: Arc<Mutex<ClientRuntimeState>>,
     gzip_refused_for: Duration,
     slow_request_threshold: Duration,
+    request_timeout: Duration,
     trusted_cas: TrustedCas,
     proxy: ProbeProxy,
     recent_problems: ProbeRecentProblemsTracker,
@@ -269,6 +278,7 @@ impl ProbeApiClient {
             })),
             gzip_refused_for: PROBE_UPLOAD_GZIP_REFUSED_FOR,
             slow_request_threshold: Duration::from_millis(config.api_slow_request_threshold_ms),
+            request_timeout: Duration::from_millis(config.api_request_timeout_ms),
             trusted_cas: config.trusted_cas.clone(),
             proxy: config.proxy.clone(),
             recent_problems: ProbeRecentProblemsTracker::new(
@@ -653,11 +663,38 @@ impl ProbeApiClient {
         extra: Value,
         allow_gzip: bool,
     ) -> Result<ControlPlaneResponse, ProbeClientError> {
+        self.post_authenticated_json_with_timeout(route, extra, allow_gzip, None)
+            .await
+    }
+
+    /// Sends an authenticated POST request with an explicit request timeout override.
+    pub async fn post_authenticated_json_with_timeout(
+        &self,
+        route: &str,
+        extra: Value,
+        allow_gzip: bool,
+        timeout: Option<Duration>,
+    ) -> Result<ControlPlaneResponse, ProbeClientError> {
+        self.post_authenticated_json_with_options(route, extra, allow_gzip, false, timeout)
+            .await
+    }
+
+    /// Sends an authenticated POST request with explicit gzip policy and timeout override.
+    pub async fn post_authenticated_json_with_options(
+        &self,
+        route: &str,
+        extra: Value,
+        allow_gzip: bool,
+        always_gzip: bool,
+        timeout: Option<Duration>,
+    ) -> Result<ControlPlaneResponse, ProbeClientError> {
         let payload = AuthenticatedPayload {
             auth: self.auth_body()?,
             payload: extra,
         };
-        self.post_raw(route, &payload, allow_gzip).await
+        let json_bytes = serde_json::to_vec(&payload).map_err(json_error)?;
+        self.post_json_with_options(route, json_bytes, allow_gzip, always_gzip, timeout)
+            .await
     }
 
     /// Claims due network devices (`POST /probe/network-device/list`).
@@ -854,10 +891,17 @@ impl ProbeApiClient {
         Ok(resp.json)
     }
 
-    /// Posts a Data Security scan report (`POST /probe/data-security/result`).
+    /// Posts a Data Security scan report (`POST /probe/data-security/result`), allowing at least
+    /// [`DATA_RESULT_UPLOAD_TIMEOUT`] (2 minutes) for larger reports.
     pub async fn ingest_data_security_result(&self, report: Value) -> Result<(), ProbeClientError> {
+        let timeout = self.request_timeout.max(DATA_RESULT_UPLOAD_TIMEOUT);
         let _ = self
-            .post_authenticated_json("/probe/data-security/result", report, true)
+            .post_authenticated_json_with_timeout(
+                "/probe/data-security/result",
+                report,
+                true,
+                Some(timeout),
+            )
             .await?;
         Ok(())
     }
@@ -870,13 +914,20 @@ impl ProbeApiClient {
         Ok(resp.json)
     }
 
-    /// Posts a Data Observability table-health report (`POST /probe/data-observability/result`).
+    /// Posts a Data Observability table-health report (`POST /probe/data-observability/result`),
+    /// allowing at least [`DATA_RESULT_UPLOAD_TIMEOUT`] (2 minutes) for larger catalog snapshots.
     pub async fn ingest_data_observability_result(
         &self,
         report: Value,
     ) -> Result<(), ProbeClientError> {
+        let timeout = self.request_timeout.max(DATA_RESULT_UPLOAD_TIMEOUT);
         let _ = self
-            .post_authenticated_json("/probe/data-observability/result", report, true)
+            .post_authenticated_json_with_timeout(
+                "/probe/data-observability/result",
+                report,
+                true,
+                Some(timeout),
+            )
             .await?;
         Ok(())
     }
@@ -896,10 +947,18 @@ impl ProbeApiClient {
         Ok(resp.json)
     }
 
-    /// Posts a VMware vCenter collection report (`POST /probe/vmware/collection`).
+    /// Posts a VMware vCenter collection report (`POST /probe/vmware/collection`), gzip-compressed
+    /// (`ProbeUploadCompression.Always`) with at least [`COLLECTION_REPORT_UPLOAD_TIMEOUT`] (5m).
     pub async fn ingest_vmware_collection(&self, report: Value) -> Result<Value, ProbeClientError> {
+        let timeout = self.request_timeout.max(COLLECTION_REPORT_UPLOAD_TIMEOUT);
         let resp = self
-            .post_authenticated_json("/probe/vmware/collection", report, true)
+            .post_authenticated_json_with_options(
+                "/probe/vmware/collection",
+                report,
+                true,
+                true,
+                Some(timeout),
+            )
             .await?;
         Ok(resp.json)
     }
@@ -1066,14 +1125,27 @@ impl ProbeApiClient {
         allow_gzip: bool,
         timeout: Option<Duration>,
     ) -> Result<ControlPlaneResponse, ProbeClientError> {
+        self.post_json_with_options(route, json_bytes, allow_gzip, false, timeout)
+            .await
+    }
+
+    async fn post_json_with_options(
+        &self,
+        route: &str,
+        json_bytes: Vec<u8>,
+        allow_gzip: bool,
+        always_gzip: bool,
+        timeout: Option<Duration>,
+    ) -> Result<ControlPlaneResponse, ProbeClientError> {
         let url = format!("{}{}", self.ingest_base_url, route);
 
         // Compressing into memory cannot fail; if it ever did, the upload goes uncompressed.
-        let compressed = (allow_gzip
-            && json_bytes.len() >= PROBE_UPLOAD_GZIP_MIN_BYTES
-            && !self.is_gzip_refused())
-        .then(|| gzip_compress(&json_bytes).ok())
-        .flatten();
+        let should_compress = allow_gzip
+            && !self.is_gzip_refused()
+            && (always_gzip || json_bytes.len() >= PROBE_UPLOAD_GZIP_MIN_BYTES);
+        let compressed = should_compress
+            .then(|| gzip_compress(&json_bytes).ok())
+            .flatten();
 
         if let Some(compressed) = compressed {
             match self.send_bytes(&url, compressed, true, timeout).await {

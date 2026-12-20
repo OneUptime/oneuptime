@@ -16,6 +16,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use certificates::{Certificates, CLIENT_CERTIFICATE, CLIENT_KEY};
+pub use client::{crowdsec_user_agent, parse_go_duration_ms, CrowdSecScope, HeldDecision};
 use client::{Lapi, LapiClient};
 use ou_security::log_parsers::js::js_trim;
 use serde_json::json;
@@ -276,5 +277,53 @@ impl CrowdSecConnector {
     /// The connector, asking the Local API through `transport`.
     pub fn new(transport: Arc<dyn ConnectorTransport>) -> Self {
         Self { transport }
+    }
+}
+
+/// Public client for a CrowdSec connection's Local API, built from validated connection settings.
+#[derive(Debug)]
+pub struct CrowdSecLapiClient {
+    inner: LapiClient,
+}
+
+impl CrowdSecLapiClient {
+    /// Builds a Local API client from a CrowdSec connection's settings, or returns `Ok(None)` when
+    /// the connection has no Local API configured (`readLapiSettings` + `buildClientFor`).
+    ///
+    /// # Errors
+    ///
+    /// When the Local API settings are incomplete or invalid.
+    pub fn from_settings(
+        settings: &ConnectorSettings,
+        transport: Arc<dyn ConnectorTransport>,
+    ) -> Result<Option<Self>, ConnectorError> {
+        let Some(lapi) = read_lapi(settings)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            inner: LapiClient::new(lapi, transport),
+        }))
+    }
+
+    /// Finds active non-OneUptime decisions in force on exactly `value` (`findDecisionsOn`).
+    ///
+    /// # Errors
+    ///
+    /// When `value` is invalid, login fails, or LAPI rejects the read.
+    pub async fn find_decisions_on(
+        &self,
+        scope: CrowdSecScope,
+        value: &str,
+    ) -> Result<Vec<HeldDecision>, ConnectorError> {
+        self.inner.find_decisions_on(scope, value).await
+    }
+
+    /// Ends one decision on LAPI (`deleteDecision`). Already-gone decisions succeed.
+    ///
+    /// # Errors
+    ///
+    /// When `id` is not a numeric decision id, login fails, or LAPI refuses the delete.
+    pub async fn delete_decision(&self, id: &str) -> Result<(), ConnectorError> {
+        self.inner.delete_decision(id).await
     }
 }

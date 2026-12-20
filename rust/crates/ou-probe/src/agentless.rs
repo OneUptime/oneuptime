@@ -18,6 +18,8 @@
 
 use crate::client::{ProbeApiClient, ProbeClientError};
 use crate::config::ProbeConfig;
+use crate::data_observability;
+use crate::data_security;
 use crate::discovery::{
     execute_and_report_discovery_scan, expand_scan_targets_bounded, DiscoveryRunOverrides,
 };
@@ -28,24 +30,36 @@ use crate::server_busy::{
     ServerBusyTracker, WORK_DATA_OBSERVABILITY, WORK_DATA_SECURITY, WORK_DISCOVERY_SCANS,
     WORK_HOST, WORK_OPENSTACK, WORK_OPENSTACK_CHECKS, WORK_STORAGE_ARRAY, WORK_VMWARE, WORK_XCP_NG,
 };
+use crate::vmware::{
+    parse_collection_job as parse_vmware_collection_job,
+    parse_connection_test_job as parse_vmware_connection_test_job, soap::VSphereSessionCache,
+    VMwareCollector, VMwareCollectorDeps, VMWARE_PROBE_COLLECTION_CONCURRENCY,
+};
 use chrono::{SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use sqlx::{Connection as _, PgConnection, Row as _};
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::task::JoinHandle;
 
-/// Reserved probe setting prefixes that Data Security / Data Observability jobs may never read.
-const RESERVED_PROBE_ENV_PREFIXES: [&str; 6] = [
-    "PROBE_",
-    "ONEUPTIME_",
-    "REGISTER_PROBE_",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NODE_",
-];
+struct AtomicFlagGuard(Arc<AtomicBool>);
+
+impl AtomicFlagGuard {
+    fn try_acquire(flag: &Arc<AtomicBool>) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(Arc::clone(flag)))
+    }
+}
+
+impl Drop for AtomicFlagGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 /// Tracks in-flight auxiliary & agentless jobs across a `ProbeDaemon` instance.
 #[derive(Debug, Clone)]
@@ -58,13 +72,19 @@ pub struct AgentlessCoordinator {
     server_busy: ServerBusyTracker,
     running_discovery_scans: Arc<Mutex<BTreeSet<String>>>,
     packet_captures: PacketCaptures,
+    data_security_in_progress: Arc<AtomicBool>,
     running_host_ids: Arc<Mutex<BTreeSet<String>>>,
     running_vmware_ids: Arc<Mutex<BTreeSet<String>>>,
+    running_vmware_test_ids: Arc<Mutex<BTreeSet<String>>>,
+    vmware_fetch_in_progress: Arc<AtomicBool>,
+    vmware_sessions: VSphereSessionCache,
+    vmware_tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
     running_xcp_ng_ids: Arc<Mutex<BTreeSet<String>>>,
     running_storage_array_ids: Arc<Mutex<BTreeSet<String>>>,
     running_openstack_ids: Arc<Mutex<BTreeSet<String>>>,
     running_openstack_api_checks: Arc<Mutex<BTreeSet<String>>>,
     running_openstack_lifecycle_checks: Arc<Mutex<BTreeSet<String>>>,
+    data_observability_in_progress: Arc<AtomicBool>,
 }
 
 impl AgentlessCoordinator {
@@ -91,13 +111,19 @@ impl AgentlessCoordinator {
             server_busy,
             running_discovery_scans: Arc::default(),
             packet_captures,
+            data_security_in_progress: Arc::new(AtomicBool::new(false)),
             running_host_ids: Arc::default(),
             running_vmware_ids: Arc::default(),
+            running_vmware_test_ids: Arc::default(),
+            vmware_fetch_in_progress: Arc::new(AtomicBool::new(false)),
+            vmware_sessions: VSphereSessionCache::new(),
+            vmware_tasks: Arc::default(),
             running_xcp_ng_ids: Arc::default(),
             running_storage_array_ids: Arc::default(),
             running_openstack_ids: Arc::default(),
             running_openstack_api_checks: Arc::default(),
             running_openstack_lifecycle_checks: Arc::default(),
+            data_observability_in_progress: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -284,6 +310,7 @@ impl AgentlessCoordinator {
 
     /// Polls `POST /probe/data-observability/work`, validates environment variable names,
     /// collects catalog table health read-only, and posts to `POST /probe/data-observability/result`.
+    /// Runs at most one tick at a time (`CollectTableHealth.ts`).
     pub async fn poll_data_observability_once(
         &self,
         now_ms: u64,
@@ -292,6 +319,11 @@ impl AgentlessCoordinator {
         if !self.is_agentless_allowed() {
             return Ok(0);
         }
+        let Some(_tick_guard) = AtomicFlagGuard::try_acquire(&self.data_observability_in_progress)
+        else {
+            tracing::debug!("The previous Data Observability collection is still running.");
+            return Ok(0);
+        };
         if !self.pending_work.should_poll(
             ProbePendingWorkFeature::DataObservability,
             false,
@@ -316,14 +348,33 @@ impl AgentlessCoordinator {
         };
 
         let stores = extract_array(&body, "stores");
-        let count = stores.len();
+        let mut reported = 0usize;
         for store in stores {
-            let report = collect_data_observability_store(&store, env_lookup).await;
-            if let Err(err) = self.client.ingest_data_observability_result(report).await {
-                tracing::warn!(error = %err, "failed to report data observability result");
+            let Some(report) =
+                data_observability::collect_store(&store, env_lookup, &self.config.trusted_cas)
+                    .await
+            else {
+                continue;
+            };
+            reported += 1;
+            let data_store_id = report.data_store_id.clone();
+            let outcome = if report.error.is_some() {
+                "failed"
+            } else {
+                "done"
+            };
+            tracing::debug!("Data Observability collection of store {data_store_id}: {outcome}.");
+            if let Ok(payload) = serde_json::to_value(&report) {
+                if let Err(err) = self.client.ingest_data_observability_result(payload).await {
+                    tracing::warn!(
+                        data_store_id,
+                        error = %err,
+                        "failed to report data observability result"
+                    );
+                }
             }
         }
-        Ok(count)
+        Ok(reported)
     }
 
     /// Polls `POST /probe/data-security/work`, validates environment variable names,
@@ -337,6 +388,11 @@ impl AgentlessCoordinator {
         if !self.is_agentless_allowed() {
             return Ok(0);
         }
+        let Some(_in_progress) = AtomicFlagGuard::try_acquire(&self.data_security_in_progress)
+        else {
+            tracing::debug!("previous Data Security scan tick is still running; skipping");
+            return Ok(0);
+        };
         if !self.pending_work.should_poll(
             ProbePendingWorkFeature::DataSecurity,
             false,
@@ -361,25 +417,88 @@ impl AgentlessCoordinator {
         };
 
         let stores = extract_array(&body, "stores");
-        let count = stores.len();
+        let mut scanned = 0usize;
         for store in stores {
-            let report = scan_data_security_store(&store, env_lookup);
-            if let Err(err) = self.client.ingest_data_security_result(report).await {
-                tracing::warn!(error = %err, "failed to report data security result");
+            let Some(report) =
+                data_security::scan_store(&store, env_lookup, &self.config.trusted_cas).await
+            else {
+                continue;
+            };
+            scanned += 1;
+            tracing::debug!(
+                data_store_id = %report.data_store_id,
+                failed = report.error.is_some(),
+                "Data Security scan finished"
+            );
+            let payload = match serde_json::to_value(&report) {
+                Ok(v) => v,
+                Err(err) => {
+                    tracing::warn!(
+                        data_store_id = %report.data_store_id,
+                        error = %err,
+                        "failed to serialize data security report"
+                    );
+                    continue;
+                }
+            };
+            if let Err(err) = self.client.ingest_data_security_result(payload).await {
+                tracing::warn!(
+                    data_store_id = %report.data_store_id,
+                    error = %err,
+                    "failed to report data security result"
+                );
             }
         }
-        Ok(count)
+        Ok(scanned)
     }
 
-    /// Polls `POST /probe/vmware/work` and reports collections and connection tests.
+    /// Returns the IDs of VMware vCenters currently being collected in background tasks.
+    pub fn running_vmware_vcenter_ids(&self) -> Vec<String> {
+        self.running_vmware_ids.lock().iter().cloned().collect()
+    }
+
+    /// Awaits every spawned VMware collection and connection-test task (used in tests and shutdown).
+    pub async fn wait_for_vmware_tasks(&self) {
+        loop {
+            let handles: Vec<JoinHandle<()>> = {
+                let mut guard = self.vmware_tasks.lock();
+                std::mem::take(&mut *guard)
+            };
+            if handles.is_empty() {
+                break;
+            }
+            for handle in handles {
+                let _ = handle.await;
+            }
+        }
+    }
+
+    /// Polls `POST /probe/vmware/work`, spawns claimed vCenter collections (capped at
+    /// [`VMWARE_PROBE_COLLECTION_CONCURRENCY`]) and connection tests concurrently, and reports
+    /// gzip-compressed metrics to `/probe/vmware/collection` and test results to `/probe/vmware/test`
+    /// (`packages/Probe/Jobs/VMware/FetchVMwareWork.ts`).
     pub async fn poll_vmware_work_once(&self, now_ms: u64) -> Result<usize, ProbeClientError> {
+        let deps = Arc::new(VMwareCollectorDeps::production(
+            self.config.trusted_cas.clone(),
+            self.config.probe_version.clone(),
+        ));
+        self.poll_vmware_work_once_with_deps(now_ms, deps).await
+    }
+
+    /// Same as [`Self::poll_vmware_work_once`] with injectable [`VMwareCollectorDeps`] for tests.
+    pub async fn poll_vmware_work_once_with_deps(
+        &self,
+        now_ms: u64,
+        deps: Arc<VMwareCollectorDeps>,
+    ) -> Result<usize, ProbeClientError> {
         if !self.is_agentless_allowed() {
             return Ok(0);
         }
         let running: Vec<String> = self.running_vmware_ids.lock().iter().cloned().collect();
+        let has_running_tests = !self.running_vmware_test_ids.lock().is_empty();
         if !self.pending_work.should_poll(
             ProbePendingWorkFeature::VMware,
-            !running.is_empty(),
+            !running.is_empty() || has_running_tests,
             None,
             now_ms,
         ) {
@@ -388,6 +507,11 @@ impl AgentlessCoordinator {
         if self.server_busy.is_backing_off(WORK_VMWARE) {
             return Ok(0);
         }
+        let Some(_fetch_guard) = AtomicFlagGuard::try_acquire(&self.vmware_fetch_in_progress)
+        else {
+            tracing::debug!("Previous VMware work request is still in flight.");
+            return Ok(0);
+        };
         self.pending_work
             .mark_polled(ProbePendingWorkFeature::VMware, now_ms);
 
@@ -399,44 +523,133 @@ impl AgentlessCoordinator {
             }
             Err(err) => return Err(err),
         };
+        drop(_fetch_guard);
+
+        // Prune finished background task handles so the vector stays tiny.
+        self.vmware_tasks.lock().retain(|h| !h.is_finished());
+
         let collections = extract_array(&body, "collections");
         let tests = extract_array(&body, "tests");
-        let total = collections.len() + tests.len();
+        let mut started = 0usize;
 
-        for job in collections {
-            let Some(id) = extract_string_id(&job, &["vmwareVCenterId", "id"]) else {
+        for raw in collections {
+            let Some(job) = parse_vmware_collection_job(&raw) else {
                 continue;
             };
-            if !self.running_vmware_ids.lock().insert(id.clone()) {
-                continue;
+            {
+                let mut guard = self.running_vmware_ids.lock();
+                if guard.contains(&job.vmware_vcenter_id) {
+                    continue;
+                }
+                if guard.len() >= VMWARE_PROBE_COLLECTION_CONCURRENCY {
+                    tracing::warn!(
+                        vmware_vcenter_id = %job.vmware_vcenter_id,
+                        concurrency = VMWARE_PROBE_COLLECTION_CONCURRENCY,
+                        "VMware collection skipped: maximum concurrent collections already running"
+                    );
+                    continue;
+                }
+                guard.insert(job.vmware_vcenter_id.clone());
             }
-            let report = unsupported_platform_collection(
-                &job,
-                "vmwareVCenterId",
-                &id,
-                "Internal",
-                "VMware vCenter collection is not yet supported by the Rust probe.",
-            );
-            self.running_vmware_ids.lock().remove(&id);
-            if let Err(err) = self.client.ingest_vmware_collection(report).await {
-                tracing::warn!(vmware_vcenter_id = %id, error = %err, "failed to report VMware collection");
-            }
+            started += 1;
+            let client = self.client.clone();
+            let sessions = self.vmware_sessions.clone();
+            let running_set = Arc::clone(&self.running_vmware_ids);
+            let deps = Arc::clone(&deps);
+            let handle = tokio::spawn(async move {
+                let vcenter_id = job.vmware_vcenter_id.clone();
+                let vcenter_label = if job.vcenter_name.is_empty() {
+                    vcenter_id.clone()
+                } else {
+                    job.vcenter_name.clone()
+                };
+                let report = VMwareCollector::collect_with_deps(&job, &sessions, &deps).await;
+                tracing::debug!(
+                    vcenter = %vcenter_label,
+                    status = %report.status,
+                    error_code = ?report.error_code,
+                    duration_ms = report.duration_in_ms,
+                    "VMware collection finished"
+                );
+                match serde_json::to_value(&report) {
+                    Ok(payload) => match client.ingest_vmware_collection(payload).await {
+                        Ok(answer) => {
+                            if answer.get("accepted").and_then(Value::as_bool) == Some(false) {
+                                let reason = answer
+                                    .get("reason")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("no reason given");
+                                tracing::warn!(
+                                    vmware_vcenter_id = %vcenter_id,
+                                    reason,
+                                    "The collection report of vCenter was not accepted"
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                vmware_vcenter_id = %vcenter_id,
+                                error = %err,
+                                "failed to report VMware collection"
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!(
+                            vmware_vcenter_id = %vcenter_id,
+                            error = %err,
+                            "failed to serialize VMware collection report"
+                        );
+                    }
+                }
+                running_set.lock().remove(&vcenter_id);
+            });
+            self.vmware_tasks.lock().push(handle);
         }
-        for job in tests {
-            let Some(id) = extract_string_id(&job, &["vmwareConnectionTestId", "id"]) else {
+
+        // Connection tests run immediately alongside collections so dashboard users do not wait.
+        for raw in tests {
+            let Some(job) = parse_vmware_connection_test_job(&raw) else {
                 continue;
             };
-            let report = unsupported_platform_test(
-                "vmwareConnectionTestId",
-                &id,
-                "Internal",
-                "VMware vCenter connection testing is not yet supported by the Rust probe.",
-            );
-            if let Err(err) = self.client.ingest_vmware_test(report).await {
-                tracing::warn!(vmware_test_id = %id, error = %err, "failed to report VMware test");
+            if !self
+                .running_vmware_test_ids
+                .lock()
+                .insert(job.vmware_vcenter_connection_test_id.clone())
+            {
+                continue;
             }
+            started += 1;
+            let client = self.client.clone();
+            let running_tests = Arc::clone(&self.running_vmware_test_ids);
+            let deps = Arc::clone(&deps);
+            let handle = tokio::spawn(async move {
+                let test_id = job.vmware_vcenter_connection_test_id.clone();
+                let report = VMwareCollector::test_with_deps(&job, &deps).await;
+                match serde_json::to_value(&report) {
+                    Ok(payload) => {
+                        if let Err(err) = client.ingest_vmware_test(payload).await {
+                            tracing::warn!(
+                                vmware_test_id = %test_id,
+                                error = %err,
+                                "failed to report VMware test"
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            vmware_test_id = %test_id,
+                            error = %err,
+                            "failed to serialize VMware test report"
+                        );
+                    }
+                }
+                running_tests.lock().remove(&test_id);
+            });
+            self.vmware_tasks.lock().push(handle);
         }
-        Ok(total)
+
+        Ok(started)
     }
 
     /// Polls `POST /probe/xcp-ng/work` and reports collections and connection tests.
@@ -733,25 +946,9 @@ impl AgentlessCoordinator {
 }
 
 /// Validates a Data Security / Data Observability connection environment variable name
-/// (uppercase shell variable, never matching reserved probe settings).
+/// (uppercase shell variable, max 64 chars, never matching reserved probe settings).
 pub fn is_valid_probe_connection_variable(name: &str) -> bool {
-    let trimmed = name.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 {
-        return false;
-    }
-    let mut chars = trimmed.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !(first.is_ascii_uppercase() || first == '_') {
-        return false;
-    }
-    if !chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
-        return false;
-    }
-    !RESERVED_PROBE_ENV_PREFIXES
-        .iter()
-        .any(|prefix| trimmed.starts_with(prefix))
+    data_security::is_valid_probe_connection_variable(name.trim())
 }
 
 /// Expands an IPv4 CIDR block, octet range, IP range, or single IP into a bounded host list
@@ -808,156 +1005,28 @@ fn execute_host_test(job: &Value, test_id: &str) -> Value {
     })
 }
 
-fn extract_probe_connection_variable(store: &Value) -> &str {
-    store
-        .get("probeConnectionVariable")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            store
-                .get("connectionEnvironmentVariable")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| {
-            store
-                .get("connectionEnvVar")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or_default()
-}
-
+#[cfg(test)]
 async fn collect_data_observability_store(
     store: &Value,
     env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
 ) -> Value {
-    let store_id = extract_string_id(store, &["dataStoreId", "storeId", "id"]).unwrap_or_default();
-    let var_name = extract_probe_connection_variable(store);
-
-    if !is_valid_probe_connection_variable(var_name) {
-        return json!({
-            "dataStoreId": store_id,
-            "succeeded": false,
-            "error": format!("Refused invalid or reserved connection environment variable '{var_name}'."),
-            "tables": [],
-            "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        });
+    let trusted_cas = crate::trusted_ca::TrustedCas::default();
+    match data_observability::collect_store(store, env_lookup, &trusted_cas).await {
+        Some(report) => serde_json::to_value(report).unwrap_or_else(|_| json!({})),
+        None => json!({}),
     }
-    let Some(conn_str) = env_lookup(var_name).filter(|s| !s.trim().is_empty()) else {
-        return json!({
-            "dataStoreId": store_id,
-            "succeeded": false,
-            "error": format!("Environment variable '{var_name}' is not set on this probe."),
-            "tables": [],
-            "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        });
-    };
-
-    if conn_str.starts_with("postgres://") || conn_str.starts_with("postgresql://") {
-        match collect_postgres_table_health(&conn_str).await {
-            Ok(tables) => {
-                return json!({
-                    "dataStoreId": store_id,
-                    "succeeded": true,
-                    "tables": tables,
-                    "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-                });
-            }
-            Err(err) => {
-                return json!({
-                    "dataStoreId": store_id,
-                    "succeeded": false,
-                    "error": sanitize_conn_error(&err, &conn_str),
-                    "tables": [],
-                    "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-                });
-            }
-        }
-    }
-
-    json!({
-        "dataStoreId": store_id,
-        "succeeded": false,
-        "error": "Table health collection for this database engine is not yet supported by the Rust probe.",
-        "tables": [],
-        "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-    })
 }
 
-async fn collect_postgres_table_health(conn_str: &str) -> Result<Vec<Value>, String> {
-    let mut conn = tokio::time::timeout(Duration::from_secs(10), PgConnection::connect(conn_str))
-        .await
-        .map_err(|_| "Timed out connecting to PostgreSQL".to_string())?
-        .map_err(|e| e.to_string())?;
-
-    let rows = sqlx::query(
-        "SELECT schemaname, relname, COALESCE(n_live_tup, 0) AS row_count, \
-         pg_total_relation_size(relid) AS total_bytes \
-         FROM pg_stat_user_tables ORDER BY schemaname, relname LIMIT 500",
-    )
-    .fetch_all(&mut conn)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    let mut tables = Vec::with_capacity(rows.len());
-    for row in rows {
-        let schema: String = row.try_get("schemaname").unwrap_or_default();
-        let name: String = row.try_get("relname").unwrap_or_default();
-        let row_count: i64 = row.try_get("row_count").unwrap_or(0);
-        let total_bytes: i64 = row.try_get("total_bytes").unwrap_or(0);
-        tables.push(json!({
-            "schemaName": schema,
-            "tableName": name,
-            "rowCount": row_count,
-            "sizeInBytes": total_bytes,
-        }));
-    }
-    Ok(tables)
-}
-
-fn scan_data_security_store(
+#[cfg(test)]
+async fn scan_data_security_store(
     store: &Value,
     env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
 ) -> Value {
-    let store_id = extract_string_id(store, &["dataStoreId", "storeId", "id"]).unwrap_or_default();
-    let var_name = extract_probe_connection_variable(store);
-
-    if !is_valid_probe_connection_variable(var_name) {
-        return json!({
-            "dataStoreId": store_id,
-            "succeeded": false,
-            "error": format!("Refused invalid or reserved connection environment variable '{var_name}'."),
-            "findings": [],
-            "scannedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        });
+    let trusted_cas = crate::trusted_ca::TrustedCas::default();
+    match data_security::scan_store(store, env_lookup, &trusted_cas).await {
+        Some(report) => serde_json::to_value(report).unwrap_or_else(|_| json!({})),
+        None => json!({}),
     }
-    let Some(_conn_str) = env_lookup(var_name).filter(|s| !s.trim().is_empty()) else {
-        return json!({
-            "dataStoreId": store_id,
-            "succeeded": false,
-            "error": format!("Environment variable '{var_name}' is not set on this probe."),
-            "findings": [],
-            "scannedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        });
-    };
-
-    // Content sampling and search-store scanning are not yet implemented in the Rust probe (#14427).
-    // Never mark a scan Completed based on column-name heuristics or an unauthenticated HTTP GET.
-    json!({
-        "dataStoreId": store_id,
-        "succeeded": false,
-        "error": "Data security content scanning is not yet supported by the Rust probe.",
-        "findings": [],
-        "scannedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-    })
-}
-
-fn sanitize_conn_error(error: &str, conn_str: &str) -> String {
-    error.replace(conn_str, "[REDACTED_CONNECTION]")
 }
 
 fn unsupported_platform_collection(
@@ -1051,18 +1120,27 @@ fn extract_string_id(obj: &Value, keys: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::serve;
+    use crate::test_support::{decode_json_body, serve};
+    use crate::vmware::tls::{
+        VSphereHttpRequest, VSphereHttpResponse, VSphereTransport, VSphereTransportError,
+    };
+    use async_trait::async_trait;
     use axum::{
+        body::Bytes,
         extract::State,
-        http::{HeaderValue, StatusCode},
+        http::{HeaderMap, HeaderValue, StatusCode},
         response::IntoResponse,
         routing::{get, post},
         Json, Router,
     };
     use ou_config::EnvSource;
     use parking_lot::Mutex;
+    use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection};
     use std::collections::BTreeMap;
+    use std::net::{IpAddr, Ipv4Addr};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+    use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1082,8 +1160,23 @@ mod tests {
 
     #[tokio::test]
     async fn polls_all_agentless_endpoints_and_reports_results() -> TestResult {
-        let target_app = Router::new().route("/ok", get(|| async { Json(json!({ "ok": true })) }));
-        let target_url = format!("http://{}/ok", serve(target_app).await?);
+        let target_app = Router::new()
+            .route("/ok", get(|| async { Json(json!({ "ok": true })) }))
+            .route(
+                "/_security/_authenticate",
+                get(|| async { (StatusCode::UNAUTHORIZED, Json(json!({ "status": 401 }))) }),
+            )
+            .route("/_cat/indices", get(|| async { Json(json!([])) }))
+            .route(
+                "/_data_stream",
+                get(|| async { Json(json!({ "data_streams": [] })) }),
+            )
+            .route(
+                "/_search",
+                get(|| async { Json(json!({ "hits": { "total": { "value": 0 }, "hits": [] } })) }),
+            );
+        let target_base = format!("http://{}", serve(target_app).await?);
+        let target_url = format!("{target_base}/ok");
 
         #[derive(Clone, Default)]
         struct MockCp {
@@ -1201,13 +1294,16 @@ mod tests {
             )
             .route(
                 "/probe-ingest/probe/vmware/collection",
-                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
-                    s.reported_routes.lock().push("vmware-collection".to_string());
-                    s.reported_payloads
-                        .lock()
-                        .insert("vmware-collection".to_string(), body);
-                    Json(json!({ "accepted": true }))
-                }),
+                post(
+                    |State(s): State<MockCp>, headers: HeaderMap, body: Bytes| async move {
+                        let parsed = decode_json_body(&headers, &body);
+                        s.reported_routes.lock().push("vmware-collection".to_string());
+                        s.reported_payloads
+                            .lock()
+                            .insert("vmware-collection".to_string(), parsed);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
             )
             .route(
                 "/probe-ingest/probe/vmware/test",
@@ -1318,7 +1414,7 @@ mod tests {
         let _ = coord.report_packet_capture_capability_once().await?;
         assert_eq!(coord.poll_discovery_scans_once(1_000).await?, 1);
         assert_eq!(coord.poll_host_work_once(1_000).await?, 2);
-        let search_url = target_url.clone();
+        let search_url = target_base.clone();
         assert_eq!(
             coord
                 .poll_data_security_once(1_000, &move |k| {
@@ -1332,6 +1428,7 @@ mod tests {
             1
         );
         assert_eq!(coord.poll_vmware_work_once(1_000).await?, 2);
+        coord.wait_for_vmware_tasks().await;
         assert_eq!(coord.poll_xcp_ng_work_once(1_000).await?, 1);
         assert_eq!(coord.poll_storage_array_work_once(1_000).await?, 1);
         assert_eq!(coord.poll_openstack_work_once(1_000).await?, 1);
@@ -1359,19 +1456,16 @@ mod tests {
             );
         }
 
-        // #14427: Never mark unimplemented agentless collectors, connection tests, OpenStack
-        // checks, or Data Security scans healthy/succeeded when nothing was actually collected.
+        // #14427: Never mark unimplemented agentless collectors, connection tests, or OpenStack
+        // checks healthy/succeeded when nothing was actually collected.
         let payloads = cp_state.reported_payloads.lock().clone();
         for route in [
             "host-collection",
             "host-test",
-            "vmware-collection",
-            "vmware-test",
             "xcp-collection",
             "storage-collection",
             "openstack-collection",
             "openstack-checks",
-            "data-security",
         ] {
             let body = payloads
                 .get(route)
@@ -1391,6 +1485,36 @@ mod tests {
                 "{route} must report an honest unsupported message, got: {body}"
             );
         }
+        // VMware (#14257) runs the real vCenter collector & connection tester (refusing http://).
+        let vmware_col = payloads
+            .get("vmware-collection")
+            .ok_or("missing payload for vmware-collection")?;
+        assert_eq!(vmware_col["vmwareVCenterId"], json!("vc-1"));
+        assert_eq!(vmware_col["status"], json!("Failed"));
+        assert_eq!(vmware_col["errorCode"], json!("InvalidAddress"));
+        let vmware_test = payloads
+            .get("vmware-test")
+            .ok_or("missing payload for vmware-test")?;
+        assert_eq!(vmware_test["vmwareVCenterConnectionTestId"], json!("vct-1"));
+        assert_eq!(vmware_test["status"], json!("Failed"));
+        assert_eq!(vmware_test["errorCode"], json!("InvalidAddress"));
+        // Data Security (#14262) now runs a real scan and posts Node's DataSecurityProbeResultReport.
+        let ds_body = payloads
+            .get("data-security")
+            .ok_or("missing payload for data-security")?;
+        assert_eq!(ds_body["dataStoreId"], json!("ds-1"));
+        assert!(
+            ds_body["startedAt"].is_string(),
+            "missing startedAt: {ds_body}"
+        );
+        assert!(
+            ds_body["result"].is_object(),
+            "expected real ContentScanResult for data-security, got: {ds_body}"
+        );
+        assert!(
+            ds_body.get("error").is_none(),
+            "unexpected error for data-security: {ds_body}"
+        );
         assert_eq!(
             payloads["storage-collection"]["errorCode"],
             json!("PlatformNotSupported")
@@ -1613,88 +1737,662 @@ mod tests {
 
     #[tokio::test]
     async fn data_observability_and_security_read_probe_connection_variable_first() -> TestResult {
-        let app = Router::new().route("/", axum::routing::get(|| async { "ok" }));
+        let app = Router::new()
+            .route("/", get(|| async { "ok" }))
+            .route(
+                "/_security/_authenticate",
+                get(|| async { (StatusCode::UNAUTHORIZED, Json(json!({ "status": 401 }))) }),
+            )
+            .route("/_cat/indices", get(|| async { Json(json!([])) }))
+            .route(
+                "/_data_stream",
+                get(|| async { Json(json!({ "data_streams": [] })) }),
+            )
+            .route(
+                "/_search",
+                get(|| async { Json(json!({ "hits": { "total": { "value": 0 }, "hits": [] } })) }),
+            );
         let addr = serve(app).await?;
-        let endpoint = format!("http://{addr}/");
+        let endpoint = format!("http://{addr}");
 
         // Data security scan: prefers `probeConnectionVariable` over `connectionEnvironmentVariable`,
-        // and reports honest unsupported failure instead of false success (#14427).
+        // and runs a real search-cluster scan against the endpoint.
         let sec_store = json!({
             "dataStoreId": "store-sec-1",
+            "kind": "Elasticsearch",
+            "engine": "search",
             "probeConnectionVariable": "SEARCH_STORE_CONN",
             "connectionEnvironmentVariable": "LEGACY_FALLBACK_CONN",
         });
         let endpoint_c = endpoint.clone();
         let sec_res = scan_data_security_store(&sec_store, &move |name| {
             (name == "SEARCH_STORE_CONN").then(|| endpoint_c.clone())
-        });
+        })
+        .await;
         assert_eq!(sec_res["dataStoreId"], json!("store-sec-1"));
-        assert_eq!(sec_res["succeeded"], json!(false));
         assert!(
-            sec_res["error"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("not yet supported"),
-            "expected honest unsupported scan error, got: {sec_res}"
+            sec_res["result"].is_object(),
+            "expected real search scan result, got: {sec_res}"
+        );
+        assert!(
+            sec_res.get("error").is_none(),
+            "unexpected error on real search scan: {sec_res}"
         );
 
         // Missing env var still references `probeConnectionVariable` by exact name.
-        let sec_missing = scan_data_security_store(&sec_store, &|_| None);
-        assert_eq!(sec_missing["succeeded"], json!(false));
-        assert!(
-            sec_missing["error"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("SEARCH_STORE_CONN"),
-            "expected error to reference probeConnectionVariable, got: {sec_missing}"
+        let sec_missing = scan_data_security_store(&sec_store, &|_| None).await;
+        assert_eq!(
+            sec_missing["error"],
+            json!("The probe has no environment variable SEARCH_STORE_CONN.")
         );
 
         // Data security scan: falls back to `connectionEnvironmentVariable` when `probeConnectionVariable` is absent.
         let legacy_sec_store = json!({
             "dataStoreId": "store-sec-2",
+            "kind": "Elasticsearch",
+            "engine": "search",
             "connectionEnvironmentVariable": "LEGACY_FALLBACK_CONN",
         });
         let endpoint_c2 = endpoint.clone();
         let legacy_res = scan_data_security_store(&legacy_sec_store, &move |name| {
             (name == "LEGACY_FALLBACK_CONN").then(|| endpoint_c2.clone())
-        });
-        assert_eq!(legacy_res["succeeded"], json!(false));
+        })
+        .await;
+        assert_eq!(legacy_res["dataStoreId"], json!("store-sec-2"));
         assert!(
-            legacy_res["error"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("not yet supported"),
-            "expected honest unsupported scan error on fallback var, got: {legacy_res}"
+            legacy_res["result"].is_object(),
+            "expected real search scan result on fallback var, got: {legacy_res}"
         );
 
         // Data observability collect: reads `probeConnectionVariable` first (reports missing env var by that exact name).
         let obs_store = json!({
             "dataStoreId": "store-obs-1",
+            "engine": "postgresql",
             "probeConnectionVariable": "PG_STORE_CONN",
             "connectionEnvironmentVariable": "LEGACY_PG_CONN",
         });
         let obs_res = collect_data_observability_store(&obs_store, &|_| None).await;
         assert_eq!(obs_res["dataStoreId"], json!("store-obs-1"));
-        assert_eq!(obs_res["succeeded"], json!(false));
-        let err_msg = obs_res["error"].as_str().unwrap_or_default();
-        assert!(
-            err_msg.contains("PG_STORE_CONN"),
-            "expected error to reference probeConnectionVariable, got: {err_msg}"
+        assert!(obs_res.get("snapshot").is_none());
+        assert_eq!(
+            obs_res["error"],
+            json!("The probe has no environment variable PG_STORE_CONN.")
         );
 
         // Fallback to `connectionEnvironmentVariable` when `probeConnectionVariable` is blank.
         let obs_fallback = json!({
             "dataStoreId": "store-obs-2",
+            "engine": "postgresql",
             "probeConnectionVariable": "   ",
             "connectionEnvironmentVariable": "LEGACY_PG_CONN",
         });
         let obs_fallback_res = collect_data_observability_store(&obs_fallback, &|_| None).await;
-        let fallback_err = obs_fallback_res["error"].as_str().unwrap_or_default();
-        assert!(
-            fallback_err.contains("LEGACY_PG_CONN"),
-            "expected fallback error to reference connectionEnvironmentVariable, got: {fallback_err}"
+        assert_eq!(
+            obs_fallback_res["error"],
+            json!("The probe has no environment variable LEGACY_PG_CONN.")
         );
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn data_security_poll_runs_end_to_end_and_skips_overlapping_ticks() -> TestResult {
+        let require_services = std::env::var("OU_TEST_REQUIRE_SERVICES")
+            .ok()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let Ok(pg_url) = std::env::var("OU_TEST_PG_URL") else {
+            if require_services {
+                return Err("OU_TEST_PG_URL must be set when OU_TEST_REQUIRE_SERVICES=1".into());
+            }
+            return Ok(());
+        };
+
+        let schema_name = format!("ou_ds_e2e_{}", Uuid::new_v4().simple());
+        let secret_email = "secret-e2e-person@example.org";
+        let mut setup = PgConnection::connect(&pg_url).await?;
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "CREATE SCHEMA \"{schema_name}\"; \
+             CREATE TABLE \"{schema_name}\".\"accounts\" ( \
+                 id SERIAL PRIMARY KEY, \
+                 email TEXT NOT NULL \
+             ); \
+             INSERT INTO \"{schema_name}\".\"accounts\" (email) VALUES \
+                 ('{secret_email}'), \
+                 ('second-e2e-person@example.org'), \
+                 ('third-e2e-person@example.org');"
+        )))
+        .execute(&mut setup)
+        .await?;
+
+        #[derive(Clone)]
+        struct E2eState {
+            work_calls: Arc<AtomicUsize>,
+            work_entered: Arc<Notify>,
+            release_work: Arc<Notify>,
+            reports: Arc<Mutex<Vec<Value>>>,
+            schema_name: String,
+        }
+
+        let state = E2eState {
+            work_calls: Arc::new(AtomicUsize::new(0)),
+            work_entered: Arc::new(Notify::new()),
+            release_work: Arc::new(Notify::new()),
+            reports: Arc::new(Mutex::new(Vec::new())),
+            schema_name: schema_name.clone(),
+        };
+
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/data-security/work",
+                post(|State(s): State<E2eState>| async move {
+                    let call = s.work_calls.fetch_add(1, Ordering::SeqCst);
+                    if call == 0 {
+                        s.work_entered.notify_one();
+                        s.release_work.notified().await;
+                    }
+                    Json(json!({
+                        "stores": [{
+                            "dataStoreId": "11111111-1111-1111-1111-111111111111",
+                            "kind": "Postgres",
+                            "engine": "postgresql",
+                            "probeConnectionVariable": "E2E_PROD_PG",
+                            "exclusions": ["public.*", "pg_*"],
+                            "limits": {
+                                "maxRowsPerTable": 50,
+                                "maxTables": 50,
+                                "maxBytesTotal": 1000000,
+                                "timeLimitInSeconds": 30
+                            },
+                            "findNamesAndAddresses": false,
+                            "schemaHint": s.schema_name,
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/data-security/result",
+                post(
+                    |State(s): State<E2eState>, Json(body): Json<Value>| async move {
+                        s.reports.lock().push(body);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .with_state(state.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-ds-e2e"),
+            ("PROBE_KEY", "a-strong-random-key-ds-e2e"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+
+        let coord_first = coord.clone();
+        let pg_url_first = pg_url.clone();
+        let first_task = tokio::spawn(async move {
+            coord_first
+                .poll_data_security_once(1_000, &move |k| {
+                    (k == "E2E_PROD_PG").then(|| pg_url_first.clone())
+                })
+                .await
+        });
+
+        // Wait until first tick is actively waiting inside `/probe/data-security/work`.
+        state.work_entered.notified().await;
+
+        // Overlapping tick must skip immediately without sending another work request.
+        let overlap_result = coord.poll_data_security_once(2_000, &|_| None).await?;
+        assert_eq!(overlap_result, 0);
+        assert_eq!(state.work_calls.load(Ordering::SeqCst), 1);
+
+        // Release first tick and wait for the real PostgreSQL scan to finish.
+        state.release_work.notify_one();
+        let scanned = first_task.await??;
+        assert_eq!(scanned, 1);
+
+        // Cleanup test schema before asserting so schema never leaks on failure.
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "DROP SCHEMA IF EXISTS \"{schema_name}\" CASCADE;"
+        )))
+        .execute(&mut setup)
+        .await?;
+
+        let reports = state.reports.lock().clone();
+        assert_eq!(reports.len(), 1);
+        let report = &reports[0];
+        assert_eq!(
+            report["dataStoreId"],
+            json!("11111111-1111-1111-1111-111111111111")
+        );
+        assert!(report["startedAt"].is_string());
+        assert!(report.get("error").is_none(), "unexpected error: {report}");
+
+        let serialized = serde_json::to_string(report)?;
+        assert!(
+            !serialized.contains(&pg_url),
+            "report must never contain the connection string"
+        );
+        assert!(
+            !serialized.contains(secret_email),
+            "report must never contain raw database cell values"
+        );
+
+        let locations = report["result"]["locations"]
+            .as_array()
+            .ok_or("missing result.locations")?;
+        let email_loc = format!("{schema_name}.accounts.email");
+        assert!(
+            locations.iter().any(|loc| {
+                loc["location"].as_str() == Some(email_loc.as_str())
+                    && loc["classifications"].as_array().is_some_and(|cls| {
+                        cls.iter()
+                            .any(|c| c["dataTypeId"] == json!("email-address"))
+                    })
+            }),
+            "expected email finding at {email_loc}, got: {locations:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn data_observability_poll_runs_end_to_end_and_skips_overlapping_ticks() -> TestResult {
+        let Some(pg_url) = std::env::var("OU_TEST_PG_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+        else {
+            if std::env::var("OU_TEST_REQUIRE_SERVICES").as_deref() == Ok("1") {
+                return Err("OU_TEST_PG_URL is required when OU_TEST_REQUIRE_SERVICES=1".into());
+            }
+            return Ok(());
+        };
+
+        let schema = format!("ou_probe_ag_do_{}", Uuid::new_v4().simple());
+        let mut admin = PgConnection::connect(&pg_url).await?;
+        admin
+            .execute(sqlx::raw_sql(AssertSqlSafe(format!(
+                "CREATE SCHEMA \"{schema}\";
+                 CREATE TABLE \"{schema}\".\"items\" (id integer NOT NULL, sku text);
+                 INSERT INTO \"{schema}\".\"items\" VALUES (1, 'A-1'), (2, 'B-2');
+                 ANALYZE \"{schema}\".\"items\";"
+            ))))
+            .await?;
+
+        let store_id = Uuid::new_v4().to_string();
+        #[derive(Clone)]
+        struct CpState {
+            store_id: String,
+            work_calls: Arc<AtomicUsize>,
+            results: Arc<Mutex<Vec<Value>>>,
+            hold_work: Arc<Notify>,
+            work_entered: Arc<Notify>,
+        }
+        let state = CpState {
+            store_id: store_id.clone(),
+            work_calls: Arc::new(AtomicUsize::new(0)),
+            results: Arc::default(),
+            hold_work: Arc::new(Notify::new()),
+            work_entered: Arc::new(Notify::new()),
+        };
+
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/data-observability/work",
+                post(|State(s): State<CpState>| async move {
+                    let call = s.work_calls.fetch_add(1, Ordering::SeqCst);
+                    if call == 0 {
+                        s.work_entered.notify_one();
+                        s.hold_work.notified().await;
+                    }
+                    Json(json!({
+                        "stores": [{
+                            "dataStoreId": s.store_id,
+                            "engine": "postgresql",
+                            "probeConnectionVariable": "AGENTLESS_PG_URL",
+                            "maxTables": 5000,
+                            "maxColumns": 200000,
+                            "exclusions": []
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/data-observability/result",
+                post(
+                    |State(s): State<CpState>, Json(body): Json<Value>| async move {
+                        s.results.lock().push(body);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .with_state(state.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-do-e2e"),
+            ("PROBE_KEY", "probe-do-e2e-strong-key-123456"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+
+        let coord_first = coord.clone();
+        let pg_first = pg_url.clone();
+        let first_task = tokio::spawn(async move {
+            coord_first
+                .poll_data_observability_once(1_000, &move |k| {
+                    (k == "AGENTLESS_PG_URL").then(|| pg_first.clone())
+                })
+                .await
+        });
+
+        // Wait until first tick is mid-flight, then trigger an overlapping second tick: it must skip!
+        state.work_entered.notified().await;
+        let overlap_count = coord.poll_data_observability_once(2_000, &|_| None).await?;
+        assert_eq!(overlap_count, 0);
+        assert_eq!(state.work_calls.load(Ordering::SeqCst), 1);
+
+        // Release first tick and verify full catalog snapshot reported without credentials.
+        state.hold_work.notify_one();
+        let first_count = first_task.await??;
+
+        let _ = admin
+            .execute(sqlx::raw_sql(AssertSqlSafe(format!(
+                "DROP SCHEMA IF EXISTS \"{schema}\" CASCADE"
+            ))))
+            .await;
+        let _ = admin.close().await;
+
+        assert_eq!(first_count, 1);
+        let results = state.results.lock().clone();
+        assert_eq!(results.len(), 1);
+        let report = &results[0];
+        assert_eq!(report["dataStoreId"], json!(store_id));
+        assert!(report.get("error").is_none(), "unexpected error: {report}");
+        assert_eq!(report["snapshot"]["engine"], json!("postgresql"));
+        let tables = report["snapshot"]["tables"]
+            .as_array()
+            .ok_or("expected snapshot.tables")?;
+        assert!(
+            tables
+                .iter()
+                .any(|t| t["schema"] == json!(schema) && t["name"] == json!("items")),
+            "expected items table in {tables:?}"
+        );
+        let serialized = serde_json::to_string(report)?;
+        assert!(!serialized.contains(&pg_url));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn vmware_poll_enforces_concurrency_cap_sends_gzip_and_reports_running_ids() -> TestResult
+    {
+        #[derive(Debug)]
+        struct GatedSoapTransport {
+            entered: Arc<AtomicUsize>,
+            four_entered: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl VSphereTransport for GatedSoapTransport {
+            async fn send(
+                &self,
+                request: VSphereHttpRequest,
+            ) -> Result<VSphereHttpResponse, VSphereTransportError> {
+                if request.path == "/sdk/vimServiceVersions.xml" {
+                    let n = self.entered.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == VMWARE_PROBE_COLLECTION_CONCURRENCY {
+                        self.four_entered.notify_waiters();
+                    }
+                    // Gate collections until the second tick has observed all 4 running IDs.
+                    if request
+                        .headers
+                        .get("user-agent")
+                        .is_some_and(|ua| ua.contains("VMware collection"))
+                    {
+                        self.release.notified().await;
+                    }
+                    return Ok(VSphereHttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: r#"<namespaces version="1.0"><namespace><name>urn:vim25</name><version>8.0.2.0</version></namespace></namespaces>"#.to_string(),
+                    });
+                }
+                let body = request.body.as_deref().unwrap_or_default();
+                let soap = |inner: &str| VSphereHttpResponse {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: format!(
+                        r#"<?xml version="1.0" encoding="UTF-8"?><soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"><soapenv:Body>{inner}</soapenv:Body></soapenv:Envelope>"#
+                    ),
+                };
+                if body.contains("<RetrieveServiceContent") {
+                    return Ok(soap(
+                        r#"<RetrieveServiceContentResponse xmlns="urn:vim25"><returnval><rootFolder type="Folder">group-d1</rootFolder><propertyCollector type="PropertyCollector">pc</propertyCollector><viewManager type="ViewManager">vm</viewManager><sessionManager type="SessionManager">sm</sessionManager><about><name>VMware vCenter Server</name><version>8.0.2</version></about></returnval></RetrieveServiceContentResponse>"#,
+                    ));
+                }
+                if body.contains("<Login ") {
+                    let mut headers = BTreeMap::new();
+                    headers.insert(
+                        "set-cookie".to_string(),
+                        vec!["vmware_soap_session=\"s-conc\"; Path=/".to_string()],
+                    );
+                    return Ok(VSphereHttpResponse {
+                        status: 200,
+                        headers,
+                        body: r#"<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"><soapenv:Body><LoginResponse xmlns="urn:vim25"><returnval><key>k</key></returnval></LoginResponse></soapenv:Body></soapenv:Envelope>"#.to_string(),
+                    });
+                }
+                if body.contains("<CreateContainerView") {
+                    return Ok(soap(
+                        r#"<CreateContainerViewResponse xmlns="urn:vim25"><returnval type="ContainerView">cv-1</returnval></CreateContainerViewResponse>"#,
+                    ));
+                }
+                if body.contains("<RetrievePropertiesEx")
+                    && body.contains("<type>Datacenter</type>")
+                {
+                    return Ok(soap(
+                        r#"<RetrievePropertiesExResponse xmlns="urn:vim25"><returnval><objects><obj type="Datacenter">dc-1</obj><propSet><name>name</name><val>DC-1</val></propSet></objects></returnval></RetrievePropertiesExResponse>"#,
+                    ));
+                }
+                Ok(soap(
+                    r#"<RetrievePropertiesExResponse xmlns="urn:vim25"><returnval/></RetrievePropertiesExResponse>"#,
+                ))
+            }
+        }
+
+        #[derive(Clone, Default)]
+        struct VmwareCp {
+            work_requests: Arc<Mutex<Vec<Value>>>,
+            collection_encodings: Arc<Mutex<Vec<Option<String>>>>,
+            collection_reports: Arc<Mutex<Vec<Value>>>,
+            test_reports: Arc<Mutex<Vec<Value>>>,
+        }
+
+        let state = VmwareCp::default();
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/vmware/work",
+                post(
+                    |State(s): State<VmwareCp>, Json(body): Json<Value>| async move {
+                        let call_idx = {
+                            let mut reqs = s.work_requests.lock();
+                            reqs.push(body);
+                            reqs.len()
+                        };
+                        if call_idx == 1 {
+                            // Return 6 collections (> concurrency 4) to verify cap enforcement.
+                            let cols: Vec<Value> = (1..=6)
+                                .map(|i| {
+                                    json!({
+                                        "vmwareVCenterId": format!("vc-{i}"),
+                                        "vcenterName": format!("vCenter {i}"),
+                                        "vcenterUrl": format!("https://vcsa-{i}.lab.internal"),
+                                        "username": "ro@vsphere.local",
+                                        "password": "secret-vmware-password",
+                                        "collectionIntervalInMinutes": 2,
+                                        "settingsVersion": i
+                                    })
+                                })
+                                .collect();
+                            Json(json!({ "collections": cols, "tests": [] }))
+                        } else {
+                            // Second tick while 4 collections are still running hands out an urgent connection test.
+                            Json(json!({
+                                "collections": [],
+                                "tests": [{
+                                    "vmwareVCenterConnectionTestId": "vct-urgent",
+                                    "vcenterUrl": "http://bad-scheme.lab.internal",
+                                    "username": "ro@vsphere.local",
+                                    "password": "secret-vmware-password"
+                                }]
+                            }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/vmware/collection",
+                post(
+                    |State(s): State<VmwareCp>, headers: HeaderMap, body: Bytes| async move {
+                        let encoding = headers
+                            .get(axum::http::header::CONTENT_ENCODING)
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        s.collection_encodings.lock().push(encoding);
+                        let parsed = decode_json_body(&headers, &body);
+                        s.collection_reports.lock().push(parsed);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/vmware/test",
+                post(
+                    |State(s): State<VmwareCp>, Json(body): Json<Value>| async move {
+                        s.test_reports.lock().push(body);
+                        Json(json!({ "accepted": true }))
+                    },
+                ),
+            )
+            .with_state(state.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-vmware-e2e"),
+            ("PROBE_KEY", "a-strong-random-key-vmware-e2e"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+
+        let transport = Arc::new(GatedSoapTransport {
+            entered: Arc::new(AtomicUsize::new(0)),
+            four_entered: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+        });
+        let transport_dyn: Arc<dyn VSphereTransport> = transport.clone();
+        let deps = Arc::new(VMwareCollectorDeps {
+            resolve: Arc::new(|_, _| {
+                Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::new(10, 10, 0, 5))]) })
+            }),
+            create_transport: Arc::new(move |_, _, _| Arc::clone(&transport_dyn)),
+            now: Arc::new(Utc::now),
+            scope_version: "10.0.0".to_string(),
+            collect_vsan: false,
+            max_payload_bytes: crate::vmware::VMWARE_COLLECTION_MAX_PAYLOAD_BYTES,
+            collection_timeout: Some(Duration::from_secs(10)),
+            test_timeout: Some(Duration::from_secs(10)),
+        });
+
+        // Tick 1 claims 6 from server but caps active collections at 4.
+        let started = coord
+            .poll_vmware_work_once_with_deps(1_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started, VMWARE_PROBE_COLLECTION_CONCURRENCY);
+
+        // Wait until all 4 background tasks have entered the SOAP transport.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while transport.entered.load(Ordering::SeqCst) < VMWARE_PROBE_COLLECTION_CONCURRENCY {
+                transport.four_entered.notified().await;
+            }
+        })
+        .await
+        .map_err(|_| "timed out waiting for 4 VMware collections to start")?;
+
+        // Tick 2 while 4 collections are still running reports all 4 IDs in `runningVMwareVCenterIds`
+        // AND starts the urgent connection test immediately!
+        let started_2 = coord
+            .poll_vmware_work_once_with_deps(12_000, Arc::clone(&deps))
+            .await?;
+        assert_eq!(started_2, 1);
+
+        let reqs = state.work_requests.lock().clone();
+        assert_eq!(reqs.len(), 2);
+        let running_sent: Vec<String> = reqs[1]["runningVMwareVCenterIds"]
+            .as_array()
+            .ok_or("missing runningVMwareVCenterIds")?
+            .iter()
+            .filter_map(|v| v.as_str().map(ToString::to_string))
+            .collect();
+        assert_eq!(running_sent, vec!["vc-1", "vc-2", "vc-3", "vc-4"]);
+
+        // Release all 4 collections and await completion.
+        transport.release.notify_waiters();
+        coord.wait_for_vmware_tasks().await;
+        assert!(coord.running_vmware_vcenter_ids().is_empty());
+
+        let reports = state.collection_reports.lock().clone();
+        assert_eq!(reports.len(), 4);
+        for report in &reports {
+            assert_eq!(report["status"], json!("Succeeded"));
+            assert!(report["resourceMetrics"].is_array());
+            let wire = serde_json::to_string(report)?;
+            assert!(!wire.contains("secret-vmware-password"));
+        }
+
+        // Every collection upload used gzip compression (ProbeUploadCompression.Always).
+        let encodings = state.collection_encodings.lock().clone();
+        assert_eq!(encodings.len(), 4);
+        assert!(
+            encodings.iter().all(|e| e.as_deref() == Some("gzip")),
+            "expected Content-Encoding: gzip on every VMware collection upload, got {encodings:?}"
+        );
+
+        let tests = state.test_reports.lock().clone();
+        assert_eq!(tests.len(), 1);
+        assert_eq!(
+            tests[0]["vmwareVCenterConnectionTestId"],
+            json!("vct-urgent")
+        );
+        assert_eq!(tests[0]["status"], json!("Failed"));
+        assert_eq!(tests[0]["errorCode"], json!("InvalidAddress"));
         Ok(())
     }
 }

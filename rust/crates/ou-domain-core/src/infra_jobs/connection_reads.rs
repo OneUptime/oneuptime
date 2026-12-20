@@ -50,11 +50,16 @@ use crate::network_controller::runner::{
 use crate::state::CloudConnectionClient;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, SubsecRound, Utc};
+use ou_cache::ValkeyCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_runtime::app_metrics::access::CONNECTION_READ_DUE_UNCLAIMED;
+use ou_telemetry::aws_stream_stack::{aws_stream_coverage, AwsStreamCoverage};
 use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
+use ou_telemetry::cloud_stream_readings::{
+    load as load_streamed_readings, LoadedStreamedReadings, ValkeyStreamReadingsStore,
+};
 use ou_telemetry::discovery::cloud_app_resource::link_platform_resources_safely;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -633,7 +638,8 @@ impl CloudReading {
     pub fn of(deps: &ExecutorDeps) -> Self {
         Self {
             deps: deps.clone(),
-            clouds: Clouds::new(Arc::clone(&deps.env)),
+            clouds: Clouds::new(Arc::clone(&deps.env))
+                .map(|clouds| clouds.with_cache(Arc::clone(&deps.cache))),
             base_url: server_url(deps, ""),
         }
     }
@@ -1161,10 +1167,12 @@ async fn find_read_collector_queues(
 /// resources kept, and the metrics handed to the ingest. A refused credential, or metrics the
 /// ingest would not take, fail it - the read state is then kept as it was, so the next read
 /// reads the same window again.
+#[allow(clippy::too_many_arguments)]
 async fn run_aws_read(
     pool: &PgPool,
     clouds: &Clouds,
     clickhouse: Option<&ClickHouseClient>,
+    valkey: Option<&ValkeyCacheBackend>,
     importer: &dyn ou_workers::TelemetryImporter,
     connection: CloudReadConnection<'_>,
     settings: &ConnectionSettings,
@@ -1186,6 +1194,42 @@ async fn run_aws_read(
     let budget = ReadBudget::new(CLOUD_READ_MAX_REQUESTS, CLOUD_READ_MAX_DURATION);
     let state = pull_state_of(connection.row);
     let provider = normalize_cloud_provider(connection.provider);
+    // What this connection's streams delivered lately (only while the connection streams).
+    let streams = connection
+        .row
+        .try_get::<Option<DateTime<Utc>>, _>("streamKeyCreatedAt")
+        .ok()
+        .flatten()
+        .is_some();
+    let stream_summary = if streams {
+        connection
+            .row
+            .try_get::<Option<Value>, _>("streamSummary")
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let aws_coverage: AwsStreamCoverage = if provider == Some("aws") && streams {
+        aws_stream_coverage(stream_summary.as_ref(), now)
+    } else {
+        AwsStreamCoverage::new()
+    };
+    // For a streaming AWS account, load its settled five-minute readings and fresh sources from
+    // Valkey (`CloudStreamReadings.load`) so health metrics are judged from the stream when fresh
+    // and fall back to CloudWatch (with a warning) when not.
+    let aws_streamed: Option<LoadedStreamedReadings> =
+        if provider == Some("aws") && !aws_coverage.is_empty() {
+            Some(match valkey {
+                Some(valkey) => {
+                    let store = ValkeyStreamReadingsStore::new(valkey.client().clone());
+                    load_streamed_readings(&store, &connection_key, now).await
+                }
+                None => LoadedStreamedReadings::default(),
+            })
+        } else {
+            None
+        };
     // What people added to the reads, beyond the key metrics - and a deprecated metric a monitor
     // or a chart of the project still reads, of the resources it reads, as an addition of its
     // own until it is moved (`CloudRetiredMetricReads`, #9739's gap).
@@ -1238,6 +1282,8 @@ async fn run_aws_read(
             now,
             budget: &budget,
             added_metrics: &added_metrics,
+            aws_stream_coverage: (!aws_coverage.is_empty()).then_some(&aws_coverage),
+            aws_streamed_reading_sources: aws_streamed.as_ref().map(|loaded| &loaded.fresh_sources),
         })
         .await?
     };
@@ -1257,24 +1303,10 @@ async fn run_aws_read(
     .await
     .map_err(|error| store_failure("The connection's resources could not be kept", error))?;
     // What a stream delivered lately is the stream's to write (`CloudStreamedMetrics`): the
-    // read leaves out the datapoints an Azure connection's event hubs write in its place, and
-    // keeps them for the resources' readings below. Only while the connection streams.
-    let streams = connection
-        .row
-        .try_get::<Option<DateTime<Utc>>, _>("streamKeyCreatedAt")
-        .ok()
-        .flatten()
-        .is_some();
+    // read leaves out the datapoints an AWS metric stream or Azure connection's event hubs write
+    // in its place, and keeps them for the resources' readings below.
     let streamed_keys = if streams {
-        streamed_metric_keys(
-            connection
-                .row
-                .try_get::<Option<Value>, _>("streamSummary")
-                .ok()
-                .flatten()
-                .as_ref(),
-            now,
-        )
+        streamed_metric_keys(stream_summary.as_ref(), now)
     } else {
         HashSet::new()
     };
@@ -1289,7 +1321,7 @@ async fn run_aws_read(
     }
     let mut points_left_to_collectors: usize = 0;
     for payload in &read.payloads {
-        let (to_write, left_out) = without_streamed_metrics(payload, &streamed_keys);
+        let (to_write, left_out) = without_streamed_metrics(payload, &streamed_keys, &aws_coverage);
         points_left_to_streams += left_out;
         let Some(to_write) = to_write else {
             continue;
@@ -1305,12 +1337,16 @@ async fn run_aws_read(
             .map_err(|error| store_failure("The metrics could not be written", error))?;
     }
     // What each resource's newest metrics say of it - its readings and the severity of what its
-    // rules find - once every resource of this read has its row. Never fails the read.
-    readings::write_from_payloads(
+    // rules find - merging the read's payloads with any settled AWS streamed readings. Never
+    // fails the read.
+    readings::write_from_payloads_with_streamed(
         pool,
         connection.project_id,
         connection.connection_id,
         &read.payloads,
+        aws_streamed
+            .map(|loaded| loaded.readings)
+            .unwrap_or_default(),
         now,
     )
     .await;
@@ -1365,6 +1401,7 @@ async fn read_resources_connection(
                 pool,
                 clouds,
                 reading.deps.clickhouse.as_ref(),
+                reading.deps.valkey.as_deref(),
                 importer,
                 connection,
                 settings,
@@ -1425,6 +1462,7 @@ async fn read_resources_connection(
     let sink = ChangeSink {
         pool,
         claims: reading.deps.claims.as_deref(),
+        cache: Some(reading.deps.cache.as_ref()),
         clickhouse: reading.deps.clickhouse.as_ref(),
     };
     let changes = match run_changes(&lane, &sink, &mut state).await {

@@ -5,9 +5,7 @@
 
 #[cfg(any(test, feature = "testkit"))]
 use crate::agentic::InMemoryObservabilityExecutor;
-use crate::agentic::{
-    AgenticStepRunRequest, AgenticStepRunner, LlmCompletionBackend, ObservabilityToolExecutor,
-};
+use crate::agentic::{AgenticStepRunner, LlmCompletionBackend, ObservabilityToolExecutor};
 use crate::api::{
     AI_RECHARGE_PERMISSIONS, AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
 };
@@ -21,6 +19,17 @@ use crate::billing::AiBilling;
 use crate::code_fix::agent_completion::{
     answer_limits, evaluate_run_limits, legacy_budget, CodeAgentLimitDecision, CodeAgentRunUsage,
     CodeRunLimits,
+};
+use crate::code_fix::agent_telemetry::{
+    clip_output, describe_limits, evaluate_tool_call, failed_read_output, not_counted_refusal,
+    TELEMETRY_TOOL_TIMEOUT,
+};
+use crate::code_fix::agent_telemetry_tools::{
+    is_known_tool as is_code_agent_telemetry_tool,
+    prepare_tool as prepare_code_agent_telemetry_tool,
+    tool_definitions as code_agent_telemetry_tool_definitions,
+    unknown_tool_message as unknown_code_agent_telemetry_tool_message,
+    CodeAgentTelemetryToolOutput, TelemetryToolStores,
 };
 use crate::code_fix::github_review::{
     parse_review_comments, CiRepairTaskContext, CodeHostPullRequestTaskContext, GitHubTaskContext,
@@ -44,7 +53,11 @@ use crate::code_fix::runner_token::{
 };
 use crate::code_fix::subject_task_details;
 use crate::code_fix::suggested_fixes::SuggestedFixes;
+use crate::code_fix::telemetry_scope::{
+    CodeAgentTelemetryOffer, CodeAgentTelemetryRun, TelemetryScope, CODE_AGENT_TELEMETRY_TASK_TYPES,
+};
 use crate::code_task::readiness::ExceptionTrace;
+use crate::code_task::RepositoryReaders;
 use crate::external_mcp::access::server_to_test as external_mcp_server_to_test;
 use crate::external_mcp::check::{record_connection, run_connection_check, ExternalMcpSettings};
 use crate::external_mcp::store::ExternalMcpServerStore;
@@ -60,7 +73,7 @@ use crate::governance::{
 };
 use crate::insight_triage::insight_triage_try_again;
 use crate::investigation::{
-    release_first_responder_holds_in_pg, resolve_project_llm_provider_config,
+    release_first_responder_holds_in_pg_with_feed, resolve_project_llm_provider_config,
 };
 use crate::investigation_card;
 use crate::investigation_fix;
@@ -98,10 +111,7 @@ use crate::store::{
     RunCompletionUsage, CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
 };
 use crate::tokens::{count as count_ai_tokens, AiTokenUsageSum};
-use crate::toolbox::{
-    build_full_toolbox_definitions, ClickHouseQueryClient, PgClickHouseToolExecutor,
-    ProjectScopedToolExecutor, ToolCallerContext,
-};
+use crate::toolbox::{ClickHouseQueryClient, ProjectScopedToolExecutor};
 use crate::viewer::{Signal, Viewer};
 use crate::AiError;
 use async_trait::async_trait;
@@ -122,7 +132,7 @@ use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::trial_features::{
     assert_may_use, NothingHeldBack, TrialFeatureGate, TrialHeldBackFeature,
 };
-use ou_db_pg::{InteractionProps, UserType};
+use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserType};
 use ou_http_kit::PinnedDnsResolver;
 use ou_security::{ClientIpResolver, ComponentKeyKind, WrongComponentKeyLimit, WrongKeyRefusal};
 use ou_telemetry::exception::sha256_hex;
@@ -633,6 +643,8 @@ pub struct AiState {
     closed_loop_publisher: Option<Arc<dyn ClosedLoopEventPublisher>>,
     /// Optional PostgreSQL-backed AI first-responder hold releaser (`POST /ai-first-responder/page-now`, #14416).
     first_responder_hold_releaser: Option<Arc<dyn AiFirstResponderHoldReleaser>>,
+    /// Relays on-call policy runs created or released by AI routes into the record's feed (`#15932`).
+    run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay,
     /// Optional read-only ClickHouse query client used by telemetry AI tools.
     pub(crate) clickhouse_client: Option<Arc<dyn ClickHouseQueryClient>>,
     /// The project's AI service (Node's `AIService.executeWithLogging`): when set, every model
@@ -699,6 +711,12 @@ pub struct AiState {
     /// telemetry is held to when it is loaded again for someone who may read only some
     /// resources' (#14462). Without it, that telemetry is not loaded for them.
     telemetry_read_scopes: Option<Arc<dyn crate::telemetry_read_scope::TelemetryReadScopes>>,
+    /// Resolves which services a code-fix run's repository serves and caches per-run telemetry
+    /// offers (`CodeAgentTelemetryScope`, #14464).
+    telemetry_scope: Option<Arc<TelemetryScope>>,
+    /// Code tasks state used to start human-triggered deploy regression revert PRs
+    /// (`POST /api/ai-insight/deploy-regression-revert`, #14466).
+    code_tasks: Option<Arc<crate::code_task::CodeTaskApiState>>,
 }
 
 impl std::fmt::Debug for AiState {
@@ -746,6 +764,29 @@ fn run_limits_on(
         Arc::new(PgAiRunLimitsReader::new(pool.clone()).with_dashboard_url(dashboard_url))
             as Arc<dyn AiRunLimitsSource>
     })
+}
+
+/// Resolves which services a code-fix run's repository serves on `store`'s PostgreSQL, reading
+/// repository manifests through `github_app` when configured; none without PostgreSQL.
+fn build_default_telemetry_scope(
+    store: &dyn AiPipelineStore,
+    github_app: Option<Arc<GitHubApp>>,
+) -> Option<Arc<TelemetryScope>> {
+    let pool = store.pg_pool()?.clone();
+    let db = match store.pg_service() {
+        Some(service) => service,
+        None => Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        )),
+    };
+    let mut readers = RepositoryReaders::new(Arc::clone(&db));
+    if let Some(app) = github_app {
+        readers = readers.with_github_app(app);
+    }
+    Some(Arc::new(
+        TelemetryScope::new(db, pool).with_readers(readers),
+    ))
 }
 
 /// The agentic runner of these pipelines, which keeps each run to its project's limits.
@@ -801,6 +842,7 @@ impl AiState {
         };
         let run_limits = run_limits_on(pipeline_store.as_ref(), None);
         let agentic_runner = Arc::new(agentic_runner_for(&llm_backend, &obs, run_limits.as_ref()));
+        let telemetry_scope = build_default_telemetry_scope(pipeline_store.as_ref(), None);
         Self {
             billing,
             daily_usage: Arc::new(AiDailyUsageCounter::new()),
@@ -822,6 +864,7 @@ impl AiState {
             plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
             closed_loop_publisher: None,
             first_responder_hold_releaser: None,
+            run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay::default(),
             clickhouse_client: None,
             project_llm: None,
             llm_provider_store: None,
@@ -842,7 +885,30 @@ impl AiState {
             lesson_store: None,
             round_counters: None,
             telemetry_read_scopes: None,
+            telemetry_scope,
+            code_tasks: None,
         }
+    }
+
+    /// Starts human-triggered deploy regression revert tasks with `code_tasks`
+    /// (`POST /api/ai-insight/deploy-regression-revert`, #14466).
+    #[must_use]
+    pub fn with_code_tasks(mut self, code_tasks: Arc<crate::code_task::CodeTaskApiState>) -> Self {
+        self.code_tasks = Some(code_tasks);
+        self
+    }
+
+    /// Code tasks state for starting deploy regression revert tasks.
+    pub(crate) fn code_tasks(&self) -> Option<&Arc<crate::code_task::CodeTaskApiState>> {
+        self.code_tasks.as_ref()
+    }
+
+    /// Resolves which services a code-fix run's repository serves (`CodeAgentTelemetryScope`,
+    /// #14464) with `scope`.
+    #[must_use]
+    pub fn with_telemetry_scope(mut self, scope: Arc<TelemetryScope>) -> Self {
+        self.telemetry_scope = Some(scope);
+        self
     }
 
     /// Works out whose telemetry someone may read with `scopes`, for a citation's telemetry
@@ -1082,6 +1148,16 @@ impl AiState {
         self
     }
 
+    /// Relays on-call policy runs created or released by AI routes into `ou-domain-incidents`'
+    /// record feed (`#15932`).
+    pub fn with_run_feed(
+        mut self,
+        run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay,
+    ) -> Self {
+        self.run_feed = run_feed;
+        self
+    }
+
     /// Attaches a read-only [`ClickHouseQueryClient`] so telemetry tools query live ClickHouse;
     /// on PostgreSQL the observability tools of agentic runs read it too.
     pub fn with_clickhouse_client(mut self, client: Arc<dyn ClickHouseQueryClient>) -> Self {
@@ -1098,6 +1174,11 @@ impl AiState {
     /// Opens code fixes' pull requests and posts AI reviews on GitHub as `app`, the
     /// OneUptime GitHub App (`/api/ai-agent-data/open-pull-request`, `/post-github-review`).
     pub fn with_github_app(mut self, app: Arc<GitHubApp>) -> Self {
+        if let Some(scope) =
+            build_default_telemetry_scope(self.pipeline_store.as_ref(), Some(Arc::clone(&app)))
+        {
+            self.telemetry_scope = Some(scope);
+        }
         self.github_app = Some(app);
         self
     }
@@ -2778,13 +2859,14 @@ async fn first_responder_page_now(
         Uuid::parse_str(&project_id),
         Uuid::parse_str(subject_id),
     ) {
-        let started_runs = release_first_responder_holds_in_pg(
+        let started_runs = release_first_responder_holds_in_pg_with_feed(
             pool,
             project_uuid,
             is_alert,
             subject_uuid,
             &reason,
             Utc::now(),
+            Some(&state.run_feed),
         )
         .await
         .map_err(AiError::Internal)?;
@@ -7024,6 +7106,110 @@ fn code_fix_completion_answer(
     })
 }
 
+/// Parses `taskId` as Node's `AIAgentTelemetryAPI.readTaskId`: must be a non-empty valid UUID.
+fn read_telemetry_task_id(body: Option<&Map<String, Value>>) -> Result<Uuid, AiError> {
+    let raw = body
+        .and_then(|map| map.get("taskId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
+    Uuid::parse_str(raw).map_err(|_| AiError::BadData("taskId is required".to_string()))
+}
+
+/// Validates the run a telemetry request names, matching Node's `CodeAgentTelemetryScope.readRun`:
+/// a `Running` `CodeFix` run in a project the agent may serve, claimed by that agent. A missing
+/// run and one belonging to another project answer identically (`"Task not found"`).
+async fn read_telemetry_run(
+    state: &AiState,
+    agent: Option<&AiAgentRecord>,
+    run_id: Uuid,
+) -> Result<CodeAgentTelemetryRun, AiError> {
+    let run = state
+        .pipeline_store
+        .get_run(&run_id.to_string())
+        .await?
+        .ok_or_else(|| AiError::BadData("Task not found".to_string()))?;
+    let project_id = Uuid::parse_str(run.project_id.trim())
+        .map_err(|_| AiError::BadData("Task not found".to_string()))?;
+    if let Some(identity) = agent {
+        if !identity.is_global_runner() {
+            let allowed = identity
+                .project_id
+                .as_deref()
+                .is_some_and(|owned| owned.eq_ignore_ascii_case(&run.project_id));
+            if !allowed {
+                return Err(AiError::BadData("Task not found".to_string()));
+            }
+        }
+    }
+    if run.run_type != "CodeFix" {
+        return Err(AiError::BadData(
+            "Production telemetry is only served for code-fix runs".to_string(),
+        ));
+    }
+    if run.status != "Running" {
+        return Err(AiError::BadData(format!(
+            "This task is not running (status: {}) — production telemetry is only served for claimed, running tasks",
+            run.status
+        )));
+    }
+    if let Some(identity) = agent {
+        let claimed_by_caller = run
+            .ai_agent_id
+            .as_deref()
+            .is_some_and(|claimed| claimed.eq_ignore_ascii_case(&identity.id));
+        if !claimed_by_caller {
+            return Err(AiError::BadData(
+                "This task is claimed by a different agent — production telemetry is only served to the agent that claimed the run"
+                    .to_string(),
+            ));
+        }
+    }
+    let task_type = ou_code_host::task_type::CodeFixTaskType::from_database_value(
+        run.code_fix_task_type.as_deref(),
+    );
+    Ok(CodeAgentTelemetryRun {
+        run,
+        run_id,
+        project_id,
+        task_type,
+    })
+}
+
+/// Resolves what production telemetry `telemetry_run` is offered (`CodeAgentTelemetryScope.getOffer`).
+async fn get_telemetry_offer(
+    state: &AiState,
+    telemetry_run: &CodeAgentTelemetryRun,
+) -> Result<CodeAgentTelemetryOffer, AiError> {
+    if let Some(scope) = &state.telemetry_scope {
+        return scope.get_offer(telemetry_run).await.map_err(AiError::from);
+    }
+    // Without PostgreSQL (in-memory tests), still apply Node's task-type and repository gates.
+    if !CODE_AGENT_TELEMETRY_TASK_TYPES.contains(&telemetry_run.task_type) {
+        return Ok(CodeAgentTelemetryOffer::Refused(
+            "Production telemetry is offered to reviews and to fixes of an exception, a slow trace or an incident, and this task is none of them."
+                .to_string(),
+        ));
+    }
+    if telemetry_run
+        .run
+        .code_repository_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id.trim()).ok())
+        .is_none()
+    {
+        return Ok(CodeAgentTelemetryOffer::Refused(
+            "This task works in no repository OneUptime knows, so there are no services whose telemetry it may read."
+                .to_string(),
+        ));
+    }
+    Ok(CodeAgentTelemetryOffer::Refused(
+        "This task's repository is no longer connected to the project through the GitHub App, so OneUptime cannot tell which services it serves."
+            .to_string(),
+    ))
+}
+
 async fn code_fix_telemetry_tools(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -7035,92 +7221,182 @@ async fn code_fix_telemetry_tools(
         _ => None,
     };
     let agent = authenticate_ai_agent(&state, &client, &headers, body_map.as_ref()).await?;
-    if let Some(tid) = body_map.as_ref().and_then(|b| opt_str(b, "taskId")) {
-        let _ = load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?;
+    let task_id = read_telemetry_task_id(body_map.as_ref())?;
+    let telemetry_run = read_telemetry_run(&state, agent.as_ref(), task_id).await?;
+    let offer = get_telemetry_offer(&state, &telemetry_run).await?;
+    let hold = CodeRunHold::read(&state, &telemetry_run.run).await?;
+    let (limits, budget) = describe_limits(
+        &hold.limits,
+        hold.started_at,
+        &hold.usage,
+        hold.tool_calls,
+        Utc::now().timestamp_millis(),
+    );
+    match offer {
+        CodeAgentTelemetryOffer::Refused(reason) => Ok(Json(json!({
+            "tools": [],
+            "repository": Value::Null,
+            "services": [],
+            "reason": reason,
+            "limits": limits,
+            "budget": budget,
+        }))),
+        CodeAgentTelemetryOffer::Scoped(scope) => {
+            let services: Vec<Value> = scope
+                .services
+                .iter()
+                .map(|service| {
+                    json!({
+                        "id": service.id.to_string(),
+                        "name": service.name,
+                        "pathInRepository": service.path_in_repository,
+                    })
+                })
+                .collect();
+            Ok(Json(json!({
+                "tools": code_agent_telemetry_tool_definitions(),
+                "repository": scope.repository_full_name,
+                "services": services,
+                "reason": Value::Null,
+                "limits": limits,
+                "budget": budget,
+            })))
+        }
     }
-    let tools = build_full_toolbox_definitions(false, false);
-    Ok(Json(json!({ "tools": tools })))
 }
 
 async fn code_fix_run_telemetry_tool(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     client: AgentClient,
-    Json(body): Json<Map<String, Value>>,
+    raw: Bytes,
 ) -> Result<Json<Value>, AiError> {
+    let body = match serde_json::from_slice::<Value>(&raw) {
+        Ok(Value::Object(map)) => map,
+        _ => Map::new(),
+    };
     let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
-    let run = if let Some(tid) = opt_str(&body, "taskId") {
-        Some(load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?)
-    } else {
-        None
-    };
-    let project_id = run
-        .as_ref()
-        .map(|r| r.project_id.clone())
-        .or_else(|| opt_str(&body, "projectId").map(ToString::to_string))
-        .ok_or_else(|| AiError::BadData("projectId or taskId is required".to_string()))?;
-    authorize_agent_project(agent.as_ref(), Some(&project_id))?;
-    let tool_name = opt_str(&body, "toolName")
+    let task_id = read_telemetry_task_id(Some(&body))?;
+    let tool_name = body
+        .get("toolName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
         .ok_or_else(|| AiError::BadData("toolName is required".to_string()))?;
-    let req = AgenticStepRunRequest {
-        enable_observability_toolbox: true,
-        allowed_toolbox_tool_names: Some(vec![tool_name.to_string()]),
-        ..AgenticStepRunRequest::new(
-            project_id.clone(),
-            AI_CODE_FIX_FEATURE,
-            vec![LLMMessage::user(format!("Run tool {tool_name}"))],
-            state.default_provider.clone(),
-        )
+
+    let telemetry_run = read_telemetry_run(&state, agent.as_ref(), task_id).await?;
+    let scope = match get_telemetry_offer(&state, &telemetry_run).await? {
+        CodeAgentTelemetryOffer::Scoped(scope) => scope,
+        CodeAgentTelemetryOffer::Refused(reason) => return Err(AiError::BadData(reason)),
     };
-    let defs = AgenticStepRunner::resolve_tools(&req).definitions();
-    if defs.is_empty() {
-        return Err(AiError::Forbidden(format!(
-            "Tool '{tool_name}' is not in the read-only observability toolbox."
+
+    if !is_code_agent_telemetry_tool(tool_name) {
+        return Err(AiError::BadData(unknown_code_agent_telemetry_tool_message(
+            tool_name,
         )));
     }
-    let arguments = body
-        .get("arguments")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let outcome = if let (Some(pool), Ok(pid)) =
-        (state.pipeline_store.pg_pool(), Uuid::parse_str(&project_id))
-    {
-        let exec = PgClickHouseToolExecutor::new(
-            pool.clone(),
-            state.clickhouse_client.clone(),
-            ToolCallerContext {
-                project_id: pid,
-                user_id: None,
-                ai_run_id: run.as_ref().and_then(|r| Uuid::parse_str(&r.id).ok()),
-                allow_mutations: false,
-                allowed_label_ids: Vec::new(),
-                shared_report_of: None,
-            },
-        );
-        exec.execute_observability_tool(&project_id, tool_name, &arguments)
-            .await
-            .map_err(AiError::BadData)?
-    } else {
-        state
-            .observability_executor
-            .execute_observability_tool(&project_id, tool_name, &arguments)
-            .await
-            .map_err(AiError::BadData)?
+
+    let args = match body.get("arguments") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(map)) => map.clone(),
+        Some(_) => {
+            return Err(AiError::BadData(format!(
+                "The arguments of {tool_name} must be a JSON object."
+            )));
+        }
     };
-    let redacted = ToolResultSerializer::redact_and_omit_embedded_data(
-        &outcome.text,
-        RedactionOptions::default(),
+
+    // Validate arguments against scope BEFORE checking limits or reserving a call.
+    let prepared =
+        prepare_code_agent_telemetry_tool(tool_name, &args, &scope).map_err(AiError::BadData)?;
+
+    let hold = CodeRunHold::read(&state, &telemetry_run.run).await?;
+    let now_ms = Utc::now().timestamp_millis();
+    if let Err(reason) = evaluate_tool_call(
+        &hold.limits.run,
+        hold.usage.completion_calls,
+        hold.usage.tokens(),
+        hold.tool_calls,
+        now_ms,
+        hold.limits.deadline_at_ms(hold.started_at),
+    ) {
+        return Err(AiError::BadData(reason));
+    }
+
+    let is_counted = state
+        .pipeline_store
+        .reserve_code_agent_tool_call(
+            &telemetry_run.run.id,
+            agent.as_ref().map(|a| a.id.as_str()),
+            hold.limits.run.max_tool_calls,
+        )
+        .await?;
+    if !is_counted {
+        return Err(AiError::BadData(not_counted_refusal(
+            hold.limits.run.max_tool_calls,
+        )));
+    }
+
+    let stores = TelemetryToolStores {
+        pool: state.pipeline_store.pg_pool().cloned(),
+        db: state
+            .telemetry_scope
+            .as_ref()
+            .map(|scope| Arc::clone(scope.db()))
+            .or_else(|| state.pipeline_store.pg_service()),
+        clickhouse: state.clickhouse_client.clone(),
+    };
+    let output: CodeAgentTelemetryToolOutput =
+        match tokio::time::timeout(TELEMETRY_TOOL_TIMEOUT, prepared(stores)).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(message)) => {
+                tracing::error!(
+                    tool = tool_name,
+                    "Code agent telemetry tool {tool_name} failed: {message}"
+                );
+                CodeAgentTelemetryToolOutput {
+                    text: failed_read_output(tool_name, &message),
+                    row_count: 0,
+                    citation_label: tool_name.to_string(),
+                    is_truncated: false,
+                }
+            }
+            Err(_) => {
+                tracing::error!(
+                    tool = tool_name,
+                    "Code agent telemetry tool {tool_name} failed: the read timed out"
+                );
+                CodeAgentTelemetryToolOutput {
+                    text: failed_read_output(tool_name, "the read timed out"),
+                    row_count: 0,
+                    citation_label: tool_name.to_string(),
+                    is_truncated: false,
+                }
+            }
+        };
+
+    // A call proves the worker is alive, as a completion does.
+    let _ = state
+        .pipeline_store
+        .touch_run_heartbeat(&telemetry_run.run.id, Utc::now())
+        .await?;
+
+    let (clipped, is_clipped) = clip_output(output.text);
+    let (limits, budget) = describe_limits(
+        &hold.limits,
+        hold.started_at,
+        &hold.usage,
+        hold.tool_calls.saturating_add(1),
+        Utc::now().timestamp_millis(),
     );
-    let is_truncated = redacted.text.contains("[TRUNCATED]") || redacted.text.ends_with("...");
+
     Ok(Json(json!({
-        "toolName": tool_name,
-        "allowed": true,
-        "success": outcome.success,
-        "output": redacted.text,
-        "rowCount": outcome.row_count.unwrap_or(0),
-        "citationLabel": format!("telemetry:{tool_name}"),
-        "isTruncated": is_truncated,
+        "output": clipped,
+        "rowCount": output.row_count,
+        "citationLabel": output.citation_label,
+        "isTruncated": output.is_truncated || is_clipped,
+        "limits": limits,
+        "budget": budget,
     })))
 }
 

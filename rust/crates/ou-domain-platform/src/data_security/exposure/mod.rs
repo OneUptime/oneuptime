@@ -31,6 +31,7 @@ pub mod reader;
 pub mod reads;
 pub(crate) mod routes;
 pub mod run;
+pub mod s3_access_logs;
 pub mod stored;
 pub mod view;
 pub mod whose;
