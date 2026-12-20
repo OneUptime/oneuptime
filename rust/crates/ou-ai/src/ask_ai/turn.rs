@@ -646,11 +646,9 @@ impl TurnTools {
         Instant::now()
     }
 
-    /// Runs one of the reads a workflow's draft is written with, as the person
-    /// (`AIToolbox.executeTool`): refused while the server has switched Workflows off, its
-    /// custom fields left out where the turn makes no actions.
-    /// Setup Health, read as the person asking may see it (`SetupHealthService.getForCaller`),
-    /// or `None` for another tool ([`crate::incidents_tool_reads`]).
+    /// Setup Health or who is told, read as the person asking may see it
+    /// (`SetupHealthService.getForCaller`, `WhoIsToldService.getForMonitor`), or `None` for
+    /// another tool ([`crate::incidents_tool_reads`]).
     async fn run_incidents_read(
         &self,
         tool_name: &str,
@@ -663,6 +661,9 @@ impl TurnTools {
             .await
     }
 
+    /// Runs one of the reads a workflow's draft is written with, as the person
+    /// (`AIToolbox.executeTool`): refused while the server has switched Workflows off, its
+    /// custom fields left out where the turn makes no actions.
     async fn run_workflow_read(
         &self,
         tool_name: &str,

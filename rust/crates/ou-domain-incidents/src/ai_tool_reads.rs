@@ -9,13 +9,14 @@
 //!
 //! The app installs it at boot ([`ou_ai::incidents_tool_reads::install_incidents_tool_reader`]).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_ai::incidents_tool_reads::{no_monitor_named, IncidentsToolRead, IncidentsToolReader};
 use ou_ai::setup_actions::monitor_records::parse_website_address;
-use ou_db_pg::InteractionProps;
-use serde_json::Value;
+use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::incidents_api::monitor_who_is_told;
@@ -36,10 +37,66 @@ impl IncidentsAiToolReader {
         Self { state }
     }
 
+    /// Filters `candidates` to monitors `props` may read in `project_id`, as Node's
+    /// `MonitorService.findBy` / `findOneBy` read them (`props: ctx.props`).
+    async fn readable_monitor_ids(
+        &self,
+        project_id: Uuid,
+        props: &InteractionProps,
+        candidates: &[Uuid],
+    ) -> Result<HashSet<Uuid>, String> {
+        if candidates.is_empty() || props.is_root || props.is_master_admin {
+            return Ok(candidates.iter().copied().collect());
+        }
+        let service = match self.state.record_service() {
+            Some(service) => service,
+            None => match self.state.incidents_store.pg_pool() {
+                Some(pool) => Arc::new(PgService::new(
+                    Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+                    PgServiceConfig {
+                        encryption_secret: self.state.encryption_secret.clone(),
+                        ..PgServiceConfig::default()
+                    },
+                )),
+                None => return Ok(candidates.iter().copied().collect()),
+            },
+        };
+        let Some(table) = find_table("Monitor") else {
+            return Ok(HashSet::new());
+        };
+        let mut query = Map::new();
+        query.insert(
+            "_id".to_string(),
+            json!({
+                "_type": "Includes",
+                "value": candidates.iter().map(ToString::to_string).collect::<Vec<_>>()
+            }),
+        );
+        query.insert("projectId".to_string(), json!(project_id.to_string()));
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        let limit = u32::try_from(candidates.len()).unwrap_or(100);
+        let found = service
+            .find_by(table, query, Some(&select), None, 0, limit, props, false)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(found
+            .rows
+            .iter()
+            .filter_map(|row| row.get("_id").and_then(Value::as_str))
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect())
+    }
+
     /// The monitor `named` names, by its id, else by its name (case aside), else - for
     /// "https://example.com" - by the name the website setup gives an address: an exact name
-    /// first, then the newest (`findMonitor`).
-    async fn find_monitor(&self, project_id: Uuid, named: &str) -> Result<Option<Uuid>, String> {
+    /// first, then the newest, held to the monitors `props` may read (`findMonitor`).
+    async fn find_monitor(
+        &self,
+        project_id: Uuid,
+        props: &InteractionProps,
+        named: &str,
+    ) -> Result<Option<Uuid>, String> {
         if named.is_empty() {
             return Ok(None);
         }
@@ -50,9 +107,14 @@ impl IncidentsAiToolReader {
                 .get_monitor(&named.to_lowercase())
                 .await
                 .map_err(|error| error.to_string())?;
-            return Ok(monitor
+            let Some(id) = monitor
                 .filter(|monitor| monitor.project_id.eq_ignore_ascii_case(&project))
-                .and_then(|monitor| Uuid::parse_str(&monitor.id).ok()));
+                .and_then(|monitor| Uuid::parse_str(&monitor.id).ok())
+            else {
+                return Ok(None);
+            };
+            let readable = self.readable_monitor_ids(project_id, props, &[id]).await?;
+            return Ok(readable.contains(&id).then_some(id));
         }
         // `QueryHelper.findWithSameTextAnyOf`: each name lower-cased and trimmed.
         let mut candidates = vec![named.trim().to_lowercase()];
@@ -64,7 +126,7 @@ impl IncidentsAiToolReader {
                 r#"SELECT "_id", "name" FROM "Monitor"
                    WHERE "projectId" = $1 AND "deletedAt" IS NULL AND LOWER("name") = ANY($2)
                    ORDER BY "createdAt" DESC
-                   LIMIT 10"#,
+                   LIMIT 100"#,
             )
             .bind(project_id)
             .bind(&candidates)
@@ -85,11 +147,18 @@ impl IncidentsAiToolReader {
                 .take(10)
                 .collect(),
         };
+        let ids: Vec<Uuid> = monitors.iter().map(|(id, _)| *id).collect();
+        let readable = self.readable_monitor_ids(project_id, props, &ids).await?;
+        let readable_monitors: Vec<&(Uuid, Option<String>)> = monitors
+            .iter()
+            .filter(|(id, _)| readable.contains(id))
+            .take(10)
+            .collect();
         let lower = named.trim().to_lowercase();
-        Ok(monitors
+        Ok(readable_monitors
             .iter()
             .find(|(_, name)| name.as_deref().unwrap_or_default().trim().to_lowercase() == lower)
-            .or_else(|| monitors.first())
+            .or_else(|| readable_monitors.first())
             .map(|(id, _)| *id))
     }
 }
@@ -127,7 +196,7 @@ impl IncidentsToolReader for IncidentsAiToolReader {
         props: &InteractionProps,
         monitor: &str,
     ) -> Result<IncidentsToolRead, String> {
-        let Some(monitor_id) = self.find_monitor(project_id, monitor).await? else {
+        let Some(monitor_id) = self.find_monitor(project_id, props, monitor).await? else {
             return Err(no_monitor_named(monitor));
         };
         // As the person may see it: what they may not read of the chain is taken out.

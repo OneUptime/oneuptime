@@ -627,7 +627,10 @@ fn describe_event(event: &Value, indent: &str) -> Vec<String> {
         lines.extend(describe_episode(rule, &format!("{indent}    ")));
     }
     // The incident an alert incident rule declares from it (#7216), said as any incident.
-    if let Some(declaration) = event.get("declares").filter(|declares| declares.is_object()) {
+    if let Some(declaration) = event
+        .get("declares")
+        .filter(|declares| declares.is_object())
+    {
         let rule = declaration
             .get("rule")
             .map(|rule| text(rule, "name"))

@@ -9,12 +9,19 @@ use axum::http::{Method, Request, StatusCode};
 use chrono::{Duration, Utc};
 use hmac::{Hmac, Mac};
 use http_body_util::BodyExt;
+use ou_ai::incidents_tool_reads::{no_monitor_named, IncidentsToolReader};
+use ou_ai::{ObservabilityToolExecutor, PgClickHouseToolExecutor, ToolCallerContext};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_config::EnvSource;
-use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    InteractionProps, PlanType, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
+use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
 use ou_domain_incidents::build_router;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
-use ou_domain_incidents::setup_health::model::iso;
+use ou_domain_incidents::setup_health::model::{iso, Fix};
+use ou_domain_incidents::setup_health::tool::fix_page;
 use ou_domain_incidents::setup_health::SetupHealthSettings;
 use ou_domain_incidents::state::{
     DomainClock, IncidentsDomainState, IncidentsSharedParts, IncidentsStore, ManualClock,
@@ -1020,11 +1027,6 @@ async fn the_caller_and_the_record_asked_about_are_checked_first() -> TestResult
 #[tokio::test]
 async fn oneuptime_ai_reads_setup_health_as_the_page_shows_it_with_where_each_is_fixed(
 ) -> TestResult {
-    use ou_ai::{ObservabilityToolExecutor, PgClickHouseToolExecutor, ToolCallerContext};
-    use ou_domain_incidents::setup_health::model::Fix;
-    use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
-    use ou_domain_incidents::setup_health::tool::fix_page;
-
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project = project(pool).await?;
     sqlx::query(
@@ -1123,5 +1125,93 @@ async fn oneuptime_ai_reads_setup_health_as_the_page_shows_it_with_where_each_is
             "dismissedBecause": "Paged by hand",
         }])
     );
+    Ok(())
+}
+
+/// OneUptime AI's `who_is_told` reads the monitor through `PgService` as the caller (Node's
+/// `MonitorService.findBy` / `findOneBy` with `props: ctx.props`): a monitor carrying a label the
+/// caller is blocked from is not found, by name or by id, while a readable one is answered.
+#[tokio::test]
+async fn who_is_told_hides_monitors_the_caller_may_not_read() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(pool).await?;
+    let label = Uuid::new_v4();
+    let hidden = Uuid::new_v4();
+    let visible = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Restricted', 'restricted', '#000000', 1, NOW(), NOW())"#,
+    )
+    .bind(label)
+    .bind(project.id)
+    .execute(&project.pool)
+    .await?;
+    let status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "isOperationalState", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Online', 'online-who-is-told', '#22c55e', 1, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(status_id)
+    .bind(project.id)
+    .execute(&project.pool)
+    .await?;
+    for (id, name, slug) in [
+        (hidden, "Billing API", "billing-api"),
+        (visible, "Checkout API", "checkout-api"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, 'Website', $5, 1, NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(project.id)
+        .bind(name)
+        .bind(slug)
+        .bind(status_id)
+        .execute(&project.pool)
+        .await?;
+    }
+    sqlx::query(r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ($1, $2)"#)
+        .bind(hidden)
+        .bind(label)
+        .execute(&project.pool)
+        .await?;
+
+    let mut blocked_label = UserPermission::allow("ProjectMember");
+    blocked_label.is_block_permission = true;
+    blocked_label.label_ids = vec![label.to_string()];
+    let mut caller = InteractionProps {
+        user_id: Some(project.owner.to_string()),
+        tenant_id: Some(project.id.to_string()),
+        ..InteractionProps::default()
+    };
+    caller.user_tenant_access_permission.insert(
+        project.id.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow("ProjectMember"), blocked_label],
+        },
+    );
+
+    let reader = IncidentsAiToolReader::new(Arc::clone(&project.state));
+    let shown = reader
+        .who_is_told(project.id, &caller, "Checkout API")
+        .await
+        .map_err(|error| format!("readable monitor refused: {error}"))?;
+    assert!(
+        shown
+            .text
+            .starts_with("Who is told when monitor \"Checkout API\" goes down"),
+        "{}",
+        shown.text
+    );
+    assert_eq!(shown.found_monitor, Some(visible));
+
+    for asked in ["Billing API", &hidden.to_string()] {
+        assert_eq!(
+            reader.who_is_told(project.id, &caller, asked).await.err(),
+            Some(no_monitor_named(asked))
+        );
+    }
     Ok(())
 }

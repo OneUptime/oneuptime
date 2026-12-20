@@ -7,11 +7,13 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use chrono::{DateTime, TimeZone, Utc};
 use http_body_util::BodyExt;
+use ou_ai::incidents_tool_reads::{props_of_oneuptime, run, IncidentsToolReader};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_db_pg::{
     PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
+use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
 use ou_domain_incidents::escalation::{
     ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, TriggeredRecordKind,
     UserNotificationExecutionStatus, UserOnCallLogRecord, UserOnCallLogTimelineRecord,
@@ -28,6 +30,7 @@ use ou_domain_incidents::state::{
     UnconfiguredTranscriptProvider, UndeliveredNotificationDispatcher, WhoWasToldEntry,
     CODE_TASK_NO_LLM_PROVIDER_MESSAGE, NO_LLM_PROVIDER_MESSAGE,
 };
+use ou_domain_incidents::who_is_told::for_model::describe_for_model;
 use ou_wire::{HEADER_API_KEY, HEADER_MULTI_TENANT};
 use serde_json::{json, Value};
 use std::error::Error;
@@ -3916,10 +3919,6 @@ async fn who_is_told_reads_the_monitor_as_the_caller() -> TestResult {
 /// is said to be none.
 #[tokio::test]
 async fn oneuptime_ai_is_told_who_a_monitor_tells_as_its_page_says_it() -> TestResult {
-    use ou_ai::incidents_tool_reads::{props_of_oneuptime, run, IncidentsToolReader};
-    use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
-    use ou_domain_incidents::who_is_told::for_model::describe_for_model;
-
     const SITE: &str = "83333333-3333-4333-8333-333333333333";
     let w = World::new().await?;
     policy(&w, POLICY_1, PROJ, 2).await?;
@@ -3960,7 +3959,12 @@ async fn oneuptime_ai_is_told_who_a_monitor_tells_as_its_page_says_it() -> TestR
         "{wanted}"
     );
     let criteria = page["criteria"].as_array().map_or(0, Vec::len);
-    for named in [MON_1, &MON_1.to_uppercase(), "checkout api", "  Checkout API  "] {
+    for named in [
+        MON_1,
+        &MON_1.to_uppercase(),
+        "checkout api",
+        "  Checkout API  ",
+    ] {
         let outcome = ask(named).await?;
         assert_eq!(outcome.text, wanted, "{named}");
         assert_eq!(outcome.row_count, Some(criteria));
