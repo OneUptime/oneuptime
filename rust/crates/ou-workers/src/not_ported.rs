@@ -203,16 +203,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name and AI triage.",
     ),
-    partial(
-        "SecurityBlocklist:ReconcileProject",
-        14511,
-        "Applies blocks on Cloudflare only; Node also applied and removed them on AWS WAF, Azure WAF, Cloud Armor, Defender, CrowdStrike and CrowdSec.",
-    ),
-    partial(
-        "SecurityBlocklist:ReconcileSecurityBlocklist",
-        14511,
-        "Reconciles up to 200 projects in place, ignoring retry times, with ReconcileProject's gaps; Node queued one reconcile per project due.",
-    ),
     not_run(
         "SecurityCases:CheckResponseSteps",
         14511,

@@ -768,15 +768,23 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-block-cloud-waf/candidates",
-            refusing(MethodFilter::POST, &CLOUD_WAF),
+            post(crate::security_cloud_waf::routes::post_candidates),
         )
         .route(
             "/security-block-cloud-waf/check-access",
-            refusing(MethodFilter::POST, &CLOUD_WAF),
+            post(crate::security_cloud_waf::routes::post_check_access),
         )
         .route(
-            "/security-block-cloud-waf/{cloudWafId}/{action}",
-            refusing_actions(MethodFilter::POST, &CLOUD_WAF_ACTIONS),
+            "/security-block-cloud-waf/{cloudWafId}/check",
+            post(crate::security_cloud_waf::routes::post_check),
+        )
+        .route(
+            "/security-block-cloud-waf/{cloudWafId}/put-back",
+            post(crate::security_cloud_waf::routes::post_put_back),
+        )
+        .route(
+            "/security-block-cloud-waf/{cloudWafId}/remove",
+            post(crate::security_cloud_waf::routes::post_remove),
         )
         .route(
             "/security-event-connection/test",
@@ -808,7 +816,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-trusted-proxies/automatic",
-            refusing(MethodFilter::POST, &AUTOMATIC_TRUSTED_PROXIES),
+            post(crate::security_trusted_proxies::post_automatic),
         )
         .route(
             "/security-log-lines/check",
@@ -3619,28 +3627,6 @@ static SECURITY_CASE_CONTEXT_ACTIONS: [(&str, Unserved); 3] = [
     ),
 ];
 
-/// `SecurityBlockCloudWafAPI`'s routes, each of which may change where the
-/// blocklist is enforced.
-static CLOUD_WAF: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanCreate(
-            "SecurityBlockCloudWaf",
-            "Adding, checking and removing a WAF takes a role that can change where the blocklist is enforced: Project Owner, Project Admin or Security Admin.",
-        ),
-    ],
-    "Cloud WAFs are not served by this OneUptime server yet.",
-);
-
-/// A WAF's own actions.
-static CLOUD_WAF_ACTIONS: [(&str, Unserved); 3] = [
-    ("check", CLOUD_WAF),
-    ("put-back", CLOUD_WAF),
-    ("remove", CLOUD_WAF),
-];
-
 /// `SecurityProtectedEntityAPI`'s `/automatic`.
 static AUTOMATIC_PROTECTIONS: Unserved = Unserved::thrown(
     &[
@@ -3703,16 +3689,6 @@ async fn automatic_protections(
         Err(error) => error.into_response(),
     }
 }
-
-/// `SecurityTrustedProxiesAPI`'s `/security-trusted-proxies/automatic`.
-static AUTOMATIC_TRUSTED_PROXIES: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-    ],
-    "Finding your trusted proxies is not served by this OneUptime server yet.",
-);
 
 // ---- Data Observability ----------------------------------------------------
 
