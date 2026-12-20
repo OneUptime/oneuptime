@@ -26,9 +26,7 @@ use crate::state::{
     PlatformDomainState, PlaybookRunStatus, PlaybookStepTarget, SecurityBlocklistFeedRecord,
 };
 use crate::telemetry_reads::service_filter_of;
-use crate::unserved::{
-    first_refusal, refusing, refusing_actions, Check, Holding, Model, Permissions, Unserved,
-};
+use crate::unserved::{first_refusal, Check, Holding, Model, Permissions, Unserved};
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
     assert_table_permission, caller_reads_in_project, PlatformError, RequestHeaders,
@@ -37,7 +35,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post, MethodFilter};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -612,27 +610,35 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-case/connections",
-            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
+            post(crate::security_case_connections::routes::post_connections),
         )
         .route(
             "/security-case/connections/telemetry",
-            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
+            post(crate::security_case_connections::routes::post_connections_telemetry),
         )
         .route(
             "/security-case/resource-security",
-            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
+            post(crate::security_case_connections::routes::post_resource_security),
         )
         .route(
             "/security-case/resource-security-scope",
-            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
+            post(crate::security_case_connections::routes::post_resource_security_scope),
         )
         .route(
             "/security-case/incident-security",
             post(crate::security_incident_security::post_incident_security),
         )
         .route(
-            "/security-case/setup/{action}",
-            refusing_actions(MethodFilter::POST, &SECURITY_SETUP_ACTIONS),
+            "/security-case/setup/status",
+            post(crate::security_setup::post_setup_status),
+        )
+        .route(
+            "/security-case/setup/turn-on-recommended",
+            post(crate::security_setup::post_turn_on_recommended),
+        )
+        .route(
+            "/security-case/setup/test",
+            post(crate::security_setup::post_setup_test),
         )
         .route(
             "/security-case/{caseId}/declare-incident",
@@ -708,8 +714,16 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         // -- SecurityCaseContextAPI --
         .route(
-            "/security-case-context/{action}",
-            refusing_actions(MethodFilter::POST, &SECURITY_CASE_CONTEXT_ACTIONS),
+            "/security-case-context/matches",
+            post(crate::security_case_context::routes::post_matches),
+        )
+        .route(
+            "/security-case-context/impact",
+            post(crate::security_case_context::routes::post_impact),
+        )
+        .route(
+            "/security-case-context/story",
+            post(crate::security_case_context::routes::post_story),
         )
         // -- SecurityCaseEvidenceAPI --
         .route(
@@ -1730,8 +1744,79 @@ async fn security_case_ai_triage(
     })))
 }
 
-/// Refuses honestly rather than overwriting an existing `aiVerdict` with `"Running"` or
-/// rewriting the whole case (`#14475` Findings 2 & 4).
+/// Verifies the caller may change `case_uuid` inside `project_uuid`
+/// (`SecurityCaseAPI.readCaseToChange`):
+/// - Held to `PgService::find_one_updatable_by_id` (update permissions, team blocks, label scopes).
+/// - A case the caller cannot read is answered 404 (`"This case could not be found."`).
+/// - A case the caller can read but not change is answered 403 (`"You do not have permission to change this security case."`).
+async fn assert_case_updatable_by_caller(
+    service: &ou_db_pg::PgService,
+    headers: &RequestHeaders,
+    project_uuid: Uuid,
+    case_uuid: Uuid,
+) -> Result<(), PlatformError> {
+    let table = find_table("SecurityCase")
+        .ok_or_else(|| PlatformError::Internal("Unknown table: SecurityCase".to_string()))?;
+    let props = headers.props()?;
+    let select = Map::from_iter([
+        ("_id".to_string(), Value::Bool(true)),
+        ("projectId".to_string(), Value::Bool(true)),
+    ]);
+    let updatable = service
+        .find_one_updatable_by_id(table, case_uuid, &select, props)
+        .await
+        .map_err(crate::dashboards_integrations::map_db_error)?;
+    if let Some(row) = updatable {
+        let row_project = row
+            .get("projectId")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok());
+        if row_project != Some(project_uuid) {
+            return Err(PlatformError::NotFound(
+                "This case could not be found.".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    let readable = service
+        .find_one_by_id(table, case_uuid, Some(&select), props)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|row| {
+            row.get("projectId")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok())
+        })
+        == Some(project_uuid);
+    if readable {
+        return Err(PlatformError::NotAuthorized(
+            "You do not have permission to change this security case.".to_string(),
+        ));
+    }
+    Err(PlatformError::NotFound(
+        "This case could not be found.".to_string(),
+    ))
+}
+
+fn map_ai_action_error(err: crate::security_case_ai_response::AiActionError) -> PlatformError {
+    match err {
+        crate::security_case_ai_response::AiActionError::NotFound(msg) => {
+            PlatformError::NotFound(msg)
+        }
+        crate::security_case_ai_response::AiActionError::BadData(msg) => {
+            PlatformError::BadData(msg)
+        }
+        crate::security_case_ai_response::AiActionError::NotAuthorized(msg) => {
+            PlatformError::NotAuthorized(msg)
+        }
+        crate::security_case_ai_response::AiActionError::Internal(msg) => {
+            PlatformError::Internal(msg)
+        }
+    }
+}
+
+/// Starts OneUptime AI triage for a security case (`POST /api/security-case/:caseId/ai-triage/start`).
 async fn security_case_ai_triage_start(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -1748,13 +1833,43 @@ async fn security_case_ai_triage_start(
         DatabaseRequestType::Update,
         "Asking OneUptime AI to triage a case takes a role that can work security cases.",
     )?;
+
+    if let Some(pool) = state.store.pg_pool() {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid project ID is required.".to_string()))?;
+        let case_uuid = Uuid::parse_str(case_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid case ID is required.".to_string()))?;
+        let service = state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
+        assert_case_updatable_by_caller(&service, &headers, project_uuid, case_uuid).await?;
+
+        return match crate::security_case_triage::start_triage(
+            pool,
+            state.project_llm.as_deref(),
+            project_uuid,
+            case_uuid,
+            false,
+        )
+        .await
+        {
+            crate::security_case_triage::TriageStartResult::Started { run_id } => {
+                Ok(Json(json!({ "runId": run_id.to_string() })))
+            }
+            crate::security_case_triage::TriageStartResult::NotStarted { code } => {
+                Err(PlatformError::BadData(code.message().to_string()))
+            }
+        };
+    }
+
     let _case = state
         .store
         .get_security_case(&project_id, &case_id)
         .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
     Err(PlatformError::BadData(
-        "Triaging a security case with OneUptime AI is not served by this OneUptime server yet."
+        "OneUptime AI could not start the triage right now. Try again in a few minutes."
             .to_string(),
     ))
 }
@@ -1807,7 +1922,7 @@ async fn security_case_ai_response(
     })))
 }
 
-/// Refuses honestly without overwriting `aiResponseState` or rewriting the case (`#14475` Finding 4).
+/// Starts OneUptime AI response on a security case (`POST /api/security-case/:caseId/ai-response/start`).
 async fn security_case_ai_response_start(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -1824,14 +1939,47 @@ async fn security_case_ai_response_start(
         DatabaseRequestType::Update,
         WORKING_CASE_WITH_AI_REFUSED,
     )?;
+
+    if let Some(pool) = state.store.pg_pool() {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid project ID is required.".to_string()))?;
+        let case_uuid = Uuid::parse_str(case_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid case ID is required.".to_string()))?;
+        let service = state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
+        assert_case_updatable_by_caller(&service, &headers, project_uuid, case_uuid).await?;
+
+        let env = ou_config::EnvSource::from_process_env().unwrap_or_default();
+        return match crate::security_case_ai_response::start_for_person(
+            pool,
+            &service,
+            &env,
+            state.project_llm.as_deref(),
+            project_uuid,
+            case_uuid,
+            "OneUptime AI",
+            Utc::now(),
+        )
+        .await
+        {
+            crate::security_case_ai_response::ResponseStartResult::Started { run_id } => {
+                Ok(Json(json!({ "runId": run_id.to_string() })))
+            }
+            crate::security_case_ai_response::ResponseStartResult::NotStarted { code } => {
+                Err(PlatformError::BadData(code.message().to_string()))
+            }
+        };
+    }
+
     let _case = state
         .store
         .get_security_case(&project_id, &case_id)
         .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
     Err(PlatformError::BadData(
-        "Responding to a security case with OneUptime AI is not served by this OneUptime server yet."
-            .to_string(),
+        "OneUptime AI could not start right now. Try again in a few minutes.".to_string(),
     ))
 }
 
@@ -1947,9 +2095,9 @@ async fn security_case_ai_response_page_now(
         let updated = sqlx::query(
             r#"UPDATE "SecurityCase"
                SET "aiResponseState" = 'HandedToPeople',
-                   "aiHandOffReason" = 'PagedByPerson',
+                   "aiHandOffReason" = 'TakenOver',
                    "aiHoldEndedAt" = COALESCE("aiHoldEndedAt", NOW()),
-                   "aiHoldOutcome" = CASE WHEN "aiHoldOutcome" = 'Holding' THEN 'PagedByPerson' ELSE COALESCE("aiHoldOutcome", 'PagedByPerson') END,
+                   "aiHoldOutcome" = CASE WHEN "aiHoldOutcome" = 'Holding' THEN 'PageNow' ELSE COALESCE("aiHoldOutcome", 'PageNow') END,
                    "aiHoldEndedByUserId" = COALESCE("aiHoldEndedByUserId", $3),
                    "updatedAt" = NOW(),
                    "version" = "version" + 1
@@ -1994,15 +2142,20 @@ async fn security_case_ai_response_page_now(
             .await;
         }
 
-        // Enqueue security case notification so responsible team members are actually alerted.
+        // Enqueue security case notification so responsible team members are actually alerted
+        // (`SecurityCaseNotifications.aiHoldEnded` -> kind `PriorityReached`).
+        let mut notify_payload = json!({
+            "projectId": project_id,
+            "securityCaseId": case_id,
+            "kind": "PriorityReached",
+        });
+        if let Some(uid) = actor_user_id {
+            notify_payload["actorUserId"] = json!(uid.to_string());
+        }
         enqueue_platform_worker_job(
             pool,
             "SecurityCases:SendNotification",
-            json!({
-                "projectId": project_id,
-                "securityCaseId": case_id,
-                "kind": "PagedNow",
-            }),
+            notify_payload,
             Some(format!("security-case-page-now-{case_id}")),
         )
         .await;
@@ -2035,60 +2188,135 @@ async fn security_case_ai_response_page_now(
     ))
 }
 
-/// Refuses honestly without mutating `SecurityCaseAiAction` rows (`#14475` Finding 4).
-async fn security_case_ai_response_approve(
-    State(state): State<Arc<PlatformDomainState>>,
+/// Approves or declines a waiting AI action on a security case
+/// (`POST /api/security-case/:caseId/ai-response/actions/:actionId/{approve,decline}`).
+async fn security_case_ai_response_decide(
+    state: Arc<PlatformDomainState>,
     headers: RequestHeaders,
-    Path((case_id, _action_id)): Path<(String, String)>,
+    case_id: String,
+    action_id: String,
+    is_approve: bool,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
     state
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
-    assert_table_permission(
-        &principal,
-        "SecurityCase",
-        DatabaseRequestType::Update,
-        WORKING_CASE_WITH_AI_REFUSED,
-    )?;
+    // A caller who can neither update SecurityCase nor create DetectionRuleException cannot decide
+    // any AI action on a case.
+    if !principal.may("SecurityCase", DatabaseRequestType::Update)
+        && !principal.may("DetectionRuleException", DatabaseRequestType::Create)
+    {
+        return Err(PlatformError::NotAuthorized(
+            WORKING_CASE_WITH_AI_REFUSED.to_string(),
+        ));
+    }
+
+    if let Some(pool) = state.store.pg_pool() {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid project ID is required.".to_string()))?;
+        let action_uuid = Uuid::parse_str(action_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid action ID is required.".to_string()))?;
+        let case_uuid = Uuid::parse_str(case_id.trim())
+            .map_err(|_| PlatformError::BadData("A valid case ID is required.".to_string()))?;
+
+        if !reads_security_case(&state, &headers, &project_id, case_uuid).await? {
+            return Err(PlatformError::NotFound(
+                "This case could not be found.".to_string(),
+            ));
+        }
+
+        let action = crate::security_case_ai_response::read_asked_action(
+            pool,
+            project_uuid,
+            case_uuid,
+            action_uuid,
+        )
+        .await
+        .map_err(map_ai_action_error)?;
+
+        let service = state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
+        if action.kind == "OfferRuleException" {
+            assert_table_permission(
+                &principal,
+                "DetectionRuleException",
+                DatabaseRequestType::Create,
+                "Accepting or dismissing a rule's exception takes a role that can edit detection rules.",
+            )?;
+        } else {
+            assert_table_permission(
+                &principal,
+                "SecurityCase",
+                DatabaseRequestType::Update,
+                WORKING_CASE_WITH_AI_REFUSED,
+            )?;
+            assert_case_updatable_by_caller(&service, &headers, project_uuid, case_uuid).await?;
+        }
+
+        let decided_by = principal
+            .user_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
+        let now = Utc::now();
+        if is_approve {
+            let props = headers.props()?;
+            crate::security_case_ai_response::approve_action(
+                pool,
+                &service,
+                project_uuid,
+                case_uuid,
+                &action,
+                props,
+                decided_by,
+                "OneUptime AI",
+                now,
+            )
+            .await
+            .map_err(map_ai_action_error)?;
+        } else {
+            crate::security_case_ai_response::decline_action(
+                pool,
+                &service,
+                project_uuid,
+                case_uuid,
+                &action,
+                decided_by,
+                "OneUptime AI",
+                now,
+            )
+            .await
+            .map_err(map_ai_action_error)?;
+        }
+        return Ok(Json(json!({})));
+    }
+
     let _case = state
         .store
         .get_security_case(&project_id, &case_id)
         .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
     Err(PlatformError::BadData(
-        "Approving OneUptime AI case actions is not served by this OneUptime server yet."
-            .to_string(),
+        crate::security_case_ai_response::ACTION_NOT_WAITING_MESSAGE.to_string(),
     ))
 }
 
-/// Refuses honestly without mutating `SecurityCaseAiAction` rows (`#14475` Finding 4).
+async fn security_case_ai_response_approve(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path((case_id, action_id)): Path<(String, String)>,
+) -> Result<Json<Value>, PlatformError> {
+    security_case_ai_response_decide(state, headers, case_id, action_id, true).await
+}
+
 async fn security_case_ai_response_decline(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
-    Path((case_id, _action_id)): Path<(String, String)>,
+    Path((case_id, action_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    state
-        .assert_product_is_on(ProductKey::SecurityEvents)
-        .await?;
-    assert_can_write(&principal)?;
-    assert_table_permission(
-        &principal,
-        "SecurityCase",
-        DatabaseRequestType::Update,
-        WORKING_CASE_WITH_AI_REFUSED,
-    )?;
-    let _case = state
-        .store
-        .get_security_case(&project_id, &case_id)
-        .await?
-        .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
-    Err(PlatformError::BadData(
-        "Declining OneUptime AI case actions is not served by this OneUptime server yet."
-            .to_string(),
-    ))
+    security_case_ai_response_decide(state, headers, case_id, action_id, false).await
 }
 
 async fn security_case_evidence_file(
@@ -3627,22 +3855,12 @@ pub(crate) const SECURITY_EVENT_READ: Permissions = Permissions::Of(
 const READ_EVENTS_REFUSED: &str =
     "Reading security events takes a Security role, or Project Owner or Project Admin.";
 
-/// What the security event reads are refused with here.
-const READING_EVENTS_NOT_SERVED: &str =
-    "Reading security events is not served by this OneUptime server yet.";
-
 /// A signed-in member of the project who may read security events.
-const SECURITY_EVENT_READER: &[Check] = &[
+pub(crate) const SECURITY_EVENT_READER: &[Check] = &[
     Check::SignedIn,
     Check::Member,
     Check::Permitted(SECURITY_EVENT_READ, READ_EVENTS_REFUSED),
 ];
-
-/// `SecurityCaseAPI`'s reads of the events around a case or a resource:
-/// `/entity-activity`, `/connections`, `/connections/telemetry`,
-/// `/resource-security` and `/resource-security-scope`.
-pub(crate) static READING_SECURITY_EVENTS: Unserved =
-    Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED);
 
 /// `SecurityCaseAPI`'s `/incident-security`, in Node's order and words
 /// ([`crate::security_incident_security`]); only a server without the database to read it from
@@ -3658,91 +3876,6 @@ pub(crate) static INCIDENT_SECURITY: Unserved = Unserved::thrown(
     ],
     "Reading an incident's security cases is not served by this OneUptime server yet.",
 );
-
-/// `SecurityCaseAPI`'s `/setup/*` routes.
-static SECURITY_SETUP_ACTIONS: [(&str, Unserved); 3] = [
-    (
-        "status",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::Member,
-                Check::CanRead(
-                    "SecurityCase",
-                    "Reading how security is set up takes a Security role, or Project Owner or Project Admin.",
-                ),
-            ],
-            "Reading how security is set up is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        // What it turns on is what it asks for: each part unless the body
-        // turns it off.
-        "turn-on-recommended",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::SecurityEvents),
-                Check::Member,
-                Check::CanCreateUnlessOff(
-                    "logs",
-                    "SecurityLogSource",
-                    "Turning on your logs as a security source takes Security Admin, or Project Owner or Project Admin.",
-                ),
-                Check::CanCreateUnlessOff(
-                    "detections",
-                    "DetectionRule",
-                    "Turning on detection rules takes a role that can create them.",
-                ),
-                Check::CanCreateUnlessOff(
-                    "playbook",
-                    "SecurityPlaybook",
-                    "Turning on a playbook takes a role that can create playbooks.",
-                ),
-            ],
-            "Turning on the recommended security setup is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "test",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::SecurityEvents),
-                Check::Member,
-                Check::Permitted(
-                    Permissions::Of(
-                        Model::Analytics("SecurityEventItemV1"),
-                        DatabaseRequestType::Create,
-                    ),
-                    "Running a test takes a role that can create security events.",
-                ),
-                Check::CanCreate(
-                    "DetectionRule",
-                    "Running a test takes a role that can create detection rules.",
-                ),
-                Check::CanRead("SecurityCase", "Running a test takes a role that can read cases."),
-            ],
-            "Running a security test is not served by this OneUptime server yet.",
-        ),
-    ),
-];
-
-/// `SecurityCaseContextAPI`'s `/story`, `/impact` and `/matches`.
-static SECURITY_CASE_CONTEXT_ACTIONS: [(&str, Unserved); 3] = [
-    (
-        "story",
-        Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED),
-    ),
-    (
-        "impact",
-        Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED),
-    ),
-    (
-        "matches",
-        Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED),
-    ),
-];
 
 /// `SecurityProtectedEntityAPI`'s `/automatic`.
 static AUTOMATIC_PROTECTIONS: Unserved = Unserved::thrown(

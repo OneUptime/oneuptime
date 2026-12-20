@@ -685,11 +685,27 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityCases:WorkCasesWithAi" => {
-                // CRITICAL (#14475 Finding 5): NEVER stamp `aiTookCaseAt = NOW()` without
-                // launching a real AI investigation run!
+                let product = self
+                    .deps
+                    .branding
+                    .product_name()
+                    .await
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| "OneUptime".to_owned());
+                let ai_name = format!("{product} AI");
+                let started = crate::security_case_ai_response::start_due_looks(
+                    &self.deps.pool,
+                    &self.deps.service,
+                    &self.deps.env,
+                    self.project_llm.as_deref(),
+                    &ai_name,
+                    now,
+                )
+                .await
+                .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: 0,
-                    summary: "No AI worker agent configured; left cases untouched (did not stamp aiTookCaseAt)".to_string(),
+                    records_processed: started,
+                    summary: format!("Started {started} OneUptime AI security case look(s)"),
                 })
             }
             "SecurityCases:CheckResponseTargets" => {
@@ -718,18 +734,19 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityCases:SendAiWeeklyDigest" => {
-                let recipients = if let Some(pid) = payload_uuid(ctx, "projectId") {
-                    who_can_read_security_cases(&self.deps.pool, pid)
+                let sent = if let Some(pid) = payload_uuid(ctx, "projectId") {
+                    crate::security_case_ai_weekly_digest::send_for_project(&self.deps, pid, now)
                         .await
                         .map_err(HandlerError::Failed)?
-                        .len() as u64
                 } else {
-                    0
+                    crate::security_case_ai_weekly_digest::send_all(&self.deps, now)
+                        .await
+                        .map_err(HandlerError::Failed)?
                 };
                 Ok(JobExecutionResult {
-                    records_processed: recipients,
+                    records_processed: sent,
                     summary: format!(
-                        "{}: resolved {recipients} deterministic security recipient(s)",
+                        "{}: emailed {sent} weekly AI security case digest(s)",
                         spec.name
                     ),
                 })

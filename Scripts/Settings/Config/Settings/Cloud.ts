@@ -571,6 +571,22 @@ const CloudSettings: SettingGroupDefinition = {
       isExact: true,
     },
     {
+      name: "BILLING_METERED_REPORT_CONCURRENCY",
+      type: SettingType.Integer,
+      description:
+        "How many projects' metered usage the daily billing report reports to Stripe concurrently.",
+      defaultValue: "5",
+      min: 1,
+    },
+    {
+      name: "BILLING_STRIPE_MIN_INTERVAL_MS",
+      type: SettingType.Duration,
+      description:
+        "Minimum spacing in milliseconds between Stripe metered usage writes during the daily billing report pass; 0 disables pacing.",
+      defaultValue: "100",
+      min: 0,
+    },
+    {
       name: "ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY",
       type: SettingType.Secret,
     },

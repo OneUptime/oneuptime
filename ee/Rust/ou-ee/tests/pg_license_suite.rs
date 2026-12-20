@@ -2633,6 +2633,33 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
     .await?;
     assert_eq!(st, StatusCode::OK);
 
+    // Exceeding EnterpriseLicensePageLink per-contact limit (default 5: 3 already sent above + 2 more)
+    // refuses the 6th request with 429 in Node's exact words (#14689).
+    for _ in 0..2 {
+        let (st, _) = send(
+            &server_app,
+            "POST",
+            "/enterprise-license-page/request-link",
+            &[],
+            Some(json!({ "email": "buyer@cloud.test" })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+    }
+    let (st, refusal_body) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license-page/request-link",
+        &[],
+        Some(json!({ "email": "buyer@cloud.test" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        refusal_body["error"],
+        "Too many license page links asked for this email address in the last hour. Please use the link in the latest email, or try again later."
+    );
+
     // 4. ReportUserCount never-downgrade guard: installed +90d signed token is preserved when
     //    license server returns a shorter +10d signed token, while usage figures still persist.
     let inst_id = store.ensure_instance_id().await?;

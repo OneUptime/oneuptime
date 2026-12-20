@@ -790,24 +790,53 @@ pub fn init_tracing_on(json_logs: bool, stream: LogStream) {
 /// counts `sqlx::query` slow-statement warnings in `db.client.slow_query.count` even when
 /// `LOG_LEVEL` hides `WARN` lines from stdout. A later call changes nothing.
 pub fn init_tracing_with(json_logs: bool, stream: LogStream, directives: &str) {
+    init_tracing_with_collector(json_logs, stream, directives, None);
+}
+
+/// Same as [`init_tracing_with`], additionally teeing tracing logs and spans into
+/// `collector` when provided so binaries like `oneuptime-runner` and `oneuptime-probe`
+/// can export their own OTLP logs and spans without feedback loops (`#14100`).
+pub fn init_tracing_with_collector(
+    json_logs: bool,
+    stream: LogStream,
+    directives: &str,
+    collector: Option<&own_telemetry::OwnTelemetryCollector>,
+) {
     let writer = match stream {
         LogStream::Stdout => BoxMakeWriter::new(std::io::stdout),
         LogStream::Stderr => BoxMakeWriter::new(std::io::stderr),
     };
     let (switch, filter) = log_level::LogLevelSwitch::new(directives);
     let logs = tracing_subscriber::fmt::layer().with_writer(writer);
-    let installed = if json_logs {
-        Registry::default()
+    let installed = match (json_logs, collector) {
+        (true, Some(collector)) => {
+            let inner = tracing::Dispatch::new(
+                Registry::default()
+                    .with(LogLineCounter.and_then(logs.json()).with_filter(filter))
+                    .with(sqlx_slow_query_layer()),
+            );
+            tracing::subscriber::set_global_default(collector.tee_subscriber(inner)).is_ok()
+        }
+        (false, Some(collector)) => {
+            let inner = tracing::Dispatch::new(
+                Registry::default()
+                    .with(LogLineCounter.and_then(logs).with_filter(filter))
+                    .with(sqlx_slow_query_layer()),
+            );
+            tracing::subscriber::set_global_default(collector.tee_subscriber(inner)).is_ok()
+        }
+        (true, None) => Registry::default()
             .with(LogLineCounter.and_then(logs.json()).with_filter(filter))
             .with(sqlx_slow_query_layer())
             .try_init()
-    } else {
-        Registry::default()
+            .is_ok(),
+        (false, None) => Registry::default()
             .with(LogLineCounter.and_then(logs).with_filter(filter))
             .with(sqlx_slow_query_layer())
             .try_init()
+            .is_ok(),
     };
-    if installed.is_ok() {
+    if installed {
         log_level::install_log_level_switch(switch);
     }
 }

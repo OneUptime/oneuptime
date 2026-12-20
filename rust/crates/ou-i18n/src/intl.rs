@@ -1,7 +1,9 @@
-//! Money, percents, days and months as each language writes them: what Node's `Intl` writes
-//! in the server's languages, from the patterns `node Scripts/I18n/ServerIntl.js` takes from
-//! it (`intl.json`). Arabic is written in Latin digits and every date on the Gregorian
-//! calendar, as the Dashboard writes them (`packages/Common/Types/DateLanguage.ts`).
+//! Money, percents, durations, days, timestamps and months as each language writes them: what
+//! Node's `Intl` writes in the server's languages, from the single data file
+//! `npm run i18n:server-intl` (`node Scripts/I18n/ServerIntl.js`) writes (`intl.json`).
+//! [`crate::dates`] and [`crate::figures`] read the same parsed file, sharing each language's
+//! digits, number marks and month names. Arabic is written in Latin digits and every date on
+//! the Gregorian calendar, as the Dashboard writes them (`packages/Common/Types/DateLanguage.ts`).
 //!
 //! A language the server does not write reads as English ([`to_reader_language`]).
 
@@ -14,15 +16,15 @@ const PATTERNS_JSON: &str = include_str!("intl.json");
 
 /// How a language groups and separates a number's digits.
 #[derive(Debug, Deserialize)]
-struct NumberPattern {
+pub(crate) struct NumberPattern {
     /// What is between its groups of digits.
-    group: String,
+    pub(crate) group: String,
     /// What is before its decimals.
-    decimal: String,
+    pub(crate) decimal: String,
     /// The digits of each group but the last, which has three: two in Hindi.
-    secondary: usize,
+    pub(crate) secondary: usize,
     /// The digits the first group needs: Spanish writes "1234", and "12.345".
-    minimum: usize,
+    pub(crate) minimum: usize,
 }
 
 /// What is written around an amount: before and after it, and the same when it is negative.
@@ -38,35 +40,52 @@ struct MoneyPattern {
 }
 
 #[derive(Debug, Deserialize)]
-struct PercentPattern {
-    number: NumberPattern,
-    affixes: [String; 2],
+pub(crate) struct PercentPattern {
+    pub(crate) number: NumberPattern,
+    pub(crate) affixes: [String; 2],
 }
 
-/// Patterns of days: `{d}`, `{dd}` (two digits), `{m0}` (the month's name in list 0) and `{y}`
-/// of the first day, and the same in capitals of a range's last.
+/// Patterns of days and timestamps: `{d}`, `{dd}` (two digits), `{m0}` (the month's name in
+/// list 0), `{y}`, `{weekday}`, `{hour}`, `{minute}` and `{dayPeriod}` of the first date, and
+/// the date fields in capitals for a range's last.
 #[derive(Debug, Deserialize)]
-struct DatePatterns {
-    day: String,
-    month: String,
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DatePatterns {
+    pub(crate) month: String,
     /// A range within a month, within a year, and from one year to another.
-    ranges: [String; 3],
-    months: Vec<[String; 12]>,
+    pub(crate) ranges: [String; 3],
+    pub(crate) months: Vec<[String; 12]>,
+    /// Sunday to Saturday, short names.
+    pub(crate) weekdays: [String; 7],
+    /// The halves of a day on a 12-hour clock.
+    pub(crate) day_periods: [String; 2],
+    /// Each `DateShape`'s pattern (including `"date"` for `format_day`).
+    pub(crate) shapes: HashMap<String, String>,
+}
+
+/// How a language names and lists duration units (`day`, `hour`, `minute`).
+#[derive(Debug, Deserialize)]
+pub(crate) struct DurationPatterns {
+    /// A day's, an hour's and a minute's name in full, by plural form: `"{amount}\u{a0}Stunden"`.
+    pub(crate) units: HashMap<String, HashMap<String, String>>,
+    /// How a duration lists two units, and three: `"{0}, {1} und {2}"`.
+    pub(crate) lists: [String; 2],
 }
 
 #[derive(Debug, Deserialize)]
-struct Patterns {
+pub(crate) struct Patterns {
     /// Its digits, from 0 to 9.
-    digits: String,
+    pub(crate) digits: String,
     money: MoneyPattern,
-    percent: PercentPattern,
-    dates: DatePatterns,
+    pub(crate) percent: PercentPattern,
+    pub(crate) dates: DatePatterns,
+    pub(crate) durations: DurationPatterns,
 }
 
 static PATTERNS: OnceLock<HashMap<String, Patterns>> = OnceLock::new();
 
 /// A language's patterns; `None` only where `intl.json` lacks them, which a test fails on.
-fn patterns(language: &str) -> Option<&'static Patterns> {
+pub(crate) fn patterns(language: &str) -> Option<&'static Patterns> {
     let all = PATTERNS.get_or_init(|| serde_json::from_str(PATTERNS_JSON).unwrap_or_default());
     all.get(to_reader_language(Some(language)))
         .or_else(|| all.get(DEFAULT_LANGUAGE))
@@ -85,7 +104,7 @@ pub struct Day {
 
 impl Patterns {
     /// `text` with its digits written as the language writes them.
-    fn in_digits(&self, text: &str) -> String {
+    pub(crate) fn in_digits(&self, text: &str) -> String {
         text.chars()
             .map(|c| {
                 c.to_digit(10)
@@ -218,9 +237,15 @@ pub fn format_percent(language: &str, percent: f64) -> String {
 
 /// A day as `language` writes it, its month short: "Nov 16, 2026", "16. Nov. 2026".
 pub fn format_day(language: &str, day: Day) -> String {
-    patterns(language).map_or_else(String::new, |patterns| {
-        patterns.dated(&patterns.dates.day, day, day)
-    })
+    patterns(language)
+        .and_then(|patterns| {
+            patterns
+                .dates
+                .shapes
+                .get("date")
+                .map(|pattern| patterns.dated(pattern, day, day))
+        })
+        .unwrap_or_default()
 }
 
 /// Two days as one range, what they share said once: "Nov 16 – 22, 2026",
@@ -256,8 +281,20 @@ mod tests {
         for language in SUPPORTED_LOCALES {
             let patterns = patterns(language);
             assert!(patterns.is_some(), "{language}");
-            let digits = patterns.map_or(0, |patterns| patterns.digits.chars().count());
-            assert_eq!(digits, 10, "{language}");
+            if let Some(patterns) = patterns {
+                assert_eq!(patterns.digits.chars().count(), 10, "{language}");
+                assert_eq!(patterns.dates.shapes.len(), 12, "{language}");
+                assert!(patterns.dates.shapes.contains_key("date"), "{language}");
+                assert_eq!(patterns.dates.weekdays.len(), 7, "{language}");
+                assert_eq!(patterns.dates.day_periods.len(), 2, "{language}");
+                for unit in ["day", "hour", "minute"] {
+                    assert!(
+                        patterns.durations.units.contains_key(unit),
+                        "{language} {unit}"
+                    );
+                }
+                assert_eq!(patterns.durations.lists.len(), 2, "{language}");
+            }
         }
     }
 

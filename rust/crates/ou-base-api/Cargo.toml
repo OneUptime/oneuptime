@@ -19,6 +19,7 @@ hmac.workspace = true
 http.workspace = true
 ou-auth.workspace = true
 ou-cache.workspace = true
+ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-runtime.workspace = true

@@ -59,7 +59,8 @@ impl PostHogMilestoneAnalytics {
     ) -> Self {
         let host = analytics_host.as_ref().trim().trim_end_matches('/');
         let capture_url = format!("{host}/capture/");
-        let client = trusting_process_roots(Client::builder().timeout(Duration::from_secs(10)))
+        let client = trusting_process_roots(Client::builder())
+            .timeout(Duration::from_secs(10))
             .build()
             .unwrap_or_default();
         Self {

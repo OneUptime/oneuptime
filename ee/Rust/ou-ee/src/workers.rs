@@ -18,8 +18,8 @@ use crate::marketplace::{
 use crate::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use crate::marketplace_clients::HttpSelfHostedUsageTransport;
 use crate::pg_billing::{
-    billing_settings_from_env, subscription_plans_from_env, BillingMailer, PgBillingStore,
-    PgPayAsYouGoService,
+    billing_settings_from_env, subscription_plans_from_env, BillingMailer, MeteredReportTuning,
+    PgBillingStore, PgPayAsYouGoService,
 };
 use crate::pg_governance::{
     AuditLogExportRunOptions, PgAuditLogRecorder, PgGovernanceStore, AUDIT_LOG_EXPORT_LOCK_TIMEOUT,
@@ -592,8 +592,9 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 )
             }
             "MeteredPlan:ReportTelemetryMeteredPlan" => {
+                let tuning = MeteredReportTuning::from_env(&self.ctx.env);
                 let count = billing_store
-                    .report_telemetry_metered_plan_with_alerts(
+                    .report_telemetry_metered_plan_with_tuning(
                         &billing_service,
                         &payg,
                         self.ctx.cache.as_deref(),
@@ -602,6 +603,7 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                         &self.ctx.dashboard_url,
                         now,
                         false,
+                        tuning,
                     )
                     .await
                     .map_err(job_err)?;

@@ -40,6 +40,7 @@ use uuid::Uuid;
 use crate::slack::{markdown_to_slack_mrkdwn, SlackClient};
 use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsServiceUrl, TeamsCardButton};
 use crate::workspace_messaging::{DecryptedWorkspaceAuth, LiveWorkspaceMessaging};
+use crate::workspace_user_groups::organization;
 use ou_http_kit::trusting_process_roots;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 
@@ -604,7 +605,10 @@ impl WorkspaceAskToConnect {
         holder: String,
     ) {
         let key = run_key(project_id, workspace);
-        match self.find_accounts(workspace, &auth, &people, &key).await {
+        match self
+            .find_accounts(project_id, workspace, &auth, &people, &key)
+            .await
+        {
             Ok(accounts) => {
                 let project_name = self.project_name(project_id).await;
                 let message =
@@ -755,6 +759,7 @@ impl WorkspaceAskToConnect {
     /// (`findAccounts`).
     async fn find_accounts(
         &self,
+        project_id: Uuid,
         workspace: AskWorkspace,
         auth: &DecryptedWorkspaceAuth,
         people: &[AskPerson],
@@ -772,10 +777,22 @@ impl WorkspaceAskToConnect {
         }
         match workspace {
             AskWorkspace::MicrosoftTeams => Ok(self.find_teams_accounts(auth, &wanted).await),
-            AskWorkspace::Slack => self
-                .find_slack_accounts(auth, &wanted, key)
+            AskWorkspace::Slack => {
+                let slack_team_ids = organization::get_of_connection(
+                    &self.pool,
+                    &self.slack,
+                    project_id,
+                    &auth.workspace_project_id,
+                    &auth.auth_token,
+                    &auth.misc_data,
+                    false,
+                )
                 .await
-                .map_err(|answer| answer.to_string()),
+                .map(|org| organization::workspace_ids_to_search(&org, None));
+                self.find_slack_accounts(auth, &wanted, key, slack_team_ids.as_deref())
+                    .await
+                    .map_err(|answer| answer.to_string())
+            }
         }
     }
 
@@ -812,12 +829,15 @@ impl WorkspaceAskToConnect {
     }
 
     /// Slack accounts by email (`findSlackAccounts`): one by one for a few
-    /// people, the workspace's people page by page for more.
+    /// people, the workspace's people page by page for more (across each
+    /// workspace of an Enterprise organization's installation when `team_ids`
+    /// is provided, since `users.list` requires `team_id` on an org token).
     async fn find_slack_accounts(
         &self,
         auth: &DecryptedWorkspaceAuth,
         wanted: &HashMap<String, String>,
         key: &str,
+        team_ids: Option<&[String]>,
     ) -> Result<HashMap<String, String>, SlackAnswer> {
         let mut found: HashMap<String, String> = HashMap::new();
         let take = |person: Option<SlackPerson>, found: &mut HashMap<String, String>| {
@@ -856,34 +876,78 @@ impl WorkspaceAskToConnect {
             }
             return Ok(found);
         }
-        let mut cursor = String::new();
+        // One workspace's people (None), or each of an organization's workspaces in turn.
+        let targets: Vec<Option<&str>> = match team_ids {
+            Some(ids) => ids.iter().map(|id| Some(id.as_str())).collect(),
+            None => vec![None],
+        };
         let mut pages = 0usize;
-        loop {
-            let mut form = vec![("limit", SLACK_PEOPLE_PAGE_SIZE.to_string())];
-            if !cursor.is_empty() {
-                form.push(("cursor", cursor.clone()));
+        let mut read_workspaces = 0usize;
+        let mut first_error: Option<SlackAnswer> = None;
+        for team_id in targets {
+            let mut cursor = String::new();
+            let workspace_result: Result<(), SlackAnswer> = async {
+                loop {
+                    let mut form = vec![("limit", SLACK_PEOPLE_PAGE_SIZE.to_string())];
+                    if let Some(tid) = team_id.filter(|s| !s.is_empty()) {
+                        form.push(("team_id", tid.to_owned()));
+                    }
+                    if !cursor.is_empty() {
+                        form.push(("cursor", cursor.clone()));
+                    }
+                    let body = self
+                        .when_slack_answers(auth, key, "users.list", &form)
+                        .await?;
+                    for user in body
+                        .get("members")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        take(slack_person(user), &mut found);
+                    }
+                    cursor = body
+                        .pointer("/response_metadata/next_cursor")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    pages += 1;
+                    if cursor.is_empty()
+                        || found.len() >= wanted.len()
+                        || pages >= SLACK_MAX_PEOPLE_PAGES
+                    {
+                        break;
+                    }
+                }
+                Ok(())
             }
-            let body = self
-                .when_slack_answers(auth, key, "users.list", &form)
-                .await?;
-            for user in body
-                .get("members")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                take(slack_person(user), &mut found);
+            .await;
+            match workspace_result {
+                Ok(()) => read_workspaces += 1,
+                Err(err) => {
+                    if team_ids.is_none() {
+                        return Err(err);
+                    }
+                    tracing::error!(
+                        team_id = team_id.unwrap_or_default(),
+                        error = %err,
+                        "Could not read the people of a Slack workspace of an organization's installation."
+                    );
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
             }
-            cursor = body
-                .pointer("/response_metadata/next_cursor")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            pages += 1;
-            if cursor.is_empty() || found.len() >= wanted.len() || pages >= SLACK_MAX_PEOPLE_PAGES {
-                return Ok(found);
+            if found.len() >= wanted.len() || pages >= SLACK_MAX_PEOPLE_PAGES {
+                break;
             }
         }
+        if read_workspaces == 0 {
+            if let Some(err) = first_error {
+                return Err(err);
+            }
+        }
+        Ok(found)
     }
 
     /// Microsoft Teams accounts by email or user principal name, in the

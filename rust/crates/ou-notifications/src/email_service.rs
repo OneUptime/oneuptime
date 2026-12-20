@@ -648,6 +648,7 @@ struct CachedBranding {
     fetched_at: Instant,
     branding: Option<EmailBranding>,
     support_email: Option<String>,
+    help_and_support_active: bool,
 }
 
 /// The template the server's test email is rendered with (`SMTPTest.hbs`).
@@ -766,8 +767,11 @@ impl MailService {
         if self.render_settings.branding.is_some() {
             return self.render_settings.clone();
         }
+        let help_active = self.store.is_help_and_support_active();
         if let Some(cached) = self.branding_cache.lock().clone() {
-            if cached.fetched_at.elapsed() < BRANDING_CACHE_TTL {
+            if cached.fetched_at.elapsed() < BRANDING_CACHE_TTL
+                && cached.help_and_support_active == help_active
+            {
                 return EmailRenderSettings {
                     branding: cached.branding,
                     server_support_email: self
@@ -788,6 +792,7 @@ impl MailService {
             fetched_at: Instant::now(),
             branding: branding.clone(),
             support_email: support_email.clone(),
+            help_and_support_active: help_active,
         });
         EmailRenderSettings {
             branding,

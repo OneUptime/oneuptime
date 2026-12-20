@@ -153,6 +153,11 @@ impl SlackUserGroups {
         }
     }
 
+    /// The Slack Web API base URL used for requests.
+    pub fn api_base_url(&self) -> &str {
+        &self.api_base_url
+    }
+
     /// One Web API call: its answer when Slack says ok, a [`UserGroupError`]
     /// otherwise - with how long Slack asked to wait when it limited the rate
     /// (`SlackUserGroups.call`). The body is form-encoded, as Node sends it.

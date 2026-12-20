@@ -450,6 +450,31 @@ impl GitHubApp {
             })
     }
 
+    /// A token of the whole installation `installation_id`, optionally narrowed to `permissions`
+    /// (`getInstallationAccessToken`).
+    pub async fn installation_access_token(
+        &self,
+        installation_id: &str,
+        permissions: Option<&[(&str, &str)]>,
+    ) -> Result<InstallationToken, GitHubAppError> {
+        let request = match permissions {
+            Some(permissions) if !permissions.is_empty() => {
+                let map: Map<String, Value> = permissions
+                    .iter()
+                    .map(|(name, access)| ((*name).to_string(), json!(access)))
+                    .collect();
+                json!({ "permissions": map })
+            }
+            _ => json!({}),
+        };
+        match self.mint(installation_id, &request).await? {
+            Minted::Token(token) => Ok(token),
+            Minted::Unprocessable(description) => Err(GitHubAppError::Failed(format!(
+                "GitHub refused a token for installation {installation_id}. {description}"
+            ))),
+        }
+    }
+
     /// A token of the installation for the one repository `organization_name/repository_name`
     /// with `permissions` (`getRepositoryAccessToken`): named first, and when GitHub knows no
     /// repository by that name (renamed since it was connected), by the id GitHub answers

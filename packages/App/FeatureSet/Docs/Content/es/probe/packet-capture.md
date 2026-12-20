@@ -51,10 +51,13 @@ Quien ejecuta la sonda activa las capturas donde la sonda se ejecuta: el panel n
 | Red del host | Permite a la sonda ver las propias interfaces del host y un puerto replicado. Sin ella, la sonda solo ve la red de su contenedor. |
 | La capacidad `NET_RAW` | Permite capturar a tcpdump. Docker la concede por defecto. El estándar Pod Security «restricted» de Kubernetes la quita, así que añádela. |
 
+The official probe image runs as a non-root user (`65532`), whose effective capability set stays empty even when `NET_RAW` is granted. Run a probe that captures as root (`--user root` in Docker, `user: root` in Docker Compose, `securityContext.runAsUser: 0` in Kubernetes) so `tcpdump` inherits `NET_RAW`.
+
 :::tabs
 @tab Docker
 ```bash
 docker run --name oneuptime-probe --network host --restart unless-stopped \
+  --user root \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
@@ -69,6 +72,7 @@ services:
     image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
+    user: root
     cap_add:
       - NET_RAW
     environment:
@@ -99,6 +103,7 @@ spec:
         - name: oneuptime-probe
           image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
+            runAsUser: 0
             capabilities:
               add: ["NET_RAW"]
           env:
@@ -209,6 +214,8 @@ La sonda se ejecuta sin `PROBE_PACKET_CAPTURE_ENABLED=true`. Reiníciala con los
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump no pudo abrir la interfaz. Da al contenedor de la sonda la capacidad `NET_RAW`: `--cap-add NET_RAW` con Docker, `cap_add` con Docker Compose, `securityContext.capabilities.add` con Kubernetes.
+
+If the probe runs as the official image's default non-root user (`65532`), `NET_RAW` alone does not reach `tcpdump`'s effective capabilities: run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

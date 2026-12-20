@@ -35,8 +35,6 @@ pub const SSO_PROVIDER_TYPES: [&str; 4] = ["ProjectSSO", "ProjectOIDC", "GlobalS
 /// `EARLIER_RELEASE_ACCESS_TOKEN_LIFETIME_IN_SECONDS`: the most an access token signed before
 /// tokens said what they are for may live and still be taken as a session.
 const EARLIER_RELEASE_ACCESS_TOKEN_LIFETIME_IN_SECONDS: f64 = 15.0 * 60.0;
-/// `Email`'s `MAX_EMAIL_ADDRESS_LENGTH`.
-const MAX_EMAIL_ADDRESS_LENGTH: usize = 254;
 
 /// Why a token was refused. Every refusal is answered alike; this is for the debug log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,75 +332,14 @@ pub fn read_email(value: Option<&Value>) -> Option<String> {
     is_valid_email(&normalized).then_some(normalized)
 }
 
-/// `Email.isValid`: at most 254 characters, and one address as its `ONE_EMAIL_ADDRESS`
-/// pattern reads one (case-insensitive): a dot-atom or quoted local part, then a host of two or
-/// more labels or a bracketed literal.
+/// `Email.isValid`: delegated to the shared check in `ou_config::js`.
 pub fn is_valid_email(value: &str) -> bool {
-    if value.is_empty() || value.encode_utf16().count() > MAX_EMAIL_ADDRESS_LENGTH {
-        return false;
-    }
-    let bytes = value.as_bytes();
-    let Some(local_end) = local_part_end(bytes) else {
-        return false;
-    };
-    bytes.get(local_end) == Some(&b'@') && is_email_domain(&bytes[local_end + 1..])
-}
-
-/// Where the local part `address` opens with ends, if it opens with one.
-fn local_part_end(address: &[u8]) -> Option<usize> {
-    if address.first() == Some(&b'"') {
-        let mut at = 1;
-        loop {
-            match *address.get(at)? {
-                b'"' => return Some(at + 1),
-                b'\\' => match *address.get(at + 1)? {
-                    0x01..=0x09 | 0x0b | 0x0c | 0x0e..=0x7f => at += 2,
-                    _ => return None,
-                },
-                0x01..=0x08 | 0x0b | 0x0c | 0x0e..=0x1f | 0x21 | 0x23..=0x5b | 0x5d..=0x7f => {
-                    at += 1;
-                }
-                _ => return None,
-            }
-        }
-    }
-    let atom_text = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+/=?^_`{|}~-".contains(&b);
-    let end = address
-        .iter()
-        .position(|&b| !atom_text(b) && b != b'.')
-        .unwrap_or(address.len());
-    address[..end]
-        .split(|&b| b == b'.')
-        .all(|atom| !atom.is_empty())
-        .then_some(end)
-}
-
-/// A host of two or more labels (letters, digits and inner hyphens), or a literal of 1 to 64
-/// letters, digits, `:`, `.`, `_` and `-` in brackets.
-fn is_email_domain(domain: &[u8]) -> bool {
-    if let Some(literal) = domain
-        .strip_prefix(b"[")
-        .and_then(|rest| rest.strip_suffix(b"]"))
-    {
-        return (1..=64).contains(&literal.len())
-            && literal
-                .iter()
-                .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'));
-    }
-    let labels: Vec<&[u8]> = domain.split(|&b| b == b'.').collect();
-    labels.len() >= 2
-        && labels.iter().all(|label| {
-            label.first().is_some_and(u8::is_ascii_alphanumeric)
-                && label.last().is_some_and(u8::is_ascii_alphanumeric)
-                && label
-                    .iter()
-                    .all(|&b| b.is_ascii_alphanumeric() || b == b'-')
-        })
+    ou_config::js::is_valid_email_strict(value)
 }
 
 /// The whitespace JavaScript's `trim` removes.
 pub(crate) fn is_js_whitespace(c: char) -> bool {
-    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+    ou_config::js::is_whitespace(c)
 }
 
 /// `new ObjectID(value).toString()`: text as it is, an `ObjectID` as JSON gives its value,

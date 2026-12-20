@@ -161,6 +161,8 @@ pub fn record_pg_query_result<T>(
             }
         } else if matches!(err, sqlx::Error::PoolTimedOut) {
             database::record_timeout(DbSystem::Postgres, "acquire_timeout");
+        } else if crate::query_timeout::is_query_read_timeout(err) {
+            database::record_timeout(DbSystem::Postgres, "query_timeout");
         }
     }
 }

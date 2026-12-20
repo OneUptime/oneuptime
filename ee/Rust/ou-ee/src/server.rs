@@ -61,7 +61,8 @@ use crate::cloud_marketplace_adapters::{CloudMarketplaceAdapters, CloudMarketpla
 use crate::governance::validate_branding_image_data_url;
 use crate::help_and_support::BrandingImageKind;
 use crate::license::{
-    LicenseInputsLoader, LicenseProvider, LicenseServerRateLimiter, TrustedLicenseKeyRing,
+    EnterpriseFeature, LicenseInputsLoader, LicenseProvider, LicenseServerRateLimiter,
+    TrustedLicenseKeyRing,
 };
 use crate::license_hooks::{
     register_model_hooks_with_marketing, LicenseMarketingSinkCell, PgMarketingEventSink,
@@ -871,9 +872,18 @@ impl EnterpriseModule for OneUptimeEnterprise {
     }
 
     async fn help_and_support_settings(&self) -> Result<Option<Value>, EnterpriseError> {
-        let Some(store) = self.governance_store.get() else {
+        let (Some(store), Some((_, license))) = (self.governance_store.get(), self.license.get())
+        else {
             return Ok(None);
         };
+        if !self.billing_enabled.load(Ordering::Relaxed)
+            && !license
+                .get_snapshot(Utc::now())
+                .await
+                .is_feature_active(EnterpriseFeature::HelpAndSupport)
+        {
+            return Ok(None);
+        }
         store
             .load_help_and_support()
             .await

@@ -39,8 +39,9 @@
 //! primary's. Without a read replica none of this runs: no mark is written or
 //! read, and no read moves.
 
-use crate::metrics::PgPoolWaiters;
+use crate::metrics::{record_pg_query_result, PgPoolWaiters};
 use crate::props::InteractionProps;
+use crate::query_timeout::{is_query_read_timeout, CancelOnTimeoutPool, PgConnFuture};
 use crate::service::{PgRow, RealtimeEvent, RealtimeEventEmitter, RealtimeWriteDecision};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -631,6 +632,7 @@ impl RealtimeEventEmitter for MarkingRealtimeEmitter {
 #[derive(Debug, Clone)]
 pub struct ReplicaReads {
     pool: PgPool,
+    timed: CancelOnTimeoutPool,
     stats: Arc<ReadReplicaStats>,
     waiters: PgPoolWaiters,
     left_alone_until: Arc<Mutex<Option<Instant>>>,
@@ -639,12 +641,22 @@ pub struct ReplicaReads {
 impl ReplicaReads {
     /// Reads from the replica `pool` connects to, counted in `stats`.
     pub fn new(pool: PgPool, stats: Arc<ReadReplicaStats>) -> Self {
+        let waiters = PgPoolWaiters::new();
+        let timed = CancelOnTimeoutPool::from_process_default(pool.clone())
+            .with_waiters(waiters.clone(), DbPoolRole::Replica);
         Self {
             pool,
+            timed,
             stats,
-            waiters: PgPoolWaiters::new(),
+            waiters,
             left_alone_until: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Overrides the client-side per-statement query timeout for replica reads.
+    pub fn with_query_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.timed = self.timed.with_query_timeout(timeout);
+        self
     }
 
     /// The replica's pool.
@@ -655,6 +667,91 @@ impl ReplicaReads {
     /// Live connection counts (`used`, `idle`, `pending`) for the replica pool.
     pub fn pool_snapshot(&self) -> PostgresPoolSnapshot {
         self.waiters.snapshot(&self.pool, DbPoolRole::Replica)
+    }
+
+    /// Runs a read on the replica when it answers and is caught up (asked on the
+    /// same connection, both bounded by `DATABASE_QUERY_TIMEOUT_MS`), returning
+    /// `Ok(Some(value))` when the replica served it, `Ok(None)` when the primary
+    /// should serve it instead, or `Err(error)` for a query-level error.
+    pub async fn run_read<T, F>(&self, op: F) -> Result<Option<T>, sqlx::Error>
+    where
+        F: for<'c> FnOnce(&'c mut sqlx::PgConnection) -> PgConnFuture<'c, T>,
+    {
+        let is_left_alone = self
+            .left_alone_until
+            .lock()
+            .is_some_and(|until| Instant::now() < until);
+        if is_left_alone {
+            self.stats.fell_back(None);
+            return Ok(None);
+        }
+        let mut checked = match self.timed.checkout().await {
+            Ok(checked) => checked,
+            Err(error) => {
+                if is_replica_failure(&error) {
+                    self.fell_back(&error);
+                    return Ok(None);
+                }
+                return Err(error);
+            }
+        };
+        let (lag, lag_timed_out) = self
+            .timed
+            .run_on_checked(&mut checked, |conn| {
+                Box::pin(async move {
+                    sqlx::query_scalar::<_, Option<i64>>(LAG_QUERY)
+                        .fetch_one(conn)
+                        .await
+                })
+            })
+            .await;
+        if lag_timed_out {
+            if lag.as_ref().is_err_and(is_query_read_timeout) {
+                checked.close_and_drop();
+            } else {
+                checked.close_now().await;
+            }
+            if let Err(error) = lag {
+                self.fell_back(&error);
+            }
+            return Ok(None);
+        }
+        match lag {
+            Ok(Some(lag_ms)) if lag_ms <= MAX_REPLICA_LAG_MS => {}
+            Ok(_) => {
+                self.timed.checkin(checked);
+                self.stats.count(Outcome::ReplicaBehind);
+                return Ok(None);
+            }
+            Err(error) if is_replica_failure(&error) => {
+                checked.close_and_drop();
+                self.fell_back(&error);
+                return Ok(None);
+            }
+            Err(error) => {
+                checked.close_and_drop();
+                tracing::debug!(%error, "Could not ask the read replica how far behind it is; reading from the primary.");
+                self.stats.count(Outcome::ReplicaBehind);
+                return Ok(None);
+            }
+        }
+        let started = Instant::now();
+        let (read, read_timed_out) = self.timed.run_on_checked(&mut checked, op).await;
+        record_pg_query_result("SELECT", DbPoolRole::Replica, started.elapsed(), &read);
+        if read_timed_out {
+            if read.as_ref().is_err_and(is_query_read_timeout) {
+                checked.close_and_drop();
+            } else {
+                checked.close_now().await;
+            }
+            return self.settle(read);
+        }
+        if read.is_ok() || matches!(&read, Err(sqlx::Error::Database(_))) {
+            self.timed.checkin(checked);
+        } else {
+            checked.close_and_drop();
+        }
+        self.settle(read)
     }
 
     /// What became of the reads the replica could serve.
@@ -762,6 +859,9 @@ fn is_recovery_conflict(error: &sqlx::Error) -> bool {
 /// it was replaying. The primary can then serve the read; any other error -
 /// bad SQL, a statement out of its time - it would meet too.
 pub fn is_replica_failure(error: &sqlx::Error) -> bool {
+    if is_query_read_timeout(error) {
+        return false;
+    }
     match error {
         sqlx::Error::Io(_)
         | sqlx::Error::Tls(_)

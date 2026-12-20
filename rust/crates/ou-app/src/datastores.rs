@@ -305,8 +305,9 @@ impl Datastores {
         // What is wrong with a share's setting is said here, once.
         ConnectionShares::from_env(env, pool_size, &mut settings.warnings);
         // The session settings and timings of Node's pool, and how long
-        // Valkey may take, when they are set (#14400).
+        // Valkey may take, when they are set (#14400, #15434).
         let session = PostgresSessionSettings::from_env(env, &mut settings.warnings);
+        ou_db_pg::query_timeout::set_default_query_timeout(session.query_timeout());
         let replica = settings.postgres.read_replica(env, &mut settings.warnings);
         let valkey_timeouts = ValkeyTimeouts::from_env(env, &mut settings.warnings);
         for warning in &settings.warnings {

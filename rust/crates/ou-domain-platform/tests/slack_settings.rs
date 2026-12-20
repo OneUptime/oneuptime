@@ -152,6 +152,16 @@ async fn slack(
             }
             _ => refusal("account_inactive"),
         },
+        "auth.teams.list" => match call.token.as_str() {
+            "xoxb-organization-refresh" => json!({
+                "ok": true,
+                "teams": [
+                    { "id": "T1", "name": "East" },
+                    { "id": "T4", "name": "North" }
+                ]
+            }),
+            _ => refusal("invalid_auth"),
+        },
         "conversations.info" if channel_id == "C0GENERAL" => {
             json!({ "ok": true, "channel": channel("C0GENERAL", "general") })
         }
@@ -956,5 +966,116 @@ async fn the_slack_page_of_a_project_connected_to_a_whole_organization() -> Test
             .is_some_and(|said| said.contains("team_not_found")),
         "{said}"
     );
+    Ok(())
+}
+
+/// Issue #14738: `GET /api/slack/workspaces` skips `auth.teams.list` while fresh (<10m),
+/// refreshes when `?refresh=true` or when `workspacesReadAt` is older than 10m, and
+/// `PUT /api/slack/default-workspace` refreshes once when given a newly-added workspace.
+#[tokio::test]
+async fn slack_workspaces_and_default_workspace_refresh_from_slack() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let calls: Calls = Arc::default();
+    let router = platform(&pool, &fake_slack(Arc::clone(&calls)).await?);
+    let (project, admin) = (Uuid::new_v4(), Uuid::new_v4());
+    seed_project(&pool, project, admin).await?;
+    let (project_id, admin_id) = (project.to_string(), admin.to_string());
+    let admin_headers = user_headers(&admin_id, &project_id);
+
+    connect(
+        &pool,
+        project,
+        "E1",
+        "xoxb-organization-refresh",
+        json!({
+            "teamId": "E1",
+            "teamName": "Acme Group",
+            "botUserId": "U0BOT",
+            "isEnterpriseInstall": true,
+            "enterpriseId": "E1",
+            "enterpriseName": "Acme Group",
+            "workspaces": [
+                { "id": "T1", "name": "East" },
+                { "id": "T2", "name": "West" }
+            ],
+            "workspacesReadAt": chrono::Utc::now().to_rfc3339(),
+            "defaultWorkspaceId": "T1"
+        }),
+    )
+    .await?;
+
+    // Fresh (<10m) without ?refresh=true: does NOT call auth.teams.list.
+    let fresh = get(&router, "/api/slack/workspaces", &admin_headers).await?;
+    assert_eq!(fresh.status, StatusCode::OK);
+    assert!(calls_of(&calls, "auth.teams.list").is_empty());
+
+    // ?refresh=true forces auth.teams.list -> adds T4, records removed T2!
+    let forced = get(
+        &router,
+        "/api/slack/workspaces?refresh=true",
+        &admin_headers,
+    )
+    .await?;
+    assert_eq!(forced.status, StatusCode::OK, "{}", forced.text()?);
+    assert_eq!(calls_of(&calls, "auth.teams.list").len(), 1);
+    assert_eq!(
+        forced.json()?,
+        json!({
+            "isOrganization": true,
+            "isInOrganization": true,
+            "organizationName": "Acme Group",
+            "workspaces": [
+                { "id": "T1", "name": "East" },
+                { "id": "T4", "name": "North" }
+            ],
+            "defaultWorkspaceId": "T1",
+            "removedWorkspaces": [
+                { "id": "T2", "name": "West" }
+            ]
+        })
+    );
+
+    // Reset stored workspaces to [T1] with a fresh timestamp, then PUT /slack/default-workspace
+    // with newly-added T4 -> refreshes once from Slack and succeeds!
+    sqlx::query(
+        r#"UPDATE "WorkspaceProjectAuthToken"
+           SET "miscData" = "miscData" || jsonb_build_object(
+               'workspaces', jsonb_build_array(jsonb_build_object('id', 'T1', 'name', 'East')),
+               'workspacesReadAt', $2::text
+           )
+           WHERE "projectId" = $1 AND "workspaceType" = 'Slack'"#,
+    )
+    .bind(project)
+    .bind(chrono::Utc::now().to_rfc3339())
+    .execute(&pool)
+    .await?;
+    forget(&calls);
+
+    let set_new = put(
+        &router,
+        "/api/slack/default-workspace",
+        &admin_headers,
+        &json!({ "workspaceId": "T4" }),
+    )
+    .await?;
+    assert_eq!(set_new.status, StatusCode::OK, "{}", set_new.text()?);
+    assert_eq!(calls_of(&calls, "auth.teams.list").len(), 1);
+    assert_eq!(set_new.json()?["defaultWorkspaceId"], json!("T4"));
+
+    // Mark workspacesReadAt > 10 minutes old -> plain GET /api/slack/workspaces refreshes automatically!
+    sqlx::query(
+        r#"UPDATE "WorkspaceProjectAuthToken"
+           SET "miscData" = "miscData" || jsonb_build_object('workspacesReadAt', $2::text)
+           WHERE "projectId" = $1 AND "workspaceType" = 'Slack'"#,
+    )
+    .bind(project)
+    .bind((chrono::Utc::now() - chrono::Duration::minutes(15)).to_rfc3339())
+    .execute(&pool)
+    .await?;
+    forget(&calls);
+
+    let stale = get(&router, "/api/slack/workspaces", &admin_headers).await?;
+    assert_eq!(stale.status, StatusCode::OK);
+    assert_eq!(calls_of(&calls, "auth.teams.list").len(), 1);
     Ok(())
 }
