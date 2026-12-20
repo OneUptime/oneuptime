@@ -234,10 +234,14 @@ describe("getIncomingCallRulesToTry", () => {
 
 describe("the call and escalation handlers", () => {
   const repoRoot: string = path.resolve(__dirname, "../../../../..");
-  const notificationRouter: string = fs.readFileSync(
-    path.join(repoRoot, "rust/crates/ou-notifications/src/router.rs"),
-    "utf8",
-  );
+  const notificationRouter: string = [
+    "rust/crates/ou-notifications/src/router/mod.rs",
+    "rust/crates/ou-notifications/src/router/callback_gateway_handlers.rs",
+  ]
+    .map((rel: string): string => {
+      return fs.readFileSync(path.join(repoRoot, rel), "utf8");
+    })
+    .join("\n");
   const escalationEngine: string = fs.readFileSync(
     path.join(repoRoot, "rust/crates/ou-domain-incidents/src/escalation.rs"),
     "utf8",

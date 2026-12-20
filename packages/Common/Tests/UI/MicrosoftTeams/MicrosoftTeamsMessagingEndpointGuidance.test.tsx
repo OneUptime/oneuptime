@@ -39,7 +39,7 @@ const IN_PRODUCT_GUIDE_PATH: string = path.join(
 
 const TEAMS_API_PATH: string = path.resolve(
   REPO_ROOT,
-  "../rust/crates/ou-notifications/src/router.rs",
+  "../rust/crates/ou-notifications/src/router/mod.rs",
 );
 
 const MESSAGING_ENDPOINT_PATH: string = "/api/microsoft-bot/messages";

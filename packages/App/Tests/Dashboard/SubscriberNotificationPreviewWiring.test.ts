@@ -562,7 +562,8 @@ describe("the dashboard is wired where the feature says", () => {
         "crates",
         "ou-notifications",
         "src",
-        "router.rs",
+        "router",
+        "mod.rs",
       ),
       "utf8",
     );

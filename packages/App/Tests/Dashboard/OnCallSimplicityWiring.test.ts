@@ -177,7 +177,7 @@ describe("what happens after the last level", () => {
 
 describe("the call handler and shared default messages", () => {
   const rustNotificationRouter: string = fs.readFileSync(
-    path.join(PACKAGES, "..", "rust/crates/ou-notifications/src/router.rs"),
+    path.join(PACKAGES, "..", "rust/crates/ou-notifications/src/router/mod.rs"),
     "utf8",
   );
 

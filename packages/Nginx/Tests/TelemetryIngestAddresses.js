@@ -32,7 +32,8 @@ const path = require("node:path");
 const { NGINX_DIRECTORY } = require("./NginxConfigParser");
 
 const REPOSITORY_ROOT = path.resolve(NGINX_DIRECTORY, "..", "..");
-const TELEMETRY_FEATURES_SOURCE = "rust/crates/ou-app/src/features.rs";
+const TELEMETRY_FEATURES_SOURCE =
+  "rust/crates/ou-app/src/features/core_and_notifications.rs";
 const TELEMETRY_INDEX = TELEMETRY_FEATURES_SOURCE;
 const RUST_TELEMETRY_ROUTERS = [
   "rust/crates/ou-telemetry/src/otlp_http.rs",
@@ -1048,7 +1049,7 @@ function readRouterRoutes(file) {
 /**
  * The mount prefixes the Rust telemetry routers declare (`/telemetry` and `/`),
  * and every route registered across the five Rust telemetry routers mounted in
- * `rust/crates/ou-app/src/features.rs`.
+ * `rust/crates/ou-app/src/features/core_and_notifications.rs`.
  */
 function readTelemetryRoutes() {
   const features = readRepositoryFile(TELEMETRY_FEATURES_SOURCE);

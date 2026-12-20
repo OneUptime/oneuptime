@@ -394,7 +394,7 @@ describe("Helm chart", () => {
 
 describe("the names are the ones the code reads", () => {
   const rustFeatures: string = readRepoFile(
-    "rust/crates/ou-app/src/features.rs",
+    "rust/crates/ou-app/src/features/ai_and_analytics.rs",
   );
   const rustAuth: string = readRepoFile("rust/crates/ou-app/src/auth.rs");
   const rustMcpOAuth: string = readRepoFile("rust/crates/ou-mcp/src/oauth.rs");
