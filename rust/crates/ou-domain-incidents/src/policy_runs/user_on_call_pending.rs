@@ -20,14 +20,17 @@ use crate::state::DomainError;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
 use ou_db_pg::{InteractionProps, PgService};
+use ou_delivery_ledger::timing::{self, ScheduledSendMoment};
 use ou_notifications::email_store::STUCK_NOTIFICATION_STATUS_MESSAGE;
 use ou_notifications::rules::{
-    evaluate_merged_page_standing, get_due_rule_execution, get_repeat_claim_key,
-    is_rule_fully_executed, OnCallMergedPageStanding, OnCallRuleClaimInFlight, OnCallRunDescriptor,
-    PolicyRunStatus, UserNotificationEventType, UserOnCallPageRecord, UserOnCallPageStatus,
-    FALLBACK_CLAIM_KEY, ON_CALL_RULE_CLAIM_CACHE_NAMESPACE, ON_CALL_RULE_CLAIM_CACHE_TTL_SECS,
+    evaluate_merged_page_standing, get_due_rule_execution, get_first_owed_rule_execution,
+    get_repeat_claim_key, get_rule_execution_due_after_minutes, is_rule_fully_executed,
+    OnCallMergedPageStanding, OnCallRuleClaimInFlight, OnCallRunDescriptor, PolicyRunStatus,
+    UserNotificationEventType, UserOnCallPageRecord, UserOnCallPageStatus, FALLBACK_CLAIM_KEY,
+    ON_CALL_RULE_CLAIM_CACHE_NAMESPACE, ON_CALL_RULE_CLAIM_CACHE_TTL_SECS,
     ON_CALL_RULE_CLAIM_SETTLE_AFTER_SECS,
 };
+use ou_runtime::app_metrics::notification::SendSchedule;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -1222,6 +1225,8 @@ async fn process_single_user_on_call_log(
     let minutes_since_start = u32::try_from((now - created_at).num_minutes().max(0)).unwrap_or(0);
     let mut is_all_executed = true;
     let mut dispatched_any = false;
+    let log_id_str = log_id.to_string();
+    let mut rules_checked_at_loaded: Option<Option<DateTime<Utc>>> = None;
 
     for rule in &rules {
         let rule_id = rule.0;
@@ -1243,6 +1248,30 @@ async fn process_single_user_on_call_log(
             false,
         ) else {
             continue;
+        };
+
+        // Compute when this rule delivery came due (`OnCallRulesTick.getScheduledSend`) BEFORE
+        // inserting its claim into `executed_keys`, so a coalesced repeat is timed from the first
+        // missed repeat (`get_first_owed_rule_execution`).
+        let rules_checked_at = match rules_checked_at_loaded {
+            Some(cached) => cached,
+            None => {
+                let read = timing::read_rules_checked_at(deps.cache, &log_id_str).await;
+                rules_checked_at_loaded = Some(read);
+                read
+            }
+        };
+        let owed_exec = get_first_owed_rule_execution(&executed_keys, &rule_id_str, exec_num);
+        let owed_after_minutes =
+            get_rule_execution_due_after_minutes(notify_after, repeat_every, owed_exec);
+        let scheduled_at = created_at + ChronoDuration::minutes(i64::from(owed_after_minutes));
+        let scheduled_send = ScheduledSendMoment {
+            due_at: timing::get_rule_delivery_due_at(scheduled_at, rules_checked_at, now),
+            schedule: if exec_num > 0 {
+                SendSchedule::Repeat
+            } else {
+                SendSchedule::RuleWait
+            },
         };
 
         let claim_key = if exec_num == 0 {
@@ -1303,17 +1332,18 @@ async fn process_single_user_on_call_log(
         .filter_map(|(ch, id_opt)| id_opt.map(|id| (ch, id)))
         .collect();
 
-        match deps
-            .dispatcher
-            .execute_rule_delivery_for_pending_log(
+        match timing::run_as_scheduled_send(
+            scheduled_send,
+            deps.dispatcher.execute_rule_delivery_for_pending_log(
                 &page,
                 Some(rule_id),
                 &method_ids,
                 exec_num,
                 false,
                 &message,
-            )
-            .await
+            ),
+        )
+        .await
         {
             Ok(_) => {
                 let _ = deps.cache.delete(&in_flight_claim_key(log_id)).await;
@@ -1334,6 +1364,13 @@ async fn process_single_user_on_call_log(
                 return;
             }
         }
+    }
+
+    // Record when this tick finished checking the log's rules (`OnCallRulesTick.finish`) so a
+    // rule added or modified before the next tick is timed from this check rather than reading as
+    // platform lateness. A log that was already done is not ticked again.
+    if !is_all_executed {
+        timing::remember_rules_checked_at(deps.cache, &log_id_str, now).await;
     }
 
     if dispatched_any {

@@ -2741,9 +2741,9 @@ pub mod notification {
         &ON_CALL_CALENDAR_RENDER_EVENTS,
     ];
 
-    /// Those this release does not record yet: how long after their trigger or due time the
-    /// pages went out.
-    pub static NOT_RECORDED: [&Metric; 2] = [&TIME_TO_SEND, &SEND_LAG];
+    /// Every metric of the notifications and on-call table that has a Rust counterpart is
+    /// recorded now.
+    pub static NOT_RECORDED: [&Metric; 0] = [];
 
     /// Those a Rust server has nothing to record of: before it answers a create, it has run the
     /// record's rules, written its on-call policies' runs and queued the job that opens its
@@ -2768,6 +2768,74 @@ pub mod notification {
                 Self::Alert => "alert",
                 Self::IncidentEpisode => "incident_episode",
                 Self::AlertEpisode => "alert_episode",
+            }
+        }
+    }
+
+    /// What an on-call page's `notification.time_to_send` runs from (`OnCallPageStart`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PageStartKind {
+        /// When OneUptime received the monitor data that tripped the incident or alert.
+        MonitorDataReceived,
+        /// When the incident, alert or episode was created.
+        RecordCreated,
+        /// When a page started later (or when a held page / page again came due).
+        PageStarted,
+    }
+
+    impl PageStartKind {
+        /// As `notification.page.start` says it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::MonitorDataReceived => "monitor_data_received",
+                Self::RecordCreated => "record_created",
+                Self::PageStarted => "page_started",
+            }
+        }
+
+        /// Reads a serialized `notification.page.start` value.
+        pub fn parse(raw: &str) -> Option<Self> {
+            match raw {
+                "monitor_data_received" => Some(Self::MonitorDataReceived),
+                "record_created" => Some(Self::RecordCreated),
+                "page_started" => Some(Self::PageStarted),
+                _ => None,
+            }
+        }
+    }
+
+    /// Which wait a notification sent later was due after (`NotificationSchedule`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SendSchedule {
+        /// A person's on-call notification rule that waits (`notifyAfterMinutes`).
+        RuleWait,
+        /// A push notification repeated until acknowledged (`repeatEveryMinutes`).
+        Repeat,
+        /// A later escalation level, once the prior level's wait ran out or someone passed on.
+        Escalation,
+        /// The policy repeating from its first escalation level.
+        PolicyRepeat,
+    }
+
+    impl SendSchedule {
+        /// As `notification.schedule` says it.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::RuleWait => "rule_wait",
+                Self::Repeat => "repeat",
+                Self::Escalation => "escalation",
+                Self::PolicyRepeat => "policy_repeat",
+            }
+        }
+
+        /// Reads a serialized `notification.schedule` value.
+        pub fn parse(raw: &str) -> Option<Self> {
+            match raw {
+                "rule_wait" => Some(Self::RuleWait),
+                "repeat" => Some(Self::Repeat),
+                "escalation" => Some(Self::Escalation),
+                "policy_repeat" => Some(Self::PolicyRepeat),
+                _ => None,
             }
         }
     }
@@ -2867,6 +2935,58 @@ pub mod notification {
             attributes.push((MONITOR_TYPE, monitor_type));
         }
         TRIGGER_COUNT.add(1.0, &attributes);
+    }
+
+    /// Records how long after its trigger an on-call page's notification reached its provider
+    /// (`NotificationDeliveryMetrics.recordTimeToSend`). Negative times (clock skew across
+    /// servers) are clamped to zero; non-finite values are ignored.
+    pub fn record_time_to_send(
+        channel: &str,
+        page_start: PageStartKind,
+        trigger_type: Option<TriggerType>,
+        custom_channel: Option<(&str, Option<&str>)>,
+        time_to_send_ms: f64,
+    ) {
+        if !time_to_send_ms.is_finite() {
+            return;
+        }
+        let mut attributes = vec![(CHANNEL, channel), (PAGE_START, page_start.as_str())];
+        if let Some(kind) = trigger_type {
+            attributes.push((TRIGGER_TYPE, kind.as_str()));
+        }
+        if let Some((id, name)) = custom_channel {
+            attributes.push((CUSTOM_CHANNEL_ID, id));
+            if let Some(name) = name {
+                attributes.push((CUSTOM_CHANNEL_NAME, name));
+            }
+        }
+        TIME_TO_SEND.record(time_to_send_ms.max(0.0), &attributes);
+    }
+
+    /// Records how long after it was due a delayed on-call notification reached its provider
+    /// (`NotificationDeliveryMetrics.recordSendLag`). Negative lags (clock skew across servers)
+    /// are clamped to zero; non-finite values are ignored.
+    pub fn record_send_lag(
+        channel: &str,
+        schedule: SendSchedule,
+        trigger_type: Option<TriggerType>,
+        custom_channel: Option<(&str, Option<&str>)>,
+        lag_ms: f64,
+    ) {
+        if !lag_ms.is_finite() {
+            return;
+        }
+        let mut attributes = vec![(CHANNEL, channel), (SCHEDULE, schedule.as_str())];
+        if let Some(kind) = trigger_type {
+            attributes.push((TRIGGER_TYPE, kind.as_str()));
+        }
+        if let Some((id, name)) = custom_channel {
+            attributes.push((CUSTOM_CHANNEL_ID, id));
+            if let Some(name) = name {
+                attributes.push((CUSTOM_CHANNEL_NAME, name));
+            }
+        }
+        SEND_LAG.record(lag_ms.max(0.0), &attributes);
     }
 }
 
@@ -3843,6 +3963,100 @@ mod tests {
                 ("notification.trigger.source", "manual"),
             ]),
             2.0
+        );
+    }
+
+    #[test]
+    fn on_call_time_to_send_and_send_lag_record_with_clamping_and_custom_channel() {
+        notification::record_time_to_send(
+            "sms",
+            notification::PageStartKind::MonitorDataReceived,
+            Some(notification::TriggerType::Incident),
+            None,
+            1_250.0,
+        );
+        notification::record_time_to_send(
+            "custom_channel",
+            notification::PageStartKind::PageStarted,
+            None,
+            Some(("cc-tts", Some("Ops Pager"))),
+            -40.0,
+        );
+        notification::record_time_to_send(
+            "sms",
+            notification::PageStartKind::RecordCreated,
+            Some(notification::TriggerType::Alert),
+            None,
+            f64::NAN,
+        );
+        let sms_tts = [
+            ("notification.channel", "sms"),
+            ("notification.page.start", "monitor_data_received"),
+            ("notification.trigger.type", "incident"),
+        ];
+        assert_eq!(notification::TIME_TO_SEND.count_of(&sms_tts), 1);
+        assert_eq!(notification::TIME_TO_SEND.sum_of(&sms_tts), 1_250.0);
+        let custom_tts = [
+            ("notification.channel", "custom_channel"),
+            ("notification.page.start", "page_started"),
+            ("notification.custom_channel.id", "cc-tts"),
+            ("notification.custom_channel.name", "Ops Pager"),
+        ];
+        assert_eq!(notification::TIME_TO_SEND.count_of(&custom_tts), 1);
+        assert_eq!(notification::TIME_TO_SEND.sum_of(&custom_tts), 0.0);
+        assert_eq!(
+            notification::TIME_TO_SEND.count_of(&[
+                ("notification.channel", "sms"),
+                ("notification.page.start", "record_created"),
+                ("notification.trigger.type", "alert"),
+            ]),
+            0
+        );
+
+        notification::record_send_lag(
+            "push",
+            notification::SendSchedule::Repeat,
+            Some(notification::TriggerType::AlertEpisode),
+            None,
+            18_500.0,
+        );
+        notification::record_send_lag(
+            "custom_channel",
+            notification::SendSchedule::PolicyRepeat,
+            Some(notification::TriggerType::IncidentEpisode),
+            Some(("cc-lag", Some("Bridge"))),
+            -12.0,
+        );
+        notification::record_send_lag(
+            "email",
+            notification::SendSchedule::RuleWait,
+            Some(notification::TriggerType::Incident),
+            None,
+            f64::INFINITY,
+        );
+        let push_lag = [
+            ("notification.channel", "push"),
+            ("notification.schedule", "repeat"),
+            ("notification.trigger.type", "alert_episode"),
+        ];
+        assert_eq!(notification::SEND_LAG.count_of(&push_lag), 1);
+        assert_eq!(notification::SEND_LAG.sum_of(&push_lag), 18_500.0);
+        let custom_lag = [
+            ("notification.channel", "custom_channel"),
+            ("notification.schedule", "policy_repeat"),
+            ("notification.trigger.type", "incident_episode"),
+            ("notification.custom_channel.id", "cc-lag"),
+            ("notification.custom_channel.name", "Bridge"),
+        ];
+        assert_eq!(notification::SEND_LAG.count_of(&custom_lag), 1);
+        assert_eq!(notification::SEND_LAG.sum_of(&custom_lag), 0.0);
+        assert_eq!(
+            notification::SEND_LAG.count_of(&[
+                ("notification.channel", "email"),
+                ("notification.schedule", "rule_wait"),
+                ("notification.trigger.type", "incident"),
+            ]),
+            0
         );
     }
 

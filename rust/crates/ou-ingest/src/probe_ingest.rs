@@ -1789,11 +1789,16 @@ async fn probe_response_ingest(
     }
     // A probe's check goes to the worker's MonitorIngest queue, as the job
     // ou-monitor's handler runs.
+    let ingestion_timestamp = Utc::now().to_rfc3339();
     Ok(enqueue_job_or_503(
         &state,
         ingest_job(
             ingest_jobs::PROBE_INGEST,
-            json!({ "probeId": probe.id, "probeMonitorResponse": data["probeMonitorResponse"] }),
+            json!({
+                "probeId": probe.id,
+                "probeMonitorResponse": data["probeMonitorResponse"],
+                "ingestionTimestamp": ingestion_timestamp,
+            }),
         ),
     )
     .await)
@@ -1818,10 +1823,15 @@ async fn probe_response_ingest_batch(
             format!("Batch may contain at most {MAX_PROBE_BATCH_ITEMS} responses."),
         ));
     }
+    let ingestion_timestamp = Utc::now().to_rfc3339();
     for item in items {
         let job = ingest_job(
             ingest_jobs::PROBE_INGEST,
-            json!({ "probeId": probe.id, "probeMonitorResponse": item }),
+            json!({
+                "probeId": probe.id,
+                "probeMonitorResponse": item,
+                "ingestionTimestamp": ingestion_timestamp,
+            }),
         );
         if state.job_enqueuer.enqueue(&job).await.is_err() {
             return Err(queue_unavailable_503());
