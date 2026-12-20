@@ -1,5 +1,12 @@
-// Auto-generated exact OneUptime job catalog data (351 core + 21 enterprise jobs).
-// Kept separate from `catalog.rs` for readability; included via `mod catalog_data;`.
+//! Auto-generated exact OneUptime job catalog data (351 core + 21 enterprise jobs).
+//! Kept separate from `catalog.rs` for readability; included via `mod catalog_data;`.
+//!
+//! # Why this file exceeds 2,000 lines (`#14410`)
+//!
+//! This file holds two static declarative job-spec arrays (`CORE_JOBS` and `ENTERPRISE_JOBS`)
+//! with zero control flow or business logic. Multiple dashboard/wiring guard tests scan this
+//! single canonical catalog file directly, so keeping the static table intact avoids churn
+//! while keeping `catalog.rs` concise.
 
 use crate::catalog::{JobDomain, JobKind, JobSpec};
 use crate::queues::QueueName;
